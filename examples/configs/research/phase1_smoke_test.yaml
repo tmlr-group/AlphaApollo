@@ -1,0 +1,33 @@
+# Phase 1 Smoke Test Configuration
+# Usage: python alphaapollo/research/sandbox/smoke_test.py --config examples/configs/research/phase1_smoke_test.yaml
+
+vllm:
+  base_url: "http://localhost:8000/v1"
+  model_name: "qwen2.5-7b-instruct"
+  api_key: "EMPTY"
+  temperature: 0.7
+  max_tokens: 512
+
+agent:
+  max_steps: 20
+  window_k: 10
+
+swebench:
+  dataset_name: "princeton-nlp/SWE-bench_Verified"
+  split: "test"
+  # Task ID to use for smoke test (use a small, fast-to-evaluate instance)
+  smoke_task_id: null  # null = use first instance in dataset
+
+terminalbench:
+  dataset_name: "laude-institute/terminal-bench"
+  version: "latest"
+  smoke_task_id: null  # null = use first instance in dataset
+
+splits:
+  output_dir: "data/splits"
+  held_out_frac: 0.2
+  seed: 42
+
+logging:
+  level: "INFO"
+  per_task_log_dir: "logs/smoke_test"
