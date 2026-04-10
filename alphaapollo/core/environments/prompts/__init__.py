@@ -14,3 +14,6 @@
 
 from alphaapollo.core.environments.prompts.informal_math_evolving import *
 from alphaapollo.core.environments.prompts.informal_math_training import *
+from alphaapollo.core.environments.prompts.cli_benchmark import *
+from alphaapollo.core.environments.prompts.terminalbench import *
+from alphaapollo.core.environments.prompts.pinchbench import *

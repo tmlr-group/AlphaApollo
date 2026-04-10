@@ -1,0 +1,46 @@
+preprocess:
+  - module: alphaapollo.data_preprocess.prepare_rl_training_data
+    args:
+      data_source: swebench_verified
+      local_dir: ./data
+
+runner:
+  launcher: python
+  module: alphaapollo.core.generation.verl.trainer.main_ppo
+  overrides:
+    - algorithm.adv_estimator=grpo
+    - data.train_files=${preprocess.0.args.local_dir}/${preprocess.0.args.data_source}/train.parquet
+    - data.train_batch_size=4
+    - data.val_batch_size=16
+    - data.max_prompt_length=4096
+    - data.max_response_length=2048
+    - data.filter_overlong_prompts=True
+    - data.truncation=right
+    - data.return_raw_chat=True
+    - actor_rollout_ref.model.path=Qwen/Qwen2.5-7B-Instruct
+    - actor_rollout_ref.actor.optim.lr=5e-7
+    - actor_rollout_ref.model.use_remove_padding=True
+    - actor_rollout_ref.actor.ppo_mini_batch_size=32
+    - actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=8
+    - actor_rollout_ref.actor.use_kl_loss=True
+    - actor_rollout_ref.actor.kl_loss_coef=0.01
+    - actor_rollout_ref.actor.kl_loss_type=low_var_kl
+    - actor_rollout_ref.model.enable_gradient_checkpointing=True
+    - actor_rollout_ref.rollout.tensor_model_parallel_size=1
+    - actor_rollout_ref.rollout.name=vllm
+    - actor_rollout_ref.rollout.gpu_memory_utilization=0.5
+    - env.env_name=cli_sandbox
+    - env.seed=0
+    - env.max_steps=8
+    - env.history_length=4
+    - env.rollout.n=4
+    - env.resources_per_worker.num_cpus=0.5
+    - env.cli_sandbox.docker_image=python:3.11-slim
+    - trainer.logger=['console','wandb']
+    - trainer.project_name=alphaapollo_cli_sandbox
+    - trainer.experiment_name=grpo_cli_sandbox
+    - trainer.n_gpus_per_node=2
+    - trainer.nnodes=1
+    - trainer.save_freq=200
+    - trainer.test_freq=50
+    - trainer.total_epochs=1

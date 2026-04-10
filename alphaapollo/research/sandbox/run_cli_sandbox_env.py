@@ -3,6 +3,18 @@
 Starts a real Docker container, runs a preset sequence of commands,
 prints each result in a clear format, then exercises get_state() and reset().
 
+CLISandboxEnv is a general-purpose Docker bash sandbox — you can swap
+IMAGE_NAME for any Docker image to test different environments:
+
+  IMAGE_NAME = "ubuntu:22.04"          # bare Ubuntu shell
+  IMAGE_NAME = "node:20-slim"          # Node.js environment
+  IMAGE_NAME = "golang:1.22-bookworm"  # Go toolchain
+  IMAGE_NAME = "my-custom-bench:latest" # any custom benchmark image
+
+Similarly, COMMANDS can be replaced with whatever sequence your benchmark
+requires. After the command sequence you can add a check_cmd-based
+evaluation (see comment block below main()).
+
 Prerequisites:
   - Docker daemon running (verify with: docker info)
   - pip install docker
@@ -16,8 +28,17 @@ from __future__ import annotations
 
 import sys
 
+# IMAGE_NAME: swap for any Docker image to test a different environment.
+# Examples:
+#   "ubuntu:22.04"           — bare Ubuntu shell
+#   "node:20-slim"           — Node.js environment
+#   "golang:1.22-bookworm"   — Go toolchain
+#   "my-custom-bench:latest" — a custom benchmark image
 IMAGE_NAME = "python:3.11-slim"
 INSTANCE_ID = "smoke-test-001"
+
+# COMMANDS: replace with the command sequence your benchmark requires.
+# Each entry is a bash string executed inside the container.
 COMMANDS = [
     "echo 'Hello from CLISandboxEnv'",
     "ls /",
@@ -25,6 +46,13 @@ COMMANDS = [
     "python3 --version",
     "cat /etc/os-release | head -3",
 ]
+
+# CHECK_CMD: optional shell command to evaluate task success after the
+# command sequence. The command should exit 0 on success, non-zero on failure.
+# Example (check that a file was created):
+#   CHECK_CMD = "[ -f /workspace/output.txt ] && grep -q 'DONE' /workspace/output.txt"
+# Set to None to skip the check step.
+CHECK_CMD = None  # type: ignore[assignment]
 
 
 def main() -> None:
@@ -69,6 +97,17 @@ def main() -> None:
         print("\n--- reset() ---")
         env.reset()
         print("  reset complete (cwd reset to /)")
+
+        # --- Optional check_cmd evaluation ---
+        # If CHECK_CMD is set, run it to evaluate task success.
+        # Exit code 0 means solved; anything else means unsolved.
+        if CHECK_CMD is not None:
+            print("\n--- check_cmd evaluation ---")
+            check_result = env.execute(CHECK_CMD)
+            solved = check_result.exit_code == 0
+            print(f"  check_cmd : {CHECK_CMD}")
+            print(f"  exit_code : {check_result.exit_code}")
+            print(f"  solved    : {solved}")
 
     print("\n" + "=" * 60)
     print("✓ CLISandboxEnv test runner PASSED")

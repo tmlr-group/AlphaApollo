@@ -396,7 +396,7 @@ class InformalMathTrainingEnvironmentManager(EnvironmentManagerBase):
                 info = total_infos[batch_idx][i]
                 won_value = float(info['won'])
                 success['success_rate'].append(won_value)
-                
+
                 data_source = info.get("data_source")
                 if data_source is None:
                     tool_infos = info.get("tool_infos")
@@ -407,6 +407,209 @@ class InformalMathTrainingEnvironmentManager(EnvironmentManagerBase):
                 success[f"{data_source}_success_rate"].append(won_value)
                 return  # Exit after finding the first active mask
 
+
+class CLISandboxEnvironmentManager(EnvironmentManagerBase):
+    """EnvironmentManager for CLI sandbox (SWE-bench) RL training."""
+
+    def __init__(self, envs, projection_f, config):
+        self.memory = SimpleMemory()
+        super().__init__(envs, projection_f, config)
+
+    def reset(self, kwargs) -> Tuple[Dict[str, Any], List[Dict]]:
+        obs, infos = self.envs.reset(kwargs=kwargs)
+        self.tasks = obs
+        self.memory.reset(batch_size=len(obs))
+        observations = {
+            "text": self.build_text_obs(obs, init=True),
+            "image": None,
+            "anchor": obs.copy(),
+        }
+        return observations, infos
+
+    def step(self, text_actions: List[str]):
+        actions, valids = self.projection_f(text_actions)
+        next_obs, rewards, dones, infos = self.envs.step(actions, text_actions)
+        self.memory.store({"text_obs": next_obs, "action": text_actions})
+        next_observations = {
+            "text": self.build_text_obs(next_obs),
+            "image": None,
+            "anchor": next_obs.copy(),
+        }
+        for i, info in enumerate(infos):
+            info["is_action_valid"] = to_numpy(valids[i])
+        rewards = to_numpy(rewards)
+        dones = to_numpy(dones)
+        return next_observations, rewards, dones, infos
+
+    def build_text_obs(self, text_obs: List[str], init: bool = False) -> List[str]:
+        from alphaapollo.core.environments.prompts import get_cli_benchmark_policy_prompt
+
+        postprocess_text_obs: List[str] = []
+        history_length = getattr(self.config.env, 'history_length', 0)
+
+        memory_ctx = None
+        if not init and history_length > 0:
+            memory_ctx, _ = self.memory.fetch(history_length, obs_key="text_obs", action_key="action")
+        elif not init:
+            memory_ctx = ["" for _ in range(len(text_obs))]
+
+        for i in range(len(text_obs)):
+            if init:
+                template = get_cli_benchmark_policy_prompt(use_history=False, max_steps=self.config.env.max_steps)
+                obs_i = template.format(question=self.tasks[i])
+            else:
+                memory_entry = "" if not memory_ctx else memory_ctx[i]
+                template = get_cli_benchmark_policy_prompt(use_history=True, max_steps=self.config.env.max_steps)
+                obs_i = template.format(question=self.tasks[i], memory_context=memory_entry, step_count=len(self.memory[i]))
+            postprocess_text_obs.append(obs_i)
+        return postprocess_text_obs
+
+    def _process_batch(self, batch_idx, total_batch_list, total_infos, success):
+        for i in reversed(range(len(total_batch_list[batch_idx]))):
+            batch_item = total_batch_list[batch_idx][i]
+            if batch_item['active_masks']:
+                info = total_infos[batch_idx][i]
+                won_value = float(info['won'])
+                success['success_rate'].append(won_value)
+                data_source = info.get("data_source", "cli_sandbox")
+                success[f"{data_source}_success_rate"].append(won_value)
+                return
+
+
+class TerminalBenchEnvironmentManager(EnvironmentManagerBase):
+    """EnvironmentManager for TerminalBench RL training."""
+
+    def __init__(self, envs, projection_f, config):
+        self.memory = SimpleMemory()
+        super().__init__(envs, projection_f, config)
+
+    def reset(self, kwargs) -> Tuple[Dict[str, Any], List[Dict]]:
+        obs, infos = self.envs.reset(kwargs=kwargs)
+        self.tasks = obs
+        self.memory.reset(batch_size=len(obs))
+        observations = {
+            "text": self.build_text_obs(obs, init=True),
+            "image": None,
+            "anchor": obs.copy(),
+        }
+        return observations, infos
+
+    def step(self, text_actions: List[str]):
+        actions, valids = self.projection_f(text_actions)
+        next_obs, rewards, dones, infos = self.envs.step(actions, text_actions)
+        self.memory.store({"text_obs": next_obs, "action": text_actions})
+        next_observations = {
+            "text": self.build_text_obs(next_obs),
+            "image": None,
+            "anchor": next_obs.copy(),
+        }
+        for i, info in enumerate(infos):
+            info["is_action_valid"] = to_numpy(valids[i])
+        rewards = to_numpy(rewards)
+        dones = to_numpy(dones)
+        return next_observations, rewards, dones, infos
+
+    def build_text_obs(self, text_obs: List[str], init: bool = False) -> List[str]:
+        from alphaapollo.core.environments.prompts import get_terminalbench_policy_prompt
+
+        postprocess_text_obs: List[str] = []
+        history_length = getattr(self.config.env, 'history_length', 0)
+
+        memory_ctx = None
+        if not init and history_length > 0:
+            memory_ctx, _ = self.memory.fetch(history_length, obs_key="text_obs", action_key="action")
+        elif not init:
+            memory_ctx = ["" for _ in range(len(text_obs))]
+
+        for i in range(len(text_obs)):
+            if init:
+                template = get_terminalbench_policy_prompt(use_history=False, max_steps=self.config.env.max_steps)
+                obs_i = template.format(question=self.tasks[i])
+            else:
+                memory_entry = "" if not memory_ctx else memory_ctx[i]
+                template = get_terminalbench_policy_prompt(use_history=True, max_steps=self.config.env.max_steps)
+                obs_i = template.format(question=self.tasks[i], memory_context=memory_entry, step_count=len(self.memory[i]))
+            postprocess_text_obs.append(obs_i)
+        return postprocess_text_obs
+
+    def _process_batch(self, batch_idx, total_batch_list, total_infos, success):
+        for i in reversed(range(len(total_batch_list[batch_idx]))):
+            batch_item = total_batch_list[batch_idx][i]
+            if batch_item['active_masks']:
+                info = total_infos[batch_idx][i]
+                won_value = float(info['won'])
+                success['success_rate'].append(won_value)
+                data_source = info.get("data_source", "terminalbench")
+                success[f"{data_source}_success_rate"].append(won_value)
+                return
+
+
+class PinchBenchEnvironmentManager(EnvironmentManagerBase):
+    """EnvironmentManager for PinchBench RL training."""
+
+    def __init__(self, envs, projection_f, config):
+        self.memory = SimpleMemory()
+        super().__init__(envs, projection_f, config)
+
+    def reset(self, kwargs) -> Tuple[Dict[str, Any], List[Dict]]:
+        obs, infos = self.envs.reset(kwargs=kwargs)
+        self.tasks = obs
+        self.memory.reset(batch_size=len(obs))
+        observations = {
+            "text": self.build_text_obs(obs, init=True),
+            "image": None,
+            "anchor": obs.copy(),
+        }
+        return observations, infos
+
+    def step(self, text_actions: List[str]):
+        actions, valids = self.projection_f(text_actions)
+        next_obs, rewards, dones, infos = self.envs.step(actions, text_actions)
+        self.memory.store({"text_obs": next_obs, "action": text_actions})
+        next_observations = {
+            "text": self.build_text_obs(next_obs),
+            "image": None,
+            "anchor": next_obs.copy(),
+        }
+        for i, info in enumerate(infos):
+            info["is_action_valid"] = to_numpy(valids[i])
+        rewards = to_numpy(rewards)
+        dones = to_numpy(dones)
+        return next_observations, rewards, dones, infos
+
+    def build_text_obs(self, text_obs: List[str], init: bool = False) -> List[str]:
+        from alphaapollo.core.environments.prompts import get_pinchbench_policy_prompt
+
+        postprocess_text_obs: List[str] = []
+        history_length = getattr(self.config.env, 'history_length', 0)
+
+        memory_ctx = None
+        if not init and history_length > 0:
+            memory_ctx, _ = self.memory.fetch(history_length, obs_key="text_obs", action_key="action")
+        elif not init:
+            memory_ctx = ["" for _ in range(len(text_obs))]
+
+        for i in range(len(text_obs)):
+            if init:
+                template = get_pinchbench_policy_prompt(use_history=False, max_steps=self.config.env.max_steps)
+                obs_i = template.format(question=self.tasks[i])
+            else:
+                memory_entry = "" if not memory_ctx else memory_ctx[i]
+                template = get_pinchbench_policy_prompt(use_history=True, max_steps=self.config.env.max_steps)
+                obs_i = template.format(question=self.tasks[i], memory_context=memory_entry, step_count=len(self.memory[i]))
+            postprocess_text_obs.append(obs_i)
+        return postprocess_text_obs
+
+    def _process_batch(self, batch_idx, total_batch_list, total_infos, success):
+        for i in reversed(range(len(total_batch_list[batch_idx]))):
+            batch_item = total_batch_list[batch_idx][i]
+            if batch_item['active_masks']:
+                info = total_infos[batch_idx][i]
+                won_value = float(info['won'])
+                success['success_rate'].append(won_value)
+                data_source = info.get("data_source", "pinchbench")
+                success[f"{data_source}_success_rate"].append(won_value)
+                return
 
 
 def make_envs(config):
@@ -448,7 +651,43 @@ def make_envs(config):
         envs = InformalMathEvolvingEnvironmentManager(_envs, projection_f, config)
         val_envs = InformalMathEvolvingEnvironmentManager(_val_envs, projection_f, config)
         return envs, val_envs
-    
+
+    # =======================
+    # CLI Sandbox (SWE-bench)
+    # =======================
+    elif "cli_sandbox" in config.env.env_name.lower():
+        from .cli_sandbox import build_cli_sandbox_envs, cli_sandbox_projection
+        _envs = build_cli_sandbox_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, is_train=True, env_config=config.env)
+        _val_envs = build_cli_sandbox_envs(seed=config.env.seed + 1000, env_num=config.data.val_batch_size, group_n=1, is_train=False, env_config=config.env)
+        projection_f = partial(cli_sandbox_projection)
+        envs = CLISandboxEnvironmentManager(_envs, projection_f, config)
+        val_envs = CLISandboxEnvironmentManager(_val_envs, projection_f, config)
+        return envs, val_envs
+
+    # =======================
+    # TerminalBench
+    # =======================
+    elif "terminalbench" in config.env.env_name.lower():
+        from .terminalbench import build_terminalbench_envs, terminalbench_projection
+        _envs = build_terminalbench_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, is_train=True, env_config=config.env)
+        _val_envs = build_terminalbench_envs(seed=config.env.seed + 1000, env_num=config.data.val_batch_size, group_n=1, is_train=False, env_config=config.env)
+        projection_f = partial(terminalbench_projection)
+        envs = TerminalBenchEnvironmentManager(_envs, projection_f, config)
+        val_envs = TerminalBenchEnvironmentManager(_val_envs, projection_f, config)
+        return envs, val_envs
+
+    # =======================
+    # PinchBench
+    # =======================
+    elif "pinchbench" in config.env.env_name.lower():
+        from .pinchbench import build_pinchbench_envs, pinchbench_projection
+        _envs = build_pinchbench_envs(seed=config.env.seed, env_num=config.data.train_batch_size, group_n=group_n, is_train=True, env_config=config.env)
+        _val_envs = build_pinchbench_envs(seed=config.env.seed + 1000, env_num=config.data.val_batch_size, group_n=1, is_train=False, env_config=config.env)
+        projection_f = partial(pinchbench_projection)
+        envs = PinchBenchEnvironmentManager(_envs, projection_f, config)
+        val_envs = PinchBenchEnvironmentManager(_val_envs, projection_f, config)
+        return envs, val_envs
+
     else:
         raise ValueError(f"Environment {config.env.env_name} not supported")
     

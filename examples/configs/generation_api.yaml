@@ -1,0 +1,71 @@
+# API-based generation test configuration
+# No GPU / Ray required — uses OpenAI-compatible API for inference
+#
+# Usage:
+#   python -m alphaapollo.core.generation.api_generation \
+#     --config examples/configs/generation_api.yaml
+#
+#   # With OpenAI API:
+#   python -m alphaapollo.core.generation.api_generation \
+#     --config examples/configs/generation_api.yaml \
+#     --base-url https://api.openai.com/v1 \
+#     --api-key sk-xxx \
+#     --model gpt-4.1-mini
+#
+#   # With local vLLM:
+#   python -m alphaapollo.core.generation.api_generation \
+#     --config examples/configs/generation_api.yaml \
+#     --base-url http://localhost:8000/v1 \
+#     --model Qwen/Qwen2.5-7B-Instruct
+#
+#   # Switch environment:
+#   python -m alphaapollo.core.generation.api_generation \
+#     --config examples/configs/generation_api.yaml \
+#     --env-name pinchbench
+
+llm:
+  model_name: gpt-4.1-mini
+  base_url: https://api.openai.com/v1
+  api_key: ""
+  temperature: 0.4
+  max_tokens: 4096
+  system_prompt: ""
+
+env:
+  env_name: informal_math_training
+  seed: 0
+  max_steps: 4
+  history_length: 4
+  rollout:
+    n: 1
+  resources_per_worker:
+    num_cpus: 0.5
+  # Sub-configs for each env type (only the matching one is used)
+  informal_math:
+    memory_type: simple
+    enable_python_code: true
+    enable_local_rag: false
+    python_code_timeout: 30
+    log_requests: false
+  informal_math_training:
+    memory_type: simple
+    enable_python_code: true
+    enable_local_rag: false
+    python_code_timeout: 30
+    log_requests: false
+  informal_math_evolving:
+    memory_type: simple
+    enable_python_code: true
+    enable_local_rag: false
+    python_code_timeout: 30
+    log_requests: false
+  cli_sandbox:
+    docker_image: "python:3.11-slim"
+  terminalbench: {}
+  pinchbench:
+    pinchbench_dir: null
+    docker_image: "python:3.11-slim"
+
+data:
+  batch_size: 1
+  path: null  # Set to .parquet or .jsonl path for task data

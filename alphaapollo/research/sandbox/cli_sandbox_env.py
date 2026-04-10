@@ -1,6 +1,11 @@
-"""Docker-based CLI sandbox environment for SWE-bench tasks.
+"""General-purpose Docker bash sandbox environment.
 
-CLISandboxEnv manages one long-lived Docker container per task instance.
+CLISandboxEnv spins up one long-lived Docker container per task instance
+and executes arbitrary bash commands inside it. It is not tied to any
+specific benchmark — any Docker image works. SWE-bench is the primary
+reference use-case, but the same class can drive custom benchmarks,
+CI tasks, or research experiments with any container image.
+
 Commands are executed via container.exec_run() with explicit cwd tracking
 to simulate a stateful shell session. FsDiff is computed via git.
 """
@@ -18,16 +23,56 @@ logger = logging.getLogger(__name__)
 
 
 class CLISandboxEnv(BaseEnv):
-    """Docker-based execution environment for SWE-bench tasks.
+    """General-purpose Docker bash sandbox for CLI benchmark tasks.
 
     One container is created at construction time and reused across all
     execute() calls within the task. The container is NOT automatically
     torn down — call close() explicitly or use as a context manager.
 
     Args:
-        image_name: Full Docker image name (e.g., 'swebench/sweb.eval.x86_64.astropy__astropy-1234:latest').
-        instance_id: SWE-bench instance ID used to name the container (e.g., 'astropy__astropy-1234').
+        image_name: Any Docker image name (e.g., 'ubuntu:22.04', 'node:20-slim',
+            'python:3.11-slim', or a custom benchmark image).
+        instance_id: Unique string used to name the container (e.g., a task ID or
+            any slug). Does not need to follow SWE-bench conventions.
         workdir: Initial working directory inside the container. Defaults to '/'.
+
+    General-Purpose Usage
+    ---------------------
+    CLISandboxEnv is not limited to SWE-bench. Any Docker image and any task can
+    be plugged in. Three common patterns:
+
+    **1. Custom docker_image** — swap the image for any environment you need::
+
+        env = CLISandboxEnv(image_name="ubuntu:22.04", instance_id="my-task-001")
+        result = env.execute("apt-get install -y jq && echo 'ready'")
+
+    **2. check_cmd evaluation** — pass a shell command string that exits 0 on success
+    as a lightweight alternative to subclassing ``check_solved()``::
+
+        # After running the agent, evaluate success with a one-liner:
+        check_result = env.execute("[ -f /workspace/solution.txt ] && grep -q 'PASS' /workspace/solution.txt")
+        solved = (check_result.exit_code == 0)
+
+    **3. Minimal "MyBench" snippet** — wrapping CLISandboxEnv for a custom benchmark
+    (no subclassing required)::
+
+        from alphaapollo.research.sandbox.cli_sandbox_env import CLISandboxEnv
+
+        task_description = "Install numpy and print its version."
+        docker_image = "python:3.11-slim"
+        check_cmd = "python3 -c 'import numpy; print(numpy.__version__)'"
+
+        with CLISandboxEnv(image_name=docker_image, instance_id="mybench-task-001") as env:
+            env.execute("pip install numpy -q")
+            check = env.execute(check_cmd)
+            solved = (check.exit_code == 0)
+            print("solved:", solved, "| output:", check.stdout.strip())
+
+    Out-of-scope
+    ------------
+    GUI / desktop environments (OSWorld-style VM or QEMU images) are **not supported**.
+    CLISandboxEnv is a bash-only sandbox: it communicates via exec_run() stdin/stdout
+    and has no display, VNC, or accessibility tree support.
     """
 
     def __init__(

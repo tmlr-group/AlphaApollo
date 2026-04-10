@@ -141,6 +141,7 @@ ckpts
 hf_ckpts
 
 results/
+tmp/
 
 AIME_24_3_models_GLM
 
