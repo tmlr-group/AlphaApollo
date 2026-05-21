@@ -1,0 +1,67 @@
+preprocess:
+  - module: alphaapollo.data_preprocess.prepare_evolving_data
+    args:
+      data_source: math-ai/aime24
+      local_dir: ./data
+
+entrypoint_module: alphaapollo.core.generation.evolving.evolving_main
+
+run:
+  tag: no_scalar_rm
+  dataset_name: aime24
+  file_name: test.parquet
+  data_root: ./data/math-ai/
+  policy_env_num: 1
+  verifier_env_num: 5  # odd to enable majority voting
+  test_times: 1
+
+env:
+  name: informal_math_evolving
+  group_n: 1
+  config:
+    informal_math_evolving:
+      evolving_round: 10
+      log_requests: false
+      python_code_timeout: 300
+      enable_verify: true
+      concurrency:
+        verifier_max_workers: 5
+        problem_max_workers: 8
+      nd_memory:
+        scored_history_length: 3
+      policy_env:
+        max_steps: 4
+        history_length: 4
+        memory_type: ndimensional
+        enable_python_code: true
+      verifier_env:
+        max_steps: 4
+        history_length: 4
+        memory_type: simple
+        enable_python_code: true
+
+vllm_config: &vllm_config
+  model_name: "Qwen/Qwen2.5-7B-Instruct"
+  base_url: "http://localhost:8000/v1"
+  api_key: "EMPTY"
+
+policy_model_cfg:
+  <<: *vllm_config
+  temperature: 0.7
+  max_tokens: 8192
+  system_prompt: ""
+
+verifier_cfg:
+  <<: *vllm_config
+  temperature: 0.4
+  max_tokens: 8192
+  system_prompt: ""
+
+# Scalar reward model. Disabled in this config.
+rm:
+  enabled: false
+  model_path: RLHFlow/ArmoRM-Llama3-8B-v0.1
+  dtype: bfloat16
+  max_length: 4096
+  weight: 0.3
+  actor_name: scalar_rm_worker

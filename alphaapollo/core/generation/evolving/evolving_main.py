@@ -31,6 +31,15 @@ from omegaconf import OmegaConf
 project_root = Path(__file__).resolve().parents[4]
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
+
+# Optional scalar RM hook (Q2). Imported lazily inside main() because Ray
+# actor creation has side effects.
+try:
+    from tools.rm_judge_hook import combine_score, normalize_rm_score
+except Exception:  # pragma: no cover
+    combine_score = None
+    normalize_rm_score = None
+
 from alphaapollo.core.environments.env_manager import InformalMathEvolvingEnvironmentManager
 from alphaapollo.core.environments.prompts.informal_math_evolving import (
     INFORMAL_MATH_TEMPLATE_WITH_HIS_FORCE_ANSWER,
@@ -799,10 +808,37 @@ def run_problem(problem_idx, current_problem, runtime):
             verifier_report = remove_tags_only(verifier_report,"report")
         else:
             verifier_report = remove_tags_only(final_verifier_actions[0],"report")
+
+        # ----- Optional scalar RM scoring (Q2) -----
+        # If a Ray-managed scalar RM actor is attached to the runtime, score
+        # the (question, policy_solution) pair and combine with the LLM-judge
+        # majority vote into a single value to drive NDimensionalMemory.
+        rm_actor = runtime.get("rm_actor_handle")
+        rm_weight = float(runtime.get("rm_weight", 0.3))
+        rm_score_value = None
+        if rm_actor is not None and combine_score is not None:
+            try:
+                import ray as _ray
+                rm_score_value = float(_ray.get(rm_actor.score.remote(
+                    prompt=current_problem.get("question", ""),
+                    completion=current_problem.get("policy_solution", ""),
+                )))
+            except Exception as e:
+                log.warning("RM scoring failed at round %s: %s", evolving_round, e)
+                rm_score_value = None
+        final_score = combine_score(float(majority_judgment), rm_score_value, weight=rm_weight) \
+            if combine_score is not None else float(majority_judgment)
+
+        # Annotate the verifier_aggregation step with RM diagnostics for case study.
+        if step_outputs and step_outputs[-1].get("role") == "verifier_aggregation":
+            step_outputs[-1]["rm_score"] = rm_score_value
+            step_outputs[-1]["rm_weight"] = rm_weight if rm_score_value is not None else None
+            step_outputs[-1]["combined_score"] = final_score
+
         solution_memory.store({
             "text_obs": [verifier_report],
             "action": [current_problem["policy_solution"]],
-            "score": [majority_judgment],
+            "score": [final_score],
         })
 
     elapsed = time.time() - start_time
@@ -939,6 +975,9 @@ def create_runtime_for_problem(
             "verifier_env_max_steps": verifier_env_max_steps if enable_verify else 0,
             "verifier_env_history_length": verifier_env_history_length if enable_verify else 0,
         },
+        "rm_actor_handle": cfg_bundle.get("rm_actor_handle"),
+        "rm_weight": float(cfg_bundle.get("rm_weight", 0.3)),
+        "rm_enabled": bool(cfg_bundle.get("rm_enabled", False)),
     }
 
 
@@ -1124,7 +1163,36 @@ def run(config: Optional[str] = None, DEBUG: bool = False, PROBLEM_IDX=None):
         log.info("===> Verifier orchestration disabled.")
 
     full_config = {k: v for k, v in OmegaConf.to_container(cfg_bundle["cfg"], resolve=True).items() if not k.endswith("_config")}
-    
+
+    # ---- Optional scalar RM actor (Q2) ----
+    rm_cfg = cfg_bundle.get("rm", {"enabled": False}) or {"enabled": False}
+    rm_actor_handle = None
+    if rm_cfg.get("enabled"):
+        import ray
+        from alphaapollo.core.generation.verl.workers.reward_model import ScalarRewardModel
+        if not ray.is_initialized():
+            ray.init(address="auto", ignore_reinit_error=True)
+        actor_name = rm_cfg.get("actor_name", "scalar_rm_worker")
+        try:
+            rm_actor_handle = ray.get_actor(actor_name)
+            log.info("===> Reusing existing scalar RM actor: %s", actor_name)
+        except Exception:
+            log.info("===> Launching scalar RM actor: %s (model=%s)", actor_name, rm_cfg.get("model_path"))
+            rm_actor_handle = ScalarRewardModel.options(
+                name=actor_name,
+                lifetime="detached",
+            ).remote(
+                model_path=rm_cfg.get("model_path"),
+                dtype=rm_cfg.get("dtype", "bfloat16"),
+                max_length=int(rm_cfg.get("max_length", 4096)),
+            )
+            log.info("===> RM health: %s", ray.get(rm_actor_handle.health.remote()))
+
+    # Make RM info reachable from cfg_bundle for the parallel path.
+    cfg_bundle["rm_actor_handle"] = rm_actor_handle
+    cfg_bundle["rm_weight"] = float(rm_cfg.get("weight", 0.3))
+    cfg_bundle["rm_enabled"] = bool(rm_cfg.get("enabled", False))
+
     runtime = {
         "full_config": full_config,
         "policy_env_num": policy_env_num,
@@ -1144,6 +1212,9 @@ def run(config: Optional[str] = None, DEBUG: bool = False, PROBLEM_IDX=None):
             "verifier_env_max_steps": verifier_env_max_steps if enable_verify else 0,
             "verifier_env_history_length": verifier_env_history_length if enable_verify else 0,
         },
+        "rm_actor_handle": rm_actor_handle,
+        "rm_weight": float(rm_cfg.get("weight", 0.3)),
+        "rm_enabled": bool(rm_cfg.get("enabled", False)),
     }
 
     overall_success_rates = []
@@ -1246,6 +1317,15 @@ def run(config: Optional[str] = None, DEBUG: bool = False, PROBLEM_IDX=None):
         run_summary['avg_success_rate'],
         run_summary['problems_solved'],
     )
+
+    # Tear down detached scalar RM actor if we launched one for this run.
+    if rm_actor_handle is not None:
+        try:
+            import ray
+            ray.kill(rm_actor_handle, no_restart=True)
+            log.info("===> Scalar RM actor terminated.")
+        except Exception as e:
+            log.warning("Failed to kill RM actor: %s", e)
 
 if __name__ == "__main__":
     fire.Fire(run)

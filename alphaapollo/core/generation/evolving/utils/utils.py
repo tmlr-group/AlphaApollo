@@ -279,6 +279,19 @@ def load_run_configuration(config_path: Optional[str]):
     else:
         branches = OmegaConf.to_container(branches_cfg, resolve=True) or []
 
+    # Optional scalar reward model (Q2). Absent / disabled by default.
+    rm_cfg_raw = cfg.get("rm", None)
+    if rm_cfg_raw is None:
+        rm_cfg = {"enabled": False}
+    else:
+        rm_cfg = OmegaConf.to_container(rm_cfg_raw, resolve=True) or {}
+        rm_cfg.setdefault("enabled", False)
+        rm_cfg.setdefault("model_path", "RLHFlow/ArmoRM-Llama3-8B-v0.1")
+        rm_cfg.setdefault("dtype", "bfloat16")
+        rm_cfg.setdefault("max_length", 4096)
+        rm_cfg.setdefault("weight", 0.3)
+        rm_cfg.setdefault("actor_name", "scalar_rm_worker")
+
     return {
         "config_path": config_path,
         "cfg": cfg,
@@ -299,6 +312,7 @@ def load_run_configuration(config_path: Optional[str]):
         "enable_verify": enable_verify,
         "scored_history_length": scored_history_length,
         "branches": branches,
+        "rm": rm_cfg,
     }
 
 
