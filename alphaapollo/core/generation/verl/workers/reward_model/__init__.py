@@ -13,5 +13,6 @@
 # limitations under the License.
 
 from .base import BasePPORewardModel
+from .scalar_rm import ScalarRewardModel, build_rm_input
 
-__all__ = ["BasePPORewardModel"]
+__all__ = ["BasePPORewardModel", "ScalarRewardModel", "build_rm_input"]
