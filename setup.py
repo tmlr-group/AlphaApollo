@@ -45,8 +45,11 @@ install_requires = [
     "pylatexenc",
     "ray[default]==2.47.1",
     "torchdata",
-    "tensordict<=0.6.2",
-    "transformers<=4.51.1",
+    # Aligned with requirements-verl.txt (verl 0.9 matrix). The old fork pins
+    # (tensordict<=0.6.2, transformers<=4.51.1) are mutually unsatisfiable with
+    # the installed verl-0.9 env (tensordict==0.10.0, transformers 4.57.x).
+    "tensordict>=0.10",
+    "transformers",
     "wandb",
     "packaging>=20.0",
     "qwen-vl-utils[decord]",
@@ -58,12 +61,11 @@ PRIME_REQUIRES = ["pyext"]
 GEO_REQUIRES = ["mathruler"]
 GPU_REQUIRES = ["liger-kernel", "flash-attn"]
 MATH_REQUIRES = ["math-verify"]
-VLLM_REQUIRES = ["tensordict<=0.6.2", "vllm==0.8.5"]
+VLLM_REQUIRES = ["tensordict>=0.10", "vllm>=0.8.5,<=0.12.0"]
 SGLANG_REQUIRES = [
-    "tensordict<=0.6.2",
+    "tensordict>=0.10",
     "sglang[srt,openai]==0.4.6.post5",
     "torch-memory-saver>=0.0.5",
-    "torch==2.6.0",
 ]
 
 RESEARCH_REQUIRES = [
