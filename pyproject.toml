@@ -17,6 +17,7 @@ version = "3.0.0"
 description = "AlphaApollo: multi-turn environment-driven RL training framework"
 license = {file = "LICENSE"}
 readme = {file = "README.md", content-type = "text/markdown"}
+authors = [{name = "AlphaApollo maintainers"}]
 requires-python = ">=3.8"
 # NOTE: verl is intentionally NOT a PyPI dependency here.
 # verl is installed editable from the pinned submodule BEFORE this package:
@@ -26,6 +27,9 @@ requires-python = ">=3.8"
 # migration exists to eliminate). See INSTALL.md for the required install order.
 dependencies = [
 ]
+
+[project.urls]
+Homepage = "https://github.com/tmlr-group/AlphaApollo"
 
 [project.scripts]
 alphaapollo-context = "alphaapollo.research.context.cli:main"
