@@ -18,8 +18,13 @@ description = "AlphaApollo: multi-turn environment-driven RL training framework"
 license = {file = "LICENSE"}
 readme = {file = "README.md", content-type = "text/markdown"}
 requires-python = ">=3.8"
+# NOTE: verl is intentionally NOT a PyPI dependency here.
+# verl is installed editable from the pinned submodule BEFORE this package:
+#   pip install -e third_party/verl --no-deps
+# Listing a bare "verl" here would let `pip install -e .` silently pull the
+# unrelated public verl package from PyPI (the fork-vs-submodule confusion this
+# migration exists to eliminate). See INSTALL.md for the required install order.
 dependencies = [
-    "verl",
 ]
 
 [project.scripts]

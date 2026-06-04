@@ -20,7 +20,11 @@ from setuptools import find_packages, setup
 __version__ = "3.0.0"
 
 install_requires = [
-    "verl",
+    # NOTE: verl is intentionally NOT listed here. It is installed editable from
+    # the pinned submodule BEFORE this package:
+    #   pip install -e third_party/verl --no-deps
+    # A bare "verl" entry would let pip silently pull the unrelated public verl
+    # package from PyPI. See INSTALL.md.
     "setuptools",
     "accelerate",
     "codetiming",
