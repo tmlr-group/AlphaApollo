@@ -25,8 +25,48 @@ requires-python = ">=3.8"
 # Listing a bare "verl" here would let `pip install -e .` silently pull the
 # unrelated public verl package from PyPI (the fork-vs-submodule confusion this
 # migration exists to eliminate). See INSTALL.md for the required install order.
+#
+# This [project] table is authoritative under PEP 621/PEP 517. The dependency
+# set and extras below are the real install requirements; setup.py no longer
+# declares them (its install_requires/extras_require would be silently ignored).
 dependencies = [
+    "accelerate",
+    "codetiming",
+    "colorlog",
+    "datasets",
+    "dill",
+    "fire",
+    "gym",
+    "gymnasium",
+    "hydra-core",
+    "multiprocess==0.70.16",
+    "numpy",
+    "packaging>=20.0",
+    "pandas",
+    "peft==0.15.2",
+    "psutil",
+    "pyarrow>=19.0.0",
+    "pybind11",
+    "pylatexenc",
+    "qwen-vl-utils[decord]",
+    "ray[default]==2.47.1",
+    "rdkit",
+    # Aligned with requirements-verl.txt (verl 0.9 matrix).
+    "tensordict>=0.10",
+    "torchdata",
+    "transformers",
+    "wandb",
 ]
+
+[project.optional-dependencies]
+test = ["pytest", "pre-commit", "py-spy"]
+prime = ["pyext"]
+geo = ["mathruler"]
+gpu = ["liger-kernel", "flash-attn"]
+math = ["math-verify"]
+vllm = ["tensordict>=0.10", "vllm>=0.8.5,<=0.12.0"]
+sglang = ["tensordict>=0.10", "sglang[srt,openai]==0.4.6.post5", "torch-memory-saver>=0.0.5"]
+research = ["swebench", "terminal-bench", "docker>=7.0.0", "pyyaml>=6.0"]
 
 [project.urls]
 Homepage = "https://github.com/tmlr-group/AlphaApollo"
