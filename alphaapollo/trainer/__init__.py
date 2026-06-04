@@ -19,5 +19,6 @@ AlphaApolloRayPPOTrainer is re-exported by trainer.py in Plan 02; this barrel
 intentionally does NOT forward-import it so wave-1 modules import cleanly.
 """
 
-from alphaapollo.trainer import algos
+from alphaapollo.trainer import algos, metrics
 from alphaapollo.trainer.algos import apply_invalid_action_penalty
+from alphaapollo.trainer.metrics import compute_episode_metrics
