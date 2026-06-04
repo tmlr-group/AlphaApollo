@@ -51,7 +51,10 @@ if [[ -z "${SMOKE_MODEL_PATH:-}" ]]; then
     SEARCH_ROOTS=(
         "${HOME}/.cache/huggingface/hub"
         "/data1"
+        "/data1/tangyu/models"
+        "/data1/xiao"
         "/home/xiaofeng"
+        "/home/xiaofeng/models"
     )
 
     FOUND=""
@@ -88,6 +91,21 @@ echo "[smoke] SMOKE_TRAIN_FILES=${SMOKE_TRAIN_FILES}"
 echo "[smoke] SMOKE_VAL_FILES=${SMOKE_VAL_FILES}"
 
 # ---------------------------------------------------------------------------
+# GPU selection: prefer GPUs with most free memory (≥20 GB each)
+# ---------------------------------------------------------------------------
+if [[ -z "${CUDA_VISIBLE_DEVICES:-}" ]]; then
+    # Auto-select 2 GPUs with sufficient free memory
+    AVAILABLE_GPUS=$(nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits 2>/dev/null \
+        | awk -F', ' '$2 >= 20000 {print $1}' | head -2 | paste -sd ',')
+    if [[ -n "${AVAILABLE_GPUS}" ]]; then
+        export CUDA_VISIBLE_DEVICES="${AVAILABLE_GPUS}"
+        echo "[smoke] Auto-selected GPUs: ${CUDA_VISIBLE_DEVICES}"
+    else
+        echo "[smoke] WARNING: Could not auto-select free GPUs; using default GPU assignment."
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # 4. Launch the PARENT verl-native trainer
 #    NOT the AlphaApollo task_runner or subclass trainer entry (D-01: parent fit() this phase)
 # ---------------------------------------------------------------------------
@@ -97,8 +115,42 @@ echo "[smoke] Launching verl.trainer.main_ppo with smoke config..."
 echo "[smoke] Log: ${LOG_FILE}"
 echo ""
 
+# Note on config strategy:
+# We use verl's own ppo_trainer config as base (--config-path config --config-name ppo_trainer)
+# and pass all AlphaApollo smoke overrides as Hydra CLI overrides.
+# This avoids Hydra search-path issues with defaults inheritance across two config directories.
+# ppo_trainer_smoke.yaml documents the intended override set; this script enacts it.
 python -m verl.trainer.main_ppo \
-    --config-path "${CONFIG_PATH}" \
-    --config-name ppo_trainer_smoke \
     "actor_rollout_ref.model.path=${SMOKE_MODEL_PATH}" \
+    "actor_rollout_ref.rollout.name=vllm" \
+    "actor_rollout_ref.rollout.n=1" \
+    "actor_rollout_ref.rollout.tensor_model_parallel_size=1" \
+    "actor_rollout_ref.rollout.multi_turn.enable=false" \
+    "actor_rollout_ref.rollout.max_num_batched_tokens=4096" \
+    "actor_rollout_ref.rollout.max_num_seqs=256" \
+    "actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=4" \
+    "actor_rollout_ref.rollout.gpu_memory_utilization=0.2" \
+    "actor_rollout_ref.rollout.enforce_eager=true" \
+    "actor_rollout_ref.actor.use_dynamic_bsz=false" \
+    "actor_rollout_ref.actor.ppo_mini_batch_size=8" \
+    "actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=4" \
+    "algorithm.adv_estimator=grpo" \
+    "trainer.total_training_steps=2" \
+    "trainer.n_gpus_per_node=2" \
+    "trainer.nnodes=1" \
+    "trainer.balance_batch=true" \
+    "trainer.logger=[console]" \
+    "trainer.project_name=aa_smoke" \
+    "trainer.experiment_name=phase2_wiring" \
+    "trainer.save_freq=-1" \
+    "trainer.test_freq=-1" \
+    "trainer.val_before_train=false" \
+    "data.train_files=${SMOKE_TRAIN_FILES}" \
+    "data.val_files=${SMOKE_VAL_FILES}" \
+    "data.train_batch_size=8" \
+    "data.max_prompt_length=512" \
+    "data.max_response_length=256" \
+    "+alphaapollo.multi_turn=false" \
+    "+alphaapollo.use_invalid_action_penalty=false" \
+    "+alphaapollo.normalize_by_length=false" \
     2>&1 | tee "${LOG_FILE}"

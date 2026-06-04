@@ -47,16 +47,20 @@ actor_rollout_ref:
     # Smaller batches for fast 2-step run
     max_num_batched_tokens: 4096
     max_num_seqs: 256
+    log_prob_micro_batch_size_per_gpu: 4
+    # Increase GPU memory utilization from default 0.5 to fit on available GPUs
+    gpu_memory_utilization: 0.7
 
   actor:
     # No dynamic batch-size scaling for the 2-step proof
     use_dynamic_bsz: false
+    # ppo_mini_batch_size must be <= train_batch_size (8)
+    ppo_mini_batch_size: 8
     ppo_micro_batch_size_per_gpu: 4
 
 algorithm:
   adv_estimator: grpo
-  filter_groups:
-    enable: false
+  # filter_groups defaults to null (disabled) in verl 0.9 AlgoConfig — no override needed
 
 trainer:
   # D-04: 2-step proof bar
