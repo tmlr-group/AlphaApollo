@@ -1,0 +1,8 @@
+# Pinned verl 0.9 dependency matrix for the AlphaApollo migration.
+# These versions are ALREADY installed in the `verl` conda env (the source of truth, D-01).
+# This file is a declaration/record only — do NOT run a separate install of these.
+# verl itself is installed editable from the submodule (see requirements / Plan 02): pip install -e third_party/verl --no-deps
+tensordict==0.10.0
+vllm>=0.8.5,<=0.12.0
+# transformers version follows vllm's pin (env: 4.57.6). Do not pin tighter than vllm requires.
+transformers
