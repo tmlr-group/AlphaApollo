@@ -15,6 +15,7 @@ test_data_source='HuggingFaceH4/MATH-500'
 train_batch_size=8
 val_batch_size=128
 group_size=8
+num_cpus_per_env_worker=0.1   # WR-02: was used at env.resources_per_worker.num_cpus but undefined
 
 export CUDA_VISIBLE_DEVICES=0,1
 export HF_DATASETS_CACHE=$HOME/.cache/datasets
