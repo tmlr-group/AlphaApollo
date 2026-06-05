@@ -26,7 +26,6 @@ from verl.models.transformers.qwen2_vl import get_rope_index
 from alphaapollo.core.generation.multi_turn_rollout.utils import filter_group_data, process_image, to_list_of_dict, torch_to_numpy
 from alphaapollo.core.environments import EnvironmentManagerBase
 from typing import Any, List, Dict
-from verl.protocol import pad_dataproto_to_divisor, unpad_dataproto
 from verl.utils.ray_utils import get_event_loop
 
 
@@ -144,17 +143,15 @@ class AsyncTrajectoryMixin:
         )
 
     async def _generate_batch_async(self, batch_prompt_ids: list[list[int]], sampling_params):
-        """整步批量并发生成（替代旧 actor_rollout_wg.generate_sequences(batch)）。"""
+        """整步批量并发生成（D-02 seam: async per-turn generation via LLMServerClient）。"""
         tasks = [self._generate_one(pids, sampling_params) for pids in batch_prompt_ids]
         return await asyncio.gather(*tasks)   # List[TokenOutput]
 
     def generate_step(self, batch: DataProto, validate: bool = False) -> DataProto:
         """同步入口（从同步 multi_turn_loop 调用），内部跑异步并发。
 
-        替代 rollout_loop.py 的:
-            batch_input_padded, pad = pad_dataproto_to_divisor(batch_input, wg.world_size)
-            batch_output = wg.generate_sequences(batch_input_padded)
-            batch_output = unpad_dataproto(batch_output, pad)
+        D-02 seam swap: reads raw_prompt_ids from non_tensor_batch, drives async LLMServerClient.
+        读取 batch.non_tensor_batch["raw_prompt_ids"] 并发调 LLMServerClient.generate。
         """
         sampling_params = _build_sampling_params(self.config, meta_info=getattr(batch, "meta_info", None))
         batch_prompt_ids = [list(ids) for ids in batch.non_tensor_batch["raw_prompt_ids"]]
@@ -431,9 +428,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
 
     def vanilla_multi_turn_loop(
             self,
-            gen_batch: DataProto, 
-            actor_rollout_wg, 
+            gen_batch: DataProto,
             envs: EnvironmentManagerBase,
+            actor_rollout_wg=None,
             ) -> DataProto:
         """
         Collects trajectories through parallel agent-environment agent_loop.
@@ -482,29 +479,15 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
 
             batch = self.preprocess_batch(gen_batch=gen_batch, obs=obs)
 
-            batch_keys_to_pop = ["input_ids", "attention_mask", "position_ids"]
-            non_tensor_batch_keys_to_pop = ["raw_prompt_ids"]
-            if "multi_modal_data" in batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("multi_modal_data")
-            if "raw_prompt" in batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("raw_prompt")
-            if "tools_kwargs" in batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("tools_kwargs")
-            batch_input = batch.pop(
-                batch_keys=batch_keys_to_pop,
-                non_tensor_batch_keys=non_tensor_batch_keys_to_pop,
-            )
-
-            batch_input.meta_info = gen_batch.meta_info
-
-            # pad to be divisible by dp_size
-            batch_input_padded, pad_size = pad_dataproto_to_divisor(batch_input, actor_rollout_wg.world_size)
-            batch_output_padded = actor_rollout_wg.generate_sequences(batch_input_padded)
-            # # unpad
-            batch_output = unpad_dataproto(batch_output_padded, pad_size=pad_size)
-
+            # D-04: uid/traj_uid/data_source must be on batch BEFORE generate_step reads them
             batch.non_tensor_batch['uid'] = uid_batch
             batch.non_tensor_batch['traj_uid'] = traj_uid
+            # D-04: raw_prompt_ids stays in non_tensor_batch (not popped) so generate_step can read it
+            batch_input = batch          # raw_prompt_ids/uid/traj_uid/data_source stay in non_tensor_batch
+            batch_input.meta_info = gen_batch.meta_info
+
+            # D-02: replace pad→generate_sequences→unpad with single async LLMServerClient call
+            batch_output = self.generate_step(batch_input)
 
             batch = batch.union(batch_output)
             
@@ -584,9 +567,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
     
     def dynamic_multi_turn_loop(
             self,
-            gen_batch: DataProto, 
-            actor_rollout_wg, 
+            gen_batch: DataProto,
             envs: EnvironmentManagerBase,
+            actor_rollout_wg=None,
             ) -> DataProto:
         """
         Conduct dynamic rollouts until a target batch size is met. 
@@ -652,9 +635,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
 
     def multi_turn_loop(
             self,
-            gen_batch: DataProto, 
-            actor_rollout_wg, 
+            gen_batch: DataProto,
             envs: EnvironmentManagerBase,
+            actor_rollout_wg=None,
             is_train: bool = True,
             ) -> DataProto:
         """
