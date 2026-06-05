@@ -95,7 +95,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                 batch.non_tensor_batch["uid"] = np.array(
                     [str(__import__("uuid").uuid4()) for _ in range(len(batch.batch))], dtype=object
                 )                                                     # [MINE] prompt uid，GRPO 分组靠它
-                gen_batch = self._get_gen_batch(batch)                # [PRIV]
+                gen_batch = self._get_env_gen_batch(batch)            # [MINE] env-driven (sizes batch)
                 is_last_step = self.global_steps >= self.total_training_steps   # [PRIV] 属性
 
                 with marked_timer("step", timing_raw):
@@ -188,6 +188,27 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                     pprint(f"Final validation metrics: {last_val_metrics}")
                     return
 
+    # ------------------------------------------------------ _get_env_gen_batch
+    def _get_env_gen_batch(self, batch: DataProto) -> DataProto:      # [MINE]
+        """Build the gen_batch for the env-driven rollout (verl 0.9 contract).
+
+        verl 0.9 moved tokenization into the rollout/AgentLoop, so RLHFDataset yields
+        raw_prompt + a placeholder `dummy_tensor` instead of input_ids. The base
+        `_get_gen_batch()` pops zero tensor keys, leaving `gen_batch.batch` empty/None —
+        but the AlphaApollo rollout sizes the batch with `len(gen_batch.batch)`
+        (multi_turn_rollout/rollout_loop.py:450). So we pop the sizing tensor
+        (`dummy_tensor`) into gen_batch and carry every non-reward non_tensor key
+        (env_kwargs, raw_prompt, ...) the env reset / rollout need, re-attaching the
+        reward keys afterwards (same key policy as the base helper).
+        """
+        reward_keys = {"data_source", "reward_model", "extra_info", "uid"} & set(batch.non_tensor_batch.keys())
+        non_tensor_pop = list(set(batch.non_tensor_batch.keys()) - reward_keys)
+        batch_pop = ["dummy_tensor"] if "dummy_tensor" in batch.batch.keys() else list(batch.batch.keys())
+        gen_batch = batch.pop(batch_keys=batch_pop, non_tensor_batch_keys=non_tensor_pop)
+        # re-attach reward keys (data_source/reward_model/extra_info/uid) for scoring/grouping
+        gen_batch.non_tensor_batch.update(batch.non_tensor_batch)
+        return gen_batch
+
     # ------------------------------------------------------------------ _validate
     def _validate(self, merged: bool = False):                        # [MINE] override
         """Validate on val_envs using multi_turn_loop (is_train=False).
@@ -240,10 +261,10 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                 sample_inputs.append(str(rp) if rp is not None else "")
 
             # Build test_gen_batch exactly as fit() does (verl 0.9 env-driven contract):
-            # _get_gen_batch pops by non_tensor keys and never reads input_ids/dummy_tensor,
-            # so it works whether or not the dataset pre-tokenized. The fork's manual
+            # _get_env_gen_batch pops the dummy_tensor for sizing + env_kwargs/raw_prompt,
+            # so multi_turn_loop's len(gen_batch.batch) works. The fork's manual
             # batch.pop(["input_ids", ...]) assumed verl 0.3's tokenizing dataset (D-08 drift).
-            test_gen_batch = self._get_gen_batch(test_batch)         # [PUB]
+            test_gen_batch = self._get_env_gen_batch(test_batch)     # [MINE]
 
             # meta_info: Phase-3 D-03 validate=True sampling branch (fork verbatim + global_steps)
             test_gen_batch.meta_info = {
