@@ -3,7 +3,8 @@
 # sft_*/evo_*/test_* + main_generation + model_merger (Phase 6).
 set -x
 ENGINE=${1:-vllm}
-export VLLM_ATTENTION_BACKEND=XFORMERS
+# vLLM 0.12 dropped XFORMERS; use FLASH_ATTN.
+export VLLM_ATTENTION_BACKEND=FLASH_ATTN
 
 export no_proxy=localhost,127.0.0.1
 export NO_PROXY=localhost,127.0.0.1
@@ -74,11 +75,11 @@ python3 -m alphaapollo.trainer.main_ppo \
     env.history_length=4 \
     env.rollout.n=$group_size \
     env.resources_per_worker.num_cpus=$num_cpus_per_env_worker \
-    env.informal_math.memory_type=simple \
-    env.informal_math.log_requests=false \
-    env.informal_math.python_code_timeout=30 \
-    env.informal_math.enable_python_code=false \
-    env.informal_math.enable_local_rag=false \
+    env.informal_math_training.memory_type=simple \
+    env.informal_math_training.log_requests=false \
+    env.informal_math_training.python_code_timeout=30 \
+    env.informal_math_training.enable_python_code=false \
+    env.informal_math_training.enable_local_rag=false \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.project_name=$project_name \

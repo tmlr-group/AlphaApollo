@@ -60,10 +60,15 @@ export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-6,7}"
 # Derive the visible-device count so n_gpus_per_node always matches the pin.
 N_GPUS_PER_NODE="$(awk -F',' '{print NF}' <<<"${CUDA_VISIBLE_DEVICES}")"
 
+# Dataset under $HOME/data/<source>/ — gsm8k is the local Phase-2 smoke asset.
+data_source="${data_source:-gsm8k}"
+test_data_source="${test_data_source:-gsm8k}"
+
 # ---------------------------------------------------------------------------
 # vLLM / proxy settings (mirror run_rl_informal_math_no_tool.sh)
 # ---------------------------------------------------------------------------
-export VLLM_ATTENTION_BACKEND=XFORMERS
+# vLLM 0.12 dropped XFORMERS; use FLASH_ATTN (model loads with Flash-Attention 2).
+export VLLM_ATTENTION_BACKEND=FLASH_ATTN
 export no_proxy=localhost,127.0.0.1
 export NO_PROXY=localhost,127.0.0.1
 
@@ -79,6 +84,8 @@ python3 -m alphaapollo.trainer.main_ppo \
     "trainer.logger=['console']" \
     trainer.n_gpus_per_node="${N_GPUS_PER_NODE}" \
     trainer.nnodes=1 \
+    data.train_files=$HOME/data/$data_source/train.parquet \
+    data.val_files=$HOME/data/$test_data_source/test.parquet \
     data.train_batch_size=4 \
     data.val_batch_size=4 \
     data.max_prompt_length=4096 \
@@ -90,17 +97,20 @@ python3 -m alphaapollo.trainer.main_ppo \
     env.max_steps=4 \
     env.history_length=4 \
     env.resources_per_worker.num_cpus=0.1 \
-    env.informal_math.memory_type=simple \
-    env.informal_math.log_requests=false \
-    env.informal_math.python_code_timeout=30 \
-    env.informal_math.enable_python_code=false \
-    env.informal_math.enable_local_rag=false \
+    env.informal_math_training.memory_type=simple \
+    env.informal_math_training.log_requests=false \
+    env.informal_math_training.python_code_timeout=30 \
+    env.informal_math_training.enable_python_code=false \
+    env.informal_math_training.enable_local_rag=false \
+    actor_rollout_ref.model.path="${AA_MODEL_PATH}" \
     actor_rollout_ref.rollout.n=1 \
     actor_rollout_ref.rollout.name=vllm \
     actor_rollout_ref.rollout.tensor_model_parallel_size=1 \
     actor_rollout_ref.rollout.gpu_memory_utilization=0.5 \
     actor_rollout_ref.rollout.enable_chunked_prefill=False \
     actor_rollout_ref.rollout.enforce_eager=False \
+    actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=2 \
+    actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=2 \
     actor_rollout_ref.actor.ppo_mini_batch_size=4 \
     actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=2 \
     actor_rollout_ref.actor.use_dynamic_bsz=false \
