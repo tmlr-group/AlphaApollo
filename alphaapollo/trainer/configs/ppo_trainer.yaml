@@ -9,12 +9,15 @@
 # other verl dataclass namespace — omega_conf_to_dataclass strict mode raises
 # ConfigKeyError on unknown keys in those namespaces. (D-05)
 #
-# D-06: mirrors ppo_trainer_smoke.yaml defaults resolution (defaults: [ppo_trainer, _self_])
+# W: This is a STANDALONE config (no defaults inheritance from verl's base ppo_trainer.yaml)
+# because alphaapollo.trainer.main_ppo has config_path="configs" pointing only to this dir,
+# and defaults: [ppo_trainer] would resolve to itself (circular). The config is complete
+# for the --cfg job structural gate; live training merges verl's base via run_ppo internals.
+#
 # D-04: adds full env.* block that make_envs reads (env_name, rollout.n, resources_per_worker,
 #       seed, informal_math.*)
 
 defaults:
-  - ppo_trainer
   - _self_
 
 # ---------------------------------------------------------------------------
