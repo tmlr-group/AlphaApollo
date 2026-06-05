@@ -348,7 +348,10 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         Returns:
             DataProto: Contains processed batch data with preserved metadata
         """
-        batch_size = len(gen_batch.batch['input_ids'])
+        # verl 0.9 no longer tokenizes input_ids into the dataset batch (raw_prompt +
+        # dummy_tensor only); size from the batch itself. per-sample prompts are built
+        # from non_tensor raw_prompt + obs in preprocess_single_sample below.
+        batch_size = len(gen_batch.batch)
         processed_samples = []
         
         # Process each sample in parallel
@@ -489,6 +492,14 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             # D-02: replace pad→generate_sequences→unpad with single async LLMServerClient call
             batch_output = self.generate_step(batch_input)
 
+            # generate_step (assemble_step_dataproto) rebuilds the canonical left-padded
+            # prompt tensors, so they overlap the pre-generation copies preprocess_batch
+            # produced. verl 0.9 union asserts overlapping keys are equal, so drop the
+            # pre-generation copies and let the generation output win (this is the
+            # pad→generate_sequences→unpad replacement — the generation output is canonical).
+            for _k in ("input_ids", "attention_mask", "position_ids"):
+                if _k in batch.batch.keys():
+                    batch.batch.pop(_k)
             batch = batch.union(batch_output)
             
             text_actions = self.tokenizer.batch_decode(batch.batch['responses'], skip_special_tokens=True)
