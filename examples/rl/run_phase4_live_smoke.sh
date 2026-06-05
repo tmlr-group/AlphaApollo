@@ -27,8 +27,11 @@
 #        export AA_VAL_FILES=/path/to/informal_math_or_gsm8k/val.parquet
 #      These are the same local cached assets used in the Phase-2 smoke
 #      (see .planning/phases/02-trainer-extension-skeleton/SMOKE-PROOF.md).
-#   2. Run: bash examples/rl/run_phase4_live_smoke.sh
-#   3. Any extra Hydra overrides can be appended: bash ... key=val
+#   2. (Optional) Pick which physical GPUs to use — defaults to cards 6,7:
+#        export CUDA_VISIBLE_DEVICES=6,7
+#      trainer.n_gpus_per_node is auto-derived from the count of visible cards.
+#   3. Run: bash examples/rl/run_phase4_live_smoke.sh
+#   4. Any extra Hydra overrides can be appended: bash ... key=val
 #
 # RESULT: Record the _validate() metrics dict (proves non-empty, no error)
 #   and paste it as the resume-signal for the Plan-04 Task-2 checkpoint.
@@ -49,6 +52,15 @@ export AA_TRAIN_FILES
 export AA_VAL_FILES
 
 # ---------------------------------------------------------------------------
+# GPU selection — pin to specific physical cards. Default 6,7 (two cards);
+# override by exporting CUDA_VISIBLE_DEVICES before launch. n_gpus_per_node
+# below must match the COUNT of visible devices.
+# ---------------------------------------------------------------------------
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-6,7}"
+# Derive the visible-device count so n_gpus_per_node always matches the pin.
+N_GPUS_PER_NODE="$(awk -F',' '{print NF}' <<<"${CUDA_VISIBLE_DEVICES}")"
+
+# ---------------------------------------------------------------------------
 # vLLM / proxy settings (mirror run_rl_informal_math_no_tool.sh)
 # ---------------------------------------------------------------------------
 export VLLM_ATTENTION_BACKEND=XFORMERS
@@ -65,7 +77,7 @@ python3 -m alphaapollo.trainer.main_ppo \
     trainer.save_freq=-1 \
     trainer.test_freq=-1 \
     "trainer.logger=['console']" \
-    trainer.n_gpus_per_node=8 \
+    trainer.n_gpus_per_node="${N_GPUS_PER_NODE}" \
     trainer.nnodes=1 \
     data.train_batch_size=4 \
     data.val_batch_size=4 \
