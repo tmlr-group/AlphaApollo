@@ -226,26 +226,24 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
             if self.config.reward_model.enable and test_batch[0].non_tensor_batch.get("reward_model", {}).get("style") == "model":
                 return {}
 
-            # Store original inputs (fork verbatim)
-            input_ids = test_batch.batch["input_ids"]
-            input_texts = [self.tokenizer.decode(ids, skip_special_tokens=True) for ids in input_ids]
-            sample_inputs.extend(input_texts)
+            # prompt uid — GRPO grouping relies on it; mirror fit() (verl 0.9 contract)
+            if "uid" not in test_batch.non_tensor_batch:
+                test_batch.non_tensor_batch["uid"] = np.array(
+                    [str(__import__("uuid").uuid4()) for _ in range(len(test_batch.batch))], dtype=object
+                )
 
-            # Build test_gen_batch — pop keys the gen worker needs (fork verbatim)
-            batch_keys_to_pop = ["input_ids", "attention_mask", "position_ids"]
-            non_tensor_batch_keys_to_pop = ["raw_prompt_ids", "data_source"]
-            if "multi_modal_data" in test_batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("multi_modal_data")
-            if "raw_prompt" in test_batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("raw_prompt")
-            if "tools_kwargs" in test_batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("tools_kwargs")
-            if "env_kwargs" in test_batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("env_kwargs")
-            test_gen_batch = test_batch.pop(                          # [PUB]
-                batch_keys=batch_keys_to_pop,
-                non_tensor_batch_keys=non_tensor_batch_keys_to_pop,
-            )
+            # Store original inputs for the val-generation table. verl 0.9 moved
+            # tokenization into the rollout/AgentLoop, so the dataset yields raw_prompt
+            # (non_tensor) instead of input_ids in batch — derive input text from raw_prompt.
+            for item in test_batch:
+                rp = item.non_tensor_batch.get("raw_prompt", None)
+                sample_inputs.append(str(rp) if rp is not None else "")
+
+            # Build test_gen_batch exactly as fit() does (verl 0.9 env-driven contract):
+            # _get_gen_batch pops by non_tensor keys and never reads input_ids/dummy_tensor,
+            # so it works whether or not the dataset pre-tokenized. The fork's manual
+            # batch.pop(["input_ids", ...]) assumed verl 0.3's tokenizing dataset (D-08 drift).
+            test_gen_batch = self._get_gen_batch(test_batch)         # [PUB]
 
             # meta_info: Phase-3 D-03 validate=True sampling branch (fork verbatim + global_steps)
             test_gen_batch.meta_info = {
