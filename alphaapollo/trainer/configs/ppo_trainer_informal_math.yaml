@@ -9,15 +9,27 @@
 # other verl dataclass namespace — omega_conf_to_dataclass strict mode raises
 # ConfigKeyError on unknown keys in those namespaces. (D-05)
 #
-# W: This is a STANDALONE config (no defaults inheritance from verl's base ppo_trainer.yaml)
-# because alphaapollo.trainer.main_ppo has config_path="configs" pointing only to this dir,
-# and defaults: [ppo_trainer] would resolve to itself (circular). The config is complete
-# for the --cfg job structural gate; live training merges verl's base via run_ppo internals.
+# W: This file is named ppo_trainer_informal_math.yaml (NOT ppo_trainer.yaml) so the
+# defaults entry `- ppo_trainer` resolves to VERL'S BASE config (pulled in via the
+# hydra.searchpath pkg:// reference below) instead of colliding with itself. Inheriting
+# verl's base is mandatory: a standalone overlay omits the full rollout/actor/ref/critic/
+# fsdp/optim struct, so a real run dies at the first unknown key (e.g.
+# actor_rollout_ref.rollout.gpu_memory_utilization "not in struct"). The Phase-2 smoke
+# masked this by running verl's own main; the AlphaApollo entry path needs real inheritance.
+# alphaapollo.* and env.* are added by _self_ as NEW top-level keys (allowed — they are
+# never fed to a verl dataclass; only make_envs / the trainer read them directly).
 #
 # D-04: adds full env.* block that make_envs reads (env_name, rollout.n, resources_per_worker,
 #       seed, informal_math.*)
 
+# Put verl's installed config package on Hydra's search path so `- ppo_trainer` below
+# resolves to verl/trainer/config/ppo_trainer.yaml (and its nested group defaults).
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
 defaults:
+  - ppo_trainer
   - _self_
 
 # ---------------------------------------------------------------------------
@@ -46,7 +58,19 @@ env:
     n: 8                    # GRPO grouping in env layer (NOT verl rollout.n, which stays 1)
   resources_per_worker:
     num_cpus: 0.1
+  # NOTE: two sub-blocks are required (matches examples/configs/generation_api.yaml):
+  #   - env.informal_math           → read by the manager for memory_type
+  #     (env_manager.py:286/288/293/296/316)
+  #   - env.informal_math_training  → read by the env builder, passed per-env to
+  #     InformalMathTrainingEnv (informal_math_training/envs.py:56)
+  # Keep both in sync.
   informal_math:
+    memory_type: simple
+    log_requests: false
+    python_code_timeout: 30
+    enable_python_code: false   # no-tool target (D-03)
+    enable_local_rag: false
+  informal_math_training:
     memory_type: simple
     log_requests: false
     python_code_timeout: 30
@@ -83,6 +107,13 @@ actor_rollout_ref:
 
 algorithm:
   adv_estimator: grpo
+  # verl AlgoConfig.filter_groups defaults to None; the AlphaApollo rollout loop
+  # reads algorithm.filter_groups.enable / .max_num_gen_batches
+  # (multi_turn_rollout/rollout_loop.py:598,659), so it must be populated (matches
+  # ref/poc-scaffold/ppo_trainer.yaml). FilterGroupsConfig is a real verl 0.9 field.
+  filter_groups:
+    enable: false
+    max_num_gen_batches: 10
 
 data:
   # Parametrized — bound at launch; no hardcoded user path committed (T-04-01)

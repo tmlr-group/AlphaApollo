@@ -38,7 +38,7 @@ def main_entry(config):
     All heavy imports are inside this function so the module stays import-safe.
 
     Args:
-        config: Hydra OmegaConf config loaded from alphaapollo/trainer/configs/ppo_trainer.yaml.
+        config: Hydra OmegaConf config loaded from alphaapollo/trainer/configs/ppo_trainer_informal_math.yaml.
     """
     import ray
     from verl.trainer.main_ppo import run_ppo
@@ -48,7 +48,7 @@ def main_entry(config):
     run_ppo(config, task_runner_class=runner_cls)
 
 
-@hydra.main(config_path="configs", config_name="ppo_trainer", version_base=None)
+@hydra.main(config_path="configs", config_name="ppo_trainer_informal_math", version_base=None)
 def main(config):
     main_entry(config)
 
