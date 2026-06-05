@@ -38,6 +38,7 @@ import torch
 from omegaconf import OmegaConf
 
 from verl import DataProto                                            # [PUB]
+from verl.protocol import pad_dataproto_to_divisor                    # [PUB] 变长 batch 补齐
 from verl.trainer.ppo.ray_trainer import (                           # [PUB] 模块级公开面
     RayPPOTrainer,
     compute_advantage,        # ← 原生 advantage，本骨架的关键简化：不自带
@@ -113,10 +114,24 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                     # ---- 以下全是逐行无关语义，调 verl 原生/私有，零定制 ----
                     if "response_mask" not in batch.batch:
                         batch.batch["response_mask"] = compute_response_mask(batch)   # [PUB]
+
+                    # [MINE] 每step一行 → 变长行数；verl 的 dp dispatch 按 dp_size chunk、
+                    # update_actor 按 ppo_mini_batch_size 切，都要求整除。补到
+                    # ppo_mini_batch_size 的整数倍（其本身是 dp_size 的整数倍），
+                    # 并把 padding 行的 response_mask 置 0（不贡献 loss/advantage）。
+                    _pad_divisor = self.config.actor_rollout_ref.actor.ppo_mini_batch_size
+                    batch, _pad_size = pad_dataproto_to_divisor(batch, _pad_divisor)   # [PUB]
+                    if _pad_size > 0:
+                        batch.batch["response_mask"][-_pad_size:] = 0
+
                     if self.config.trainer.balance_batch:
                         self._balance_batch(batch, metrics=metrics)   # [PRIV]
                     batch.meta_info["global_token_num"] = torch.sum(
                         batch.batch["attention_mask"], dim=-1).tolist()
+                    # [PUB] actor compute_log_prob 按 1/temperature 缩放 logits 对齐 rollout
+                    # 采样（verl 原生 fit 同款，ray_trainer.py:1436）。env 驱动 batch 的
+                    # meta_info 不带 temperature，这里补上。
+                    batch.meta_info["temperature"] = self.config.actor_rollout_ref.rollout.temperature
 
                     # ============ reward：rm_scores 已由 multi_turn_loop 铺好 ============
                     # 若 multi_turn_loop 没铺 rm_scores，这里补一刀 reward_fn；铺了则直接用。
@@ -328,74 +343,4 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         )
 
         reward_tensor = torch.cat(reward_tensor_lst, dim=0).sum(-1).cpu()  # (batch_size,)
-        data_sources = np.concatenate(data_source_lst, axis=0)
-        tool_callings = np.concatenate(tool_calling_list, axis=0)
-        traj_uids = np.concatenate(traj_uid_list, axis=0)
-
-        success_rate = {k: np.mean(v) for k, v in success_rate_dict.items()}
-
-        # evaluate test_score based on data source (fork verbatim)
-        data_source_reward = {}
-        for i in range(reward_tensor.shape[0]):
-            data_source = data_sources[i]
-            if data_source not in data_source_reward:
-                data_source_reward[data_source] = []
-            data_source_reward[data_source].append(reward_tensor[i].item())
-
-        # evaluate tool call based on data source — unique-traj dedup (fork verbatim)
-        data_source_tool_calling = {}
-        unique_traj_uid, unique_idx = np.unique(traj_uids, return_index=True)
-        unique_data_sources = data_sources[unique_idx]
-        unique_tool_callings = tool_callings[unique_idx]
-
-        for i in range(unique_tool_callings.shape[0]):
-            data_source = unique_data_sources[i]
-            if data_source not in data_source_tool_calling:
-                data_source_tool_calling[data_source] = []
-            data_source_tool_calling[data_source].append(unique_tool_callings[i].item())
-
-        metric_dict = {}
-        for data_source, rewards in data_source_reward.items():
-            metric_dict[f"val/{data_source}/test_score"] = np.mean(rewards)
-
-        for data_source, tool_calls in data_source_tool_calling.items():
-            metric_dict[f"val/{data_source}/tool_call_count/mean"] = np.mean(tool_calls)
-            metric_dict[f"val/{data_source}/tool_call_count/max"] = np.max(tool_calls)
-            metric_dict[f"val/{data_source}/tool_call_count/min"] = np.min(tool_calls)
-
-        for k, v in success_rate.items():
-            metric_dict[f"val/{k}"] = v
-
-        # ============ AlphaApollo metric augmentation (D-08, absent-safe) ============
-        # Merge episode/* keys from compute_episode_metrics into the returned dict.
-        # compute_episode_metrics reads traj_uid/tool_call_count/success from non_tensor_batch;
-        # build a synthetic DataProto from the concatenated rollout output to feed it.
-        if traj_uid_list:
-            import numpy as _np
-            _ntb: dict = {"traj_uid": traj_uids}
-            if tool_callings is not None:
-                _ntb["tool_call_count"] = tool_callings
-            # success field: collect per-step success flags if emitted by multi_turn_loop
-            # (absent-safe — compute_episode_metrics silently skips missing keys)
-            from verl import DataProto as _DP
-            import torch as _torch
-            _dummy_tensor = _torch.zeros(len(traj_uids), 1)
-            from tensordict import TensorDict as _TD
-            _ep_batch = _DP(
-                batch=_TD({"_dummy": _dummy_tensor}, batch_size=[len(traj_uids)]),
-                non_tensor_batch={k: _np.array(v) if not isinstance(v, _np.ndarray) else v
-                                  for k, v in _ntb.items()},
-            )
-            metric_dict.update(aa_metrics.compute_episode_metrics(_ep_batch))  # [MINE] D-08
-
-        return metric_dict
-
-
-# ======================================================================
-# 故意不搬的 verl 原生 fit() 功能（[DROP]）—— 升级时若要启用再回看对应行号：
-#   - REMAX baseline 分支            (ray_trainer.py:1450-1494)  仅 adv_estimator=REMAX 用
-#   - rollout_correction/bypass mode (ray_trainer.py:1531-1618)  off-policy IS 校正，AlphaApollo on-policy 不需要
-#   - spec_decode / gdpo / variance_proxy metrics (fit 尾部)     监控增强，缺了不影响训练
-#   - global_profiler 整套          (_start/_stop_profiling)      性能剖析
-#   - ESI checkpoint / dump_executor / images_seqlens(多模态)    边角，纯文本 RL 不触发
-# ======================================================================
+      
