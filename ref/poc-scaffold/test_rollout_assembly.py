@@ -90,6 +90,8 @@ def test_assemble_passes_format_gate():
     dp.to_tensordict()                                  # ← format gate
     for v in dp.non_tensor_batch.values():
         assert v.shape == (3,)
+    assert "rm_scores" in dp.batch, "assemble_step_dataproto must carry an rm_scores slot (ROADMAP Criterion 2)"
+    assert dp.batch["rm_scores"].shape == dp.batch["responses"].shape
 
 
 def test_padding_is_correct():
