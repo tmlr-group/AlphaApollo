@@ -13,27 +13,45 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Import-safe stub for AlphaApollo PPO training entry point (D-10).
+"""AlphaApollo PPO training entry point (CONFIG-03).
 
-Phase 4 (CONFIG-04) expands main_entry with:
-    import ray, hydra
-    from verl.trainer.main_ppo import run_ppo
-    from alphaapollo.trainer.task_runner import AlphaApolloTaskRunner
+Hydra @main entry that invokes verl's run_ppo with an injected AlphaApolloTaskRunner.
+Heavy imports (ray, run_ppo, AlphaApolloTaskRunner) live INSIDE main_entry() to keep
+the module import-safe for --cfg job introspection and unit tests.
 
-    @hydra.main(config_path="configs", config_name="ppo_trainer_smoke", version_base=None)
-    def main(config):
-        runner_cls = ray.remote(num_cpus=1)(AlphaApolloTaskRunner)
-        run_ppo(config, task_runner_class=runner_cls)
+Usage:
+    python -m alphaapollo.trainer.main_ppo                        # normal launch
+    python -m alphaapollo.trainer.main_ppo --cfg job              # GPU-free config resolve gate
+    AA_MODEL_PATH=x AA_TRAIN_FILES=/tmp/x.parquet AA_VAL_FILES=/tmp/y.parquet \\
+        python -m alphaapollo.trainer.main_ppo --cfg job          # with placeholders
 """
 
 from __future__ import annotations
+
+import hydra
 
 
 def main_entry(config):
     """Hydra entry point for AlphaApollo PPO training.
 
-    Phase 4 (CONFIG-04) fills: ray.remote(AlphaApolloTaskRunner) + run_ppo(task_runner_class=...).
+    Wires run_ppo(config, task_runner_class=ray.remote(AlphaApolloTaskRunner)).
+    All heavy imports are inside this function so the module stays import-safe.
+
+    Args:
+        config: Hydra OmegaConf config loaded from alphaapollo/trainer/configs/ppo_trainer.yaml.
     """
-    raise NotImplementedError(
-        "Phase 4 (CONFIG-04): implement Hydra @main + run_ppo(task_runner_class=AlphaApolloTaskRunner)."
-    )
+    import ray
+    from verl.trainer.main_ppo import run_ppo
+    from alphaapollo.trainer.task_runner import AlphaApolloTaskRunner
+
+    runner_cls = ray.remote(num_cpus=1)(AlphaApolloTaskRunner)
+    run_ppo(config, task_runner_class=runner_cls)
+
+
+@hydra.main(config_path="configs", config_name="ppo_trainer", version_base=None)
+def main(config):
+    main_entry(config)
+
+
+if __name__ == "__main__":
+    main()

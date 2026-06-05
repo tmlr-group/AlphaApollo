@@ -1,3 +1,6 @@
+# Unmigrated (owning phase): run_rl_informal_math_tool.sh (rides same seam, later);
+# cli_sandbox/terminalbench/pinchbench scripts (Docker/sandbox phases);
+# sft_*/evo_*/test_* + main_generation + model_merger (Phase 6).
 set -x
 ENGINE=${1:-vllm}
 export VLLM_ATTENTION_BACKEND=XFORMERS
@@ -28,7 +31,7 @@ python3 -m alphaapollo.data_preprocess.prepare_rl_validation_data \
     --data_source $test_data_source \
     --splits test
 
-python3 -m verl.trainer.main_ppo \
+python3 -m alphaapollo.trainer.main_ppo \
     algorithm.adv_estimator=grpo \
     data.train_files=$HOME/data/$data_source/train.parquet \
     data.val_files=$HOME/data/$test_data_source/test.parquet \
@@ -62,8 +65,8 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.ref.log_prob_max_token_len_per_gpu=32768 \
     actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=16 \
     actor_rollout_ref.ref.fsdp_config.param_offload=True \
-    actor_rollout_ref.actor.use_invalid_action_penalty=True \
-    actor_rollout_ref.actor.invalid_action_penalty_coef=0.1 \
+    alphaapollo.use_invalid_action_penalty=True \
+    alphaapollo.invalid_action_penalty_coef=0.1 \
     algorithm.use_kl_in_reward=False \
     env.env_name=informal_math_training \
     env.seed=0 \
