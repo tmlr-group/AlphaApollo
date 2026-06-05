@@ -1,0 +1,107 @@
+# AlphaApollo real training config — informal_math no-tool overlay
+#
+# Purpose: Full AlphaApollo hydra config for informal_math_training (no-tool) wiring target
+# (D-03, D-04). This is the config the --cfg job gate (Plan 02 Criterion 1) runs against
+# and the live smoke (Plan 04) launches.
+#
+# V-gate rule: AlphaApollo custom fields MUST live under alphaapollo.* or env.* ONLY.
+# They must NEVER appear inside actor_rollout_ref.*, algorithm.*, critic.*, or any
+# other verl dataclass namespace — omega_conf_to_dataclass strict mode raises
+# ConfigKeyError on unknown keys in those namespaces. (D-05)
+#
+# D-06: mirrors ppo_trainer_smoke.yaml defaults resolution (defaults: [ppo_trainer, _self_])
+# D-04: adds full env.* block that make_envs reads (env_name, rollout.n, resources_per_worker,
+#       seed, informal_math.*)
+
+defaults:
+  - ppo_trainer
+  - _self_
+
+# ---------------------------------------------------------------------------
+# AlphaApollo custom namespace (V-gate: these fields ONLY live here, not in
+# any verl dataclass namespace such as actor_rollout_ref.*, algorithm.*, etc.)
+# Relocated from the fork's actor_rollout_ref.actor.use_invalid_action_penalty /
+# invalid_action_penalty_coef (D-05).
+# ---------------------------------------------------------------------------
+alphaapollo:
+  use_invalid_action_penalty: true
+  invalid_action_penalty_coef: 0.1
+  normalize_by_length: false
+  multi_turn: true          # real multi-turn config (not single-turn smoke)
+  reward_manager: episode
+
+# ---------------------------------------------------------------------------
+# AlphaApollo env namespace — the full block make_envs reads
+# (alphaapollo/core/environments/env_manager.py::make_envs)
+# ---------------------------------------------------------------------------
+env:
+  env_name: informal_math_training
+  seed: 0
+  max_steps: 4
+  history_length: 4
+  rollout:
+    n: 8                    # GRPO grouping in env layer (NOT verl rollout.n, which stays 1)
+  resources_per_worker:
+    num_cpus: 0.1
+  informal_math:
+    memory_type: simple
+    log_requests: false
+    python_code_timeout: 30
+    enable_python_code: false   # no-tool target (D-03)
+    enable_local_rag: false
+
+# ---------------------------------------------------------------------------
+# verl-owned namespaces: only fields present in the verl 0.9 schema
+# ---------------------------------------------------------------------------
+
+actor_rollout_ref:
+  model:
+    # Parametrized — bound at launch; no hardcoded user path committed (T-04-01)
+    path: ${oc.env:AA_MODEL_PATH,???}
+
+  rollout:
+    name: vllm
+    # W: GRPO grouping is in env.rollout.n; verl rollout.n MUST be 1
+    n: 1
+    tensor_model_parallel_size: 1
+    # Disable verl tool-loop multi-turn — AlphaApollo drives its own multi-turn
+    multi_turn:
+      enable: false
+    val_kwargs:
+      do_sample: true
+      n: 1
+
+  actor:
+    # Note: use_invalid_action_penalty / invalid_action_penalty_coef are under
+    # alphaapollo.* (D-05); do NOT add them here (ConfigKeyError).
+    use_dynamic_bsz: false
+    ppo_mini_batch_size: 8
+    ppo_micro_batch_size_per_gpu: 4
+
+algorithm:
+  adv_estimator: grpo
+
+data:
+  # Parametrized — bound at launch; no hardcoded user path committed (T-04-01)
+  train_files: ${oc.env:AA_TRAIN_FILES,???}
+  val_files: ${oc.env:AA_VAL_FILES,???}
+  train_batch_size: 8
+  val_batch_size: 8           # small for the thin smoke; env_num for val envs
+  max_prompt_length: 4096
+  max_response_length: 1024
+  return_raw_chat: true       # rollout self-tokenizes from raw_prompt (ROLLOUT-04)
+
+trainer:
+  n_gpus_per_node: 2
+  nnodes: 1
+  total_training_steps: 2
+  total_epochs: 1
+  balance_batch: true
+  # console only — no W&B secrets in committed config (T-04-01)
+  logger: ["console"]
+  project_name: aa_phase4
+  experiment_name: informal_math_no_tool
+  # Disable checkpoint I/O to prevent writes into third_party/verl/ (T-04-02)
+  save_freq: -1
+  test_freq: -1
+  val_before_train: false
