@@ -189,10 +189,187 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                     return
 
     # ------------------------------------------------------------------ _validate
-    def _validate(self, merged: bool = False):
-        # 同 fit 的 rollout 接缝：multi_turn_loop(..., envs=self.val_envs, is_train=False)
-        # 聚合 tool_calling / success_rate / traj_uid metric。结构与 fit 同形，省略。
-        raise NotImplementedError("port: rollout 段换 multi_turn_loop(val_envs); 其余复用基类")
+    def _validate(self, merged: bool = False):                        # [MINE] override
+        """Validate on val_envs using multi_turn_loop (is_train=False).
+
+        1:1 port of the fork _validate() (D-08) with two AlphaApollo-specific edits:
+          (1) rollout seam: multi_turn_loop(val_envs, is_train=False) replaces generate_sequences.
+          (2) metric aggregation: fork tool_calling/traj_uid/success_rate dicts +
+              compute_episode_metrics(episode/* keys, D-08 absent-safe).
+
+        Scoring: the new trainer has no val_reward_fn; self.reward_fn (EpisodeRewardManager)
+        is used for rule-reward val scoring when rm_scores is absent from the output batch.
+        When rm_scores is already present in the multi_turn_loop output (the normal path, since
+        multi_turn_loop pre-bakes them), reward_fn is not called — same pattern as fit().
+        """
+        reward_tensor_lst = []
+        data_source_lst = []
+        tool_calling_list = []
+        traj_uid_list = []
+        success_rate_dict = {}
+
+        # Lists to collect samples for the table
+        sample_inputs = []
+        sample_outputs = []
+        sample_scores = []
+
+        for test_data in self.val_dataloader:                         # [PRIV] base-class attribute
+            test_batch = DataProto.from_single_dict(test_data)       # [PUB]
+
+            # repeat test batch (fork verbatim)
+            test_batch = test_batch.repeat(
+                repeat_times=self.config.actor_rollout_ref.rollout.val_kwargs.n,
+                interleave=True,
+            )
+
+            # we only do validation on rule-based rm (fork verbatim)
+            if self.config.reward_model.enable and test_batch[0].non_tensor_batch.get("reward_model", {}).get("style") == "model":
+                return {}
+
+            # Store original inputs (fork verbatim)
+            input_ids = test_batch.batch["input_ids"]
+            input_texts = [self.tokenizer.decode(ids, skip_special_tokens=True) for ids in input_ids]
+            sample_inputs.extend(input_texts)
+
+            # Build test_gen_batch — pop keys the gen worker needs (fork verbatim)
+            batch_keys_to_pop = ["input_ids", "attention_mask", "position_ids"]
+            non_tensor_batch_keys_to_pop = ["raw_prompt_ids", "data_source"]
+            if "multi_modal_data" in test_batch.non_tensor_batch:
+                non_tensor_batch_keys_to_pop.append("multi_modal_data")
+            if "raw_prompt" in test_batch.non_tensor_batch:
+                non_tensor_batch_keys_to_pop.append("raw_prompt")
+            if "tools_kwargs" in test_batch.non_tensor_batch:
+                non_tensor_batch_keys_to_pop.append("tools_kwargs")
+            if "env_kwargs" in test_batch.non_tensor_batch:
+                non_tensor_batch_keys_to_pop.append("env_kwargs")
+            test_gen_batch = test_batch.pop(                          # [PUB]
+                batch_keys=batch_keys_to_pop,
+                non_tensor_batch_keys=non_tensor_batch_keys_to_pop,
+            )
+
+            # meta_info: Phase-3 D-03 validate=True sampling branch (fork verbatim + global_steps)
+            test_gen_batch.meta_info = {
+                "eos_token_id": self.tokenizer.eos_token_id,
+                "pad_token_id": self.tokenizer.pad_token_id,
+                "recompute_log_prob": False,
+                "do_sample": self.config.actor_rollout_ref.rollout.val_kwargs.do_sample,
+                "validate": True,
+            }
+            print(f"test_gen_batch meta info: {test_gen_batch.meta_info}")
+
+            # ============ AlphaApollo rollout seam (D-08, ONLY structural swap) ============
+            # Replaces fork's commented pad/generate_sequences/unpad block.
+            # actor_rollout_wg is optional (default None, Phase 3); is_train=False and
+            # envs=self.val_envs are mandatory — this consumes the validate=True branch (D-03).
+            test_output_gen_batch = self.traj_collector.multi_turn_loop(  # [MINE]
+                gen_batch=test_gen_batch,
+                envs=self.val_envs,
+                is_train=False,
+            )
+            print("validation generation end")
+
+            del test_batch
+            test_batch = test_output_gen_batch
+
+            # Store generated outputs (fork verbatim)
+            output_ids = test_output_gen_batch.batch["responses"]
+            output_texts = [self.tokenizer.decode(ids, skip_special_tokens=True) for ids in output_ids]
+            sample_outputs.extend(output_texts)
+
+            # Scoring: reward_fn as val_reward_fn (no val_reward_fn in new trainer)      [MINE]
+            # multi_turn_loop pre-bakes rm_scores — use them directly; fall back to reward_fn.
+            if "rm_scores" in test_batch.batch:
+                reward_tensor = test_batch.batch["rm_scores"]         # pre-baked path (normal)
+            else:
+                reward_tensor = self.reward_fn(test_batch, return_dict=True)["reward_tensor"]  # [MINE]
+            scores = reward_tensor.sum(-1).cpu().tolist()
+            sample_scores.extend(scores)
+
+            reward_tensor_lst.append(reward_tensor)
+            data_source_lst.append(
+                test_batch.non_tensor_batch.get("data_source", ["unknown"] * reward_tensor.shape[0])
+            )
+            tool_calling_list.append(test_output_gen_batch.non_tensor_batch["tool_callings"])
+            traj_uid_list.append(test_output_gen_batch.non_tensor_batch["traj_uid"])
+
+            # success rate (fork verbatim)
+            for k in test_batch.non_tensor_batch.keys():
+                if "success_rate" in k:
+                    if k not in success_rate_dict:
+                        success_rate_dict[k] = []
+                    success_rate_dict[k].append(test_batch.non_tensor_batch[k][0])
+                    for i in range(1, len(test_batch.non_tensor_batch[k])):
+                        assert test_batch.non_tensor_batch[k][0] == test_batch.non_tensor_batch[k][i], (
+                            f"not all success_rate are the same, 0: {test_batch.non_tensor_batch[k][0]}, "
+                            f"{i}: {test_batch.non_tensor_batch[k][i]}"
+                        )
+
+        self._maybe_log_val_generations(                              # [PRIV] base-class helper
+            inputs=sample_inputs, outputs=sample_outputs, scores=sample_scores
+        )
+
+        reward_tensor = torch.cat(reward_tensor_lst, dim=0).sum(-1).cpu()  # (batch_size,)
+        data_sources = np.concatenate(data_source_lst, axis=0)
+        tool_callings = np.concatenate(tool_calling_list, axis=0)
+        traj_uids = np.concatenate(traj_uid_list, axis=0)
+
+        success_rate = {k: np.mean(v) for k, v in success_rate_dict.items()}
+
+        # evaluate test_score based on data source (fork verbatim)
+        data_source_reward = {}
+        for i in range(reward_tensor.shape[0]):
+            data_source = data_sources[i]
+            if data_source not in data_source_reward:
+                data_source_reward[data_source] = []
+            data_source_reward[data_source].append(reward_tensor[i].item())
+
+        # evaluate tool call based on data source — unique-traj dedup (fork verbatim)
+        data_source_tool_calling = {}
+        unique_traj_uid, unique_idx = np.unique(traj_uids, return_index=True)
+        unique_data_sources = data_sources[unique_idx]
+        unique_tool_callings = tool_callings[unique_idx]
+
+        for i in range(unique_tool_callings.shape[0]):
+            data_source = unique_data_sources[i]
+            if data_source not in data_source_tool_calling:
+                data_source_tool_calling[data_source] = []
+            data_source_tool_calling[data_source].append(unique_tool_callings[i].item())
+
+        metric_dict = {}
+        for data_source, rewards in data_source_reward.items():
+            metric_dict[f"val/{data_source}/test_score"] = np.mean(rewards)
+
+        for data_source, tool_calls in data_source_tool_calling.items():
+            metric_dict[f"val/{data_source}/tool_call_count/mean"] = np.mean(tool_calls)
+            metric_dict[f"val/{data_source}/tool_call_count/max"] = np.max(tool_calls)
+            metric_dict[f"val/{data_source}/tool_call_count/min"] = np.min(tool_calls)
+
+        for k, v in success_rate.items():
+            metric_dict[f"val/{k}"] = v
+
+        # ============ AlphaApollo metric augmentation (D-08, absent-safe) ============
+        # Merge episode/* keys from compute_episode_metrics into the returned dict.
+        # compute_episode_metrics reads traj_uid/tool_call_count/success from non_tensor_batch;
+        # build a synthetic DataProto from the concatenated rollout output to feed it.
+        if traj_uid_list:
+            import numpy as _np
+            _ntb: dict = {"traj_uid": traj_uids}
+            if tool_callings is not None:
+                _ntb["tool_call_count"] = tool_callings
+            # success field: collect per-step success flags if emitted by multi_turn_loop
+            # (absent-safe — compute_episode_metrics silently skips missing keys)
+            from verl import DataProto as _DP
+            import torch as _torch
+            _dummy_tensor = _torch.zeros(len(traj_uids), 1)
+            from tensordict import TensorDict as _TD
+            _ep_batch = _DP(
+                batch=_TD({"_dummy": _dummy_tensor}, batch_size=[len(traj_uids)]),
+                non_tensor_batch={k: _np.array(v) if not isinstance(v, _np.ndarray) else v
+                                  for k, v in _ntb.items()},
+            )
+            metric_dict.update(aa_metrics.compute_episode_metrics(_ep_batch))  # [MINE] D-08
+
+        return metric_dict
 
 
 # ======================================================================
