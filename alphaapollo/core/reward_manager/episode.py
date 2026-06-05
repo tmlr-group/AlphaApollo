@@ -16,15 +16,23 @@
 from verl import DataProto
 import torch
 import numpy as np
+from verl.workers.reward_manager import register
+from verl.workers.reward_manager.abstract import AbstractRewardManager
 
-class EpisodeRewardManager:
+@register("episode")
+class EpisodeRewardManager(AbstractRewardManager):
     """The reward manager.
     """
 
-    def __init__(self, tokenizer, num_examine, normalize_by_length=False) -> None:
+    def __init__(self, tokenizer, num_examine, compute_score=None, reward_fn_key="data_source",
+                 normalize_by_length=False, **kwargs) -> None:
         self.tokenizer = tokenizer
-        self.num_examine = num_examine  # the number of batches of decoded responses to print to the console
+        self.num_examine = num_examine  # number of decoded-response batches to print
         self.normalize_by_length = normalize_by_length
+        # compute_score and reward_fn_key are accepted for the abstract contract /
+        # load_reward_manager reward_kwargs path but are unused on the rule-reward path (D-03).
+        self.compute_score = compute_score
+        self.reward_fn_key = reward_fn_key
 
     def __call__(self, data: DataProto, return_dict=False):
         """We will expand this function gradually based on the available datasets"""
