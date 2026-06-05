@@ -1169,7 +1169,7 @@ def run(config: Optional[str] = None, DEBUG: bool = False, PROBLEM_IDX=None):
     rm_actor_handle = None
     if rm_cfg.get("enabled"):
         import ray
-        from alphaapollo.core.generation.verl.workers.reward_model import ScalarRewardModel
+        from alphaapollo.reward_model.scalar_rm import ScalarRewardModel
         if not ray.is_initialized():
             ray.init(address="auto", ignore_reinit_error=True)
         actor_name = rm_cfg.get("actor_name", "scalar_rm_worker")
