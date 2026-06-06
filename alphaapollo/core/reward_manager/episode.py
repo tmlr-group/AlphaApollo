@@ -40,7 +40,7 @@ class EpisodeRewardManager(AbstractRewardManager):
         # If there is rm score, we directly return rm score. Otherwise, we compute via rm_score_fn
         if "rm_scores" in data.batch.keys():
             if return_dict:
-                return {"reward_tensor": data.batch["rm_scores"]}
+                return {"reward_tensor": data.batch["rm_scores"], "reward_extra_info": {}}
             else:
                 return data.batch["rm_scores"]
 
