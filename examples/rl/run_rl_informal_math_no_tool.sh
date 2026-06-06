@@ -1,6 +1,7 @@
 # Unmigrated (owning phase): run_rl_informal_math_tool.sh (rides same seam, later);
 # cli_sandbox/terminalbench/pinchbench scripts (Docker/sandbox phases);
-# sft_*/evo_*/test_* + main_generation + model_merger (Phase 6).
+# sft_*/evo_*/test_* + main_generation (Phase 6).
+# Merge checkpoints via: python -m verl.model_merger merge --backend fsdp --local_dir <ckpt>/actor --target_dir <out> (Phase 6).
 set -x
 ENGINE=${1:-vllm}
 # vLLM 0.12 dropped XFORMERS; use FLASH_ATTN.
