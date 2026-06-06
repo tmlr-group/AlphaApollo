@@ -19,6 +19,11 @@ import numpy as np
 from verl.workers.reward_manager import register
 from verl.workers.reward_manager.abstract import AbstractRewardManager
 
+# Probability of emitting a debug print for a sampled (prompt, response, score)
+# triple, gated additionally by num_examine. Controls log verbosity only; has no
+# effect on the reward tensor.
+EXAMINE_PRINT_PROB = 0.1
+
 @register("episode")
 class EpisodeRewardManager(AbstractRewardManager):
     """The reward manager.
@@ -91,7 +96,7 @@ class EpisodeRewardManager(AbstractRewardManager):
             if data_source not in already_print_data_sources:
                 already_print_data_sources[data_source] = 0
 
-            if already_print_data_sources[data_source] < self.num_examine and np.random.random() < 0.1:
+            if already_print_data_sources[data_source] < self.num_examine and np.random.random() < EXAMINE_PRINT_PROB:
                 already_print_data_sources[data_source] += 1
                 print(f"[{data_source}][prompt]", prompt_str)
                 print(f"[{data_source}][response]", response_str)
