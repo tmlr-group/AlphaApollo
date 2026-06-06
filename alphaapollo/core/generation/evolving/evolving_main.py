@@ -35,10 +35,9 @@ if str(project_root) not in sys.path:
 # Optional scalar RM hook (Q2). Imported lazily inside main() because Ray
 # actor creation has side effects.
 try:
-    from tools.rm_judge_hook import combine_score, normalize_rm_score
+    from tools.rm_judge_hook import combine_score
 except ModuleNotFoundError:  # pragma: no cover  # optional Q2 hook genuinely absent
     combine_score = None
-    normalize_rm_score = None
     logging.getLogger(__name__).warning(
         "rm_judge_hook not importable; scalar-RM scoring disabled"
     )
@@ -66,6 +65,10 @@ log = logging.getLogger(__name__)
 
 TAG_PATTERN_CACHE = {}
 DEFAULT_CFG_PATH = Path(project_root) / "configs" / "vllm_informal_math.yaml"
+# Default blend weight for the scalar RM score when combining with the
+# majority judgment (used as the fallback when no `rm_weight`/`weight` is
+# supplied by config or runtime).
+DEFAULT_RM_WEIGHT = 0.3
 
 # --------- Helper functions for verifier ---------
 
@@ -817,7 +820,7 @@ def run_problem(problem_idx, current_problem, runtime):
         # the (question, policy_solution) pair and combine with the LLM-judge
         # majority vote into a single value to drive NDimensionalMemory.
         rm_actor = runtime.get("rm_actor_handle")
-        rm_weight = float(runtime.get("rm_weight", 0.3))
+        rm_weight = float(runtime.get("rm_weight", DEFAULT_RM_WEIGHT))
         rm_score_value = None
         if rm_actor is not None and combine_score is not None:
             try:
@@ -979,7 +982,7 @@ def create_runtime_for_problem(
             "verifier_env_history_length": verifier_env_history_length if enable_verify else 0,
         },
         "rm_actor_handle": cfg_bundle.get("rm_actor_handle"),
-        "rm_weight": float(cfg_bundle.get("rm_weight", 0.3)),
+        "rm_weight": float(cfg_bundle.get("rm_weight", DEFAULT_RM_WEIGHT)),
         "rm_enabled": bool(cfg_bundle.get("rm_enabled", False)),
     }
 
@@ -1193,7 +1196,7 @@ def run(config: Optional[str] = None, DEBUG: bool = False, PROBLEM_IDX=None):
 
     # Make RM info reachable from cfg_bundle for the parallel path.
     cfg_bundle["rm_actor_handle"] = rm_actor_handle
-    cfg_bundle["rm_weight"] = float(rm_cfg.get("weight", 0.3))
+    cfg_bundle["rm_weight"] = float(rm_cfg.get("weight", DEFAULT_RM_WEIGHT))
     cfg_bundle["rm_enabled"] = bool(rm_cfg.get("enabled", False))
 
     runtime = {
@@ -1216,7 +1219,7 @@ def run(config: Optional[str] = None, DEBUG: bool = False, PROBLEM_IDX=None):
             "verifier_env_history_length": verifier_env_history_length if enable_verify else 0,
         },
         "rm_actor_handle": rm_actor_handle,
-        "rm_weight": float(rm_cfg.get("weight", 0.3)),
+        "rm_weight": float(rm_cfg.get("weight", DEFAULT_RM_WEIGHT)),
         "rm_enabled": bool(rm_cfg.get("enabled", False)),
     }
 
