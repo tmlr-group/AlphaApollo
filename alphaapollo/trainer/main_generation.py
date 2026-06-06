@@ -229,7 +229,11 @@ def run_n_sample_eval(
                 last_reward = trajectories[i][-1]["reward"]
                 solved = last_reward > 0.0  # matches api_generation semantics exactly
 
-            task_id = task.get("task_id", task.get("instance_id", f"task_{batch_start + i // n_samples}"))
+            # Compute the original task ordinal: global expanded index / n_samples.
+            # (batch_start + i) is the global index in the expanded list.
+            global_expanded_idx = batch_start + i
+            original_task_ordinal = global_expanded_idx // n_samples
+            task_id = task.get("task_id", task.get("instance_id", f"task_{original_task_ordinal}"))
             sample_idx = task.get("_sample_idx", 0)
             result = {
                 "task_id": task_id,
