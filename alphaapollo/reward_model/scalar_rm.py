@@ -108,6 +108,14 @@ class ScalarRewardModel:
         Writes the scalar to the EOS position of a [B, T] reward tensor;
         all other positions are zero. Mirrors the dense-reward convention
         used by MegatronRewardModel.
+
+        Label-ordering assumption: ``outputs.logits`` is taken to be
+        ``[B, num_labels]`` with the *last* column (``[:, -1]``) holding the
+        scalar reward, following the ArmoRM-style convention where the final
+        objective column is the score head. This indexing is intentional and
+        recovered verbatim from the fork (minimal-diff policy); it is silently
+        wrong only for a SequenceClassification head that orders its labels
+        differently. See also ``score()``.
         """
         input_ids = data.batch["input_ids"].to(self.device)
         attention_mask = data.batch["attention_mask"].to(self.device)
@@ -116,6 +124,7 @@ class ScalarRewardModel:
         logits = outputs.logits  # [B, num_labels] for SequenceClassification
 
         if logits.ndim == 2:
+            # Last column = scalar reward (ArmoRM-style label ordering); see docstring.
             scalar = logits[:, -1].float()  # [B]
         else:
             scalar = logits.reshape(logits.shape[0], -1)[:, -1].float()
@@ -144,6 +153,10 @@ class ScalarRewardModel:
         inputs = {k: v.to(self.device) for k, v in inputs.items()}
         outputs = self.model(**inputs)
         logits = outputs.logits
+        # Single (unbatched) input: row 0, last column = scalar reward, the same
+        # ArmoRM-style last-column label-ordering assumption as compute_reward().
+        # score_batch() loops this per item rather than true batching (out of v1
+        # perf scope); both indexing and batching are kept verbatim from the fork.
         if logits.ndim == 2:
             value = logits[0, -1].float().item()
         else:
