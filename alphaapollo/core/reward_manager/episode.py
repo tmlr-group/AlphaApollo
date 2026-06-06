@@ -84,7 +84,9 @@ class EpisodeRewardManager(AbstractRewardManager):
                 score = episode_rewards / episode_lengths
             else:
                 score = episode_rewards
-            reward_tensor[i, valid_response_length - 1] = torch.tensor(score, dtype=torch.float32, device=prompt_ids.device)
+            if valid_response_length > 0:
+                reward_tensor[i, valid_response_length - 1] = torch.tensor(score, dtype=torch.float32, device=prompt_ids.device)
+            # else: leave row all-zero (no valid response token to attribute reward to)
 
             if data_source not in already_print_data_sources:
                 already_print_data_sources[data_source] = 0
