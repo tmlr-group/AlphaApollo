@@ -36,9 +36,12 @@ if str(project_root) not in sys.path:
 # actor creation has side effects.
 try:
     from tools.rm_judge_hook import combine_score, normalize_rm_score
-except Exception:  # pragma: no cover
+except ModuleNotFoundError:  # pragma: no cover  # optional Q2 hook genuinely absent
     combine_score = None
     normalize_rm_score = None
+    logging.getLogger(__name__).warning(
+        "rm_judge_hook not importable; scalar-RM scoring disabled"
+    )
 
 from alphaapollo.core.environments.env_manager import InformalMathEvolvingEnvironmentManager
 from alphaapollo.core.environments.prompts.informal_math_evolving import (
