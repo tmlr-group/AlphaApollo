@@ -188,7 +188,14 @@ def process_example(
     if not metadata:     # {} → None
         metadata = None
 
+    # Build verl-0.9 MultiTurnSFTDataset-compatible messages column (messages_key="messages").
+    # Each entry is a list of {role, content} dicts; the assistant turn carries gt_traj.
+    messages = _build_prompt(question) + [{"role": "assistant", "content": gt_traj}]
+
     record = {
+        # verl-0.9 MultiTurnSFTDataset primary key — list of {role, content} dicts
+        "messages": messages,
+        # Legacy flat columns kept for backward-compat with other consumers
         "question": SYSTEM_PROMPT + question,
         "answer": gt_traj,
     }
