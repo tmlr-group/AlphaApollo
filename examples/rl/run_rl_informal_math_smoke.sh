@@ -51,7 +51,7 @@ val_batch_size=8
 group_size=4
 num_cpus_per_env_worker=0.1   # WR-02: was used at env.resources_per_worker.num_cpus but undefined
 
-export CUDA_VISIBLE_DEVICES=0,1
+export CUDA_VISIBLE_DEVICES=2,3
 export HF_DATASETS_CACHE=$HOME/.cache/datasets
 
 # NOTE: this is the model path in my environment, you need to change it to your own model path.
