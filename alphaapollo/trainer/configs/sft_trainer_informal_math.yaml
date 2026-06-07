@@ -28,8 +28,9 @@ defaults:
 # Data — verl-0.9 sft_trainer_engine keys
 # ---------------------------------------------------------------------------
 data:
-  # Parametrized — bound at launch; no hardcoded user path committed
-  train_files: ${oc.env:AA_SFT_TRAIN_FILES,~/data/informal_math/train.parquet}
+  # Parametrized — bound at launch via AA_SFT_TRAIN_FILES / AA_SFT_VAL_FILES env vars.
+  # Fallback is a placeholder path; real paths are always provided at launch time.
+  train_files: ${oc.env:AA_SFT_TRAIN_FILES,/data/informal_math/train.parquet}
   val_files: ${oc.env:AA_SFT_VAL_FILES,null}
 
   # verl-0.9 MultiTurnSFTDataset key — reads list-of-{role,content} from parquet
