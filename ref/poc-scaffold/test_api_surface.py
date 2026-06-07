@@ -121,9 +121,8 @@ def test_model_merger_helpers_status():
     # 替代:verl 0.9 独立 FSDPModelMerger
     fsdp_mm = (verl / "model_merger/fsdp_model_merger.py").read_text()
     assert "class FSDPModelMerger" in fsdp_mm
-    # 确认 fork 确实从 megatron_utils 取(不是 model_merger)→ 印证 Megatron-only
-    fork_mm = (REPO / "alphaapollo/utils/model_merger.py").read_text()
-    assert "from verl.utils.megatron_utils import get_model_checkpoint_path" in fork_mm
+    # WORK-04 (Phase 6, D-04):fork model_merger 已整体删除,改用 verl.model_merger 包 → H 消解。
+    assert not (REPO / "alphaapollo/utils/model_merger.py").exists()
 
 
 if __name__ == "__main__":
