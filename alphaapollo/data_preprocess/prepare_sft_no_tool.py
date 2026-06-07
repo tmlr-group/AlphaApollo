@@ -162,6 +162,13 @@ def process_example(
 
     gt_traj = _first_non_empty(example, SOLUTION_KEYS)
 
+    # The assistant SFT turn content is gt_traj; for datasets without a full
+    # solution trace it resolves to "" which would train verl on a zero-length
+    # target. Skip such rows so MultiTurnSFTDataset never sees empty targets (WR-04).
+    if not gt_traj:
+        LOG.warning("Skipping index %s (split=%s): empty SFT solution/target", idx, split)
+        return None
+
     prompt = _build_prompt(question)
 
     extra_info = {
