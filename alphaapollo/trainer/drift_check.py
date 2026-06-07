@@ -42,10 +42,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import logging
 import math
 import os
+import re
 from typing import Any
 
 import torch
@@ -104,10 +106,29 @@ def _select_common_entry(baseline_entries: list[dict[str, Any]], rerun_entries: 
     return baseline_entries[-1], rerun_entries[-1]
 
 
+def _find_batch_file(out_dir: str) -> str:
+    """Locate the canonical batch dump in out_dir.
+
+    baseline_capture names dumps batch_{global_step}.pt, and verl's global_steps is
+    1-indexed, so the first captured batch is batch_1.pt (not the originally-assumed
+    batch_0.pt). Pick the earliest-step batch_*.pt so the comparator is indexing-agnostic;
+    fall back to the legacy batch_0.pt name if present.
+    """
+    candidates = glob.glob(os.path.join(out_dir, "batch_*.pt"))
+    if not candidates:
+        # legacy/explicit name — let torch.load raise a clear FileNotFoundError
+        return os.path.join(out_dir, "batch_0.pt")
+
+    def _step_of(path: str) -> int:
+        m = re.search(r"batch_(\d+)\.pt$", os.path.basename(path))
+        return int(m.group(1)) if m else 1 << 30
+
+    return min(candidates, key=_step_of)
+
+
 def _load_batch(out_dir: str) -> dict[str, Any]:
-    """torch.load out_dir/batch_0.pt."""
-    path = os.path.join(out_dir, "batch_0.pt")
-    return torch.load(path)
+    """torch.load the earliest batch_*.pt in out_dir (batch_1.pt for verl's 1-indexed steps)."""
+    return torch.load(_find_batch_file(out_dir), weights_only=False)
 
 
 def _is_finite(value: Any) -> bool:
@@ -135,7 +156,7 @@ def _check_floor(
     for label, batch in (("baseline", baseline_batch), ("rerun", rerun_batch)):
         missing = [field for field in _SCHEMA_FIELDS if field not in batch]
         if missing:
-            failures.append(f"{label} batch_0.pt missing schema fields {missing} (floor: schema must be complete)")
+            failures.append(f"{label} batch dump missing schema fields {missing} (floor: schema must be complete)")
 
     for label, entry in (("baseline", baseline_entry), ("rerun", rerun_entry)):
         reward_mean = entry.get("reward_mean")

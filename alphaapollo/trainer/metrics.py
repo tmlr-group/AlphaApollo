@@ -32,25 +32,37 @@ def compute_episode_metrics(batch: DataProto) -> dict[str, Any]:
     """Compute episode-level training metrics from a DataProto batch.
 
     Absent-safe: returns only keys present in non_tensor_batch.
-    Single-turn proof (no traj_uid/tool_call_count/success) yields empty dict cleanly.
+    Single-turn proof (no traj_uid/tool_callings/success_rate) yields empty dict cleanly.
+
+    Key-name compatibility: the live multi-turn rollout writes ``tool_callings`` and
+    ``success_rate`` into non_tensor_batch (see rollout_loop.py / env_manager.py), while
+    earlier synthetic fixtures used ``tool_call_count`` / ``success``. Both spellings are
+    accepted so this helper works on real training batches and on the legacy unit fixtures.
 
     Args:
         batch: DataProto whose non_tensor_batch may contain any subset of
-            {traj_uid, tool_call_count, success}. Missing fields are silently
-            skipped — no KeyError, no fill-in of absent keys.
+            {traj_uid, tool_callings|tool_call_count, success_rate|success}. Missing
+            fields are silently skipped — no KeyError, no fill-in of absent keys.
 
     Returns:
         dict with a subset of:
             episode/num_trajectories: int — distinct traj_uid values.
-            episode/tool_call_count: float — mean tool_call_count.
-            episode/success_rate: float — mean success (cast to float).
+            episode/tool_call_count: float — mean tool-call count per trajectory.
+            episode/success_rate: float — mean success rate (cast to float).
     """
     metrics: dict[str, Any] = {}
     ntb = batch.non_tensor_batch
     if "traj_uid" in ntb:
         metrics["episode/num_trajectories"] = len(set(ntb["traj_uid"].tolist()))
-    if "tool_call_count" in ntb:
-        metrics["episode/tool_call_count"] = float(np.mean(ntb["tool_call_count"]))
-    if "success" in ntb:
-        metrics["episode/success_rate"] = float(np.mean(ntb["success"].astype(float)))
+    # tool calls: live rollout writes "tool_callings"; accept legacy "tool_call_count".
+    for tc_key in ("tool_callings", "tool_call_count"):
+        if tc_key in ntb:
+            metrics["episode/tool_call_count"] = float(np.mean(np.asarray(ntb[tc_key], dtype=float)))
+            break
+    # success: live rollout writes "success_rate" (a batch-mean win rate broadcast to
+    # every row); accept legacy boolean "success".
+    for sc_key in ("success_rate", "success"):
+        if sc_key in ntb:
+            metrics["episode/success_rate"] = float(np.mean(np.asarray(ntb[sc_key], dtype=float)))
+            break
     return metrics

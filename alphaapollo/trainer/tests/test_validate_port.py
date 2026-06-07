@@ -138,6 +138,42 @@ def test_episode_metrics_merged():
     )
 
 
+def test_episode_metrics_live_rollout_keys():
+    """compute_episode_metrics works on the LIVE rollout key spellings.
+
+    Regression guard: the multi-turn rollout writes ``tool_callings`` and ``success_rate``
+    into non_tensor_batch (rollout_loop.py / env_manager.py), NOT the legacy ``tool_call_count``
+    / ``success`` spellings. The first real GPU baseline run produced null success_rate /
+    tool_call_count because the helper only read the legacy keys. This locks in the
+    both-spellings fix so a real training batch yields populated episode metrics.
+    """
+    n = 8
+    batch = DataProto.from_single_dict(
+        {
+            "dummy": torch.zeros(n, 2),
+            "traj_uid": np.array([f"t{i % 4}" for i in range(n)], dtype=object),
+            "tool_callings": np.array(
+                [1.0, 2.0, 0.0, 3.0, 1.0, 2.0, 0.0, 3.0], dtype=np.float32
+            ),
+            # success_rate is a batch-mean win rate broadcast to every row (rollout_loop.py)
+            "success_rate": np.array([0.5] * n, dtype=np.float32),
+            "DigitalLearningGmbH/MATH-lighteval_success_rate": np.array(
+                [0.5] * n, dtype=np.float32
+            ),
+        }
+    )
+
+    metrics = compute_episode_metrics(batch)
+
+    assert metrics["episode/num_trajectories"] == 4
+    assert abs(metrics["episode/tool_call_count"] - 1.5) < 1e-5, (
+        f"Expected mean tool_callings 1.5, got {metrics.get('episode/tool_call_count')}"
+    )
+    assert abs(metrics["episode/success_rate"] - 0.5) < 1e-5, (
+        f"Expected success_rate 0.5 from live 'success_rate' key, got {metrics.get('episode/success_rate')}"
+    )
+
+
 def test_episode_metrics_absent_safe():
     """compute_episode_metrics returns empty dict when non_tensor_batch has no known keys.
 
