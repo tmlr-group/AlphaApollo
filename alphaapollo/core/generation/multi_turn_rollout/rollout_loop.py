@@ -414,6 +414,23 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                     data['episode_rewards'] = episode_rewards[bs]
                     # episode_lengths
                     data['episode_lengths'] = episode_lengths[bs]
+
+                    # REWARD-02 fix (Option a): bake the real episode reward into the kept rm_scores slot at the
+                    # last valid response token, mirroring EpisodeRewardManager attribution (episode.py:88-93).
+                    # episode_rewards/episode_lengths are np scalars here; rm_scores is the per-row [max_resp_len]
+                    # float tensor from _assemble_one_row (currently zeros). The episode.py/trainer.py short-circuits
+                    # on rm_scores presence then return THIS real value instead of zeros.
+                    normalize_by_length = self.config.get("alphaapollo", {}).get("normalize_by_length", False)
+                    prompt_length = data['prompts'].shape[-1]
+                    valid_response_length = int(data['attention_mask'][prompt_length:].sum())
+                    if normalize_by_length:
+                        score = float(episode_rewards[bs]) / float(episode_lengths[bs])
+                    else:
+                        score = float(episode_rewards[bs])
+                    if valid_response_length > 0:
+                        data['rm_scores'][valid_response_length - 1] = score
+                    # else: leave the row's rm_scores all-zero (no valid response token to attribute reward to)
+
                     # tool_callings
                     data['tool_callings'] = tool_callings[bs]
                     # success_rate
