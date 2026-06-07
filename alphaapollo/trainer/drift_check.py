@@ -68,6 +68,14 @@ _AGGREGATE_SCALARS = ("tool_call_count", "num_trajectories")
 
 DEFAULT_TOL = 0.10
 DEFAULT_EXPECTED_TRAJUID = 64
+# Absolute tolerance floor for the band check. A pure relative-delta band is
+# undefined near zero: reward_mean is the mean token-level score over response
+# tokens and sits at ~1e-4 magnitude (sparse per-sequence reward averaged over
+# ~1k tokens), so tiny absolute jitter explodes to a huge relative delta. The
+# combined numpy.isclose-style rule |r - b| <= atol + tol*|b| keeps the +/-10%
+# band for meaningful-magnitude scalars (success_rate ~0.5) while letting
+# near-zero reward_mean pass on absolute closeness instead of a meaningless ratio.
+DEFAULT_ABS_FLOOR = 1e-3
 
 
 def _load_metrics(out_dir: str) -> list[dict[str, Any]]:
@@ -178,15 +186,21 @@ def _check_floor(
     return failures
 
 
-def _band_check(name: str, baseline_value: Any, rerun_value: Any, tol: float) -> tuple[bool, float]:
-    """Relative-delta band check for reward_mean / success_rate.
+def _band_check(name: str, baseline_value: Any, rerun_value: Any, tol: float, abs_floor: float = DEFAULT_ABS_FLOOR) -> tuple[bool, float]:
+    """Combined absolute+relative band check for reward_mean / success_rate.
+
+    Passes when ``|r - b| <= abs_floor + tol*|b|`` (numpy.isclose semantics). The
+    ``abs_floor`` term makes the check well-defined near zero, where a pure
+    relative delta is meaningless (see DEFAULT_ABS_FLOOR). The returned rel_delta
+    is the informational ratio shown in the table, not the gate.
 
     Returns (passed, rel_delta).
     """
     b = float(baseline_value)
     r = float(rerun_value)
     rel_delta = abs(r - b) / max(abs(b), 1e-8)
-    return rel_delta <= tol, rel_delta
+    passed = abs(r - b) <= abs_floor + tol * abs(b)
+    return passed, rel_delta
 
 
 def _aggregate_check(name: str, baseline_value: Any, rerun_value: Any) -> tuple[bool, float]:

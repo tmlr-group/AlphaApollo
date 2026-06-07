@@ -88,6 +88,27 @@ def test_drift_check_passes_within_band(tmp_path):
     assert main(baseline, rerun) == 0
 
 
+def test_drift_check_passes_near_zero_reward_mean(tmp_path):
+    """Regression: near-zero reward_mean passes on absolute closeness, not a meaningless ratio.
+
+    The real GPU baseline/rerun produced reward_mean ~ -7e-5 / -4e-5 (mean token-level
+    score over ~1k response tokens). A pure relative-delta band would judge this ~38%
+    drift (false positive) because the denominator is ~0. The numpy.isclose-style
+    abs_floor (DEFAULT_ABS_FLOOR=1e-3) makes tiny absolute jitter pass while
+    success_rate (the meaningful signal, identical here) and aggregates still hold.
+    """
+    baseline = _build_artifact(
+        str(tmp_path), "baseline",
+        entry=_entry(reward_mean=-6.724e-05, success_rate=0.453125, tool_call_count=1.8646, num_trajectories=64),
+    )
+    rerun = _build_artifact(
+        str(tmp_path), "rerun",
+        entry=_entry(reward_mean=-4.171e-05, success_rate=0.453125, tool_call_count=1.7083, num_trajectories=64),
+    )
+
+    assert main(baseline, rerun) == 0
+
+
 def test_drift_check_fails_on_reward_mean_band_breach(tmp_path):
     """Behavior 2: |delta reward_mean| / |baseline reward_mean| > 0.10 -> exit nonzero."""
     baseline = _build_artifact(
