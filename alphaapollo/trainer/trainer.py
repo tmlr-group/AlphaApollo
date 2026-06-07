@@ -31,6 +31,7 @@
 
 from __future__ import annotations
 
+import os
 from pprint import pprint
 
 import numpy as np
@@ -177,6 +178,11 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         )
                         # [MINE] TRAINER-06: episode-level metrics wired into logged metrics
                         metrics.update(aa_metrics.compute_episode_metrics(batch))
+                        # [MINE] BASE-01: opt-in frozen-baseline capture (env-var-guarded,
+                        # default training behavior unchanged when AA_BASELINE_DIR unset)
+                        if os.environ.get("AA_BASELINE_DIR"):
+                            from alphaapollo.trainer.baseline_capture import dump_baseline_step
+                            dump_baseline_step(batch, metrics, os.environ["AA_BASELINE_DIR"], self.global_steps)
 
                     # ============ critic / actor 更新：复用基类 ============
                     if self.use_critic:
