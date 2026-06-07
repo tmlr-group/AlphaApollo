@@ -164,10 +164,14 @@ def run_n_sample_eval(
         batch_tasks = expanded[batch_start:batch_start + batch_size]
         batch_kwargs = []
         for task in batch_tasks:
-            # Build per-env reset kwargs (same as api_generation kw = dict(task))
-            kw = dict(task)
-            # Merge static env_kwargs override block over task fields (new in main_generation)
-            kw.update(env_kwargs or {})
+            # Build per-env reset kwargs (fill-only semantics for env_kwargs):
+            # start from the static env_kwargs defaults, then let per-task / dataset
+            # fields take precedence so real per-row data is never silently masked
+            # (WR-01). env_kwargs therefore only fills keys the task does not provide
+            # (e.g. the built-in dummy task lacks gt_traj/data_source, which the
+            # generation_eval.yaml env_kwargs supplies).
+            kw = dict(env_kwargs or {})
+            kw.update(task)
             # Fill question from common field names (mirrors api_generation)
             if "question" not in kw:
                 kw["question"] = kw.get("prompt", kw.get("problem_statement", kw.get("instruction", "")))
@@ -233,10 +237,16 @@ def run_n_sample_eval(
             # (batch_start + i) is the global index in the expanded list.
             global_expanded_idx = batch_start + i
             original_task_ordinal = global_expanded_idx // n_samples
-            task_id = task.get("task_id", task.get("instance_id", f"task_{original_task_ordinal}"))
+            # group_key is guaranteed unique per original task (contiguous expansion
+            # at line ~154). The dataset task_id/instance_id may be non-unique or
+            # missing, so it is kept only as a display label, NOT as the grouping
+            # key, to keep pass@n denominators correct (WR-02).
+            group_key = original_task_ordinal
+            display_id = task.get("task_id", task.get("instance_id", f"task_{original_task_ordinal}"))
             sample_idx = task.get("_sample_idx", 0)
             result = {
-                "task_id": task_id,
+                "task_id": display_id,
+                "group_key": group_key,
                 "sample_idx": sample_idx,
                 "solved": solved,
                 "steps": len(trajectories[i]),
@@ -261,13 +271,15 @@ def run_n_sample_eval(
     # pass@1 = fraction of expanded samples that are solved
     pass_at_1 = total_solved / total_tasks_expanded if total_tasks_expanded > 0 else 0.0
 
-    # pass@n = fraction of original tasks where ANY sample solved
-    task_solved_any: Dict[str, bool] = defaultdict(bool)
-    task_solved_counts: Dict[str, int] = defaultdict(int)
+    # pass@n = fraction of original tasks where ANY sample solved.
+    # Aggregate on the guaranteed-unique group_key, not the (possibly non-unique
+    # or missing) dataset task_id, so denominators/numerators stay consistent (WR-02).
+    task_solved_any: Dict[int, bool] = defaultdict(bool)
+    task_solved_counts: Dict[int, int] = defaultdict(int)
     for r in results:
-        tid = r["task_id"]
-        task_solved_any[tid] = task_solved_any[tid] or r["solved"]
-        task_solved_counts[tid] += int(r["solved"])
+        gkey = r["group_key"]
+        task_solved_any[gkey] = task_solved_any[gkey] or r["solved"]
+        task_solved_counts[gkey] += int(r["solved"])
 
     n_original_tasks = len(tasks)
     tasks_with_any_solved = sum(1 for v in task_solved_any.values() if v)
