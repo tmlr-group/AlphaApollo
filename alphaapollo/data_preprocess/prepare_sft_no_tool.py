@@ -53,11 +53,10 @@ from verl.utils.reward_score.math import last_boxed_only_string, remove_boxed
 
 
 def extract_solution(solution_str):
-    # print(f"===> solution_str: {solution_str}")
     try:
         return remove_boxed(last_boxed_only_string(solution_str))
-    except:
-        print(f"No boxed answer found, return the original solution string: {solution_str}")
+    except (ValueError, TypeError, IndexError):
+        LOG.warning("No boxed answer found; returning raw solution string: %s", solution_str)
         return str(solution_str)
 
 
