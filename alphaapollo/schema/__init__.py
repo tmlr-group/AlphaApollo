@@ -10,3 +10,131 @@ Does NOT import ``export``/``ingest`` — those are utilities that pull in
 """
 
 from __future__ import annotations
+
+from alphaapollo.schema.enums import (
+    BranchStatus,
+    ContaminationPolicy,
+    Domain,
+    LoggingPolicy,
+    TrajectoryEventType,
+    Verdict,
+    VerifierComposition,
+    VerifierLayer,
+)
+from alphaapollo.schema.models import (
+    AgentSpec,
+    Artifact,
+    BenchmarkAdapterSpec,
+    BranchState,
+    Budget,
+    Checkpoint,
+    ComponentSpec,
+    CostProgressRecord,
+    Edge,
+    EnvironmentSpec,
+    MemoryContext,
+    MemorySpec,
+    ProblemSession,
+    ProblemSpec,
+    ProgramGraph,
+    ProgramNode,
+    RouterSpec,
+    Skill,
+    SkillSpec,
+    SolutionPackage,
+    ToolCallRecord,
+    ToolSpec,
+    TrajectoryEvent,
+    TrustLevel,
+    VerifierGraphConfig,
+    VerifierResult,
+    VerifierSpec,
+    Workspace,
+)
+from alphaapollo.schema.refs import (
+    ArtifactId,
+    ArtifactRef,
+    BranchId,
+    CheckpointId,
+    ComponentId,
+    EventId,
+    NodeId,
+    ProblemId,
+    ProblemRef,
+    ProvenanceRef,
+    Ref,
+    SessionId,
+    SkillId,
+    ToolId,
+    TrajectoryId,
+    TrajectoryRef,
+    VerifierId,
+)
+
+__all__ = [
+    # enums
+    "BranchStatus",
+    "ContaminationPolicy",
+    "Domain",
+    "LoggingPolicy",
+    "TrajectoryEventType",
+    "Verdict",
+    "VerifierComposition",
+    "VerifierLayer",
+    # refs: Id aliases
+    "ArtifactId",
+    "BranchId",
+    "CheckpointId",
+    "ComponentId",
+    "EventId",
+    "NodeId",
+    "ProblemId",
+    "SessionId",
+    "SkillId",
+    "ToolId",
+    "TrajectoryId",
+    "VerifierId",
+    # refs: Ref base + subclasses
+    "Ref",
+    "ArtifactRef",
+    "ProblemRef",
+    "ProvenanceRef",
+    "TrajectoryRef",
+    # models: §3.1 component specs
+    "ComponentSpec",
+    "ToolSpec",
+    "VerifierSpec",
+    "AgentSpec",
+    "RouterSpec",
+    "MemorySpec",
+    "SkillSpec",
+    "BenchmarkAdapterSpec",
+    "EnvironmentSpec",
+    # models: §3.2 problem
+    "ProblemSpec",
+    "ProblemSession",
+    "Workspace",
+    "MemoryContext",
+    # models: §3.3 program graph
+    "ProgramNode",
+    "Edge",
+    "ProgramGraph",
+    "BranchState",
+    # models: §3.4 verifier
+    "VerifierGraphConfig",
+    "VerifierResult",
+    # models: §3.5 solution
+    "SolutionPackage",
+    # models: §3.6 trajectory
+    "TrajectoryEvent",
+    # models: §3.7 cost
+    "CostProgressRecord",
+    # models: §3.8 supporting
+    "ToolCallRecord",
+    "Artifact",
+    "Skill",
+    "Budget",
+    "Checkpoint",
+    # shared annotation
+    "TrustLevel",
+]
