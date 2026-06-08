@@ -45,9 +45,132 @@ from typing import Optional
 import numpy as np
 import torch
 
+from verl import DataProto
 from verl.trainer.ppo.core_algos import register_adv_est
 
 logger = logging.getLogger(__name__)
+
+
+class DuplicateBatchDataLoader:
+    """A dataloader wrapper that yields each batch twice, doubling the number of batches.
+
+    COPIED VERBATIM from the v2 oracle (D-03 parity) — source:
+    ref/AlphaApollo-v2-dev/algorithms/codapo/ray_trainer.py:83-108.
+
+    Example: batches [1,2,3,4], [5,6,7,8] -> [1,2,3,4], [1,2,3,4], [5,6,7,8], [5,6,7,8]
+
+    CoDaPO uses this so that each prompt batch is seen on two consecutive steps:
+    an even "prepare" step (compute weights, select top-difficulty questions) followed by an
+    odd "apply" step (reorganize the batch to focus on the selected questions).
+    """
+
+    def __init__(self, dataloader):
+        self.dataloader = dataloader
+
+    def __len__(self):
+        return len(self.dataloader) * 2
+
+    def __iter__(self):
+        for batch_dict in self.dataloader:
+            yield batch_dict
+            yield batch_dict
+
+    def state_dict(self):
+        return self.dataloader.state_dict()
+
+    def load_state_dict(self, state_dict):
+        return self.dataloader.load_state_dict(state_dict)
+
+
+def reorganize_batch_for_odd_step(batch: DataProto, selected_keys: set, repeat_count: int) -> DataProto:
+    """CoDaLearning odd-step reorganization — focuses the duplicated batch onto S.
+
+    Adapts the v2 oracle's indexing logic (ray_trainer.py:1122-1171) to v3's
+    matching key. v2 matched on `env_kwargs[...]["question"]` (question text);
+    v3 MUST match on `tuple(raw_prompt_ids)` instead (Q2 RESOLVED — RESEARCH
+    §Open Questions (RESOLVED) Q2): `uid` is regenerated every fit() loop
+    iteration (trainer.py:97, differs across the two DuplicateBatchDataLoader
+    yields of the SAME batch_dict) and `env_kwargs["question"]` is popped at
+    env reset (rollout_loop.py:473) — neither survives to the odd-step
+    pre-rollout batch. `raw_prompt_ids` EXPLICITLY survives post-rollout
+    (rollout_loop.py:505-506) and is deterministic per question, making it the
+    only stable even→odd matching key.
+
+    FAIL-LOUD: raises KeyError (does NOT silently return the batch unchanged)
+    when `raw_prompt_ids` is absent — a silent skip would invisibly break
+    CODA-05's focused-subset-S requirement.
+
+    Args:
+        batch: the pre-rollout DataProto built from the duplicated batch_dict
+            (i.e. `DataProto.from_single_dict(batch_dict)` with `uid` already
+            (re)assigned — BEFORE `_get_env_gen_batch` pops keys for rollout).
+        selected_keys: set of `tuple(raw_prompt_ids)` for the questions selected
+            on the prior even step (`self._codapo_next_keys`).
+        repeat_count: number of times to repeat each selected-question group
+            (`alphaapollo.codapo.repeat_count`).
+
+    Returns:
+        A new DataProto whose rows are the matching entities repeated
+        `repeat_count` times (looped until `original_batch_size` is reached),
+        truncated to `original_batch_size`, with every batch tensor and
+        non_tensor array/list indexed consistently by the same row selection.
+
+    Raises:
+        KeyError: if `raw_prompt_ids` is absent from `batch.non_tensor_batch`.
+    """
+    if "raw_prompt_ids" not in batch.non_tensor_batch:
+        raise KeyError(
+            "[CoDaPO] raw_prompt_ids absent from batch.non_tensor_batch at odd step — "
+            "cannot build focused subset S (CODA-05). raw_prompt_ids must survive "
+            "post-rollout (see rollout_loop.py:505-506)."
+        )
+
+    raw_prompt_ids = batch.non_tensor_batch["raw_prompt_ids"]
+    original_batch_size = len(raw_prompt_ids)
+
+    # group matching row indices by their tuple(raw_prompt_ids) key, preserving
+    # first-seen (dict-insertion) order — mirrors v2's question_idx loop order.
+    key_to_indices: dict = {}
+    for entity_idx in range(original_batch_size):
+        key = tuple(raw_prompt_ids[entity_idx])
+        if key in selected_keys:
+            key_to_indices.setdefault(key, []).append(entity_idx)
+
+    matching_groups = list(key_to_indices.values())
+
+    selected_entity_indices: list = []
+    group_idx = 0
+    while len(selected_entity_indices) < original_batch_size:
+        if not matching_groups:
+            break
+        if group_idx >= len(matching_groups):
+            group_idx = 0
+        matching_indices = matching_groups[group_idx]
+        for _ in range(repeat_count):
+            if len(selected_entity_indices) < original_batch_size:
+                selected_entity_indices.extend(matching_indices)
+        group_idx += 1
+
+    selected_entity_indices = selected_entity_indices[:original_batch_size]
+
+    if not selected_entity_indices:
+        logger.debug("[CoDaPO] odd-step reorganization found no matching entities — batch unchanged")
+        return batch
+
+    idxs = torch.tensor(selected_entity_indices, dtype=torch.long)
+    for key in list(batch.batch.keys()):
+        if isinstance(batch.batch[key], torch.Tensor):
+            batch.batch[key] = batch.batch[key][idxs].clone()
+    for key in list(batch.non_tensor_batch.keys()):
+        value = batch.non_tensor_batch[key]
+        if isinstance(value, np.ndarray):
+            batch.non_tensor_batch[key] = value[selected_entity_indices]
+        elif isinstance(value, list):
+            batch.non_tensor_batch[key] = [value[idx] for idx in selected_entity_indices]
+
+    logger.info("[CoDaPO] step reorganized %d entities", len(selected_entity_indices))
+
+    return batch
 
 
 def _compute_codapo_core(

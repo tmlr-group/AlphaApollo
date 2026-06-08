@@ -68,6 +68,20 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         self.reward_fn = EpisodeRewardManager(self.tokenizer, num_examine=0,
                                               normalize_by_length=aa.get("normalize_by_length", False))
 
+        # [MINE] CODA-05: CoDaLearning even/odd dual-update — wrap train_dataloader
+        # so each batch is yielded twice (DuplicateBatchDataLoader) and correct
+        # the step count accordingly (Pitfall 3 — total_training_steps is derived
+        # from len(train_dataloader) in the base __init__ at ray_trainer.py:438-443,
+        # BEFORE this wrap; doubling the loader without doubling the step count
+        # would make is_last_step fire at half the intended duplicated-batch count).
+        if str(self.config.algorithm.adv_estimator) == "codapo":
+            from alphaapollo.trainer.codapo import DuplicateBatchDataLoader, validate_codapo_config
+            _cf = self.config.get("alphaapollo", {}).get("codapo", {})
+            validate_codapo_config(_cf.get("percentile", 0.75), _cf.get("repeat_count", 4))
+            self.train_dataloader = DuplicateBatchDataLoader(self.train_dataloader)
+            self.total_training_steps *= 2
+            self._codapo_next_keys = None  # even→odd state: set of tuple(raw_prompt_ids)
+
     # ------------------------------------------------------------------ init_workers
     def init_workers(self):
         super().init_workers()                                        # [PRIV] 建 checkpoint_manager/llm_server_manager/...
