@@ -3,8 +3,8 @@
 覆盖 V / G / N / C / B / F / H 七个灰色区,全是 import/introspection 级,无需 GPU。
 任一断言变红 = verl 升级动了对应接口,迁移假设需复核。
 
-运行:  python ref/poc-scaffold/test_api_surface.py
-或:    pytest ref/poc-scaffold/test_api_surface.py -q
+运行:  python tests/poc-scaffold/test_api_surface.py
+或:    pytest tests/poc-scaffold/test_api_surface.py -q
 """
 
 from __future__ import annotations

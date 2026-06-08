@@ -8,8 +8,8 @@
 
 无需 GPU。import verl 解析到已安装的 third_party/verl submodule。tensordict 0.11 / torch 2.10 本机已满足。
 
-运行:  python ref/poc-scaffold/test_dataproto_format.py
-或:    pytest ref/poc-scaffold/test_dataproto_format.py -q
+运行:  python tests/poc-scaffold/test_dataproto_format.py
+或:    pytest tests/poc-scaffold/test_dataproto_format.py -q
 """
 
 from __future__ import annotations

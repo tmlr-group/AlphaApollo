@@ -6,8 +6,8 @@
 `compute_grpo_outcome_advantage` 的函数体(跳过装饰器),在 {torch,np,defaultdict}
 沙箱里 exec —— 跑的是两份**真实签入代码**,不是重写。
 
-运行:  python ref/poc-scaffold/test_advantage_equivalence.py
-或:    pytest ref/poc-scaffold/test_advantage_equivalence.py -q
+运行:  python tests/poc-scaffold/test_advantage_equivalence.py
+或:    pytest tests/poc-scaffold/test_advantage_equivalence.py -q
 """
 
 from __future__ import annotations

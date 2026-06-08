@@ -34,7 +34,7 @@ which seeds the rollout workers before the first step.
 ## 2. Line Anchors (Real trainer.py lines — machine-checked)
 
 Each anchor below is verified by the `test_fit_anchors_are_live` test in
-`ref/poc-scaffold/test_weight_sync_order.py` and by the Task 2 verify gate.
+`tests/poc-scaffold/test_weight_sync_order.py` and by the Task 2 verify gate.
 
 | Anchor | Call | Role |
 |--------|------|------|

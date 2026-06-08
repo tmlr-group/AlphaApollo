@@ -58,7 +58,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-REPO = Path(__file__).resolve().parents[3]  # alphaapollo/trainer/tests -> repo root
+REPO = Path(__file__).resolve().parents[2]  # tests/trainer -> repo root
 sys.path.insert(0, str(REPO / "third_party/verl"))
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))

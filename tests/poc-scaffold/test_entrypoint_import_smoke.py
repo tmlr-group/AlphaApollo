@@ -3,8 +3,8 @@
 覆盖 evolving_main 一个入口(D-04):import 解析 + fire arg-parse 深度(D-05),无需 GPU、无需 live vLLM。
 必须用 verl conda env 运行(D-06);verl 子模块升级后若断言变红,说明入口 import 契约被破坏,需复核迁移假设。
 
-运行:  python ref/poc-scaffold/test_entrypoint_import_smoke.py
-或:    pytest ref/poc-scaffold/test_entrypoint_import_smoke.py -q
+运行:  python tests/poc-scaffold/test_entrypoint_import_smoke.py
+或:    pytest tests/poc-scaffold/test_entrypoint_import_smoke.py -q
 """
 
 from __future__ import annotations

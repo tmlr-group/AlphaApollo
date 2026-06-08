@@ -16,7 +16,7 @@
 """Unit tests for alphaapollo.trainer.algos and alphaapollo.trainer.metrics.
 
 Tests operate on synthetic in-memory DataProto (no GPU, no network, no file I/O).
-DataProto construction follows the idiom from ref/poc-scaffold/test_dataproto_format.py.
+DataProto construction follows the idiom from tests/poc-scaffold/test_dataproto_format.py.
 """
 
 from __future__ import annotations

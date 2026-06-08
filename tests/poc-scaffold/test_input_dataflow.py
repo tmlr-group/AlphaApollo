@@ -10,8 +10,8 @@
 
 `_get_gen_batch` 是纯 DataProto 操作（不碰 self），故可 unbound 调用，无需 GPU/Ray。
 
-运行:  python ref/poc-scaffold/test_input_dataflow.py
-或:    pytest ref/poc-scaffold/test_input_dataflow.py -q
+运行:  python tests/poc-scaffold/test_input_dataflow.py
+或:    pytest tests/poc-scaffold/test_input_dataflow.py -q
 """
 
 from __future__ import annotations

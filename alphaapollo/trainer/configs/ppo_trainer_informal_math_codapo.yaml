@@ -129,7 +129,7 @@ algorithm:
   # verl AlgoConfig.filter_groups defaults to None; the AlphaApollo rollout loop
   # reads algorithm.filter_groups.enable / .max_num_gen_batches
   # (multi_turn_rollout/rollout_loop.py:598,659), so it must be populated (matches
-  # ref/poc-scaffold/ppo_trainer.yaml). FilterGroupsConfig is a real verl 0.9 field.
+  # tests/poc-scaffold/ppo_trainer.yaml). FilterGroupsConfig is a real verl 0.9 field.
   filter_groups:
     enable: false
     max_num_gen_batches: 10

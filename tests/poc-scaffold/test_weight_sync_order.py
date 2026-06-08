@@ -11,8 +11,8 @@ line position — so a future reorder of the REAL file also fails this test.
 Cannot verify (honestly deferred to Phase 7, GPU):
   - Real on-policy weight transfer / vLLM token correctness / distributed weight sync correctness.
 
-Run:  python ref/poc-scaffold/test_weight_sync_order.py
-Or:   pytest ref/poc-scaffold/test_weight_sync_order.py -q
+Run:  python tests/poc-scaffold/test_weight_sync_order.py
+Or:   pytest tests/poc-scaffold/test_weight_sync_order.py -q
 """
 
 from __future__ import annotations

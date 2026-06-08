@@ -150,6 +150,12 @@ AIME_24_3_models_GLM
 # GSD project planning (internal workflow files)
 .planning/
 
+# Editor / tooling backup files
+*.bak
+
+# Legacy agent scaffolding (kept local, not tracked)
+.agent-context/
+
 # Personal research notes
 research_proposal.md
 

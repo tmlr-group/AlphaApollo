@@ -2,7 +2,7 @@
 
 Asserts every [PRIV]/[PUB] symbol the lean fit() touches exists on
 verl 0.9 RayPPOTrainer. A failure = verl upgrade moved/removed a symbol.
-Cross-reference ref/poc-scaffold/DRIFT.md for the 12 [PRIV] + 6 [PUB] symbols.
+Cross-reference tests/poc-scaffold/DRIFT.md for the 12 [PRIV] + 6 [PUB] symbols.
 """
 
 import inspect
@@ -81,5 +81,5 @@ def test_compute_advantage_grpo_signature():
     src = inspect.getsource(compute_advantage)
     assert "index=data.non_tensor_batch" in src, (
         "compute_advantage GRPO branch no longer uses uid index — "
-        "DRIFT.md equivalence may be broken. Check ref/poc-scaffold/DRIFT.md."
+        "DRIFT.md equivalence may be broken. Check tests/poc-scaffold/DRIFT.md."
     )

@@ -2,7 +2,7 @@
 Compatibility shim. The canonical scalar reward model now lives at
 `alphaapollo/reward_model/scalar_rm.py` in the AlphaApollo extension namespace.
 This module re-exports it under the legacy name so existing imports
-(`from tools.scalar_rm_worker import ScalarRMWorker`) keep working.
+(`from alphaapollo.tools.scalar_rm_worker import ScalarRMWorker`) keep working.
 """
 
 from alphaapollo.reward_model.scalar_rm import (

@@ -5,8 +5,8 @@
 (d) ScalarRewardModel 无 BasePPORewardModel 继承,(e) scalar_rm_worker + evolving_main 导入链通畅。
 无需 GPU。verl 子模块升级后若任一断言变红,说明对应接口契约被破坏,需复核迁移假设。
 
-运行:  python ref/poc-scaffold/test_reward_migration.py
-或:    pytest ref/poc-scaffold/test_reward_migration.py -q
+运行:  python tests/poc-scaffold/test_reward_migration.py
+或:    pytest tests/poc-scaffold/test_reward_migration.py -q
 """
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ def test_scalar_rm_no_base_ppo_inheritance():
 def test_import_chain_resolves():
     """(e) scalar_rm_worker 和 evolving_main 导入链通畅,无 ImportError。"""
     # Part 1: tools.scalar_rm_worker re-export shim resolves (D-08)
-    from tools.scalar_rm_worker import ScalarRMWorker, build_rm_input, DEFAULT_RM_MODEL  # noqa: F401
+    from alphaapollo.tools.scalar_rm_worker import ScalarRMWorker, build_rm_input, DEFAULT_RM_MODEL  # noqa: F401
 
     assert ScalarRMWorker is not None, "ScalarRMWorker 导入为 None"
     assert callable(build_rm_input), "build_rm_input 不是 callable"

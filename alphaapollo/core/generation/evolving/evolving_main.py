@@ -35,7 +35,7 @@ if str(project_root) not in sys.path:
 # Optional scalar RM hook (Q2). Imported lazily inside main() because Ray
 # actor creation has side effects.
 try:
-    from tools.rm_judge_hook import combine_score
+    from alphaapollo.tools.rm_judge_hook import combine_score
 except ModuleNotFoundError:  # pragma: no cover  # optional Q2 hook genuinely absent
     combine_score = None
     logging.getLogger(__name__).warning(

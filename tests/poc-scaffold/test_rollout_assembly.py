@@ -9,8 +9,8 @@
 
 用真实 verl 0.9 `TokenOutput` 类 + Mock server client(返回伪 token),全程无网络无 GPU。
 
-运行:  python ref/poc-scaffold/test_rollout_assembly.py
-或:    pytest ref/poc-scaffold/test_rollout_assembly.py -q
+运行:  python tests/poc-scaffold/test_rollout_assembly.py
+或:    pytest tests/poc-scaffold/test_rollout_assembly.py -q
 """
 
 from __future__ import annotations

@@ -14,7 +14,7 @@
 | `alphaapollo/` | The AlphaApollo extension package — all custom code (trainer, environments, rollout, rewards, tools, workflows). The only place edits happen. |
 | `third_party/verl/` | **Pinned, read-only verl 0.9.0.dev submodule** (`.gitmodules` → github.com/verl-project/verl). Installed editable (`pip install -e third_party/verl --no-deps`). `import verl` resolves here. Never edited. |
 | `examples/` | Launch scripts (notably `examples/rl/*.sh`) that invoke the entry points with Hydra overrides. |
-| `ref/` | Migration research + the GPU-free PoC regression net (`ref/poc-scaffold/`, 35 tests). Not shipped; the safety net run after each `git submodule update`. |
+| `ref/` | Migration research + the GPU-free PoC regression net (`tests/poc-scaffold/`, 35 tests). Not shipped; the safety net run after each `git submodule update`. |
 | `tests/`, `scripts/`, `tools/` | Repo-level test harness scaffolding, helper scripts, and tooling. |
 | `pyproject.toml` / `setup.py` / `installation.sh` / `requirements-verl.txt` | Packaging + the verl 0.9 dependency matrix (tensordict 0.10, vllm 0.8.5–0.12). `verl` is deliberately NOT a PyPI dep (prevents pulling the unrelated public package). |
 | `VERSIONS.md` / `INSTALL.md` / `CLAUDE.md` / `README.md` | Version pin record, install steps, agent/project instructions, project overview. |

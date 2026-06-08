@@ -21,9 +21,9 @@ import pytest
 from omegaconf import OmegaConf
 
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)
-))))
+)))
 CONFIG_PATH = os.path.join(REPO, "alphaapollo", "trainer", "configs", "ppo_trainer_informal_math.yaml")
 
 

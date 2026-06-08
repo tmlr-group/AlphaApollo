@@ -5,7 +5,7 @@
 
 ## Standing regression gate (run after every `git submodule update`)
 
-    conda run -n verl pytest ref/poc-scaffold/    # must show: 25 passed
+    conda run -n verl pytest tests/poc-scaffold/    # must show: 25 passed
 
 These 25 GPU-free tests are the post-`git submodule update` gate for the verl
 submodule. After bumping third_party/verl to a new verl SHA, run this command
