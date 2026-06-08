@@ -250,9 +250,18 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                                 _anchor = batch.non_tensor_batch["anchor_obs"]
                                 _uids = list(batch.non_tensor_batch["uid"])
                                 _sel = set(_top_uids)
-                                self._codapo_next_keys = {
-                                    _anchor[i] for i, u in enumerate(_uids) if u in _sel
-                                }
+                                # WR-01: match the v2 oracle's first-row-per-uid recording
+                                # (ray_trainer.py: `if uid not in uid_to_question`). In v3's
+                                # 每步一行 batch a selected uid spans multiple step-rows; only the
+                                # first row's anchor_obs is the initial-step question text, while
+                                # k>0 rows may carry intermediate env observations. Collecting
+                                # every row (set-comprehension) would inject non-question strings
+                                # into the odd-step matching set; record only the first per uid.
+                                _uid_to_key = {}
+                                for i, u in enumerate(_uids):
+                                    if u in _sel and u not in _uid_to_key:
+                                        _uid_to_key[u] = _anchor[i]
+                                self._codapo_next_keys = set(_uid_to_key.values())
                                 metrics["episode/codapo_selected_count"] = len(_top_uids)
                         else:
                             batch = compute_advantage(                # [PUB] ← 和 verl 原生 fit() 同一调用
