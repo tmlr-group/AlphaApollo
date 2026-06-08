@@ -55,12 +55,15 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import numpy as np
 import torch
 
 REPO = Path(__file__).resolve().parents[3]  # alphaapollo/trainer/tests -> repo root
 sys.path.insert(0, str(REPO / "third_party/verl"))
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
+
+from verl import DataProto  # noqa: E402 — after sys.path setup
 
 CODAPO_CONFIG_PATH = REPO / "alphaapollo" / "trainer" / "configs" / "ppo_trainer_informal_math_codapo.yaml"
 
@@ -336,6 +339,133 @@ def test_cfg_job_codapo():
     )
     assert "ConfigKeyError" not in combined, f"ConfigKeyError found in output.\ncombined: {combined[:2000]}"
     assert "not in struct" not in combined, f"'not in struct' found in output.\ncombined: {combined[:2000]}"
+
+
+# ----------------------------------------------------------------------------- (h)
+def test_duplicate_dataloader():
+    """(h) DuplicateBatchDataLoader yields each batch twice consecutively;
+    len() == 2N; state_dict/load_state_dict delegate to the wrapped loader
+    (CoDaLearning even/odd plumbing — D-03 / CODA-05)."""
+    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.trainer.codapo import DuplicateBatchDataLoader
+
+    class _FakeLoader:
+        def __init__(self, batches):
+            self._batches = batches
+            self._state = {"epoch": 0}
+
+        def __len__(self):
+            return len(self._batches)
+
+        def __iter__(self):
+            return iter(self._batches)
+
+        def state_dict(self):
+            return dict(self._state)
+
+        def load_state_dict(self, state_dict):
+            self._state = dict(state_dict)
+
+    batches = [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}]
+    loader = _FakeLoader(batches)
+    dup = DuplicateBatchDataLoader(loader)
+
+    assert len(dup) == len(batches) * 2
+
+    yielded = list(iter(dup))
+    assert len(yielded) == len(batches) * 2
+    # each original batch appears twice, consecutively, in original order
+    assert yielded == [
+        {"id": 1}, {"id": 1},
+        {"id": 2}, {"id": 2},
+        {"id": 3}, {"id": 3},
+        {"id": 4}, {"id": 4},
+    ]
+
+    # state_dict / load_state_dict delegate to the wrapped dataloader
+    assert dup.state_dict() == {"epoch": 0}
+    dup.load_state_dict({"epoch": 5})
+    assert loader._state == {"epoch": 5}
+    assert dup.state_dict() == {"epoch": 5}
+
+
+# ----------------------------------------------------------------------------- (i)
+def _make_reorg_dataproto(raw_prompt_ids_per_row):
+    """Build a tiny real DataProto for the reorg helper test — CPU-only.
+
+    Each row i gets:
+      - batch.batch["dummy"]: a 1-element tensor holding row index i (so the
+        post-reorg tensor ordering can be asserted by reading the value back).
+      - non_tensor_batch["raw_prompt_ids"]: an object-dtype ndarray of python
+        lists (mirrors the real per-row token-id sequences).
+      - non_tensor_batch["tag"]: a parallel string ndarray (a second non-tensor
+        field, to assert non_tensor arrays are reindexed consistently too).
+    """
+    from tensordict import TensorDict
+
+    n = len(raw_prompt_ids_per_row)
+    dummy = torch.tensor([[float(i)] for i in range(n)])
+    batch = DataProto(
+        batch=TensorDict({"dummy": dummy}, batch_size=[n]),
+        non_tensor_batch={
+            "raw_prompt_ids": np.array(raw_prompt_ids_per_row, dtype=object),
+            "tag": np.array([f"row{i}" for i in range(n)], dtype=object),
+        },
+    )
+    return batch
+
+
+def test_reorganize_batch_for_odd_step():
+    """(i) reorganize_batch_for_odd_step matches rows by tuple(raw_prompt_ids),
+    repeats each matching group `repeat_count` times, truncates to
+    original_batch_size, and reindexes both batch tensors and non_tensor
+    arrays consistently (Q2-RESOLVED key = raw_prompt_ids, CODA-05)."""
+    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.trainer.codapo import reorganize_batch_for_odd_step
+
+    # 4 rows: rows 0,1 share key (1,2,3); rows 2,3 share key (4,5,6).
+    rpi = [[1, 2, 3], [1, 2, 3], [4, 5, 6], [4, 5, 6]]
+    batch = _make_reorg_dataproto(rpi)
+
+    selected_keys = {(1, 2, 3)}
+    repeat_count = 2
+
+    out = reorganize_batch_for_odd_step(batch, selected_keys, repeat_count)
+
+    original_batch_size = len(rpi)
+    assert len(out.batch["dummy"]) == original_batch_size
+
+    # Every selected row must carry the selected key — no row from the
+    # non-selected group (4,5,6) should appear.
+    out_rpi = out.non_tensor_batch["raw_prompt_ids"]
+    for row in out_rpi:
+        assert tuple(row) in selected_keys, f"unexpected row {row} not in selected_keys"
+
+    # non_tensor "tag" must be reindexed consistently with "dummy"
+    out_dummy_idx = [int(out.batch["dummy"][i].item()) for i in range(original_batch_size)]
+    out_tags = list(out.non_tensor_batch["tag"])
+    assert out_tags == [f"row{idx}" for idx in out_dummy_idx], (
+        "non_tensor_batch arrays must be indexed identically to batch tensors"
+    )
+
+
+def test_reorganize_batch_for_odd_step_fail_loud_on_missing_raw_prompt_ids():
+    """(j) reorganize_batch_for_odd_step RAISES KeyError (does not silently pass
+    the batch through unchanged) when raw_prompt_ids is absent — a silent skip
+    would invisibly break CODA-05's focused-subset-S requirement."""
+    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.trainer.codapo import reorganize_batch_for_odd_step
+
+    from tensordict import TensorDict
+
+    n = 4
+    batch = DataProto(
+        batch=TensorDict({"dummy": torch.zeros(n, 1)}, batch_size=[n]),
+        non_tensor_batch={"tag": np.array([f"row{i}" for i in range(n)], dtype=object)},
+    )
+
+    with __import__("pytest").raises(KeyError):
+        reorganize_batch_for_odd_step(batch, {(1, 2, 3)}, repeat_count=2)
 
 
 if __name__ == "__main__":
