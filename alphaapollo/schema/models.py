@@ -19,7 +19,7 @@ Constraints:
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -120,10 +120,10 @@ class Budget(BaseModel):
 
     model_config = _STRICT
 
-    max_dollars: Optional[Annotated[float, Field(ge=0)]] = None
-    max_wall_clock: Optional[Annotated[float, Field(ge=0)]] = None
-    max_gpu_s: Optional[Annotated[float, Field(ge=0)]] = None
-    max_tool_calls: Optional[Annotated[int, Field(ge=0)]] = None
+    max_dollars: Annotated[float, Field(ge=0)] | None = None
+    max_wall_clock: Annotated[float, Field(ge=0)] | None = None
+    max_gpu_s: Annotated[float, Field(ge=0)] | None = None
+    max_tool_calls: Annotated[int, Field(ge=0)] | None = None
     per_branch_caps: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -139,7 +139,7 @@ class ComponentSpec(BaseModel):
     input_schema: dict[str, Any] = Field(default_factory=dict)
     output_schema: dict[str, Any] = Field(default_factory=dict)
     allowed_tools: list[str] = Field(default_factory=list)
-    required_sandbox: Optional[dict[str, Any]] = None
+    required_sandbox: dict[str, Any] | None = None
     cost_model: dict[str, Any] = Field(default_factory=dict)
     latency_model: dict[str, Any] = Field(default_factory=dict)
     trust_level: TrustLevel = 0
@@ -208,7 +208,7 @@ class VerifierResult(BaseModel):
     trust_level: TrustLevel
     verdict: Verdict
     score: float
-    witness: Optional[ArtifactRef] = None
+    witness: ArtifactRef | None = None
     cost: CostProgressRecord = Field(default_factory=CostProgressRecord)
     false_positive_risk: float = 0.0
     details: dict[str, Any] = Field(default_factory=dict)
@@ -224,11 +224,11 @@ class SolutionPackage(BaseModel):
 
     final_answer: str
     reasoning_summary: str
-    proof_or_derivation: Optional[str] = None
+    proof_or_derivation: str | None = None
     executable_evidence: list[ArtifactRef] = Field(default_factory=list)
-    code: Optional[ArtifactRef] = None
-    formal_proof: Optional[ArtifactRef] = None
-    experiment: Optional[ArtifactRef] = None
+    code: ArtifactRef | None = None
+    formal_proof: ArtifactRef | None = None
+    experiment: ArtifactRef | None = None
     verifier_results: list[VerifierResult] = Field(default_factory=list)
     trust_level: TrustLevel = 0
     assumptions: list[str] = Field(default_factory=list)
@@ -263,7 +263,7 @@ class Edge(BaseModel):
 
     source: str
     target: str
-    condition: Optional[str] = None
+    condition: str | None = None
 
 
 class ProgramGraph(BaseModel):
@@ -273,7 +273,7 @@ class ProgramGraph(BaseModel):
 
     nodes: list[ProgramNode] = Field(default_factory=list)
     edges: list[Edge] = Field(default_factory=list)
-    entry_node_id: Optional[str] = None
+    entry_node_id: str | None = None
     exit_node_ids: list[str] = Field(default_factory=list)
 
 
@@ -283,12 +283,12 @@ class BranchState(BaseModel):
     model_config = _STRICT
 
     branch_id: str
-    parent_id: Optional[str] = None
-    current_context_ref: Optional[str] = None
-    active_sandbox: Optional[dict[str, Any]] = None
-    pending_tool_call: Optional[dict[str, Any]] = None
-    expected_next: Optional[str] = None
-    verifier_dependency: Optional[str] = None
+    parent_id: str | None = None
+    current_context_ref: str | None = None
+    active_sandbox: dict[str, Any] | None = None
+    pending_tool_call: dict[str, Any] | None = None
+    expected_next: str | None = None
+    verifier_dependency: str | None = None
     artifact_deps: list[ArtifactRef] = Field(default_factory=list)
     priority: float = 0.0
     cost_so_far: CostProgressRecord = Field(default_factory=CostProgressRecord)
@@ -307,7 +307,7 @@ class ToolCallRecord(BaseModel):
 
     tool_id: str
     args: dict[str, Any] = Field(default_factory=dict)
-    sandbox: Optional[dict[str, Any]] = None
+    sandbox: dict[str, Any] | None = None
     stdout: str = ""
     stderr: str = ""
     exit_code: int = 0
@@ -323,11 +323,11 @@ class Artifact(BaseModel):
 
     id: str
     type: str
-    content_ref: Optional[str] = None
-    hash: Optional[str] = None
-    provenance: Optional[ProvenanceRef] = None
+    content_ref: str | None = None
+    hash: str | None = None
+    provenance: ProvenanceRef | None = None
     contamination_flags: list[str] = Field(default_factory=list)
-    created_by: Optional[str] = None
+    created_by: str | None = None
 
 
 class Skill(BaseModel):
@@ -342,7 +342,7 @@ class Skill(BaseModel):
     tool_requirements: list[str] = Field(default_factory=list)
     procedure: str = ""
     examples: list[str] = Field(default_factory=list)
-    verifier: Optional[str] = None
+    verifier: str | None = None
     failure_modes: list[str] = Field(default_factory=list)
     performance_stats: dict[str, Any] = Field(default_factory=dict)
     version: str = "0.1.0"
@@ -354,9 +354,9 @@ class Checkpoint(BaseModel):
 
     model_config = _STRICT
 
-    session_snapshot_ref: Optional[str] = None
+    session_snapshot_ref: str | None = None
     branch_snapshots: list[str] = Field(default_factory=list)
-    workspace_snapshot: Optional[str] = None
+    workspace_snapshot: str | None = None
     timestamp: AwareDatetime
 
 
@@ -368,7 +368,7 @@ class Workspace(BaseModel):
 
     model_config = _STRICT
 
-    id: Optional[str] = None
+    id: str | None = None
     files: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -412,8 +412,8 @@ class ProblemSession(BaseModel):
     memory_context: MemoryContext = Field(default_factory=MemoryContext)
     checkpoints: list[Checkpoint] = Field(default_factory=list)
     cost: CostProgressRecord = Field(default_factory=CostProgressRecord)
-    trajectory_ref: Optional[TrajectoryRef] = None
-    solution_package: Optional[SolutionPackage] = None
+    trajectory_ref: TrajectoryRef | None = None
+    solution_package: SolutionPackage | None = None
 
 
 # ===========================================================================
@@ -427,7 +427,7 @@ class TrajectoryEvent(BaseModel):
     type: TrajectoryEventType
     event_id: str
     session_id: str
-    branch_id: Optional[str] = None
+    branch_id: str | None = None
     timestamp: AwareDatetime
     payload: dict[str, Any] = Field(default_factory=dict)
     cost_delta: CostProgressRecord = Field(default_factory=CostProgressRecord)

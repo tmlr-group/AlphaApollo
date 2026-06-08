@@ -17,7 +17,7 @@ Constraints:
 
 from __future__ import annotations
 
-from typing import NewType, Optional
+from typing import NewType
 
 from pydantic import BaseModel, ConfigDict
 
@@ -48,9 +48,9 @@ class Ref(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)  # D-02
 
     id: str
-    location: Optional[str] = None
-    version: Optional[str] = None
-    hash: Optional[str] = None
+    location: str | None = None
+    version: str | None = None
+    hash: str | None = None
 
 
 class ProblemRef(Ref):
