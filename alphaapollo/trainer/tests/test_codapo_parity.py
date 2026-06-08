@@ -27,12 +27,21 @@ Covers:
   (d) test_codapo_registered: importing alphaapollo.trainer.codapo registers
       "codapo" in ADV_ESTIMATOR_REGISTRY; get_adv_estimator_fn("codapo") returns
       the registered fn.
+  (e) test_codapo_topk_parity: top_k_codapo_questions returns the same top_uids
+      set as inlining v2's exact selection snippet (D-02 selection-set parity,
+      including a tie case to lock >= + dict-insertion-order semantics).
+  (f) test_codapo_config_validation: validate_codapo_config raises ValueError on
+      out-of-range percentile/repeat_count and emits the [CoDaPO][WARNING] sanity
+      message on (percentile, repeat_count) deviation from 1/(1-percentile).
+  (g) test_cfg_job_codapo: subprocess --cfg job with the codapo config resolves
+      with no ConfigKeyError now that "codapo" is registered (CODA-04 e2e).
 
 The v2 oracle (`compute_codapo_advantage`) lives under `ref/AlphaApollo-v2-dev/`,
 a directory name with a hyphen — not importable as a dotted package path. It is
 loaded by file path via importlib.util.spec_from_file_location.
 
-No GPU required. All assertions are CPU-only tensor math.
+No GPU required. All assertions are CPU-only tensor math (subprocess test (g)
+spawns a config-resolution-only process — no model load, no GPU).
 
 Run:  python -m pytest alphaapollo/trainer/tests/test_codapo_parity.py -x
 """
@@ -40,7 +49,10 @@ Run:  python -m pytest alphaapollo/trainer/tests/test_codapo_parity.py -x
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 import torch
@@ -49,6 +61,8 @@ REPO = Path(__file__).resolve().parents[3]  # alphaapollo/trainer/tests -> repo 
 sys.path.insert(0, str(REPO / "third_party/verl"))
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
+
+CODAPO_CONFIG_PATH = REPO / "alphaapollo" / "trainer" / "configs" / "ppo_trainer_informal_math_codapo.yaml"
 
 _ORACLE_PATH = (
     REPO
@@ -180,6 +194,148 @@ def test_codapo_registered():
 
     assert "codapo" in ADV_ESTIMATOR_REGISTRY
     assert get_adv_estimator_fn("codapo") is compute_codapo_advantage_v3
+
+
+# ----------------------------------------------------------------------------- (e)
+def _v2_top_uids_inline(weights, index, percentile):
+    """Inline the EXACT v2 selection snippet (ray_trainer.py:1361-1374) — the
+    independent ground-truth oracle for D-02 (does not call the implementation
+    under test, so it is a true parity check, not a tautology)."""
+    uid2weights = defaultdict(list)
+    for entity_idx in range(len(weights)):
+        uid2weights[index[entity_idx]].append(weights[entity_idx].item())
+
+    uid2avg_weight = {}
+    for uid, weights_list in uid2weights.items():
+        weights_tensor = torch.tensor(weights_list)
+        assert torch.allclose(weights_tensor, weights_tensor[0])
+        uid2avg_weight[uid] = weights_list[0]
+
+    question_weights = torch.tensor(list(uid2avg_weight.values()))
+    weight_threshold = torch.quantile(question_weights, percentile).item()
+    top_uids = [uid for uid, w in uid2avg_weight.items() if w >= weight_threshold]
+    return top_uids
+
+
+def _make_topk_synthetic_inputs():
+    """8 groups of 2 (bsz=16); group avg weights chosen so percentile=0.75 threshold
+    lands exactly ON two groups' weights — forcing the >= tie-inclusion path and
+    locking dict-insertion-order parity (q0..q7 in increasing-weight order, with
+    q5 and q6 tied at the threshold value)."""
+    index = []
+    weights_list = []
+    # group avg weights, in uid-insertion order q0..q7 (group invariant: both
+    # entities in a group share the same weight value, mirroring the oracle's
+    # `assert torch.allclose(weights_tensor, weights_tensor[0])`).
+    group_weights = [0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.60, 0.90]
+    for g, w in enumerate(group_weights):
+        uid = f"q{g}"
+        for _ in range(2):
+            index.append(uid)
+            weights_list.append(w)
+    weights = torch.tensor(weights_list, dtype=torch.float32)
+    return weights, index
+
+
+def test_codapo_topk_parity():
+    """(e) top_k_codapo_questions selects the same top_uids set (frozenset) as
+    inlining v2's exact selection snippet, including a tie case at the
+    quantile threshold (>= inclusion + dict-insertion-order parity, D-02)."""
+    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.trainer.codapo import top_k_codapo_questions
+
+    weights, index = _make_topk_synthetic_inputs()
+    percentile = 0.75
+
+    expected = _v2_top_uids_inline(weights.clone(), index, percentile)
+    actual = top_k_codapo_questions(weights.clone(), index, percentile)
+
+    assert frozenset(actual) == frozenset(expected), (
+        f"top_uids set mismatch: expected={expected}, actual={actual}"
+    )
+    # Tie case: q5 and q6 share the threshold weight (0.60) — both must be
+    # included (>= rule, not strict >).
+    assert "q5" in actual and "q6" in actual, (
+        f"tie case: both q5 and q6 (weight==threshold) must be included via >=, got {actual}"
+    )
+    # dict-insertion-order parity: actual must equal expected as an ORDERED
+    # sequence too (not just as a set) — locks iteration-order semantics.
+    assert actual == expected, f"insertion-order mismatch: expected={expected}, actual={actual}"
+
+
+# ----------------------------------------------------------------------------- (f)
+def test_codapo_config_validation():
+    """(f) validate_codapo_config raises ValueError on out-of-range knobs and
+    emits the v2-literal [CoDaPO][WARNING] sanity message on deviation."""
+    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.trainer.codapo import validate_codapo_config
+
+    import pytest as _pt
+
+    with _pt.raises(ValueError):
+        validate_codapo_config(percentile=0.0, repeat_count=4)
+    with _pt.raises(ValueError):
+        validate_codapo_config(percentile=1.0, repeat_count=4)
+    with _pt.raises(ValueError):
+        validate_codapo_config(percentile=0.75, repeat_count=0)
+
+    # passes for the LOCKED knobs (0.75, 4) — 1/(1-0.75) == 4, no deviation
+    validate_codapo_config(percentile=0.75, repeat_count=4)
+
+    # (0.75, 2): 1/(1-0.75) == 4.0, |2 - 4.0| == 2.0 > 0.5 -> emits [CoDaPO][WARNING]
+    caught = []
+    import logging
+
+    class _Handler(logging.Handler):
+        def emit(self, record):
+            caught.append(record.getMessage())
+
+    handler = _Handler()
+    logger = logging.getLogger("alphaapollo.trainer.codapo")
+    logger.addHandler(handler)
+    logger.setLevel(logging.WARNING)
+    try:
+        validate_codapo_config(percentile=0.75, repeat_count=2)
+    finally:
+        logger.removeHandler(handler)
+
+    assert any("[CoDaPO][WARNING]" in msg for msg in caught), (
+        f"expected a [CoDaPO][WARNING] sanity message, got: {caught}"
+    )
+
+
+# ----------------------------------------------------------------------------- (g)
+def test_cfg_job_codapo():
+    """(g) subprocess --cfg job with the codapo config resolves with no
+    ConfigKeyError now that "codapo" is registered (CODA-04 closed e2e)."""
+    env = {
+        **os.environ,
+        "AA_MODEL_PATH": "Qwen/Qwen2.5-0.5B-Instruct",
+        "AA_TRAIN_FILES": "/tmp/x.parquet",
+        "AA_VAL_FILES": "/tmp/y.parquet",
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "alphaapollo.trainer.main_ppo",
+            "--config-name",
+            "ppo_trainer_informal_math_codapo",
+            "--cfg",
+            "job",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(REPO),
+    )
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0, (
+        f"--cfg job returned {result.returncode}.\n"
+        f"stdout: {result.stdout[:2000]}\nstderr: {result.stderr[:2000]}"
+    )
+    assert "ConfigKeyError" not in combined, f"ConfigKeyError found in output.\ncombined: {combined[:2000]}"
+    assert "not in struct" not in combined, f"'not in struct' found in output.\ncombined: {combined[:2000]}"
 
 
 if __name__ == "__main__":
