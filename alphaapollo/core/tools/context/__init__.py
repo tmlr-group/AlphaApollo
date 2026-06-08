@@ -14,6 +14,6 @@
 """Context management module — cross-agent documentation context generation."""
 from __future__ import annotations
 
-from alphaapollo.research.context.core import ContextGenerator
+from alphaapollo.core.tools.context.core import ContextGenerator
 
 __all__ = ["ContextGenerator"]

@@ -99,7 +99,7 @@ def generate_swebench_split(
     Returns:
         Split dict.
     """
-    from alphaapollo.research.sandbox.benchmarks.swebench import SWEBenchLoader
+    from alphaapollo.core.environments.sandbox.benchmarks.swebench import SWEBenchLoader
     loader = SWEBenchLoader()
     instances = loader.load()
     task_ids = [t.task_id for t in instances]
@@ -127,7 +127,7 @@ def generate_terminalbench_split(
     Returns:
         Split dict.
     """
-    from alphaapollo.research.sandbox.benchmarks.terminalbench import TerminalBenchLoader
+    from alphaapollo.core.environments.sandbox.benchmarks.terminalbench import TerminalBenchLoader
     loader = TerminalBenchLoader()
     task_ids = loader.get_task_ids()
 

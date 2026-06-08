@@ -9,9 +9,9 @@ Prerequisites:
   - pip install swebench terminal-bench
 
 Usage:
-  python alphaapollo/research/sandbox/smoke_test.py
-  python alphaapollo/research/sandbox/smoke_test.py --config examples/configs/research/phase1_smoke_test.yaml
-  python alphaapollo/research/sandbox/smoke_test.py --skip-swebench --skip-terminalbench --skip-splits
+  python tests/research/smoke_test.py
+  python tests/research/smoke_test.py --config examples/configs/research/phase1_smoke_test.yaml
+  python tests/research/smoke_test.py --skip-swebench --skip-terminalbench --skip-splits
 """
 from __future__ import annotations
 
@@ -36,9 +36,9 @@ def run_swebench_smoke(
     Returns:
         Dict with task_id, steps_taken, terminated_by, oracle_result.
     """
-    from alphaapollo.research.sandbox.benchmarks.swebench import SWEBenchLoader
-    from alphaapollo.research.sandbox.cli_sandbox_env import CLISandboxEnv
-    from alphaapollo.research.sandbox.agent import CLIAgent
+    from alphaapollo.core.environments.sandbox.benchmarks.swebench import SWEBenchLoader
+    from alphaapollo.core.environments.sandbox.cli_sandbox_env import CLISandboxEnv
+    from alphaapollo.core.environments.sandbox.agent import CLIAgent
 
     logger.info("=== SWE-bench Smoke Test ===")
 
@@ -116,9 +116,9 @@ def run_terminalbench_smoke(
     Returns:
         Dict with task_id, steps_taken, terminated_by, oracle_result.
     """
-    from alphaapollo.research.sandbox.benchmarks.terminalbench import TerminalBenchLoader
-    from alphaapollo.research.sandbox.terminalbench_env import TerminalBenchEnv
-    from alphaapollo.research.sandbox.agent import CLIAgent
+    from alphaapollo.core.environments.sandbox.benchmarks.terminalbench import TerminalBenchLoader
+    from alphaapollo.core.environments.sandbox.terminalbench_env import TerminalBenchEnv
+    from alphaapollo.core.environments.sandbox.agent import CLIAgent
 
     logger.info("=== TerminalBench Smoke Test ===")
 
@@ -239,7 +239,7 @@ def run_smoke_test(
     if not skip_splits:
         logger.info("=== Generating Held-Out Splits ===")
         try:
-            from alphaapollo.research.sandbox.splits import generate_swebench_split, generate_terminalbench_split
+            from tests.research.splits import generate_swebench_split, generate_terminalbench_split
             if not skip_swebench:
                 swb_split = generate_swebench_split(splits_dir=splits_dir, held_out_frac=held_out_frac, seed=seed)
                 logger.info("✓ SWE-bench split saved (train=%d held_out=%d)", len(swb_split["train"]), len(swb_split["held_out"]))

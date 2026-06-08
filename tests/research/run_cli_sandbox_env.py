@@ -22,7 +22,7 @@ Prerequisites:
   - pip install -e ".[research]"
 
 Usage:
-  python alphaapollo/research/sandbox/run_cli_sandbox_env.py
+  python tests/research/run_cli_sandbox_env.py
 """
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def main() -> None:
         print("Please start Docker Desktop (or Docker daemon) and try again.")
         sys.exit(1)
 
-    from alphaapollo.research.sandbox.cli_sandbox_env import CLISandboxEnv
+    from alphaapollo.core.environments.sandbox.cli_sandbox_env import CLISandboxEnv
 
     print("=" * 60)
     print("CLISandboxEnv Test Runner")

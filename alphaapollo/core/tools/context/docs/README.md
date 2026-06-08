@@ -1,4 +1,4 @@
-# alphaapollo.research.context — 上下文管理模块文档
+# alphaapollo.core.tools.context — 上下文管理模块文档
 
 > 此文档介绍跨 agent 上下文管理模块的设计、使用方式与扩展方法。
 
@@ -6,7 +6,7 @@
 
 ## 模块概述
 
-`alphaapollo.research.context` 是 AlphaApollo 代码库的**跨 agent 上下文管理模块**。其核心思路是：
+`alphaapollo.core.tools.context` 是 AlphaApollo 代码库的**跨 agent 上下文管理模块**。其核心思路是：
 
 1. 开发者在 `.agent-context/CONTEXT.md` 中维护**唯一的上下文源文件**（含 YAML frontmatter）
 2. 运行 `alphaapollo-context generate` 后，模块自动为每个目标 agent 生成对应的入口文件（`CLAUDE.md`、`AGENTS.md` 等）
@@ -17,9 +17,9 @@
 ## 目录结构
 
 ```
-alphaapollo/research/context/
+alphaapollo/core/tools/context/
 ├── __init__.py          # 包初始化，导出 ContextGenerator
-├── __main__.py          # 支持 python -m alphaapollo.research.context
+├── __main__.py          # 支持 python -m alphaapollo.core.tools.context
 ├── core.py              # ContextGenerator 核心类 + 工具函数
 ├── cli.py               # argparse CLI 入口（alphaapollo-context）
 ├── adapters/
@@ -40,7 +40,7 @@ alphaapollo/research/context/
 pip install -e ".[research]"
 ```
 
-安装后可用命令行工具 `alphaapollo-context`，也可以通过 `python -m alphaapollo.research.context` 调用。
+安装后可用命令行工具 `alphaapollo-context`，也可以通过 `python -m alphaapollo.core.tools.context` 调用。
 
 ### 生成所有目标文件
 
@@ -51,7 +51,7 @@ alphaapollo-context generate
 等价于：
 
 ```bash
-python -m alphaapollo.research.context generate
+python -m alphaapollo.core.tools.context generate
 ```
 
 ### 只生成特定 agent 的文件
@@ -86,7 +86,7 @@ sources:
   - README.md
   - .planning/*.md
   - .planning/codebase/*.md
-  - alphaapollo/research/sandbox/docs/*.md
+  - alphaapollo/core/environments/sandbox/docs/*.md
 targets:
   - claude
   - codex
@@ -107,7 +107,7 @@ targets:
 ## 核心类：ContextGenerator
 
 ```python
-from alphaapollo.research.context import ContextGenerator
+from alphaapollo.core.tools.context import ContextGenerator
 
 gen = ContextGenerator(
     context_path=".agent-context/CONTEXT.md",  # 可选，默认值
@@ -126,7 +126,7 @@ gen.generate(target="claude")  # 只生成 claude 的入口文件
 
 ### ClaudeAdapter
 
-**文件：** `alphaapollo/research/context/adapters/claude.py`
+**文件：** `alphaapollo/core/tools/context/adapters/claude.py`
 
 **输出：** `CLAUDE.md`（位于 `project_root/`）
 
@@ -143,7 +143,7 @@ gen.generate(target="claude")  # 只生成 claude 的入口文件
 
 ### CodexAdapter
 
-**文件：** `alphaapollo/research/context/adapters/codex.py`
+**文件：** `alphaapollo/core/tools/context/adapters/codex.py`
 
 **输出：** `AGENTS.md`（位于 `project_root/`）
 
@@ -183,11 +183,11 @@ gen.generate(target="claude")  # 只生成 claude 的入口文件
 
 以添加 Cursor 适配器为例：
 
-1. 创建 `alphaapollo/research/context/adapters/cursor.py`，参考 `claude.py` 或 `codex.py` 实现 `CursorAdapter` 类（需实现 `generate(context_body, source_content)` 方法）
+1. 创建 `alphaapollo/core/tools/context/adapters/cursor.py`，参考 `claude.py` 或 `codex.py` 实现 `CursorAdapter` 类（需实现 `generate(context_body, source_content)` 方法）
 2. 在 `core.py` 的 `ContextGenerator._dispatch()` 方法中添加对应分支：
    ```python
    elif target == "cursor":
-       from alphaapollo.research.context.adapters.cursor import CursorAdapter
+       from alphaapollo.core.tools.context.adapters.cursor import CursorAdapter
        CursorAdapter(root=self._root).generate(context_body, source_content)
    ```
 3. 在 `.agent-context/CONTEXT.md` 的 `targets:` 列表中添加 `- cursor`
@@ -198,10 +198,10 @@ gen.generate(target="claude")  # 只生成 claude 的入口文件
 ## 运行测试
 
 ```bash
-pytest alphaapollo/research/tests/test_context_core.py \
-       alphaapollo/research/tests/test_adapters_claude.py \
-       alphaapollo/research/tests/test_adapters_codex.py \
-       alphaapollo/research/tests/test_cli_context.py -q
+pytest tests/research/test_context_core.py \
+       tests/research/test_adapters_claude.py \
+       tests/research/test_adapters_codex.py \
+       tests/research/test_cli_context.py -q
 ```
 
 测试覆盖：

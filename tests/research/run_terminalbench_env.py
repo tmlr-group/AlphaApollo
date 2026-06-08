@@ -19,10 +19,10 @@ Prerequisites:
 
 Usage:
   # Import / install check only
-  python alphaapollo/research/sandbox/run_terminalbench_env.py --check-only
+  python tests/research/run_terminalbench_env.py --check-only
 
   # Full end-to-end test with a real task directory
-  python alphaapollo/research/sandbox/run_terminalbench_env.py --task-dir /path/to/tb_task
+  python tests/research/run_terminalbench_env.py --task-dir /path/to/tb_task
 """
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def run_check_only() -> None:
     print("=" * 60)
 
     try:
-        from alphaapollo.research.sandbox.terminalbench_env import TerminalBenchEnv  # noqa: F401
+        from alphaapollo.core.environments.sandbox.terminalbench_env import TerminalBenchEnv  # noqa: F401
 
         print("  terminal-bench installed    : ✓")
         print("  TerminalBenchEnv importable : ✓")
@@ -84,7 +84,7 @@ def run_check_only() -> None:
     print()
     print("  python -m terminal_bench.cli download \\")
     print("      --name terminal-bench --version latest")
-    print("  python alphaapollo/research/sandbox/run_terminalbench_env.py \\")
+    print("  python tests/research/run_terminalbench_env.py \\")
     print("      --task-dir /path/to/task_dir")
 
 
@@ -92,7 +92,7 @@ def run_full(task_dir: str) -> None:
     """Full end-to-end smoke test against a real task directory."""
     _check_terminal_bench()
 
-    from alphaapollo.research.sandbox.terminalbench_env import TerminalBenchEnv
+    from alphaapollo.core.environments.sandbox.terminalbench_env import TerminalBenchEnv
 
     mock_task = _make_mock_task(task_dir)
 
@@ -140,7 +140,7 @@ def run_full(task_dir: str) -> None:
         print()
         print("  python -m terminal_bench.cli download \\")
         print("      --name terminal-bench --version latest")
-        print("  python alphaapollo/research/sandbox/run_terminalbench_env.py \\")
+        print("  python tests/research/run_terminalbench_env.py \\")
         print("      --task-dir /path/to/task_dir")
         sys.exit(1)
     except Exception as exc:
