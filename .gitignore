@@ -1,4 +1,5 @@
 results/*
+baseline_codapo/
 **/*.pt
 **/checkpoints
 **/wget-log
