@@ -1,0 +1,203 @@
+{
+  "$defs": {
+    "CostProgressRecord": {
+      "additionalProperties": false,
+      "description": "\u00a73.7 budget-spend record. Per-step deltas sum to a session total (SCHEMA-05).\n\n``add()`` / ``__add__`` perform field-wise summation so per-step deltas roll up\nto a running session total. ``budget_consumed_fraction`` tracks spend against\nthe session's fixed budget B (constraint tracking); ``is_exhausted`` flags\nB-exhaustion. All arithmetic is data-only (no I/O).",
+      "properties": {
+        "artifacts_produced": {
+          "default": 0,
+          "title": "Artifacts Produced",
+          "type": "integer"
+        },
+        "branch_progress_score": {
+          "default": 0.0,
+          "title": "Branch Progress Score",
+          "type": "number"
+        },
+        "budget_consumed_fraction": {
+          "default": 0.0,
+          "title": "Budget Consumed Fraction",
+          "type": "number"
+        },
+        "cache_hits": {
+          "default": 0,
+          "title": "Cache Hits",
+          "type": "integer"
+        },
+        "cpu_s": {
+          "default": 0.0,
+          "title": "Cpu S",
+          "type": "number"
+        },
+        "gpu_s": {
+          "default": 0.0,
+          "title": "Gpu S",
+          "type": "number"
+        },
+        "reasoning_tokens": {
+          "default": 0,
+          "title": "Reasoning Tokens",
+          "type": "integer"
+        },
+        "sandbox_time_s": {
+          "default": 0.0,
+          "title": "Sandbox Time S",
+          "type": "number"
+        },
+        "tokens": {
+          "default": 0,
+          "title": "Tokens",
+          "type": "integer"
+        },
+        "tool_calls": {
+          "default": 0,
+          "title": "Tool Calls",
+          "type": "integer"
+        },
+        "trust_level_improvement": {
+          "default": 0,
+          "title": "Trust Level Improvement",
+          "type": "integer"
+        },
+        "verifier_calls": {
+          "default": 0,
+          "title": "Verifier Calls",
+          "type": "integer"
+        },
+        "wall_clock_s": {
+          "default": 0.0,
+          "title": "Wall Clock S",
+          "type": "number"
+        }
+      },
+      "title": "CostProgressRecord",
+      "type": "object"
+    },
+    "ProvenanceRef": {
+      "additionalProperties": false,
+      "description": "Reference capturing the provenance of a TrajectoryEvent (\u00a73.6).",
+      "properties": {
+        "hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hash"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ProvenanceRef",
+      "type": "object"
+    },
+    "TrajectoryEventType": {
+      "description": "The exactly-16 \u00a73.6 TrajectoryEvent.type values (verbatim, D-10).\n\n``len(TrajectoryEventType) == 16`` is asserted by the validation suite and is\na frozen-bus invariant. Do NOT add, rename, or remove members without review.",
+      "enum": [
+        "ProblemUnderstood",
+        "ProblemDecomposed",
+        "HypothesisCreated",
+        "EvidenceAdded",
+        "ClaimVerified",
+        "ToolCalled",
+        "ToolFailed",
+        "BranchForked",
+        "BranchPruned",
+        "VerifierPassed",
+        "VerifierFailed",
+        "AssumptionChanged",
+        "SkillApplied",
+        "ArtifactGenerated",
+        "HumanIntervened",
+        "SolutionPackaged"
+      ],
+      "title": "TrajectoryEventType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "\u00a73.6 typed learning object (not a chat log). ``type`` is the 16-value enum.",
+  "properties": {
+    "branch_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Branch Id"
+    },
+    "cost_delta": {
+      "$ref": "#/$defs/CostProgressRecord"
+    },
+    "event_id": {
+      "title": "Event Id",
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "provenance": {
+      "$ref": "#/$defs/ProvenanceRef"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "title": "Timestamp",
+      "type": "string"
+    },
+    "type": {
+      "$ref": "#/$defs/TrajectoryEventType"
+    }
+  },
+  "required": [
+    "type",
+    "event_id",
+    "session_id",
+    "timestamp",
+    "provenance"
+  ],
+  "title": "TrajectoryEvent",
+  "type": "object"
+}

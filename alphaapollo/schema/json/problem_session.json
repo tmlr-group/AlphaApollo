@@ -1,0 +1,931 @@
+{
+  "$defs": {
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "description": "Reference to a stored Artifact. ``hash`` = content digest (e.g. SHA-256).",
+      "properties": {
+        "hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hash"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ArtifactRef",
+      "type": "object"
+    },
+    "BranchState": {
+      "additionalProperties": false,
+      "description": "\u00a73.3 per-branch execution state read by RunManager.",
+      "properties": {
+        "active_sandbox": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Active Sandbox"
+        },
+        "artifact_deps": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "title": "Artifact Deps",
+          "type": "array"
+        },
+        "branch_id": {
+          "title": "Branch Id",
+          "type": "string"
+        },
+        "cost_so_far": {
+          "$ref": "#/$defs/CostProgressRecord"
+        },
+        "current_context_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current Context Ref"
+        },
+        "est_value_of_continuation": {
+          "default": 0.0,
+          "title": "Est Value Of Continuation",
+          "type": "number"
+        },
+        "expected_next": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Next"
+        },
+        "parent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Id"
+        },
+        "pending_tool_call": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pending Tool Call"
+        },
+        "priority": {
+          "default": 0.0,
+          "title": "Priority",
+          "type": "number"
+        },
+        "status": {
+          "$ref": "#/$defs/BranchStatus",
+          "default": "active"
+        },
+        "trust_level": {
+          "default": 0,
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Trust Level",
+          "type": "integer"
+        },
+        "verifier_dependency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verifier Dependency"
+        }
+      },
+      "required": [
+        "branch_id"
+      ],
+      "title": "BranchState",
+      "type": "object"
+    },
+    "BranchStatus": {
+      "description": "BranchState lifecycle status (\u00a73.3).",
+      "enum": [
+        "active",
+        "checkpointed",
+        "pruned",
+        "verified",
+        "failed"
+      ],
+      "title": "BranchStatus",
+      "type": "string"
+    },
+    "Budget": {
+      "additionalProperties": false,
+      "description": "\u00a73.8 fixed compute budget B. Negative caps rejected (SCHEMA-04).\n\nCROSS-PLAN CONTRACT (consumed by 01-04 OQ-2): ``per_branch_caps`` is a flexible\n``dict`` able to express per-branch token caps AND a branch count, because the\nstandard B (\"8 branches x 4k tokens\") has no direct token/branch field. Do NOT\nover-constrain it to a scalar; do NOT add new top-level Budget fields (frozen).",
+      "properties": {
+        "max_dollars": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Dollars"
+        },
+        "max_gpu_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Gpu S"
+        },
+        "max_tool_calls": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Tool Calls"
+        },
+        "max_wall_clock": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Wall Clock"
+        },
+        "per_branch_caps": {
+          "additionalProperties": true,
+          "title": "Per Branch Caps",
+          "type": "object"
+        }
+      },
+      "title": "Budget",
+      "type": "object"
+    },
+    "Checkpoint": {
+      "additionalProperties": false,
+      "description": "\u00a73.8 session checkpoint snapshot references.",
+      "properties": {
+        "branch_snapshots": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Branch Snapshots",
+          "type": "array"
+        },
+        "session_snapshot_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Snapshot Ref"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "workspace_snapshot": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workspace Snapshot"
+        }
+      },
+      "required": [
+        "timestamp"
+      ],
+      "title": "Checkpoint",
+      "type": "object"
+    },
+    "CostProgressRecord": {
+      "additionalProperties": false,
+      "description": "\u00a73.7 budget-spend record. Per-step deltas sum to a session total (SCHEMA-05).\n\n``add()`` / ``__add__`` perform field-wise summation so per-step deltas roll up\nto a running session total. ``budget_consumed_fraction`` tracks spend against\nthe session's fixed budget B (constraint tracking); ``is_exhausted`` flags\nB-exhaustion. All arithmetic is data-only (no I/O).",
+      "properties": {
+        "artifacts_produced": {
+          "default": 0,
+          "title": "Artifacts Produced",
+          "type": "integer"
+        },
+        "branch_progress_score": {
+          "default": 0.0,
+          "title": "Branch Progress Score",
+          "type": "number"
+        },
+        "budget_consumed_fraction": {
+          "default": 0.0,
+          "title": "Budget Consumed Fraction",
+          "type": "number"
+        },
+        "cache_hits": {
+          "default": 0,
+          "title": "Cache Hits",
+          "type": "integer"
+        },
+        "cpu_s": {
+          "default": 0.0,
+          "title": "Cpu S",
+          "type": "number"
+        },
+        "gpu_s": {
+          "default": 0.0,
+          "title": "Gpu S",
+          "type": "number"
+        },
+        "reasoning_tokens": {
+          "default": 0,
+          "title": "Reasoning Tokens",
+          "type": "integer"
+        },
+        "sandbox_time_s": {
+          "default": 0.0,
+          "title": "Sandbox Time S",
+          "type": "number"
+        },
+        "tokens": {
+          "default": 0,
+          "title": "Tokens",
+          "type": "integer"
+        },
+        "tool_calls": {
+          "default": 0,
+          "title": "Tool Calls",
+          "type": "integer"
+        },
+        "trust_level_improvement": {
+          "default": 0,
+          "title": "Trust Level Improvement",
+          "type": "integer"
+        },
+        "verifier_calls": {
+          "default": 0,
+          "title": "Verifier Calls",
+          "type": "integer"
+        },
+        "wall_clock_s": {
+          "default": 0.0,
+          "title": "Wall Clock S",
+          "type": "number"
+        }
+      },
+      "title": "CostProgressRecord",
+      "type": "object"
+    },
+    "Domain": {
+      "description": "ProblemSpec domain tag (\u00a73.2: math/physics/bio/code/...).",
+      "enum": [
+        "math",
+        "physics",
+        "bio",
+        "code",
+        "formal",
+        "science",
+        "other"
+      ],
+      "title": "Domain",
+      "type": "string"
+    },
+    "Edge": {
+      "additionalProperties": false,
+      "description": "\u00a73.3 directed edge between two ProgramNodes.",
+      "properties": {
+        "condition": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Condition"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "title": "Edge",
+      "type": "object"
+    },
+    "MemoryContext": {
+      "additionalProperties": false,
+      "description": "Minimal round-trippable MemoryContext placeholder (\u00a73.2). Phase 3/5 fills it.",
+      "properties": {
+        "entries": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Entries",
+          "type": "array"
+        }
+      },
+      "title": "MemoryContext",
+      "type": "object"
+    },
+    "ProblemSpec": {
+      "additionalProperties": false,
+      "description": "\u00a73.2 problem definition.",
+      "properties": {
+        "allowed_tools": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Tools",
+          "type": "array"
+        },
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "constraints": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Constraints",
+          "type": "array"
+        },
+        "domain": {
+          "$ref": "#/$defs/Domain"
+        },
+        "problem_statement": {
+          "title": "Problem Statement",
+          "type": "string"
+        },
+        "success_criteria": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Success Criteria",
+          "type": "array"
+        },
+        "verifier_config": {
+          "$ref": "#/$defs/VerifierGraphConfig"
+        }
+      },
+      "required": [
+        "problem_statement",
+        "domain"
+      ],
+      "title": "ProblemSpec",
+      "type": "object"
+    },
+    "ProgramGraph": {
+      "additionalProperties": false,
+      "description": "\u00a73.3 program graph: nodes, edges, entry/exit.",
+      "properties": {
+        "edges": {
+          "items": {
+            "$ref": "#/$defs/Edge"
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "entry_node_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entry Node Id"
+        },
+        "exit_node_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Exit Node Ids",
+          "type": "array"
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/ProgramNode"
+          },
+          "title": "Nodes",
+          "type": "array"
+        }
+      },
+      "title": "ProgramGraph",
+      "type": "object"
+    },
+    "ProgramNode": {
+      "additionalProperties": false,
+      "description": "\u00a73.3 program-graph node.\n\nNode types (design-level): propose / tool_call / verify / critique /\ncompare / human_steer / decompose.",
+      "properties": {
+        "config": {
+          "additionalProperties": true,
+          "title": "Config",
+          "type": "object"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "title": "ProgramNode",
+      "type": "object"
+    },
+    "SolutionPackage": {
+      "additionalProperties": false,
+      "description": "\u00a73.5 final verifier-confirmed solution package.",
+      "properties": {
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "confidence": {
+          "default": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "executable_evidence": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "title": "Executable Evidence",
+          "type": "array"
+        },
+        "experiment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "final_answer": {
+          "title": "Final Answer",
+          "type": "string"
+        },
+        "formal_proof": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Limitations",
+          "type": "array"
+        },
+        "proof_or_derivation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proof Or Derivation"
+        },
+        "reasoning_summary": {
+          "title": "Reasoning Summary",
+          "type": "string"
+        },
+        "reproducibility_instructions": {
+          "default": "",
+          "title": "Reproducibility Instructions",
+          "type": "string"
+        },
+        "trajectory_summary": {
+          "$ref": "#/$defs/TrajectoryRef"
+        },
+        "trust_level": {
+          "default": 0,
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Trust Level",
+          "type": "integer"
+        },
+        "verifier_results": {
+          "items": {
+            "$ref": "#/$defs/VerifierResult"
+          },
+          "title": "Verifier Results",
+          "type": "array"
+        }
+      },
+      "required": [
+        "final_answer",
+        "reasoning_summary",
+        "trajectory_summary"
+      ],
+      "title": "SolutionPackage",
+      "type": "object"
+    },
+    "TrajectoryRef": {
+      "additionalProperties": false,
+      "description": "Reference to a stored trajectory / TrajectoryStore record (\u00a73.2/\u00a73.5).",
+      "properties": {
+        "hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hash"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "TrajectoryRef",
+      "type": "object"
+    },
+    "Verdict": {
+      "description": "VerifierResult verdict (\u00a73.4). Exactly {pass, fail, inconclusive}.",
+      "enum": [
+        "pass",
+        "fail",
+        "inconclusive"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    },
+    "VerifierComposition": {
+      "description": "VerifierGraphConfig composition mode (\u00a73.4 \u2014 AND/OR/weighted only, D-13).\n\nPhase 1 encodes ONLY the composition mode. Layer routing (which layer judges\nwhich problem) is deferred to Phase 2 (VERIFY-*) per D-13.",
+      "enum": [
+        "and",
+        "or",
+        "weighted"
+      ],
+      "title": "VerifierComposition",
+      "type": "string"
+    },
+    "VerifierGraphConfig": {
+      "additionalProperties": false,
+      "description": "\u00a73.4 minimal verifier-graph config \u2014 composition mode ONLY (D-13).\n\nLayer routing (which layer judges which problem) is Phase 2 (VERIFY-*).\nPhase 1 leaves this minimally populated.",
+      "properties": {
+        "composition": {
+          "$ref": "#/$defs/VerifierComposition",
+          "default": "and"
+        },
+        "weights": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Weights",
+          "type": "object"
+        }
+      },
+      "title": "VerifierGraphConfig",
+      "type": "object"
+    },
+    "VerifierLayer": {
+      "description": "VerifierGraph layer (\u00a73.4, cheap -> expensive).",
+      "enum": [
+        "weak",
+        "executable",
+        "scientific",
+        "formal",
+        "meta"
+      ],
+      "title": "VerifierLayer",
+      "type": "string"
+    },
+    "VerifierResult": {
+      "additionalProperties": false,
+      "description": "\u00a73.4 result of a single verifier run.",
+      "properties": {
+        "cost": {
+          "$ref": "#/$defs/CostProgressRecord"
+        },
+        "details": {
+          "additionalProperties": true,
+          "title": "Details",
+          "type": "object"
+        },
+        "false_positive_risk": {
+          "default": 0.0,
+          "title": "False Positive Risk",
+          "type": "number"
+        },
+        "layer": {
+          "$ref": "#/$defs/VerifierLayer"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        },
+        "trust_level": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Trust Level",
+          "type": "integer"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        },
+        "verifier_id": {
+          "title": "Verifier Id",
+          "type": "string"
+        },
+        "witness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "verifier_id",
+        "layer",
+        "trust_level",
+        "verdict",
+        "score"
+      ],
+      "title": "VerifierResult",
+      "type": "object"
+    },
+    "Workspace": {
+      "additionalProperties": false,
+      "description": "Minimal round-trippable Workspace placeholder (\u00a73.2). Phase 3/5 fills it.",
+      "properties": {
+        "files": {
+          "additionalProperties": true,
+          "title": "Files",
+          "type": "object"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        }
+      },
+      "title": "Workspace",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "\u00a73.2 persistable session object driven by a SessionRunner.",
+  "properties": {
+    "branches": {
+      "items": {
+        "$ref": "#/$defs/BranchState"
+      },
+      "title": "Branches",
+      "type": "array"
+    },
+    "checkpoints": {
+      "items": {
+        "$ref": "#/$defs/Checkpoint"
+      },
+      "title": "Checkpoints",
+      "type": "array"
+    },
+    "cost": {
+      "$ref": "#/$defs/CostProgressRecord"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "memory_context": {
+      "$ref": "#/$defs/MemoryContext"
+    },
+    "program_graph": {
+      "$ref": "#/$defs/ProgramGraph"
+    },
+    "solution_package": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SolutionPackage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "spec": {
+      "$ref": "#/$defs/ProblemSpec"
+    },
+    "trajectory_ref": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TrajectoryRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "workspace": {
+      "$ref": "#/$defs/Workspace"
+    }
+  },
+  "required": [
+    "id",
+    "created_at",
+    "spec"
+  ],
+  "title": "ProblemSession",
+  "type": "object"
+}

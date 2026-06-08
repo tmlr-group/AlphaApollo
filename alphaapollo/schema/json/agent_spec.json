@@ -1,0 +1,112 @@
+{
+  "$defs": {
+    "ContaminationPolicy": {
+      "description": "ComponentSpec.contamination_policy (\u00a73.1).",
+      "enum": [
+        "none",
+        "flag",
+        "quarantine",
+        "reject"
+      ],
+      "title": "ContaminationPolicy",
+      "type": "string"
+    },
+    "LoggingPolicy": {
+      "description": "ComponentSpec.logging_policy (\u00a73.1).",
+      "enum": [
+        "none",
+        "minimal",
+        "standard",
+        "verbose",
+        "full"
+      ],
+      "title": "LoggingPolicy",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "\u00a73.1 derived spec for an agent.",
+  "properties": {
+    "allowed_tools": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Allowed Tools",
+      "type": "array"
+    },
+    "contamination_policy": {
+      "$ref": "#/$defs/ContaminationPolicy",
+      "default": "none"
+    },
+    "cost_model": {
+      "additionalProperties": true,
+      "title": "Cost Model",
+      "type": "object"
+    },
+    "failure_modes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Failure Modes",
+      "type": "array"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "input_schema": {
+      "additionalProperties": true,
+      "title": "Input Schema",
+      "type": "object"
+    },
+    "latency_model": {
+      "additionalProperties": true,
+      "title": "Latency Model",
+      "type": "object"
+    },
+    "logging_policy": {
+      "$ref": "#/$defs/LoggingPolicy",
+      "default": "standard"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "title": "Output Schema",
+      "type": "object"
+    },
+    "reproducibility_requirements": {
+      "additionalProperties": true,
+      "title": "Reproducibility Requirements",
+      "type": "object"
+    },
+    "required_sandbox": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Required Sandbox"
+    },
+    "trust_level": {
+      "default": 0,
+      "maximum": 4,
+      "minimum": 0,
+      "title": "Trust Level",
+      "type": "integer"
+    },
+    "verifier_relationship": {
+      "default": "",
+      "title": "Verifier Relationship",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "title": "AgentSpec",
+  "type": "object"
+}

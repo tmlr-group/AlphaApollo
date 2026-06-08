@@ -1,0 +1,189 @@
+{
+  "$defs": {
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "description": "Reference to a stored Artifact. ``hash`` = content digest (e.g. SHA-256).",
+      "properties": {
+        "hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hash"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ArtifactRef",
+      "type": "object"
+    },
+    "CostProgressRecord": {
+      "additionalProperties": false,
+      "description": "\u00a73.7 budget-spend record. Per-step deltas sum to a session total (SCHEMA-05).\n\n``add()`` / ``__add__`` perform field-wise summation so per-step deltas roll up\nto a running session total. ``budget_consumed_fraction`` tracks spend against\nthe session's fixed budget B (constraint tracking); ``is_exhausted`` flags\nB-exhaustion. All arithmetic is data-only (no I/O).",
+      "properties": {
+        "artifacts_produced": {
+          "default": 0,
+          "title": "Artifacts Produced",
+          "type": "integer"
+        },
+        "branch_progress_score": {
+          "default": 0.0,
+          "title": "Branch Progress Score",
+          "type": "number"
+        },
+        "budget_consumed_fraction": {
+          "default": 0.0,
+          "title": "Budget Consumed Fraction",
+          "type": "number"
+        },
+        "cache_hits": {
+          "default": 0,
+          "title": "Cache Hits",
+          "type": "integer"
+        },
+        "cpu_s": {
+          "default": 0.0,
+          "title": "Cpu S",
+          "type": "number"
+        },
+        "gpu_s": {
+          "default": 0.0,
+          "title": "Gpu S",
+          "type": "number"
+        },
+        "reasoning_tokens": {
+          "default": 0,
+          "title": "Reasoning Tokens",
+          "type": "integer"
+        },
+        "sandbox_time_s": {
+          "default": 0.0,
+          "title": "Sandbox Time S",
+          "type": "number"
+        },
+        "tokens": {
+          "default": 0,
+          "title": "Tokens",
+          "type": "integer"
+        },
+        "tool_calls": {
+          "default": 0,
+          "title": "Tool Calls",
+          "type": "integer"
+        },
+        "trust_level_improvement": {
+          "default": 0,
+          "title": "Trust Level Improvement",
+          "type": "integer"
+        },
+        "verifier_calls": {
+          "default": 0,
+          "title": "Verifier Calls",
+          "type": "integer"
+        },
+        "wall_clock_s": {
+          "default": 0.0,
+          "title": "Wall Clock S",
+          "type": "number"
+        }
+      },
+      "title": "CostProgressRecord",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "\u00a73.8 record of a single tool invocation.",
+  "properties": {
+    "args": {
+      "additionalProperties": true,
+      "title": "Args",
+      "type": "object"
+    },
+    "artifacts": {
+      "items": {
+        "$ref": "#/$defs/ArtifactRef"
+      },
+      "title": "Artifacts",
+      "type": "array"
+    },
+    "cost": {
+      "$ref": "#/$defs/CostProgressRecord"
+    },
+    "exit_code": {
+      "default": 0,
+      "title": "Exit Code",
+      "type": "integer"
+    },
+    "fs_diff": {
+      "additionalProperties": true,
+      "title": "Fs Diff",
+      "type": "object"
+    },
+    "sandbox": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sandbox"
+    },
+    "stderr": {
+      "default": "",
+      "title": "Stderr",
+      "type": "string"
+    },
+    "stdout": {
+      "default": "",
+      "title": "Stdout",
+      "type": "string"
+    },
+    "tool_id": {
+      "title": "Tool Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool_id"
+  ],
+  "title": "ToolCallRecord",
+  "type": "object"
+}

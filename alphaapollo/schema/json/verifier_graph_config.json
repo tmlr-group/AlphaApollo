@@ -1,0 +1,31 @@
+{
+  "$defs": {
+    "VerifierComposition": {
+      "description": "VerifierGraphConfig composition mode (\u00a73.4 \u2014 AND/OR/weighted only, D-13).\n\nPhase 1 encodes ONLY the composition mode. Layer routing (which layer judges\nwhich problem) is deferred to Phase 2 (VERIFY-*) per D-13.",
+      "enum": [
+        "and",
+        "or",
+        "weighted"
+      ],
+      "title": "VerifierComposition",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "\u00a73.4 minimal verifier-graph config \u2014 composition mode ONLY (D-13).\n\nLayer routing (which layer judges which problem) is Phase 2 (VERIFY-*).\nPhase 1 leaves this minimally populated.",
+  "properties": {
+    "composition": {
+      "$ref": "#/$defs/VerifierComposition",
+      "default": "and"
+    },
+    "weights": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Weights",
+      "type": "object"
+    }
+  },
+  "title": "VerifierGraphConfig",
+  "type": "object"
+}
