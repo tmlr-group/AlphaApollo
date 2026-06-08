@@ -390,25 +390,28 @@ def test_duplicate_dataloader():
 
 
 # ----------------------------------------------------------------------------- (i)
-def _make_reorg_dataproto(raw_prompt_ids_per_row):
+def _make_reorg_dataproto(questions_per_row):
     """Build a tiny real DataProto for the reorg helper test — CPU-only.
 
     Each row i gets:
       - batch.batch["dummy"]: a 1-element tensor holding row index i (so the
         post-reorg tensor ordering can be asserted by reading the value back).
-      - non_tensor_batch["raw_prompt_ids"]: an object-dtype ndarray of python
-        lists (mirrors the real per-row token-id sequences).
+      - non_tensor_batch["env_kwargs"]: an object-dtype ndarray of
+        {"question": <str>} dicts — mirrors the real pre-rollout structure
+        (informal_math_training/env.py:46-49,188; v2 ray_trainer.py:1122-1171
+        matches on this exact key — see codapo.reorganize_batch_for_odd_step
+        docstring "DEVIATION" note for why raw_prompt_ids was the wrong key).
       - non_tensor_batch["tag"]: a parallel string ndarray (a second non-tensor
         field, to assert non_tensor arrays are reindexed consistently too).
     """
     from tensordict import TensorDict
 
-    n = len(raw_prompt_ids_per_row)
+    n = len(questions_per_row)
     dummy = torch.tensor([[float(i)] for i in range(n)])
     batch = DataProto(
         batch=TensorDict({"dummy": dummy}, batch_size=[n]),
         non_tensor_batch={
-            "raw_prompt_ids": np.array(raw_prompt_ids_per_row, dtype=object),
+            "env_kwargs": np.array([{"question": q} for q in questions_per_row], dtype=object),
             "tag": np.array([f"row{i}" for i in range(n)], dtype=object),
         },
     )
@@ -416,30 +419,32 @@ def _make_reorg_dataproto(raw_prompt_ids_per_row):
 
 
 def test_reorganize_batch_for_odd_step():
-    """(i) reorganize_batch_for_odd_step matches rows by tuple(raw_prompt_ids),
-    repeats each matching group `repeat_count` times, truncates to
-    original_batch_size, and reindexes both batch tensors and non_tensor
-    arrays consistently (Q2-RESOLVED key = raw_prompt_ids, CODA-05)."""
+    """(i) reorganize_batch_for_odd_step matches rows by env_kwargs[i]["question"]
+    (question-text string — mirrors v2 ray_trainer.py:1122-1171 verbatim; see
+    codapo.reorganize_batch_for_odd_step docstring for why raw_prompt_ids
+    cannot be the key in v3's env-driven architecture), repeats each matching
+    group `repeat_count` times, truncates to original_batch_size, and
+    reindexes both batch tensors and non_tensor arrays consistently (CODA-05)."""
     import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
     from alphaapollo.trainer.codapo import reorganize_batch_for_odd_step
 
-    # 4 rows: rows 0,1 share key (1,2,3); rows 2,3 share key (4,5,6).
-    rpi = [[1, 2, 3], [1, 2, 3], [4, 5, 6], [4, 5, 6]]
-    batch = _make_reorg_dataproto(rpi)
+    # 4 rows: rows 0,1 share question "q-A"; rows 2,3 share question "q-B".
+    questions = ["q-A", "q-A", "q-B", "q-B"]
+    batch = _make_reorg_dataproto(questions)
 
-    selected_keys = {(1, 2, 3)}
+    selected_keys = {"q-A"}
     repeat_count = 2
 
     out = reorganize_batch_for_odd_step(batch, selected_keys, repeat_count)
 
-    original_batch_size = len(rpi)
+    original_batch_size = len(questions)
     assert len(out.batch["dummy"]) == original_batch_size
 
     # Every selected row must carry the selected key — no row from the
-    # non-selected group (4,5,6) should appear.
-    out_rpi = out.non_tensor_batch["raw_prompt_ids"]
-    for row in out_rpi:
-        assert tuple(row) in selected_keys, f"unexpected row {row} not in selected_keys"
+    # non-selected group ("q-B") should appear.
+    out_env_kwargs = out.non_tensor_batch["env_kwargs"]
+    for row in out_env_kwargs:
+        assert row["question"] in selected_keys, f"unexpected row {row} not in selected_keys"
 
     # non_tensor "tag" must be reindexed consistently with "dummy"
     out_dummy_idx = [int(out.batch["dummy"][i].item()) for i in range(original_batch_size)]
@@ -449,9 +454,9 @@ def test_reorganize_batch_for_odd_step():
     )
 
 
-def test_reorganize_batch_for_odd_step_fail_loud_on_missing_raw_prompt_ids():
+def test_reorganize_batch_for_odd_step_fail_loud_on_missing_env_kwargs():
     """(j) reorganize_batch_for_odd_step RAISES KeyError (does not silently pass
-    the batch through unchanged) when raw_prompt_ids is absent — a silent skip
+    the batch through unchanged) when env_kwargs is absent — a silent skip
     would invisibly break CODA-05's focused-subset-S requirement."""
     import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
     from alphaapollo.trainer.codapo import reorganize_batch_for_odd_step
@@ -465,7 +470,7 @@ def test_reorganize_batch_for_odd_step_fail_loud_on_missing_raw_prompt_ids():
     )
 
     with __import__("pytest").raises(KeyError):
-        reorganize_batch_for_odd_step(batch, {(1, 2, 3)}, repeat_count=2)
+        reorganize_batch_for_odd_step(batch, {"q-A"}, repeat_count=2)
 
 
 if __name__ == "__main__":

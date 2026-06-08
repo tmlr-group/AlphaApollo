@@ -85,27 +85,55 @@ class DuplicateBatchDataLoader:
 def reorganize_batch_for_odd_step(batch: DataProto, selected_keys: set, repeat_count: int) -> DataProto:
     """CoDaLearning odd-step reorganization — focuses the duplicated batch onto S.
 
-    Adapts the v2 oracle's indexing logic (ray_trainer.py:1122-1171) to v3's
-    matching key. v2 matched on `env_kwargs[...]["question"]` (question text);
-    v3 MUST match on `tuple(raw_prompt_ids)` instead (Q2 RESOLVED — RESEARCH
-    §Open Questions (RESOLVED) Q2): `uid` is regenerated every fit() loop
-    iteration (trainer.py:97, differs across the two DuplicateBatchDataLoader
-    yields of the SAME batch_dict) and `env_kwargs["question"]` is popped at
-    env reset (rollout_loop.py:473) — neither survives to the odd-step
-    pre-rollout batch. `raw_prompt_ids` EXPLICITLY survives post-rollout
-    (rollout_loop.py:505-506) and is deterministic per question, making it the
-    only stable even→odd matching key.
+    Ports the v2 oracle's indexing logic (ray_trainer.py:1122-1171) VERBATIM,
+    including its matching key: `env_kwargs[i]["question"]` (question TEXT).
+
+    [DEVIATION — Rule 1 bug fix, post-GPU-run correction] The plan's RESEARCH
+    Q2 concluded the matching key must be `tuple(raw_prompt_ids)` because
+    `raw_prompt_ids` "is present on the pre-rollout batch" and survives
+    post-rollout. Both premises are FALSE for v3's env-driven "每step一行"
+    architecture, discovered when the live GPU run raised the helper's own
+    fail-loud KeyError at the odd step:
+      - `raw_prompt_ids` is NOT produced by `RLHFDataset.__getitem__` (verified:
+        zero occurrences in third_party/verl/verl/utils/dataset/rl_dataset.py).
+        It is constructed FRESH, per (trajectory, step) row, inside
+        `multi_turn_rollout/rollout_loop.py preprocess_batch` (~line 304) by
+        tokenizing the env's CURRENT-STEP OBSERVATION TEXT — not the dataset's
+        original question. So it exists neither pre-rollout (not in the
+        dataset-yielded batch) nor as a stable cross-step identity post-rollout
+        (it differs from the dataset prompt and varies turn-to-turn).
+      - `env_kwargs["question"]` (the actual v2 matching key) is POPPED at
+        `envs.reset()` — but that pop happens INSIDE `multi_turn_loop`
+        (rollout_loop.py:473), i.e. AFTER `_get_env_gen_batch` and AFTER the
+        point where this helper runs (trainer.py fit(), BEFORE
+        `_get_env_gen_batch`). At that call site `env_kwargs` (with `question`
+        text intact) IS present in `batch.non_tensor_batch` — structurally
+        identical to where v2 ran its (verbatim-sourced) reorg relative to its
+        own `env_kwargs` pop. The "popped at reset" fact does not actually
+        block this matching key; RESEARCH Q2 mis-evaluated its availability
+        window. Confirmed: `env_kwargs[i]["question"]` is a plain string set
+        from the dataset row (informal_math_training/env.py:46-49,188) and is
+        IDENTICAL across the two DuplicateBatchDataLoader yields of the SAME
+        batch_dict (the loader yields the same object twice — no regeneration,
+        unlike `uid`).
+    The even-step recording (`trainer.py` top-K selection block) is updated in
+    lockstep to record `anchor_obs` (the post-rollout non-tensor field carrying
+    the env's un-prompted/un-templated initial observation — `obs.copy()` at
+    env reset, env_manager.py:96, == the raw question text for non-multimodal
+    informal-math envs) as the question-text key for `self._codapo_next_keys`,
+    so both sides of the even→odd handoff use the SAME string representation.
 
     FAIL-LOUD: raises KeyError (does NOT silently return the batch unchanged)
-    when `raw_prompt_ids` is absent — a silent skip would invisibly break
-    CODA-05's focused-subset-S requirement.
+    when `env_kwargs` is absent — a silent skip would invisibly break CODA-05's
+    focused-subset-S requirement.
 
     Args:
         batch: the pre-rollout DataProto built from the duplicated batch_dict
             (i.e. `DataProto.from_single_dict(batch_dict)` with `uid` already
-            (re)assigned — BEFORE `_get_env_gen_batch` pops keys for rollout).
-        selected_keys: set of `tuple(raw_prompt_ids)` for the questions selected
-            on the prior even step (`self._codapo_next_keys`).
+            (re)assigned — BEFORE `_get_env_gen_batch` pops keys for rollout;
+            `env_kwargs` is still present and un-popped at this point).
+        selected_keys: set of question-text strings (`anchor_obs` values)
+            selected on the prior even step (`self._codapo_next_keys`).
         repeat_count: number of times to repeat each selected-question group
             (`alphaapollo.codapo.repeat_count`).
 
@@ -116,23 +144,28 @@ def reorganize_batch_for_odd_step(batch: DataProto, selected_keys: set, repeat_c
         non_tensor array/list indexed consistently by the same row selection.
 
     Raises:
-        KeyError: if `raw_prompt_ids` is absent from `batch.non_tensor_batch`.
+        KeyError: if `env_kwargs` is absent from `batch.non_tensor_batch`.
     """
-    if "raw_prompt_ids" not in batch.non_tensor_batch:
+    if "env_kwargs" not in batch.non_tensor_batch:
         raise KeyError(
-            "[CoDaPO] raw_prompt_ids absent from batch.non_tensor_batch at odd step — "
-            "cannot build focused subset S (CODA-05). raw_prompt_ids must survive "
-            "post-rollout (see rollout_loop.py:505-506)."
+            "[CoDaPO] env_kwargs absent from batch.non_tensor_batch at odd step — "
+            "cannot build focused subset S (CODA-05). env_kwargs (carrying the "
+            "'question' text match key — mirrors v2 ray_trainer.py:1122-1171) "
+            "must be present BEFORE _get_env_gen_batch / envs.reset() pop it "
+            "(see rollout_loop.py:473)."
         )
 
-    raw_prompt_ids = batch.non_tensor_batch["raw_prompt_ids"]
-    original_batch_size = len(raw_prompt_ids)
+    env_kwargs = batch.non_tensor_batch["env_kwargs"]
+    original_batch_size = len(env_kwargs)
 
-    # group matching row indices by their tuple(raw_prompt_ids) key, preserving
+    # group matching row indices by their question-text key, preserving
     # first-seen (dict-insertion) order — mirrors v2's question_idx loop order.
     key_to_indices: dict = {}
     for entity_idx in range(original_batch_size):
-        key = tuple(raw_prompt_ids[entity_idx])
+        env_kwarg = env_kwargs[entity_idx]
+        if not isinstance(env_kwarg, dict):
+            continue
+        key = env_kwarg.get("question")
         if key in selected_keys:
             key_to_indices.setdefault(key, []).append(entity_idx)
 

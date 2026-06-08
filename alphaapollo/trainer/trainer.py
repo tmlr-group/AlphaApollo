@@ -123,10 +123,19 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
 
                 # [MINE] CODA-05 odd-step reorganization — reorganize the PRE-rollout
                 # batch (built from the duplicated batch_dict) onto the focused subset
-                # S selected on the prior even step, BEFORE _get_env_gen_batch pops keys
-                # for rollout. uid is regenerated every iteration (line above — differs
-                # across the two yields) and env_kwargs["question"] is popped at env
-                # reset, so matching MUST use raw_prompt_ids (Q2 RESOLVED).
+                # S selected on the prior even step, BEFORE _get_env_gen_batch pops
+                # env_kwargs for rollout (rollout_loop.py:473 pops it INSIDE
+                # multi_turn_loop — i.e. AFTER this call site, so env_kwargs["question"]
+                # is intact here, identically to where v2 ran the same match — see
+                # codapo.reorganize_batch_for_odd_step docstring "DEVIATION" note for
+                # the full Rule-1 correction of RESEARCH Q2's raw_prompt_ids premise,
+                # which the live GPU run proved false (raw_prompt_ids does not exist
+                # on this pre-rollout batch — it is built per-step from observation
+                # text inside rollout_loop.preprocess_batch, not by RLHFDataset).
+                # uid is regenerated every iteration (line above — differs across the
+                # two DuplicateBatchDataLoader yields) so matching MUST use question
+                # text (env_kwargs["question"], mirrored against anchor_obs on the
+                # even-step recording side — both are the env's raw question string).
                 if _codapo and not _is_even and self._codapo_next_keys:
                     from alphaapollo.trainer.codapo import reorganize_batch_for_odd_step
                     _rc = int(self.config.alphaapollo.codapo.get("repeat_count", 4))
@@ -214,21 +223,35 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
 
                             # [MINE] CODA-05 even-step top-K selection — AFTER advantages/
                             # codapo_weights are computed. Record selected rows' KEY =
-                            # tuple(raw_prompt_ids) (stable across the two
-                            # DuplicateBatchDataLoader yields; uid is regenerated each
-                            # iteration and question text is popped at reset — Q2 RESOLVED)
-                            # for the next (odd) step's reorganize_batch_for_odd_step.
+                            # the env's raw question-text string (`anchor_obs` —
+                            # env_manager.py:96 `"anchor": obs.copy()`, == obs returned
+                            # by env.reset(), which IS the question text for the
+                            # non-multimodal informal-math env — env.py:46-49,188 sets
+                            # self.question = extras["question"] and returns it as obs).
+                            # This is the SAME string as `env_kwargs[i]["question"]`
+                            # matched on the odd-step side (reorganize_batch_for_odd_step) —
+                            # mirrors v2's verbatim question-text matching end-to-end.
+                            #
+                            # [DEVIATION — Rule 1 bug fix, post-GPU-run correction]
+                            # RESEARCH Q2 concluded the key must be tuple(raw_prompt_ids);
+                            # the live GPU run proved that premise false — raw_prompt_ids
+                            # is built fresh per (trajectory,step) from OBSERVATION TEXT
+                            # inside rollout_loop.preprocess_batch (not by RLHFDataset,
+                            # not stable pre-rollout, not equal to the dataset prompt).
+                            # See codapo.reorganize_batch_for_odd_step docstring for the
+                            # full correction — both sides of the even→odd handoff now
+                            # use the question-text string consistently.
                             if _is_even and "codapo_weights" in batch.batch:
                                 from alphaapollo.trainer.codapo import top_k_codapo_questions
                                 _pct = float(self.config.alphaapollo.codapo.get("percentile", 0.75))
                                 _top_uids = top_k_codapo_questions(
                                     batch.batch["codapo_weights"], batch.non_tensor_batch["uid"], _pct
                                 )
-                                _rpi = batch.non_tensor_batch["raw_prompt_ids"]
+                                _anchor = batch.non_tensor_batch["anchor_obs"]
                                 _uids = list(batch.non_tensor_batch["uid"])
                                 _sel = set(_top_uids)
                                 self._codapo_next_keys = {
-                                    tuple(_rpi[i]) for i, u in enumerate(_uids) if u in _sel
+                                    _anchor[i] for i, u in enumerate(_uids) if u in _sel
                                 }
                                 metrics["episode/codapo_selected_count"] = len(_top_uids)
                         else:
