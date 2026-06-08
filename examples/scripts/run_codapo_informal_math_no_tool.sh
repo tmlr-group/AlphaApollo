@@ -58,7 +58,12 @@ export AA_BASELINE_DIR="${AA_BASELINE_DIR:-./baseline_codapo}"
 project_name='aa_phase10'
 experiment_name='informal_math_codapo_gpu_short_run'
 
-python3 -m alphaapollo.trainer.main_ppo \
+# verl conda env interpreter — `python3` on PATH may resolve elsewhere and
+# fail with `ModuleNotFoundError: No module named 'verl'` (this repo's verl
+# lives under third_party/verl, only importable from the verl conda env).
+PYBIN="${AA_PYTHON:-/data1/xiao/envs/miniconda3/envs/verl/bin/python}"
+
+"${PYBIN}" -m alphaapollo.trainer.main_ppo \
     --config-name ppo_trainer_informal_math_codapo \
     algorithm.adv_estimator=codapo \
     alphaapollo.codapo.percentile=0.75 \
@@ -66,10 +71,21 @@ python3 -m alphaapollo.trainer.main_ppo \
     alphaapollo.codapo.weight_offset=0.1 \
     data.train_batch_size=16 \
     data.val_batch_size=8 \
+    data.max_prompt_length=2048 \
+    data.max_response_length=256 \
     env.rollout.n=8 \
     actor_rollout_ref.model.path="${AA_MODEL_PATH}" \
     data.train_files="${AA_TRAIN_FILES}" \
     data.val_files="${AA_VAL_FILES}" \
+    actor_rollout_ref.actor.use_dynamic_bsz=false \
+    actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=4 \
+    actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=4 \
+    actor_rollout_ref.rollout.gpu_memory_utilization=0.5 \
+    actor_rollout_ref.rollout.enforce_eager=False \
+    actor_rollout_ref.rollout.free_cache_engine=False \
+    actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=4 \
+    actor_rollout_ref.ref.fsdp_config.param_offload=True \
+    trainer.critic_warmup=0 \
     trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.total_training_steps=4 \
