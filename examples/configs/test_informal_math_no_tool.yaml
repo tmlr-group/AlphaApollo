@@ -7,7 +7,7 @@ preprocess:
 
 runner:
   launcher: python
-  module: alphaapollo.core.generation.verl.trainer.main_generation
+  module: alphaapollo.trainer.main_generation
   overrides:
     - trainer.nnodes=1
     - trainer.n_gpus_per_node=1

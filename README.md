@@ -7,308 +7,286 @@
   <a href="https://arxiv.org/abs/2510.06261"><img src="https://img.shields.io/badge/arXiv-2510.06261-b31b1b"></a>
 </p>
 
+AlphaApollo is a multi-turn, environment-driven agentic reasoning and RL framework
+(informal-math / cli-sandbox / terminalbench / pinchbench agents). It supports
+tool-integrated reasoning, agentic post-training (multi-turn SFT and RL), and agentic
+self-evolution.
 
-AlphaApollo is an agentic reasoning framework that orchestrates multiple models and tools to enable iterative, verifiable, and self-evolving reasoning. It supports a broad range of paradigms, including tool-integrated reasoning, agentic post-training (e.g., multi-turn supervised fine-tuning and reinforcement learning), and agentic self-evolution. The framework offers extensible environments and toolsets for easy customization, extension, and scalable deployment of agentic reasoning workflows.
+> **This repository is the `verl`-submodule build (v1.0).** AlphaApollo was previously a
+> deeply-embedded fork of verl 0.3. As of **v1.0**, [verl](https://github.com/verl-project/verl)
+> is a **pinned, read-only git submodule** (`third_party/verl`, verl 0.9.0.dev @ `74cebc5`) and
+> every AlphaApollo customization — trainer, multi-turn rollout, reward system, config overlay,
+> and the CoDaPO algorithm — lives in a **downstream extension layer** (`alphaapollo/`) that
+> plugs into verl only through public seams (subclass / override / inject / register).
+> **Zero edits are made to the verl submodule**, so upgrading verl is
+> `git submodule update` + the regression gate, not a 200-file merge.
 
+---
 
-## News
-- [2026.01] We are excited to release AlphaApollo, an agentic LLM reasoning system for advanced reasoning.
-- [2025.10] Our technical report is released; see [here](https://arxiv.org/abs/2510.06261v1) for details.
+## Repository layout
 
+```
+alphaapollo/            # The AlphaApollo extension layer (all custom code)
+  ├─ trainer/           # AlphaApolloRayPPOTrainer, main_ppo/main_sft/main_generation, codapo.py, configs/
+  ├─ core/              # environments, multi_turn_rollout, evolving, tools, data flow
+  ├─ reward_model/      # ScalarRewardModel (verl-independent)
+  ├─ tools/             # rm_judge_hook, scalar_rm_worker (re-export shim)
+  ├─ data_preprocess/   # dataset preparation modules
+  ├─ research/          # CLI-sandbox / benchmark infra + agent-context tooling
+  └─ workflows/         # thin CLI wrappers (rl / sft / test / evo) over api.py
+examples/               # runnable configs + launch scripts (rl / sft / test / evo / scripts / demo)
+tests/                  # all tests
+  ├─ poc-scaffold/      # GPU-free verl-0.9 regression gate (the post-`submodule update` check)
+  ├─ trainer/           # trainer + CoDaPO parity unit tests
+  └─ research/          # environment / sandbox tests
+docs/                   # project documentation (ReadTheDocs)
+third_party/verl/       # pinned, read-only verl 0.9 submodule (DO NOT EDIT)
+installation.sh         # convenience installer  ·  INSTALL.md / VERSIONS.md / requirements-verl.txt
+```
+
+---
 
 ## Installation
 
+verl is **not** a PyPI dependency — it is the pinned submodule at `third_party/verl`, and it
+**must be installed editable before AlphaApollo** so that `import verl` resolves to the
+submodule (never the unrelated public `verl` package on PyPI). See `INSTALL.md` for the rationale.
+
 ```bash
-conda create -n alphaapollo python==3.12 -y
-conda activate alphaapollo
+# 1. Clone with the pinned verl submodule
+git clone --recurse-submodules <this-repo-url>
+cd apollo-v3-dev
+#    (already cloned without submodules? run:)
+git submodule update --init --recursive
 
-git clone https://github.com/tmlr-group/AlphaApollo.git
-cd AlphaApollo
-
+# 2. (GPU box) create an env, then run the convenience installer
+conda create -n alphaapollo python=3.11 -y && conda activate alphaapollo
 bash installation.sh
 ```
 
-## Supported features
-### [Agentic reasoning](https://alphaapollo.org/multi-turn-agentic-reasoning)
-- Tool-integrated reasoning rollout with seamless environment interaction
-- Dynamic memory updates for multi-turn reasoning
+`installation.sh` runs the load-bearing steps in the correct order:
+`git submodule update` → GPU stack (torch / flash-attn) → `pip install -e third_party/verl --no-deps`
+→ `pip install -e .` → runtime extras (vllm / peft / ray / …).
 
-### [Agentic learning](https://alphaapollo.org/multi-turn-agentic-learning)
-- Multi-turn supervised fine-tuning (SFT)
-- Reinforcement learning algorithms: GRPO, PPO, DAPO, and more
+**Or do it explicitly:**
 
-### [Agentic self-evolution](https://alphaapollo.org/multi-round-agentic-evolution)
-- Multi-round, multi-model solution refinement with shared state
-- Iterative improvement via feedback and executable checks
-
-### [Built-in tools](docs/core-modules/tools.md)
-- Python interpreter
-- Retrieval-Augmented Generation (RAG)
-  
-
-## Quick-start recipes
-
-Detailed quick-start commands (including script entrypoints) are documented in [quick-start.md](docs/getting-started/quick-start.md).
-
-Note: Before using the local RAG module, please follow [RAG Service Setup](docs/core-modules/tools.md#rag-service-setup).
-
-### Agentic reasoning
 ```bash
-# no-tool reasoning
-python3 -m alphaapollo.workflows.test \
-  --model.path=Qwen/Qwen2.5-3B-Instruct \
-  --preprocess.data_source=math-ai/aime24
-```
-```bash
-# tool-integrated reasoning
-python3 -m alphaapollo.workflows.test \
-  --model.path=Qwen/Qwen2.5-3B-Instruct \
-  --preprocess.data_source=math-ai/aime24 \
-  --env.informal_math.enable_python_code=true \
-  --env.informal_math.enable_local_rag=false \
-  --env.max_steps=4
+pip install -e third_party/verl --no-deps   # pinned verl 0.9, no transitive deps
+pip install -e .                            # AlphaApollo  (extras: ".[vllm]", ".[research]")
 ```
 
-Single-question evaluation:
+**Validated runtime matrix** (source-of-truth GPU env; see `requirements-verl.txt` + `VERSIONS.md`):
+`tensordict 0.10` · `vllm 0.8.5–0.12` (validated at 0.12) · `transformers` pinned by vllm (4.57.6) ·
+`torch 2.9+cu128` · `flash-attn 2.8.3` · `ray 2.55` · CUDA 12.x GPU (validated on 8× A800-80GB).
+The pins in `installation.sh` are a convenience baseline — for exact reproduction use the matrix above.
+
+### Verify the install
+
 ```bash
-# Select specific dataset samples (e.g., the 0th AIME test question) and test
-python3 -m alphaapollo.workflows.test \
-  --model.path=Qwen/Qwen2.5-3B-Instruct \
-  --preprocess.module=alphaapollo.data_preprocess.prepare_custom_data \
-  --preprocess.data_source=math-ai/aime24 \
-  --preprocess.splits=test \
-  --preprocess.sample_indices=0 \
-  --data.path=./data/custom_data/test.parquet
-```
-```bash
-# Directly evaluate a plain text question (not from a dataset)
-python3 -m alphaapollo.workflows.test \
-  --model.path=Qwen/Qwen2.5-3B-Instruct \
-  --preprocess.module=alphaapollo.data_preprocess.prepare_single_question \
-  --preprocess.question_text="What is the sum of integers from 1 to 1000?" \
-  --preprocess.ground_truth="500500" \
-  --data.path=./data/single_question/test.parquet
+# verl resolves to the pinned submodule (path printed should be under third_party/verl)
+python -c "import verl; print(verl.__file__)"
+
+# GPU-free regression gate — 37 tests, the mandatory post-`submodule update` check
+pytest tests/poc-scaffold/
 ```
 
-### Agentic learning
+---
+
+## Configuration
+
+Two complementary config surfaces:
+
+1. **Hydra trainer configs** — `alphaapollo/trainer/configs/` (`ppo_trainer_informal_math`,
+   `ppo_trainer_informal_math_codapo`, `sft_trainer_informal_math`, `ppo_trainer_smoke`).
+   Selected with `--config-name <name>`; any field is overridable on the command line
+   (`key=value`, dotted paths). AlphaApollo's custom fields live under the `alphaapollo.*`
+   and `env.*` namespaces (never inside verl dataclass namespaces).
+2. **Workflow YAML configs** — `examples/configs/*.yaml`, consumed by the `alphaapollo.workflows.*`
+   wrappers; each declares `preprocess` steps + a `runner` (module + overrides).
+
+**Environment-specific values you must edit** before running the example scripts (they are pinned
+to the author's box): `CUDA_VISIBLE_DEVICES`, `model_path` / `actor_rollout_ref.model.path`,
+`data.train_files` / `data.val_files`, `trainer.default_local_dir`, and `trainer.n_gpus_per_node`.
+vLLM 0.12 dropped xFormers, so the scripts export `VLLM_ATTENTION_BACKEND=FLASH_ATTN`.
+
+---
+
+## Running
+
+All RL/eval training entry points run through the migrated trainer
+`python -m alphaapollo.trainer.main_ppo` / `…main_generation` (Hydra `@main` entries). The example
+scripts wrap them with a known-good set of overrides — start there and edit the paths/devices above.
+
+### Reinforcement learning (multi-turn, "每步一行")
+
 ```bash
-# multi-turn SFT
-python3 -m alphaapollo.workflows.sft \
-  --model.partial_pretrain=Qwen/Qwen2.5-3B-Instruct \
-  --preprocess.data_source=AI-MO/NuminaMath-TIR
+# no-tool informal-math GRPO (edit CUDA_VISIBLE_DEVICES / model_path / data paths inside the script)
+bash examples/rl/run_rl_informal_math_no_tool.sh
+
+# tool-integrated variant
+bash examples/rl/run_rl_informal_math_tool.sh
 ```
+
+Equivalent direct invocation:
+
 ```bash
-# multi-turn RL
-python3 -m alphaapollo.workflows.rl \
-  --model.path=Qwen/Qwen2.5-3B-Instruct \
-  --preprocess.data_source=HuggingFaceH4/MATH-500 \
-  --algorithm.adv_estimator=grpo
+python -m alphaapollo.trainer.main_ppo \
+  --config-name ppo_trainer_informal_math \
+  algorithm.adv_estimator=grpo \
+  actor_rollout_ref.model.path=Qwen/Qwen2.5-3B-Instruct \
+  data.train_files=$HOME/data/.../train.parquet \
+  data.val_files=$HOME/data/.../test.parquet \
+  env.env_name=informal_math_training env.rollout.n=8 \
+  trainer.n_gpus_per_node=2 trainer.total_epochs=1
+```
+
+### CoDaPO RL
+
+CoDaPO (Confidence-and-Difficulty-adaptive Policy Optimization) is selected purely through verl's
+public registry — `algorithm.adv_estimator=codapo` plus the `alphaapollo.codapo.*` knobs:
+
+```bash
+bash examples/scripts/run_codapo_informal_math_no_tool.sh
+# i.e. python -m alphaapollo.trainer.main_ppo \
+#        --config-name ppo_trainer_informal_math_codapo \
+#        algorithm.adv_estimator=codapo \
+#        alphaapollo.codapo.percentile=0.75 \
+#        alphaapollo.codapo.repeat_count=4 \
+#        alphaapollo.codapo.weight_offset=0.1 ...
+```
+
+### Supervised fine-tuning (SFT)
+
+SFT uses verl 0.9's native trainer via `torchrun`:
+
+```bash
+bash examples/sft/run_sft_informal_math_no_tool.sh
+# i.e. torchrun --standalone --nproc_per_node=<N> -m verl.trainer.fsdp_sft_trainer ...
+# (Hydra wrapper alternative: python -m alphaapollo.trainer.main_sft --config-name sft_trainer_informal_math)
+```
+
+### Evaluation / multi-turn generation
+
+```bash
+bash examples/test/run_test_informal_math_no_tool.sh
+# i.e. python -m alphaapollo.trainer.main_generation ...   (n-samples env-driven eval)
 ```
 
 ### Agentic self-evolution
-> Before running the self-evolution scripts, make sure to serve the corresponding number of models.
-```python 
-python alphaapollo/utils/ray_serve_llm.py --model_path Qwen/Qwen3-4B-Instruct-2507 --gpus "0,1" --port 8000 --model_id "qwen3_4b_inst"
-```
-```bash
-# single-model evolution
-python3 -m alphaapollo.workflows.evo \
-  --preprocess.data_source=math-ai/aime24 \
-  --run.dataset_name=aime24 \
-  --policy_model_cfg.model_name=qwen3_4b_inst \
-  --policy_model_cfg.base_url=http://localhost:8000/v1 \
-  --verifier_cfg.model_name=qwen3_4b_inst \
-  --verifier_cfg.base_url=http://localhost:8000/v1
-```
 
-## Code Structure
-
-```text
-+------------------------------------------------------------------+
-| alphaapollo/data_preprocess                                      |
-| (dataset preparation scripts)                                    |
-+------------------------------------------------------------------+
-                               |
-                               V
-+------------------------------------------------------------------+
-| alphaapollo/core                                                 |
-| (core code)                                                      |
-|                                                                  |
-|  +----------------------+              +----------------------+  |
-|  | generation/          |              | tools/               |  |
-|  |                      | <----------> | - python_code        |  |
-|  |                      |              | - rag/               |  |
-|  +----------------------+              +----------------------+  |
-|              Λ                                                   |
-|              |                                                   |
-|              V                                                   |
-|  +------------------------------------------------------------+  |
-|  | environments/                                              |  |
-|  | - informal_math_training/                                  |  |
-|  | - informal_math_evolving/                                  |  |
-|  | - memory/                                                  |  |
-|  | - prompts/                                                 |  |
-|  +------------------------------------------------------------+  |
-+------------------------------------------------------------------+
-```
-
-### Informal Math Environment (Training): 
-- Environment package in [alphaapollo/core/environments/informal_math_training/](alphaapollo/core/environments/informal_math_training/)
-- Prompts in [alphaapollo/core/environments/prompts/informal_math_training.py](alphaapollo/core/environments/prompts/informal_math_training.py)
-
-### Informal Math Environment (Evolving): 
-- Environment package in [alphaapollo/core/environments/informal_math_evolving/](alphaapollo/core/environments/informal_math_evolving/)
-- Prompts in [alphaapollo/core/environments/prompts/informal_math_evolving.py](alphaapollo/core/environments/prompts/informal_math_evolving.py)
-
-### Tools (for reference)
-- Python Code implementation: [alphaapollo/core/tools/python_code.py](alphaapollo/core/tools/python_code.py)
-- RAG implementation: [alphaapollo/core/tools/rag/](alphaapollo/core/tools/rag/)
-
-## CLI Sandbox & Benchmark Infrastructure (Research)
-
-The `alphaapollo.research.sandbox` module provides a unified environment interface for running CLI agents against SWE-bench and TerminalBench tasks.
-
-### Installation
+Serve the policy/verifier model(s) first, then run the evolution loop:
 
 ```bash
-pip install -e ".[research]"
+python alphaapollo/utils/ray_serve_llm.py \
+  --model_path Qwen/Qwen3-4B-Instruct-2507 --gpus "0,1" --port 8000 --model_id "qwen3_4b_inst"
 
-# Also install the benchmark packages you intend to use:
-pip install swebench          # for SWE-bench support
-pip install terminal-bench    # for TerminalBench support
+bash examples/evo/run_evo_informal_math.sh
+# i.e. python -m alphaapollo.core.generation.evolving.evolving_main --config examples/configs/vllm_informal_math.yaml
 ```
 
-### Prerequisites
+### Config-driven wrappers (optional)
 
-- Docker daemon running (`docker info` should succeed)
-- For the smoke test: vLLM serving a model (e.g. Qwen2.5-7B-Instruct):
-  ```bash
-  python alphaapollo/utils/ray_serve_llm.py \
-    --model_path Qwen/Qwen2.5-7B-Instruct \
-    --gpus "0" --port 8000 --model_id "qwen2.5-7b-instruct"
-  ```
-
-### Test the Docker sandbox (CLISandboxEnv)
-
-Starts a real Docker container, runs a preset command sequence, and exercises `get_state()` and `reset()`. No benchmark packages or vLLM required.
+The thin `alphaapollo.workflows.*` CLIs run preprocess + trainer from a single YAML:
 
 ```bash
-# Pull the test image first
+python -m alphaapollo.workflows.rl   --config examples/configs/rl_informal_math_no_tool.yaml
+python -m alphaapollo.workflows.sft  --config examples/configs/sft_informal_math_no_tool.yaml
+python -m alphaapollo.workflows.test --config examples/configs/test_informal_math_no_tool.yaml
+python -m alphaapollo.workflows.evo  --config examples/configs/vllm_informal_math.yaml
+# extra hydra-style overrides may be appended, e.g.  trainer.total_epochs=2
+```
+
+### Merge a trained checkpoint
+
+FSDP shards are merged with verl's native merger (the fork's `model_merger.py` was removed):
+
+```bash
+python -m verl.model_merger merge --backend fsdp \
+  --local_dir <ckpt_dir>/actor --target_dir <hf_output_dir>
+```
+
+---
+
+## Testing & the regression gate
+
+The GPU-free `tests/poc-scaffold/` suite is the **contract for upgrading verl**: it pins the verl-0.9
+public seams AlphaApollo depends on (advantage equivalence, DataProto format, rollout assembly, API
+surface, input dataflow, reward migration, weight-sync order, entrypoint import smoke).
+
+```bash
+pytest tests/poc-scaffold/   # 37 tests — run after every `git submodule update`
+pytest tests/trainer/        # 47 tests — trainer + CoDaPO numeric-parity units
+pytest tests/research/       # environment / sandbox tests
+```
+
+> Run tests in the environment where the verl submodule is installed editable (`import verl` must
+> resolve under `third_party/verl`). GPU RL runs additionally require the validated CUDA/vLLM stack.
+
+---
+
+## Upgrading verl
+
+```bash
+cd third_party/verl && git fetch && git checkout <new-sha> && cd -
+git add third_party/verl
+pytest tests/poc-scaffold/        # gate must stay green; investigate any failure as a seam change
+```
+
+The current pin is recorded in `VERSIONS.md`. **Never edit files under `third_party/verl/`** —
+all customization belongs in `alphaapollo/`.
+
+---
+
+## Research: CLI sandbox & benchmarks (optional)
+
+`alphaapollo.research.sandbox` provides a unified environment interface for CLI agents against
+SWE-bench / TerminalBench. Requires a running Docker daemon (`docker info`).
+
+```bash
+pip install -e ".[research]"          # swebench, terminal-bench, docker, pyyaml
+
+# Docker sandbox smoke (no benchmark packages / vLLM needed)
 docker pull python:3.11-slim
+python alphaapollo/research/sandbox/run_cli_sandbox_env.py        # -> "✓ CLISandboxEnv test runner PASSED"
 
-# Run the standalone sandbox test
-python alphaapollo/research/sandbox/run_cli_sandbox_env.py
-```
+# TerminalBench env smoke
+python alphaapollo/research/sandbox/run_terminalbench_env.py      # -> "✓ TerminalBenchEnv test runner PASSED"
 
-Expected output ends with `✓ CLISandboxEnv test runner PASSED`.
-
-### Test the TerminalBench environment (TerminalBenchEnv)
-
-Starts a TerminalBenchEnv session with a minimal mock task and exercises the full API.
-
-```bash
-pip install terminal-bench
-
-python alphaapollo/research/sandbox/run_terminalbench_env.py
-```
-
-Expected output ends with `✓ TerminalBenchEnv test runner PASSED`.
-
-### Full end-to-end smoke test
-
-Runs 1 SWE-bench task + 1 TerminalBench task through the full stack (task loader → environment → CLIAgent with vLLM → oracle), then generates held-out splits at `data/splits/`.
-
-```bash
-# Full smoke test (both benchmarks + split generation)
+# Full end-to-end smoke (1 SWE-bench + 1 TerminalBench task + split generation)
 python alphaapollo/research/sandbox/smoke_test.py \
   --config examples/configs/research/phase1_smoke_test.yaml
-
-# SWE-bench only
-python alphaapollo/research/sandbox/smoke_test.py \
-  --config examples/configs/research/phase1_smoke_test.yaml \
-  --skip-terminalbench
-
-# TerminalBench only
-python alphaapollo/research/sandbox/smoke_test.py \
-  --config examples/configs/research/phase1_smoke_test.yaml \
-  --skip-swebench
-
-# Skip split generation
-python alphaapollo/research/sandbox/smoke_test.py \
-  --config examples/configs/research/phase1_smoke_test.yaml \
-  --skip-splits
+#   flags: --skip-terminalbench | --skip-swebench | --skip-splits
 ```
 
-Edit `examples/configs/research/phase1_smoke_test.yaml` to change the vLLM endpoint, model name, max steps, or specific task IDs.
+**Agent context** — generate per-assistant entry files (`CLAUDE.md`, `AGENTS.md`) from a single
+`.agent-context/CONTEXT.md` source:
+
+```bash
+alphaapollo-context generate            # or: python -m alphaapollo.research.context generate
+```
 
 ---
 
-## Agent Context Management (Research)
+## Documentation
 
-The `alphaapollo.research.context` module generates per-agent context entry files from a single source of truth, so AI coding assistants (Claude Code, OpenAI Codex, etc.) automatically understand the codebase when they start a session.
-
-### How it works
-
-1. Maintain one context file at `.agent-context/CONTEXT.md` (YAML frontmatter + Markdown body)
-2. Run `alphaapollo-context generate` — the module writes agent-specific entry files:
-   - `CLAUDE.md` — uses Claude Code's native `@import` to load context at session start
-   - `AGENTS.md` — inlines the full context body for OpenAI Codex
-3. Commit the generated files — any AI assistant that opens the project will automatically load the full codebase context without any manual setup
-
-### Installation
-
-```bash
-pip install -e ".[research]"
-```
-
-If you installed via `bash installation.sh`, the `.pth` workaround is applied automatically. If you installed manually with `pip install -e .` or `pip install -e ".[research]"`, also run:
-
-```bash
-# Register the repo root so the alphaapollo-context CLI can find alphaapollo.research
-python -c "import site; open(site.getsitepackages()[0]+'/alphaapollo-research.pth','w').write('$(pwd)\n')"
-```
-
-> **Note:** This is needed because `pyproject.toml` maps `package-dir` to `alphaapollo/core/generation` (for the `verl` package), so the editable install does not expose `alphaapollo.research` to installed scripts. The `.pth` file fixes that. Run it once per conda/virtual environment. Alternatively, use `python -m alphaapollo.research.context generate` from the repo root — it works without the `.pth` file.
-
-### Usage
-
-```bash
-# Generate entry files for all configured agents (reads .agent-context/CONTEXT.md)
-alphaapollo-context generate
-
-# Or via python -m (equivalent)
-python -m alphaapollo.research.context generate
-
-# Generate for a specific agent only
-alphaapollo-context generate --target claude
-alphaapollo-context generate --target codex
-```
-
-### CONTEXT.md format
-
-```yaml
----
-sources:
-  - README.md
-  - .planning/*.md
-targets:
-  - claude
-  - codex
----
-
-## Project Overview
-...your context content here...
-```
-
-See full documentation at [`alphaapollo/research/context/docs/README.md`](alphaapollo/research/context/docs/README.md).
+Full docs live in [`docs/`](docs/) (ReadTheDocs): getting started, configuration, core modules,
+algorithms (RL / SFT / evolving), and contribution guides. Before using the local RAG tool, see
+[RAG Service Setup](docs/core-modules/tools.md#rag-service-setup).
 
 ## Acknowledgement
-AlphaApollo is built upon the open-source projects [verl](https://github.com/volcengine/verl), [verl-agent](https://github.com/langfengQ/verl-agent/tree/master), [vllm](https://github.com/vllm-project/vllm), and [sglang](https://github.com/sgl-project/sglang). We sincerely thank the contributors of these projects for their valuable work and support.
+
+AlphaApollo is built upon the open-source projects
+[verl](https://github.com/volcengine/verl),
+[verl-agent](https://github.com/langfengQ/verl-agent/tree/master),
+[vllm](https://github.com/vllm-project/vllm), and
+[sglang](https://github.com/sgl-project/sglang). We sincerely thank the contributors of these
+projects for their valuable work and support.
 
 ## Cite
+
 If you find **AlphaApollo** useful in your research, please consider citing our work:
 
-```
+```bibtex
 @article{zhou2025alphaapollo,
   title = {{AlphaApollo}: A System for Deep Agentic Reasoning},
   author = {Zhou, Zhanke and Cao, Chentao and Feng, Xiao and Li, Xuan and Li, Zongze and Lu, Xiangyu and Yao, Jiangchao and Huang, Weikai and Cheng, Tian and Zhang, Jianghangfan and Jiang, Tangyu and Xu, Linrui and Zheng, Yiming and Miranda, Brando and Liu, Tongliang and Koyejo, Sanmi and Sugiyama, Masashi and Han, Bo},
@@ -316,4 +294,3 @@ If you find **AlphaApollo** useful in your research, please consider citing our 
   year = {2025}
 }
 ```
-
