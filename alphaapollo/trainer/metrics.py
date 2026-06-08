@@ -39,16 +39,26 @@ def compute_episode_metrics(batch: DataProto) -> dict[str, Any]:
     earlier synthetic fixtures used ``tool_call_count`` / ``success``. Both spellings are
     accepted so this helper works on real training batches and on the legacy unit fixtures.
 
+    CoDaPO (CODA-06): when ``codapo_weights`` is present in ``batch.batch`` (written by
+    the registered ``codapo`` advantage estimator's R-02 side-channel — see
+    ``alphaapollo.trainer.codapo.compute_codapo_advantage_v3``), also emits
+    ``episode/codapo_weight_mean`` — a non-trivial mean (i.e. not constantly equal to
+    ``weight_offset``) is the metrics-observable proof that confidence x difficulty
+    reweighting varied across questions (SC5 parity-in-metrics). Absent-safe: non-codapo
+    runs never carry ``codapo_weights``, so this key is simply omitted for them.
+
     Args:
         batch: DataProto whose non_tensor_batch may contain any subset of
-            {traj_uid, tool_callings|tool_call_count, success_rate|success}. Missing
-            fields are silently skipped — no KeyError, no fill-in of absent keys.
+            {traj_uid, tool_callings|tool_call_count, success_rate|success}, and whose
+            batch may contain {codapo_weights}. Missing fields are silently skipped —
+            no KeyError, no fill-in of absent keys.
 
     Returns:
         dict with a subset of:
             episode/num_trajectories: int — distinct traj_uid values.
             episode/tool_call_count: float — mean tool-call count per trajectory.
             episode/success_rate: float — mean success rate (cast to float).
+            episode/codapo_weight_mean: float — mean CoDaPO weight (codapo runs only).
     """
     metrics: dict[str, Any] = {}
     ntb = batch.non_tensor_batch
@@ -65,4 +75,8 @@ def compute_episode_metrics(batch: DataProto) -> dict[str, Any]:
         if sc_key in ntb:
             metrics["episode/success_rate"] = float(np.mean(np.asarray(ntb[sc_key], dtype=float)))
             break
+    # CoDaPO (CODA-06): absent-safe — only present when adv_estimator==codapo wrote
+    # batch["codapo_weights"] via the R-02 dict-reference side-channel.
+    if "codapo_weights" in batch.batch.keys():
+        metrics["episode/codapo_weight_mean"] = float(batch.batch["codapo_weights"].mean().item())
     return metrics

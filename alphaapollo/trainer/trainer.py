@@ -104,13 +104,34 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         self.global_steps += 1
         last_val_metrics = None
 
+        # [MINE] CODA-05: CoDaLearning even/odd dispatch state. _batch_idx counts
+        # raw (post-DuplicateBatchDataLoader) dataloader yields — even index =
+        # "prepare" step (full B + top-K selection), odd index = "apply" step
+        # (focused subset S + second policy update on the SAME duplicated batch).
+        _codapo = str(self.config.algorithm.adv_estimator) == "codapo"
+        _batch_idx = 0
+
         for epoch in range(self.config.trainer.total_epochs):
             for batch_dict in self.train_dataloader:                  # [PRIV] 属性
                 metrics, timing_raw = {}, {}
+                _is_even = (_batch_idx % 2 == 0)                       # [MINE] CODA-05 even/odd dispatch
+                _batch_idx += 1
                 batch: DataProto = DataProto.from_single_dict(batch_dict)   # [PUB]
                 batch.non_tensor_batch["uid"] = np.array(
                     [str(__import__("uuid").uuid4()) for _ in range(len(batch.batch))], dtype=object
                 )                                                     # [MINE] prompt uid，GRPO 分组靠它
+
+                # [MINE] CODA-05 odd-step reorganization — reorganize the PRE-rollout
+                # batch (built from the duplicated batch_dict) onto the focused subset
+                # S selected on the prior even step, BEFORE _get_env_gen_batch pops keys
+                # for rollout. uid is regenerated every iteration (line above — differs
+                # across the two yields) and env_kwargs["question"] is popped at env
+                # reset, so matching MUST use raw_prompt_ids (Q2 RESOLVED).
+                if _codapo and not _is_even and self._codapo_next_keys:
+                    from alphaapollo.trainer.codapo import reorganize_batch_for_odd_step
+                    _rc = int(self.config.alphaapollo.codapo.get("repeat_count", 4))
+                    batch = reorganize_batch_for_odd_step(batch, self._codapo_next_keys, _rc)
+
                 gen_batch = self._get_env_gen_batch(batch)            # [MINE] env-driven (sizes batch)
                 is_last_step = self.global_steps >= self.total_training_steps   # [PRIV] 属性
 
@@ -190,6 +211,26 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                             from alphaapollo.trainer.codapo import _compute_advantage_codapo
                             _aa_codapo = self.config.get("alphaapollo", {}).get("codapo", {})
                             batch = _compute_advantage_codapo(batch, self.config.algorithm, _aa_codapo)
+
+                            # [MINE] CODA-05 even-step top-K selection — AFTER advantages/
+                            # codapo_weights are computed. Record selected rows' KEY =
+                            # tuple(raw_prompt_ids) (stable across the two
+                            # DuplicateBatchDataLoader yields; uid is regenerated each
+                            # iteration and question text is popped at reset — Q2 RESOLVED)
+                            # for the next (odd) step's reorganize_batch_for_odd_step.
+                            if _is_even and "codapo_weights" in batch.batch:
+                                from alphaapollo.trainer.codapo import top_k_codapo_questions
+                                _pct = float(self.config.alphaapollo.codapo.get("percentile", 0.75))
+                                _top_uids = top_k_codapo_questions(
+                                    batch.batch["codapo_weights"], batch.non_tensor_batch["uid"], _pct
+                                )
+                                _rpi = batch.non_tensor_batch["raw_prompt_ids"]
+                                _uids = list(batch.non_tensor_batch["uid"])
+                                _sel = set(_top_uids)
+                                self._codapo_next_keys = {
+                                    tuple(_rpi[i]) for i, u in enumerate(_uids) if u in _sel
+                                }
+                                metrics["episode/codapo_selected_count"] = len(_top_uids)
                         else:
                             batch = compute_advantage(                # [PUB] ← 和 verl 原生 fit() 同一调用
                                 batch,

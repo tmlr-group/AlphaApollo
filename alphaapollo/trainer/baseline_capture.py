@@ -54,6 +54,13 @@ logger = logging.getLogger(__name__)
 # the literal strings are easy to grep and to keep in sync with the test.
 _SCHEMA_FIELDS = ("response_mask", "advantages", "token_level_scores")
 
+# CoDaPO (CODA-06 / D-03 GPU evidence): absent-safe extra capture — codapo_weights
+# is written by the registered "codapo" advantage estimator's R-02 side-channel
+# (alphaapollo.trainer.codapo.compute_codapo_advantage_v3) and is ONLY present when
+# adv_estimator==codapo. NOT added to _SCHEMA_FIELDS / the required `missing` check —
+# non-codapo runs must keep dumping unaffected (absent-safe, mirrors D-05/D-08).
+_CODAPO_FIELDS = ("codapo_weights",)
+
 
 def _reward_mean(batch: DataProto, step_metrics: dict[str, Any]) -> float:
     """Derive a scalar reward_mean for this step.
@@ -162,5 +169,12 @@ def dump_baseline_step(batch: DataProto, step_metrics: dict[str, Any], out_dir: 
             payload["traj_uid_count"] = int(len(set(batch.non_tensor_batch["traj_uid"].tolist())))
         else:
             payload["traj_uid_count"] = None
+
+    # CoDaPO (CODA-06 / D-03): absent-safe extra capture — codapo_weights only
+    # appears when adv_estimator==codapo (R-02 side-channel write). NOT part of
+    # the required `missing` check above — non-codapo runs keep dumping unaffected.
+    for field in _CODAPO_FIELDS:
+        if field in batch.batch.keys():
+            payload[field] = batch.batch[field].detach().cpu()
 
     torch.save(payload, os.path.join(out_dir, f"batch_{int(step)}.pt"))
