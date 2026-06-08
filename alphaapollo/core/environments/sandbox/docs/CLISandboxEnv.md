@@ -52,7 +52,7 @@ docker pull python:3.11-slim
 确认所有依赖就绪后，运行独立测试脚本：
 
 ```bash
-python alphaapollo/research/sandbox/run_cli_sandbox_env.py
+python tests/research/run_cli_sandbox_env.py
 ```
 
 **预期输出示例：**
@@ -208,7 +208,7 @@ env.close()
 
 ```python
 from alphaapollo.core.environments.cli_sandbox.env import CLISandboxTrainingEnv
-from alphaapollo.research.sandbox.base_env import TaskInstance
+from alphaapollo.core.environments.sandbox.base_env import TaskInstance
 
 def run_mybench_task(task: TaskInstance) -> bool:
     """在 CLISandboxTrainingEnv 中运行一个 MyBench 任务，返回是否通过。"""

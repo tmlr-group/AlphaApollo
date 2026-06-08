@@ -1,5 +1,5 @@
 # Phase 1 Smoke Test Configuration
-# Usage: python alphaapollo/research/sandbox/smoke_test.py --config examples/configs/research/phase1_smoke_test.yaml
+# Usage: python tests/research/smoke_test.py --config examples/configs/research/phase1_smoke_test.yaml
 
 vllm:
   base_url: "http://localhost:8000/v1"

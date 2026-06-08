@@ -175,13 +175,13 @@ class ContextGenerator:
             source_content: Concatenated content of all source files.
         """
         if target == "claude":
-            from alphaapollo.research.context.adapters.claude import ClaudeAdapter
+            from alphaapollo.core.tools.context.adapters.claude import ClaudeAdapter
 
             adapter = ClaudeAdapter(root=self._root)
             adapter.generate(context_body, source_content)
             logger.info("Generated CLAUDE.md")
         elif target == "codex":
-            from alphaapollo.research.context.adapters.codex import CodexAdapter
+            from alphaapollo.core.tools.context.adapters.codex import CodexAdapter
 
             adapter = CodexAdapter(root=self._root)
             adapter.generate(context_body, source_content)

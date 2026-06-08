@@ -1,6 +1,6 @@
 """Tests for CLIAgent."""
 import pytest
-from alphaapollo.research.sandbox.agent import CLIAgent, TrajectoryResult, TrajectoryStep
+from alphaapollo.core.environments.sandbox.agent import CLIAgent, TrajectoryResult, TrajectoryStep
 
 
 def test_agent_constructs():

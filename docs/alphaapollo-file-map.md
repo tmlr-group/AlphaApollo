@@ -121,16 +121,19 @@ Thin CLI wrappers that load YAML, run data prep, and launch the trainer subproce
 
 ---
 
-## 9. `alphaapollo/research/` — sandbox infra & tests
+## 9. Sandbox infra, context tooling & tests
 
-| Path | Role |
-|------|------|
-| `sandbox/cli_sandbox_env.py` | Real-Docker sandbox: `CLISandboxEnv.execute(cmd)->EnvResult`, reset/close. Backs the `cli_sandbox` RL env. |
-| `sandbox/base_env.py`, `agent.py` | Sandbox base env + CLI agent. |
-| `sandbox/terminalbench_env.py`, `pinchbench_env.py` | Benchmark sandbox envs. |
-| `sandbox/run_*.py`, `smoke_test.py`, `splits.py` | Runners, smoke test, dataset splits. |
-| `context/` | Context-window management utilities (`core.py`, `cli.py`). |
-| `tests/` | The CPU/Docker test suite — incl. Phase 7's `test_baseline_capture.py`, `test_drift_check.py`, `test_cli_sandbox_docker_smoke.py`, `test_checkpoint_warm_start.py`. |
+The former research/ directory has been removed. Its contents now live in the proper layers:
+
+| New Path | Role |
+|----------|------|
+| `alphaapollo/core/environments/sandbox/cli_sandbox_env.py` | Real-Docker sandbox: `CLISandboxEnv.execute(cmd)->EnvResult`, reset/close. Backs the `cli_sandbox` RL env. |
+| `alphaapollo/core/environments/sandbox/base_env.py`, `agent.py` | Sandbox base env + CLI agent. |
+| `alphaapollo/core/environments/sandbox/terminalbench_env.py`, `pinchbench_env.py` | Benchmark sandbox envs. |
+| `alphaapollo/core/environments/sandbox/benchmarks/` | SWEBench, TerminalBench, PinchBench loaders. |
+| `alphaapollo/core/tools/context/` | Context-window management utilities (`core.py`, `cli.py`, `adapters/`). |
+| `tests/research/run_*.py`, `smoke_test.py`, `splits.py` | Dev runners, smoke test, dataset splits. |
+| `tests/research/` | The CPU/Docker test suite — incl. Phase 7's `test_baseline_capture.py`, `test_drift_check.py`, `test_cli_sandbox_docker_smoke.py`, `test_checkpoint_warm_start.py`. |
 
 ---
 

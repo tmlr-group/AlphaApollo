@@ -1,1 +1,1 @@
-"""Tests for alphaapollo.research."""
+"""Tests for alphaapollo sandbox environments and context tooling."""

@@ -11,11 +11,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Module runner — allows `python -m alphaapollo.research.context generate`."""
+"""Module runner — allows `python -m alphaapollo.core.tools.context generate`."""
 from __future__ import annotations
 
 import sys
 
-from alphaapollo.research.context.cli import main
+from alphaapollo.core.tools.context.cli import main
 
 sys.exit(main())

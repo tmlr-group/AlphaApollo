@@ -11,7 +11,7 @@ original test_pinchbench_env.py:
   6. docs/PinchBenchEnv.md exists and contains required sections
 
 Run with:
-  pytest alphaapollo/research/tests/test_pinchbench_runner.py -q
+  pytest tests/research/test_pinchbench_runner.py -q
 """
 from __future__ import annotations
 
@@ -24,9 +24,9 @@ from pathlib import Path
 # Helpers
 # ---------------------------------------------------------------------------
 
-REPO_ROOT = Path(__file__).parent.parent.parent.parent  # AlphaApollo-v3-dev/
-RUNNER_PATH = REPO_ROOT / "alphaapollo" / "research" / "sandbox" / "run_pinchbench_env.py"
-DOCS_PATH = REPO_ROOT / "alphaapollo" / "research" / "sandbox" / "docs" / "PinchBenchEnv.md"
+REPO_ROOT = Path(__file__).parent.parent.parent  # AlphaApollo-v3-dev/
+RUNNER_PATH = REPO_ROOT / "tests" / "research" / "run_pinchbench_env.py"
+DOCS_PATH = REPO_ROOT / "alphaapollo" / "core" / "environments" / "sandbox" / "docs" / "PinchBenchEnv.md"
 
 
 # ---------------------------------------------------------------------------

@@ -72,7 +72,7 @@ research = ["swebench", "terminal-bench", "docker>=7.0.0", "pyyaml>=6.0"]
 Homepage = "https://github.com/tmlr-group/AlphaApollo"
 
 [project.scripts]
-alphaapollo-context = "alphaapollo.research.context.cli:main"
+alphaapollo-context = "alphaapollo.core.tools.context.cli:main"
 
 # -------------------------------
 # tool.ruff - Linting configuration

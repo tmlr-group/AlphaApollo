@@ -32,7 +32,6 @@ alphaapollo/            # The AlphaApollo extension layer (all custom code)
   ├─ reward_model/      # ScalarRewardModel (verl-independent)
   ├─ tools/             # rm_judge_hook, scalar_rm_worker (re-export shim)
   ├─ data_preprocess/   # dataset preparation modules
-  ├─ research/          # CLI-sandbox / benchmark infra + agent-context tooling
   └─ workflows/         # thin CLI wrappers (rl / sft / test / evo) over api.py
 examples/               # runnable configs + launch scripts (rl / sft / test / evo / scripts / demo)
 tests/                  # all tests
@@ -239,7 +238,7 @@ all customization belongs in `alphaapollo/`.
 
 ## Research: CLI sandbox & benchmarks (optional)
 
-`alphaapollo.research.sandbox` provides a unified environment interface for CLI agents against
+`alphaapollo.core.environments.sandbox` provides a unified environment interface for CLI agents against
 SWE-bench / TerminalBench. Requires a running Docker daemon (`docker info`).
 
 ```bash
@@ -247,13 +246,13 @@ pip install -e ".[research]"          # swebench, terminal-bench, docker, pyyaml
 
 # Docker sandbox smoke (no benchmark packages / vLLM needed)
 docker pull python:3.11-slim
-python alphaapollo/research/sandbox/run_cli_sandbox_env.py        # -> "✓ CLISandboxEnv test runner PASSED"
+python tests/research/run_cli_sandbox_env.py        # -> "✓ CLISandboxEnv test runner PASSED"
 
 # TerminalBench env smoke
-python alphaapollo/research/sandbox/run_terminalbench_env.py      # -> "✓ TerminalBenchEnv test runner PASSED"
+python tests/research/run_terminalbench_env.py      # -> "✓ TerminalBenchEnv test runner PASSED"
 
 # Full end-to-end smoke (1 SWE-bench + 1 TerminalBench task + split generation)
-python alphaapollo/research/sandbox/smoke_test.py \
+python tests/research/smoke_test.py \
   --config examples/configs/research/phase1_smoke_test.yaml
 #   flags: --skip-terminalbench | --skip-swebench | --skip-splits
 ```
@@ -262,7 +261,7 @@ python alphaapollo/research/sandbox/smoke_test.py \
 `.agent-context/CONTEXT.md` source:
 
 ```bash
-alphaapollo-context generate            # or: python -m alphaapollo.research.context generate
+alphaapollo-context generate            # or: python -m alphaapollo.core.tools.context generate
 ```
 
 ---

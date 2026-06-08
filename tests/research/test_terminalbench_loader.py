@@ -4,7 +4,7 @@ Unit tests do not require terminal-bench package or network access.
 Integration tests are marked @pytest.mark.terminalbench.
 """
 import pytest
-from alphaapollo.research.sandbox.benchmarks.terminalbench import TerminalBenchLoader
+from alphaapollo.core.environments.sandbox.benchmarks.terminalbench import TerminalBenchLoader
 
 
 def test_terminalbench_loader_constructs():
@@ -54,7 +54,7 @@ def test_loader_returns_task_instances():
 def test_task_instance_has_required_fields():
     """Each TaskInstance has required fields. Requires terminal-bench."""
     pytest.importorskip("terminal_bench")
-    from alphaapollo.research.sandbox.base_env import TaskInstance
+    from alphaapollo.core.environments.sandbox.base_env import TaskInstance
     loader = TerminalBenchLoader()
     instances = loader.load()
     first = instances[0]

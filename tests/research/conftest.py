@@ -1,4 +1,4 @@
-"""Shared fixtures for alphaapollo.research tests."""
+"""Shared fixtures for alphaapollo sandbox/context tests."""
 import pytest
 from dataclasses import dataclass
 from typing import Any

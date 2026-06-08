@@ -19,7 +19,7 @@
 1. 查看完整配置说明：[CLISandboxEnv.md](./CLISandboxEnv.md)
 2. 运行测试脚本：
    ```bash
-   python alphaapollo/research/sandbox/run_cli_sandbox_env.py
+   python tests/research/run_cli_sandbox_env.py
    ```
 
 ### TerminalBenchEnv
@@ -27,7 +27,7 @@
 1. 查看完整配置说明：[TerminalBenchEnv.md](./TerminalBenchEnv.md)
 2. 运行测试脚本：
    ```bash
-   python alphaapollo/research/sandbox/run_terminalbench_env.py
+   python tests/research/run_terminalbench_env.py
    ```
 
 ### PinchBenchEnv
@@ -36,16 +36,16 @@
 2. 运行测试脚本：
    ```bash
    # 导入检查（无需外部依赖）
-   python alphaapollo/research/sandbox/run_pinchbench_env.py --check-only
+   python tests/research/run_pinchbench_env.py --check-only
 
    # 运行指定任务（需提供 PinchBench 数据目录）
-   python alphaapollo/research/sandbox/run_pinchbench_env.py --task-id task_01_calendar --pinchbench-dir /path/to/pinchbench
+   python tests/research/run_pinchbench_env.py --task-id task_01_calendar --pinchbench-dir /path/to/pinchbench
    ```
 
 ## 文件结构
 
 ```
-alphaapollo/research/sandbox/
+alphaapollo/core/environments/sandbox/
 ├── run_cli_sandbox_env.py      # CLISandboxEnv 独立测试运行器
 ├── run_terminalbench_env.py    # TerminalBenchEnv 独立测试运行器
 ├── run_pinchbench_env.py       # PinchBenchEnv 独立测试运行器

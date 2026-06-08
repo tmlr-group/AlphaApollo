@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.research.context.cli import main
+from alphaapollo.core.tools.context.cli import main
 
 
 def _make_context_dir(tmp_path: Path, targets: list[str] | None = None) -> Path:

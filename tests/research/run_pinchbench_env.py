@@ -16,10 +16,10 @@ Prerequisites:
 
 Usage:
   # Import check only
-  python alphaapollo/research/sandbox/run_pinchbench_env.py --check-only
+  python tests/research/run_pinchbench_env.py --check-only
 
   # Full end-to-end test with a specific task
-  python alphaapollo/research/sandbox/run_pinchbench_env.py \\
+  python tests/research/run_pinchbench_env.py \\
       --task-id task_01_calendar \\
       --pinchbench-dir /path/to/pinchbench/skill \\
       --model openrouter/anthropic/claude-sonnet-4
@@ -45,7 +45,7 @@ def run_check_only() -> None:
     print("=" * 60)
 
     try:
-        from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv  # noqa: F401
+        from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv  # noqa: F401
 
         print("  PinchBenchEnv importable      : \u2713")
     except Exception as exc:
@@ -53,7 +53,7 @@ def run_check_only() -> None:
         sys.exit(1)
 
     try:
-        from alphaapollo.research.sandbox.benchmarks.pinchbench import PinchBenchLoader  # noqa: F401
+        from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PinchBenchLoader  # noqa: F401
 
         print("  PinchBenchLoader importable   : \u2713")
     except Exception as exc:
@@ -61,7 +61,7 @@ def run_check_only() -> None:
         sys.exit(1)
 
     try:
-        from alphaapollo.research.sandbox.benchmarks.pinchbench import PINCHBENCH_TASKS, PinchBenchLoader
+        from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PINCHBENCH_TASKS, PinchBenchLoader
 
         loader = PinchBenchLoader()
         instances = loader.load()
@@ -78,7 +78,7 @@ def run_check_only() -> None:
     print("To run the full end-to-end test you need a cloned PinchBench repo:")
     print()
     print("  git clone https://github.com/pinchbench/skill /tmp/pinchbench")
-    print("  python alphaapollo/research/sandbox/run_pinchbench_env.py \\")
+    print("  python tests/research/run_pinchbench_env.py \\")
     print("      --task-id task_01_calendar \\")
     print("      --pinchbench-dir /tmp/pinchbench \\")
     print("      --model openrouter/anthropic/claude-sonnet-4")
@@ -86,7 +86,7 @@ def run_check_only() -> None:
 
 def run_full(task_id: str, pinchbench_dir: str, model: str | None) -> None:
     """Full end-to-end smoke test for a specific PinchBench task."""
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
     mock_task = SimpleNamespace(
         task_id=task_id,
@@ -137,7 +137,7 @@ def run_full(task_id: str, pinchbench_dir: str, model: str | None) -> None:
         print("Clone it first:")
         print()
         print("  git clone https://github.com/pinchbench/skill /tmp/pinchbench")
-        print("  python alphaapollo/research/sandbox/run_pinchbench_env.py \\")
+        print("  python tests/research/run_pinchbench_env.py \\")
         print("      --task-id task_01_calendar \\")
         print("      --pinchbench-dir /tmp/pinchbench")
         sys.exit(1)

@@ -18,7 +18,7 @@ from typing import Any, Optional
 import docker
 from docker.models.containers import Container
 
-from alphaapollo.research.sandbox.base_env import BaseEnv, EnvResult, FsDiff, StateSnapshot
+from alphaapollo.core.environments.sandbox.base_env import BaseEnv, EnvResult, FsDiff, StateSnapshot
 
 logger = logging.getLogger(__name__)
 

@@ -1,14 +1,14 @@
 """Tests for CLISandboxEnv.
 
 These tests require Docker daemon. Run with:
-    pytest alphaapollo/research/tests/test_cli_sandbox_env.py -v -m docker
+    pytest tests/research/test_cli_sandbox_env.py -v -m docker
 
 To skip Docker tests:
-    pytest alphaapollo/research/tests/ -v -m "not docker"
+    pytest tests/research/ -v -m "not docker"
 """
 import pytest
-from alphaapollo.research.sandbox.base_env import EnvResult, FsDiff, StateSnapshot
-from alphaapollo.research.sandbox.cli_sandbox_env import CLISandboxEnv
+from alphaapollo.core.environments.sandbox.base_env import EnvResult, FsDiff, StateSnapshot
+from alphaapollo.core.environments.sandbox.cli_sandbox_env import CLISandboxEnv
 
 # Minimal Docker image for testing (alpine is small ~5MB)
 TEST_IMAGE = "alpine:latest"

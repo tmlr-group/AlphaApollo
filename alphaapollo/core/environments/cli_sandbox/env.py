@@ -1,6 +1,6 @@
 """Single CLI sandbox environment for RL training.
 
-Wraps research.sandbox.CLISandboxEnv to provide step/reset interface
+Wraps core.environments.sandbox.CLISandboxEnv to provide step/reset interface
 compatible with the vectorized MultiProcessEnv pattern.
 """
 from __future__ import annotations
@@ -50,7 +50,7 @@ class CLISandboxTrainingEnv(BaseTextEnv):
             except Exception:
                 pass
 
-        from alphaapollo.research.sandbox.cli_sandbox_env import CLISandboxEnv
+        from alphaapollo.core.environments.sandbox.cli_sandbox_env import CLISandboxEnv
         self._sandbox = CLISandboxEnv(
             image_name=self._docker_image,
             instance_id=self._task_id,

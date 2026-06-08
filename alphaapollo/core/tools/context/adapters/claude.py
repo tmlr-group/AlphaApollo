@@ -38,9 +38,9 @@ An agentic reasoning framework for tool-integrated reasoning, agentic post-train
 ## Claude Code Notes
 
 - License: Apache 2.0
-- Research modules: `alphaapollo/research/` — install with `pip install -e ".[research]"`
+- Research modules: `alphaapollo/core/` — install with `pip install -e ".[research]"`
 - Config: Hydra + OmegaConf YAML under `examples/configs/`
-- Tests: `pytest alphaapollo/research/tests/ -q`
+- Tests: `pytest tests/research/ -q`
 """
 
 _OUTPUT_FILENAME = "CLAUDE.md"

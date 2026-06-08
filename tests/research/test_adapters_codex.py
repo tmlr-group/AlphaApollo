@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from alphaapollo.research.context.adapters.codex import CodexAdapter
+from alphaapollo.core.tools.context.adapters.codex import CodexAdapter
 
 
 def test_agents_md_created(tmp_path: Path):

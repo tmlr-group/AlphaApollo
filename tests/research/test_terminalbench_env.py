@@ -1,10 +1,10 @@
 """Tests for TerminalBenchEnv.
 
 These tests require terminal-bench package and Docker daemon. Run with:
-    pytest alphaapollo/research/tests/test_terminalbench_env.py -v -m terminalbench
+    pytest tests/research/test_terminalbench_env.py -v -m terminalbench
 
 To skip:
-    pytest alphaapollo/research/tests/ -v -m "not terminalbench"
+    pytest tests/research/ -v -m "not terminalbench"
 """
 import pytest
 
@@ -19,7 +19,7 @@ def _skip_if_no_terminal_bench():
 
 def test_import_terminalbench_env():
     """TerminalBenchEnv class is importable regardless of terminal-bench installation."""
-    from alphaapollo.research.sandbox.terminalbench_env import TerminalBenchEnv
+    from alphaapollo.core.environments.sandbox.terminalbench_env import TerminalBenchEnv
     assert TerminalBenchEnv is not None
 
 
@@ -35,7 +35,7 @@ def test_import_error_without_package(monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", mock_import)
 
-    from alphaapollo.research.sandbox.terminalbench_env import _import_terminal_bench
+    from alphaapollo.core.environments.sandbox.terminalbench_env import _import_terminal_bench
     with pytest.raises(ImportError, match="terminal-bench"):
         _import_terminal_bench()
 

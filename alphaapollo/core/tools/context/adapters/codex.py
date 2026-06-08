@@ -33,7 +33,7 @@ _AGENTS_HEADER = """\
 > Full context source: `.agent-context/CONTEXT.md`
 >
 > Research modules: `pip install -e ".[research]"`
-> Tests: `pytest alphaapollo/research/tests/ -q`
+> Tests: `pytest tests/research/ -q`
 
 ---
 

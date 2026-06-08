@@ -1,6 +1,6 @@
 """Single TerminalBench environment for RL training.
 
-Wraps research.sandbox.TerminalBenchEnv for the RL training pipeline.
+Wraps core.environments.sandbox.TerminalBenchEnv for the RL training pipeline.
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ class TerminalBenchTrainingEnv(BaseTextEnv):
             except Exception:
                 pass
 
-        from alphaapollo.research.sandbox.terminalbench_env import TerminalBenchEnv
+        from alphaapollo.core.environments.sandbox.terminalbench_env import TerminalBenchEnv
         # TerminalBenchEnv expects a task object with path/task_dir attribute
         task_obj = self._raw_task
         if task_obj is None:

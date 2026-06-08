@@ -1,7 +1,7 @@
 """Tests for BaseEnv ABC, EnvResult, FsDiff, StateSnapshot, TaskInstance."""
 import inspect
 import pytest
-from alphaapollo.research.sandbox.base_env import (
+from alphaapollo.core.environments.sandbox.base_env import (
     BaseEnv,
     EnvResult,
     FsDiff,

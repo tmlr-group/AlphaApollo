@@ -13,7 +13,7 @@ Skips cleanly (does not fail) when the Docker daemon is unavailable, so the
 file stays import-safe in the GPU-free regression net.
 
 Run with Docker up:
-    pytest alphaapollo/research/tests/test_cli_sandbox_docker_smoke.py -x -q -m docker
+    pytest tests/research/test_cli_sandbox_docker_smoke.py -x -q -m docker
 """
 from __future__ import annotations
 

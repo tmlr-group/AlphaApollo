@@ -24,8 +24,8 @@ Usage:
     alphaapollo-context generate --target codex
 
     # Or use the module form (no install required):
-    python -m alphaapollo.research.context generate
-    python -m alphaapollo.research.context generate --target claude
+    python -m alphaapollo.core.tools.context generate
+    python -m alphaapollo.core.tools.context generate --target claude
 """
 from __future__ import annotations
 
@@ -97,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "generate":
         try:
-            from alphaapollo.research.context.core import ContextGenerator
+            from alphaapollo.core.tools.context.core import ContextGenerator
 
             generator = ContextGenerator(
                 context_path=args.context_path,
