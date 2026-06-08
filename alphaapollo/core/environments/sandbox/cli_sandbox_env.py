@@ -17,7 +17,7 @@ from typing import Optional
 import docker
 from docker.models.containers import Container
 
-from alphaapollo.research.sandbox.base_env import BaseEnv, EnvResult, FsDiff, StateSnapshot
+from alphaapollo.core.environments.sandbox.base_env import BaseEnv, EnvResult, FsDiff, StateSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ class CLISandboxEnv(BaseEnv):
     **3. Minimal "MyBench" snippet** — wrapping CLISandboxEnv for a custom benchmark
     (no subclassing required)::
 
-        from alphaapollo.research.sandbox.cli_sandbox_env import CLISandboxEnv
+        from alphaapollo.core.environments.sandbox.cli_sandbox_env import CLISandboxEnv
 
         task_description = "Install numpy and print its version."
         docker_image = "python:3.11-slim"

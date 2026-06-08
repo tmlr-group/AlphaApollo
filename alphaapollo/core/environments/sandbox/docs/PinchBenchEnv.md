@@ -26,7 +26,7 @@ pip install -e ".[research]"
 验证安装：
 
 ```bash
-python -c "from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv; print('PinchBenchEnv OK')"
+python -c "from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv; print('PinchBenchEnv OK')"
 ```
 
 ### 2. 克隆 PinchBench 仓库（仅完整执行模式需要）
@@ -58,7 +58,7 @@ uv --version
 ### 仅导入验证（无需 PinchBench 安装）
 
 ```bash
-python alphaapollo/research/sandbox/run_pinchbench_env.py --check-only
+python tests/research/run_pinchbench_env.py --check-only
 ```
 
 **预期输出：**
@@ -78,7 +78,7 @@ PinchBenchEnv — import check
 To run the full end-to-end test you need a cloned PinchBench repo:
 
   git clone https://github.com/pinchbench/skill /tmp/pinchbench
-  python alphaapollo/research/sandbox/run_pinchbench_env.py \
+  python tests/research/run_pinchbench_env.py \
       --task-id task_01_calendar \
       --pinchbench-dir /tmp/pinchbench \
       --model openrouter/anthropic/claude-sonnet-4
@@ -87,7 +87,7 @@ To run the full end-to-end test you need a cloned PinchBench repo:
 ### 完整端到端测试（需要 PinchBench 安装）
 
 ```bash
-python alphaapollo/research/sandbox/run_pinchbench_env.py \
+python tests/research/run_pinchbench_env.py \
     --task-id task_01_calendar \
     --pinchbench-dir /tmp/pinchbench \
     --model openrouter/anthropic/claude-sonnet-4
@@ -100,8 +100,8 @@ python alphaapollo/research/sandbox/run_pinchbench_env.py \
 ### 使用真实 PinchBench 任务
 
 ```python
-from alphaapollo.research.sandbox.benchmarks.pinchbench import PinchBenchLoader
-from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PinchBenchLoader
+from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
 # 加载任务实例
 loader = PinchBenchLoader(pinchbench_dir="/tmp/pinchbench")
@@ -129,7 +129,7 @@ with PinchBenchEnv(
 
 ```python
 from types import SimpleNamespace
-from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
 mock_task = SimpleNamespace(
     task_id="task_01_calendar",
@@ -147,7 +147,7 @@ with PinchBenchEnv(task=mock_task) as env:
 ### 使用 PinchBenchLoader 按类别筛选
 
 ```python
-from alphaapollo.research.sandbox.benchmarks.pinchbench import PinchBenchLoader
+from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PinchBenchLoader
 
 loader = PinchBenchLoader()
 
@@ -237,7 +237,7 @@ git clone https://github.com/pinchbench/skill /tmp/pinchbench
 **解决**:
 ```bash
 pip install -e ".[research]"
-python -c "from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv; print('OK')"
+python -c "from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv; print('OK')"
 ```
 
 ### `uv: command not found`

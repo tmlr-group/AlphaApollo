@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
-from alphaapollo.research.sandbox.base_env import TaskInstance
+from alphaapollo.core.environments.sandbox.base_env import TaskInstance
 
 logger = logging.getLogger(__name__)
 

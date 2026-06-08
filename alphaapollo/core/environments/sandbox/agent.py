@@ -15,7 +15,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Optional
 
-from alphaapollo.research.sandbox.base_env import BaseEnv, EnvResult, TaskInstance
+from alphaapollo.core.environments.sandbox.base_env import BaseEnv, EnvResult, TaskInstance
 
 logger = logging.getLogger(__name__)
 

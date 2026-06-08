@@ -55,7 +55,7 @@ tmux -V
 确认所有依赖就绪后，运行独立测试脚本：
 
 ```bash
-python alphaapollo/research/sandbox/run_terminalbench_env.py
+python tests/research/run_terminalbench_env.py
 ```
 
 **预期输出示例：**
@@ -109,7 +109,7 @@ drwxr-xr-x   1 root root  ...
 
 ```python
 from terminal_bench.dataset import Dataset
-from alphaapollo.research.sandbox.terminalbench_env import TerminalBenchEnv
+from alphaapollo.core.environments.sandbox.terminalbench_env import TerminalBenchEnv
 
 # 加载真实任务
 dataset = Dataset()
@@ -134,7 +134,7 @@ with TerminalBenchEnv(task=raw_task) as env:
 ```python
 import tempfile
 from types import SimpleNamespace
-from alphaapollo.research.sandbox.terminalbench_env import TerminalBenchEnv
+from alphaapollo.core.environments.sandbox.terminalbench_env import TerminalBenchEnv
 
 with tempfile.TemporaryDirectory() as tmpdir:
     mock_task = SimpleNamespace(

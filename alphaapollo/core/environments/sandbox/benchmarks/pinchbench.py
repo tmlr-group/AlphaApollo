@@ -12,7 +12,7 @@ import logging
 from pathlib import Path
 from typing import Optional
 
-from alphaapollo.research.sandbox.base_env import TaskInstance
+from alphaapollo.core.environments.sandbox.base_env import TaskInstance
 
 logger = logging.getLogger(__name__)
 
