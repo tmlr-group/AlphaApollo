@@ -42,6 +42,11 @@ class AlphaApolloTaskRunner(TaskRunner):
 
         OmegaConf.resolve(config)
 
+        # [MINE] CODA-02: registers @register_adv_est("codapo") as an import side-effect.
+        # Must run BEFORE AlphaApolloRayPPOTrainer is instantiated/fit() resolves
+        # adv_estimator, so the "codapo" registry entry exists when needed.
+        import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
+
         # --- Reuse parent worker registration (actor/critic/ref — do not copy verl run() body) ---
         actor_rollout_cls, ray_worker_group_cls = self.add_actor_rollout_worker(config)
         self.add_critic_worker(config)

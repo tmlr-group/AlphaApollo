@@ -167,15 +167,25 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         else:
                             batch.batch["token_level_rewards"] = batch.batch["token_level_scores"]
 
-                        batch = compute_advantage(                    # [PUB] ← 和 verl 原生 fit() 同一调用
-                            batch,
-                            adv_estimator=self.config.algorithm.adv_estimator,
-                            gamma=self.config.algorithm.gamma,
-                            lam=self.config.algorithm.lam,
-                            num_repeat=self.config.actor_rollout_ref.rollout.n,
-                            norm_adv_by_std_in_grpo=self.config.algorithm.get("norm_adv_by_std_in_grpo", True),
-                            config=self.config.algorithm,
-                        )
+                        # [MINE] CODA-02: codapo needs `batch` injected (R-01) — verl's native
+                        # dispatch (ray_trainer.py:246-280) only passes `batch` for gdpo. The
+                        # non-codapo branch below stays byte-identical to the prior call
+                        # (regression-safe — VERIFY-01 / grpo runs unaffected).
+                        _adv_est = str(self.config.algorithm.adv_estimator)
+                        if _adv_est == "codapo":
+                            from alphaapollo.trainer.codapo import _compute_advantage_codapo
+                            _aa_codapo = self.config.get("alphaapollo", {}).get("codapo", {})
+                            batch = _compute_advantage_codapo(batch, self.config.algorithm, _aa_codapo)
+                        else:
+                            batch = compute_advantage(                # [PUB] ← 和 verl 原生 fit() 同一调用
+                                batch,
+                                adv_estimator=_adv_est,
+                                gamma=self.config.algorithm.gamma,
+                                lam=self.config.algorithm.lam,
+                                num_repeat=self.config.actor_rollout_ref.rollout.n,
+                                norm_adv_by_std_in_grpo=self.config.algorithm.get("norm_adv_by_std_in_grpo", True),
+                                config=self.config.algorithm,
+                            )
                         # [MINE] TRAINER-06: episode-level metrics wired into logged metrics
                         metrics.update(aa_metrics.compute_episode_metrics(batch))
                         # [MINE] BASE-01: opt-in frozen-baseline capture (env-var-guarded,
