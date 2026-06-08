@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Tests for alphaapollo.research.context.core — ContextGenerator, _parse_frontmatter, _expand_globs."""
+"""Tests for alphaapollo.core.tools.context.core — ContextGenerator, _parse_frontmatter, _expand_globs."""
 from __future__ import annotations
 
 import warnings
@@ -19,12 +19,12 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.research.context.core import ContextGenerator, _expand_globs, _parse_frontmatter
+from alphaapollo.core.tools.context.core import ContextGenerator, _expand_globs, _parse_frontmatter
 
 
 def test_package_importable():
-    """PKG-INIT: alphaapollo.research.context is importable."""
-    import alphaapollo.research.context  # noqa: F401
+    """PKG-INIT: alphaapollo.core.tools.context is importable."""
+    import alphaapollo.core.tools.context  # noqa: F401
 
     assert True
 

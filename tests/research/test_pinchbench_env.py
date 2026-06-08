@@ -5,7 +5,7 @@ PinchBenchEnv instances require Docker (they are skipped automatically
 if Docker is unavailable).
 
 Run with:
-  pytest alphaapollo/research/tests/test_pinchbench_env.py -q
+  pytest tests/research/test_pinchbench_env.py -q
 """
 from __future__ import annotations
 
@@ -37,21 +37,21 @@ requires_docker = pytest.mark.skipif(
 
 def test_pinchbench_env_importable():
     """PinchBenchEnv is importable from the sandbox package."""
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv  # noqa: F401
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv  # noqa: F401
 
     assert PinchBenchEnv is not None
 
 
 def test_pinchbench_loader_importable():
     """PinchBenchLoader is importable from the benchmarks package."""
-    from alphaapollo.research.sandbox.benchmarks.pinchbench import PinchBenchLoader  # noqa: F401
+    from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PinchBenchLoader  # noqa: F401
 
     assert PinchBenchLoader is not None
 
 
 def test_pinchbench_tasks_catalog_importable():
     """PINCHBENCH_TASKS catalog is importable and has expected count."""
-    from alphaapollo.research.sandbox.benchmarks.pinchbench import PINCHBENCH_TASKS
+    from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PINCHBENCH_TASKS
 
     assert isinstance(PINCHBENCH_TASKS, list)
     assert len(PINCHBENCH_TASKS) == 23
@@ -63,15 +63,15 @@ def test_pinchbench_tasks_catalog_importable():
 
 def test_pinchbench_env_inherits_base_env():
     """PinchBenchEnv inherits from BaseEnv."""
-    from alphaapollo.research.sandbox.base_env import BaseEnv
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+    from alphaapollo.core.environments.sandbox.base_env import BaseEnv
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
     assert issubclass(PinchBenchEnv, BaseEnv)
 
 
 def test_pinchbench_env_implements_base_env_interface():
     """PinchBenchEnv implements all required BaseEnv methods."""
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
     assert hasattr(PinchBenchEnv, "execute")
     assert hasattr(PinchBenchEnv, "reset")
@@ -86,8 +86,8 @@ def test_pinchbench_env_implements_base_env_interface():
 
 def test_loader_load_returns_task_instances():
     """PinchBenchLoader.load() returns a list of TaskInstance objects."""
-    from alphaapollo.research.sandbox.base_env import TaskInstance
-    from alphaapollo.research.sandbox.benchmarks.pinchbench import PinchBenchLoader
+    from alphaapollo.core.environments.sandbox.base_env import TaskInstance
+    from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PinchBenchLoader
 
     loader = PinchBenchLoader()
     instances = loader.load()
@@ -99,7 +99,7 @@ def test_loader_load_returns_task_instances():
 
 def test_loader_load_benchmark_field():
     """PinchBenchLoader.load() sets benchmark='pinchbench' on all instances."""
-    from alphaapollo.research.sandbox.benchmarks.pinchbench import PinchBenchLoader
+    from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PinchBenchLoader
 
     loader = PinchBenchLoader()
     instances = loader.load()
@@ -109,7 +109,7 @@ def test_loader_load_benchmark_field():
 
 def test_loader_get_task_ids_returns_strings():
     """PinchBenchLoader.get_task_ids() returns a list of strings."""
-    from alphaapollo.research.sandbox.benchmarks.pinchbench import PinchBenchLoader
+    from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PinchBenchLoader
 
     loader = PinchBenchLoader()
     ids = loader.get_task_ids()
@@ -122,7 +122,7 @@ def test_loader_get_task_ids_returns_strings():
 
 def test_loader_task_ids_filter():
     """PinchBenchLoader with task_ids filter returns only matching tasks."""
-    from alphaapollo.research.sandbox.benchmarks.pinchbench import PinchBenchLoader
+    from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PinchBenchLoader
 
     loader = PinchBenchLoader(task_ids=["task_01_calendar", "task_02_daily_summary"])
     instances = loader.load()
@@ -134,7 +134,7 @@ def test_loader_task_ids_filter():
 
 def test_loader_exclude_task_ids():
     """PinchBenchLoader with exclude_task_ids excludes specified tasks."""
-    from alphaapollo.research.sandbox.benchmarks.pinchbench import PinchBenchLoader
+    from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PinchBenchLoader
 
     loader = PinchBenchLoader(exclude_task_ids=["task_01_calendar"])
     instances = loader.load()
@@ -145,7 +145,7 @@ def test_loader_exclude_task_ids():
 
 def test_loader_category_metadata():
     """PinchBenchLoader.load() includes category in task metadata."""
-    from alphaapollo.research.sandbox.benchmarks.pinchbench import PinchBenchLoader
+    from alphaapollo.core.environments.sandbox.benchmarks.pinchbench import PinchBenchLoader
 
     loader = PinchBenchLoader()
     instances = loader.load()
@@ -161,8 +161,8 @@ def test_loader_category_metadata():
 @requires_docker
 def test_env_execute_returns_env_result():
     """PinchBenchEnv.execute() returns EnvResult with correct fields."""
-    from alphaapollo.research.sandbox.base_env import EnvResult
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+    from alphaapollo.core.environments.sandbox.base_env import EnvResult
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
     task = SimpleNamespace(task_id="test_exec")
     with PinchBenchEnv(task=task) as env:
@@ -178,7 +178,7 @@ def test_env_execute_returns_env_result():
 @requires_docker
 def test_env_reset_clears_cwd():
     """PinchBenchEnv.reset() resets tracked cwd to '/'."""
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
     task = SimpleNamespace(task_id="test_reset")
     with PinchBenchEnv(task=task) as env:
@@ -190,8 +190,8 @@ def test_env_reset_clears_cwd():
 @requires_docker
 def test_env_get_state_returns_state_snapshot():
     """PinchBenchEnv.get_state() returns StateSnapshot."""
-    from alphaapollo.research.sandbox.base_env import StateSnapshot
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+    from alphaapollo.core.environments.sandbox.base_env import StateSnapshot
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
     task = SimpleNamespace(task_id="test_state")
     with PinchBenchEnv(task=task) as env:
@@ -204,7 +204,7 @@ def test_env_get_state_returns_state_snapshot():
 @requires_docker
 def test_env_check_solved_returns_false_without_pinchbench_dir():
     """PinchBenchEnv.check_solved() returns False when pinchbench_dir is None."""
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
     task = SimpleNamespace(task_id="test_solved")
     with PinchBenchEnv(task=task, pinchbench_dir=None) as env:
@@ -215,7 +215,7 @@ def test_env_check_solved_returns_false_without_pinchbench_dir():
 @requires_docker
 def test_env_context_manager():
     """PinchBenchEnv works as a context manager."""
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
     task = SimpleNamespace(task_id="test_ctx")
     with PinchBenchEnv(task=task) as env:
@@ -227,7 +227,7 @@ def test_env_context_manager():
 @requires_docker
 def test_env_execute_captures_exit_code():
     """PinchBenchEnv.execute() captures non-zero exit codes."""
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
     task = SimpleNamespace(task_id="test_exitcode")
     with PinchBenchEnv(task=task) as env:
@@ -238,7 +238,7 @@ def test_env_execute_captures_exit_code():
 @requires_docker
 def test_env_fs_diff_always_empty():
     """PinchBenchEnv.execute() always returns empty FsDiff."""
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
 
     task = SimpleNamespace(task_id="test_fsdiff")
     with PinchBenchEnv(task=task) as env:
@@ -251,7 +251,7 @@ def test_env_fs_diff_always_empty():
 @requires_docker
 def test_env_docker_isolation():
     """PinchBenchEnv executes commands inside Docker, not on host."""
-    from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+    from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
     import os
     import tempfile
 

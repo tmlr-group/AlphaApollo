@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from alphaapollo.research.context.adapters.claude import ClaudeAdapter
+from alphaapollo.core.tools.context.adapters.claude import ClaudeAdapter
 
 
 def test_claude_md_created(tmp_path: Path):

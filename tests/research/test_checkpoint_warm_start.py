@@ -41,7 +41,7 @@ pytest.importorskip("torch") so the file stays import-safe wherever torch is
 absent.
 
 Run:
-    pytest alphaapollo/research/tests/test_checkpoint_warm_start.py -x -q
+    pytest tests/research/test_checkpoint_warm_start.py -x -q
 """
 from __future__ import annotations
 

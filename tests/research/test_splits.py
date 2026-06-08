@@ -2,7 +2,7 @@
 import json
 import pytest
 from pathlib import Path
-from alphaapollo.research.sandbox.splits import generate_split, save_split, load_split
+from tests.research.splits import generate_split, save_split, load_split
 
 
 def test_split_produces_80_20():

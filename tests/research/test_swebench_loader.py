@@ -4,8 +4,8 @@ Unit tests do not require network access. Integration tests (loading from Huggin
 are marked @pytest.mark.network and skipped by default.
 """
 import pytest
-from alphaapollo.research.sandbox.base_env import TaskInstance
-from alphaapollo.research.sandbox.benchmarks.swebench import SWEBenchLoader, DOCKER_IMAGE_TEMPLATE
+from alphaapollo.core.environments.sandbox.base_env import TaskInstance
+from alphaapollo.core.environments.sandbox.benchmarks.swebench import SWEBenchLoader, DOCKER_IMAGE_TEMPLATE
 
 
 def test_swebench_loader_constructs():
