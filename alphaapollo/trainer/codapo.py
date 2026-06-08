@@ -198,6 +198,83 @@ def compute_codapo_advantage_v3(
     return advantages, returns
 
 
+def top_k_codapo_questions(weights: torch.Tensor, index, percentile: float) -> list:
+    """CoDaSampling top-K selection — COPIED VERBATIM from the v2 oracle (D-02 parity).
+
+    Source: ref/AlphaApollo-v2-dev/algorithms/codapo/ray_trainer.py:1361-1374.
+    The defaultdict aggregation, group-invariant assert, `torch.quantile` call,
+    and `>=` tie rule are preserved exactly — do NOT refactor, sort, or reorder;
+    any deviation risks breaking selection-set parity (the migration's pass/fail
+    bar for CODA-03/D-02). Iteration order follows dict-insertion order (uid
+    first-seen order), matching v2 — do NOT sort `top_uids`.
+
+    Args:
+        weights: per-entity CoDaPO weights (`batch["codapo_weights"]`), 1-D tensor.
+        index: per-entity question uid array (`batch.non_tensor_batch["uid"]`).
+        percentile: quantile cutoff in (0, 1) — keep the top `(1 - percentile)`
+            fraction of questions by average CoDaPO weight.
+
+    Returns:
+        `top_uids` — list of uids whose average weight is `>= weight_threshold`
+        (the `percentile`-quantile of per-question average weights), in
+        dict-insertion order (NOT sorted by weight).
+    """
+    uid2weights = defaultdict(list)
+    for entity_idx in range(len(weights)):
+        uid2weights[index[entity_idx]].append(weights[entity_idx].item())
+
+    uid2avg_weight = {}
+    for uid, weights_list in uid2weights.items():
+        weights_tensor = torch.tensor(weights_list)
+        assert torch.allclose(weights_tensor, weights_tensor[0]), (
+            f"CoDaWeighting group invariant violated for uid {uid}: {weights_list}"
+        )
+        uid2avg_weight[uid] = weights_list[0]
+
+    question_weights = torch.tensor(list(uid2avg_weight.values()))
+    weight_threshold = torch.quantile(question_weights, percentile).item()
+    top_uids = [uid for uid, w in uid2avg_weight.items() if w >= weight_threshold]
+
+    logger.debug("CoDaSampling: selected %d questions (percentile=%.2f)", len(top_uids), percentile)
+
+    return top_uids
+
+
+def validate_codapo_config(percentile: float, repeat_count: int) -> None:
+    """Validate CoDaPO config knobs and reproduce the v2 sanity-check warning.
+
+    Source: ref/AlphaApollo-v2-dev/algorithms/codapo/ray_trainer.py:651-670
+    (config read + range guard + `[CoDaPO][WARNING]` deviation message).
+    Mirrors v2's guard — fail-fast on degenerate config (T-10-05 mitigation:
+    percentile in {0, 1} would zero-divide / degenerate-select; repeat_count < 1
+    is a non-positive resample factor).
+
+    Args:
+        percentile: top-K cutoff; must be in the open interval (0, 1).
+        repeat_count: rollout repeats per selected question; must be >= 1.
+
+    Raises:
+        ValueError: if `percentile` is not in (0, 1) or `repeat_count` < 1.
+    """
+    if not (0.0 < percentile < 1.0):
+        raise ValueError(f"algorithm.codapo.percentile must be in (0, 1), got {percentile}")
+    if repeat_count < 1:
+        raise ValueError(f"algorithm.codapo.repeat_count must be >= 1, got {repeat_count}")
+
+    _recommended = 1.0 / (1.0 - percentile)
+    if abs(repeat_count - _recommended) > 0.5:
+        logger.warning(
+            "[CoDaPO][WARNING] repeat_count=%s deviates from the recommended "
+            "1/(1-percentile)=%.2f (percentile=%s). The refocused batch will not "
+            "tile train_batch_size evenly; selected questions will be over-sampled "
+            "unevenly. Consider repeat_count=%d.",
+            repeat_count,
+            _recommended,
+            percentile,
+            round(_recommended),
+        )
+
+
 def _compute_advantage_codapo(data, algo_config, alphaapollo_codapo_cfg):
     """Dispatch wrapper — injects `batch=data.batch` for the codapo estimator (R-01).
 
