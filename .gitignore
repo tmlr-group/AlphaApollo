@@ -135,7 +135,10 @@ data/
 
 .claude
 .vscode
-.github 
+
+# .github is local-only EXCEPT internal team docs shared via the repo (review plans)
+.github/*
+!.github/reviews/
 bkps
 rollout_data
 ckpts
