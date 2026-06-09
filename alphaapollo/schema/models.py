@@ -1,6 +1,6 @@
 """All HLD §3 data contracts as strict Pydantic v2 models (the frozen bus).
 
-Transcribed verbatim from HLD.md §3.1-§3.8. Every model sets
+Transcribed verbatim from docs/design/HLD.md §3.1-§3.8. Every model sets
 ``ConfigDict(extra="forbid", validate_assignment=True)`` (D-02): unknown fields
 raise; in-place mutation re-validates.
 
