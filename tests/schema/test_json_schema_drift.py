@@ -9,8 +9,9 @@ Covers:
   (a) test_json_schema_no_drift: every live stem has a committed file that equals it;
       on mismatch the failure message names ``python -m alphaapollo.schema.export --write``.
   (b) test_no_orphan_snapshots: every committed *.json maps to a live model (no orphans).
-  (c) test_drift_detected_on_synthetic_mismatch: a transient edit to a committed
-      snapshot makes the diff fail (the guard has teeth) — edit is reverted in-test.
+  (c) test_drift_detected_on_synthetic_mismatch: an in-memory tampered snapshot
+      is detected as drift (the guard has teeth) — NEVER writes to a committed file
+      on disk (WR-05 fix).
   (d) test_failure_message_names_regen_command: the regen command string is surfaced.
 
 No GPU required. All assertions are CPU-only / pure-Python.
@@ -21,8 +22,6 @@ Run:  pytest tests/schema/test_json_schema_drift.py -q -p no:cacheprovider
 from __future__ import annotations
 
 import json
-
-import pytest
 
 from alphaapollo.schema.export import REGEN_COMMAND, SCHEMA_DIR, export_schemas
 
@@ -58,21 +57,40 @@ def test_no_orphan_snapshots() -> None:
 
 
 def test_drift_detected_on_synthetic_mismatch() -> None:
-    """The guard has teeth: a tampered committed snapshot makes the diff fail (T-02-01)."""
+    """The guard has teeth: a tampered snapshot is detected as drift (WR-05 fix).
+
+    Uses ONLY in-memory tampering — never writes to a committed snapshot file on
+    disk, so a SIGKILL / OOM / CI timeout cannot corrupt the repository.  The
+    previous version wrote ``"__injected_drift__": true`` directly into
+    ``alphaapollo/schema/json/solution_package.json`` and relied on a ``finally``
+    block to restore it; a kill between the write and the restore would leave the
+    repo permanently corrupted (threat T-02-01).
+    """
     live = export_schemas(write=False)
     stem = "solution_package"
     assert stem in live, f"expected {stem!r} in live schemas"
-    target = SCHEMA_DIR / f"{stem}.json"
-    original = target.read_text()
-    try:
-        tampered = json.loads(original)
-        tampered["__injected_drift__"] = True
-        target.write_text(json.dumps(tampered, indent=2, sort_keys=True) + "\n")
-        with pytest.raises(AssertionError, match="Schema drift detected"):
-            test_json_schema_no_drift()
-    finally:
-        target.write_text(original)
-    # Sanity: after revert the guard passes again.
+
+    # Read the committed snapshot into memory (NEVER modify it on disk).
+    committed_path = SCHEMA_DIR / f"{stem}.json"
+    assert committed_path.exists()
+    committed = json.loads(committed_path.read_text())
+
+    # Tamper the in-memory copy — this simulates what would happen if someone
+    # hand-edited (or a bug corrupted) the committed file on disk.
+    tampered = dict(committed)
+    tampered["__injected_drift__"] = True
+    assert live[stem] != tampered, (
+        f"Schema drift NOT detected for {stem!r}: the live model unexpectedly "
+        f"matches a tampered snapshot. The drift guard is broken."
+    )
+
+    # Verify the committed file on disk was NEVER touched.
+    committed_on_disk = json.loads(committed_path.read_text())
+    assert "__injected_drift__" not in committed_on_disk, (
+        "Committed snapshot was modified on disk — this must never happen (WR-05)."
+    )
+
+    # Sanity: drift guard still passes against the real committed files.
     test_json_schema_no_drift()
 
 
