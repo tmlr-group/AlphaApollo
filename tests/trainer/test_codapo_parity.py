@@ -56,6 +56,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
 REPO = Path(__file__).resolve().parents[2]  # tests/trainer -> repo root
@@ -81,6 +82,38 @@ _ORACLE_PATH = (
 )
 
 
+def _oracle_skip_reason(path: Path) -> str | None:
+    """Skip reason if the v2 oracle file is absent, else None.
+
+    X1 gate semantics: a missing `ref/AlphaApollo-v2-dev/` fixture must SKIP the
+    parity checks (graceful, actionable) rather than hard-error with a bare
+    FileNotFoundError — and the skip must read 'NOT verified' so a skipped parity
+    is never mistaken for a green/verified parity (no silent false-green).
+    """
+    if not path.exists():
+        return (
+            f"v2 oracle not found at {path} — CoDaPO parity NOT verified. "
+            "See tests/trainer/README.md to provision ref/AlphaApollo-v2-dev/."
+        )
+    return None
+
+
+requires_oracle = pytest.mark.skipif(
+    _oracle_skip_reason(_ORACLE_PATH) is not None,
+    reason=_oracle_skip_reason(_ORACLE_PATH) or "",
+)
+
+
+def test_missing_oracle_skips_not_errors(tmp_path):
+    """X1 regression: an absent oracle path yields a skip reason (graceful skip),
+    a present path yields None (parity runs). Guards both against a hard
+    FileNotFoundError and against a silent false-green when ref/ is missing."""
+    assert _oracle_skip_reason(tmp_path / "nope.py") is not None
+    present = tmp_path / "core_algos.py"
+    present.write_text("# present\n")
+    assert _oracle_skip_reason(present) is None
+
+
 def _load_oracle():
     """Load the v2 oracle module by file path (dir name has a hyphen — not dotted-importable)."""
     spec = importlib.util.spec_from_file_location("_v2_oracle_core_algos", _ORACLE_PATH)
@@ -102,6 +135,7 @@ def _make_synthetic_batch():
 
 
 # ----------------------------------------------------------------------------- (a)
+@requires_oracle
 def test_codapo_advantage_parity():
     """(a) advantages match the v2 oracle element-wise (torch.allclose atol=1e-5)."""
     token_level_rewards, response_mask, old_log_probs, index = _make_synthetic_batch()
@@ -133,6 +167,7 @@ def test_codapo_advantage_parity():
 
 
 # ----------------------------------------------------------------------------- (b)
+@requires_oracle
 def test_codapo_weights_parity():
     """(b) per-question weights (batch["codapo_weights"]) match oracle's 3rd return elem."""
     token_level_rewards, response_mask, old_log_probs, index = _make_synthetic_batch()
