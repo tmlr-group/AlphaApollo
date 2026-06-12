@@ -73,7 +73,7 @@ bash examples/test/run_test_informal_math.sh
 ```bash
 # multi-turn SFT
 python3 -m alphaapollo.workflows.sft \
-  --model.partial_pretrain=Qwen/Qwen2.5-3B-Instruct \
+  --model.path=Qwen/Qwen2.5-3B-Instruct \
   --preprocess.data_source=AI-MO/NuminaMath-TIR
 ```
 

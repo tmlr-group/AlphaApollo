@@ -53,7 +53,11 @@ alphaapollo:
   use_invalid_action_penalty: true
   invalid_action_penalty_coef: 0.1
   normalize_by_length: false
-  multi_turn: true          # real multi-turn config (not single-turn smoke)
+  # Not consumed by any code path today: CoDaPO even/odd dual-update dispatch is
+  # driven by DuplicateBatchDataLoader + algorithm.adv_estimator==codapo (trainer.py),
+  # and the env step count comes from env.max_steps / env.history_length below.
+  # Set to false to stay consistent with the single-step env defaults.
+  multi_turn: false
   reward_manager: episode
   codapo:
     percentile: 0.75      # top-K cutoff: keep top (1-percentile) by CoDaValue
@@ -67,8 +71,8 @@ alphaapollo:
 env:
   env_name: informal_math_training
   seed: 0
-  max_steps: 4
-  history_length: 4
+  max_steps: 1            # single-step only — multi-step env path is unsupported
+  history_length: 1       # single-step only — multi-step env path is unsupported
   rollout:
     n: 8                    # GRPO grouping in env layer (NOT verl rollout.n, which stays 1)
   resources_per_worker:

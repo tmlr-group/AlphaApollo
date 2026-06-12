@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""N-samples env-driven multi-turn eval entry extending api_generation (WORK-03 / D-03).
+"""N-samples env-driven multi-turn eval entry extending api_generation.
 
 Extends ``alphaapollo.core.generation.api_generation`` with two additions:
   1. **n_samples**: repeat each eval task n times so pass@n and avg_solved_per_task
@@ -23,7 +23,7 @@ Extends ``alphaapollo.core.generation.api_generation`` with two additions:
 
 No GPU or Ray required — purely CPU + API calls (env-driven multi-turn loop only).
 The ``--mock`` flag replaces ``APIAgent`` with a built-in ``_MockAgent`` that needs
-neither the ``openai`` package nor a live endpoint, making SC3 fully CPU-verifiable
+neither the ``openai`` package nor a live endpoint, making this fully CPU-verifiable
 without any external service.
 
 Usage::
@@ -32,7 +32,7 @@ Usage::
     python -m alphaapollo.trainer.main_generation \\
         --config examples/configs/generation_eval.yaml --n-samples 4
 
-    # GPU-free dependency-free smoke (SC3 / D-06):
+    # GPU-free dependency-free smoke:
     python -m alphaapollo.trainer.main_generation \\
         --config examples/configs/generation_eval.yaml --mock
 
@@ -43,9 +43,9 @@ Usage::
 
 Note
 ----
-Real-endpoint eval and eval-quality/throughput parity vs the fork are deferred to
-Phase 7 (GPU End-to-End Regression).  This entry wires + structurally verifies the
-n_samples × env_kwargs threading path only (D-06 / SC3).
+Real-endpoint eval and eval-quality/throughput parity vs the fork are a deferred
+follow-up. This entry wires + structurally verifies the n_samples x env_kwargs
+threading path only.
 """
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 from omegaconf import OmegaConf, DictConfig
 
-# Reuse helpers from api_generation — do NOT fork / reimplement (D-03).
+# Reuse helpers from api_generation — do NOT fork / reimplement.
 from alphaapollo.core.generation.api_generation import APIAgent, load_config, build_env_config
 
 # Ensure project root on path (mirrors api_generation.py)
@@ -74,7 +74,7 @@ logger = logging.getLogger(__name__)
 
 
 class _MockAgent:
-    """Dependency-free mock agent for GPU-free / no-endpoint smoke runs (D-06 / SC3).
+    """Dependency-free mock agent for GPU-free / no-endpoint smoke runs.
 
     Returns a deterministic placeholder action so the n_samples × env_kwargs threading
     path is exercisable without the ``openai`` package or a live inference endpoint.
@@ -166,8 +166,8 @@ def run_n_sample_eval(
         for task in batch_tasks:
             # Build per-env reset kwargs (fill-only semantics for env_kwargs):
             # start from the static env_kwargs defaults, then let per-task / dataset
-            # fields take precedence so real per-row data is never silently masked
-            # (WR-01). env_kwargs therefore only fills keys the task does not provide
+            # fields take precedence so real per-row data is never silently masked.
+            # env_kwargs therefore only fills keys the task does not provide
             # (e.g. the built-in dummy task lacks gt_traj/data_source, which the
             # generation_eval.yaml env_kwargs supplies).
             kw = dict(env_kwargs or {})
@@ -240,7 +240,7 @@ def run_n_sample_eval(
             # group_key is guaranteed unique per original task (contiguous expansion
             # at line ~154). The dataset task_id/instance_id may be non-unique or
             # missing, so it is kept only as a display label, NOT as the grouping
-            # key, to keep pass@n denominators correct (WR-02).
+            # key, to keep pass@n denominators correct.
             group_key = original_task_ordinal
             display_id = task.get("task_id", task.get("instance_id", f"task_{original_task_ordinal}"))
             sample_idx = task.get("_sample_idx", 0)
@@ -273,7 +273,7 @@ def run_n_sample_eval(
 
     # pass@n = fraction of original tasks where ANY sample solved.
     # Aggregate on the guaranteed-unique group_key, not the (possibly non-unique
-    # or missing) dataset task_id, so denominators/numerators stay consistent (WR-02).
+    # or missing) dataset task_id, so denominators/numerators stay consistent.
     task_solved_any: Dict[int, bool] = defaultdict(bool)
     task_solved_counts: Dict[int, int] = defaultdict(int)
     for r in results:
@@ -307,7 +307,7 @@ def run_n_sample_eval(
 
 
 def main() -> None:
-    """CLI entry for n-samples env-driven multi-turn eval (WORK-03 / D-03).
+    """CLI entry for n-samples env-driven multi-turn eval.
 
     Mirrors ``api_generation.main()`` and adds ``--n-samples`` and ``--mock``.
     """

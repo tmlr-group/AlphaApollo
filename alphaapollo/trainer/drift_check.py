@@ -13,11 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""AlphaApollo no-systematic-drift comparator (VERIFY-02 / D-02).
+"""AlphaApollo no-systematic-drift comparator.
 
 Pure-Python, autonomous-capable: loads two frozen artifact dirs produced by
 alphaapollo.trainer.baseline_capture.dump_baseline_step (a baseline/ and a
-rerun/, see Plan 02) and asserts NO SYSTEMATIC DRIFT between them:
+rerun/) and asserts NO SYSTEMATIC DRIFT between them:
 
   - FLOOR (fail-fast, independent of tolerance): both batch_0.pt dumps carry
     the post-compute_advantage schema (response_mask/advantages/
@@ -26,10 +26,10 @@ rerun/, see Plan 02) and asserts NO SYSTEMATIC DRIFT between them:
     the expected train_batch_size * group_size (default 64).
   - BAND: reward_mean and success_rate must each be within `tol` (default
     +/-10%) relative delta; tool_call_count and num_trajectories must be
-    identical or differ by at most 1 (D-02 "identical or near-identical").
+    identical or differ by at most 1 ("identical or near-identical").
 
 Bitwise point-wise reproduction is unreachable under vLLM/FSDP sampling
-jitter (D-02) — this is a band + floor check, not an equality check.
+jitter — this is a band + floor check, not an equality check.
 
 Out of scope: this module does NOT run training, does NOT touch verl
 internals, and does NOT recompute metrics — it only compares what
@@ -157,7 +157,7 @@ def _check_floor(
     """Return a list of human-readable floor-violation messages (empty == floor holds).
 
     The floor MUST hold independent of the tolerance band — these are
-    sanity/structural invariants, not drift comparisons (D-02 "floor").
+    sanity/structural invariants, not drift comparisons.
     """
     failures: list[str] = []
 
@@ -208,7 +208,7 @@ def _aggregate_check(name: str, baseline_value: Any, rerun_value: Any) -> tuple[
 
     Returns (passed, rel_delta) — rel_delta is reported for the table using
     the same relative-delta formula as the band scalars (purely informational
-    here; the PASS/FAIL gate is the absolute-delta-<=-1 rule per D-02).
+    here; the PASS/FAIL gate is the absolute-delta-<=-1 rule).
     """
     b = float(baseline_value)
     r = float(rerun_value)
@@ -235,7 +235,7 @@ def main(baseline_dir: str, rerun_dir: str, tol: float = DEFAULT_TOL, expected_t
             (produced by alphaapollo.trainer.baseline_capture.dump_baseline_step).
         rerun_dir: directory holding the rerun artifact in the same format.
         tol: relative-delta tolerance band for reward_mean / success_rate (default 0.10,
-            i.e. +/-10% per D-02).
+            i.e. +/-10%).
         expected_trajuid: expected traj_uid_count == train_batch_size * group_size
             (default 64 == 8 * 8, the script-default no-tool run's hyperparameters).
 
@@ -312,7 +312,7 @@ def main(baseline_dir: str, rerun_dir: str, tol: float = DEFAULT_TOL, expected_t
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Compare a rerun artifact against a frozen baseline for systematic drift (VERIFY-02 / D-02).",
+        description="Compare a rerun artifact against a frozen baseline for systematic drift.",
     )
     parser.add_argument("baseline_dir", help="Directory holding the frozen baseline metrics.json + batch_0.pt")
     parser.add_argument("rerun_dir", help="Directory holding the rerun artifact in the same format")

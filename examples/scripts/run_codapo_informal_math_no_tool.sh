@@ -20,24 +20,16 @@
 #   AlgoConfig is a frozen structured dataclass with no codapo field).
 #
 # USAGE:
-#   1. (Optional) override the three asset paths — defaults below point at the
-#      same local Phase-2/Phase-4 smoke assets used throughout this migration:
+#   1. (Optional) override the three asset paths — defaults below prepare and
+#      point at DigitalLearningGmbH/MATH-lighteval (real HF dataset, no config):
 #        export AA_MODEL_PATH=/path/to/small/instruct/model
-#        export AA_TRAIN_FILES=/path/to/informal_math_or_gsm8k/train.parquet
-#        export AA_VAL_FILES=/path/to/informal_math_or_gsm8k/val.parquet
+#        export AA_TRAIN_FILES=/path/to/DigitalLearningGmbH/MATH-lighteval/train.parquet
+#        export AA_VAL_FILES=/path/to/merged_validation_data/test.parquet
 #   2. Run: bash examples/scripts/run_codapo_informal_math_no_tool.sh
 #   3. Gather evidence into CODAPO-RUN-VALIDATED.md (see Task 3 / 10-04-PLAN.md).
 # =============================================================================
 set -euo pipefail
 set -x
-
-# ---------------------------------------------------------------------------
-# Required asset paths — bound via env vars (T-04-01: no hardcoded user path
-# committed). Defaults reuse the local Phase-2/Phase-4 smoke assets.
-# ---------------------------------------------------------------------------
-export AA_MODEL_PATH="${AA_MODEL_PATH:-/data1/tangyu/models/Qwen/Qwen2.5-0.5B-Instruct}"
-export AA_TRAIN_FILES="${AA_TRAIN_FILES:-$HOME/data/informal_math_gsm8k/train.parquet}"
-export AA_VAL_FILES="${AA_VAL_FILES:-$HOME/data/informal_math_gsm8k/test.parquet}"
 
 # ---------------------------------------------------------------------------
 # GPU pin — D-03 GPU Short Run Recipe specifies cards 2,3.
@@ -55,13 +47,49 @@ export HF_DATASETS_CACHE="$HOME/.cache/datasets"
 # ---------------------------------------------------------------------------
 export AA_BASELINE_DIR="${AA_BASELINE_DIR:-./baseline_codapo}"
 
+# ---------------------------------------------------------------------------
+# Required asset paths — bound via env vars (no hardcoded user path
+# committed). data_source selects the informal-math dataset prepared below;
+# train/val files default to the prepare-script outputs under ~/data/.
+# ---------------------------------------------------------------------------
+data_source="${AA_DATA_SOURCE:-DigitalLearningGmbH/MATH-lighteval}"
+
+# Snapshot caller overrides BEFORE the :- defaults below mask them, so the
+# prepare calls can be skipped when the caller supplies their own parquet.
+_AA_TRAIN_FILES_OVERRIDDEN="${AA_TRAIN_FILES:+1}"
+_AA_VAL_FILES_OVERRIDDEN="${AA_VAL_FILES:+1}"
+
+export AA_MODEL_PATH="${AA_MODEL_PATH:-/data1/tangyu/models/Qwen/Qwen2.5-0.5B-Instruct}"
+export AA_TRAIN_FILES="${AA_TRAIN_FILES:-$HOME/data/${data_source}/train.parquet}"
+export AA_VAL_FILES="${AA_VAL_FILES:-$HOME/data/merged_validation_data/test.parquet}"
+
 project_name='aa_phase10'
 experiment_name='informal_math_codapo_gpu_short_run'
 
-# verl conda env interpreter — `python3` on PATH may resolve elsewhere and
-# fail with `ModuleNotFoundError: No module named 'verl'` (this repo's verl
-# lives under third_party/verl, only importable from the verl conda env).
-PYBIN="${AA_PYTHON:-/data1/xiao/envs/miniconda3/envs/verl/bin/python}"
+# Interpreter — the caller MUST activate the verl conda env first (this
+# repo's verl lives under third_party/verl and is only importable from that
+# env). Override with `export AA_PYTHON=/path/to/verl/env/python` if `python3`
+# on PATH is not the verl env.
+PYBIN="${AA_PYTHON:-python3}"
+
+# ---------------------------------------------------------------------------
+# Data preparation — generate train/val parquet before training.
+# Both prepare scripts already exist in-repo and write under ~/data/<source>/.
+# Each prepare call is skipped when the caller explicitly exports the matching
+# AA_TRAIN_FILES / AA_VAL_FILES (then bring-your-own-parquet, no HF download).
+# ---------------------------------------------------------------------------
+if [[ -z "${_AA_TRAIN_FILES_OVERRIDDEN}" ]]; then
+    "${PYBIN}" -m alphaapollo.data_preprocess.prepare_rl_training_data \
+        --data_source "${data_source}"
+else
+    echo "[codapo-example] AA_TRAIN_FILES overridden; skipping prepare_rl_training_data" >&2
+fi
+if [[ -z "${_AA_VAL_FILES_OVERRIDDEN}" ]]; then
+    "${PYBIN}" -m alphaapollo.data_preprocess.prepare_merged_validation_data \
+        --data_sources "${data_source}" --splits test --repeat 1
+else
+    echo "[codapo-example] AA_VAL_FILES overridden; skipping prepare_merged_validation_data" >&2
+fi
 
 "${PYBIN}" -m alphaapollo.trainer.main_ppo \
     --config-name ppo_trainer_informal_math_codapo \

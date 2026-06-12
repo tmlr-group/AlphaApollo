@@ -63,7 +63,7 @@ def _assemble_one_row(
         "attention_mask": am,
         "position_ids": position_ids,
         "rollout_log_probs": torch.tensor(rollout_log_probs, dtype=torch.float),
-        "rm_scores": torch.zeros(max_resp_len, dtype=torch.float),   # slot only; Phase 5 fills values
+        "rm_scores": torch.zeros(max_resp_len, dtype=torch.float),   # slot only; the reward manager fills values
     }
 
 
@@ -97,7 +97,7 @@ def assemble_step_dataproto(
 
 
 def _build_sampling_params(config, meta_info=None, validate: bool = False) -> dict[str, Any]:
-    """meta_info(do_sample/validate) + rollout.* → verl 0.9 sampling_params dict (full fork parity, D-03)."""
+    """meta_info(do_sample/validate) + rollout.* → verl 0.9 sampling_params dict (full fork parity)."""
     rc = config.actor_rollout_ref.rollout
     meta_info = meta_info or {}
     do_sample = meta_info.get("do_sample", True)
@@ -143,14 +143,14 @@ class AsyncTrajectoryMixin:
         )
 
     async def _generate_batch_async(self, batch_prompt_ids: list[list[int]], sampling_params):
-        """整步批量并发生成（D-02 seam: async per-turn generation via LLMServerClient）。"""
+        """整步批量并发生成（async per-turn generation via LLMServerClient）。"""
         tasks = [self._generate_one(pids, sampling_params) for pids in batch_prompt_ids]
         return await asyncio.gather(*tasks)   # List[TokenOutput]
 
     def generate_step(self, batch: DataProto, validate: bool = False) -> DataProto:
         """同步入口（从同步 multi_turn_loop 调用），内部跑异步并发。
 
-        D-02 seam swap: reads raw_prompt_ids from non_tensor_batch, drives async LLMServerClient.
+        Reads raw_prompt_ids from non_tensor_batch, drives async LLMServerClient.
         读取 batch.non_tensor_batch["raw_prompt_ids"] 并发调 LLMServerClient.generate。
         """
         sampling_params = _build_sampling_params(self.config, meta_info=getattr(batch, "meta_info", None))
@@ -415,11 +415,12 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                     # episode_lengths
                     data['episode_lengths'] = episode_lengths[bs]
 
-                    # REWARD-02 fix (Option a): bake the real episode reward into the kept rm_scores slot at the
-                    # last valid response token, mirroring EpisodeRewardManager attribution (episode.py:88-93).
-                    # episode_rewards/episode_lengths are np scalars here; rm_scores is the per-row [max_resp_len]
-                    # float tensor from _assemble_one_row (currently zeros). The episode.py/trainer.py short-circuits
-                    # on rm_scores presence then return THIS real value instead of zeros.
+                    # Bake the real episode reward into the kept rm_scores slot at the
+                    # last valid response token, mirroring EpisodeRewardManager attribution
+                    # (episode.py). episode_rewards/episode_lengths are np scalars here;
+                    # rm_scores is the per-row [max_resp_len] float tensor from
+                    # _assemble_one_row (currently zeros). EpisodeRewardManager short-circuits
+                    # on rm_scores presence and returns THIS real value instead of zeros.
                     normalize_by_length = self.config.get("alphaapollo", {}).get("normalize_by_length", False)
                     prompt_length = data['prompts'].shape[-1]
                     valid_response_length = int(data['attention_mask'][prompt_length:].sum())
@@ -469,8 +470,15 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
 
         batch_size = len(gen_batch.batch)
 
-        # Initial observations from the environment
-        obs, infos = envs.reset(kwargs=gen_batch.non_tensor_batch.pop('env_kwargs', None))
+        # Initial observations from the environment.
+        # Read env_kwargs non-destructively (.get, not .pop). The dynamic-sampling (DAPO)
+        # path re-invokes this loop with the SAME gen_batch on each resample retry;
+        # a destructive .pop() would consume env_kwargs on the first rollout and yield
+        # None on every retry (envs.reset(kwargs=None) -> TypeError in env.reset).
+        # .get() is parity-safe: gen_batch is never unioned into the training batch
+        # (trainer.py replaces batch with the rollout output), preprocess_batch builds
+        # a fresh batch, and CoDaPO reads env_kwargs["question"] before this call site.
+        obs, infos = envs.reset(kwargs=gen_batch.non_tensor_batch.get('env_kwargs', None))
 
         lenght_obs = len(obs['text']) if obs['text'] is not None else len(obs['image'])
         assert len(gen_batch.batch) == lenght_obs, f"gen_batch size {len(gen_batch.batch)} does not match obs size {lenght_obs}"
@@ -499,14 +507,14 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
 
             batch = self.preprocess_batch(gen_batch=gen_batch, obs=obs)
 
-            # D-04: uid/traj_uid/data_source must be on batch BEFORE generate_step reads them
+            # uid/traj_uid/data_source must be on batch BEFORE generate_step reads them
             batch.non_tensor_batch['uid'] = uid_batch
             batch.non_tensor_batch['traj_uid'] = traj_uid
-            # D-04: raw_prompt_ids stays in non_tensor_batch (not popped) so generate_step can read it
+            # raw_prompt_ids stays in non_tensor_batch (not popped) so generate_step can read it
             batch_input = batch          # raw_prompt_ids/uid/traj_uid/data_source stay in non_tensor_batch
             batch_input.meta_info = gen_batch.meta_info
 
-            # D-02: replace pad→generate_sequences→unpad with single async LLMServerClient call
+            # Replace pad→generate_sequences→unpad with a single async LLMServerClient call
             batch_output = self.generate_step(batch_input)
 
             # generate_step (assemble_step_dataproto) rebuilds the canonical left-padded
@@ -623,7 +631,22 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         total_traj_uid = []
         total_tool_callings = []
         try_count: int = 0
-        max_try_count = self.config.algorithm.filter_groups.max_num_gen_batches
+        # Absent-safe read — filter_groups may be None when dynamic sampling is disabled.
+        # This site is only reached when the multi_turn_loop guard has already confirmed
+        # filter_groups is enabled; the defensive read here ensures no AttributeError if ever
+        # reached unexpectedly with filter_groups=None.
+        _fg = self.config.algorithm.get("filter_groups") or {}
+        max_try_count = _fg.get("max_num_gen_batches")
+        # Fail-fast on a clear, actionable error instead of an opaque
+        # `TypeError: '<' not supported between 'int' and 'NoneType'` mid-rollout.
+        # This branch is only reached when filter_groups.enable is True (the
+        # multi_turn_loop guard), so max_num_gen_batches MUST be a positive int.
+        if max_try_count is None or max_try_count <= 0:
+            raise ValueError(
+                "algorithm.filter_groups.enable=True requires "
+                "algorithm.filter_groups.max_num_gen_batches to be a positive int "
+                "(the dynamic-sampling retry cap); got %r" % (max_try_count,)
+            )
 
         while len(total_batch_list) < self.config.data.train_batch_size * self.config.env.rollout.n and try_count < max_try_count:
 
@@ -684,7 +707,11 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             gen_batch = gen_batch.repeat(repeat_times=self.config.env.rollout.n, interleave=True)
             
         # Initial observations from the environment
-        if self.config.algorithm.filter_groups.enable and is_train:
+        # Absent-safe read — algorithm.filter_groups defaults to None in verl 0.9
+        # AlgoConfig; treat None as disabled (enable=False) to avoid AttributeError on the
+        # smoke path. Only enter the dynamic branch when filter_groups is present AND enabled.
+        _fg = self.config.algorithm.get("filter_groups")
+        if _fg is not None and _fg.get("enable", False) and is_train:
             # Dynamic Sampling (for DAPO)
             total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid, totoal_tool_callings = \
                 self.dynamic_multi_turn_loop(

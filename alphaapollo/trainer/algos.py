@@ -16,7 +16,7 @@
 """AlphaApollo trainer algorithm utilities.
 
 This module carries only the invalid-action penalty increment.
-Advantage computation stays verl-native (TRAINER-03, Decision 6).
+Advantage computation stays verl-native.
 """
 
 from __future__ import annotations
