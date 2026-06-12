@@ -35,7 +35,7 @@ class EpisodeRewardManager(AbstractRewardManager):
         self.num_examine = num_examine  # number of decoded-response batches to print
         self.normalize_by_length = normalize_by_length
         # compute_score and reward_fn_key are accepted for the abstract contract /
-        # load_reward_manager reward_kwargs path but are unused on the rule-reward path (D-03).
+        # load_reward_manager reward_kwargs path but are unused on the rule-reward path.
         self.compute_score = compute_score
         self.reward_fn_key = reward_fn_key
 
@@ -86,7 +86,14 @@ class EpisodeRewardManager(AbstractRewardManager):
             episode_lengths = data_item.non_tensor_batch['episode_lengths']
 
             if self.normalize_by_length:
-                score = episode_rewards / episode_lengths
+                # A zero-length episode has no steps to normalize over, so raw ==
+                # normalized intent; fall back to the raw reward instead of dividing
+                # by zero (NaN/inf would otherwise propagate into the reward tensor
+                # and downstream advantage/optimizer).
+                if episode_lengths != 0:
+                    score = episode_rewards / episode_lengths
+                else:
+                    score = episode_rewards
             else:
                 score = episode_rewards
             if valid_response_length > 0:

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""AlphaApollo SFT training entry point (WORK-01 / D-01).
+"""AlphaApollo SFT training entry point.
 
 Thin hydra @main entry that calls verl-native run_sft — pure passthrough, no SFTTrainer
 subclass.  All heavy imports (verl run_sft) live inside main_entry() to keep the module
@@ -25,10 +25,10 @@ Note: run_sft calls initialize_global_process_group() so real training must be l
 under torchrun (the SFT launcher YAMLs already set launcher: torchrun).
 
 Usage:
-    # GPU-free config resolve gate (D-06):
+    # GPU-free config resolve gate:
     python -m alphaapollo.trainer.main_sft --cfg job
 
-    # Real SFT training launch (Phase 7, GPU required — via alphaapollo.workflows.sft):
+    # Real SFT training launch (GPU required — via alphaapollo.workflows.sft):
     torchrun --standalone --nnodes=1 --nproc-per-node=2 \\
         -m alphaapollo.trainer.main_sft \\
         data.train_files=/path/to/train.parquet \\

@@ -17,10 +17,10 @@
 
 CoDaWeighting: a `@register_adv_est("codapo")` registered advantage estimator
 that reproduces the v2 fork's `compute_codapo_advantage` math element-wise
-(D-01 numeric parity, torch.allclose atol=1e-5).
+(numeric parity, torch.allclose atol=1e-5).
 
-Plumbing problem this module solves (RESEARCH R-01 / R-02):
-  - The oracle needs `old_log_probs` (the policy's confidence term), but verl's
+Plumbing problem this module solves:
+  - The math needs `old_log_probs` (the policy's confidence term), but verl's
     `compute_advantage` dispatch (ray_trainer.py:246-280) does NOT pass `batch`
     to non-GDPO estimators, and unpacks exactly 2 return values.
   - Resolution: the registered fn declares an optional `batch: dict` kwarg
@@ -29,7 +29,7 @@ Plumbing problem this module solves (RESEARCH R-01 / R-02):
     == "codapo"` (see `_compute_advantage_codapo` below + trainer.py dispatch
     override). The fn reads `batch["old_log_probs"]` and writes
     `batch["codapo_weights"] = weights` via dict-reference mutation — a
-    side-channel that survives the 2-tuple registry contract (R-02).
+    side-channel that survives the 2-tuple registry contract.
 
 Zero verl edits: registration is a decorator import side-effect
 (`@register_adv_est("codapo")`); the dispatch wrapper lives entirely in this
@@ -53,9 +53,6 @@ logger = logging.getLogger(__name__)
 
 class DuplicateBatchDataLoader:
     """A dataloader wrapper that yields each batch twice, doubling the number of batches.
-
-    COPIED VERBATIM from the v2 oracle (D-03 parity) — source:
-    ref/AlphaApollo-v2-dev/algorithms/codapo/ray_trainer.py:83-108.
 
     Example: batches [1,2,3,4], [5,6,7,8] -> [1,2,3,4], [1,2,3,4], [5,6,7,8], [5,6,7,8]
 
@@ -85,46 +82,27 @@ class DuplicateBatchDataLoader:
 def reorganize_batch_for_odd_step(batch: DataProto, selected_keys: set, repeat_count: int) -> DataProto:
     """CoDaLearning odd-step reorganization — focuses the duplicated batch onto S.
 
-    Ports the v2 oracle's indexing logic (ray_trainer.py:1122-1171) VERBATIM,
-    including its matching key: `env_kwargs[i]["question"]` (question TEXT).
+    The matching key is `env_kwargs[i]["question"]` (question TEXT), not
+    `raw_prompt_ids`. `raw_prompt_ids` is constructed FRESH per (trajectory,
+    step) row inside `multi_turn_rollout/rollout_loop.py preprocess_batch` by
+    tokenizing the env's CURRENT-STEP OBSERVATION TEXT — it is neither present
+    pre-rollout nor stable across steps, so it cannot serve as a cross-step
+    identity. `env_kwargs["question"]` IS present and un-popped at this call
+    site (this helper runs in `trainer.py fit()` BEFORE `_get_env_gen_batch`;
+    the `envs.reset()` pop happens later, inside `multi_turn_loop`), is a
+    plain string from the dataset row, and is IDENTICAL across the two
+    `DuplicateBatchDataLoader` yields of the same batch_dict (the loader
+    yields the same object twice — no regeneration, unlike `uid`).
 
-    [DEVIATION — Rule 1 bug fix, post-GPU-run correction] The plan's RESEARCH
-    Q2 concluded the matching key must be `tuple(raw_prompt_ids)` because
-    `raw_prompt_ids` "is present on the pre-rollout batch" and survives
-    post-rollout. Both premises are FALSE for v3's env-driven "每step一行"
-    architecture, discovered when the live GPU run raised the helper's own
-    fail-loud KeyError at the odd step:
-      - `raw_prompt_ids` is NOT produced by `RLHFDataset.__getitem__` (verified:
-        zero occurrences in third_party/verl/verl/utils/dataset/rl_dataset.py).
-        It is constructed FRESH, per (trajectory, step) row, inside
-        `multi_turn_rollout/rollout_loop.py preprocess_batch` (~line 304) by
-        tokenizing the env's CURRENT-STEP OBSERVATION TEXT — not the dataset's
-        original question. So it exists neither pre-rollout (not in the
-        dataset-yielded batch) nor as a stable cross-step identity post-rollout
-        (it differs from the dataset prompt and varies turn-to-turn).
-      - `env_kwargs["question"]` (the actual v2 matching key) is POPPED at
-        `envs.reset()` — but that pop happens INSIDE `multi_turn_loop`
-        (rollout_loop.py:473), i.e. AFTER `_get_env_gen_batch` and AFTER the
-        point where this helper runs (trainer.py fit(), BEFORE
-        `_get_env_gen_batch`). At that call site `env_kwargs` (with `question`
-        text intact) IS present in `batch.non_tensor_batch` — structurally
-        identical to where v2 ran its (verbatim-sourced) reorg relative to its
-        own `env_kwargs` pop. The "popped at reset" fact does not actually
-        block this matching key; RESEARCH Q2 mis-evaluated its availability
-        window. Confirmed: `env_kwargs[i]["question"]` is a plain string set
-        from the dataset row (informal_math_training/env.py:46-49,188) and is
-        IDENTICAL across the two DuplicateBatchDataLoader yields of the SAME
-        batch_dict (the loader yields the same object twice — no regeneration,
-        unlike `uid`).
-    The even-step recording (`trainer.py` top-K selection block) is updated in
-    lockstep to record `anchor_obs` (the post-rollout non-tensor field carrying
-    the env's un-prompted/un-templated initial observation — `obs.copy()` at
-    env reset, env_manager.py:96, == the raw question text for non-multimodal
+    The even-step recording (`trainer.py` top-K selection block) records
+    `anchor_obs` (the post-rollout non-tensor field carrying the env's
+    un-prompted/un-templated initial observation — `obs.copy()` at env reset,
+    env_manager.py:96, == the raw question text for non-multimodal
     informal-math envs) as the question-text key for `self._codapo_next_keys`,
-    so both sides of the even→odd handoff use the SAME string representation.
+    so both sides of the even->odd handoff use the SAME string representation.
 
     FAIL-LOUD: raises KeyError (does NOT silently return the batch unchanged)
-    when `env_kwargs` is absent — a silent skip would invisibly break CODA-05's
+    when `env_kwargs` is absent — a silent skip would invisibly break the
     focused-subset-S requirement.
 
     Args:
@@ -149,10 +127,9 @@ def reorganize_batch_for_odd_step(batch: DataProto, selected_keys: set, repeat_c
     if "env_kwargs" not in batch.non_tensor_batch:
         raise KeyError(
             "[CoDaPO] env_kwargs absent from batch.non_tensor_batch at odd step — "
-            "cannot build focused subset S (CODA-05). env_kwargs (carrying the "
-            "'question' text match key — mirrors v2 ray_trainer.py:1122-1171) "
-            "must be present BEFORE _get_env_gen_batch / envs.reset() pop it "
-            "(see rollout_loop.py:473)."
+            "cannot build focused subset S. env_kwargs (carrying the "
+            "'question' text match key) must be present BEFORE "
+            "_get_env_gen_batch / envs.reset() pop it (see rollout_loop.py)."
         )
 
     env_kwargs = batch.non_tensor_batch["env_kwargs"]
@@ -211,26 +188,41 @@ def _compute_codapo_core(
     response_mask: torch.Tensor,
     log_probs: torch.Tensor,
     index: np.ndarray,
+    outcome_scores: Optional[torch.Tensor] = None,
     epsilon: float = 1e-6,
     norm_adv_by_std_in_grpo: bool = True,
     weight_offset: float = 0.1,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """CoDaPO advantage core math — COPIED VERBATIM from the v2 oracle (D-01 parity).
+    """CoDaPO advantage core math.
 
-    Source: ref/AlphaApollo-v2-dev/alphaapollo/core/generation/verl/trainer/ppo/
-    core_algos.py:390-499 (`compute_codapo_advantage`). Variable names and
-    operation order are preserved exactly — do NOT refactor or rename; any
-    deviation risks breaking element-wise numeric parity (the migration's
-    pass/fail bar for CODA-01).
+    Variable names and operation order are preserved exactly — do NOT
+    refactor or rename; any deviation risks breaking element-wise numeric
+    parity with the reference algorithm.
+
+    The `outcome_scores` argument decouples the difficulty signal from the
+    advantage/policy-gradient reward: `scores` (the per-row sum of
+    `token_level_rewards`) keeps shaping the normalized advantage exactly as
+    before, including any reward-shaping terms such as the invalid-action
+    penalty. `id2accuracy`, however, is derived from `outcome_scores` — the
+    unshaped 1.0/0.0 outcome reward — so a penalty applied to the advantage
+    side does not also collapse the difficulty/confidence reweighting. When
+    `outcome_scores` is omitted, accuracy falls back to `scores` (prior
+    behavior, preserved for backward compatibility).
 
     Returns:
-        (advantages, returns, weights) — 3-tuple, matching the oracle. The
-        registered wrapper below strips this to the 2-tuple registry contract
-        and writes `weights` into the batch dict via the side-channel.
+        (advantages, returns, weights) — 3-tuple. The registered wrapper
+        below strips this to the 2-tuple registry contract and writes
+        `weights` into the batch dict via the side-channel.
     """
     scores = token_level_rewards.sum(dim=-1)
 
+    if outcome_scores is not None:
+        acc_scores = outcome_scores.to(device=scores.device, dtype=scores.dtype)
+    else:
+        acc_scores = scores
+
     id2score = defaultdict(list)
+    id2acc_score = defaultdict(list)
     id2mean = {}
     id2std = {}
     id2accuracy = {}
@@ -250,6 +242,7 @@ def _compute_codapo_core(
 
         for i in range(bsz):
             id2score[index[i]].append(scores[i])
+            id2acc_score[index[i]].append(acc_scores[i])
 
         id2response_indices = defaultdict(list)
         for i in range(bsz):
@@ -259,14 +252,15 @@ def _compute_codapo_core(
             if len(id2score[idx]) == 1:
                 id2mean[idx] = torch.tensor(0.0)
                 id2std[idx] = torch.tensor(1.0)
-                score_val = id2score[idx][0].item()
-                id2accuracy[idx] = 1.0 if score_val == 1.0 else 0.0
+                acc_val = id2acc_score[idx][0].item()
+                id2accuracy[idx] = 1.0 if acc_val == 1.0 else 0.0
             elif len(id2score[idx]) > 1:
                 scores_tensor = torch.stack(id2score[idx])
                 id2mean[idx] = torch.mean(scores_tensor)
                 id2std[idx] = torch.std(scores_tensor)
-                correct_count = (scores_tensor == 1.0).sum().item()
-                total_count = len(id2score[idx])
+                acc_tensor = torch.stack(id2acc_score[idx])
+                correct_count = (acc_tensor == 1.0).sum().item()
+                total_count = len(id2acc_score[idx])
                 id2accuracy[idx] = correct_count / total_count
             else:
                 raise ValueError(f"no score in prompt index: {idx}")
@@ -310,31 +304,38 @@ def compute_codapo_advantage_v3(
     index: np.ndarray,
     config=None,
     batch: Optional[dict] = None,
+    outcome_scores: Optional[torch.Tensor] = None,
     epsilon: float = 1e-6,
     norm_adv_by_std_in_grpo: bool = True,
     weight_offset: float = 0.1,
     **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """CoDaWeighting — registered `codapo` advantage estimator (CODA-01/02).
+    """CoDaWeighting — registered `codapo` advantage estimator.
 
     Mirrors the GDPO batch-injection precedent (core_algos.py:361-371): declares
     an optional `batch: dict` kwarg that the AlphaApollo trainer subclass injects
     explicitly (verl's native `compute_advantage` dispatch does not pass `batch`
     for non-GDPO estimators — see `_compute_advantage_codapo` below).
 
-    `weight_offset` resolution: codapo knobs live in the `alphaapollo.codapo.*`
-    namespace (Wave 0 LOCKED — `AlgoConfig` is a frozen structured dataclass with
-    no `codapo` field), NOT in the verl `config: AlgoConfig`. The dispatch
-    wrapper passes `weight_offset` explicitly from `alphaapollo.codapo.*`; this
-    fn's `weight_offset=0.1` default only applies when called directly (e.g.
-    in tests) without that plumbing.
+    `weight_offset` resolution: CoDaPO knobs live under `alphaapollo.codapo.*`,
+    NOT under `algorithm.codapo.*` — verl's `AlgoConfig` is a frozen structured
+    dataclass with no `codapo` field, so putting them under `algorithm.*` raises
+    `ConfigKeyError`. The dispatch wrapper passes `weight_offset` explicitly from
+    `alphaapollo.codapo.*`; this fn's `weight_offset=0.1` default only applies
+    when called directly (e.g. in tests) without that plumbing.
+
+    `outcome_scores` (optional) is the per-row unshaped outcome reward
+    (1.0/0.0), forwarded to `_compute_codapo_core` so the difficulty/confidence
+    weighting is decoupled from any reward shaping (e.g. the invalid-action
+    penalty) applied to `token_level_rewards`. When omitted, accuracy falls
+    back to `token_level_rewards.sum(-1)` (prior behavior).
 
     Returns:
         (advantages, returns) — 2-tuple registry contract (NEVER 3-tuple; verl's
-        dispatch unpacks exactly 2 values, ray_trainer.py:277). The 3rd oracle
-        return value (`weights`) is written into `batch["codapo_weights"]` via
-        dict-reference mutation (R-02 side-channel) so the trainer's even/odd
-        CoDaSampling/CoDaLearning phases (Waves 2/3) can read it back.
+        dispatch unpacks exactly 2 values, ray_trainer.py:277). The 3rd return
+        value (`weights`) is written into `batch["codapo_weights"]` via
+        dict-reference mutation (a side-channel) so the trainer's even/odd
+        CoDaSampling/CoDaLearning phases can read it back.
     """
     assert batch is not None, "codapo estimator requires batch dict injection (see trainer dispatch)"
     log_probs = batch["old_log_probs"]
@@ -344,25 +345,24 @@ def compute_codapo_advantage_v3(
         response_mask,
         log_probs,
         index,
+        outcome_scores,
         epsilon,
         norm_adv_by_std_in_grpo,
         weight_offset,
     )
 
-    batch["codapo_weights"] = weights  # [MINE] R-02 dict-reference side-channel write
+    batch["codapo_weights"] = weights  # dict-reference side-channel write (read by the trainer)
 
     return advantages, returns
 
 
 def top_k_codapo_questions(weights: torch.Tensor, index, percentile: float) -> list:
-    """CoDaSampling top-K selection — COPIED VERBATIM from the v2 oracle (D-02 parity).
+    """CoDaSampling top-K selection.
 
-    Source: ref/AlphaApollo-v2-dev/algorithms/codapo/ray_trainer.py:1361-1374.
     The defaultdict aggregation, group-invariant assert, `torch.quantile` call,
     and `>=` tie rule are preserved exactly — do NOT refactor, sort, or reorder;
-    any deviation risks breaking selection-set parity (the migration's pass/fail
-    bar for CODA-03/D-02). Iteration order follows dict-insertion order (uid
-    first-seen order), matching v2 — do NOT sort `top_uids`.
+    any deviation risks breaking selection-set parity. Iteration order follows
+    dict-insertion order (uid first-seen order) — do NOT sort `top_uids`.
 
     Args:
         weights: per-entity CoDaPO weights (`batch["codapo_weights"]`), 1-D tensor.
@@ -397,13 +397,10 @@ def top_k_codapo_questions(weights: torch.Tensor, index, percentile: float) -> l
 
 
 def validate_codapo_config(percentile: float, repeat_count: int) -> None:
-    """Validate CoDaPO config knobs and reproduce the v2 sanity-check warning.
+    """Validate CoDaPO config knobs and emit a sanity-check warning.
 
-    Source: ref/AlphaApollo-v2-dev/algorithms/codapo/ray_trainer.py:651-670
-    (config read + range guard + `[CoDaPO][WARNING]` deviation message).
-    Mirrors v2's guard — fail-fast on degenerate config (T-10-05 mitigation:
-    percentile in {0, 1} would zero-divide / degenerate-select; repeat_count < 1
-    is a non-positive resample factor).
+    Fail-fast on degenerate config: percentile in {0, 1} would zero-divide /
+    degenerate-select; repeat_count < 1 is a non-positive resample factor.
 
     Args:
         percentile: top-K cutoff; must be in the open interval (0, 1).
@@ -432,7 +429,7 @@ def validate_codapo_config(percentile: float, repeat_count: int) -> None:
 
 
 def _compute_advantage_codapo(data, algo_config, alphaapollo_codapo_cfg):
-    """Dispatch wrapper — injects `batch=data.batch` for the codapo estimator (R-01).
+    """Dispatch wrapper — injects `batch=data.batch` for the codapo estimator.
 
     Mirrors verl's else-branch dispatch shape (ray_trainer.py:246-277) so the
     non-codapo path in the trainer subclass stays byte-identical, while adding
@@ -445,8 +442,9 @@ def _compute_advantage_codapo(data, algo_config, alphaapollo_codapo_cfg):
             tensors are written into `data.batch`; `codapo_weights` is written
             as a side effect of the registered fn via `data.batch` reference).
         algo_config: `self.config.algorithm` (verl-native `AlgoConfig`).
-        alphaapollo_codapo_cfg: `alphaapollo.codapo.*` sub-config (knobs live
-            here per the Wave 0 LOCKED namespace decision — NOT in `algo_config`).
+        alphaapollo_codapo_cfg: `alphaapollo.codapo.*` sub-config — CoDaPO knobs
+            live here, NOT in `algo_config` (see compute_codapo_advantage_v3
+            for the namespace rationale).
 
     Returns:
         `data`, with `data.batch["advantages"]` / `data.batch["returns"]` set.
@@ -458,12 +456,28 @@ def _compute_advantage_codapo(data, algo_config, alphaapollo_codapo_cfg):
         "token_level_rewards": data.batch["token_level_rewards"],
         "response_mask": data.batch["response_mask"],
         "config": algo_config,
-        "batch": data.batch,  # [MINE] R-01 injection — the zero-verl-edit seam
+        "batch": data.batch,  # injection — the zero-verl-edit seam
     }
     if "uid" in data.non_tensor_batch:
         adv_kwargs["index"] = data.non_tensor_batch["uid"]
     adv_kwargs["norm_adv_by_std_in_grpo"] = bool(algo_config.get("norm_adv_by_std_in_grpo", True))
     adv_kwargs["weight_offset"] = float(alphaapollo_codapo_cfg.get("weight_offset", 0.1))
+
+    # The invalid-action penalty mutates token_level_scores (and thus
+    # token_level_rewards) in place at the shared valid_response_length-1
+    # slot, so token_level_rewards is a SHAPED reward by this point. The
+    # CoDaPO difficulty signal must instead read the unshaped per-row outcome
+    # (1.0/0.0) — episode_rewards is set per row in gather_rollout_data
+    # before any penalty is applied and is never mutated by
+    # apply_invalid_action_penalty, so it survives as the clean accuracy
+    # source. Fall back to prior behavior (no outcome_scores) if absent.
+    if "episode_rewards" in data.non_tensor_batch:
+        outcome = np.asarray(data.non_tensor_batch["episode_rewards"], dtype=np.float32)
+        adv_kwargs["outcome_scores"] = torch.tensor(
+            outcome,
+            dtype=data.batch["token_level_rewards"].dtype,
+            device=data.batch["token_level_rewards"].device,
+        )
 
     advantages, returns = adv_fn(**adv_kwargs)
     data.batch["advantages"] = advantages

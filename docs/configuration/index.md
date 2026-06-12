@@ -16,8 +16,8 @@ Each trainer entry point is decorated with `@hydra.main`, which loads a default 
 | Entry Point                    | Config File                               | Description                       |
 | ------------------------------ | ----------------------------------------- | --------------------------------- |
 | `verl.trainer.main_ppo`        | `verl/trainer/config/ppo_trainer.yaml`    | PPO / GRPO RL training            |
-| `verl.trainer.main_generation` | `verl/trainer/config/generation.yaml`     | Offline generation / inference    |
-| `verl.trainer.fsdp_sft_trainer`| `verl/trainer/config/sft_trainer.yaml`    | Supervised Fine-Tuning            |
+| `alphaapollo.trainer.main_generation` | —                                         | Offline generation / inference    |
+| `alphaapollo.trainer.main_sft` | `alphaapollo/trainer/configs/sft_trainer_informal_math.yaml` | Supervised Fine-Tuning |
 | `verl.trainer.main_eval`       | `verl/trainer/config/evaluation.yaml`     | Evaluation pipeline               |
 
 For example, the PPO trainer is launched as:
@@ -146,7 +146,7 @@ export RAY_USAGE_STATS_ENABLED=0   # Disable telemetry
 export RAY_memory_usage_threshold=0.98  # OOM kill threshold
 
 # vLLM
-export VLLM_ATTENTION_BACKEND=XFORMERS  # Attention backend
+export VLLM_ATTENTION_BACKEND=FLASH_ATTN  # Attention backend (XFORMERS only on vLLM <0.12)
 export CUDA_VISIBLE_DEVICES=0,1,2,3     # GPU selection
 ```
 

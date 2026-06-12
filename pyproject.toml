@@ -18,7 +18,7 @@ description = "AlphaApollo: multi-turn environment-driven RL training framework"
 license = {file = "LICENSE"}
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "AlphaApollo maintainers"}]
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 # NOTE: verl is intentionally NOT a PyPI dependency here.
 # verl is installed editable from the pinned submodule BEFORE this package:
 #   pip install -e third_party/verl --no-deps
@@ -39,20 +39,22 @@ dependencies = [
     "gym",
     "gymnasium",
     "hydra-core",
-    "multiprocess==0.70.16",
-    "numpy",
+    "multiprocess>=0.70.16",
+    "numpy<2.0.0",
+    "orjson",
     "packaging>=20.0",
     "pandas",
-    "peft==0.15.2",
+    "peft==0.19.1",
     "psutil",
     "pyarrow>=19.0.0",
     "pybind11",
     "pylatexenc",
     "qwen-vl-utils[decord]",
-    "ray[default]==2.47.1",
+    "ray[default]==2.55.1",
     "rdkit",
     # Aligned with requirements-verl.txt (verl 0.9 matrix).
     "tensordict>=0.10",
+    "tensorboard",
     "torchdata",
     "transformers",
     "wandb",
@@ -107,7 +109,6 @@ ignore = [
     "B007",
     # f-string format
     "UP032",
-    # Can remove once 3.10+ is the minimum Python version
     "UP007",
     # `.log()` statement uses f-string
     "G004",

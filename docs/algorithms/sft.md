@@ -23,15 +23,16 @@ Entry point:
 
 ```bash
 torchrun --standalone --nnodes=1 --nproc_per_node=<N_GPUS> \
-    -m verl.trainer.fsdp_sft_trainer \
-    model.partial_pretrain=<MODEL_PATH> \
+    -m alphaapollo.trainer.main_sft \
+    model.path=<MODEL_PATH> \
     data.train_files=<TRAIN_DATA> \
+    data.messages_key=messages \
     ...
 ```
 
 ## Config Reference
 
-The SFT config is defined in `verl/trainer/config/sft_trainer.yaml`.
+The SFT config is defined in `alphaapollo/trainer/configs/sft_trainer_informal_math.yaml` (AlphaApollo-specific) which extends the verl-0.9 base at `verl/trainer/config/sft_trainer_engine.yaml`.
 
 ### Data
 
@@ -41,15 +42,7 @@ data:
   micro_batch_size_per_gpu: 4
   train_files: ~/data/gsm8k/train.parquet
   val_files: ~/data/gsm8k/test.parquet
-  # Single-turn settings
-  prompt_key: question
-  response_key: answer
-  prompt_dict_keys: ['question']
-  response_dict_keys: ['answer']
-  # Multi-turn settings
-  multiturn:
-    enable: false
-    messages_key: messages
+  messages_key: messages
   max_length: 1024
   truncation: error
   balance_dp_token: False
@@ -65,30 +58,19 @@ data:
 | `micro_batch_size_per_gpu` | int | `4`           | Per-GPU batch size for forward/backward pass (gradient accumulation).            |
 | `train_files`           | str    | —              | Path to training data (parquet format).                                          |
 | `val_files`             | str    | —              | Path to validation data (parquet format).                                        |
-| `prompt_key`            | str    | `question`     | Column name for prompts.                                                         |
-| `response_key`          | str    | `answer`       | Column name for responses.                                                       |
-| `prompt_dict_keys`      | list   | `['question']` | Keys to extract from prompt dict if the column contains dicts.                   |
-| `response_dict_keys`    | list   | `['answer']`   | Keys to extract from response dict.                                              |
+| `messages_key`          | str    | `messages`     | Column name for the chat-messages list (verl-0.9 single key).                   |
 | `max_length`            | int    | `1024`         | Maximum sequence length (prompt + response).                                     |
 | `truncation`            | str    | `error`        | Truncation strategy: `error`, `left`, `right`.                                   |
 | `balance_dp_token`      | bool   | `False`        | Balance tokens across data-parallel ranks.                                       |
 | `chat_template`         | str    | `null`         | Custom chat template. `null` uses the model's default.                           |
-| `multiturn.enable`      | bool   | `false`        | Enable multi-turn conversation format.                                           |
-| `multiturn.messages_key`| str    | `messages`     | Column name for multi-turn messages list.                                        |
 
 ### Model
 
 ```yaml
 model:
-  partial_pretrain: ~/models/gemma-1.1-7b-it
-  strategy: fsdp2
-  fsdp_config:
-    wrap_policy:
-      min_num_params: 0
-    cpu_offload: False
-    offload_params: False
+  path: ~/models/gemma-1.1-7b-it
   external_lib: null
-  enable_gradient_checkpointing: False
+  enable_gradient_checkpointing: True
   trust_remote_code: False
   lora_rank: 0
   lora_alpha: 16
@@ -98,36 +80,52 @@ model:
 
 | Parameter                        | Type       | Default       | Description                                                   |
 | -------------------------------- | ---------- | ------------- | ------------------------------------------------------------- |
-| `partial_pretrain`               | str        | —             | Path to pretrained model (HuggingFace format).                |
-| `strategy`                       | str        | `fsdp2`       | FSDP strategy: `fsdp` or `fsdp2`.                            |
-| `fsdp_config.cpu_offload`        | bool       | `False`       | Enable CPU offloading for FSDP.                               |
-| `enable_gradient_checkpointing`  | bool       | `False`       | Enable gradient checkpointing to reduce memory.               |
+| `path`                           | str        | —             | Path to pretrained model (HuggingFace format).                |
+| `enable_gradient_checkpointing`  | bool       | `True`        | Enable gradient checkpointing to reduce memory.               |
 | `trust_remote_code`              | bool       | `False`       | Allow loading remote code models.                             |
 | `lora_rank`                      | int        | `0`           | LoRA rank. Set > 0 to enable LoRA fine-tuning.                |
 | `lora_alpha`                     | int        | `16`          | LoRA scaling factor.                                          |
 | `target_modules`                 | str / list | `all-linear`  | LoRA target modules.                                          |
 | `use_liger`                      | bool       | `False`       | Use Liger kernel for memory-efficient computation.            |
 
+### Engine
+
+```yaml
+engine:
+  strategy: fsdp          # "fsdp" or "fsdp2"
+  param_offload: False    # offload model params to CPU
+  optimizer_offload: False # offload optimizer state to CPU
+  wrap_policy:
+    min_num_params: 0
+```
+
+| Parameter                     | Type | Default | Description                                                       |
+| ----------------------------- | ---- | ------- | ----------------------------------------------------------------- |
+| `strategy`                    | str  | `fsdp`  | FSDP strategy: `fsdp` or `fsdp2`.                                 |
+| `param_offload`               | bool | `False` | Offload model parameters to CPU (trades speed for memory).        |
+| `optimizer_offload`           | bool | `False` | Offload optimizer state to CPU.                                   |
+| `wrap_policy.min_num_params`  | int  | `0`     | Minimum parameter count to trigger FSDP layer wrapping.           |
+
 ### Optimizer
 
 ```yaml
 optim:
   lr: 1e-5
-  betas: [0.9, 0.95]
+  betas: [0.9, 0.999]
   weight_decay: 0.01
-  warmup_steps_ratio: 0.1
+  lr_warmup_steps_ratio: 0.0
   clip_grad: 1.0
-  lr_scheduler: cosine     # cosine or wsd
+  lr_scheduler_type: constant   # "constant" or "cosine"
 ```
 
-| Parameter           | Type  | Default       | Description                                                                            |
-| ------------------- | ----- | ------------- | -------------------------------------------------------------------------------------- |
-| `lr`                | float | `1e-5`        | Learning rate.                                                                         |
-| `betas`             | list  | `[0.9, 0.95]` | Adam optimizer beta parameters.                                                        |
-| `weight_decay`      | float | `0.01`        | Weight decay coefficient.                                                              |
-| `warmup_steps_ratio`| float | `0.1`         | Fraction of total steps used for learning rate warmup.                                 |
-| `clip_grad`         | float | `1.0`         | Gradient clipping norm.                                                                |
-| `lr_scheduler`      | str   | `cosine`      | LR scheduler: `cosine` (cosine annealing) or `wsd` (warmup-stable-decay).             |
+| Parameter               | Type  | Default        | Description                                                                            |
+| ----------------------- | ----- | -------------- | -------------------------------------------------------------------------------------- |
+| `lr`                    | float | `1e-5`         | Learning rate.                                                                         |
+| `betas`                 | list  | `[0.9, 0.999]` | Adam optimizer beta parameters.                                                        |
+| `weight_decay`          | float | `0.01`         | Weight decay coefficient.                                                              |
+| `lr_warmup_steps_ratio` | float | `0.0`          | Fraction of total steps used for learning rate warmup.                                 |
+| `clip_grad`             | float | `1.0`          | Gradient clipping norm.                                                                |
+| `lr_scheduler_type`     | str   | `constant`     | LR scheduler: `constant` or `cosine`.                                                 |
 
 ### Trainer
 
@@ -167,16 +165,13 @@ use_remove_padding: False
 
 ```bash
 torchrun --standalone --nnodes=1 --nproc_per_node=2 \
-    -m verl.trainer.fsdp_sft_trainer \
+    -m alphaapollo.trainer.main_sft \
     data.train_files=$HOME/data/gsm8k/train.parquet \
     data.val_files=$HOME/data/gsm8k/test.parquet \
-    data.prompt_key=extra_info \
-    data.response_key=extra_info \
-    data.prompt_dict_keys=['question'] \
-    +data.response_dict_keys=['answer'] \
-    data.micro_batch_size=4 \
+    data.messages_key=messages \
+    data.micro_batch_size_per_gpu=4 \
     optim.lr=1e-4 \
-    model.partial_pretrain=Qwen/Qwen2.5-0.5B-Instruct \
+    model.path=Qwen/Qwen2.5-0.5B-Instruct \
     trainer.default_local_dir=/tmp/sft_output \
     trainer.project_name=gsm8k-sft \
     trainer.experiment_name=qwen-0.5b-sft \
@@ -192,8 +187,8 @@ For parameter-efficient fine-tuning:
 
 ```bash
 torchrun --standalone --nnodes=1 --nproc_per_node=2 \
-    -m verl.trainer.fsdp_sft_trainer \
-    model.partial_pretrain=Qwen/Qwen2.5-7B-Instruct \
+    -m alphaapollo.trainer.main_sft \
+    model.path=Qwen/Qwen2.5-7B-Instruct \
     model.lora_rank=32 \
     model.lora_alpha=16 \
     model.target_modules=all-linear \
@@ -209,13 +204,12 @@ For training on conversation data:
 
 ```bash
 torchrun --standalone --nnodes=1 --nproc_per_node=2 \
-    -m verl.trainer.fsdp_sft_trainer \
-    data.train_files=$HOME/data/multiturn/train.parquet \
-    data.val_files=$HOME/data/multiturn/test.parquet \
-    data.multiturn.enable=true \
-    data.multiturn.messages_key=messages \
+    -m alphaapollo.trainer.main_sft \
+    data.train_files=$HOME/data/conversations/train.parquet \
+    data.val_files=$HOME/data/conversations/test.parquet \
+    data.messages_key=messages \
     data.max_length=2048 \
-    model.partial_pretrain=Qwen/Qwen2.5-0.5B-Instruct \
+    model.path=Qwen/Qwen2.5-0.5B-Instruct \
     trainer.total_epochs=4
 ```
 
@@ -223,23 +217,7 @@ torchrun --standalone --nnodes=1 --nproc_per_node=2 \
 
 ### Single-Turn Data
 
-The training data should be in parquet format with prompt and response columns:
-
-| prompt (or question) | response (or answer) |
-| -------------------- | -------------------- |
-| "What is 2 + 3?"     | "2 + 3 = 5"          |
-| "Solve: 4x = 12"     | "x = 3"              |
-
-When using `prompt_dict_keys` and `response_dict_keys`, the column can contain JSON dicts:
-
-```json
-{
-  "extra_info": {
-    "question": "What is 2 + 3?",
-    "answer": "2 + 3 = 5"
-  }
-}
-```
+The training data should be in parquet format. For verl-0.9's `MultiTurnSFTDataset`, the primary column is a `messages` list (same as the multi-turn format below). The legacy single-turn flat columns (`question`, `answer`) are no longer read by the SFT trainer.
 
 ### Multi-Turn Data
 
@@ -268,8 +246,8 @@ python3 -m examples.data_preprocess.gsm8k
 python3 -m examples.data_preprocess.prepare_informal_math \
     --data_source DigitalLearningGmbH/MATH-lighteval
 
-# Multi-turn data
-python3 -m examples.data_preprocess.multiturn
+# Multi-turn / conversation data
+python3 -m alphaapollo.data_preprocess.prepare_sft_no_tool
 ```
 
 ## SFT → RL Pipeline
@@ -278,13 +256,13 @@ The SFT checkpoint can be directly used as the starting point for RL training:
 
 ```bash
 # Step 1: SFT
-torchrun ... -m verl.trainer.fsdp_sft_trainer \
-    model.partial_pretrain=Qwen/Qwen2.5-1.5B-Instruct \
+torchrun ... -m alphaapollo.trainer.main_sft \
+    model.path=Qwen/Qwen2.5-1.5B-Instruct \
     trainer.default_local_dir=/tmp/sft_ckpt \
     ...
 
 # Step 2: RL Training (using SFT checkpoint)
-python3 -m verl.trainer.main_ppo \
+python3 -m alphaapollo.trainer.main_ppo \
     actor_rollout_ref.model.path=/tmp/sft_ckpt \
     algorithm.adv_estimator=grpo \
     ...

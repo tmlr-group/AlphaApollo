@@ -79,6 +79,8 @@ pip install -e .                            # AlphaApollo  (extras: ".[vllm]", "
 `torch 2.9+cu128` · `flash-attn 2.8.3` · `ray 2.55` · CUDA 12.x GPU (validated on 8× A800-80GB).
 The pins in `installation.sh` are a convenience baseline — for exact reproduction use the matrix above.
 
+> **H100 (sm_90a) users:** ensure `which ptxas` resolves to the CUDA 12.x toolchain — see [Troubleshooting](#h100--sm_90a-vllm-or-triton-crash-at-launch).
+
 ### Verify the install
 
 ```bash
@@ -160,8 +162,8 @@ SFT uses verl 0.9's native trainer via `torchrun`:
 
 ```bash
 bash examples/sft/run_sft_informal_math_no_tool.sh
-# i.e. torchrun --standalone --nproc_per_node=<N> -m verl.trainer.fsdp_sft_trainer ...
-# (Hydra wrapper alternative: python -m alphaapollo.trainer.main_sft --config-name sft_trainer_informal_math)
+# i.e. python -m alphaapollo.trainer.main_sft --config-name sft_trainer_informal_math
+# (torchrun launcher used for distributed: see the script or INSTALL.md)
 ```
 
 ### Evaluation / multi-turn generation
@@ -271,6 +273,35 @@ alphaapollo-context generate            # or: python -m alphaapollo.core.tools.c
 Full docs live in [`docs/`](docs/) (ReadTheDocs): getting started, configuration, core modules,
 algorithms (RL / SFT / evolving), and contribution guides. Before using the local RAG tool, see
 [RAG Service Setup](docs/core-modules/tools.md#rag-service-setup).
+
+## Troubleshooting
+
+### H100 / sm_90a: vLLM or Triton crash at launch
+
+**Symptom:** vLLM or a Triton kernel crashes at startup with an error referencing `sm_90a` (H100 GPU SM architecture):
+
+```
+RuntimeError: CUDA error: no kernel image is available for execution on the device
+ptxas: fatal   : Unresolved extern function ...
+```
+
+**Root cause:** Your `PATH` resolves `ptxas` (the PTX assembler) to an older CUDA installation (e.g., `/usr/local/cuda-11.5/bin/ptxas`) instead of the CUDA 12.x toolchain that built the installed wheels. `ptxas` cannot compile SM 90a (H100) code from a CUDA 11.x binary.
+
+**Fix:** Verify that `which ptxas` points to the CUDA 12.x bin directory:
+
+```bash
+which ptxas
+# expected: /usr/local/cuda-12.x/bin/ptxas  (or your env's cuda-12.x path)
+# NOT: /usr/local/cuda-11.5/bin/ptxas
+```
+
+If `ptxas` resolves to the wrong path, prepend the CUDA 12.x bin to your `PATH`:
+
+```bash
+export PATH=/usr/local/cuda-12.x/bin:$PATH   # replace 12.x with your installed version
+```
+
+Then relaunch the training script.
 
 ## Acknowledgement
 

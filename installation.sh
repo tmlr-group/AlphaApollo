@@ -11,19 +11,13 @@ set -e
 # 1. Fetch the pinned verl submodule (no-op if cloned with --recurse-submodules).
 git submodule update --init --recursive
 
-pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+pip install torch==2.9.0 --index-url https://download.pytorch.org/whl/cu128
 pip install psutil
-pip install flash-attn==2.7.4.post1 --no-build-isolation --use-pep517
+pip install flash-attn==2.8.3 --no-build-isolation --use-pep517
 
 # 2. Install the pinned verl submodule editable WITHOUT its transitive deps, so a clean
 #    install can never silently pull the public `verl` package from PyPI.
 pip install -e third_party/verl --no-deps
 
-# 3. Install AlphaApollo (use ".[vllm]" for the vLLM rollout extra if desired).
-pip install -e .
-
-pip install vllm==0.8.5
-pip install peft==0.15.2
-pip install ray==2.47.1
-pip install multiprocess==0.70.16 fire gymnasium gym rdkit colorlog
-pip install botocore
+# 3. Install AlphaApollo with the vLLM rollout extra.
+pip install -e ".[vllm]"

@@ -13,21 +13,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""AlphaApollo frozen-baseline capture hook (BASE-01 / D-01 self-baseline).
+"""AlphaApollo frozen-baseline capture hook (self-baseline).
 
 Thin, opt-in hook invoked from the fit loop (env-var-guarded, see trainer.py)
 that freezes a single training step into the on-disk baseline/ reference dir:
   - out_dir/metrics.json: append-only per-step list of episode aggregates
     (reusing alphaapollo.trainer.metrics.compute_episode_metrics — no new
-    metric code per CONTEXT) plus a reward_mean scalar.
+    metric code) plus a reward_mean scalar.
   - out_dir/batch_{step}.pt: a schema dump of batch.batch (field -> shape/dtype)
     plus the named tensors response_mask/advantages/token_level_scores and the
-    traj_uid count, proving the post-compute_advantage batch schema is complete
-    (VERIFY-03 / SC3).
+    traj_uid count, proving the post-compute_advantage batch schema is complete.
 
 Absent-safe: a single-turn batch lacking response_mask/advantages/
 token_level_scores logs a warning and writes only the schema dict (no named
-tensors) — mirrors compute_episode_metrics' absent-safe contract (D-05/D-08).
+tensors) — mirrors compute_episode_metrics' absent-safe contract.
 
 Out of scope: this module does NOT recompute episode metrics, does NOT touch
 verl internals, and does NOT run training — it only serializes what the fit
@@ -50,15 +49,15 @@ from alphaapollo.trainer.metrics import compute_episode_metrics
 logger = logging.getLogger(__name__)
 
 # Field names that must be present on a post-compute_advantage batch for the
-# schema-completeness check (VERIFY-03 / SC3). Kept as a module constant so
-# the literal strings are easy to grep and to keep in sync with the test.
+# schema-completeness check. Kept as a module constant so the literal strings
+# are easy to grep and to keep in sync with the test.
 _SCHEMA_FIELDS = ("response_mask", "advantages", "token_level_scores")
 
-# CoDaPO (CODA-06 / D-03 GPU evidence): absent-safe extra capture — codapo_weights
-# is written by the registered "codapo" advantage estimator's R-02 side-channel
-# (alphaapollo.trainer.codapo.compute_codapo_advantage_v3) and is ONLY present when
-# adv_estimator==codapo. NOT added to _SCHEMA_FIELDS / the required `missing` check —
-# non-codapo runs must keep dumping unaffected (absent-safe, mirrors D-05/D-08).
+# CoDaPO: absent-safe extra capture — codapo_weights is written by the
+# registered "codapo" advantage estimator's side-channel
+# (alphaapollo.trainer.codapo.compute_codapo_advantage_v3) and is ONLY present
+# when adv_estimator==codapo. NOT added to _SCHEMA_FIELDS / the required
+# `missing` check — non-codapo runs must keep dumping unaffected (absent-safe).
 _CODAPO_FIELDS = ("codapo_weights",)
 
 
@@ -170,9 +169,9 @@ def dump_baseline_step(batch: DataProto, step_metrics: dict[str, Any], out_dir: 
         else:
             payload["traj_uid_count"] = None
 
-    # CoDaPO (CODA-06 / D-03): absent-safe extra capture — codapo_weights only
-    # appears when adv_estimator==codapo (R-02 side-channel write). NOT part of
-    # the required `missing` check above — non-codapo runs keep dumping unaffected.
+    # CoDaPO: absent-safe extra capture — codapo_weights only appears when
+    # adv_estimator==codapo (side-channel write). NOT part of the required
+    # `missing` check above — non-codapo runs keep dumping unaffected.
     for field in _CODAPO_FIELDS:
         if field in batch.batch.keys():
             payload[field] = batch.batch[field].detach().cpu()
