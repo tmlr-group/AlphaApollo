@@ -1,0 +1,180 @@
+"""PHASES.md Phase 1 exit-gate integration test (VERIFY-07, real backends).
+
+Unlike the GPU/Docker-free fake-backed suites, this exercises the REAL trust-bearing
+paths end-to-end:
+
+  - one real DeepSeek-Prover-V2 miniF2F gold proof compiles in the pinned
+    ``alphaapollo-lean:v4.24.0`` image → ``FormalVerifier`` PASS at trust 3 with a
+    retrievable witness; a corrupted (``sorry``) copy → FAIL.
+  - one real HumanEval gold solution passes its pytest ``check`` → ``ExecutableVerifier``
+    PASS at trust 2 with a retrievable witness; a wrong copy → FAIL.
+
+Marked ``lean``/``docker`` so it runs outside the quick suite
+(``pytest -m "lean or docker"``). Skips cleanly when the Docker daemon or the pinned
+image is unavailable, so the GPU-free gate is never blocked.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import pathlib
+
+import pytest
+
+from alphaapollo.execution.artifact_store import ArtifactStore
+from alphaapollo.execution.sandbox_manager import SandboxManager
+from alphaapollo.schema.enums import Domain, Verdict
+from alphaapollo.schema.models import ProblemSpec
+from alphaapollo.verifiers.executable import ExecutableVerifier, SubprocessPytestRunner
+from alphaapollo.verifiers.formal import DockerLeanRunner, FormalVerifier
+from alphaapollo.verifiers.fp_risk import WitnessWriter
+
+_ROOT = pathlib.Path(__file__).resolve().parents[2]
+_GOLD_DIR = _ROOT / "data" / "verifier_gold"
+_LEAN_IMAGE = "alphaapollo-lean:v4.24.0"
+
+
+# ---------------------------------------------------------------------------
+# Availability guards — skip (never fail) when Docker / the image are absent
+# ---------------------------------------------------------------------------
+def _docker_image_available() -> bool:
+    try:
+        import docker  # noqa: PLC0415 — optional, probed at runtime
+    except Exception:
+        return False
+    try:
+        client = docker.from_env()
+        client.ping()
+        client.images.get(_LEAN_IMAGE)
+    except Exception:
+        return False
+    return True
+
+
+_NO_IMAGE = not _docker_image_available()
+_skip_lean = pytest.mark.skipif(_NO_IMAGE, reason=f"{_LEAN_IMAGE} / docker unavailable")
+
+
+def _formal_spec() -> ProblemSpec:
+    return ProblemSpec(
+        problem_statement="miniF2F formal verification",
+        domain=Domain.FORMAL,
+        success_criteria=["lean4 theorem compiles with no sorry"],
+    )
+
+
+def _code_spec() -> ProblemSpec:
+    return ProblemSpec(
+        problem_statement="HumanEval executable verification",
+        domain=Domain.CODE,
+        success_criteria=["pytest suite passes"],
+    )
+
+
+def _first_gold_proof() -> tuple[str, str]:
+    files = sorted((_GOLD_DIR / "formal" / "gold").glob("*.lean"))
+    if not files:
+        pytest.skip("no formal gold proofs present (run the Task-3 build)")
+    return files[0].stem, files[0].read_text(encoding="utf-8")
+
+
+def _humaneval_record(task_id: str = "HumanEval/0") -> dict:
+    gz = _GOLD_DIR / "humaneval" / "HumanEval.jsonl.gz"
+    if not gz.exists():
+        pytest.skip("vendored HumanEval data absent")
+    with gzip.open(gz, "rt") as handle:
+        for line in handle:
+            if line.strip():
+                rec = json.loads(line)
+                if str(rec["task_id"]) == task_id:
+                    return rec
+    pytest.skip(f"{task_id} not found in HumanEval")
+    raise AssertionError("unreachable")
+
+
+# ===========================================================================
+# Formal exit gate — real Lean image, trust 3, retrievable witness
+# ===========================================================================
+@pytest.mark.lean
+@pytest.mark.docker
+@_skip_lean
+def test_real_lean_gold_proof_passes_trust_three_with_witness(tmp_path: pathlib.Path) -> None:
+    name, proof = _first_gold_proof()
+    store = ArtifactStore(tmp_path / "store")
+    verifier = FormalVerifier(DockerLeanRunner(SandboxManager()), witness_writer=WitnessWriter(store))
+
+    result = verifier.verify(proof, _formal_spec())
+
+    assert result.verdict is Verdict.PASS, f"{name} should compile in-image"
+    assert result.trust_level == 3
+    assert result.false_positive_risk == 0.0
+    # Witness is retrievable and carries the proof source (VERIFY-06 / D-09).
+    assert result.witness is not None and result.witness.hash
+    payload = json.loads(store.get(result.witness).decode("utf-8"))
+    assert payload["proof"] == proof
+    assert payload["compile_log"]["exit_code"] == 0
+
+
+@pytest.mark.lean
+@pytest.mark.docker
+@_skip_lean
+def test_real_lean_corrupted_proof_fails(tmp_path: pathlib.Path) -> None:
+    _name, proof = _first_gold_proof()
+    # `sorry` corruption: structurally incomplete → MUST fail (no false positive).
+    head = proof.split(":= by", 1)[0]
+    corrupted = head + ":= by\n  sorry\n"
+    verifier = FormalVerifier(DockerLeanRunner(SandboxManager()))
+
+    result = verifier.verify(corrupted, _formal_spec())
+
+    assert result.verdict is Verdict.FAIL
+
+
+# ===========================================================================
+# Executable exit gate — real pytest, trust 2, retrievable witness
+# ===========================================================================
+def _build_check_module(record: dict, body: str) -> str:
+    return (
+        "from solution import *  # noqa: F401,F403\n"
+        f"{record['test']}\n\n\n"
+        "def test_humaneval():\n"
+        "    import solution as _m\n"
+        f"    check(getattr(_m, {record['entry_point']!r}))\n"
+    )
+
+
+def test_real_pytest_gold_passes_trust_two_with_witness(tmp_path: pathlib.Path) -> None:
+    record = _humaneval_record()
+    code = record["prompt"] + record["canonical_solution"]
+    test = _build_check_module(record, record["canonical_solution"])
+    store = ArtifactStore(tmp_path / "store")
+    runner = SubprocessPytestRunner()
+
+    result = ExecutableVerifier(runner).verify({"code": code, "test": test}, _code_spec())
+    assert result.verdict is Verdict.PASS
+    assert result.trust_level == 2
+
+    # The pytest report is a retrievable executable witness (VERIFY-06).
+    report = runner(code, test)
+    ref = WitnessWriter(store).write_executable_witness(code=code, test=test, report=report)
+    payload = json.loads(store.get(ref).decode("utf-8"))
+    assert payload["kind"] == "executable_witness"
+    assert payload["report"]["exitcode"] == 0
+
+
+def test_real_pytest_wrong_solution_fails() -> None:
+    record = _humaneval_record()
+    # A deliberately wrong body: return a constant of the wrong type.
+    wrong_body = "    return None\n"
+    code = record["prompt"] + wrong_body
+    test = _build_check_module(record, wrong_body)
+
+    result = ExecutableVerifier(SubprocessPytestRunner()).verify(
+        {"code": code, "test": test}, _code_spec()
+    )
+    assert result.verdict is Verdict.FAIL
+
+
+if __name__ == "__main__":  # pragma: no cover - runnable-script entrypoint
+    raise SystemExit(pytest.main([__file__, "-v", "-m", "lean or docker"]))
