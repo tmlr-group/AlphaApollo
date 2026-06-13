@@ -136,6 +136,21 @@ class ExecutableVerifier:
 
     def verify(self, candidate: Any, spec: ProblemSpec) -> VerifierResult:
         """Run the candidate's pytest suite and judge it at trust 2 (VERIFY-03)."""
+        # Domain-gating: a FORMAL (Lean) problem is judged by the formal layer, NOT
+        # by running the candidate proof as a pytest suite. Vote INCONCLUSIVE so the
+        # fixed graph ordering still runs this slot, but it never FAILs/short-circuits
+        # the real trust-bearing (formal) layer. ``spec is None`` means "unrouted"
+        # (direct-runner use) → judge normally.
+        if spec is not None and spec.domain is Domain.FORMAL:
+            return VerifierResult(
+                verifier_id="executable",
+                layer=VerifierLayer.EXECUTABLE,
+                trust_level=_EXECUTABLE_TRUST_LEVEL,
+                verdict=Verdict.INCONCLUSIVE,
+                score=0.0,
+                false_positive_risk=0.0,
+                details={"inapplicable": "non-code domain (FORMAL)"},
+            )
         code, test = self._code_and_test(candidate)
         report = self._runner(code, test)
 
@@ -386,7 +401,7 @@ def _timeout_report(timeout: int) -> dict[str, Any]:
             "nodeid": "pytest::timeout",
             "outcome": "failed",
             "call": {"crash": {
-                "message": "pytest timed out after %ds (non-terminating candidate)" % timeout,
+                "message": f"pytest timed out after {timeout}s (non-terminating candidate)",
                 "lineno": None,
             }},
         }],

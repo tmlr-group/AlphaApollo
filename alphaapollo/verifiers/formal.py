@@ -39,7 +39,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from alphaapollo.schema.enums import Verdict, VerifierLayer
+from alphaapollo.schema.enums import Domain, Verdict, VerifierLayer
 from alphaapollo.schema.models import ProblemSpec, VerifierResult
 from alphaapollo.verifiers.base import LeanRunner
 
@@ -120,7 +120,7 @@ class FormalVerifier:
         self._runner = runner
         self._witness_writer = witness_writer
 
-    def verify(self, candidate: Any, spec: ProblemSpec) -> VerifierResult:  # noqa: ARG002
+    def verify(self, candidate: Any, spec: ProblemSpec) -> VerifierResult:
         """Compile ``candidate`` and judge it at trust 3 (VERIFY-02). Never raises.
 
         Args:
@@ -138,6 +138,20 @@ class FormalVerifier:
             otherwise. On a pass with a wired witness writer, ``witness`` carries an
             ``ArtifactRef`` to the stored proof + compile log.
         """
+        # Domain-gating: the formal Docker/Lean layer judges ONLY formal problems;
+        # for a non-FORMAL spec (e.g. a CODE problem in the fixed graph ordering) it
+        # votes INCONCLUSIVE without a spurious compile or a wasted container.
+        # ``spec is None`` means "unrouted" (direct-runner use) → judge normally.
+        if spec is not None and spec.domain is not Domain.FORMAL:
+            return VerifierResult(
+                verifier_id=_VERIFIER_ID,
+                layer=VerifierLayer.FORMAL,
+                trust_level=_FORMAL_TRUST_LEVEL,
+                verdict=Verdict.INCONCLUSIVE,
+                score=0.0,
+                false_positive_risk=_FP_RISK_ON_FAIL,
+                details={"inapplicable": "non-formal domain"},
+            )
         proof = _proof_text(candidate)
 
         try:

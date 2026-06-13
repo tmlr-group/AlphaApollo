@@ -184,7 +184,12 @@ class VerifierGraph:
     # Routing (Pattern 4 / D-13)
     # -----------------------------------------------------------------------
     def _executable_layer(self, spec: ProblemSpec) -> Verifier:
-        """Pick the executable-slot verifier for ``spec`` (AnswerChecker for AIME)."""
+        """Pick the executable-slot verifier for ``spec`` (AnswerChecker for AIME).
+
+        Domain-gating lives IN the trust-bearing verifiers (each votes INCONCLUSIVE
+        for a spec outside its domain), so the fixed weak→…→meta ordering still runs
+        ALL layers (D-05 stubs + inapplicable layers simply do not vote).
+        """
         if self._is_aime(spec):
             return self._answer_checker
         return self._executable
@@ -258,8 +263,12 @@ class VerifierGraph:
                         "VerifierGraph flagged repairable fail at %s (no retry)",
                         layer.value,
                     )
-                else:
+                elif layer is not VerifierLayer.WEAK:
                     # Non-repairable: short-circuit before the expensive layers.
+                    # The advisory WEAK layer is EXEMPT: a low reward score is not a
+                    # structural/unparseable failure and must never block the
+                    # trust-bearing layers (D-07 — weak can neither certify nor
+                    # block; symmetric to "weak alone can never certify a solve").
                     short_circuited = True
                     logger.debug(
                         "VerifierGraph non-repairable fail at %s → short-circuit",

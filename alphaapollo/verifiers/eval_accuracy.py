@@ -235,6 +235,8 @@ def _calibrate_weak(verdicts: Sequence[SampleVerdict]) -> WeakCalibration | None
 def evaluate(
     graph: VerifierGraph,
     samples: Sequence[LabeledSample],
+    *,
+    jobs: int = 1,
 ) -> AccuracyReport:
     """Score all labeled ``samples`` through ``graph`` and compute the headline gate.
 
@@ -243,9 +245,22 @@ def evaluate(
     as a TP iff a trust-bearing layer passed it; a corrupted sample counts as an FP
     iff a trust-bearing layer passed it. The gate is ``tp_rate >= 0.99`` AND
     ``fp_rate == 0.0`` (exact).
+
+    ``jobs`` parallelises the per-sample scoring across a thread pool. Each
+    ``score_sample`` is independent and the heavy work is I/O-bound (a Docker Lean
+    compile or a pytest subprocess that releases the GIL), and results are gathered
+    back in the SAME sorted order, so determinism (XCUT-04) is preserved — ``jobs``
+    only changes wall-clock, never the per-sample verdicts or the reported rates.
     """
     ordered = sorted(samples, key=lambda s: s.name)
-    verdicts = [score_sample(graph, s) for s in ordered]
+    if jobs and jobs > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            # ThreadPoolExecutor.map preserves input order in its results.
+            verdicts = list(pool.map(lambda s: score_sample(graph, s), ordered))
+    else:
+        verdicts = [score_sample(graph, s) for s in ordered]
 
     gold = [v for v in verdicts if v.label == "gold"]
     corrupted = [v for v in verdicts if v.label == "corrupted"]
@@ -293,27 +308,54 @@ def _read_manifest(directory: pathlib.Path) -> list[dict[str, Any]]:
     return data
 
 
-def _humaneval_tests(root: pathlib.Path) -> dict[str, str]:
-    """Map ``task_id`` -> the HumanEval ``test`` harness (``check`` body), if vendored."""
+def _humaneval_tests(root: pathlib.Path) -> dict[str, dict[str, str]]:
+    """Map ``task_id`` -> ``{"test": <check body>, "entry_point": <fn name>}``.
+
+    The ``entry_point`` is REQUIRED to call ``check`` against the CORRECT function:
+    a problem with helper functions (HumanEval_32 ``poly``/``find_zero``, _38, _50)
+    breaks the old "last callable in ``dir()``" heuristic — it picks a helper, so a
+    gold solution wrongly FAILS and a corrupted solution whose mutation sits in the
+    real entry point wrongly PASSES (a false positive). Using the dataset's
+    ``entry_point`` fixes both.
+    """
     gz = root / "humaneval" / "HumanEval.jsonl.gz"
     if not gz.exists():
         return {}
-    tests: dict[str, str] = {}
+    tests: dict[str, dict[str, str]] = {}
     with gzip.open(gz, "rt") as handle:
         for line in handle:
             if line.strip():
                 record = json.loads(line)
-                tests[str(record["task_id"])] = str(record["test"])
+                tests[str(record["task_id"])] = {
+                    "test": str(record["test"]),
+                    "entry_point": str(record.get("entry_point", "")),
+                }
     return tests
 
 
-def _build_executable_test(entry_point_code: str, check_body: str) -> str:
-    """Build a runnable pytest module from a solution + the HumanEval ``check`` body.
+def _build_executable_test(check_body: str, entry_point: str) -> str:
+    """Build a runnable pytest module from the HumanEval ``check`` body + entry point.
 
     The vendored HumanEval ``test`` defines ``check(candidate)``; we wire it to the
-    solution's entry point via a tiny pytest wrapper (deterministic, no timestamps).
+    solution's REAL entry point ``getattr(_m, entry_point)`` (deterministic, no
+    timestamps). Falls back to the last-defined public callable only when the
+    dataset has no ``entry_point`` (keeps older fixtures runnable).
     """
-    return f"from solution import *  # noqa: F401,F403\n{check_body}\n\n\ndef test_humaneval():\n    import solution as _m\n    _fn = [getattr(_m, n) for n in dir(_m)\n           if callable(getattr(_m, n)) and not n.startswith('_')][-1]\n    check(_fn)\n"
+    if entry_point:
+        getter = f"_fn = getattr(_m, {entry_point!r})"
+    else:
+        getter = (
+            "_fn = [getattr(_m, n) for n in dir(_m)\n"
+            "           if callable(getattr(_m, n)) and not n.startswith('_')][-1]"
+        )
+    return (
+        "from solution import *  # noqa: F401,F403\n"
+        f"{check_body}\n\n\n"
+        "def test_humaneval():\n"
+        "    import solution as _m\n"
+        f"    {getter}\n"
+        "    check(_fn)\n"
+    )
 
 
 def load_executable_samples(
@@ -346,8 +388,12 @@ def load_executable_samples(
                 raise EvalAccuracyError(f"missing executable source: {source_path}")
             code = source_path.read_text(encoding="utf-8")
             task_id = str(entry.get("task_id", ""))
-            check_body = tests.get(task_id, "")
-            test_module = _build_executable_test(code, check_body) if check_body else ""
+            meta = tests.get(task_id, {})
+            check_body = meta.get("test", "")
+            entry_point = meta.get("entry_point", "")
+            test_module = (
+                _build_executable_test(check_body, entry_point) if check_body else ""
+            )
             samples.append(
                 LabeledSample(
                     name=f"executable/{subdir}/{name}",
@@ -493,6 +539,11 @@ def main(
     parser = argparse.ArgumentParser(description="VERIFY-07 labeled-data accuracy gate")
     parser.add_argument("--gold", type=pathlib.Path, default=None, help="gold-set root dir")
     parser.add_argument("--corrupted", type=pathlib.Path, default=None, help="corrupted-set root dir")
+    parser.add_argument(
+        "--jobs", type=int, default=1,
+        help="parallel scoring threads (I/O-bound Docker/pytest; order-preserving, "
+             "determinism-neutral). Default 1.",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -503,7 +554,7 @@ def main(
         samples = load_labeled_samples(args.gold, args.corrupted)
 
     graph = (graph_factory or _build_production_graph)()
-    report = evaluate(graph, samples)
+    report = evaluate(graph, samples, jobs=args.jobs)
 
     print(format_report(report))  # noqa: T201 — CLI harness output is intentional
     logger.info(
