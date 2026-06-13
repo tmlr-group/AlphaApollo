@@ -96,8 +96,6 @@
         },
         "est_value_of_continuation": {
           "default": 0.0,
-          "maximum": 1.0,
-          "minimum": 0.0,
           "title": "Est Value Of Continuation",
           "type": "number"
         },
@@ -140,8 +138,6 @@
         },
         "priority": {
           "default": 0.0,
-          "maximum": 1.0,
-          "minimum": 0.0,
           "title": "Priority",
           "type": "number"
         },
@@ -801,8 +797,6 @@
           "$ref": "#/$defs/VerifierLayer"
         },
         "score": {
-          "maximum": 1.0,
-          "minimum": 0.0,
           "title": "Score",
           "type": "number"
         },

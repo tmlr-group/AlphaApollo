@@ -48,9 +48,10 @@ _STRICT = ConfigDict(extra="forbid", validate_assignment=True)
 # Uses StrictInt to reject bool silently coercing to int (WR-01 fix).
 TrustLevel = Annotated[StrictInt, Field(ge=0, le=4)]
 
-# Reusable constrained-float for probability-like fields (WR-03 fix).
-# Semantics: score, confidence, false_positive_risk, priority, est_value_of_continuation
-# are all in [0.0, 1.0].
+# Reusable constrained-float for genuine probability fields (WR-03 fix).
+# Applied ONLY to true probabilities: SolutionPackage.confidence,
+# VerifierResult.false_positive_risk. Do NOT apply to score / priority /
+# est_value_of_continuation — those are intentionally unbounded per HLD §3.
 ProbabilityFloat = Annotated[float, Field(ge=0.0, le=1.0)]
 
 
@@ -242,7 +243,7 @@ class VerifierResult(BaseModel):
     layer: VerifierLayer
     trust_level: TrustLevel
     verdict: Verdict
-    score: ProbabilityFloat
+    score: float  # domain-specific; intentionally unbounded per HLD §3.4
     witness: ArtifactRef | None = None
     cost: CostProgressRecord = Field(default_factory=CostProgressRecord)
     false_positive_risk: ProbabilityFloat = 0.0
@@ -325,9 +326,9 @@ class BranchState(BaseModel):
     expected_next: str | None = None
     verifier_dependency: str | None = None
     artifact_deps: list[ArtifactRef] = Field(default_factory=list)
-    priority: ProbabilityFloat = 0.0
+    priority: float = 0.0  # scheduler-defined scale; intentionally unbounded per HLD §3.3
     cost_so_far: CostProgressRecord = Field(default_factory=CostProgressRecord)
-    est_value_of_continuation: ProbabilityFloat = 0.0
+    est_value_of_continuation: float = 0.0  # marginal solve prob PER UNIT budget — a rate, can exceed 1.0 (HLD §3.3)
     trust_level: TrustLevel = 0
     status: BranchStatus = BranchStatus.ACTIVE
 

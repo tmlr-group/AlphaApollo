@@ -246,24 +246,14 @@ class TestWR02NanInfRejected:
 
 
 class TestWR03ProbabilityBounds:
-    """WR-03: probability-like floats must be constrained to [0.0, 1.0]."""
+    """WR-03: genuine probability fields must be constrained to [0.0, 1.0].
 
-    # --- VerifierResult.score ---
-    def test_verifier_score_above_1_rejected(self):
-        with pytest.raises(ValidationError):
-            VerifierResult(**_valid_verifier_kwargs(score=1.5))
+    Per reviewer feedback, ProbabilityFloat applies ONLY to true probabilities
+    (confidence, false_positive_risk). score / priority / est_value_of_continuation
+    are intentionally unbounded (HLD §3) and tested separately below.
+    """
 
-    def test_verifier_score_negative_rejected(self):
-        with pytest.raises(ValidationError):
-            VerifierResult(**_valid_verifier_kwargs(score=-0.1))
-
-    def test_verifier_score_boundary_ok(self):
-        vr = VerifierResult(**_valid_verifier_kwargs(score=1.0))
-        assert vr.score == 1.0
-        vr0 = VerifierResult(**_valid_verifier_kwargs(score=0.0))
-        assert vr0.score == 0.0
-
-    # --- VerifierResult.false_positive_risk ---
+    # --- VerifierResult.false_positive_risk (genuine probability) ---
     def test_false_positive_risk_above_1_rejected(self):
         with pytest.raises(ValidationError):
             VerifierResult(**_valid_verifier_kwargs(false_positive_risk=2.0))
@@ -272,7 +262,11 @@ class TestWR03ProbabilityBounds:
         with pytest.raises(ValidationError):
             VerifierResult(**_valid_verifier_kwargs(false_positive_risk=-0.01))
 
-    # --- SolutionPackage.confidence ---
+    def test_false_positive_risk_boundary_ok(self):
+        vr = VerifierResult(**_valid_verifier_kwargs(false_positive_risk=1.0))
+        assert vr.false_positive_risk == 1.0
+
+    # --- SolutionPackage.confidence (genuine probability) ---
     def test_confidence_above_1_rejected(self):
         with pytest.raises(ValidationError):
             SolutionPackage(
@@ -300,23 +294,22 @@ class TestWR03ProbabilityBounds:
         )
         assert pkg.confidence == 0.95
 
-    # --- BranchState.priority ---
-    def test_branch_priority_above_1_rejected(self):
-        with pytest.raises(ValidationError):
-            BranchState(branch_id="b0", priority=2.5)
+    # --- score / priority / est_value_of_continuation: intentionally unbounded ---
+    def test_verifier_score_above_1_accepted(self):
+        """score is domain-specific; values > 1.0 are legal (HLD §3.4)."""
+        vr = VerifierResult(**_valid_verifier_kwargs(score=1.5))
+        assert vr.score == 1.5
 
-    def test_branch_priority_negative_rejected(self):
-        with pytest.raises(ValidationError):
-            BranchState(branch_id="b0", priority=-0.5)
+    def test_branch_priority_above_1_accepted(self):
+        """priority is scheduler-scale; values > 1.0 are legal (HLD §3.3)."""
+        bs = BranchState(branch_id="b0", priority=2.5)
+        assert bs.priority == 2.5
 
-    # --- BranchState.est_value_of_continuation ---
-    def test_est_value_above_1_rejected(self):
-        with pytest.raises(ValidationError):
-            BranchState(branch_id="b0", est_value_of_continuation=1.2)
-
-    def test_est_value_negative_rejected(self):
-        with pytest.raises(ValidationError):
-            BranchState(branch_id="b0", est_value_of_continuation=-0.1)
+    def test_est_value_above_1_accepted(self):
+        """est_value_of_continuation is a marginal-prob-per-unit-budget rate;
+        it legitimately exceeds 1.0 (HLD §3.3)."""
+        bs = BranchState(branch_id="b0", est_value_of_continuation=1.2)
+        assert bs.est_value_of_continuation == 1.2
 
 
 class TestIN06ClampedFraction:
