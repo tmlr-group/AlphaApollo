@@ -30,6 +30,12 @@ from alphaapollo.verifiers.executable import (
     SubprocessPytestRunner,
     is_aime_answer_problem,
 )
+from alphaapollo.verifiers.formal import (
+    DockerLeanRunner,
+    FormalVerifier,
+    is_formal_problem,
+)
+from alphaapollo.verifiers.stubs import MetaVerifier, ScientificVerifier
 from alphaapollo.verifiers.weak import RayScorerAdapter, WeakVerifier
 
 __all__ = [
@@ -43,4 +49,9 @@ __all__ = [
     "AnswerChecker",
     "SubprocessPytestRunner",
     "is_aime_answer_problem",
+    "FormalVerifier",
+    "DockerLeanRunner",
+    "is_formal_problem",
+    "ScientificVerifier",
+    "MetaVerifier",
 ]
