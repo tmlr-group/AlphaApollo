@@ -35,6 +35,7 @@ from alphaapollo.verifiers.formal import (
     FormalVerifier,
     is_formal_problem,
 )
+from alphaapollo.verifiers.fp_risk import WitnessWriter, false_positive_risk
 from alphaapollo.verifiers.stubs import MetaVerifier, ScientificVerifier
 from alphaapollo.verifiers.weak import RayScorerAdapter, WeakVerifier
 
@@ -54,4 +55,6 @@ __all__ = [
     "is_formal_problem",
     "ScientificVerifier",
     "MetaVerifier",
+    "false_positive_risk",
+    "WitnessWriter",
 ]
