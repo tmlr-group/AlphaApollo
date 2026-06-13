@@ -129,7 +129,34 @@ log
 outputs
 
 # appworld
-data/
+data/*
+# verifier gold/corrupted labeled sets (02-01): track provenance, generator,
+# vendored upstream source + .gitkeep structure; the bulk generated *.py/*.lean
+# corrupted/gold outputs stay ignored (reproducible via build_datasets.py).
+!data/verifier_gold/
+data/verifier_gold/*
+!data/verifier_gold/README.md
+!data/verifier_gold/build_datasets.py
+!data/verifier_gold/humaneval/
+!data/verifier_gold/executable/
+!data/verifier_gold/formal/
+data/verifier_gold/humaneval/*
+!data/verifier_gold/humaneval/execution.py
+!data/verifier_gold/humaneval/HumanEval.jsonl.gz
+data/verifier_gold/executable/*
+data/verifier_gold/formal/*
+!data/verifier_gold/executable/gold/
+!data/verifier_gold/executable/corrupted/
+!data/verifier_gold/formal/gold/
+!data/verifier_gold/formal/corrupted/
+data/verifier_gold/executable/gold/*
+data/verifier_gold/executable/corrupted/*
+data/verifier_gold/formal/gold/*
+data/verifier_gold/formal/corrupted/*
+!data/verifier_gold/executable/gold/.gitkeep
+!data/verifier_gold/executable/corrupted/.gitkeep
+!data/verifier_gold/formal/gold/.gitkeep
+!data/verifier_gold/formal/corrupted/.gitkeep
 .tmp
 *ports
 

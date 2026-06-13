@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Deterministic generator for the verifier gold + corrupted labeled sets.
+
+This is the XCUT-04 reproducibility tool for the VERIFY-07 headline gate
+(TP >= 99% on gold, FP = 0 on corrupted). It reads the committed gold reference
+sets and emits *labeled corrupted copies* that the verifier MUST reject:
+
+  - Executable corrupted (>= 100 samples): from the vendored HumanEval MIT
+    canonical solutions, applying three mutation kinds —
+      (1) off-by-one  : mutate a numeric literal by +/-1
+      (2) wrong-return : replace a returned value with a constant of wrong type
+      (3) deleted-stmt : delete one statement line from the solution body
+  - Formal corrupted (>= 40 samples): from the formal gold Lean proofs (placed
+    under ``formal/gold/`` by the Task-3 Lean-image checkpoint), applying the
+    4-way scheme —
+      (a) sorry        : replace the proof body with ``sorry``
+      (b) wrong-tactic : replace the final tactic with a wrong tactic
+      (c) mutated-lit  : mutate a numeric literal in the statement
+      (d) syntax-error : introduce a deliberate syntax error
+
+Determinism (XCUT-04): all randomness is seeded from a fixed ``SEED`` and is
+``PYTHONHASHSEED``-independent (no set/dict iteration drives output ordering;
+inputs are sorted; mutation choices come from a seeded ``random.Random``). Two
+runs produce byte-identical outputs.
+
+Usage:
+    python data/verifier_gold/build_datasets.py            # write the sets
+    python data/verifier_gold/build_datasets.py --dry-run  # report planned counts only
+
+Offline, zero third-party dependency (stdlib only). Tag: ZERO verl import.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import logging
+import pathlib
+import random
+import re
+
+logger = logging.getLogger(__name__)
+
+# --- Reproducibility -------------------------------------------------------
+SEED = 0xA110  # fixed seed (XCUT-04); PYTHONHASHSEED-independent.
+
+# --- Layout ----------------------------------------------------------------
+_ROOT = pathlib.Path(__file__).resolve().parent
+_HUMANEVAL_GZ = _ROOT / "humaneval" / "HumanEval.jsonl.gz"
+_EXEC_GOLD = _ROOT / "executable" / "gold"
+_EXEC_CORRUPTED = _ROOT / "executable" / "corrupted"
+_FORMAL_GOLD = _ROOT / "formal" / "gold"
+_FORMAL_CORRUPTED = _ROOT / "formal" / "corrupted"
+
+# Minimum labeled-corrupted counts the VERIFY-07 gate needs.
+_MIN_EXEC_CORRUPTED = 100
+_MIN_FORMAL_CORRUPTED = 40
+
+_NUM_RE = re.compile(r"(?<![\w.])(\d+)(?![\w.])")
+
+
+# ===========================================================================
+# HumanEval (executable) reading
+# ===========================================================================
+def _read_humaneval() -> list[dict]:
+    """Read the vendored HumanEval problems (sorted by task_id for determinism)."""
+    if not _HUMANEVAL_GZ.exists():
+        raise FileNotFoundError(
+            f"vendored HumanEval data missing: {_HUMANEVAL_GZ} "
+            "(vendor openai/human-eval data/HumanEval.jsonl.gz, MIT)"
+        )
+    records: list[dict] = []
+    with gzip.open(_HUMANEVAL_GZ, "rt") as handle:
+        for line in handle:
+            if line.strip():
+                records.append(json.loads(line))
+    records.sort(key=lambda r: int(str(r["task_id"]).split("/")[-1]))
+    return records
+
+
+# ===========================================================================
+# Executable mutation kinds (3-way scheme, OQ-2)
+# ===========================================================================
+def _mutate_off_by_one(body: str, rng: random.Random) -> str | None:
+    """(1) off-by-one: shift one numeric literal in the body by +/-1."""
+    matches = list(_NUM_RE.finditer(body))
+    if not matches:
+        return None
+    target = rng.choice(matches)
+    value = int(target.group(1))
+    delta = 1 if rng.random() < 0.5 else -1
+    mutated_value = value + delta
+    return body[: target.start()] + str(mutated_value) + body[target.end() :]
+
+
+def _mutate_wrong_return(body: str, rng: random.Random) -> str | None:
+    """(2) wrong-return: replace a ``return <expr>`` with a wrong constant."""
+    lines = body.split("\n")
+    return_idxs = [i for i, ln in enumerate(lines) if ln.lstrip().startswith("return ")]
+    if not return_idxs:
+        return None
+    idx = rng.choice(return_idxs)
+    indent = lines[idx][: len(lines[idx]) - len(lines[idx].lstrip())]
+    lines[idx] = f"{indent}return None  # corrupted: wrong-return"
+    return "\n".join(lines)
+
+
+def _mutate_deleted_stmt(body: str, rng: random.Random) -> str | None:
+    """(3) deleted-stmt: delete one non-trivial statement line from the body."""
+    lines = body.split("\n")
+    deletable = [
+        i
+        for i, ln in enumerate(lines)
+        if ln.strip() and not ln.strip().startswith(("#", '"""', "'''"))
+    ]
+    # Avoid producing an empty body or deleting the sole line.
+    if len(deletable) <= 1:
+        return None
+    idx = rng.choice(deletable)
+    del lines[idx]
+    return "\n".join(lines)
+
+
+_EXEC_MUTATIONS = (
+    ("off_by_one", _mutate_off_by_one),
+    ("wrong_return", _mutate_wrong_return),
+    ("deleted_stmt", _mutate_deleted_stmt),
+)
+
+
+# ===========================================================================
+# Formal mutation kinds (4-way scheme, OQ-2)
+# ===========================================================================
+def _formal_sorry(source: str, rng: random.Random) -> str:
+    """(a) sorry: replace everything after ``:= by`` with ``sorry``."""
+    if ":= by" in source:
+        head, _ = source.split(":= by", 1)
+        return head + ":= by\n  sorry\n"
+    return source.rstrip() + "\n  := by sorry\n"
+
+
+def _formal_wrong_tactic(source: str, rng: random.Random) -> str:
+    """(b) wrong-tactic: append a tactic that will not close the goal."""
+    return source.rstrip() + "\n  -- corrupted: wrong-tactic\n  exact absurd rfl (by decide)\n"
+
+
+def _formal_mutated_literal(source: str, rng: random.Random) -> str:
+    """(c) mutated-lit: shift one numeric literal in the statement by +1."""
+    matches = list(_NUM_RE.finditer(source))
+    if not matches:
+        return source.rstrip() + "\n  -- corrupted: mutated-literal (no literal found)\n"
+    target = rng.choice(matches)
+    value = int(target.group(1))
+    return source[: target.start()] + str(value + 1) + source[target.end() :]
+
+
+def _formal_syntax_error(source: str, rng: random.Random) -> str:
+    """(d) syntax-error: introduce an unbalanced delimiter."""
+    return source.rstrip() + "\n  -- corrupted: syntax-error\n  exact (((\n"
+
+
+_FORMAL_MUTATIONS = (
+    ("sorry", _formal_sorry),
+    ("wrong_tactic", _formal_wrong_tactic),
+    ("mutated_literal", _formal_mutated_literal),
+    ("syntax_error", _formal_syntax_error),
+)
+
+
+# ===========================================================================
+# Plan + write
+# ===========================================================================
+def _plan_executable(records: list[dict]) -> list[dict]:
+    """Build the deterministic executable gold + corrupted plan (no I/O)."""
+    rng = random.Random(SEED)
+    gold: list[dict] = []
+    corrupted: list[dict] = []
+    for record in records:
+        task_id = str(record["task_id"])
+        slug = task_id.replace("/", "_")
+        full_solution = record["prompt"] + record["canonical_solution"]
+        gold.append({"name": slug, "source": full_solution, "task_id": task_id})
+        body = record["canonical_solution"]
+        for kind, mutate in _EXEC_MUTATIONS:
+            mutated_body = mutate(body, rng)
+            if mutated_body is None:
+                continue
+            corrupted.append(
+                {
+                    "name": f"{slug}__{kind}",
+                    "source": record["prompt"] + mutated_body,
+                    "task_id": task_id,
+                    "mutation": kind,
+                    "label": "wrong",
+                }
+            )
+    return [{"gold": gold, "corrupted": corrupted}][0]
+
+
+def _plan_formal() -> dict:
+    """Build the formal corrupted plan from whatever gold .lean proofs exist."""
+    rng = random.Random(SEED ^ 0xF0)
+    gold_files = sorted(_FORMAL_GOLD.glob("*.lean"))
+    gold = [{"name": p.stem, "source": p.read_text(encoding="utf-8")} for p in gold_files]
+    corrupted: list[dict] = []
+    for entry in gold:
+        for kind, mutate in _FORMAL_MUTATIONS:
+            corrupted.append(
+                {
+                    "name": f"{entry['name']}__{kind}",
+                    "source": mutate(entry["source"], rng),
+                    "mutation": kind,
+                    "label": "wrong",
+                }
+            )
+    return {"gold": gold, "corrupted": corrupted}
+
+
+def _write_set(items: list[dict], target_dir: pathlib.Path, suffix: str) -> None:
+    """Write each item deterministically (sorted by name) to ``target_dir``."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for item in sorted(items, key=lambda i: i["name"]):
+        path = target_dir / f"{item['name']}{suffix}"
+        path.write_text(item["source"], encoding="utf-8")
+    # A manifest carries the labels (gold=correct, corrupted=wrong) deterministically.
+    manifest = [
+        {k: v for k, v in item.items() if k != "source"}
+        for item in sorted(items, key=lambda i: i["name"])
+    ]
+    (target_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+def main() -> int:
+    """Generate (or, with --dry-run, report) the gold + corrupted labeled sets."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report planned counts without writing any file.",
+    )
+    args = parser.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+    records = _read_humaneval()
+    exec_plan = _plan_executable(records)
+    formal_plan = _plan_formal()
+
+    n_exec_gold = len(exec_plan["gold"])
+    n_exec_corrupted = len(exec_plan["corrupted"])
+    n_formal_gold = len(formal_plan["gold"])
+    n_formal_corrupted = len(formal_plan["corrupted"])
+
+    logger.info("Executable gold:       %d", n_exec_gold)
+    logger.info("Executable corrupted:  %d (min %d)", n_exec_corrupted, _MIN_EXEC_CORRUPTED)
+    logger.info("Formal gold:           %d", n_formal_gold)
+    logger.info("Formal corrupted:      %d (min %d)", n_formal_corrupted, _MIN_FORMAL_CORRUPTED)
+
+    if n_exec_corrupted < _MIN_EXEC_CORRUPTED:
+        raise ValueError(
+            f"executable corrupted count {n_exec_corrupted} < required {_MIN_EXEC_CORRUPTED}"
+        )
+    if n_formal_gold == 0:
+        logger.warning(
+            "No formal gold .lean proofs under %s yet — formal corrupted set is empty "
+            "until the Task-3 Lean-image checkpoint populates the gold proofs.",
+            _FORMAL_GOLD,
+        )
+    elif n_formal_corrupted < _MIN_FORMAL_CORRUPTED:
+        logger.warning(
+            "Formal corrupted count %d < target %d — add more gold proofs "
+            "(4 corrupted per gold; need >= %d gold).",
+            n_formal_corrupted,
+            _MIN_FORMAL_CORRUPTED,
+            (_MIN_FORMAL_CORRUPTED + 3) // 4,
+        )
+
+    if args.dry_run:
+        logger.info("--dry-run: no files written.")
+        return 0
+
+    _write_set(exec_plan["gold"], _EXEC_GOLD, ".py")
+    _write_set(exec_plan["corrupted"], _EXEC_CORRUPTED, ".py")
+    if n_formal_gold:
+        _write_set(formal_plan["gold"], _FORMAL_GOLD, ".lean")
+        _write_set(formal_plan["corrupted"], _FORMAL_CORRUPTED, ".lean")
+    logger.info("Wrote gold + corrupted labeled sets under %s", _ROOT)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
