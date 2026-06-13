@@ -20,6 +20,7 @@ from alphaapollo.execution.sandbox_manager import (
     SandboxError,
     SandboxManager,
 )
+from alphaapollo.execution.tool_registry import ToolRegistry, ToolRegistryError
 from alphaapollo.execution.workspace_snapshotter import (
     SnapshotError,
     WorkspaceSnapshotter,
@@ -33,5 +34,7 @@ __all__ = [
     "SandboxError",
     "SandboxManager",
     "SnapshotError",
+    "ToolRegistry",
+    "ToolRegistryError",
     "WorkspaceSnapshotter",
 ]
