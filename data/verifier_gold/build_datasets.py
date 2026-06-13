@@ -10,13 +10,18 @@ sets and emits *labeled corrupted copies* that the verifier MUST reject:
       (1) off-by-one  : mutate a numeric literal by +/-1
       (2) wrong-return : replace a returned value with a constant of wrong type
       (3) deleted-stmt : delete one statement line from the solution body
+    then FILTERED to genuinely-wrong mutants: each is run against the HumanEval
+    ``check`` and kept only if the check fails / raises / times out (a
+    behaviour-preserving mutant is a correct solution, not a corrupted one).
   - Formal corrupted (>= 40 samples): from the formal gold Lean proofs (placed
     under ``formal/gold/`` by the Task-3 Lean-image checkpoint), applying the
-    4-way scheme —
+    3-way GUARANTEED-wrong scheme (each is structurally invalid regardless of the
+    statement) —
       (a) sorry        : replace the proof body with ``sorry``
-      (b) wrong-tactic : replace the final tactic with a wrong tactic
-      (c) mutated-lit  : mutate a numeric literal in the statement
-      (d) syntax-error : introduce a deliberate syntax error
+      (b) wrong-tactic : append a tactic after the goals close -> "no goals" error
+      (c) syntax-error : introduce a deliberate syntax error
+    (``mutated_literal`` was dropped — a shifted statement literal often stays a
+    true theorem the original proof still proves, i.e. NOT a wrong solution.)
 
 Determinism (XCUT-04): all randomness is seeded from a fixed ``SEED`` and is
 ``PYTHONHASHSEED``-independent (no set/dict iteration drives output ordering;
@@ -36,9 +41,12 @@ import argparse
 import gzip
 import json
 import logging
+import os
 import pathlib
 import random
 import re
+import subprocess
+import sys
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +136,46 @@ _EXEC_MUTATIONS = (
     ("deleted_stmt", _mutate_deleted_stmt),
 )
 
+# Seconds a single mutant's HumanEval check may run before it is treated as a
+# (non-terminating ⇒ wrong) corrupted sample.
+_EXEC_CHECK_TIMEOUT = 10
+
+
+def _mutant_is_genuinely_wrong(
+    prompt: str, mutated_body: str, test: str, entry_point: str
+) -> bool:
+    """True iff the mutated solution is GENUINELY WRONG (the label must be correct).
+
+    A mutation is only a valid ``corrupted`` (wrong) sample if it actually breaks
+    correctness — i.e. the HumanEval ``check`` FAILS, raises, or does not terminate.
+    A *behaviour-preserving* mutation (off-by-one on a literal the tests never
+    exercise, a deleted no-op line, …) still PASSES the check, so it is a CORRECT
+    solution and must NOT be labelled corrupted — otherwise it is a mislabeled
+    sample that the verifier rightly accepts, manifesting as a spurious FP. The
+    HumanEval ``check`` is the ground-truth oracle of code correctness here.
+
+    Run in a clean subprocess (timeout + isolated interpreter) so a mutant cannot
+    hang or corrupt the generator. Deterministic: a fixed (solution, check) pair has
+    a fixed verdict (``PYTHONHASHSEED=0``). Missing oracle ⇒ keep (conservative).
+    """
+    if not test or not entry_point:
+        return True
+    script = f"{prompt}{mutated_body}\n{test}\ncheck({entry_point})\n"
+    try:
+        proc = subprocess.run(  # noqa: S603 — fixed argv, sandboxed-ish (clean env + timeout)
+            [sys.executable, "-c", script],
+            capture_output=True,
+            timeout=_EXEC_CHECK_TIMEOUT,
+            env={
+                "PYTHONHASHSEED": "0",
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
+        )
+    except subprocess.TimeoutExpired:
+        return True  # non-terminating mutant → genuinely wrong
+    return proc.returncode != 0  # check raised / asserted → genuinely wrong
+
 
 # ===========================================================================
 # Formal mutation kinds (4-way scheme, OQ-2)
@@ -160,10 +208,19 @@ def _formal_syntax_error(source: str, rng: random.Random) -> str:
     return source.rstrip() + "\n  -- corrupted: syntax-error\n  exact (((\n"
 
 
+# Only GUARANTEED-wrong mutations are used: each makes the proof structurally
+# invalid regardless of the theorem statement —
+#   sorry        → Lean flags an incomplete proof,
+#   wrong_tactic → an extra tactic after the goals are closed → "no goals" error,
+#   syntax_error → an unbalanced delimiter → parse error.
+# ``mutated_literal`` (shift a literal in the *statement*) is DELIBERATELY EXCLUDED:
+# the mutated statement is often STILL TRUE and the original proof STILL compiles
+# (verified: 4/12 such mutants compiled), so it is not a wrong solution — labelling
+# it corrupted produced spurious FPs in the VERIFY-07 gate. ``_formal_mutated_literal``
+# is kept for reference but unused.
 _FORMAL_MUTATIONS = (
     ("sorry", _formal_sorry),
     ("wrong_tactic", _formal_wrong_tactic),
-    ("mutated_literal", _formal_mutated_literal),
     ("syntax_error", _formal_syntax_error),
 )
 
@@ -182,9 +239,17 @@ def _plan_executable(records: list[dict]) -> list[dict]:
         full_solution = record["prompt"] + record["canonical_solution"]
         gold.append({"name": slug, "source": full_solution, "task_id": task_id})
         body = record["canonical_solution"]
+        test = str(record.get("test", ""))
+        entry_point = str(record.get("entry_point", ""))
         for kind, mutate in _EXEC_MUTATIONS:
             mutated_body = mutate(body, rng)
             if mutated_body is None:
+                continue
+            # Keep ONLY genuinely-wrong mutants (the check fails / raises / hangs).
+            # Behaviour-preserving mutants are correct solutions, not corrupted ones.
+            if not _mutant_is_genuinely_wrong(
+                record["prompt"], mutated_body, test, entry_point
+            ):
                 continue
             corrupted.append(
                 {
@@ -218,8 +283,17 @@ def _plan_formal() -> dict:
 
 
 def _write_set(items: list[dict], target_dir: pathlib.Path, suffix: str) -> None:
-    """Write each item deterministically (sorted by name) to ``target_dir``."""
+    """Write each item deterministically (sorted by name) to ``target_dir``.
+
+    Idempotent: stale ``*{suffix}`` files + ``manifest.json`` from a previous build
+    (e.g. a dropped ``mutated_literal`` formal variant, or a filtered-out
+    behaviour-preserving executable mutant) are removed first so the on-disk set
+    matches the manifest exactly. ``.gitkeep`` is preserved.
+    """
     target_dir.mkdir(parents=True, exist_ok=True)
+    for stale in [*target_dir.glob(f"*{suffix}"), target_dir / "manifest.json"]:
+        if stale.name != ".gitkeep" and stale.exists():
+            stale.unlink()
     for item in sorted(items, key=lambda i: i["name"]):
         path = target_dir / f"{item['name']}{suffix}"
         path.write_text(item["source"], encoding="utf-8")
