@@ -341,10 +341,16 @@ class SubprocessPytestRunner:
                     sys.executable, "-m", "pytest", test_path, "-q",
                     "--json-report", "--json-report-file=%s" % report_path,
                 ]
-                subprocess.run(  # noqa: S603 — sandboxed, fixed argv
-                    cmd, cwd=workdir, env=clean_env, capture_output=True,
-                    text=True, timeout=self._timeout,
-                )
+                try:
+                    subprocess.run(  # noqa: S603 — sandboxed, fixed argv
+                        cmd, cwd=workdir, env=clean_env, capture_output=True,
+                        text=True, timeout=self._timeout,
+                    )
+                except subprocess.TimeoutExpired:
+                    # A non-terminating candidate (e.g. a corrupted mutation that
+                    # deletes a loop's exit) must FAIL, not crash the harness — the
+                    # timeout IS the verdict. Surfaced by the 02-07 real-data gate.
+                    return _timeout_report(self._timeout)
                 with open(report_path, encoding="utf-8") as handle:
                     return json.loads(handle.read())
 
@@ -354,15 +360,38 @@ class SubprocessPytestRunner:
                 sys.executable, "-m", "pytest", test_path, "-q",
                 "--junitxml=%s" % xml_path,
             ]
-            completed = subprocess.run(  # noqa: S603 — sandboxed, fixed argv
-                cmd, cwd=workdir, env=clean_env, capture_output=True,
-                text=True, timeout=self._timeout,
-            )
+            try:
+                completed = subprocess.run(  # noqa: S603 — sandboxed, fixed argv
+                    cmd, cwd=workdir, env=clean_env, capture_output=True,
+                    text=True, timeout=self._timeout,
+                )
+            except subprocess.TimeoutExpired:
+                return _timeout_report(self._timeout)
             return _junitxml_to_report(xml_path, completed.returncode)
         finally:
             import shutil
 
             shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _timeout_report(timeout: int) -> dict[str, Any]:
+    """A stable report representing a pytest timeout (non-terminating candidate → FAIL).
+
+    Matches the ``{"tests": [...], "exitcode": ...}`` shape with one failed test so
+    ``ExecutableVerifier.verify`` maps it to ``Verdict.FAIL`` and
+    ``_first_failure_details`` extracts a clean message (XCUT-04 deterministic).
+    """
+    return {
+        "tests": [{
+            "nodeid": "pytest::timeout",
+            "outcome": "failed",
+            "call": {"crash": {
+                "message": "pytest timed out after %ds (non-terminating candidate)" % timeout,
+                "lineno": None,
+            }},
+        }],
+        "exitcode": -1,
+    }
 
 
 def _junitxml_to_report(xml_path: str, exitcode: int) -> dict[str, Any]:

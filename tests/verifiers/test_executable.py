@@ -206,6 +206,18 @@ def test_subprocess_runner_red_suite_deterministic_details() -> None:
     assert first.details == second.details
 
 
+def test_subprocess_runner_nonterminating_candidate_times_out_to_fail() -> None:
+    # A non-terminating candidate (e.g. a corrupted mutation that removes a loop's
+    # exit) must map to FAIL — the timeout IS the verdict, never an uncaught
+    # TimeoutExpired that crashes the eval-accuracy harness (02-07 real-data gate).
+    runner = SubprocessPytestRunner(timeout=2)
+    code = "def f():\n    while True:\n        pass\n"
+    test = "from solution import f\n\n\ndef test_f():\n    f()\n"
+    result = ExecutableVerifier(runner).verify({"code": code, "test": test}, _code_spec())
+    assert result.verdict is Verdict.FAIL
+    assert "timed out" in result.details.get("message", "")
+
+
 # ---------------------------------------------------------------------------
 # Source assertions (acceptance criteria)
 # ---------------------------------------------------------------------------
