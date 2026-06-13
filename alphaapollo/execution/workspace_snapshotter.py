@@ -94,7 +94,9 @@ class WorkspaceSnapshotter:
                 child.unlink()
 
         with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tar:
-            tar.extractall(root)  # noqa: S202 — members are our own canonical tar
+            # filter="data" (PEP 706) rejects path-escaping members on 3.12+; our
+            # tar is self-produced and canonical, so this is purely defensive.
+            tar.extractall(root, filter="data")  # noqa: S202
         logger.debug("Restored %s from %s", root, ref)
 
     # ------------------------------------------------------------------
