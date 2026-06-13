@@ -131,8 +131,12 @@ outputs
 # appworld
 data/*
 # verifier gold/corrupted labeled sets (02-01): track provenance, generator,
-# vendored upstream source + .gitkeep structure; the bulk generated *.py/*.lean
-# corrupted/gold outputs stay ignored (reproducible via build_datasets.py).
+# vendored upstream source + .gitkeep structure. Generated outputs reproducible
+# via build_datasets.py stay ignored (executable gold/corrupted from HumanEval;
+# formal corrupted from the formal gold proofs). EXCEPTION: the formal gold Lean
+# proofs are externally-sourced reference data (DeepSeek-Prover-V2, NOT
+# regenerable from anything committed), so — like the vendored HumanEval source —
+# they ARE committed so the FP=0 headline gate is reproducible/auditable.
 !data/verifier_gold/
 data/verifier_gold/*
 !data/verifier_gold/README.md
@@ -157,6 +161,8 @@ data/verifier_gold/formal/corrupted/*
 !data/verifier_gold/executable/corrupted/.gitkeep
 !data/verifier_gold/formal/gold/.gitkeep
 !data/verifier_gold/formal/corrupted/.gitkeep
+# formal gold proofs are externally-sourced reference data — commit them
+!data/verifier_gold/formal/gold/*.lean
 .tmp
 *ports
 

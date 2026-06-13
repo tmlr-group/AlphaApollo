@@ -67,6 +67,20 @@ mutation kind, so the accuracy harness can score TP/FP without re-deriving label
 - **License:** DeepSeek-Prover-V2 proofs are released under their upstream
   repository license; miniF2F statements are MIT. Confirm the specific upstream
   license before redistribution.
+- **Realized gold set (Task-3, 2026-06-13):** 12 proofs sourced from the
+  released `minif2f-solutions.zip` (`test/` split) of
+  `github.com/deepseek-ai/DeepSeek-Prover-V2`, each verified to compile in the
+  pinned `alphaapollo-lean:v4.24.0` image (`lake env lean`, `--network=none`,
+  exit 0, no `sorry`, no `error:`). Selection filtered out proofs using the
+  deprecated mathlib BigOperators `∑ k in s` notation (errors under v4.24.0;
+  the released proofs predate the `in`→`∈` change) and picked the shortest
+  clean-compiling proofs. The committed set:
+  `amc12a_2002_p6`, `mathd_algebra_{143,171,304,400,478}`,
+  `mathd_numbertheory_{85,254,342,345,551,769}`. From these,
+  `build_datasets.py` generates **48 formal-corrupted** samples (12 × 4-way),
+  all of which were confirmed to **fail compilation in-image** (FP=0 holds,
+  including all 12 `mutated_literal` variants). Only `formal/gold/*.lean` is
+  committed (externally-sourced reference); `formal/corrupted/` is regenerated.
 
 ## Corruption Schemes (the FP=0 measurement)
 
