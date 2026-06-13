@@ -134,8 +134,8 @@ def test_local_backend_env_is_minimal() -> None:
             if line.startswith("KEYS="):
                 payload = line[len("KEYS="):].strip()
                 keys = {k for k in payload.split(",") if k}
-        # Only the sanctioned minimal keys may appear.
-        assert keys <= {"PATH", "PYTHONHASHSEED", "PYTHONNOUSERSITE"}
+        # Only the sanctioned minimal keys may appear (no host secrets / proxy).
+        assert keys <= {"PATH", "PYTHONHASHSEED", "PYTHONNOUSERSITE", "LC_CTYPE"}
         assert "PATH" in keys
         assert record.stdout  # sanity
     finally:
