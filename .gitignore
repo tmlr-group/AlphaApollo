@@ -150,9 +150,6 @@ ref/
 
 AIME_24_3_models_GLM
 
-# GSD project planning (internal workflow files)
-.planning/
-
 # Editor / tooling backup files
 *.bak
 
