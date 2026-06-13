@@ -259,9 +259,16 @@ class DockerLeanRunner:
     is the prod wiring it slots into once the image lands (02-07).
     """
 
-    def __init__(self, sandbox_manager: Any, *, proof_path: str = "/work/proof.lean") -> None:
+    def __init__(
+        self,
+        sandbox_manager: Any,
+        *,
+        proof_path: str = "/work/proof.lean",
+        workdir: str = "/work",
+    ) -> None:
         self._sandbox_manager = sandbox_manager
         self._proof_path = proof_path
+        self._workdir = workdir
 
     def __call__(self, proof: str) -> tuple[int, str, str]:
         """Compile ``proof`` in the Lean container and return ``(exit, stdout, stderr)``."""
@@ -270,7 +277,13 @@ class DockerLeanRunner:
             # Write the candidate proof into the pinned project tree, then compile.
             heredoc = f"cat > {self._proof_path} <<'APOLLO_EOF'\n{proof}\nAPOLLO_EOF"
             backend.exec(heredoc)
-            record = backend.exec(f"lake env lean {self._proof_path}")
+            # MUST run from the pinned project root (/work): `lake env` resolves the
+            # mathlib LEAN_PATH from the project's lakefile + .lake build cache. The
+            # Docker WORKDIR is /work, but CLISandboxEnv tracks its own cwd from "/",
+            # so without an explicit `cd /work` lake cannot find Mathlib ("unknown
+            # module prefix 'Mathlib'"). Surfaced by the 02-07 real-data exit gate
+            # (02-05 only exercised this path via FakeLeanRunner).
+            record = backend.exec(f"cd {self._workdir} && lake env lean {self._proof_path}")
             return record.exit_code, record.stdout, record.stderr
         finally:
             backend.release()
