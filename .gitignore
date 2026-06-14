@@ -195,3 +195,5 @@ research_proposal.md
 # Auto-generated agent context entry files (regenerate with: alphaapollo-context generate)
 CLAUDE.md
 AGENTS.md
+# GSD planning artifacts — local-only (see CLAUDE.md)
+.planning/
