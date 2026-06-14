@@ -1,19 +1,17 @@
 > [!CAUTION]
-> ## 🔴 $\color{red}{\textbf{MANDATORY REVIEW RULES — READ FIRST}}$ 🔴
+> ## $\color{red}{\textbf{MANDATORY REVIEW RULES — READ FIRST}}$
 >
-> ### $\color{red}{\textbf{Rule 1 — Review \& fix workflow (all AlphaApollo v3 phases from now on)}}$
+> ### $\color{red}{\textbf{Rule 1 — Review and fix workflow (all AlphaApollo v3 phases from now on)}}$
 >
 > Reviewer finds an issue **→** open a GitHub issue (reproduction + module + severity) **→** the Reviewer (or that module's owner) fixes it **→** open a PR that links the issue and ships a regression test (**RED** before the fix **→ GREEN** after) **→** the Sub-coordinator reviews & merges.
 >
 > **Issue template / example:** https://github.com/tmlr-group/AlphaApollo/issues/4
 >
-> For now, please drive the **Phase 0** review results through this **issue → PR** flow. (Issue #4 is the Phase 0 example — adapt it for the current phase.)
->
 > ### $\color{red}{\textbf{Rule 2 — No AI-only reviews or experiments}}$
 >
 > Do **NOT** simply run **cc / codex** (Claude Code / Codex) to scan the code, paste the report, and open issues — and do **NOT** simply use **cc / codex** to run the experiments.
 >
-> ### ⚠️ $\color{red}{\textbf{Manual code review AND manual experiment runs are REQUIRED.}}$
+> ### $\color{red}{\textbf{Manual code review AND manual experiment runs are REQUIRED.}}$
 
 ---
 
