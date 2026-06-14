@@ -30,12 +30,14 @@ from pydantic import ValidationError
 
 from alphaapollo.schema.enums import TrajectoryEventType, Verdict, VerifierLayer
 from alphaapollo.schema.models import (
+    BranchState,
     Budget,
     CostProgressRecord,
+    SolutionPackage,
     TrajectoryEvent,
     VerifierResult,
 )
-from alphaapollo.schema.refs import ProvenanceRef
+from alphaapollo.schema.refs import ArtifactRef, ProvenanceRef, TrajectoryRef
 
 _UTC_NOW = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -166,3 +168,183 @@ if __name__ == "__main__":
     import pytest as _pt
 
     raise SystemExit(_pt.main([__file__, "-q", "-p", "no:cacheprovider"]))
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for WR-01 / WR-02 / WR-03 / IN-06 fixes
+# ---------------------------------------------------------------------------
+
+
+class TestWR01BoolRejected:
+    """WR-01: bool values must not silently coerce to int in trust_level or Budget caps."""
+
+    def test_trust_level_rejects_true(self):
+        """trust_level=True (which is int(1)) must raise."""
+        with pytest.raises(ValidationError):
+            VerifierResult(**_valid_verifier_kwargs(trust_level=True))
+
+    def test_trust_level_rejects_false(self):
+        """trust_level=False (which is int(0)) must raise."""
+        with pytest.raises(ValidationError):
+            VerifierResult(**_valid_verifier_kwargs(trust_level=False))
+
+    def test_budget_max_tool_calls_rejects_true(self):
+        """Budget(max_tool_calls=True) must raise."""
+        with pytest.raises(ValidationError):
+            Budget(max_tool_calls=True)
+
+    def test_budget_max_tool_calls_rejects_false(self):
+        """Budget(max_tool_calls=False) must raise."""
+        with pytest.raises(ValidationError):
+            Budget(max_tool_calls=False)
+
+    def test_trust_level_accepts_plain_int(self):
+        """Plain int values must still work after StrictInt fix."""
+        vr = VerifierResult(**_valid_verifier_kwargs(trust_level=3))
+        assert vr.trust_level == 3
+
+    def test_budget_max_tool_calls_accepts_plain_int(self):
+        """Plain int values must still work after StrictInt fix."""
+        b = Budget(max_tool_calls=8)
+        assert b.max_tool_calls == 8
+
+
+class TestWR02NanInfRejected:
+    """WR-02: NaN and inf must be rejected for budget_consumed_fraction."""
+
+    def test_nan_rejected(self):
+        """float('nan') must raise."""
+        with pytest.raises(ValidationError):
+            CostProgressRecord(budget_consumed_fraction=float("nan"))
+
+    def test_positive_inf_rejected(self):
+        """float('inf') must raise."""
+        with pytest.raises(ValidationError):
+            CostProgressRecord(budget_consumed_fraction=float("inf"))
+
+    def test_negative_inf_rejected(self):
+        """float('-inf') must raise."""
+        with pytest.raises(ValidationError):
+            CostProgressRecord(budget_consumed_fraction=float("-inf"))
+
+    def test_finite_zero_ok(self):
+        """0.0 is valid (default)."""
+        rec = CostProgressRecord(budget_consumed_fraction=0.0)
+        assert rec.budget_consumed_fraction == 0.0
+
+    def test_finite_fraction_ok(self):
+        """Normal finite fraction is valid."""
+        rec = CostProgressRecord(budget_consumed_fraction=0.75)
+        assert rec.budget_consumed_fraction == 0.75
+
+    def test_is_exhausted_deterministic_after_fix(self):
+        """After NaN rejection, is_exhausted is always deterministic."""
+        rec = CostProgressRecord(budget_consumed_fraction=1.0)
+        assert rec.is_exhausted is True
+        rec2 = CostProgressRecord(budget_consumed_fraction=0.5)
+        assert rec2.is_exhausted is False
+
+
+class TestWR03ProbabilityBounds:
+    """WR-03: genuine probability fields must be constrained to [0.0, 1.0].
+
+    Per reviewer feedback, ProbabilityFloat applies ONLY to true probabilities
+    (confidence, false_positive_risk). score / priority / est_value_of_continuation
+    are intentionally unbounded (HLD §3) and tested separately below.
+    """
+
+    # --- VerifierResult.false_positive_risk (genuine probability) ---
+    def test_false_positive_risk_above_1_rejected(self):
+        with pytest.raises(ValidationError):
+            VerifierResult(**_valid_verifier_kwargs(false_positive_risk=2.0))
+
+    def test_false_positive_risk_negative_rejected(self):
+        with pytest.raises(ValidationError):
+            VerifierResult(**_valid_verifier_kwargs(false_positive_risk=-0.01))
+
+    def test_false_positive_risk_boundary_ok(self):
+        vr = VerifierResult(**_valid_verifier_kwargs(false_positive_risk=1.0))
+        assert vr.false_positive_risk == 1.0
+
+    # --- SolutionPackage.confidence (genuine probability) ---
+    def test_confidence_above_1_rejected(self):
+        with pytest.raises(ValidationError):
+            SolutionPackage(
+                final_answer="42",
+                reasoning_summary="test",
+                trajectory_summary=TrajectoryRef(id="t"),
+                confidence=1.5,
+            )
+
+    def test_confidence_negative_rejected(self):
+        with pytest.raises(ValidationError):
+            SolutionPackage(
+                final_answer="42",
+                reasoning_summary="test",
+                trajectory_summary=TrajectoryRef(id="t"),
+                confidence=-0.1,
+            )
+
+    def test_confidence_boundary_ok(self):
+        pkg = SolutionPackage(
+            final_answer="42",
+            reasoning_summary="test",
+            trajectory_summary=TrajectoryRef(id="t"),
+            confidence=0.95,
+        )
+        assert pkg.confidence == 0.95
+
+    # --- score / priority / est_value_of_continuation: intentionally unbounded ---
+    def test_verifier_score_above_1_accepted(self):
+        """score is domain-specific; values > 1.0 are legal (HLD §3.4)."""
+        vr = VerifierResult(**_valid_verifier_kwargs(score=1.5))
+        assert vr.score == 1.5
+
+    def test_branch_priority_above_1_accepted(self):
+        """priority is scheduler-scale; values > 1.0 are legal (HLD §3.3)."""
+        bs = BranchState(branch_id="b0", priority=2.5)
+        assert bs.priority == 2.5
+
+    def test_est_value_above_1_accepted(self):
+        """est_value_of_continuation is a marginal-prob-per-unit-budget rate;
+        it legitimately exceeds 1.0 (HLD §3.3)."""
+        bs = BranchState(branch_id="b0", est_value_of_continuation=1.2)
+        assert bs.est_value_of_continuation == 1.2
+
+
+class TestIN06ClampedFraction:
+    """IN-06: clamped_fraction property + delta-vs-total semantics."""
+
+    def test_clamped_fraction_below_1(self):
+        """clamped_fraction returns the raw value when < 1.0."""
+        rec = CostProgressRecord(budget_consumed_fraction=0.3)
+        assert rec.clamped_fraction == 0.3
+
+    def test_clamped_fraction_at_1(self):
+        """clamped_fraction returns 1.0 when exactly at budget."""
+        rec = CostProgressRecord(budget_consumed_fraction=1.0)
+        assert rec.clamped_fraction == 1.0
+
+    def test_clamped_fraction_above_1(self):
+        """clamped_fraction caps at 1.0 when summed deltas exceed budget."""
+        rec = CostProgressRecord(budget_consumed_fraction=1.5)
+        assert rec.clamped_fraction == 1.0
+        assert rec.budget_consumed_fraction == 1.5  # raw is unmodified
+
+    def test_clamped_fraction_from_summed_deltas(self):
+        """Summing per-step deltas can exceed 1.0; clamped_fraction caps it."""
+        a = CostProgressRecord(budget_consumed_fraction=0.6)
+        b = CostProgressRecord(budget_consumed_fraction=0.6)
+        total = a + b
+        assert total.budget_consumed_fraction == 1.2  # raw sum
+        assert total.clamped_fraction == 1.0  # clamped
+        assert total.is_exhausted  # still detected
+
+    def test_delta_vs_total_semantics(self):
+        """Each record is a delta; add() produces a running total."""
+        step1 = CostProgressRecord(tokens=100, budget_consumed_fraction=0.2)
+        step2 = CostProgressRecord(tokens=50, budget_consumed_fraction=0.3)
+        total = step1 + step2
+        assert total.tokens == 150  # additive
+        assert total.budget_consumed_fraction == 0.5  # additive
+        assert not total.is_exhausted

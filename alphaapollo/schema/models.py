@@ -7,8 +7,9 @@ raise; in-place mutation re-validates.
 Constraints:
   - Import direction: stdlib -> pydantic -> ``alphaapollo.schema.enums`` /
     ``alphaapollo.schema.refs``. NO verl import (XCUT-02, HLD §8 root node).
-  - ``trust_level`` is a constrained ``int`` 0-4 via ``Annotated[int, Field(ge=0,
-    le=4)]`` (D-04) — NOT an enum.
+  - ``trust_level`` is a constrained ``int`` 0-4 via ``Annotated[StrictInt,
+    Field(ge=0, le=4)]`` (D-04) — NOT an enum. ``StrictInt`` rejects ``bool``
+    (WR-01).
   - Budget caps are ``Field(ge=0)`` — negatives rejected (SCHEMA-04).
   - All datetime fields are ``AwareDatetime`` — naive datetime rejected (D-04 UTC).
   - ``VerifierGraphConfig`` carries the composition mode ONLY; layer routing is
@@ -19,9 +20,10 @@ Constraints:
 
 from __future__ import annotations
 
+import math
 from typing import Annotated, Any
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from alphaapollo.schema.enums import (
     BranchStatus,
@@ -43,7 +45,14 @@ from alphaapollo.schema.refs import (
 _STRICT = ConfigDict(extra="forbid", validate_assignment=True)
 
 # Reusable constrained-int annotation for trust_level (§3.1/§3.3/§3.4/§3.5, 0-4).
-TrustLevel = Annotated[int, Field(ge=0, le=4)]
+# Uses StrictInt to reject bool silently coercing to int (WR-01 fix).
+TrustLevel = Annotated[StrictInt, Field(ge=0, le=4)]
+
+# Reusable constrained-float for genuine probability fields (WR-03 fix).
+# Applied ONLY to true probabilities: SolutionPackage.confidence,
+# VerifierResult.false_positive_risk. Do NOT apply to score / priority /
+# est_value_of_continuation — those are intentionally unbounded per HLD §3.
+ProbabilityFloat = Annotated[float, Field(ge=0.0, le=1.0)]
 
 
 # ===========================================================================
@@ -56,6 +65,15 @@ class CostProgressRecord(BaseModel):
     to a running session total. ``budget_consumed_fraction`` tracks spend against
     the session's fixed budget B (constraint tracking); ``is_exhausted`` flags
     B-exhaustion. All arithmetic is data-only (no I/O).
+
+    Delta vs total semantics (IN-06 clarification):
+      - Each ``CostProgressRecord`` stores *delta* values (per-step increments).
+      - ``add()`` sums deltas field-wise into a running *total*.
+      - ``budget_consumed_fraction`` in a delta = fractional spend of ONE step.
+      - ``budget_consumed_fraction`` in a total = cumulative fraction (may exceed 1.0
+        when the sum of deltas exceeds the budget).
+      - Use ``clamped_fraction`` to get a value in [0.0, 1.0] guaranteed.
+      - ``is_exhausted`` is True when the total fraction >= 1.0.
     """
 
     model_config = _STRICT
@@ -73,6 +91,14 @@ class CostProgressRecord(BaseModel):
     trust_level_improvement: int = 0
     branch_progress_score: float = 0.0
     budget_consumed_fraction: float = 0.0
+
+    @field_validator("budget_consumed_fraction")
+    @classmethod
+    def _reject_non_finite(cls, v: float) -> float:
+        """Reject NaN and inf — ``is_exhausted`` must be deterministic (WR-02 fix)."""
+        if not math.isfinite(v):
+            raise ValueError("budget_consumed_fraction must be finite (not NaN or inf)")
+        return v
 
     def add(self, other: CostProgressRecord) -> CostProgressRecord:
         """Field-wise sum of two records (per-step delta -> running total, SCHEMA-05).
@@ -105,6 +131,16 @@ class CostProgressRecord(BaseModel):
         """True when the fixed budget B is exhausted (fraction >= 1.0, SCHEMA-05)."""
         return self.budget_consumed_fraction >= 1.0
 
+    @property
+    def clamped_fraction(self) -> float:
+        """budget_consumed_fraction clamped to [0.0, 1.0] (IN-06 fix).
+
+        Use this when you need a guaranteed-in-range fraction (e.g. for display
+        or ratio calculations). The raw ``budget_consumed_fraction`` may exceed
+        1.0 when summed deltas overshoot the budget.
+        """
+        return max(0.0, min(self.budget_consumed_fraction, 1.0))
+
 
 # ===========================================================================
 # §3.8 Budget  (referenced by ProblemSpec)
@@ -123,7 +159,7 @@ class Budget(BaseModel):
     max_dollars: Annotated[float, Field(ge=0)] | None = None
     max_wall_clock: Annotated[float, Field(ge=0)] | None = None
     max_gpu_s: Annotated[float, Field(ge=0)] | None = None
-    max_tool_calls: Annotated[int, Field(ge=0)] | None = None
+    max_tool_calls: Annotated[StrictInt, Field(ge=0)] | None = None
     per_branch_caps: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -207,10 +243,10 @@ class VerifierResult(BaseModel):
     layer: VerifierLayer
     trust_level: TrustLevel
     verdict: Verdict
-    score: float
+    score: float  # domain-specific; intentionally unbounded per HLD §3.4
     witness: ArtifactRef | None = None
     cost: CostProgressRecord = Field(default_factory=CostProgressRecord)
-    false_positive_risk: float = 0.0
+    false_positive_risk: ProbabilityFloat = 0.0
     details: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -236,7 +272,7 @@ class SolutionPackage(BaseModel):
     artifacts: list[ArtifactRef] = Field(default_factory=list)
     reproducibility_instructions: str = ""
     trajectory_summary: TrajectoryRef
-    confidence: float = 0.0
+    confidence: ProbabilityFloat = 0.0
 
 
 # ===========================================================================
@@ -290,9 +326,9 @@ class BranchState(BaseModel):
     expected_next: str | None = None
     verifier_dependency: str | None = None
     artifact_deps: list[ArtifactRef] = Field(default_factory=list)
-    priority: float = 0.0
+    priority: float = 0.0  # scheduler-defined scale; intentionally unbounded per HLD §3.3
     cost_so_far: CostProgressRecord = Field(default_factory=CostProgressRecord)
-    est_value_of_continuation: float = 0.0
+    est_value_of_continuation: float = 0.0  # marginal solve prob PER UNIT budget — a rate, can exceed 1.0 (HLD §3.3)
     trust_level: TrustLevel = 0
     status: BranchStatus = BranchStatus.ACTIVE
 

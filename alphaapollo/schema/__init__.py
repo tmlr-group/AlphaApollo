@@ -45,6 +45,7 @@ from alphaapollo.schema.models import (
     MemorySpec,
     ProblemSession,
     ProblemSpec,
+    ProbabilityFloat,
     ProgramGraph,
     ProgramNode,
     RouterSpec,
@@ -144,7 +145,8 @@ __all__ = [
     "Skill",
     "Budget",
     "Checkpoint",
-    # shared annotation
+    # shared annotations
+    "ProbabilityFloat",
     "TrustLevel",
     # events: §5.7 lifecycle + §5.8 effect types + §5.7 emission map
     "LifecycleEvent",
