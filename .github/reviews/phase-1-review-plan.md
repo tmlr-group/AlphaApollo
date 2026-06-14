@@ -6,6 +6,71 @@
 
 ---
 
+## TL;DR — what this round is and what landed (read this first)
+
+**What this round is.** Phase 1 (GSD Phase 2) builds the **truth oracle** of AlphaApollo v3: the layered, cheap→expensive **execution + verification kernel** that decides whether a candidate solution is actually *correct* (a "verified solve"), not merely plausible. Everything downstream (session loop, trajectory, training signal) trusts this kernel's verdict, so its one load-bearing invariant is **FP = 0** — a trust-bearing layer must *never* pass a wrong solution. This document is the **review & test plan** for that phase: a light independent pass over each new artifact, plus independent red→green re-verification of the 5 integration bugs (F1–F5) the real-data headline gate surfaced, plus one reproduced end-to-end headline run (**TP = 179/179 = 100 % AND FP = 0/438**).
+
+**What this round is *not*.** No training, no GPU, no model rollouts, no headline-metric tracking yet (that starts Phase 2 / GSD Phase 3). Pure CPU + Docker. `third_party/verl/` is untouched.
+
+**New files this round** (all `A`-added on `phase-1/execution-verification-kernel`; `*.pyc` / `__pycache__` omitted):
+
+```
+alphaapollo/
+├── execution/                          # EXEC-01..04 — sandboxing + artifacts (SC1)
+│   ├── __init__.py
+│   ├── sandbox_manager.py              # SandboxManager acquire/exec/release → ToolCallRecord; hardened LocalSubprocessBackend + DockerBackend
+│   ├── tool_registry.py                # YAML + ToolSpec over ToolGroup
+│   ├── artifact_store.py               # sha256 write-once, digest-derived paths (no traversal)
+│   ├── workspace_snapshotter.py        # snapshot → mutate → restore round-trip
+│   └── configs/
+│       └── tools.yaml
+└── verifiers/                          # VERIFY-01..07 — the layered truth oracle (SC2–SC5)
+    ├── __init__.py
+    ├── base.py                         # VerifierResult contract surface (HLD §3)
+    ├── weak.py                         # trust-1 advisory scorer (never raises; D-07)
+    ├── executable.py                   # trust-2 pytest / AnswerChecker (timeout→FAIL, entry_point wrapper)
+    ├── formal.py                       # trust-3 Lean compile-check (DockerLeanRunner, cd /work)
+    ├── stubs.py                        # scientific / meta pass-through (no trust; D-05)
+    ├── fp_risk.py                      # per-layer false_positive_risk floors + WitnessWriter
+    ├── graph.py                        # VerifierGraph: fixed order, short-circuit, domain-gating, AND/OR/weighted
+    ├── eval_accuracy.py                # SC5 headline-gate harness (TP/FP over labeled data, --jobs)
+    └── docker/
+        └── Dockerfile.lean             # pinned alphaapollo-lean:v4.24.0 (lean4 v4.24.0 + mathlib)
+
+data/verifier_gold/                     # labeled gold / corrupted datasets (SC5)
+├── README.md                           # provenance + license note
+├── build_datasets.py                   # deterministic curation: genuine-wrong filter (exec 420→393) + formal 3-way (15×3=45)
+├── humaneval/                          # source corpus
+│   ├── HumanEval.jsonl.gz
+│   └── execution.py
+├── executable/{gold,corrupted}/        # .gitkeep placeholders → regenerated (164 gold / 393 corrupted)
+└── formal/
+    ├── gold/                           # 15 committed .lean proofs (DeepSeek-Prover-V2 minif2f test split)
+    │   ├── amc12a_2002_p6.lean
+    │   ├── mathd_algebra_{113,143,171,304,400,440,478}.lean
+    │   └── mathd_numbertheory_{85,254,299,342,345,551,769}.lean
+    └── corrupted/                      # .gitkeep → regenerated (45 = 15×3 guaranteed-wrong)
+
+tests/                                  # ~120 cases (quick suite: -m "not lean and not docker")
+├── execution/
+│   ├── __init__.py · conftest.py
+│   ├── test_sandbox_manager.py · test_tool_registry.py
+│   └── test_artifact_store.py · test_workspace_snapshotter.py
+└── verifiers/
+    ├── __init__.py · conftest.py
+    ├── test_base.py · test_weak.py · test_executable.py · test_formal.py
+    ├── test_graph_ordering.py · test_composition.py · test_witness.py
+    ├── test_eval_accuracy.py            # synthetic TP/FP harness test
+    └── test_integration_exit_gate.py    # real Lean + real pytest (markers: lean / docker)
+
+.github/reviews/
+└── phase-1-review-plan.md              # ← this document
+```
+
+**The job, in one line:** independently confirm this kernel is a trustworthy truth oracle — re-derive each of F1–F5 from first principles (revert the one-line fix, watch its regression test go red, restore it, watch it go green), then reproduce the headline gate **TP 100 % / FP 0** once on a clean checkout — before the project advances to Phase 2.
+
+---
+
 ## Glossary (read this first)
 
 - **HLD** — High-Level Design (`docs/design/HLD.md`). `§3` = the frozen data contracts (`VerifierResult`, `VerifierGraphConfig`, `ToolCallRecord`, `Artifact`/`ArtifactRef`); `§5.6–5.7` = the lifecycle. The truth oracle this phase builds returns these contracts; it must not change them.
@@ -27,9 +92,9 @@
 ## Assignment principles
 
 1. **Whole-picture first** — **every group has people doing all three kinds of work at once: reviewing the verifier/execution contracts, reviewing tests, and running experiments** (a flat split by module, not by domain). All three groups build an end-to-end understanding of the truth oracle.
-2. **Cross-review stays local** — independent cross-checks happen **within a group** (members review each other in pairs). Cross-group contact is limited to arbitration and final sign-off — plus one deliberate seam: the **headline gate (B) and the Lean image + formal sets (C) must be run together once**, since SC5 spans both.
+2. **Cross-review stays local** — independent cross-checks happen **within a group** (members review each other in pairs). Cross-group contact is limited to arbitration and final sign-off — plus one deliberate seam: the **headline gate (A) and the Lean image + formal sets (C) must be run together once**, since SC5 spans both.
 3. **Two people on the critical work** — judgment-heavy / FP=0-critical tasks (the VerifierGraph composition, the FormalVerifier + Lean image, the corruption-labeling) get a **primary reviewer plus a second reviewer**; run/re-run tasks get a partner and must be reviewed by that partner before merge.
-4. **Match prior expertise** — **Zongze Li has prior Lean4 experience**, so he owns the FormalVerifier + the pinned Lean image + the formal gold/corrupted set (the trust-3 path), and is the second reviewer on any Lean-touching change.
+4. **Match prior expertise** — **Zongze Li has prior Lean4 experience**, so he owns the FormalVerifier + the pinned Lean image + the formal gold/corrupted set (the trust-3 path), and is the second reviewer on any Lean-touching change. By the same principle, **Xiao Feng has prior sandbox experience**, so his group owns the Execution kernel (EXEC-01..04), and he is the second reviewer on the hardened-sandbox change.
 
 ---
 
@@ -86,7 +151,7 @@ docker build --network=host --build-arg https_proxy=$https_proxy --build-arg htt
 
 ## How the work is split: flat, by Phase 1 module
 
-Groups are **not** labelled by domain. Instead, **every group has someone reviewing the execution/verifier contracts, someone reviewing tests, and someone running experiments.** The three run-heavy tasks are spread **one per group** — **A** owns the global regression gate, **B** owns the headline gate (`eval_accuracy` real run + integration test), **C** owns the Lean image build + formal gold/corrupted in-image verification — so no group is purely reading or purely running. All 5 findings + 2 carryovers are assigned to individuals (quick reference at the end).
+Groups are **not** labelled by domain. Instead, **every group has someone reviewing the execution/verifier contracts, someone reviewing tests, and someone running experiments.** The three run-heavy tasks are spread **one per group** — **A** owns the headline gate (`eval_accuracy` real run + integration test), **B** owns the global regression gate, **C** owns the Lean image build + formal gold/corrupted in-image verification — so no group is purely reading or purely running. All 5 findings + 2 carryovers are assigned to individuals (quick reference at the end).
 
 ---
 
@@ -94,36 +159,36 @@ Groups are **not** labelled by domain. Instead, **every group has someone review
 
 | Group | Sub-coordinator | Members | Module focus | Run-heavy task it owns |
 |-------|-----------------|---------|--------------|------------------------|
-| **A** | Chentao Cao | Tangyu Jiang · Jiaxuan Wang · Shiyang Liu | Execution kernel (EXEC-01..04) | **X1** global regression gate |
-| **B** | Xiao Feng | Tian Cheng · Jiang Liu · Ruxin Wang · Xiangyu Lu | VerifierGraph + weak/executable + harness (VERIFY-01/03/04/05/07) | **Headline gate** (`eval_accuracy` real run + integration test) |
+| **A** | Chentao Cao | Tangyu Jiang · Jiaxuan Wang · Shiyang Liu | VerifierGraph + weak + harness (VERIFY-01/03/05/07) | **Headline gate** (`eval_accuracy` real run + integration test) |
+| **B** | Xiao Feng | Tian Cheng · Jiang Liu · Ruxin Wang · Xiangyu Lu | Execution kernel + executable verifier (EXEC-01..04, VERIFY-04) | **X1** global regression gate |
 | **C** | Xuan Li | Zongze Li · Yiming Zheng · Weikai Huang · Jinbo Hu · Ruiqiu Wang | Formal/Lean + datasets + witness/fp_risk (VERIFY-02/06) | **Lean image** build + formal gold/corrupted in-image verification |
 
 **Lead coordinator: Zhanke Zhou** — coordinates across groups, consolidates each group's section into the final report, and makes the SC × XCUT exit-gate call.
 
 ---
 
-## Group A ｜ sub-coord: Chentao Cao — Execution Kernel (EXEC-01..04)
+## Group A ｜ sub-coord: Chentao Cao — Composition + weak + harness
 
 | Member | Role | Module / responsibility | Findings to close |
 |---|---|---|---|
-| **Tangyu Jiang** | Review contracts | `sandbox_manager.py` — `SandboxManager` acquire/exec/release → `ToolCallRecord`; the **hardened `LocalSubprocessBackend`** (clean non-inherited env, `rlimit`, fresh temp cwd, no network — the STATE.md known-debt fix); `DockerBackend` wrapping `CLISandboxEnv`; sandbox isolation (SC1) | — |
-| **Jiaxuan Wang** | Review contracts/tests | `tool_registry.py` (YAML+ToolSpec over ToolGroup) + `artifact_store.py` (sha256 **write-once, digest-derived paths → no traversal**) + `workspace_snapshotter.py` round-trip; `tests/execution/` coverage & effectiveness (SC1) | — |
-| **Shiyang Liu** | Run experiments | **X1 global regression gate**: `git diff third_party/verl`, `tests/poc-scaffold/` + `tests/trainer/`, the full quick suite, the schema drift guard (XCUT-01/02/03) | **C-01** (poc-scaffold verl-env) |
+| **Tangyu Jiang** | Review tests + cross-review | `tests/verifiers/` (graph ordering/composition, weak/executable, `test_eval_accuracy` synthetic) coverage & effectiveness + the SC↔test traceability matrix; **independently re-derives the VerifierGraph composition + layer verdicts to cross-check Jiaxuan**, and is the partner-reviewer on Shiyang's headline-gate run | — |
+| **Jiaxuan Wang** | Review contracts | `graph.py` — fixed ordering, **non-repairable short-circuit**, **weak-never-short-circuits**, **verifier domain-gating** (a layer votes INCONCLUSIVE outside its domain), trust = highest passed, AND/OR/weighted composition (SC3 / VERIFY-01/05) **+** `weak.py` (trust 1, **never-raises**, structural FP=0 / D-07) (VERIFY-03) | **F3** |
+| **Shiyang Liu** | Run experiments | **Headline gate**: `eval_accuracy --gold … --corrupted … --jobs 8` → confirm **TP ≥ 99 % AND FP = 0** + determinism of `--jobs` (order-preserving) (SC5 / VERIFY-07). Runs the joint SC5 pass **with Zongze (C)** so the real formal layer is exercised; **owns F4** — the `eval_accuracy` entry-point harness bug surfaces in the run he drives | **F4** |
 
-**Cross-review**: Tangyu ↔ Jiaxuan (execution contracts); **Shiyang's regression-gate roll-up + the C-01 env fix get a second review from Chentao Cao** (it gates every later phase that relies on the verl parity tests).
+**Cross-review**: Tangyu ↔ Jiaxuan (Tangyu re-derives the composition + layer verdicts independently to cross-check Jiaxuan); **Jiaxuan's graph-composition changes (FP=0-critical) get a second review from Chentao Cao**; Shiyang's headline-gate run is reviewed by Tangyu before merge.
 
 ---
 
-## Group B ｜ sub-coord: Xiao Feng — Composition + weak/executable + harness
+## Group B ｜ sub-coord: Xiao Feng — Execution Kernel + executable verifier (EXEC-01..04, VERIFY-04)  *(Xiao Feng = sandbox owner)*
 
 | Member | Role | Module / responsibility | Findings to close |
 |---|---|---|---|
-| **Tian Cheng** | Review contracts | `graph.py` — fixed ordering, **non-repairable short-circuit**, **weak-never-short-circuits**, **verifier domain-gating** (a layer votes INCONCLUSIVE outside its domain), trust = highest passed, AND/OR/weighted composition (SC3 / VERIFY-01/05) | **F3** |
-| **Jiang Liu** | Review contracts | `weak.py` (trust 1, **never-raises**, structural FP=0 / D-07) + `executable.py` (trust 2, green/red `details`, **pytest-timeout → FAIL**, AnswerChecker exact-match, **`entry_point` wrapper**) (VERIFY-03/04) | **F2 / F4** |
-| **Ruxin Wang** | Review tests | `tests/verifiers/` (graph ordering/composition, weak/executable, `test_eval_accuracy` synthetic) coverage & effectiveness + the SC↔test traceability matrix | — |
-| **Xiangyu Lu** | Run experiments | **Headline gate**: `eval_accuracy --gold … --corrupted … --jobs 8` → confirm **TP ≥ 99 % AND FP = 0** + determinism of `--jobs` (order-preserving) (SC5 / VERIFY-07). Runs the joint SC5 pass **with Zongze (C)** so the real formal layer is exercised | — |
+| **Tian Cheng** | Review contracts | `sandbox_manager.py` — `SandboxManager` acquire/exec/release → `ToolCallRecord`; the **hardened `LocalSubprocessBackend`** (clean non-inherited env, `rlimit`, fresh temp cwd, no network — the STATE.md known-debt fix); `DockerBackend` wrapping `CLISandboxEnv`; sandbox isolation **+** `workspace_snapshotter.py` snapshot→mutate→restore round-trip (SC1) | — |
+| **Jiang Liu** | Review contracts | `tool_registry.py` (YAML+ToolSpec over ToolGroup) + `artifact_store.py` (sha256 **write-once, digest-derived paths → no traversal**) (SC1) **+** `executable.py` (trust 2, green/red `details`, **pytest-timeout → FAIL**, AnswerChecker exact-match, **`entry_point` wrapper**) — the trust-2 layer runs pytest *inside the sandbox*, his prior context (VERIFY-04 / SC2) | **F2** |
+| **Ruxin Wang** | Run experiments | **X1 global regression gate**: `git diff third_party/verl`, `tests/poc-scaffold/` + `tests/trainer/`, the full quick suite, the schema drift guard (XCUT-01/02/03) | **C-01** (poc-scaffold verl-env) |
+| **Xiangyu Lu** | Review tests | `tests/execution/` (sandbox isolation, registry, artifact-store round-trip, snapshotter) coverage & effectiveness + the SC↔test traceability matrix | — |
 
-**Cross-review**: Tian Cheng ↔ Jiang Liu (the composition + the layer verdicts are one story); **Tian's graph-composition changes (FP=0-critical) get a second review from Xiao Feng**; Ruxin ↔ Xiangyu.
+**Cross-review**: Tian Cheng ↔ Jiang Liu (execution contracts); **Tian's hardened-sandbox change gets a second review from Xiao Feng** (prior sandbox experience); **Jiang's `executable.py` is trust-bearing (FP=0-relevant) → second review from Xiao Feng**; Ruxin ↔ Xiangyu; **Ruxin's regression-gate roll-up + the C-01 env fix get a second review from Xiao Feng** (it gates every later phase that relies on the verl parity tests).
 
 ---
 
@@ -143,11 +208,11 @@ Groups are **not** labelled by domain. Instead, **every group has someone review
 
 ## Coverage & balance check
 
-- **Every group has all roles**: A = contracts (Tangyu, Jiaxuan) / tests (Jiaxuan) / run (Shiyang); B = contracts (Tian, Jiang) / tests (Ruxin) / run (Xiangyu); C = contracts (Zongze, Jinbo) / tests (Weikai) / run (Ruiqiu) / cross-check (Yiming).
-- **One run-heavy task per group**: A → global regression gate; B → headline gate; C → Lean image + formal in-image verification.
+- **Every group has all roles**: A = contracts (Jiaxuan) / tests + cross-review (Tangyu) / run (Shiyang); B = contracts (Tian, Jiang) / tests (Xiangyu) / run (Ruxin); C = contracts (Zongze, Jinbo) / tests (Weikai) / run (Ruiqiu) / cross-check (Yiming).
+- **One run-heavy task per group**: A → headline gate; B → global regression gate; C → Lean image + formal in-image verification.
 - **No gaps**: all 9 execution/verifier source files + the Dockerfile + 8 test files + datasets/generator + 5 findings + 2 carryovers have an owner, no overlap.
-- **SC1–SC5 fold into modules**: SC1 → execution (A); SC2 → weak/executable (B) + formal (C); SC3 → graph (B); SC4 → fp_risk/witness (C); SC5 → headline gate (B run) × formal sets (C) jointly. Zhanke rolls them up.
-- **The load-bearing SC5/FP=0 is double-covered**: the harness + composition (B) and the formal layer + corruption labeling (C) are reviewed by different people, then run together once.
+- **SC1–SC5 fold into modules**: SC1 → execution (B); SC2 → weak (A) + executable (B) + formal (C); SC3 → graph (A); SC4 → fp_risk/witness (C); SC5 → headline gate (A run) × formal sets (C) jointly. Zhanke rolls them up.
+- **The load-bearing SC5/FP=0 is double-covered**: the harness + composition (A), the executable layer (B), and the formal layer + corruption labeling (C) are reviewed by different people, then run together once.
 
 ---
 
@@ -155,9 +220,9 @@ Groups are **not** labelled by domain. Instead, **every group has someone review
 
 | Role | Person | Responsibilities |
 |---|---|---|
-| **Lead coordinator** | Zhanke Zhou | Coordinates across groups; **consolidates each group's section into the final Phase 1 test report**; makes the SC × XCUT exit-gate call; owns the joint SC5 sign-off (B×C) |
-| Sub-coordinator A | Chentao Cao | Coordinates Group A; **second review of the regression-gate roll-up + the C-01 verl-env fix**; writes Group A's section |
-| Sub-coordinator B | Xiao Feng | Coordinates Group B; **signs off the VerifierGraph composition (FP=0-critical) + the headline-gate run**; writes Group B's section |
+| **Lead coordinator** | Zhanke Zhou | Coordinates across groups; **consolidates each group's section into the final Phase 1 test report**; makes the SC × XCUT exit-gate call; owns the joint SC5 sign-off (A×C) |
+| Sub-coordinator A | Chentao Cao | Coordinates Group A; **signs off the VerifierGraph composition (FP=0-critical) + the headline-gate run**; writes Group A's section |
+| Sub-coordinator B | Xiao Feng | Coordinates Group B; **second review of the hardened-sandbox change + the regression-gate roll-up + the C-01 verl-env fix**; writes Group B's section |
 | Sub-coordinator C | Xuan Li | Coordinates Group C; **signs off the FormalVerifier + Lean image + formal/dataset labeling**; owns the license follow-up; writes Group C's section |
 
 > **The final report is a coordination-layer deliverable** (the 5 SCs span all three groups): each sub-coordinator writes their group's section → Zhanke consolidates and decides.
@@ -178,7 +243,7 @@ Groups are **not** labelled by domain. Instead, **every group has someone review
 1. **Primary review (parallel)**: each member does their independent pass, re-runs the existing tests for their area, and re-derives whether their assigned finding's failure mode is real.
 2. **Re-verify findings (parallel)**: for F1–F5, reproduce the bug from first principles (e.g. revert the one-line fix locally and watch the regression test fail), then confirm the fix; **no finding is "closed" without its regression test demonstrated red→green.**
 3. **In-group cross-review (parallel)**: cross-review pairs verify each other independently — derive the conclusion yourself before reading the primary's, then diff. Agreement → both sign off; disagreement → escalate.
-4. **Joint SC5 run**: B (headline gate) + C (Lean image + formal sets) run `eval_accuracy` together once on a clean checkout → confirm TP 179/179 = 100 % AND FP 0/438 = 0, and that `build_datasets.py` regenerates byte-identically.
+4. **Joint SC5 run**: A (headline gate) + C (Lean image + formal sets) run `eval_accuracy` together once on a clean checkout → confirm TP 179/179 = 100 % AND FP 0/438 = 0, and that `build_datasets.py` regenerates byte-identically.
 5. **Consolidation**: each sub-coordinator merges their group's PRs, re-runs the full suite, writes their section → Zhanke consolidates.
 6. **Gate**: all 5 SCs + 6 XCUTs green, F1–F5 independently re-verified (red→green tests), the joint SC5 reproduced, every group's cross-review signed off → Phase 1 is marked done, and the project advances to **Phase 2 (GSD Phase 3) — Session Loop + Trajectory** (where the verified-solve-rate-@-B headline number is first tracked).
 
@@ -189,10 +254,10 @@ Groups are **not** labelled by domain. Instead, **every group has someone review
 **Findings — real-data headline-gate bugs (all FIXED; independently re-verify red→green)**
 - **F1** `DockerLeanRunner` ran `lake env lean` from `/` not `/work`, so `lake env` could not resolve the project's mathlib `LEAN_PATH` → *every* real gold proof false-FAILED. Fix: `cd /work && lake env lean …`. (`formal.py`; commit `caf909b`) — **owner Zongze Li.** *Only exercised via `FakeLeanRunner` in 02-05, so it was invisible until the real image ran.*
 - **F2** A non-terminating candidate (e.g. a deleted-loop-exit mutant) let `subprocess.TimeoutExpired` crash the whole harness. Fix: catch the timeout → stable FAIL report. (`executable.py`; `4fab6c8`) — **owner Jiang Liu.**
-- **F3** The advisory WEAK layer's low-score FAIL short-circuited the trust-bearing layers, and the generic executable layer ran pytest on Lean proofs and FAILed → the formal layer never judged formal problems. Fix: WEAK never short-circuits (D-07) + verifier-level **domain-gating** (a layer votes INCONCLUSIVE outside its domain). (`graph.py` / `executable.py` / `formal.py`; `b4a2b37`) — **owner Tian Cheng.**
-- **F4** `eval_accuracy` built the pytest wrapper against the "last public callable in `dir()`", picking a helper for problems with helpers (HumanEval_32/38/50) → gold false-FAILED and a mutated entry point false-PASSED. Fix: use the dataset `entry_point` (TP 0.915 → 1.000). (`eval_accuracy.py`; `b4a2b37`) — **owner Jiang Liu / run-verified by Xiangyu Lu.**
+- **F3** The advisory WEAK layer's low-score FAIL short-circuited the trust-bearing layers, and the generic executable layer ran pytest on Lean proofs and FAILed → the formal layer never judged formal problems. Fix: WEAK never short-circuits (D-07) + verifier-level **domain-gating** (a layer votes INCONCLUSIVE outside its domain). (`graph.py` / `executable.py` / `formal.py`; `b4a2b37`) — **owner Jiaxuan Wang.**
+- **F4** `eval_accuracy` built the pytest wrapper against the "last public callable in `dir()`", picking a helper for problems with helpers (HumanEval_32/38/50) → gold false-FAILED and a mutated entry point false-PASSED. Fix: use the dataset `entry_point` (TP 0.915 → 1.000). (`eval_accuracy.py`; `b4a2b37`) — **owner Shiyang Liu** (the harness he runs).
 - **F5** Mislabeled corruption: behaviour-preserving executable mutants + `mutated_literal` formal mutants that still compile are CORRECT solutions wrongly labeled wrong → spurious FP. Fix: formal drops `mutated_literal` (kept 3 guaranteed-wrong schemes + 3 more gold, 15×3=45); executable filters each mutant through its check, keeping only genuinely-wrong (420→393). (`build_datasets.py`; `cdb55b8`) — **owner Ruiqiu Wang.**
 
 **Carryovers — standing items from Phase 0 (tracked in `STATE.md`, not introduced here)**
-- **C-01** `tests/poc-scaffold/` fails to collect because the active `verl` resolves to an external install (`/data1/chentao/sangni/code/WorldLoop/verl`), not the repo submodule (which is untouched — `git diff` empty). Phase 1 has zero verl coupling so it is not blocked, but this **must be fixed (PYTHONPATH → submodule) before any later phase relies on the verl parity gates**. — **owner Shiyang Liu** (note: the same `WorldLoop` path also shadowed the `docker` SDK during this phase; resolved locally by `pip install docker`, since site-packages precedes it on `sys.path`).
+- **C-01** `tests/poc-scaffold/` fails to collect because the active `verl` resolves to an external install (`/data1/chentao/sangni/code/WorldLoop/verl`), not the repo submodule (which is untouched — `git diff` empty). Phase 1 has zero verl coupling so it is not blocked, but this **must be fixed (PYTHONPATH → submodule) before any later phase relies on the verl parity gates**. — **owner Ruxin Wang** (note: the same `WorldLoop` path also shadowed the `docker` SDK during this phase; resolved locally by `pip install docker`, since site-packages precedes it on `sys.path`).
 - **C-02** Phase-0 advisory contract-hardening warnings **WR-01..05** (bool→int coercion on `trust_level`/Budget caps; `NaN` past `is_exhausted`; unbounded `score`/`false_positive_risk`; AIME `final_answer` range; drift-test snapshot mutation) remain open in `01-REVIEW.md`. WR-02/WR-03 touch this phase's FP=0 / budget invariants → fold into the §3 contract pass. — **tracked by the coordination layer** (deferred; not a Phase-1 blocker).
