@@ -226,6 +226,20 @@ def test_repairable_fail_does_not_retry_the_layer() -> None:
     assert layers["executable"].calls == 1
 
 
+def test_weak_fail_does_not_short_circuit_trust_bearing_layers() -> None:
+    trace: list[str] = []
+    graph, layers = _all_pass_graph(trace)
+    # An advisory weak low-score FAIL (no concrete failing case) must NOT short-circuit
+    # — the trust-bearing formal layer still runs. The advisory weak layer can neither
+    # certify nor block (D-07 / F3).
+    layers["weak"]._verdict = Verdict.FAIL
+
+    report = graph.verify("candidate", _formal_spec())
+
+    assert layers["formal"].calls == 1   # formal MUST still run despite the weak FAIL
+    assert report.short_circuited is False
+
+
 # ===========================================================================
 # Routing (Pattern 4 / D-13)
 # ===========================================================================
