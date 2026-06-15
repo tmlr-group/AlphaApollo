@@ -1,0 +1,9 @@
+{
+  "boundary": "fixture_proxy",
+  "case_id": "T18",
+  "quality_signal": "tf_hub_fixture_reduced",
+  "source_fixtures": [
+    "brite_tf_fixture.txt",
+    "alphaapollo/research/tests/fixtures/kgml/centrality_trace.kgml"
+  ]
+}

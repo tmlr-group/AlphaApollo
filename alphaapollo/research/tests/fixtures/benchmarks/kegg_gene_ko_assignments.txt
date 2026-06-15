@@ -1,0 +1,5 @@
+ENTRY       hsa:7157                  Gene
+SYMBOL      TP53
+ORTHOLOGY   K04451  tumor protein p53
+PATHWAY     hsa04110  Cell cycle
+///

@@ -1,0 +1,24 @@
+{
+  "fixture_version": "1.0",
+  "provider": "open_targets",
+  "query": {
+    "target": "EGFR",
+    "disease": "lung cancer"
+  },
+  "records": [
+    {
+      "target_id": "ENSG00000146648",
+      "target_symbol": "EGFR",
+      "disease_id": "EFO_0001071",
+      "disease_name": "lung carcinoma",
+      "association_score": 0.86,
+      "data_type_scores": {
+        "known_drug": 0.92,
+        "literature": 0.77,
+        "genetic_association": 0.41
+      },
+      "data_sources": ["chembl", "europepmc", "eva"],
+      "evidence_refs": ["OpenTargets:EGFR:EFO_0001071"]
+    }
+  ]
+}

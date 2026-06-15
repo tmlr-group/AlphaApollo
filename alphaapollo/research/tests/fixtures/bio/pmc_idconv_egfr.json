@@ -1,0 +1,26 @@
+{
+  "fixture_version": "2026-06-05",
+  "provider": "pmc_id_converter",
+  "query": "EGFR resistance",
+  "records": [
+    {
+      "source": "pmc",
+      "pmid": "37156876",
+      "pmcid": "PMC10173735",
+      "doi": "10.1186/s13045-023-01441-5",
+      "title": "EGFR inhibitor resistance mechanisms in non-small cell lung cancer",
+      "links": {
+        "pubmed": "https://pubmed.ncbi.nlm.nih.gov/37156876/",
+        "pmc": "https://pmc.ncbi.nlm.nih.gov/articles/PMC10173735/",
+        "doi": "https://doi.org/10.1186/s13045-023-01441-5"
+      },
+      "raw_ref": "pmc_idconv_egfr.json#records[0]",
+      "provenance": [
+        "offline_fixture"
+      ],
+      "warnings": [
+        "offline_fixture"
+      ]
+    }
+  ]
+}

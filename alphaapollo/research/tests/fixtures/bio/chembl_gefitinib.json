@@ -1,0 +1,27 @@
+{
+  "fixture_version": "1.0",
+  "provider": "chembl",
+  "query": "gefitinib",
+  "records": [
+    {
+      "chembl_id": "CHEMBL939",
+      "pref_name": "GEFITINIB",
+      "synonyms": ["ZD1839", "Iressa"],
+      "max_phase": 4,
+      "targets": ["EGFR"],
+      "mechanisms": ["EGFR tyrosine kinase inhibitor"],
+      "activities": [
+        {
+          "target": "EGFR",
+          "assay_type": "B",
+          "standard_type": "IC50",
+          "standard_relation": "=",
+          "standard_value": 33.0,
+          "standard_units": "nM",
+          "pchembl_value": 7.47
+        }
+      ],
+      "indications": ["non-small cell lung carcinoma"]
+    }
+  ]
+}

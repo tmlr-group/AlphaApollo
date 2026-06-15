@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from alphaapollo.schema.enums import (
     BranchStatus,
@@ -43,7 +43,11 @@ from alphaapollo.schema.refs import (
 _STRICT = ConfigDict(extra="forbid", validate_assignment=True)
 
 # Reusable constrained-int annotation for trust_level (§3.1/§3.3/§3.4/§3.5, 0-4).
-TrustLevel = Annotated[int, Field(ge=0, le=4)]
+# StrictInt rejects bool (True/False silently coerced to 1/0 without it — WR-01).
+TrustLevel = Annotated[StrictInt, Field(ge=0, le=4)]
+
+# Reusable probability float annotation: finite, in [0.0, 1.0] (WR-02/WR-03).
+ProbabilityFloat = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
 
 
 # ===========================================================================
@@ -60,19 +64,19 @@ class CostProgressRecord(BaseModel):
 
     model_config = _STRICT
 
-    tokens: int = 0
-    reasoning_tokens: int = 0
-    wall_clock_s: float = 0.0
-    gpu_s: float = 0.0
-    cpu_s: float = 0.0
-    tool_calls: int = 0
-    verifier_calls: int = 0
-    sandbox_time_s: float = 0.0
-    cache_hits: int = 0
-    artifacts_produced: int = 0
-    trust_level_improvement: int = 0
-    branch_progress_score: float = 0.0
-    budget_consumed_fraction: float = 0.0
+    tokens: StrictInt = 0
+    reasoning_tokens: StrictInt = 0
+    wall_clock_s: Annotated[float, Field(ge=0.0, allow_inf_nan=False)] = 0.0
+    gpu_s: Annotated[float, Field(ge=0.0, allow_inf_nan=False)] = 0.0
+    cpu_s: Annotated[float, Field(ge=0.0, allow_inf_nan=False)] = 0.0
+    tool_calls: StrictInt = 0
+    verifier_calls: StrictInt = 0
+    sandbox_time_s: Annotated[float, Field(ge=0.0, allow_inf_nan=False)] = 0.0
+    cache_hits: StrictInt = 0
+    artifacts_produced: StrictInt = 0
+    trust_level_improvement: StrictInt = 0
+    branch_progress_score: Annotated[float, Field(allow_inf_nan=False)] = 0.0
+    budget_consumed_fraction: Annotated[float, Field(allow_inf_nan=False)] = 0.0
 
     def add(self, other: CostProgressRecord) -> CostProgressRecord:
         """Field-wise sum of two records (per-step delta -> running total, SCHEMA-05).
@@ -133,7 +137,7 @@ class Budget(BaseModel):
     max_dollars: Annotated[float, Field(ge=0)] | None = None
     max_wall_clock: Annotated[float, Field(ge=0)] | None = None
     max_gpu_s: Annotated[float, Field(ge=0)] | None = None
-    max_tool_calls: Annotated[int, Field(ge=0)] | None = None
+    max_tool_calls: Annotated[StrictInt, Field(ge=0)] | None = None
     per_branch_caps: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -217,10 +221,10 @@ class VerifierResult(BaseModel):
     layer: VerifierLayer
     trust_level: TrustLevel
     verdict: Verdict
-    score: float
+    score: Annotated[float, Field(allow_inf_nan=False)]
     witness: ArtifactRef | None = None
     cost: CostProgressRecord = Field(default_factory=CostProgressRecord)
-    false_positive_risk: float = 0.0
+    false_positive_risk: ProbabilityFloat = 0.0
     details: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -246,7 +250,7 @@ class SolutionPackage(BaseModel):
     artifacts: list[ArtifactRef] = Field(default_factory=list)
     reproducibility_instructions: str = ""
     trajectory_summary: TrajectoryRef
-    confidence: float = 0.0
+    confidence: ProbabilityFloat = 0.0
 
 
 # ===========================================================================

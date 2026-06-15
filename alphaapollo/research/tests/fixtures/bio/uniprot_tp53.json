@@ -1,0 +1,20 @@
+{
+  "fixture_version": "1.0",
+  "provider": "uniprot",
+  "query": "TP53",
+  "records": [
+    {
+      "accession": "P04637",
+      "reviewed": true,
+      "protein_name": "Cellular tumor antigen p53",
+      "gene_names": ["TP53", "P53"],
+      "organism": "Homo sapiens",
+      "function": "Acts as a tumor suppressor in many tumor types; induces growth arrest or apoptosis depending on the physiological circumstances and cell type.",
+      "xrefs": {
+        "Ensembl": ["ENSG00000141510"],
+        "KEGG": ["hsa:7157"]
+      },
+      "citations": ["UniProtKB:P04637"]
+    }
+  ]
+}

@@ -124,6 +124,8 @@ def load_aime2024() -> list[ProblemSpec]:
     """
     specs: list[ProblemSpec] = []
     for record in _read_jsonl(_AIME_SNAPSHOT):
+        if not isinstance(record, dict):
+            raise ValueError(f"AIME JSONL entry is not a dict: {record!r}")
         statement = _first_non_empty(record, _AIME_STATEMENT_KEYS)
         answer = _first_non_empty(record, _AIME_ANSWER_KEYS)
         if not statement:
@@ -162,6 +164,8 @@ def load_minif2f_lean4() -> list[ProblemSpec]:
     """
     specs: list[ProblemSpec] = []
     for record in _read_jsonl(_MINIF2F_SNAPSHOT):
+        if not isinstance(record, dict):
+            raise ValueError(f"miniF2F JSONL entry is not a dict: {record!r}")
         statement = _first_non_empty(record, _MINIF2F_STATEMENT_KEYS)
         if not statement:
             raise ValueError(f"miniF2F record missing formal statement: {record.get('id')!r}")

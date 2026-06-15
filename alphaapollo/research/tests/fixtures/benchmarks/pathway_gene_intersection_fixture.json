@@ -1,0 +1,18 @@
+{
+  "case_id": "T11",
+  "gene_sets": {
+    "apoptosis": [
+      "TP53",
+      "BAX"
+    ],
+    "cancer": [
+      "TP53",
+      "EGFR"
+    ],
+    "cell_cycle": [
+      "TP53",
+      "CDK2"
+    ]
+  },
+  "shared_gene": "TP53"
+}

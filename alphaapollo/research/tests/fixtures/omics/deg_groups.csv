@@ -1,0 +1,7 @@
+cell_id,lineage,GATA1,KLF1,IRF8,SPI1,RPLP0
+ery_1,erythroid,110,96,1,0,50
+ery_2,erythroid,105,101,0,1,52
+ery_3,erythroid,98,92,2,0,51
+mono_1,myeloid,1,0,92,84,50
+mono_2,myeloid,0,2,88,91,49
+mono_3,myeloid,2,1,95,87,51

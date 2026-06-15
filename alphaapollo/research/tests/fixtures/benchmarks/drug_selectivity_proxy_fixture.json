@@ -1,0 +1,11 @@
+{
+  "case_id": "T19",
+  "source_fixtures": [
+    "alphaapollo/research/tests/fixtures/bio/chembl_gefitinib.json",
+    "alphaapollo/research/tests/fixtures/bio/opentargets_egfr_lung_cancer.json"
+  ],
+  "target": "EGFR",
+  "warnings": [
+    "activity_not_efficacy"
+  ]
+}
