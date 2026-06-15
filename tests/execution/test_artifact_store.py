@@ -54,17 +54,28 @@ def test_hash_is_stable_sha256(tmp_artifact_root: pathlib.Path) -> None:
 
 # (c) write-once / content-addressed idempotency
 def test_put_is_write_once(tmp_artifact_root: pathlib.Path) -> None:
+    """The second put of identical content must NOT rewrite the file (#29-A2).
+
+    Regression for #29-A2: the previous version asserted ``st_mtime_ns`` was
+    unchanged, but on coarse-granularity tmp filesystems the mtime does not move
+    between two fast writes, so it stayed green even when the write-once guard
+    was removed. This version tampers the on-disk bytes between the two puts:
+    a real write-once leaves the tampered bytes in place; "always rewrite"
+    restores the correct content and fails the assertion.
+    """
     store = ArtifactStore(tmp_artifact_root)
     first = store.put(b"payload", type_="witness", created_by="a")
     on_disk = pathlib.Path(first.content_ref)
     assert on_disk.exists()
-    mtime_before = on_disk.stat().st_mtime_ns
+
+    # Tamper the stored file with different bytes.
+    on_disk.write_bytes(b"TAMPERED")
 
     second = store.put(b"payload", type_="witness", created_by="b")
     # Same content -> same hash regardless of who/what metadata.
     assert second.hash == first.hash
-    # File not rewritten (write-once): mtime unchanged.
-    assert on_disk.stat().st_mtime_ns == mtime_before
+    # Write-once: the second put must NOT have overwritten the tampered bytes.
+    assert on_disk.read_bytes() == b"TAMPERED"
 
 
 # (d) distinct bytes -> distinct hashes / files
@@ -111,6 +122,13 @@ def test_empty_bytes_round_trip(tmp_artifact_root: pathlib.Path) -> None:
     artifact = store.put(b"", type_="witness", created_by="t")
     assert artifact.hash == hashlib.sha256(b"").hexdigest()
     assert store.get(store.ref(artifact)) == b""
+
+
+# (i) #29-C: get() on a hash-less ref fails loud (never a silent empty result)
+def test_get_ref_without_hash_raises(tmp_artifact_root: pathlib.Path) -> None:
+    store = ArtifactStore(tmp_artifact_root)
+    with pytest.raises(ValueError):
+        store.get(ArtifactRef(id="no-hash"))  # hash defaults to None
 
 
 if __name__ == "__main__":  # pragma: no cover — direct-run convenience

@@ -11,6 +11,7 @@ No Docker/Ray imports at module top level (acceptance criterion).
 
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
 
@@ -60,16 +61,28 @@ def test_snapshot_restore_round_trip(tmp_path: pathlib.Path) -> None:
 
 
 def test_snapshot_ref_is_deterministic(tmp_path: pathlib.Path) -> None:
-    """An identical tree yields an identical ref (no timestamps — XCUT-04)."""
-    a = tmp_path / "a"
-    b = tmp_path / "b"
-    for root in (a, b):
-        root.mkdir()
-        (root / "x.txt").write_text("same-bytes")
-        (root / "y.txt").write_text("more")
+    """Identical content with DIFFERENT mtimes yields an identical ref (XCUT-04).
+
+    Regression for #29-A1: the previous version built two same-second trees, so
+    it stayed green even when ``info.mtime = 0`` was removed (mtimes already
+    matched). This version snapshots, then rewinds every file's mtime far into
+    the past and snapshots again — the refs match ONLY because the snapshotter
+    zeroes mtime. Drop ``info.mtime = 0`` and this fails.
+    """
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "x.txt").write_text("same-bytes")
+    (ws / "y.txt").write_text("more")
 
     snapshotter = WorkspaceSnapshotter()
-    assert snapshotter.snapshot(a) == snapshotter.snapshot(b)
+    ref_now = snapshotter.snapshot(ws)
+
+    # Force a wildly different mtime on every file (2001-09-09 vs ~now).
+    for p in ws.rglob("*"):
+        os.utime(p, (1_000_000_000, 1_000_000_000))
+    ref_past = snapshotter.snapshot(ws)
+
+    assert ref_now == ref_past, "ref must be mtime-independent (XCUT-04)"
 
 
 def test_ref_is_usable_as_checkpoint_workspace_snapshot(tmp_path: pathlib.Path) -> None:
@@ -143,6 +156,48 @@ def test_git_snapshot_restore_round_trip(tmp_path: pathlib.Path) -> None:
 
     assert (repo / "tracked.txt").read_text() == "committed"
     assert not (repo / "untracked.txt").exists()
+
+
+# ---------------------------------------------------------------------------
+# #29-C: untested fail-loud / defensive branches
+# ---------------------------------------------------------------------------
+def test_git_snapshot_on_non_git_dir_fails_loud(tmp_path: pathlib.Path) -> None:
+    """snapshot_git on a plain (non-git) directory raises SnapshotError (#29-C)."""
+    plain = tmp_path / "not_a_repo"
+    plain.mkdir()
+    with pytest.raises(SnapshotError):
+        WorkspaceSnapshotter().snapshot_git(plain)
+
+
+def test_git_restore_on_non_git_dir_fails_loud(tmp_path: pathlib.Path) -> None:
+    """restore_git on a plain (non-git) directory raises SnapshotError (#29-C)."""
+    plain = tmp_path / "not_a_repo2"
+    plain.mkdir()
+    with pytest.raises(SnapshotError):
+        WorkspaceSnapshotter().restore_git(plain, "deadbeef")
+
+
+def test_restore_wipes_symlink_in_subdir(tmp_path: pathlib.Path) -> None:
+    """restore handles a symlink nested in a subdir on the wipe path (#29-C, L183).
+
+    The snapshot predates the symlink, so restore must remove it. The symlink
+    lives inside a subdir, so the removal goes through ``_rmtree`` — exercising
+    its ``is_symlink()`` branch (unlink, never follow/recurse).
+    """
+    ws = tmp_path / "ws"
+    (ws / "d").mkdir(parents=True)
+    (ws / "d" / "f.txt").write_text("keep")
+    snapshotter = WorkspaceSnapshotter()
+    ref = snapshotter.snapshot(ws)
+
+    target = tmp_path / "outside"
+    target.mkdir()
+    (ws / "d" / "link").symlink_to(target, target_is_directory=True)
+
+    snapshotter.restore(ws, ref)
+    assert not (ws / "d" / "link").exists()  # symlink removed, not followed
+    assert (ws / "d" / "f.txt").read_text() == "keep"
+    assert target.exists()  # the symlink's target was NOT recursed into / deleted
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import pathlib
 
+import pydantic
 import pytest
 import yaml
 
@@ -136,8 +137,44 @@ def test_yaml_unknown_field_rejected(fake_group: _FakeToolGroup, tmp_path: pathl
         )
     )
     registry = ToolRegistry(fake_group)
-    with pytest.raises(Exception):  # noqa: B017 — pydantic ValidationError on extra="forbid"
+    # #29-D1: narrowed from the broad pytest.raises(Exception) — the rejection
+    # must come specifically from ToolSpec's extra="forbid", not any error.
+    with pytest.raises(pydantic.ValidationError):
         registry.load_yaml(cfg)
+
+
+# ---------------------------------------------------------------------------
+# #29-C: untested load_yaml fail-loud branches
+# ---------------------------------------------------------------------------
+def test_load_yaml_unreadable_config_raises(fake_group: _FakeToolGroup, tmp_path: pathlib.Path) -> None:
+    """A missing/unreadable config path raises ToolRegistryError (#29-C, OSError branch)."""
+    registry = ToolRegistry(fake_group)
+    with pytest.raises(ToolRegistryError):
+        registry.load_yaml(tmp_path / "does-not-exist.yaml")
+
+
+def test_load_yaml_empty_config_raises(fake_group: _FakeToolGroup, tmp_path: pathlib.Path) -> None:
+    """An empty YAML file raises ToolRegistryError (#29-C)."""
+    cfg = tmp_path / "empty.yaml"
+    cfg.write_text("")
+    with pytest.raises(ToolRegistryError):
+        ToolRegistry(fake_group).load_yaml(cfg)
+
+
+def test_load_yaml_missing_namespace_raises(fake_group: _FakeToolGroup, tmp_path: pathlib.Path) -> None:
+    """A config without the 'alphaapollo.tools' namespace raises ToolRegistryError (#29-C)."""
+    cfg = tmp_path / "no_ns.yaml"
+    cfg.write_text(yaml.safe_dump({"something_else": {"tools": []}}))
+    with pytest.raises(ToolRegistryError):
+        ToolRegistry(fake_group).load_yaml(cfg)
+
+
+def test_load_yaml_tools_not_a_list_raises(fake_group: _FakeToolGroup, tmp_path: pathlib.Path) -> None:
+    """'alphaapollo.tools' that is not a list raises ToolRegistryError (#29-C)."""
+    cfg = tmp_path / "bad_tools.yaml"
+    cfg.write_text(yaml.safe_dump({"alphaapollo": {"tools": {"id": "python"}}}))
+    with pytest.raises(ToolRegistryError):
+        ToolRegistry(fake_group).load_yaml(cfg)
 
 
 if __name__ == "__main__":  # pragma: no cover — direct-run convenience

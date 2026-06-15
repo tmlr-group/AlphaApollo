@@ -22,6 +22,7 @@ import pytest
 from alphaapollo.execution import (
     DockerBackend,
     LocalSubprocessBackend,
+    SandboxError,
     SandboxManager,
 )
 from alphaapollo.schema.models import ToolCallRecord
@@ -202,6 +203,84 @@ def test_release_cleans_up_temp_cwd() -> None:
     assert pathlib.Path(workdir).exists()
     backend.release()
     assert not pathlib.Path(workdir).exists()
+
+
+# ---------------------------------------------------------------------------
+# #29-C: untested fail-loud / defensive branches (local backend)
+# ---------------------------------------------------------------------------
+def test_exec_after_release_raises() -> None:
+    """Calling exec() on a released backend raises SandboxError (#29-C)."""
+    backend = SandboxManager().acquire(kind="python")
+    backend.release()
+    with pytest.raises(SandboxError):
+        backend.exec("print('after-release')")
+
+
+def test_empty_cmd_returns_no_code_message() -> None:
+    """A blank command returns a non-zero 'No code provided' record (#29-C)."""
+    backend = SandboxManager().acquire(kind="python")
+    try:
+        record = backend.exec("   ")
+        assert record.exit_code != 0
+        assert "No code provided" in record.stderr
+    finally:
+        backend.release()
+
+
+def test_nonpositive_timeout_raises() -> None:
+    """acquire(timeout<=0) raises ValueError (#29-C)."""
+    with pytest.raises(ValueError):
+        SandboxManager().acquire(kind="python", timeout=0)
+
+
+def test_unexpected_exec_error_is_captured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unexpected error inside exec is caught into a non-zero record, not raised (#29-C).
+
+    Forces the generic ``except Exception`` never-crash branch by making the
+    underlying subprocess.run blow up with a non-timeout error.
+    """
+    import alphaapollo.execution.sandbox_manager as sm
+
+    def _boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("boom-in-subprocess")
+
+    backend = SandboxManager().acquire(kind="python")
+    try:
+        monkeypatch.setattr(sm.subprocess, "run", _boom)
+        record = backend.exec("print('x')")
+        assert record.exit_code != 0
+        assert "boom-in-subprocess" in record.stderr
+    finally:
+        backend.release()
+
+
+def test_release_is_idempotent() -> None:
+    """Calling release() twice is safe (no exception) (#29-C)."""
+    backend = SandboxManager().acquire(kind="python")
+    backend.release()
+    backend.release()  # must not raise
+
+
+# ---------------------------------------------------------------------------
+# #29-B1: rlimit is actually enforced (not merely configured)
+# ---------------------------------------------------------------------------
+def test_local_backend_rlimit_caps_cpu() -> None:
+    """A CPU-bound runaway is killed by RLIMIT_CPU, not by the wall-clock timeout (#29-B1).
+
+    With cpu_seconds=1 and a generous wall timeout, a busy loop must be killed by
+    the CPU rlimit (SIGXCPU -> negative returncode), and the record must NOT carry
+    the 'timed out' message — proving the resource cap fired, not the timeout
+    backstop. If rlimits were not applied, only the wall timeout could stop it.
+    """
+    backend = SandboxManager().acquire(kind="python", cpu_seconds=1, timeout=30)
+    try:
+        record = backend.exec("while True:\n    pass\n")
+        assert record.exit_code != 0
+        assert "timed out" not in record.stderr.lower(), (
+            "runaway was stopped by the wall timeout, not RLIMIT_CPU"
+        )
+    finally:
+        backend.release()
 
 
 # ---------------------------------------------------------------------------
