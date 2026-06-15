@@ -18,21 +18,32 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
 REPO = Path(__file__).resolve().parents[2]
 VERL = REPO / "third_party/verl/verl/trainer/ppo/core_algos.py"
 
 
-def _git_show(ref: str) -> str:
-    """Read a file from git history by refspec (e.g., 'main:path/to/file')."""
-    return subprocess.run(
-        ["git", "show", ref],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
+def _git_show_path(path: str, refs: tuple[str, ...] = ("main", "origin/main")) -> str:
+    """Read a file from git history, trying each ref in order.
+
+    Falls back from a local `main` to `origin/main` so the test still resolves the
+    fork baseline on a checkout that has no local `main` branch (e.g. CI's detached
+    HEAD or a fresh fetch). Raises FileNotFoundError if no ref yields the path.
+    """
+    last_err = ""
+    for ref in refs:
+        result = subprocess.run(
+            ["git", "show", f"{ref}:{path}"],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0:
+            return result.stdout
+        last_err = result.stderr.strip()
+    raise FileNotFoundError(f"could not read '{path}' from any of {refs}: {last_err}")
 
 
 # ----------------------------------------------------------------------------- 源码抽取
@@ -60,10 +71,14 @@ def _load_from_path(path: Path, name: str):
     return ns[name]
 
 
-# fork core_algos is deleted from tree in Plan 02; recover from git history on main
-FORK_SRC = _git_show("main:alphaapollo/core/generation/verl/trainer/ppo/core_algos.py")
+# fork core_algos is deleted from tree in Plan 02; recover from git history (main, or origin/main)
+_FORK_PATH = "alphaapollo/core/generation/verl/trainer/ppo/core_algos.py"
+try:
+    FORK_SRC = _git_show_path(_FORK_PATH)
+except FileNotFoundError as exc:  # neither main nor origin/main carries the fork baseline
+    pytest.skip(f"fork baseline unavailable: {exc}", allow_module_level=True)
 
-fork_grpo = _load_from_text(FORK_SRC, "main:alphaapollo/core/generation/verl/trainer/ppo/core_algos.py", "compute_grpo_outcome_advantage")
+fork_grpo = _load_from_text(FORK_SRC, _FORK_PATH, "compute_grpo_outcome_advantage")
 verl_grpo = _load_from_path(VERL, "compute_grpo_outcome_advantage")
 
 
