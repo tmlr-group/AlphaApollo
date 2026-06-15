@@ -126,12 +126,24 @@ def load_aime2024() -> list[ProblemSpec]:
     """
     specs: list[ProblemSpec] = []
     for record in _read_jsonl(_AIME_SNAPSHOT):
+        # A non-dict JSONL entry (bare scalar/array) yields empty fields and fails
+        # loud below; guard id extraction so it raises ValueError, not AttributeError.
+        record_id = record.get("id") if isinstance(record, dict) else None
         statement = _first_non_empty(record, _AIME_STATEMENT_KEYS)
         answer = _first_non_empty(record, _AIME_ANSWER_KEYS)
         if not statement:
-            raise ValueError(f"AIME record missing problem statement: {record.get('id')!r}")
+            raise ValueError(f"AIME record missing problem statement: {record_id!r}")
         if not answer:
-            raise ValueError(f"AIME record missing answer: {record.get('id')!r}")
+            raise ValueError(f"AIME record missing answer: {record_id!r}")
+        if not re.fullmatch(r"-?\d+", answer):
+            raise ValueError(
+                f"AIME answer not an integer: {answer!r} (id={record_id!r})"
+            )
+        ival = int(answer)
+        if not 0 <= ival <= 999:
+            raise ValueError(
+                f"AIME answer out of 0..999: {ival} (id={record_id!r})"
+            )
         specs.append(
             ProblemSpec(
                 problem_statement=statement,
@@ -155,14 +167,22 @@ def load_minif2f_lean4() -> list[ProblemSpec]:
     """
     specs: list[ProblemSpec] = []
     for record in _read_jsonl(_MINIF2F_SNAPSHOT):
+        # A non-dict JSONL entry (bare scalar/array) yields empty fields and fails
+        # loud below; guard id extraction so it raises ValueError, not AttributeError.
+        record_id = record.get("id") if isinstance(record, dict) else None
         statement = _first_non_empty(record, _MINIF2F_STATEMENT_KEYS)
         if not statement:
-            raise ValueError(f"miniF2F record missing formal statement: {record.get('id')!r}")
+            raise ValueError(f"miniF2F record missing formal statement: {record_id!r}")
         # Theorem name: prefer the parsed name from the Lean statement, fall back to id.
         match = _LEAN_THEOREM_RE.search(statement)
-        theorem_name = match.group(1) if match else _normalise_text(record.get("id"))
+        theorem_name = match.group(1) if match else _normalise_text(record_id)
         if not theorem_name:
-            raise ValueError(f"miniF2F record missing theorem name: {record.get('id')!r}")
+            raise ValueError(f"miniF2F record missing theorem name: {record_id!r}")
+        # Fallback id must be a valid Lean identifier (letters/digits/_, starts with letter).
+        if not match and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*", theorem_name):
+            raise ValueError(
+                f"miniF2F fallback theorem name is not a valid identifier: {theorem_name!r}"
+            )
         specs.append(
             ProblemSpec(
                 problem_statement=statement,

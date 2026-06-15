@@ -12,6 +12,8 @@ Covers:
   (e) test_standard_budget_mapping_frozen: OQ-2 — B maps onto frozen §3.8 fields only.
   (f) test_pull_live_matches_snapshot [network]: optional drift guard — re-pulls the
       pinned HF datasets and confirms the committed snapshot still matches (OQ-1).
+  (g) error-path tests: empty JSONL, missing field, non-dict entry, malformed answer.
+  (h) field-coverage tests: constraints, allowed_tools, verifier_config, assumptions.
 
 No GPU. Offline tests require NO network (read committed snapshots, XCUT-04).
 
@@ -22,10 +24,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from alphaapollo.schema.enums import Domain
+from alphaapollo.schema.enums import Domain, VerifierComposition
 from alphaapollo.schema.ingest import (
     _AIME_SNAPSHOT,
     _MINIF2F_SNAPSHOT,
@@ -183,6 +186,102 @@ def test_pull_live_matches_snapshot():
     mf = load_dataset("cat-searcher/minif2f-lean4", split="test", revision="70a1249ce240")
     live_mf_ids = [str(ex["id"]) for ex in mf.select(range(10))]
     assert live_mf_ids == _snapshot_ids(_MINIF2F_SNAPSHOT)
+
+
+# --- (g) error-path tests ----------------------------------------------------
+
+def test_load_aime2024_empty_jsonl():
+    """Empty snapshot returns an empty list — no crash."""
+    with patch("alphaapollo.schema.ingest._read_jsonl", return_value=[]):
+        specs = load_aime2024()
+    assert specs == []
+
+
+def test_load_aime2024_missing_statement():
+    """Record with no recognisable statement key raises ValueError (fail-loud)."""
+    bad_record = {"id": "bad-1", "answer": "42"}
+    with patch("alphaapollo.schema.ingest._read_jsonl", return_value=[bad_record]):
+        with pytest.raises(ValueError, match="missing problem statement"):
+            load_aime2024()
+
+
+def test_load_aime2024_missing_answer():
+    """Record with no recognisable answer key raises ValueError (fail-loud)."""
+    bad_record = {"id": "bad-2", "problem": "What is 1+1?"}
+    with patch("alphaapollo.schema.ingest._read_jsonl", return_value=[bad_record]):
+        with pytest.raises(ValueError, match="missing answer"):
+            load_aime2024()
+
+
+def test_load_aime2024_non_dict_entry():
+    """Non-dict entry in JSONL (e.g. a bare string) raises ValueError, not a silent skip."""
+    with patch("alphaapollo.schema.ingest._read_jsonl", return_value=["not a dict"]):
+        with pytest.raises(ValueError, match="missing problem statement"):
+            load_aime2024()
+
+
+def test_load_aime2024_malformed_answer_prose():
+    """Non-integer answer (prose blob) raises ValueError after validation (WR-04)."""
+    bad_record = {"id": "bad-3", "problem": "What is 1+1?", "answer": "204 (mod 1000)"}
+    with patch("alphaapollo.schema.ingest._read_jsonl", return_value=[bad_record]):
+        with pytest.raises(ValueError, match="not an integer"):
+            load_aime2024()
+
+
+def test_load_aime2024_malformed_answer_out_of_range():
+    """Answer outside 0..999 raises ValueError."""
+    for bad_answer in ("1000", "9999"):
+        bad_record = {"id": "bad-4", "problem": "What is 1+1?", "answer": bad_answer}
+        with patch("alphaapollo.schema.ingest._read_jsonl", return_value=[bad_record]):
+            with pytest.raises(ValueError, match="out of 0..999"):
+                load_aime2024()
+
+
+def test_load_aime2024_malformed_answer_negative():
+    """Negative answer raises ValueError (out of 0..999 range)."""
+    bad_record = {"id": "bad-5", "problem": "What is 1+1?", "answer": "-1"}
+    with patch("alphaapollo.schema.ingest._read_jsonl", return_value=[bad_record]):
+        with pytest.raises(ValueError, match="out of 0..999"):
+            load_aime2024()
+
+
+def test_load_aime2024_answer_boundary_values():
+    """Inclusive boundary values 0 and 999 are accepted (regression guard for off-by-one)."""
+    for boundary in ("0", "999"):
+        good_record = {"id": "boundary", "problem": "What is 1+1?", "answer": boundary}
+        with patch("alphaapollo.schema.ingest._read_jsonl", return_value=[good_record]):
+            specs = load_aime2024()
+            assert len(specs) == 1
+            assert specs[0].success_criteria == [f"final_answer == {boundary}"]
+
+
+def test_load_minif2f_missing_statement():
+    """miniF2F record with no recognisable statement key raises ValueError."""
+    bad_record = {"id": "bad-mf-1"}
+    with patch("alphaapollo.schema.ingest._read_jsonl", return_value=[bad_record]):
+        with pytest.raises(ValueError, match="missing formal statement"):
+            load_minif2f_lean4()
+
+
+# --- (h) ProblemSpec field coverage ------------------------------------------
+
+def test_aime_specs_field_coverage():
+    """constraints, allowed_tools, verifier_config, and assumptions are populated."""
+    specs = load_aime2024()
+    for s in specs:
+        assert s.constraints == ["final answer is an integer in 0..999"]
+        assert s.allowed_tools == ["python"]
+        assert s.verifier_config.composition is VerifierComposition.AND
+        assert s.assumptions == []
+
+
+def test_minif2f_specs_field_coverage():
+    """allowed_tools, verifier_config, and assumptions are populated for miniF2F."""
+    specs = load_minif2f_lean4()
+    for s in specs:
+        assert s.allowed_tools == ["lean4"]
+        assert s.verifier_config.composition is VerifierComposition.AND
+        assert s.assumptions == []
 
 
 if __name__ == "__main__":
