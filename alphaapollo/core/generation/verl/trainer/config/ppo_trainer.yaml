@@ -3,6 +3,7 @@ data:
   use_shm: False
   train_files: ~/data/rlhf/gsm8k/train.parquet
   val_files: ~/data/rlhf/gsm8k/test.parquet
+  oe_val_files: null  # OE-format parquet for OE pass@k validate loop (open-ended, no MCQ choices)
   prompt_key: prompt
   reward_fn_key: data_source
   max_prompt_length: 512
@@ -13,8 +14,9 @@ data:
   return_raw_chat: False
   return_full_prompt: False
   shuffle: True
-  filter_overlong_prompts: False # for large-scale dataset, filtering overlong prompts could be timeconsuming. You cat set the filter_overlong_prompts_workers to use multiprocessing to speed up.
+  filter_overlong_prompts: False # for large-scale dataset, filtering overlong prompts could be timeconsuming.
   filter_overlong_prompts_workers: 1
+  dataloader_num_workers: 0  # keep 0 to avoid os.fork() failures inside Ray workers
   truncation: error
   image_key: images
   video_key: videos
@@ -60,6 +62,7 @@ actor_rollout_ref:
     use_torch_compile: True # False to disable torch compile
     kl_loss_coef: 0.001 # for grpo
     kl_loss_type: low_var_kl # for grpo
+    doc_distill_micro_batch_size: 2  # Doc-Distill: teacher/student pairs per KL forward chunk
     ppo_epochs: 1
     shuffle: False
     ulysses_sequence_parallel_size: 1 # sp size
@@ -220,6 +223,14 @@ reward_model:
   use_dynamic_bsz: ${critic.use_dynamic_bsz}
   forward_max_token_len_per_gpu: ${critic.forward_max_token_len_per_gpu}
   reward_manager: episode
+  sft_weight: 0.0       # RLTF-SD: weight for SFT cross-entropy loss (used when reward_manager=rltf)
+  y1_rl_coef: 0.0       # RLTF-SD: RL coefficient for y1 turns (0 = no RL gradient on y1)
+  fm_weight: 0.0        # Tool-FM: weight for auxiliary CE loss on tool responses (0 = disabled)
+  fm_max_seq_len: 512   # Tool-FM: max sequence length for FM examples (x_t + y_t + c_t)
+  sd_weight: 0.0        # RLTF-SD: weight for per-step self-distillation loss (0 = disabled)
+  sd_max_seq_len: 4096  # RLTF-SD: max sequence length for SD examples (x_{k-1} + y_k)
+  doc_distill_weight: 0.0        # Doc-Distill: λ, weight of KL loss vs L_RL (0 = disabled)
+  doc_distill_max_seq_len: 4096  # Doc-Distill: max (prompt + response) token length per pair
   launch_reward_fn_async: False # custom reward function executed async on CPU, during log_prob
   sandbox_fusion:
     url: null # faas url to run code in cloud sandbox
@@ -266,6 +277,8 @@ trainer:
   resume_from_path: null
   val_before_train: True
   test_freq: -1
+  oe_freq: -1  # run OE pass@k eval every N steps; -1 disables
+  validate_log_path: null  # CSV path for validate metrics backup
   critic_warmup: 0
   default_hdfs_dir: null
   del_local_ckpt_after_load: False
@@ -300,6 +313,11 @@ env:
     search_url: "http://127.0.0.1:8000/retrieve" # also support multiple urls: ["http://127.0.0.1:8000/retrieve", "http://127.0.0.1:8001/retrieve"]
     topk: 3
     timeout: 60
+  search_r1:
+    log_requests: true
+    retrieval_service_url: "http://127.0.0.1:8000/retrieve"
+    topk: 3
+    timeout: 300
   informal_math:
     memory_type: simple
     log_requests: false
@@ -326,3 +344,34 @@ env:
   webshop:
     use_small: True
     human_goals: False
+  medical_training:
+    memory_type: simple
+    enable_med_search: True
+    enable_drug_kb: True
+    enable_guideline_search: True
+    enable_llm_judge: False
+    enable_local_verifier: False
+    rag_server_url: ""  # e.g. "http://localhost:8003" — when set, tools call RAG server over HTTP
+    med_search_index_path: data/medical/indexes/med_search
+    guideline_search_index_path: data/medical/indexes/guideline_search
+    drug_kb_path: data/medical/sample_drugbank.json
+    med_search_index_path_full: null
+    guideline_search_index_path_full: null
+    drug_kb_index_path_full: null
+    vllm:
+      host: localhost
+      port: 8000
+      model: null
+    verifier:
+      host: localhost
+      port: 8002
+  rltf:
+    domain: math
+    early_termination: True
+    enable_python_code: False
+    vllm:
+      host: localhost
+      port: 8001
+      model: null
+      critique_max_tokens: 512
+      critique_temperature: 0.0

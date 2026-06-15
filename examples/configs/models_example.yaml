@@ -1,0 +1,26 @@
+# Multi-Model Experiment Configuration
+# Usage:
+#   python run_multi_model_exp.py --config examples/configs/models_example.yaml
+#   python run_multi_model_exp.py --config examples/configs/models_example.yaml --eval-type oe
+#   python scatter_plot.py --exp-dir experiments/run-2026-03-24 --models-config examples/configs/models_example.yaml
+
+global:
+  n_samples: 64
+  temperature: 0.6
+  seed: 0
+  ks: [1, 8, 16, 32, 64]
+  dataset_path: data/MedXpertQA-Text/test.parquet
+  oe_base_config: examples/configs/test_medical_oe_passk.yaml
+  agentic_base_config: examples/configs/test_medical.yaml
+
+models:
+  - label: "Instruct Baseline"
+    path: checkpoints/instruct/
+
+  - label: "Standard RL step-500"
+    path: checkpoints/rl_step500/
+    overrides:
+      n_samples: 32  # quick sanity check with fewer samples
+
+  - label: "Med-Agent-R1"
+    path: checkpoints/med_agent_r1/

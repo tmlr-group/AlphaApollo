@@ -108,10 +108,16 @@ class InformalMathEvolvingMultiProcessEnv(gym.Env):
             print(f"out: {out}")
             raise Exception(f"Error in step: {e}, action: {action}")
 
-        info = out.get("metadata", [])
-        info = {"tool_infos": info}  # wrap as a dict for external access
+        metadata = out.get("metadata", [])
+        info = {"tool_infos": metadata}  # wrap as a dict for external access
         info["postprocessed_action"] = out.get("postprocessed_action")
         info["won"] = bool(done and reward > 0.0)
+        # Expose raw tool response for Tool-FM auxiliary loss construction.
+        _tool_calling = any(
+            ti.get("tool_calling", False) if isinstance(ti, dict) else False
+            for ti in (metadata if isinstance(metadata, list) else [metadata])
+        )
+        info["tool_response"] = obs if _tool_calling else ""
         return obs, reward, done, info
 
     def reset(self, kwargs: List[Dict]):

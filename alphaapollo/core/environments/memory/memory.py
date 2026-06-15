@@ -70,6 +70,7 @@ class SimpleMemory(BaseMemory):
         history_length: int,
         obs_key: str = "text_obs",
         action_key: str = "action",
+        max_obs_chars: int = 800,
     ) -> Tuple[List[str], List[int]]:
         """
         Fetch and format recent interaction history for each environment instance.
@@ -78,10 +79,12 @@ class SimpleMemory(BaseMemory):
                 Maximum number of past steps to retrieve per environment.
             obs_key (str, default="text_obs"):
                 The key name used to access the observation in stored records.
-                For example: "text_obs" or "Observation", depending on the environment.
             action_key (str, default="action"):
                 The key name used to access the action in stored records.
-                For example: "action" or "Action".
+            max_obs_chars (int, default=800):
+                Maximum characters to keep for each observation (tool response).
+                Truncates long RAG/guideline results to prevent prompt overflow.
+                800 chars ≈ 200 tokens, enough to convey key findings.
         Returns:
             memory_contexts : List[str]
                 A list of formatted action history strings for each environment.
@@ -100,6 +103,8 @@ class SimpleMemory(BaseMemory):
                 step_num = start_idx + j + 1
                 act = rec[action_key]
                 obs = rec[obs_key]
+                if max_obs_chars and obs and len(obs) > max_obs_chars:
+                    obs = obs[:max_obs_chars] + "...[truncated]"
                 lines.append(
                     f"[Action {step_num}: '{act}', Observation {step_num}: '{obs}']"
                 )
@@ -472,6 +477,123 @@ class EvolvingMemory(BaseMemory):
                 score = rec.get(self._sort_key) if self._sort_key else None
                 contexts.append(
                     f"[Action: '{act}', Observation: '{obs}', Score: '{score}']"
+                )
+
+            memory_contexts.append("\n".join(contexts))
+            valid_lengths.append(valid_len)
+
+        return memory_contexts, valid_lengths
+
+
+class ScoreRoundMemory(BaseMemory):
+    """
+    Cross-round solution memory ordered by score, then evolving round.
+
+    This is intended for continuous optimization tasks where the checker score is
+    the primary learning signal. Shorter summaries are only used as a final
+    tie-breaker, so a high-score solution cannot be displaced by a concise but
+    failed attempt.
+    """
+
+    def __init__(
+        self,
+        score_key: str = "score",
+        round_key: str = "round",
+        dedup_key: Optional[str] = None,
+    ):
+        self._data = None
+        self.keys = None
+        self.batch_size = 0
+        self._score_key = score_key
+        self._round_key = round_key
+        self._dedup_key = dedup_key
+
+    def __len__(self):
+        return len(self._data)
+
+    def __getitem__(self, idx):
+        return self._data[idx]
+
+    def reset(self, batch_size: int):
+        if self._data is not None:
+            self._data.clear()
+        self._data = [[] for _ in range(batch_size)]
+        self.batch_size = batch_size
+        self.keys = None
+
+    @staticmethod
+    def _coerce_float(value: Any, default: float = 0.0) -> float:
+        if isinstance(value, (int, float)):
+            return float(value)
+        return default
+
+    @staticmethod
+    def _coerce_int(value: Any, default: int = -1) -> int:
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            return int(value)
+        return default
+
+    def _sort_key(self, record: Dict[str, Any], action_key: str = "action") -> Tuple[float, int, int]:
+        score = self._coerce_float(record.get(self._score_key), 0.0)
+        round_idx = self._coerce_int(record.get(self._round_key), -1)
+        action_len = len(str(record.get(action_key, "")))
+        return (-score, -round_idx, action_len)
+
+    def store(self, record: Dict[str, List[Any]]):
+        if self.keys is None:
+            self.keys = [k for k in record.keys() if k != "meta_info"]
+        else:
+            missing = [k for k in self.keys if k not in record]
+            assert not missing, f"ScoreRoundMemory.store() missing required keys: {missing}; got {list(record.keys())}"
+
+        for env_idx in range(self.batch_size):
+            entry: Dict[str, Any] = {}
+            for k in self.keys:
+                val = record[k]
+                entry[k] = val[env_idx] if env_idx < len(val) else val[0]
+            if self._dedup_key and entry.get(self._dedup_key):
+                dedup_value = entry.get(self._dedup_key)
+                existing_idx = None
+                for idx, existing in enumerate(self._data[env_idx]):
+                    if existing.get(self._dedup_key) == dedup_value:
+                        existing_idx = idx
+                        break
+                if existing_idx is not None:
+                    current_key = self._sort_key(self._data[env_idx][existing_idx])
+                    new_key = self._sort_key(entry)
+                    if new_key < current_key:
+                        self._data[env_idx][existing_idx] = entry
+                    continue
+            self._data[env_idx].append(entry)
+
+    def fetch(
+        self,
+        history_length: int,
+        obs_key: str = "text_obs",
+        action_key: str = "action",
+    ) -> Tuple[List[str], List[int]]:
+        memory_contexts, valid_lengths = [], []
+
+        for env_idx in range(self.batch_size):
+            ordered = sorted(
+                self._data[env_idx],
+                key=lambda rec: self._sort_key(rec, action_key=action_key),
+            )[:history_length]
+            valid_len = len(ordered)
+
+            contexts = []
+            for rec in ordered:
+                act = rec[action_key]
+                obs = rec[obs_key]
+                score = rec.get(self._score_key)
+                round_idx = rec.get(self._round_key)
+                hash_text = ""
+                if self._dedup_key and rec.get(self._dedup_key):
+                    hash_text = f", CandidateHash: '{rec.get(self._dedup_key)}'"
+                contexts.append(
+                    f"[Round: '{round_idx}', Score: '{score}'{hash_text}, Action: '{act}', Observation: '{obs}']"
                 )
 
             memory_contexts.append("\n".join(contexts))

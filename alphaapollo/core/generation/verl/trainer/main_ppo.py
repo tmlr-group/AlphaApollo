@@ -60,6 +60,28 @@ class TaskRunner:
         from alphaapollo.core.environments import make_envs
         envs, val_envs = make_envs(config)
 
+        # Construct OE val envs with tools disabled (VALID-01: single-turn no-tool mode for OE pass@k)
+        # Only built if data.oe_val_files is configured — no crash when key is absent.
+        oe_val_envs = None
+        if config.data.get("oe_val_files", None):
+            from omegaconf import OmegaConf, open_dict
+            # Deep copy config to avoid mutating the shared config used by training envs
+            oe_config = OmegaConf.create(OmegaConf.to_container(config, resolve=True))
+            with open_dict(oe_config):
+                oe_config.env.max_steps = 1
+                if hasattr(oe_config.env, "history_length"):
+                    oe_config.env.history_length = 0
+                oe_config.env.medical_training.enable_med_search = False
+                oe_config.env.medical_training.enable_drug_kb = False
+                oe_config.env.medical_training.enable_guideline_search = False
+                if hasattr(oe_config.env, "seed"):
+                    oe_config.env.seed = oe_config.env.seed + 2000
+            # Build using the same make_envs path — returns (train_envs, val_envs) shaped envs.
+            # We only need the val_envs (no-tool variant).
+            _oe_envs_pair = make_envs(oe_config)
+            # make_envs returns (envs, val_envs); we want the val_envs member (second element)
+            oe_val_envs = _oe_envs_pair[1]
+
         # instantiate tokenizer
         from verl.utils import hf_processor, hf_tokenizer
 
@@ -136,13 +158,10 @@ class TaskRunner:
         if reward_manager_name == 'episode':
             from alphaapollo.core.reward_manager import EpisodeRewardManager
             reward_manager_cls = EpisodeRewardManager
+            reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=0, normalize_by_length=False)
+            val_reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=1, normalize_by_length=False)
         else:
-            raise NotImplementedError
-
-        reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=0, normalize_by_length=False)
-
-        # Note that we always use function-based RM for validation
-        val_reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=1, normalize_by_length=False)
+            raise NotImplementedError(f"Unknown reward_manager: {reward_manager_name}. For RLTF-FM pipeline use main_rltf_ppo instead.")
 
         resource_pool_manager = ResourcePoolManager(resource_pool_spec=resource_pool_spec, mapping=mapping)
 
@@ -175,6 +194,7 @@ class TaskRunner:
             traj_collector=traj_collector,
             envs=envs,
             val_envs=val_envs,
+            oe_val_envs=oe_val_envs,  # None when data.oe_val_files not set
         )
         trainer.init_workers()
         trainer.fit()

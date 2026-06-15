@@ -339,11 +339,39 @@ class TrajectoryCollector:
 
             batch_input.meta_info = gen_batch.meta_info
 
-            # pad to be divisible by dp_size
-            batch_input_padded, pad_size = pad_dataproto_to_divisor(batch_input, actor_rollout_wg.world_size)
-            batch_output_padded = actor_rollout_wg.generate_sequences(batch_input_padded)
-            # # unpad
-            batch_output = unpad_dataproto(batch_output_padded, pad_size=pad_size)
+            # Only call generate_sequences for environments that are still active.
+            # Done-env slots get zero-filled outputs; their data is discarded by
+            # gather_rollout_data via active_masks anyway.
+            active_idx_np = np.where(active_masks)[0]
+            n_active = len(active_idx_np)
+            if n_active < batch_size:
+                _active_t = torch.tensor(active_idx_np, dtype=torch.long)
+                # Slice DataProto to active rows only
+                _active_tensors = {k: v[_active_t] for k, v in batch_input.batch.items()}
+                _active_nt = {k: v[active_idx_np] for k, v in batch_input.non_tensor_batch.items()}
+                _active_input = DataProto.from_single_dict(data=_active_tensors, meta_info=batch_input.meta_info)
+                for _k, _v in _active_nt.items():
+                    _active_input.non_tensor_batch[_k] = _v
+                _active_padded, _pad_size = pad_dataproto_to_divisor(_active_input, actor_rollout_wg.world_size)
+                _active_out_padded = actor_rollout_wg.generate_sequences(_active_padded)
+                _active_out = unpad_dataproto(_active_out_padded, pad_size=_pad_size)
+                # Scatter active outputs back into full-size tensors (done slots = zeros)
+                _full_tensors = {}
+                for _k, _v in _active_out.batch.items():
+                    _full = torch.zeros(batch_size, *_v.shape[1:], dtype=_v.dtype, device=_v.device)
+                    _full[_active_t] = _v
+                    _full_tensors[_k] = _full
+                batch_output = DataProto.from_single_dict(data=_full_tensors, meta_info=_active_out.meta_info)
+                for _k, _v in _active_out.non_tensor_batch.items():
+                    _full_nt = (np.empty((batch_size, *_v.shape[1:]), dtype=object) if _v.dtype == object
+                                else np.zeros((batch_size, *_v.shape[1:]), dtype=_v.dtype))
+                    _full_nt[active_idx_np] = _v
+                    batch_output.non_tensor_batch[_k] = _full_nt
+            else:
+                # All envs still active (always true at step 0)
+                batch_input_padded, pad_size = pad_dataproto_to_divisor(batch_input, actor_rollout_wg.world_size)
+                batch_output_padded = actor_rollout_wg.generate_sequences(batch_input_padded)
+                batch_output = unpad_dataproto(batch_output_padded, pad_size=pad_size)
 
             batch.non_tensor_batch['uid'] = uid_batch
             batch.non_tensor_batch['traj_uid'] = traj_uid
@@ -367,6 +395,12 @@ class TrajectoryCollector:
             else:
                 batch.non_tensor_batch['is_action_valid'] = np.ones(batch_size, dtype=bool)
 
+            # Propagate turn_idx if present (used by RLTFRewardManager to distinguish y1/y2)
+            if 'turn_idx' in infos[0]:
+                batch.non_tensor_batch['turn_idx'] = np.array(
+                    [info.get('turn_idx', 0) for info in infos], dtype=np.int32
+                )
+
             '''
             if 'tool_calling' in infos[0]:
                 tool_callings[active_masks] += np.array([info['tool_calling'] for info in infos], dtype=np.float32)[active_masks]
@@ -387,6 +421,19 @@ class TrajectoryCollector:
                 tool_calling_values.append(1.0 if tool_calling else 0.0)
 
             tool_callings[active_masks] += np.array(tool_calling_values, dtype=np.float32)[active_masks]
+
+            # Store per-step tool_calling flag and tool_response for Tool-FM loss
+            batch.non_tensor_batch['tool_calling_flags'] = np.array(tool_calling_values, dtype=np.float32)
+            # Store step index for RLTF-SD first-turn baseline computation
+            batch.non_tensor_batch['step_idx'] = np.full(batch_size, _step, dtype=np.int32)
+            tool_response_values = []
+            for info in infos:
+                tr = ""
+                if isinstance(info, dict):
+                    tr = info.get("tool_response", "") or ""
+                tool_response_values.append(tr)
+            batch.non_tensor_batch['tool_response'] = np.array(tool_response_values, dtype=object)
+
             # Create reward tensor, only assign rewards for active environments
             # episode_rewards += torch_to_numpy(rewards) * torch_to_numpy(active_masks)
             episode_rewards[active_masks] += torch_to_numpy(rewards)[active_masks]

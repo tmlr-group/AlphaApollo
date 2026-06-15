@@ -121,3 +121,47 @@ def load_informal_math_data(file_path) -> list:
         problems.append(problem)
 
     return problems
+
+
+def load_perturbation_prediction_data(file_path) -> list:
+    """Load OpenProblems perturbation prediction problem rows.
+
+    The preprocessing step stores one row per benchmark configuration.  Large
+    matrices stay on disk as h5ad/csv files; env_kwargs contains validated
+    absolute paths and compact task metadata.
+    """
+    problems = []
+    df = pd.read_parquet(file_path)
+    logger.info(f"Loaded {len(df)} perturbation prediction examples from {file_path}")
+
+    for _, row in df.iterrows():
+        env_kwargs = row.get("env_kwargs", {})
+        if not isinstance(env_kwargs, dict) or not env_kwargs:
+            info = row.get("extra_info", {})
+            env_kwargs = info if isinstance(info, dict) else {}
+        assert env_kwargs, "env_kwargs is empty"
+
+        problem = {
+            "question": env_kwargs.get("question", ""),
+            "ground_truth": env_kwargs.get("ground_truth", ""),
+            "gt_traj": env_kwargs.get("gt_traj", ""),
+            "data_source": env_kwargs.get("data_source", "openproblems/perturbation_prediction"),
+            "data_dir": env_kwargs.get("data_dir", ""),
+            "train_h5ad": env_kwargs.get("train_h5ad", ""),
+            "test_h5ad": env_kwargs.get("test_h5ad", ""),
+            "id_map_csv": env_kwargs.get("id_map_csv", ""),
+            "dataset_summary_path": env_kwargs.get("dataset_summary_path", ""),
+            "output_dir": env_kwargs.get("output_dir", ""),
+            "target_layer": env_kwargs.get("target_layer", "clipped_sign_log10_pval"),
+            "prediction_layer": env_kwargs.get("prediction_layer", "prediction"),
+            "reward_metric": env_kwargs.get("reward_metric", "mean_rowwise_pearson"),
+            "require_obs_names": bool(env_kwargs.get("require_obs_names", True)),
+            "strict_finite": bool(env_kwargs.get("strict_finite", True)),
+            "use_debug": bool(env_kwargs.get("use_debug", False)),
+            "n_train_obs": int(env_kwargs.get("n_train_obs", 0) or 0),
+            "n_test_obs": int(env_kwargs.get("n_test_obs", 0) or 0),
+            "n_genes": int(env_kwargs.get("n_genes", 0) or 0),
+        }
+        problems.append(problem)
+
+    return problems

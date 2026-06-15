@@ -1,0 +1,13 @@
+{
+  "Warfarin": ["Coumadin", "warfarin", "coumadin", "Jantoven"],
+  "Acetaminophen": ["Paracetamol", "Tylenol", "APAP", "acetaminophen"],
+  "IgA Nephropathy": ["Berger's Disease", "IgA nephropathy", "IgA 肾病", "Berger disease"],
+  "Myocardial Infarction": ["Heart Attack", "MI", "AMI", "acute myocardial infarction"],
+  "Hypertension": ["High Blood Pressure", "HTN", "arterial hypertension"],
+  "Type 2 Diabetes Mellitus": ["T2DM", "Type 2 Diabetes", "T2 DM", "NIDDM"],
+  "Chronic Kidney Disease": ["CKD", "chronic renal failure", "chronic renal disease"],
+  "Atrial Fibrillation": ["AFib", "AF", "atrial fibrillation"],
+  "Deep Vein Thrombosis": ["DVT", "deep venous thrombosis"],
+  "Pulmonary Embolism": ["PE", "pulmonary thromboembolism"],
+  "Systemic Lupus Erythematosus": ["SLE", "lupus", "lupus erythematosus"]
+}

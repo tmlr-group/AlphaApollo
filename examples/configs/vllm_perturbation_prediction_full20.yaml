@@ -1,0 +1,38 @@
+base_config: vllm_perturbation_prediction.yaml
+
+run:
+  tag: perturbation_prediction_full50
+  dataset_name: perturbation_prediction
+  file_name: test.parquet
+  data_root: ./data
+  policy_env_num: 1
+  verifier_env_num: 0
+  test_times: 1
+
+env:
+  name: perturbation_prediction_evolving
+  group_n: 1
+  config:
+    perturbation_prediction_evolving:
+      evolving_round: 20
+      enable_verify: false
+      stage_policy: true
+      force_checker_for_candidates: true
+      python_code_timeout: 600
+      concurrency:
+        verifier_max_workers: 0
+        problem_max_workers: 0
+      nd_memory:
+        scored_history_length: 3
+      policy_env:
+        max_steps: 4
+        history_length: 4
+        memory_type: simple
+        enable_python_code: true
+        enable_checker: true
+      verifier_env:
+        max_steps: 0
+        history_length: 0
+        memory_type: simple
+        enable_python_code: true
+        enable_checker: true
