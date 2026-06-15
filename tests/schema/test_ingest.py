@@ -29,7 +29,7 @@ from alphaapollo.schema.enums import Domain
 from alphaapollo.schema.ingest import (
     _AIME_SNAPSHOT,
     _MINIF2F_SNAPSHOT,
-    _STANDARD_BUDGET,
+    _standard_budget,
     load_aime2024,
     load_minif2f_lean4,
     make_problem_session,
@@ -96,7 +96,7 @@ def test_make_problem_session_deterministic():
 
 # --- (e) OQ-2: standard Budget B mapped onto frozen §3.8 fields only ---------
 def test_standard_budget_mapping_frozen():
-    b = _STANDARD_BUDGET
+    b = _standard_budget()
     # "<=8 tool/verifier calls" half of B
     assert b.max_tool_calls == 8
     # "8 branches x 4k tokens" half carried in the flexible per_branch_caps dict
@@ -111,6 +111,58 @@ def test_standard_budget_mapping_frozen():
     }
 
 
+# --- (e2) IN-02 / IN-03 regressions (Issue #9) -------------------------------
+def test_standard_budget_is_a_fresh_factory():
+    """IN-02: the standard Budget B is a factory, not a shared mutable singleton.
+
+    RED before the fix (no ``_standard_budget``; a module-level ``_STANDARD_BUDGET``
+    instance is shared and mutable). GREEN after: each call returns a fresh,
+    non-aliased Budget, and the old singleton is gone.
+    """
+    from alphaapollo.schema import ingest
+
+    assert not hasattr(ingest, "_STANDARD_BUDGET"), (
+        "module-level mutable singleton must be removed (IN-02)"
+    )
+    a = ingest._standard_budget()
+    b = ingest._standard_budget()
+    assert a is not b  # distinct instances
+    assert a.per_branch_caps is not b.per_branch_caps  # dict not aliased
+    a_caps = dict(a.per_branch_caps)  # copy before mutation to avoid dirty state
+    a_caps["injected"] = True
+    assert "injected" not in b.per_branch_caps  # mutation cannot leak
+    # mapping itself unchanged (OQ-2 frozen §3.8 fields only)
+    assert b.max_tool_calls == 8
+    assert b.per_branch_caps == {"branch_count": 8, "max_tokens_per_branch": 4000}
+
+
+def test_make_problem_session_has_no_function_level_imports():
+    """IN-03: ``make_problem_session`` must not contain function-level imports.
+
+    RED before the fix (``import hashlib`` / ``from datetime import ...`` inside the
+    function body). GREEN after they are hoisted to the module top.
+    """
+    import ast
+    import inspect
+
+    from alphaapollo.schema import ingest
+
+    tree = ast.parse(inspect.getsource(ingest))
+    fn = next(
+        (
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "make_problem_session"
+        ),
+        None,
+    )
+    assert fn is not None, "make_problem_session not found in ingest module"
+    offending = [
+        n.lineno for n in ast.walk(fn) if isinstance(n, (ast.Import, ast.ImportFrom))
+    ]
+    assert offending == [], f"hoist imports out of make_problem_session (lines {offending})"
+
+
 # --- (f) optional live drift guard (skipped by default) ----------------------
 @pytest.mark.network
 def test_pull_live_matches_snapshot():
@@ -122,7 +174,7 @@ def test_pull_live_matches_snapshot():
     load_dataset = pytest.importorskip("datasets").load_dataset
 
     def _snapshot_ids(path: Path) -> list[str]:
-        return [json.loads(line)["id"] for line in path.read_text().splitlines() if line.strip()]
+        return [str(json.loads(line).get("id", "")) for line in path.read_text().splitlines() if line.strip()]
 
     aime = load_dataset("HuggingFaceH4/aime_2024", split="train", revision="2fe88a2f1091")
     live_aime_ids = [str(ex["id"]) for ex in aime]

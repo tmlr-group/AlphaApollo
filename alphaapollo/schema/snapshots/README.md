@@ -78,6 +78,6 @@ direct token-count or branch-count field. Adding one would mutate the frozen cro
 
 `per_branch_caps` is explicitly documented on the `Budget` model as the flexible carrier for
 exactly this branch/token shape. No top-level Budget field is added; the contract is unchanged
-(`git diff alphaapollo/schema/models.py` shows no Budget edit). This is the single
-`_STANDARD_BUDGET` attached to every ingested `ProblemSpec` (and matches the
+(`git diff alphaapollo/schema/models.py` shows no Budget edit). This is the
+`_standard_budget()` factory attached to every ingested `ProblemSpec` (and matches the
 `tests/schema/conftest.py` standard-budget builder).

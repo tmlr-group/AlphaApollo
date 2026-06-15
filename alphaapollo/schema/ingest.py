@@ -31,9 +31,11 @@ OQ-2 — standard Budget B mapping (FROZEN §3.8 fields, NO new field added):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -55,10 +57,17 @@ _MINIF2F_SNAPSHOT = _SNAPSHOT_DIR / "minif2f_lean4_10.jsonl"
 # --- Standard Budget B (OQ-2 mapping onto the frozen §3.8 fields ONLY) -------
 # "up to 8 branches x 4k tokens + <=8 tool/verifier calls" (ROADMAP). See the
 # module docstring for the full rationale. No new Budget field is introduced.
-_STANDARD_BUDGET = Budget(
-    max_tool_calls=8,
-    per_branch_caps={"branch_count": 8, "max_tokens_per_branch": 4000},
-)
+def _standard_budget() -> Budget:
+    """Return a fresh standard Budget B (OQ-2 mapping; frozen §3.8 fields only).
+
+    A factory rather than a module-level singleton, so no caller can alias or
+    mutate a shared instance (IN-02). Each ingested ``ProblemSpec`` gets its own
+    independent Budget.
+    """
+    return Budget(
+        max_tool_calls=8,
+        per_branch_caps={"branch_count": 8, "max_tokens_per_branch": 4000},
+    )
 
 # --- Field-normalisation keys (first-non-empty, prepare_rl_training_data.py) --
 _AIME_STATEMENT_KEYS = ("problem", "question", "prompt", "Problem", "statement")
@@ -129,7 +138,7 @@ def load_aime2024() -> list[ProblemSpec]:
                 domain=Domain.MATH,
                 constraints=["final answer is an integer in 0..999"],
                 allowed_tools=["python"],
-                budget=_STANDARD_BUDGET.model_copy(deep=True),
+                budget=_standard_budget(),
                 success_criteria=[f"final_answer == {answer}"],
                 verifier_config=VerifierGraphConfig(composition=VerifierComposition.AND),
             )
@@ -159,7 +168,7 @@ def load_minif2f_lean4() -> list[ProblemSpec]:
                 problem_statement=statement,
                 domain=Domain.FORMAL,
                 allowed_tools=["lean4"],
-                budget=_STANDARD_BUDGET.model_copy(deep=True),
+                budget=_standard_budget(),
                 success_criteria=[f"lean4 theorem {theorem_name} compiles with no sorry"],
                 verifier_config=VerifierGraphConfig(composition=VerifierComposition.AND),
             )
@@ -176,9 +185,6 @@ def make_problem_session(spec: ProblemSpec) -> ProblemSession:
     a stable hash of the statement so repeated calls on the same spec are
     deterministic (XCUT-04 replay-friendly), without depending on wall-clock state.
     """
-    import hashlib
-    from datetime import datetime, timezone
-
     digest = hashlib.sha256(spec.problem_statement.encode("utf-8")).hexdigest()[:16]
     return ProblemSession(
         id=f"session-{spec.domain.value}-{digest}",
