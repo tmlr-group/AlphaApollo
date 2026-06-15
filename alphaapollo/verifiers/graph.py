@@ -300,9 +300,9 @@ class VerifierGraph:
         is driven by ``config.composition`` (read from the frozen
         ``VerifierGraphConfig`` — composition + weights ONLY):
 
-          - ``AND``: PASS iff every trust-bearing (non-stub, trust>0) layer that ran
+          - ``AND``: PASS iff every applicable deterministic voting layer that ran
             passed AND at least one such layer ran.
-          - ``OR``: PASS iff any trust-bearing layer passed.
+          - ``OR``: PASS iff any applicable deterministic voting layer passed.
           - ``WEIGHTED``: PASS iff the weighted sum of per-layer scores (weighted by
             ``config.weights`` keyed by layer name) reaches the threshold
             (``weights["threshold"]`` if given, else 0.5 of the weighted mass).
@@ -337,31 +337,48 @@ class VerifierGraph:
         )
 
     @staticmethod
-    def _trust_bearing(results: list[VerifierResult]) -> list[VerifierResult]:
-        """The results from trust-bearing layers (trust>0 — exclude the no-trust stubs)."""
-        return [r for r in results if r.trust_level > 0]
+    def _is_inapplicable_abstention(result: VerifierResult) -> bool:
+        """True iff a domain-gated verifier explicitly abstained outside its domain."""
+        return result.verdict is Verdict.INCONCLUSIVE and "inapplicable" in result.details
+
+    @classmethod
+    def _aggregate_voters(cls, results: list[VerifierResult]) -> list[VerifierResult]:
+        """Applicable deterministic results that participate in aggregate voting.
+
+        ``WEAK`` is advisory (trust 1) and never votes in aggregate PASS/FAIL.
+        Domain-gated trust-bearing verifiers return ``INCONCLUSIVE`` with an
+        ``inapplicable`` detail outside their domain; those are abstentions, not
+        FAILs, and must not count in AND/OR/weighted composition.
+        """
+        return [
+            r
+            for r in results
+            if r.layer is not VerifierLayer.WEAK
+            and r.trust_level >= _SOLVE_TRUST_BAR
+            and not cls._is_inapplicable_abstention(r)
+        ]
 
     @classmethod
     def _aggregate_and(cls, results: list[VerifierResult]) -> Verdict:
-        """AND: PASS iff every trust-bearing layer that ran passed (and ≥1 ran)."""
-        trust_bearing = cls._trust_bearing(results)
-        if not trust_bearing:
+        """AND: PASS iff every aggregate voting layer that ran passed (and ≥1 ran)."""
+        voters = cls._aggregate_voters(results)
+        if not voters:
             return Verdict.INCONCLUSIVE
-        if all(r.verdict is Verdict.PASS for r in trust_bearing):
+        if all(r.verdict is Verdict.PASS for r in voters):
             return Verdict.PASS
         return Verdict.FAIL
 
     @classmethod
     def _aggregate_or(cls, results: list[VerifierResult]) -> Verdict:
-        """OR: PASS iff any trust-bearing layer passed."""
-        trust_bearing = cls._trust_bearing(results)
-        if not trust_bearing:
+        """OR: PASS iff any aggregate voting layer passed."""
+        voters = cls._aggregate_voters(results)
+        if not voters:
             return Verdict.INCONCLUSIVE
-        if any(r.verdict is Verdict.PASS for r in trust_bearing):
+        if any(r.verdict is Verdict.PASS for r in voters):
             return Verdict.PASS
-        # No pass; a definite fail if every trust-bearing layer failed, else
+        # No pass; a definite fail if every aggregate voting layer failed, else
         # inconclusive (e.g. only inconclusive results).
-        if all(r.verdict is Verdict.FAIL for r in trust_bearing):
+        if all(r.verdict is Verdict.FAIL for r in voters):
             return Verdict.FAIL
         return Verdict.INCONCLUSIVE
 
@@ -373,19 +390,21 @@ class VerifierGraph:
     ) -> Verdict:
         """WEIGHTED: PASS iff the weighted pass-mass reaches the threshold.
 
-        Each trust-bearing layer contributes ``weight[layer] * (1.0 if PASS else
-        0.0)``; the aggregate PASSes iff the accumulated pass-mass divided by the
-        total weight mass of layers that ran reaches the threshold
-        (``weights["threshold"]`` if provided, else 0.5). Deterministic and pure.
+        Each aggregate voting layer contributes ``weight[layer] * (1.0 if PASS else
+        0.0)``; advisory weak results and inapplicable domain-gated abstentions do
+        not count in the denominator. The aggregate PASSes iff the accumulated
+        pass-mass divided by the total weight mass of voting layers reaches the
+        threshold (``weights["threshold"]`` if provided, else 0.5). Deterministic
+        and pure.
         """
-        trust_bearing = cls._trust_bearing(results)
-        if not trust_bearing:
+        voters = cls._aggregate_voters(results)
+        if not voters:
             return Verdict.INCONCLUSIVE
 
         threshold = float(weights.get("threshold", 0.5))
         total_mass = 0.0
         pass_mass = 0.0
-        for r in trust_bearing:
+        for r in voters:
             weight = float(weights.get(r.layer.value, 1.0))
             total_mass += weight
             if r.verdict is Verdict.PASS:
