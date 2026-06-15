@@ -53,6 +53,16 @@ requires_docker = pytest.mark.skipif(
     reason="Docker daemon / SDK not available",
 )
 
+# fs_diff is computed via `git status`, so the fs_diff test needs a container image
+# that ships git AND exposes a git repo at /work. The image is INJECTED via this env
+# var (never hardcoded to a host-local image); the test skips when it is unset.
+_GIT_SANDBOX_IMAGE = os.environ.get("APOLLO_GIT_SANDBOX_IMAGE")
+
+requires_git_sandbox_image = pytest.mark.skipif(
+    not _GIT_SANDBOX_IMAGE,
+    reason="set APOLLO_GIT_SANDBOX_IMAGE to a docker image that ships git + a /work git repo",
+)
+
 
 # ---------------------------------------------------------------------------
 # Local-subprocess backend: dispatch + ToolCallRecord shape (EXEC-01)
@@ -314,6 +324,31 @@ def test_two_docker_backends_have_distinct_containers() -> None:
     finally:
         a.release()
         b.release()
+
+
+@pytest.mark.docker
+@requires_docker
+@requires_git_sandbox_image
+def test_docker_fs_diff_reports_created_file() -> None:
+    """DockerBackend maps a real git fs_diff onto ToolCallRecord.fs_diff (#29).
+
+    fs_diff is computed from `git status`, so this needs a git-equipped image with
+    a git repo at /work (injected via APOLLO_GIT_SANDBOX_IMAGE — never a hardcoded
+    host-local image). Creating an untracked file must surface it in
+    fs_diff['created'] — the asdict(FsDiff) mapping that no other test exercises.
+    Drop the fs_diff mapping in _envresult_to_record and this fails.
+    """
+    backend = SandboxManager().acquire(
+        kind="cli", image=_GIT_SANDBOX_IMAGE, workdir="/work"
+    )
+    try:
+        record = backend.exec("echo hello > apollo_fs_diff_probe.txt")
+        assert record.exit_code == 0
+        assert isinstance(record.fs_diff, dict)
+        created = record.fs_diff.get("created", [])
+        assert any(p.endswith("apollo_fs_diff_probe.txt") for p in created), record.fs_diff
+    finally:
+        backend.release()
 
 
 if __name__ == "__main__":  # pragma: no cover
