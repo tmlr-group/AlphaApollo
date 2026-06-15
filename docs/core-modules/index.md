@@ -15,7 +15,7 @@ AlphaApollo is organized around four core pillars:
 | [Agent System](./agent-system.md) | The environment-driven, multi-turn agentic reasoning loop | `alphaapollo/core/environments/` |
 | [Self-Evolution](./evolution.md) | Iterative policy-verifier self-improvement at inference time | `alphaapollo/core/generation/evolving/` |
 | [Dataset Pipeline](./dataset.md) | Data preprocessing scripts for all workflows | `alphaapollo/data_preprocess/` |
-| [Tools](./tools.md) | Extensible tool framework for code execution, verification, RAG, KEGG/KGML analysis, lightweight omics workflows, `alphaapollo.core.tools.bio` expanded biology evidence tools, `alphaapollo.core.tools.benchmarks` validation gates with `ALPHAAPOLLO_BENCHMARK_CASES`, `BenchmarkCase`, `BenchmarkCaseResult`, `BenchmarkRunReport`, `run_benchmark_case`, and `run_benchmark_suite`, and `alphaapollo.core.tools.agentic` orchestration with `decompose_biology_question`, `dispatch_specialists`, `synthesize_agentic_response`, `orchestrate_biology_question`, and `AgenticAuditTrail` | `alphaapollo/core/tools/` |
+| [Tools](./tools.md) | Extensible tool framework for code execution, verification, and RAG | `alphaapollo/core/tools/` |
 
 ## Architecture at a Glance
 
@@ -54,9 +54,3 @@ AlphaApollo is organized around four core pillars:
 - [Adding a New Tool](../contribution/new-tool.md) — Extend the tool framework
 - [Adding a New Environment](../contribution/new-environment.md) — Plug in a new domain
 - [Adding a New Algorithm](../contribution/new-algorithm.md) — Create a new workflow
-- [KEGG Query Engine](./tools.md#kegg-query-engine) — Phase 1 KEGG benchmark cases, live smoke checks, and package entry points
-- [KGML Graph Analysis](./tools.md#kgml-graph-analysis) — Phase 2 hub scoring, stable region/module tracing, and offline smoke coverage
-- [Single-Cell and Multi-Omics Pipeline](./tools.md#single-cell-and-multi-omics-pipeline) — Phase 3 `alphaapollo.core.tools.omics` preprocessing, DEG, enrichment, KGML-linked pathway activity, and `integrate_modalities` artifact serialization
-- [Agentic Biological Orchestration](./tools.md#agentic-biological-orchestration) — Phase 4 `alphaapollo.core.tools.agentic` planning, `dispatch_specialists`, `synthesize_agentic_response`, `orchestrate_biology_question`, and `AgenticAuditTrail` audit serialization
-- [Expanded Biology Tool Integrations](./tools.md#expanded-biology-tool-integrations) — Phase 5 `alphaapollo.core.tools.bio` public evidence APIs including `search_literature`, `lookup_expression_dataset`, `lookup_protein`, `lookup_target_disease_evidence`, `lookup_drug_evidence`, `expanded_biology_specialist_registry`, and `default_expanded_specialist_registry`
-- [Benchmarking and Validation](./tools.md#benchmarking-and-validation) — Phase 6 `alphaapollo.core.tools.benchmarks` public benchmark APIs including `ALPHAAPOLLO_BENCHMARK_CASES`, `BenchmarkCase`, `BenchmarkCaseResult`, `BenchmarkRunReport`, `run_benchmark_case`, and `run_benchmark_suite`

@@ -1,6 +1,0 @@
-ENTRY       hsa04110                  Pathway
-NAME        Cell cycle
-TYPE        Pathway
-GENE        7157  TP53; tumor protein p53
-            1026  CDK2; cyclin dependent kinase 2
-///

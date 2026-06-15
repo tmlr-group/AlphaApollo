@@ -1,5 +1,0 @@
-{
-  "human": {"hsa:7157": "K04451", "hsa:1956": "K04361"},
-  "mouse": {"mmu:22059": "K04451", "mmu:13649": "K04361"},
-  "warnings": ["fixture_proxy: rodent proxy boundaries are benchmark-reduced"]
-}

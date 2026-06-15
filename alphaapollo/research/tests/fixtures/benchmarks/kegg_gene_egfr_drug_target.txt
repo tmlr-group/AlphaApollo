@@ -1,8 +1,0 @@
-ENTRY       hsa:1956                  Gene
-SYMBOL      EGFR
-NAME        EGFR; epidermal growth factor receptor
-ORTHOLOGY   K04361  epidermal growth factor receptor
-PATHWAY     hsa05200  Pathways in cancer
-DRUG_TARGET D00067  hsa:1956  EGFR  inhibitor
-            PMID: gefitinib fixture evidence; activity_not_efficacy
-///

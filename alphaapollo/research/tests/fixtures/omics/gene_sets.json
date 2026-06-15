@@ -1,6 +1,0 @@
-{
-  "erythroid_markers": ["GATA1", "KLF1"],
-  "myeloid_markers": ["IRF8", "SPI1"],
-  "mixed_background": ["GATA1", "IRF8", "RPLP0"],
-  "housekeeping": ["RPLP0"]
-}

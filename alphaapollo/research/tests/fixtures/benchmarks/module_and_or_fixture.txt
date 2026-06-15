@@ -1,2 +1,0 @@
-M00001 K00001+K00002 (K00003,K00004)
-Notes: plus means AND completeness; comma inside parentheses means OR alternative support.

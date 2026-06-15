@@ -38,7 +38,6 @@ install_requires = [
     "multiprocess==0.70.16",
     "numpy",
     "pandas",
-    "networkx",
     "peft==0.15.2",
     "psutil",
     "pyarrow>=19.0.0",

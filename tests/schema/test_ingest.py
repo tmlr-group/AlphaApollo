@@ -161,7 +161,7 @@ def test_load_aime2024_missing_answer():
 def test_load_aime2024_non_dict_entry():
     """Non-dict entry in JSONL (e.g. a bare string) raises ValueError, not a silent skip."""
     with patch("alphaapollo.schema.ingest._read_jsonl", return_value=["not a dict"]):
-        with pytest.raises(ValueError, match="not a dict"):
+        with pytest.raises(ValueError, match="missing problem statement"):
             load_aime2024()
 
 

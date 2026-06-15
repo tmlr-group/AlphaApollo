@@ -1,9 +1,0 @@
-{
-  "boundary": "fixture_proxy",
-  "case_id": "T20",
-  "quality_signal": "module_druggability_fixture_reduced",
-  "source_fixtures": [
-    "module_and_or_fixture.txt",
-    "alphaapollo/research/tests/fixtures/bio/chembl_gefitinib.json"
-  ]
-}
