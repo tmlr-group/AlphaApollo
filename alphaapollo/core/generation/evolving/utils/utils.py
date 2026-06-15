@@ -254,23 +254,15 @@ def load_run_configuration(config_path: Optional[str]):
     env_config_raw = env_cfg["config"]
     env_config = OmegaConf.create(env_config_raw)
 
-    # Environment name drives which config sub-tree to read (perturbation vs math).
-    env_name = env_cfg.get("name", "informal_math_evolving")
-
-    def _select_int(key: str, default: int) -> int:
-        value = OmegaConf.select(env_config, f"{env_name}.{key}")
-        return int(value) if value is not None else int(default)
-
-    # Single source of truth for verify — default to False when key absent (None is not bool-safe).
-    _enable_verify_raw = OmegaConf.select(env_config, f"{env_name}.enable_verify")
-    enable_verify = bool(_enable_verify_raw) if _enable_verify_raw is not None else False
+    # Single source of truth for verify
+    enable_verify = bool(OmegaConf.select(env_config, "informal_math_evolving.enable_verify"))
     # Policy role parameters
-    policy_env_max_steps = _select_int("policy_env.max_steps", 4)
-    verifier_env_max_steps = _select_int("verifier_env.max_steps", 0)
-    policy_env_history_length = _select_int("policy_env.history_length", 4)
-    verifier_env_history_length = _select_int("verifier_env.history_length", 0)
-    # Falls back to a default when scored_history_length is not set in config.
-    scored_history_length = _select_int("nd_memory.scored_history_length", 3)
+    policy_env_max_steps = int(OmegaConf.select(env_config, "informal_math_evolving.policy_env.max_steps"))
+    verifier_env_max_steps = int(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.max_steps"))
+    policy_env_history_length = int(OmegaConf.select(env_config, "informal_math_evolving.policy_env.history_length"))
+    verifier_env_history_length = int(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.history_length"))
+    # BUG: Here will raise error if scored_history_length is not set in config
+    scored_history_length = int(OmegaConf.select(env_config, "informal_math_evolving.nd_memory.scored_history_length"))
 
     # Model configs
     policy_model_cfg = copy.deepcopy(cfg["policy_model_cfg"])
@@ -279,6 +271,7 @@ def load_run_configuration(config_path: Optional[str]):
     policy_env_num = int(run_cfg.get("policy_env_num", 1))
     verifier_env_num = int(run_cfg.get("verifier_env_num", 1))
     test_times = int(run_cfg.get("test_times", 1))
+    env_name = env_cfg.get("name", "informal_math_evolving")
     group_n = int(env_cfg.get("group_n", 1))
     branches_cfg = cfg.get("branches", None)
     if branches_cfg is None:

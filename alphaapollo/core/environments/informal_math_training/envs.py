@@ -95,17 +95,10 @@ class InformalMathTrainingMultiProcessEnv(gym.Env):
         reward = out["reward"]
         done = out["done"]
 
-        metadata = out.get("metadata", [])
-        info = {"tool_infos": metadata}  # wrap as a dict for external access
+        info = out.get("metadata", [])
+        info = {"tool_infos": info}  # wrap as a dict for external access
         info["postprocessed_action"] = out.get("postprocessed_action")
         info["won"] = bool(done and reward > 0.0)
-        # Expose raw tool response for Tool-FM auxiliary loss construction.
-        # `obs` is the tool response text on tool-call steps; empty otherwise.
-        _tool_calling = any(
-            ti.get("tool_calling", False) if isinstance(ti, dict) else False
-            for ti in (metadata if isinstance(metadata, list) else [metadata])
-        )
-        info["tool_response"] = obs if _tool_calling else ""
         return obs, reward, done, info
 
     def reset(self, kwargs: List[Dict]):

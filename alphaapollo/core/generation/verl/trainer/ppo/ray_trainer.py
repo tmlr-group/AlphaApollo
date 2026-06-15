@@ -18,7 +18,6 @@ FSDP PPO Trainer with Ray-based single controller.
 This trainer supports model-agonistic model initialization with huggingface
 """
 
-import csv
 import json
 import os
 import uuid
@@ -63,7 +62,6 @@ from verl.utils.tracking import ValidationGenerationsLogger
 from verl.workers.rollout.async_server import AsyncLLMServerManager
 
 from alphaapollo.core.multi_turn_rollout import TrajectoryCollector, adjust_batch
-from alphaapollo.eval._metrics import compute_pass_at_k
 
 WorkerType = Type[Worker]
 
@@ -368,28 +366,6 @@ def _timer(name: str, timing_raw: Dict[str, float]):
     timing_raw[name] += timer.last
 
 
-def _append_validate_csv(config, global_step: int, metrics: dict) -> None:
-    """Append one metrics row to the CSV backup log. Resume-safe (appends, never overwrites).
-
-    Args:
-        config: OmegaConf DictConfig with trainer.validate_log_path key.
-        global_step: Current training step — written as first column.
-        metrics: Dict of metric name -> float value.
-    """
-    log_path = config.trainer.get("validate_log_path", None)
-    if not log_path:
-        return
-    os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
-    file_exists = os.path.isfile(log_path)
-    row = {"global_step": global_step, **metrics}
-    fieldnames = ["global_step"] + sorted(metrics.keys())
-    with open(log_path, mode="a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
-        if not file_exists:
-            writer.writeheader()
-        writer.writerow(row)
-
-
 class RayPPOTrainer:
     """
     Note that this trainer runs on the driver process on a single CPU/GPU node.
@@ -415,7 +391,6 @@ class RayPPOTrainer:
         traj_collector: TrajectoryCollector = None,
         envs=None,
         val_envs=None,
-        oe_val_envs=None,
     ):
         """Initialize distributed PPO trainer with Ray backend."""
 
@@ -426,7 +401,6 @@ class RayPPOTrainer:
         self.val_reward_fn = val_reward_fn
         self.envs = envs
         self.val_envs = val_envs
-        self.oe_val_envs = oe_val_envs
         self.traj_collector = traj_collector
 
         self.hybrid_engine = config.actor_rollout_ref.hybrid_engine
@@ -625,21 +599,6 @@ class RayPPOTrainer:
 
         assert len(self.train_dataloader) >= 1, "Train dataloader is empty!"
         assert len(self.val_dataloader) >= 1, "Validation dataloader is empty!"
-
-        # OE validate dataloader (VALID-01): separate from val_dataloader, single-turn no-tool eval
-        oe_val_files = self.config.data.get("oe_val_files", None)
-        if oe_val_files:
-            oe_val_dataset = create_rl_dataset(oe_val_files, self.config.data, self.tokenizer, self.processor)
-            self.oe_val_dataloader = StatefulDataLoader(
-                dataset=oe_val_dataset,
-                batch_size=self.config.data.val_batch_size,
-                num_workers=self.config.data.get("dataloader_num_workers", 8),
-                shuffle=False,
-                drop_last=False,
-                collate_fn=collate_fn,
-            )
-        else:
-            self.oe_val_dataloader = None
 
         print(f"Size of train dataloader: {len(self.train_dataloader)}, Size of val dataloader: {len(self.val_dataloader)}")
 
@@ -850,73 +809,6 @@ class RayPPOTrainer:
 
         return metric_dict
 
-    def _validate_oe(self):
-        """Run OE pass@k eval using tools-disabled env (single-turn, no-tool mode).
-
-        Uses n=4 repeats per question (D-09). Computes pass@1 and pass@4.
-
-        Returns:
-            dict with keys "oe/pass_at_1" and "oe/pass_at_4", or {} if not configured.
-        """
-        if self.oe_val_dataloader is None:
-            return {}
-
-        reward_per_question = []  # list of tensors, shape (n_questions_in_batch, 4)
-
-        for test_data in self.oe_val_dataloader:
-            test_batch = DataProto.from_single_dict(test_data)
-            n_questions_in_batch = len(test_batch)
-            # repeat_times=4: each question sampled 4 times (n=4 per D-09 in CONTEXT.md)
-            test_batch = test_batch.repeat(repeat_times=4, interleave=True)
-
-            # only do OE eval on rule-based reward model
-            if self.config.reward_model.enable and test_batch[0].non_tensor_batch["reward_model"]["style"] == "model":
-                return {}
-
-            batch_keys_to_pop = ["input_ids", "attention_mask", "position_ids"]
-            non_tensor_batch_keys_to_pop = ["raw_prompt_ids", "data_source"]
-            if "multi_modal_data" in test_batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("multi_modal_data")
-            if "raw_prompt" in test_batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("raw_prompt")
-            if "tools_kwargs" in test_batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("tools_kwargs")
-            if "env_kwargs" in test_batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("env_kwargs")
-            test_gen_batch = test_batch.pop(
-                batch_keys=batch_keys_to_pop,
-                non_tensor_batch_keys=non_tensor_batch_keys_to_pop,
-            )
-
-            test_gen_batch.meta_info = {
-                "eos_token_id": self.tokenizer.eos_token_id,
-                "pad_token_id": self.tokenizer.pad_token_id,
-                "recompute_log_prob": False,
-                "do_sample": self.config.actor_rollout_ref.rollout.val_kwargs.do_sample,
-                "validate": True,
-            }
-
-            # Use oe_val_envs (tools-disabled, single-turn mode)
-            test_output_gen_batch = self.traj_collector.multi_turn_loop(
-                gen_batch=test_gen_batch,
-                actor_rollout_wg=self.actor_rollout_wg,
-                envs=self.oe_val_envs,
-                is_train=False,
-            )
-            del test_batch
-            test_batch = test_output_gen_batch
-
-            result = self.val_reward_fn(test_batch, return_dict=True)
-            reward_tensor = result["reward_tensor"].sum(-1).cpu()  # shape: (n_questions_in_batch * 4,)
-            # Reshape to (n_questions_in_batch, 4) for pass@k computation
-            reward_tensor = reward_tensor.view(n_questions_in_batch, 4)
-            reward_per_question.append(reward_tensor)
-
-        all_rewards = torch.cat(reward_per_question, dim=0)  # shape: (total_questions, 4)
-        sample_correct = (all_rewards > 0).float().numpy()   # shape: (total_questions, 4)
-        pass_at_k = compute_pass_at_k(sample_correct, ks=[1, 4])
-        return {"oe/pass_at_1": pass_at_k["1"], "oe/pass_at_4": pass_at_k["4"]}
-
     def init_workers(self):
         """Initialize distributed training workers using Ray backend.
 
@@ -1124,13 +1016,6 @@ class RayPPOTrainer:
         if self.val_reward_fn is not None and self.config.trainer.get("val_before_train", True):
             val_metrics = self._validate()
             assert val_metrics, f"{val_metrics=}"
-            # Also run OE eval if configured (required for val_only=True to produce OE metrics, D-14)
-            oe_freq = self.config.trainer.get("oe_freq", -1)
-            if self.oe_val_dataloader is not None and oe_freq > 0:
-                oe_metrics = self._validate_oe()
-                val_metrics.update(oe_metrics)
-            # Write CSV backup for initial validate pass (VALID-03)
-            _append_validate_csv(self.config, self.global_steps, val_metrics)
             pprint(f"Initial validation metrics: {val_metrics}")
             logger.log(data=val_metrics, step=self.global_steps)
             if self.config.trainer.get("val_only", False):
@@ -1357,30 +1242,13 @@ class RayPPOTrainer:
                                 dump_path=rollout_data_dir,
                             )
 
-                    # ---- validate section ----
-                    _csv_val_metrics: dict = {}
-
-                    # Agentic validate (existing test_freq logic, unchanged)
+                    # validate
                     if self.val_reward_fn is not None and self.config.trainer.test_freq > 0 and (is_last_step or self.global_steps % self.config.trainer.test_freq == 0):
                         with _timer("testing", timing_raw):
                             val_metrics: dict = self._validate()
                             if is_last_step:
                                 last_val_metrics = val_metrics
                         metrics.update(val_metrics)
-                        _csv_val_metrics.update(val_metrics)
-
-                    # OE pass@k validate (VALID-01: separate oe_freq key, independent of test_freq)
-                    oe_freq = self.config.trainer.get("oe_freq", -1)
-                    if self.oe_val_dataloader is not None and oe_freq > 0 and (is_last_step or self.global_steps % oe_freq == 0):
-                        with _timer("testing_oe", timing_raw):
-                            oe_metrics: dict = self._validate_oe()
-                        metrics.update(oe_metrics)
-                        _csv_val_metrics.update(oe_metrics)
-
-                    # CSV backup (VALID-03): write if any validate metrics collected this step
-                    if _csv_val_metrics:
-                        _append_validate_csv(self.config, self.global_steps, _csv_val_metrics)
-                    # ---- end validate section ----
 
                     if self.config.trainer.save_freq > 0 and (is_last_step or self.global_steps % self.config.trainer.save_freq == 0):
                         with _timer("save_checkpoint", timing_raw):

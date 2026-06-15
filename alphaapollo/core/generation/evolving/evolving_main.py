@@ -31,7 +31,6 @@ from omegaconf import OmegaConf
 project_root = Path(__file__).resolve().parents[4]
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
-import json
 
 # Optional scalar RM hook (Q2). Imported lazily inside main() because Ray
 # actor creation has side effects.
@@ -41,23 +40,15 @@ except Exception:  # pragma: no cover
     combine_score = None
     normalize_rm_score = None
 
-from alphaapollo.core.environments.env_manager import (
-    InformalMathEvolvingEnvironmentManager,
-    PerturbationPredictionEvolvingEnvironmentManager,
-)
+from alphaapollo.core.environments.env_manager import InformalMathEvolvingEnvironmentManager
 from alphaapollo.core.environments.prompts.informal_math_evolving import (
     INFORMAL_MATH_TEMPLATE_WITH_HIS_FORCE_ANSWER,
     INFORMAL_MATH_TEMPLATE_WITH_PREVIOUS_SOLUTIONS_AND_HIS_FORCE_ANSWER,
     VERIFIER_AGENT_TEMPLATE_WITH_HIS_FORCE_REPORT,
     VERIFIER_REPORT_AGGREGATION_TEMPLATE,
     SUMMARIZER_TEMPLATE)
-from alphaapollo.core.environments.prompts import informal_math_evolving as math_prompts
-from alphaapollo.core.environments.prompts import perturbation_prediction_evolving as perturbation_prompts
 from alphaapollo.core.generation.evolving.utils.agent import Agent
-from alphaapollo.core.generation.evolving.utils.dataset_loader import (
-    load_informal_math_data,
-    load_perturbation_prediction_data,
-)
+from alphaapollo.core.generation.evolving.utils.dataset_loader import load_informal_math_data
 from alphaapollo.core.generation.evolving.utils.utils import (collect_tool_events,
                                            configure_color_logging,
                                            has_tag_block,
@@ -65,22 +56,13 @@ from alphaapollo.core.generation.evolving.utils.utils import (collect_tool_event
                                            save_problem_outputs,
                                            snapshot_memory)
 from verl.utils.reward_score.math import compute_score, last_boxed_only_string, remove_boxed
-from alphaapollo.core.environments.memory import NDimensionalMemory, ScoreRoundMemory
+from alphaapollo.core.environments.memory import NDimensionalMemory
 
 log = logging.getLogger(__name__)
 
 
 TAG_PATTERN_CACHE = {}
 DEFAULT_CFG_PATH = Path(project_root) / "configs" / "vllm_informal_math.yaml"
-
-
-def get_prompt_module(env_name: str):
-    if env_name == "perturbation_prediction_evolving":
-        return perturbation_prompts
-    if env_name == "informal_math_evolving":
-        return math_prompts
-    raise ValueError(f"Unsupported environment name: {env_name}")
-
 
 # --------- Helper functions for verifier ---------
 
@@ -231,244 +213,13 @@ def aggregate_verifier_judgments(verifier_actions, aggregator_config=None, quest
     
 # ----------------------------------------------------
 
-# --------- Perturbation prediction helper functions ---------
-
-def extract_checker_result(info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    if not isinstance(info, dict):
-        return None
-    if isinstance(info.get("checker_result"), dict):
-        return info["checker_result"]
-    tool_infos = info.get("tool_infos")
-    if isinstance(tool_infos, dict) and isinstance(tool_infos.get("checker_result"), dict):
-        return tool_infos["checker_result"]
-    if isinstance(tool_infos, list):
-        for item in tool_infos:
-            if isinstance(item, dict) and isinstance(item.get("checker_result"), dict):
-                return item["checker_result"]
-    return None
-
-
-def get_perturbation_checker_judgment(correctness: Dict[str, Any]) -> Tuple[int, float, Optional[Dict[str, Any]]]:
-    checker_result = correctness.get("checker_result")
-    if not isinstance(checker_result, dict):
-        return 0, 0.0, None
-    valid = bool(checker_result.get("valid", False))
-    score_raw = checker_result.get("score", 0.0)
-    score = float(score_raw) if isinstance(score_raw, (int, float)) else 0.0
-    return (1 if valid else 0), score, checker_result
-
-
-def extract_perturbation_checker_candidates(tool_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    candidates = []
-    for event in tool_events or []:
-        payloads = event.get("tool_payloads")
-        if not isinstance(payloads, list) or not payloads:
-            payloads = [event.get("tool_payload")]
-        for payload in payloads:
-            if not isinstance(payload, dict):
-                continue
-            checker_result = payload.get("checker_result")
-            if not isinstance(checker_result, dict):
-                if {"valid", "score", "prediction_file"}.issubset(payload.keys()):
-                    checker_result = payload
-                else:
-                    continue
-            score_raw = checker_result.get("score", 0.0)
-            score = float(score_raw) if isinstance(score_raw, (int, float)) else 0.0
-            candidates.append({
-                "source": event.get("tool_name", "tool"),
-                "tool_input": event.get("tool_input"),
-                "prediction_file": checker_result.get("prediction_file") or payload.get("prediction_file"),
-                "method_name": payload.get("method_name") or payload.get("tool_name") or event.get("tool_name", "candidate"),
-                "valid": bool(checker_result.get("valid", False)),
-                "score": score,
-                "checker_result": checker_result,
-            })
-    return candidates
-
-
-def perturbation_candidate_from_info(
-    info: Dict[str, Any],
-    *,
-    source: str,
-    evolving_round: int,
-    step: Any,
-) -> Optional[Dict[str, Any]]:
-    if not isinstance(info, dict):
-        return None
-    candidate = info.get("best_checked_candidate")
-    if isinstance(candidate, dict):
-        candidate = copy.deepcopy(candidate)
-    else:
-        checker_result = extract_checker_result(info)
-        if not isinstance(checker_result, dict):
-            return None
-        tool_info = None
-        tool_infos = info.get("tool_infos")
-        if isinstance(tool_infos, dict):
-            tool_entries = [tool_infos]
-        elif isinstance(tool_infos, list):
-            tool_entries = tool_infos
-        else:
-            tool_entries = []
-        for item in tool_entries:
-            if isinstance(item, dict) and isinstance(item.get("checker_result"), dict):
-                tool_info = item
-                break
-        result_payload = tool_info.get("result") if isinstance(tool_info, dict) else {}
-        if not isinstance(result_payload, dict):
-            result_payload = {}
-        score_raw = checker_result.get("score", 0.0)
-        score = float(score_raw) if isinstance(score_raw, (int, float)) else 0.0
-        candidate = {
-            "source": source,
-            "tool_input": tool_info.get("tool_input") if isinstance(tool_info, dict) else None,
-            "prediction_file": checker_result.get("prediction_file") or result_payload.get("prediction_file"),
-            "method_name": (
-                result_payload.get("method_name")
-                or (tool_info.get("tool_name") if isinstance(tool_info, dict) else None)
-                or source
-            ),
-            "valid": bool(checker_result.get("valid", False)),
-            "score": score,
-            "checker_result": checker_result,
-        }
-    candidate["round"] = evolving_round
-    candidate["step"] = step
-    return candidate
-
-
-def choose_best_perturbation_candidate(
-    current: Optional[Dict[str, Any]],
-    candidate: Optional[Dict[str, Any]],
-) -> Optional[Dict[str, Any]]:
-    if candidate is None:
-        return current
-    if current is None:
-        return candidate
-    current_valid = bool(current.get("valid", False))
-    candidate_valid = bool(candidate.get("valid", False))
-    if candidate_valid != current_valid:
-        return candidate if candidate_valid else current
-    return candidate if float(candidate.get("score", 0.0) or 0.0) > float(current.get("score", 0.0) or 0.0) else current
-
-
-def build_perturbation_answer_from_candidate(candidate: Dict[str, Any]) -> str:
-    answer = {
-        "prediction_file": candidate.get("prediction_file"),
-        "method_name": candidate.get("method_name") or candidate.get("source") or "candidate",
-        "notes": (
-            "Selected by deterministic checker score within AlphaApollo evolution. "
-            f"score={candidate.get('score')}, valid={candidate.get('valid')}."
-        ),
-        "next_round_suggestion": "Mutate alpha, feature set, or ensemble weighting instead of repeating this exact candidate.",
-    }
-    return "<answer>" + json.dumps(answer, ensure_ascii=False) + "</answer>"
-
-
-def _extract_perturbation_params(tool_input: Any) -> Dict[str, Any]:
-    if not isinstance(tool_input, str) or not tool_input:
-        return {}
-    try:
-        payload = json.loads(tool_input)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    if not isinstance(payload, dict):
-        return {}
-    for nested_key in ("arguments", "parameters", "args"):
-        nested = payload.get(nested_key)
-        if isinstance(nested, dict):
-            payload = nested
-            break
-    keep = ("model_type", "method", "alpha", "features", "split_by")
-    return {k: payload[k] for k in keep if k in payload}
-
-
-def _synthesize_method_label(method_name: str, params: Dict[str, Any]) -> str:
-    if method_name and method_name not in {"tool", "selected_candidate", "candidate"}:
-        return method_name
-    bits = []
-    model_kind = params.get("model_type") or params.get("method")
-    if model_kind:
-        bits.append(str(model_kind))
-    if "alpha" in params:
-        bits.append(f"alpha{params['alpha']}")
-    feats = params.get("features")
-    if isinstance(feats, list) and feats:
-        bits.append("feats=" + "+".join(map(str, feats)))
-    return "_".join(bits) if bits else (method_name or "selected_candidate")
-
-
-def build_perturbation_memory_observation(verifier_report: str, correctness: Dict[str, Any]) -> str:
-    checker = correctness.get("checker_result") or {}
-    candidate = correctness.get("candidate_selection") or {}
-    metrics = checker.get("metrics") if isinstance(checker.get("metrics"), dict) else {}
-    params = _extract_perturbation_params(candidate.get("tool_input"))
-    method_name = _synthesize_method_label(candidate.get("method_name") or "", params)
-    score = float(checker.get("score") or 0.0)
-    valid = bool(checker.get("valid"))
-    lines = ["Experiment result:"]
-    lines.append(f"- method: {method_name}")
-    if params:
-        lines.append(f"- params: model_type={params.get('model_type','?')}, "
-                     f"alpha={params.get('alpha','?')}, "
-                     f"features={params.get('features','?')}")
-    else:
-        lines.append("- params: unknown (python_code or fallback)")
-    lines.append(f"- valid={valid}, score={score:.4f}")
-    if valid and score > 0:
-        lines.append(f"- pearson={metrics.get('mean_rowwise_pearson','?')}, "
-                     f"cosine={metrics.get('mean_rowwise_cosine','?')}, "
-                     f"rmse={metrics.get('mean_rowwise_rmse','?')}")
-        if score >= 0.20:
-            lines.append("- verdict: GOOD. Keep this as baseline, try to beat it.")
-        else:
-            lines.append("- verdict: WEAK. Try a fundamentally different method next round.")
-    else:
-        violations = checker.get("violations") or []
-        if violations:
-            lines.append(f"- failure: {violations[0]}")
-        lines.append("- verdict: FAILED. Do not repeat this exact approach.")
-    if verifier_report:
-        lines.append(f"- verifier: {verifier_report[:500]}")
-    return "\n".join(lines)
-
-
-def build_perturbation_memory_action(correctness: Dict[str, Any]) -> str:
-    candidate = correctness.get("candidate_selection") or {}
-    checker = correctness.get("checker_result") or {}
-    params = _extract_perturbation_params(candidate.get("tool_input"))
-    method_name = _synthesize_method_label(candidate.get("method_name") or "", params)
-    score = float(checker.get("score") or candidate.get("score") or 0.0)
-    prediction_file = checker.get("prediction_file") or candidate.get("prediction_file") or ""
-    valid = bool(checker.get("valid") or candidate.get("valid"))
-    source = candidate.get("source") or ""
-    lines = [
-        f"method_name={method_name}; score={score:.4f}; valid={valid}",
-        f"prediction_file={prediction_file}",
-    ]
-    if params:
-        lines.append(f"params_used: model_type={params.get('model_type', '?')}, "
-                     f"alpha={params.get('alpha', '?')}, "
-                     f"features={params.get('features', '?')}")
-    if source == "python_code" and valid and prediction_file:
-        lines.append("Strategy: used custom python_code to generate prediction artifact.")
-    elif method_name:
-        lines.append(f"Strategy: used {method_name} method.")
-    return "\n".join(lines)
-
-
 # --------- Helper functions for environment ---------
 def load_problems(run_cfg, debug_mode: bool = False, problem_idx=None):
-    env_name = run_cfg.get("env_name", "informal_math_evolving")
     data_path = os.path.join(run_cfg["data_root"], run_cfg["dataset_name"], run_cfg["file_name"])
     assert os.path.exists(data_path), f"data_path {data_path} does not exist"
 
     log.info("Loading data from %s", data_path)
-    if env_name == "perturbation_prediction_evolving":
-        problems = load_perturbation_prediction_data(data_path)
-    else:
-        problems = load_informal_math_data(data_path)
+    problems = load_informal_math_data(data_path)
     assert problems, "No problems loaded"
     if debug_mode:
         problems = problems[:1]
@@ -479,65 +230,29 @@ def load_problems(run_cfg, debug_mode: bool = False, problem_idx=None):
 
 
 def build_env(env_name, env_num=1, group_n=1, env_config=None):
-    assert env_name in {"informal_math_evolving", "perturbation_prediction_evolving"}, \
-        f"Unsupported environment name: {env_name}"
+    assert env_name == "informal_math_evolving", f"Unsupported environment name: {env_name}"
     assert env_config, "env.config must be provided via the YAML configuration."
+    
+    from alphaapollo.core.environments.informal_math_evolving import (
+        build_informal_math_evolving_envs, informal_math_evolving_projection)
 
     env_config = OmegaConf.create(env_config)
-
-    if env_name == "informal_math_evolving":
-        from alphaapollo.core.environments.informal_math_evolving import (
-            build_informal_math_evolving_envs, informal_math_evolving_projection)
-        envs = build_informal_math_evolving_envs(seed=1, env_num=env_num, group_n=group_n, env_config=env_config)
-        manager_config = OmegaConf.create({
-            'env': {
-                'env_name': 'informal_math_evolving',
-                'history_length': int(env_config.history_length),
-                'max_steps': int(env_config.max_steps),
-                'informal_math_evolving': {
-                    'memory_type': str(env_config.informal_math_evolving.memory_type),
-                    "enable_verify": env_config.informal_math_evolving.enable_verify,
-                    "enable_python_code": env_config.informal_math_evolving.enable_python_code,
-                    "enable_local_rag": env_config.informal_math_evolving.enable_local_rag,
-                    "execution_mode": str(OmegaConf.select(env_config, "informal_math_evolving.execution_mode") or "agentic"),
-                }
+    envs = build_informal_math_evolving_envs(seed=1, env_num=env_num, group_n=group_n, env_config=env_config)
+    manager_config = OmegaConf.create({
+        'env': {
+            'env_name': 'informal_math_evolving',
+            'history_length': int(env_config.history_length),
+            'max_steps': int(env_config.max_steps),
+            'informal_math_evolving': {
+                'memory_type': str(env_config.informal_math_evolving.memory_type),
+                "enable_verify": env_config.informal_math_evolving.enable_verify,
+                "enable_python_code": env_config.informal_math_evolving.enable_python_code,
+                "enable_local_rag": env_config.informal_math_evolving.enable_local_rag,
+                "execution_mode": str(OmegaConf.select(env_config, "informal_math_evolving.execution_mode") or "agentic"),
             }
-        })
-        return InformalMathEvolvingEnvironmentManager(envs, informal_math_evolving_projection, manager_config)
-
-    elif env_name == "perturbation_prediction_evolving":
-        from alphaapollo.core.environments.perturbation_prediction_evolving import (
-            build_perturbation_prediction_evolving_envs,
-            perturbation_prediction_evolving_projection,
-        )
-        from alphaapollo.core.environments.env_manager import PerturbationPredictionEvolvingEnvironmentManager
-        envs = build_perturbation_prediction_evolving_envs(
-            seed=1, env_num=env_num, group_n=group_n, env_config=env_config
-        )
-        def _select_bool(cfg, key, default=True):
-            val = OmegaConf.select(cfg, key)
-            return default if val is None else bool(val)
-        manager_config = OmegaConf.create({
-            'env': {
-                'env_name': 'perturbation_prediction_evolving',
-                'history_length': int(env_config.history_length),
-                'max_steps': int(env_config.max_steps),
-                'perturbation_prediction_evolving': {
-                    'memory_type': str(env_config.perturbation_prediction_evolving.memory_type),
-                    "enable_verify": bool(env_config.perturbation_prediction_evolving.enable_verify),
-                    "enable_python_code": bool(env_config.perturbation_prediction_evolving.enable_python_code),
-                    "enable_checker": _select_bool(env_config, "perturbation_prediction_evolving.enable_checker"),
-                    "stage_policy": _select_bool(env_config, "perturbation_prediction_evolving.stage_policy"),
-                    "force_checker_for_candidates": _select_bool(env_config, "perturbation_prediction_evolving.force_checker_for_candidates"),
-                    "target_layer": str(OmegaConf.select(env_config, "perturbation_prediction_evolving.target_layer") or "clipped_sign_log10_pval"),
-                    "prediction_layer": str(OmegaConf.select(env_config, "perturbation_prediction_evolving.prediction_layer") or "prediction"),
-                    "reward_metric": str(OmegaConf.select(env_config, "perturbation_prediction_evolving.reward_metric") or "mean_rowwise_pearson"),
-                }
-            }
-        })
-        return PerturbationPredictionEvolvingEnvironmentManager(
-            envs, perturbation_prediction_evolving_projection, manager_config
-        )
+        }
+    })
+    return InformalMathEvolvingEnvironmentManager(envs, informal_math_evolving_projection, manager_config)
 
 
 def fetch_contexts(memory, history_length, env_num):
@@ -702,51 +417,14 @@ def verifier_repeat_sampling_parallel(
 
 
 # --------- Repeat sampling for answer and report ---------
-def policy_repeat_sampling(policy_agent, policy_env_manager, history_length, env_idx,
-                           previous_solutions="", max_retries=5,
-                           env_name="informal_math_evolving") -> str:
+def policy_repeat_sampling(policy_agent, policy_env_manager, history_length, env_idx, previous_solutions="", max_retries=5) -> str:
     if history_length > 0:
         memory_context, _ = policy_env_manager.memory.fetch(history_length, "text_obs", "action")
         memory_context = memory_context[env_idx]
     else:
         memory_context = ""
     question = policy_env_manager.tasks[env_idx]
-    step_count = len(policy_env_manager.memory[env_idx])
-
-    if env_name == "perturbation_prediction_evolving":
-        prompt_module = get_prompt_module(env_name)
-        problem = (
-            policy_env_manager.problem_kwargs[env_idx]
-            if hasattr(policy_env_manager, "problem_kwargs") and env_idx < len(policy_env_manager.problem_kwargs)
-            else {}
-        )
-        if previous_solutions:
-            template = prompt_module.PERTURBATION_PREDICTION_TEMPLATE_WITH_PREVIOUS_SOLUTIONS_AND_HIS_FORCE_ANSWER
-        else:
-            template = prompt_module.PERTURBATION_PREDICTION_TEMPLATE_WITH_HIS_FORCE_ANSWER
-        obs = prompt_module.format_policy_prompt(
-            template,
-            question=question,
-            train_h5ad=problem.get("train_h5ad", ""),
-            id_map_csv=problem.get("id_map_csv", ""),
-            dataset_summary_path=problem.get("dataset_summary_path", ""),
-            output_dir=problem.get("output_dir", ""),
-            target_layer=problem.get("target_layer", "clipped_sign_log10_pval"),
-            prediction_layer=problem.get("prediction_layer", "prediction"),
-            use_debug=bool(problem.get("use_debug", False)),
-            n_train_obs=int(problem.get("n_train_obs", 0) or 0),
-            n_test_obs=int(problem.get("n_test_obs", 0) or 0),
-            n_genes=int(problem.get("n_genes", 0) or 0),
-            previous_solutions=previous_solutions,
-            memory_context=memory_context,
-            step_count=step_count,
-        )
-        for _ in range(max_retries):
-            action = policy_agent.get_action_from_gpt(obs)
-            if has_tag_block(action, "answer"):
-                return action, True
-        return '<answer>{"prediction_file": "", "notes": "Failed to generate a valid perturbation prediction answer."}</answer>', False
-
+    step_count=len(policy_env_manager.memory[env_idx])
     if len(previous_solutions) > 0:
         obs = INFORMAL_MATH_TEMPLATE_WITH_PREVIOUS_SOLUTIONS_AND_HIS_FORCE_ANSWER.format(
             question=question,
@@ -756,10 +434,10 @@ def policy_repeat_sampling(policy_agent, policy_env_manager, history_length, env
         )
     else:
         obs = INFORMAL_MATH_TEMPLATE_WITH_HIS_FORCE_ANSWER.format(
-            question=question,
-            memory_context=memory_context,
-            step_count=step_count
-        )
+        question=question,
+        memory_context=memory_context,
+        step_count=step_count
+    )
     for _ in range(max_retries):
         action = policy_agent.get_action_from_gpt(obs)
         if has_tag_block(action, "answer"):
@@ -801,15 +479,6 @@ def run_problem(problem_idx, current_problem, runtime):
         verifier_env_max_steps = verifier_configs["verifier_env_max_steps"]
         verifier_env_history_length = verifier_configs["verifier_env_history_length"]
         verifier_memory_depth = verifier_env_history_length if verifier_env_history_length > 0 else 2
-    else:
-        # Verifier disabled (e.g. lightweight-verifier perturbation runs): define the
-        # variables so downstream payload assembly does not hit UnboundLocalError.
-        verifier_env_manager = None
-        verifier_agent = None
-        verifier_env_num = 0
-        verifier_env_max_steps = 0
-        verifier_env_history_length = 0
-        verifier_memory_depth = 2
 
     policy_env_num = runtime["policy_env_num"]
     policy_env_max_steps = runtime["policy_env_max_steps"]
@@ -818,8 +487,6 @@ def run_problem(problem_idx, current_problem, runtime):
     policy_env_memory_depth = policy_env_history_length if policy_env_history_length > 0 else 2
     solution_memory_depth = runtime["scored_history_length"]
 
-    env_name = runtime.get("env_name", "informal_math_evolving")
-
     policy_overall_success = np.zeros(policy_env_num, dtype=bool)
     task_success_cnt = defaultdict(int)
     task_total_cnt = defaultdict(int)
@@ -827,17 +494,10 @@ def run_problem(problem_idx, current_problem, runtime):
 
     previous_solutions = []
 
-    if env_name == "perturbation_prediction_evolving":
-        solution_memory = ScoreRoundMemory(score_key="score", round_key="round", dedup_key=None)
-    else:
-        solution_memory = NDimensionalMemory(
-            dimensions=["complexity", "performance"],
-            performance_key="score",
-            complexity_key="action",
-        )
+    solution_memory = NDimensionalMemory(dimensions=["complexity", "performance"], performance_key="score", complexity_key="action")
     solution_memory.reset(batch_size=policy_env_num)
 
-    start_time = time.time()
+    start_time = time.time()    
     for evolving_round in range(runtime["evolving_round"]):
         print(f"===> Evolving round {evolving_round}, reset all the environments...")
         # reset the policy and verifier memory and environment
@@ -853,8 +513,6 @@ def run_problem(problem_idx, current_problem, runtime):
         
         print(f"===> Policy model input: {obs['text'][0]}")
         policy_env_dones = [False] * policy_env_num
-        best_perturbation_candidate = None
-        last_python_stderr = ""
 
         for step_idx in range(policy_env_max_steps):
             done_count = int(np.array(policy_env_dones).sum())
@@ -870,8 +528,7 @@ def run_problem(problem_idx, current_problem, runtime):
                     if not policy_env_dones[i] and not has_tag_block(actions[i], "answer"):
                         actions[i], success = policy_repeat_sampling(
                             policy_agent, policy_env_manager, policy_env_history_length, i,
-                            previous_solutions=previous_solutions_nd,
-                            env_name=env_name,
+                            previous_solutions=previous_solutions_nd
                         )
 
             policy_memory_snapshot = snapshot_memory(policy_env_manager.memory, limit=policy_env_memory_depth)
@@ -893,64 +550,17 @@ def run_problem(problem_idx, current_problem, runtime):
                     continue
                 if dones[i]:
                     policy_env_dones[i] = True
-                    if env_name == "perturbation_prediction_evolving":
-                        continue
                     won = bool(infos[i].get("won", False))
                     policy_overall_success[i] = won
-                    task_name = current_problem.get("data_source", env_name)
-                    task_total_cnt[task_name] += 1
+                    task_total_cnt["informal_math"] += 1
                     if won:
-                        task_success_cnt[task_name] += 1
+                        task_success_cnt["informal_math"] += 1
 
             # ----- Policy model - Step4: collect tool events -----
             tool_events = collect_tool_events(policy_env_manager.memory, infos, actions)
-
-            if env_name == "perturbation_prediction_evolving":
-                for candidate in extract_perturbation_checker_candidates(tool_events):
-                    best_perturbation_candidate = choose_best_perturbation_candidate(
-                        best_perturbation_candidate, candidate
-                    )
-                info_candidate = perturbation_candidate_from_info(
-                    infos[0] if infos else None,
-                    source="policy_step_info",
-                    evolving_round=evolving_round,
-                    step=step_idx,
-                )
-                best_perturbation_candidate = choose_best_perturbation_candidate(
-                    best_perturbation_candidate, info_candidate
-                )
-                checker_result = extract_checker_result(infos[0] if infos else None)
-                policy_answer = extract_tag_block(actions[0] if actions else "", "answer") or None
-                policy_score = 0.0
-                policy_valid = False
-                if checker_result:
-                    score_raw = checker_result.get("score", 0.0)
-                    policy_score = float(score_raw) if isinstance(score_raw, (int, float)) else 0.0
-                    policy_valid = bool(checker_result.get("valid", False))
-                elif len(rewards) > 0:
-                    policy_score = float(rewards[0])
-                correctness = {
-                    "policy_answer": policy_answer,
-                    "policy_answer_correct": policy_valid,
-                    "policy_score": policy_score,
-                    "checker_result": checker_result,
-                }
-                if policy_valid:
-                    policy_overall_success[0] = True
-                # Capture python execution errors for verifier feedback
-                if next_policy_obs and isinstance(next_policy_obs, dict):
-                    obs_text = (next_policy_obs.get("text") or [""])[0] if "text" in next_policy_obs else ""
-                    for tr_match in re.finditer(r"<tool_response>(.*?)</tool_response>", obs_text, re.DOTALL):
-                        try:
-                            tr_payload = json.loads(tr_match.group(1))
-                            if tr_payload.get("python_status") == "failed" and tr_payload.get("stderr"):
-                                last_python_stderr = str(tr_payload["stderr"])[-600:]
-                        except (json.JSONDecodeError, TypeError):
-                            pass
-            else:
-                correctness = compute_answer_correctness(actions[0] if actions else "", current_problem["ground_truth"])
-                if correctness.get("policy_answer_correct"):
-                    policy_overall_success[0] = True
+            correctness = compute_answer_correctness(actions[0] if actions else "", current_problem["ground_truth"])
+            if correctness.get("policy_answer_correct"):
+                policy_overall_success[0] = True
 
             step_outputs.append({
                 "role": "policy",
@@ -958,13 +568,12 @@ def run_problem(problem_idx, current_problem, runtime):
                 "observation": policy_obs_snapshot,"policy_actions": actions,
                 "next_observation": copy.deepcopy(next_policy_obs),"rewards": rewards_snapshot,
                 "dones": dones_snapshot,"infos": copy.deepcopy(infos),
-                "verifier": None,"ground_truth": current_problem.get("ground_truth", ""),
-                "gt_traj": current_problem.get("gt_traj", ""),"data_source": current_problem["data_source"],
+                "verifier": None,"ground_truth": current_problem["ground_truth"],
+                "gt_traj": current_problem["gt_traj"],"data_source": current_problem["data_source"],
                 "policy_memory": policy_memory_snapshot,"verifier_memory": None,
                 "tool_events": tool_events,"evolving_round": evolving_round,
                 "policy_answer": correctness.get("policy_answer"),
                 "policy_answer_correct": correctness.get("policy_answer_correct"),
-                "best_perturbation_candidate": copy.deepcopy(best_perturbation_candidate),
             })
             # ----- Policy model - Step5: update the observation -----
             obs = next_policy_obs
@@ -980,49 +589,14 @@ def run_problem(problem_idx, current_problem, runtime):
             if not has_tag_block(actions[i], "answer"):
                 actions[i], success = policy_repeat_sampling(
                     policy_agent, policy_env_manager, policy_env_history_length, i,
-                    previous_solutions=previous_solutions_nd,
-                    env_name=env_name,
+                    previous_solutions=previous_solutions_nd
                 )
                 if not success:
                     envs_has_answers[i] = False
         
-        # ----- Policy model - Step6b: perturbation candidate selection -----
-        if env_name == "perturbation_prediction_evolving" and best_perturbation_candidate is not None:
-            selected_candidate = best_perturbation_candidate
-            actions[0] = build_perturbation_answer_from_candidate(selected_candidate)
-            final_checker_result = selected_candidate["checker_result"]
-            correctness = {
-                "policy_answer": extract_tag_block(actions[0], "answer"),
-                "policy_answer_correct": bool(selected_candidate.get("valid", False)),
-                "policy_score": float(selected_candidate.get("score", 0.0) or 0.0),
-                "checker_result": final_checker_result,
-                "candidate_selection": selected_candidate,
-            }
-            policy_overall_success[0] = bool(selected_candidate.get("valid", False))
-            task_name = current_problem.get("data_source", env_name)
-            task_total_cnt[task_name] += 1
-            if selected_candidate.get("valid", False):
-                task_success_cnt[task_name] += 1
-            print(
-                "===> Perturbation candidate selected: "
-                f"source={selected_candidate.get('source')}, "
-                f"score={selected_candidate.get('score')}, "
-                f"prediction_file={selected_candidate.get('prediction_file')}"
-            )
-            step_outputs.append({
-                "role": "policy_candidate_selection",
-                "step": "selection",
-                "evolving_round": evolving_round,
-                "candidate_selection": copy.deepcopy(selected_candidate),
-                "policy_answer": correctness.get("policy_answer"),
-                "policy_answer_correct": correctness.get("policy_answer_correct"),
-                "policy_score": correctness.get("policy_score"),
-                "checker_result": correctness.get("checker_result"),
-            })
-
         # ! We now only have one single environment, so we can directly use the actions[0] to get the policy solution
         print(f"===> Policy model output: {actions[0]}")
-
+        
         if verifier_configs.get("enabled"):
             verifier_env_num = runtime['verifier_configs']['verifier_env_num']
             verifier_env_max_steps = runtime['verifier_configs']['verifier_env_max_steps']
@@ -1048,59 +622,7 @@ def run_problem(problem_idx, current_problem, runtime):
             # Broadcast problem to all verifier environments
             verifier_obs, _ = verifier_env_manager.reset(kwargs=[current_problem] * verifier_env_num, verifier=True)
         else:
-            # verifier disabled path
-            if env_name == "perturbation_prediction_evolving" and isinstance(correctness.get("checker_result"), dict):
-                # Lightweight verifier: LLM analyzes checker result and suggests improvements
-                verifier_report = ""
-                try:
-                    from alphaapollo.core.environments.prompts.perturbation_prediction_evolving import (
-                        PERTURBATION_EVOLUTION_VERIFIER_TEMPLATE,
-                    )
-                    checker = correctness.get("checker_result") or {}
-                    candidate = correctness.get("candidate_selection") or {}
-                    metrics = checker.get("metrics") if isinstance(checker.get("metrics"), dict) else {}
-                    method_summary = (
-                        f"method_name: {candidate.get('method_name') or 'unknown'}\n"
-                        f"source: {candidate.get('source') or 'unknown'}\n"
-                        f"score: {checker.get('score')}\n"
-                        f"valid: {checker.get('valid')}\n"
-                        f"tool_input (first 500 chars): {str(candidate.get('tool_input') or '')[:500]}"
-                    )
-                    if last_python_stderr:
-                        method_summary += (
-                            f"\n\nPython execution ERROR (this is why the code failed):\n"
-                            f"{last_python_stderr}"
-                        )
-                    checker_metrics = "\n".join(
-                        f"  {k}: {v:.4f}" if isinstance(v, float) else f"  {k}: {v}"
-                        for k, v in metrics.items()
-                    ) if metrics else "No metrics available (prediction invalid)"
-                    lv_prompt = PERTURBATION_EVOLUTION_VERIFIER_TEMPLATE.format(
-                        method_summary=method_summary,
-                        checker_metrics=checker_metrics,
-                    )
-                    owns_lv_agent = False
-                    lv_agent = runtime.get("policy_agent")
-                    if lv_agent is None:
-                        lv_agent = Agent(runtime.get("policy_agent_cfg") or runtime["verifier_configs"].get("verifier_cfg") or {})
-                        owns_lv_agent = True
-                    verifier_report = lv_agent.get_action_from_gpt(lv_prompt).strip()[:800]
-                    if owns_lv_agent:
-                        del lv_agent
-                except Exception as exc:
-                    verifier_report = f"(lightweight verifier error: {exc})"
-                memory_text_obs = build_perturbation_memory_observation(verifier_report, correctness)
-                memory_action = build_perturbation_memory_action(correctness)
-                checker_score = float(correctness.get("checker_result", {}).get("score") or 0.0)
-                solution_memory.store({
-                    "text_obs": [memory_text_obs],
-                    "action": [memory_action],
-                    "score": [checker_score],
-                    "round": [evolving_round],
-                })
-                continue
-            else:
-                continue
+            continue
         
         # ----- Verifier model - Step1: verify the policy model's answer -----
         final_verifier_actions = [""] * verifier_env_num
@@ -1198,9 +720,9 @@ def run_problem(problem_idx, current_problem, runtime):
                 "dones": dones_snapshot,
                 "infos": copy.deepcopy(infos),
                 "verifier": None,
-                "ground_truth": current_problem.get("ground_truth"),
-                "gt_traj": current_problem.get("gt_traj"),
-                "data_source": current_problem.get("data_source"),
+                "ground_truth": current_problem["ground_truth"],
+                "gt_traj": current_problem["gt_traj"],
+                "data_source": current_problem["data_source"],
                 "policy_memory": None,
                 "verifier_memory": verifier_memory_snapshot,
                 "tool_events": tool_events,
@@ -1288,6 +810,9 @@ def run_problem(problem_idx, current_problem, runtime):
             verifier_report = remove_tags_only(final_verifier_actions[0],"report")
 
         # ----- Optional scalar RM scoring (Q2) -----
+        # If a Ray-managed scalar RM actor is attached to the runtime, score
+        # the (question, policy_solution) pair and combine with the LLM-judge
+        # majority vote into a single value to drive NDimensionalMemory.
         rm_actor = runtime.get("rm_actor_handle")
         rm_weight = float(runtime.get("rm_weight", 0.3))
         rm_score_value = None
@@ -1301,35 +826,20 @@ def run_problem(problem_idx, current_problem, runtime):
             except Exception as e:
                 log.warning("RM scoring failed at round %s: %s", evolving_round, e)
                 rm_score_value = None
+        final_score = combine_score(float(majority_judgment), rm_score_value, weight=rm_weight) \
+            if combine_score is not None else float(majority_judgment)
 
-        if env_name == "perturbation_prediction_evolving":
-            checker_judgment, checker_score, checker_result_for_judge = get_perturbation_checker_judgment(correctness)
-            if checker_result_for_judge is not None:
-                correctness["checker_result"] = checker_result_for_judge
-            memory_text_obs = build_perturbation_memory_observation(verifier_report, correctness)
-            memory_action = build_perturbation_memory_action(correctness)
-            final_score = checker_score if checker_result_for_judge is not None else float(majority_judgment)
-            solution_memory.store({
-                "text_obs": [memory_text_obs],
-                "action": [memory_action],
-                "score": [final_score],
-                "round": [evolving_round],
-            })
-        else:
-            final_score = combine_score(float(majority_judgment), rm_score_value, weight=rm_weight) \
-                if combine_score is not None else float(majority_judgment)
+        # Annotate the verifier_aggregation step with RM diagnostics for case study.
+        if step_outputs and step_outputs[-1].get("role") == "verifier_aggregation":
+            step_outputs[-1]["rm_score"] = rm_score_value
+            step_outputs[-1]["rm_weight"] = rm_weight if rm_score_value is not None else None
+            step_outputs[-1]["combined_score"] = final_score
 
-            # Annotate the verifier_aggregation step with RM diagnostics for case study.
-            if step_outputs and step_outputs[-1].get("role") == "verifier_aggregation":
-                step_outputs[-1]["rm_score"] = rm_score_value
-                step_outputs[-1]["rm_weight"] = rm_weight if rm_score_value is not None else None
-                step_outputs[-1]["combined_score"] = final_score
-
-            solution_memory.store({
-                "text_obs": [verifier_report],
-                "action": [current_problem["policy_solution"]],
-                "score": [final_score],
-            })
+        solution_memory.store({
+            "text_obs": [verifier_report],
+            "action": [current_problem["policy_solution"]],
+            "score": [final_score],
+        })
 
     elapsed = time.time() - start_time
 
@@ -1411,25 +921,16 @@ def create_runtime_for_problem(
     scored_history_length = cfg_bundle["scored_history_length"]
     enable_verify = cfg_bundle["enable_verify"]
     verifier_cfg = cfg_bundle["verifier_cfg"]
-    task_key = env_name  # "informal_math_evolving" or "perturbation_prediction_evolving"
-    evolving_round = int(OmegaConf.select(env_config, f"{task_key}.evolving_round") or 0) or 1
-
+    evolving_round = int(OmegaConf.select(env_config, "informal_math_evolving.evolving_round")) or 1
+    
     # Create policy env_config
     policy_env_config = copy.deepcopy(env_config)
     policy_env_config.max_steps = policy_env_max_steps
     policy_env_config.history_length = policy_env_history_length
-    if env_name == "perturbation_prediction_evolving":
-        policy_env_config.perturbation_prediction_evolving.memory_type = str(
-            OmegaConf.select(env_config, "perturbation_prediction_evolving.policy_env.memory_type") or "simple"
-        )
-        policy_env_config.perturbation_prediction_evolving.enable_python_code = bool(
-            OmegaConf.select(env_config, "perturbation_prediction_evolving.policy_env.enable_python_code")
-        )
-    else:
-        policy_env_config.informal_math_evolving.memory_type = str(OmegaConf.select(env_config, "informal_math_evolving.policy_env.memory_type"))
-        policy_env_config.informal_math_evolving.enable_python_code = bool(OmegaConf.select(env_config, "informal_math_evolving.policy_env.enable_python_code"))
-        policy_env_config.informal_math_evolving.enable_local_rag = bool(OmegaConf.select(env_config, "informal_math_evolving.policy_env.enable_local_rag") or False)
-
+    policy_env_config.informal_math_evolving.memory_type = str(OmegaConf.select(env_config, "informal_math_evolving.policy_env.memory_type"))
+    policy_env_config.informal_math_evolving.enable_python_code = bool(OmegaConf.select(env_config, "informal_math_evolving.policy_env.enable_python_code"))
+    policy_env_config.informal_math_evolving.enable_local_rag = bool(OmegaConf.select(env_config, "informal_math_evolving.policy_env.enable_local_rag") or False)
+    
     # Build policy env_manager for this problem
     policy_env_manager = build_env(
         env_name,
@@ -1437,25 +938,17 @@ def create_runtime_for_problem(
         group_n=group_n,
         env_config=policy_env_config,
     )
-
+    
     # Build verifier env_manager for this problem
     verifier_env_manager = None
     if enable_verify:
         verifier_env_config = copy.deepcopy(env_config)
         verifier_env_config.max_steps = verifier_env_max_steps
         verifier_env_config.history_length = verifier_env_history_length
-        if env_name == "perturbation_prediction_evolving":
-            verifier_env_config.perturbation_prediction_evolving.memory_type = str(
-                OmegaConf.select(env_config, "perturbation_prediction_evolving.verifier_env.memory_type") or "simple"
-            )
-            verifier_env_config.perturbation_prediction_evolving.enable_python_code = bool(
-                OmegaConf.select(env_config, "perturbation_prediction_evolving.verifier_env.enable_python_code")
-            )
-        else:
-            verifier_env_config.informal_math_evolving.memory_type = str(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.memory_type"))
-            verifier_env_config.informal_math_evolving.enable_python_code = bool(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.enable_python_code"))
-            verifier_env_config.informal_math_evolving.enable_local_rag = bool(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.enable_local_rag") or False)
-
+        verifier_env_config.informal_math_evolving.memory_type = str(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.memory_type"))
+        verifier_env_config.informal_math_evolving.enable_python_code = bool(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.enable_python_code"))
+        verifier_env_config.informal_math_evolving.enable_local_rag = bool(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.enable_local_rag") or False)
+        
         verifier_env_manager = build_env(
             env_name,
             env_num=verifier_env_num,
@@ -1610,17 +1103,16 @@ def run(config: Optional[str] = None, DEBUG: bool = False, PROBLEM_IDX=None):
     verifier_env_history_length = cfg_bundle["verifier_env_history_length"]
     scored_history_length = cfg_bundle["scored_history_length"]
     
-    # Evolving configuration — support both informal_math_evolving and perturbation_prediction_evolving
-    task_key = env_name  # key under env_config for task-specific settings
-    evolving_round = int(OmegaConf.select(env_config, f"{task_key}.evolving_round") or 0) or 1
-    execution_mode = str(OmegaConf.select(env_config, f"{task_key}.execution_mode") or "agentic")
+    # Evolving configuration
+    evolving_round = int(OmegaConf.select(env_config, "informal_math_evolving.evolving_round")) or 1
+    execution_mode = str(OmegaConf.select(env_config, "informal_math_evolving.execution_mode") or "agentic")
     assert execution_mode in ["agentic", "mechanical"], f"Invalid execution_mode: {execution_mode}"
-
+    
     # Concurrency configuration
-    verifier_max_workers = int(OmegaConf.select(env_config, f"{task_key}.concurrency.verifier_max_workers") or 0)
-    problem_max_workers = int(OmegaConf.select(env_config, f"{task_key}.concurrency.problem_max_workers") or 0)
+    verifier_max_workers = int(OmegaConf.select(env_config, "informal_math_evolving.concurrency.verifier_max_workers") or 0)
+    problem_max_workers = int(OmegaConf.select(env_config, "informal_math_evolving.concurrency.problem_max_workers") or 0)
     log.info(f"===> Concurrency config: verifier_max_workers={verifier_max_workers}, problem_max_workers={problem_max_workers}")
-
+    
     enable_verify = cfg_bundle["enable_verify"]
     test_times = cfg_bundle["test_times"]
     problems = load_problems(run_cfg, DEBUG, PROBLEM_IDX)
@@ -1630,17 +1122,9 @@ def run(config: Optional[str] = None, DEBUG: bool = False, PROBLEM_IDX=None):
     policy_env_config = copy.deepcopy(env_config)
     policy_env_config.max_steps = policy_env_max_steps
     policy_env_config.history_length = policy_env_history_length
-    if env_name == "perturbation_prediction_evolving":
-        policy_env_config.perturbation_prediction_evolving.memory_type = str(
-            OmegaConf.select(env_config, "perturbation_prediction_evolving.policy_env.memory_type") or "simple"
-        )
-        policy_env_config.perturbation_prediction_evolving.enable_python_code = bool(
-            OmegaConf.select(env_config, "perturbation_prediction_evolving.policy_env.enable_python_code")
-        )
-    else:
-        policy_env_config.informal_math_evolving.memory_type = str(OmegaConf.select(env_config, "informal_math_evolving.policy_env.memory_type"))
-        policy_env_config.informal_math_evolving.enable_python_code = bool(OmegaConf.select(env_config, "informal_math_evolving.policy_env.enable_python_code"))
-        policy_env_config.informal_math_evolving.enable_local_rag = bool(OmegaConf.select(env_config, "informal_math_evolving.policy_env.enable_local_rag") or False)
+    policy_env_config.informal_math_evolving.memory_type = str(OmegaConf.select(env_config, "informal_math_evolving.policy_env.memory_type"))
+    policy_env_config.informal_math_evolving.enable_python_code = bool(OmegaConf.select(env_config, "informal_math_evolving.policy_env.enable_python_code"))
+    policy_env_config.informal_math_evolving.enable_local_rag = bool(OmegaConf.select(env_config, "informal_math_evolving.policy_env.enable_local_rag") or False)
 
     log.info("==> Building policy env manager...")
     log.info(f"==> policy_env_config: {policy_env_config}")
@@ -1652,7 +1136,7 @@ def run(config: Optional[str] = None, DEBUG: bool = False, PROBLEM_IDX=None):
     )
     # NOTE: Here we define the policy agent
     agent = Agent(policy_model_cfg)
-
+    
     verifier_env_manager = None
     verifier_agent = None
     if enable_verify:
@@ -1662,17 +1146,9 @@ def run(config: Optional[str] = None, DEBUG: bool = False, PROBLEM_IDX=None):
         verifier_env_config = copy.deepcopy(env_config)
         verifier_env_config.max_steps = verifier_env_max_steps
         verifier_env_config.history_length = verifier_env_history_length
-        if env_name == "perturbation_prediction_evolving":
-            verifier_env_config.perturbation_prediction_evolving.memory_type = str(
-                OmegaConf.select(env_config, "perturbation_prediction_evolving.verifier_env.memory_type") or "simple"
-            )
-            verifier_env_config.perturbation_prediction_evolving.enable_python_code = bool(
-                OmegaConf.select(env_config, "perturbation_prediction_evolving.verifier_env.enable_python_code")
-            )
-        else:
-            verifier_env_config.informal_math_evolving.memory_type = str(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.memory_type"))
-            verifier_env_config.informal_math_evolving.enable_python_code = bool(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.enable_python_code"))
-            verifier_env_config.informal_math_evolving.enable_local_rag = bool(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.enable_local_rag") or False)
+        verifier_env_config.informal_math_evolving.memory_type = str(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.memory_type"))
+        verifier_env_config.informal_math_evolving.enable_python_code = bool(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.enable_python_code"))
+        verifier_env_config.informal_math_evolving.enable_local_rag = bool(OmegaConf.select(env_config, "informal_math_evolving.verifier_env.enable_local_rag") or False)
 
         log.info("==> Building verifier env manager...")
         log.info(f"==> verifier_env_config: {verifier_env_config}")
@@ -1719,7 +1195,6 @@ def run(config: Optional[str] = None, DEBUG: bool = False, PROBLEM_IDX=None):
 
     runtime = {
         "full_config": full_config,
-        "env_name": env_name,
         "policy_env_num": policy_env_num,
         "evolving_round": evolving_round,
         "policy_agent": agent,

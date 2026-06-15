@@ -12,4 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from alphaapollo.core.environments.memory.memory import SimpleMemory, SearchMemory, EvolvingMemory, ScoreRoundMemory, NDimensionalMemory
+from alphaapollo.core.environments.memory.memory import SimpleMemory, SearchMemory, EvolvingMemory, NDimensionalMemory

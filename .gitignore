@@ -128,13 +128,7 @@ log
 outputs
 
 # appworld
-/data/
-# Un-ignore the medical alias table so it is tracked in git
-!data/
-!data/medical/
-!data/medical/alias_table.json
-# Allow alphaapollo/data Python package (not the same as /data/)
-!alphaapollo/data/
+data/
 .tmp
 *ports
 
