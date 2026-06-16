@@ -284,6 +284,65 @@ def test_minif2f_specs_field_coverage():
         assert s.assumptions == []
 
 
+# --- (i) IN-fix: Lean header preserved (silent-data-loss regression) ---------
+def test_minif2f_header_preserved_in_problem_statement():
+    """The Lean preamble (import / open) must survive ingest so a Phase 2 Lean
+    verifier can compile the theorem. Without folding the header into
+    problem_statement the imports are dropped and this fails."""
+    record = {
+        "id": "mathd_test_1",
+        "formal_statement": "theorem mathd_test_1 : 1 + 1 = 2 := sorry",
+        "header": "import Mathlib.Data.Real.Basic\n\nopen Real",
+    }
+    with patch("alphaapollo.schema.ingest._read_jsonl", return_value=[record]):
+        specs = load_minif2f_lean4()
+    assert len(specs) == 1
+    ps = specs[0].problem_statement
+    assert "import Mathlib.Data.Real.Basic" in ps, "Lean header (imports) dropped"
+    assert "open Real" in ps
+    assert "theorem mathd_test_1" in ps
+    # header must precede the theorem (compilable order)
+    assert ps.index("import Mathlib") < ps.index("theorem mathd_test_1")
+
+
+def test_real_minif2f_specs_carry_header():
+    """Every committed miniF2F snapshot row carries a header -> every loaded
+    spec's problem_statement must include the import preamble."""
+    specs = load_minif2f_lean4()
+    assert all("import Mathlib" in s.problem_statement for s in specs)
+
+
+# --- (j) IN-fix: source-id provenance ----------------------------------------
+def test_source_id_preserved_and_used_for_session_id():
+    """Ingest must preserve the source row id (provenance) on ProblemSpec, and
+    make_problem_session must key the session off it. Without the source_id
+    field + slug, sessions key off a content hash and provenance is lost."""
+    assert all(s.source_id for s in load_aime2024()), "AIME source ids dropped"
+    assert all(s.source_id for s in load_minif2f_lean4()), "miniF2F source ids dropped"
+
+    record = {
+        "id": "mathd_algebra_478",
+        "formal_statement": "theorem mathd_algebra_478 : 1 = 1 := sorry",
+        "header": "import Mathlib",
+    }
+    with patch("alphaapollo.schema.ingest._read_jsonl", return_value=[record]):
+        spec = load_minif2f_lean4()[0]
+    assert spec.source_id == "mathd_algebra_478"
+    session = make_problem_session(spec)
+    assert session.id == "session-formal-mathd_algebra_478", session.id
+    assert _round_trips(spec) and _round_trips(session)
+
+
+def test_make_problem_session_falls_back_to_hash_without_source_id():
+    """A spec with no source_id keeps the legacy content-hash session id
+    (backward compatible)."""
+    spec = ProblemSpec(problem_statement="x", domain=Domain.MATH)
+    assert spec.source_id is None
+    session = make_problem_session(spec)
+    assert session.id.startswith("session-math-")
+    assert len(session.id.split("-")[-1]) == 16  # sha256[:16] digest fallback
+
+
 if __name__ == "__main__":
     import pytest as _pt
 

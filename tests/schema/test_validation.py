@@ -348,3 +348,59 @@ class TestIN06ClampedFraction:
         assert total.tokens == 150  # additive
         assert total.budget_consumed_fraction == 0.5  # additive
         assert not total.is_exhausted
+
+
+class TestCostProgressRecordHardening:
+    """WR-01/02 completion on CostProgressRecord: bool coercion, negatives, and
+    non-finite floats rejected on ALL fields (not just budget_consumed_fraction).
+
+    These are behavioral guards — the JSON-schema drift test does not serialize
+    field_validators, so removing the finite check would leave drift green;
+    these tests catch it directly.
+    """
+
+    def test_int_counter_rejects_bool(self):
+        with pytest.raises(ValidationError):
+            CostProgressRecord(tokens=True)
+        with pytest.raises(ValidationError):
+            CostProgressRecord(tool_calls=False)
+
+    def test_int_counter_rejects_negative(self):
+        with pytest.raises(ValidationError):
+            CostProgressRecord(tokens=-1)
+        with pytest.raises(ValidationError):
+            CostProgressRecord(verifier_calls=-5)
+
+    def test_int_counter_accepts_plain_int(self):
+        rec = CostProgressRecord(tokens=10, tool_calls=3)
+        assert rec.tokens == 10 and rec.tool_calls == 3
+
+    def test_float_field_rejects_inf(self):
+        for field in ("wall_clock_s", "gpu_s", "cpu_s", "sandbox_time_s",
+                      "branch_progress_score"):
+            with pytest.raises(ValidationError):
+                CostProgressRecord(**{field: float("inf")})
+
+    def test_float_field_rejects_nan(self):
+        for field in ("wall_clock_s", "gpu_s", "cpu_s", "sandbox_time_s",
+                      "branch_progress_score"):
+            with pytest.raises(ValidationError):
+                CostProgressRecord(**{field: float("nan")})
+
+    def test_duration_float_rejects_negative(self):
+        with pytest.raises(ValidationError):
+            CostProgressRecord(wall_clock_s=-0.1)
+
+    def test_trust_level_improvement_allows_negative_but_not_bool(self):
+        # A trust delta may regress (negative ok); StrictInt still bars bool.
+        rec = CostProgressRecord(trust_level_improvement=-1)
+        assert rec.trust_level_improvement == -1
+        with pytest.raises(ValidationError):
+            CostProgressRecord(trust_level_improvement=True)
+
+    def test_valid_record_still_constructs(self):
+        rec = CostProgressRecord(
+            tokens=100, wall_clock_s=1.5, gpu_s=0.0,
+            trust_level_improvement=2, branch_progress_score=-0.5,
+        )
+        assert rec.tokens == 100 and rec.branch_progress_score == -0.5

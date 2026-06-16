@@ -78,26 +78,40 @@ class CostProgressRecord(BaseModel):
 
     model_config = _STRICT
 
-    tokens: int = 0
-    reasoning_tokens: int = 0
-    wall_clock_s: float = 0.0
-    gpu_s: float = 0.0
-    cpu_s: float = 0.0
-    tool_calls: int = 0
-    verifier_calls: int = 0
-    sandbox_time_s: float = 0.0
-    cache_hits: int = 0
-    artifacts_produced: int = 0
-    trust_level_improvement: int = 0
+    # WR-01: StrictInt rejects bool silently coercing to int; ge=0 on the
+    # non-negative resource counters (a per-step delta is never negative).
+    tokens: Annotated[StrictInt, Field(ge=0)] = 0
+    reasoning_tokens: Annotated[StrictInt, Field(ge=0)] = 0
+    wall_clock_s: Annotated[float, Field(ge=0.0)] = 0.0
+    gpu_s: Annotated[float, Field(ge=0.0)] = 0.0
+    cpu_s: Annotated[float, Field(ge=0.0)] = 0.0
+    tool_calls: Annotated[StrictInt, Field(ge=0)] = 0
+    verifier_calls: Annotated[StrictInt, Field(ge=0)] = 0
+    sandbox_time_s: Annotated[float, Field(ge=0.0)] = 0.0
+    cache_hits: Annotated[StrictInt, Field(ge=0)] = 0
+    artifacts_produced: Annotated[StrictInt, Field(ge=0)] = 0
+    # A trust delta may be negative (regression), so no ge=0 here — but still
+    # StrictInt so True/False can't masquerade as +1/0.
+    trust_level_improvement: StrictInt = 0
     branch_progress_score: float = 0.0
     budget_consumed_fraction: float = 0.0
 
-    @field_validator("budget_consumed_fraction")
+    @field_validator(
+        "wall_clock_s",
+        "gpu_s",
+        "cpu_s",
+        "sandbox_time_s",
+        "branch_progress_score",
+        "budget_consumed_fraction",
+    )
     @classmethod
     def _reject_non_finite(cls, v: float) -> float:
-        """Reject NaN and inf — ``is_exhausted`` must be deterministic (WR-02 fix)."""
+        """Reject NaN and inf on every float field (WR-02 fix) — field-wise sums
+        and ``is_exhausted`` must stay deterministic. ``Field(ge=0.0)`` already
+        bars -inf on the duration fields; this also bars +inf and NaN, and
+        covers the unbounded score/fraction fields too."""
         if not math.isfinite(v):
-            raise ValueError("budget_consumed_fraction must be finite (not NaN or inf)")
+            raise ValueError("float fields must be finite (not NaN or inf)")
         return v
 
     def add(self, other: CostProgressRecord) -> CostProgressRecord:
@@ -432,6 +446,11 @@ class ProblemSpec(BaseModel):
     budget: Budget = Field(default_factory=Budget)
     success_criteria: list[str] = Field(default_factory=list)
     verifier_config: VerifierGraphConfig = Field(default_factory=VerifierGraphConfig)
+    # Optional provenance back to the source dataset row (e.g. AIME "60",
+    # miniF2F "mathd_algebra_478"). Default None keeps every existing payload
+    # valid. Carries the ingest source id that would otherwise be lost when a
+    # session keys off a content hash (see ingest.make_problem_session).
+    source_id: str | None = None
 
 
 class ProblemSession(BaseModel):

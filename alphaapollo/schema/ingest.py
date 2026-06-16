@@ -73,6 +73,8 @@ def _standard_budget() -> Budget:
 _AIME_STATEMENT_KEYS = ("problem", "question", "prompt", "Problem", "statement")
 _AIME_ANSWER_KEYS = ("answer", "final_answer", "ground_truth", "solution")
 _MINIF2F_STATEMENT_KEYS = ("formal_statement", "informal_stmt", "statement")
+# Lean preamble (import Mathlib… / open …) needed to compile the theorem.
+_MINIF2F_HEADER_KEYS = ("header",)
 
 # Lean theorem-name extraction (success_criteria string, D-13).
 _LEAN_THEOREM_RE = re.compile(r"theorem\s+([A-Za-z0-9_']+)")
@@ -151,8 +153,12 @@ def load_aime2024() -> list[ProblemSpec]:
                 constraints=["final answer is an integer in 0..999"],
                 allowed_tools=["python"],
                 budget=_standard_budget(),
-                success_criteria=[f"final_answer == {answer}"],
+                # Emit the parsed int so the criterion never carries a
+                # leading-zero literal (e.g. "025") that a future verifier
+                # evaluating the string as code could misread.
+                success_criteria=[f"final_answer == {ival}"],
                 verifier_config=VerifierGraphConfig(composition=VerifierComposition.AND),
+                source_id=_normalise_text(record_id) or None,
             )
         )
     logger.info("Loaded %d AIME 2024 ProblemSpec from %s", len(specs), _AIME_SNAPSHOT)
@@ -183,14 +189,21 @@ def load_minif2f_lean4() -> list[ProblemSpec]:
             raise ValueError(
                 f"miniF2F fallback theorem name is not a valid identifier: {theorem_name!r}"
             )
+        # Preserve the Lean preamble (import Mathlib… / open …): a Phase 2 Lean
+        # verifier needs it to compile the theorem. ProblemSpec has no separate
+        # header field (frozen §3.2), so carry the full compilable unit
+        # (header + formal_statement) in problem_statement.
+        header = _first_non_empty(record, _MINIF2F_HEADER_KEYS)
+        problem_statement = f"{header}\n\n{statement}" if header else statement
         specs.append(
             ProblemSpec(
-                problem_statement=statement,
+                problem_statement=problem_statement,
                 domain=Domain.FORMAL,
                 allowed_tools=["lean4"],
                 budget=_standard_budget(),
                 success_criteria=[f"lean4 theorem {theorem_name} compiles with no sorry"],
                 verifier_config=VerifierGraphConfig(composition=VerifierComposition.AND),
+                source_id=_normalise_text(record_id) or None,
             )
         )
     logger.info("Loaded %d miniF2F-Lean4 ProblemSpec from %s", len(specs), _MINIF2F_SNAPSHOT)
@@ -202,12 +215,18 @@ def make_problem_session(spec: ProblemSpec) -> ProblemSession:
 
     The standard Budget B is carried on ``spec.budget`` (set by the loaders); the
     session's other required fields are minimally populated. ``id`` is derived from
-    a stable hash of the statement so repeated calls on the same spec are
-    deterministic (XCUT-04 replay-friendly), without depending on wall-clock state.
+    ``spec.source_id`` when present (so a session traces back to its source row,
+    e.g. ``session-formal-mathd_algebra_478``), else a stable hash of the
+    statement. Either way it is deterministic (XCUT-04 replay-friendly) and does
+    not depend on wall-clock state.
     """
-    digest = hashlib.sha256(spec.problem_statement.encode("utf-8")).hexdigest()[:16]
+    if spec.source_id:
+        # Slug the source id to keep the session id a clean, stable token.
+        key = re.sub(r"[^A-Za-z0-9_.-]+", "-", spec.source_id.strip()).strip("-")
+    if not spec.source_id or not key:
+        key = hashlib.sha256(spec.problem_statement.encode("utf-8")).hexdigest()[:16]
     return ProblemSession(
-        id=f"session-{spec.domain.value}-{digest}",
+        id=f"session-{spec.domain.value}-{key}",
         created_at=datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
         spec=spec,
     )
