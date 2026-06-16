@@ -20,6 +20,7 @@ Enumerated assertions:
     ``python_code`` ToolGroup tool.
 (g) loading a ToolSpec with an unknown field is rejected by the frozen contract
     (extra="forbid" — the registry does not widen ToolSpec).
+(h) malformed YAML entries fail loud with ``ToolRegistryError``.
 """
 
 from __future__ import annotations
@@ -137,6 +138,69 @@ def test_yaml_unknown_field_rejected(fake_group: _FakeToolGroup, tmp_path: pathl
     )
     registry = ToolRegistry(fake_group)
     with pytest.raises(Exception):  # noqa: B017 — pydantic ValidationError on extra="forbid"
+        registry.load_yaml(cfg)
+
+
+# (h) malformed YAML entries fail loud with ToolRegistryError
+def test_yaml_entry_must_be_mapping(fake_group: _FakeToolGroup, tmp_path: pathlib.Path) -> None:
+    cfg = tmp_path / "bad_entry.yaml"
+    cfg.write_text(yaml.safe_dump({"alphaapollo": {"tools": ["not-a-dict"]}}))
+    registry = ToolRegistry(fake_group)
+    with pytest.raises(ToolRegistryError):
+        registry.load_yaml(cfg)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"tool_name": "python_code"},
+        {"id": 123, "tool_name": "python_code"},
+    ],
+)
+def test_yaml_entry_requires_string_id(
+    fake_group: _FakeToolGroup,
+    tmp_path: pathlib.Path,
+    entry: dict,
+) -> None:
+    cfg = tmp_path / "bad_id.yaml"
+    cfg.write_text(yaml.safe_dump({"alphaapollo": {"tools": [entry]}}))
+    registry = ToolRegistry(fake_group)
+    with pytest.raises(ToolRegistryError):
+        registry.load_yaml(cfg)
+
+
+def test_yaml_tool_name_must_be_string(
+    fake_group: _FakeToolGroup,
+    tmp_path: pathlib.Path,
+) -> None:
+    cfg = tmp_path / "bad_tool_name.yaml"
+    cfg.write_text(
+        yaml.safe_dump({"alphaapollo": {"tools": [{"id": "python", "tool_name": 123}]}})
+    )
+    registry = ToolRegistry(fake_group)
+    with pytest.raises(ToolRegistryError):
+        registry.load_yaml(cfg)
+
+
+def test_yaml_duplicate_ids_rejected(
+    fake_group: _FakeToolGroup,
+    tmp_path: pathlib.Path,
+) -> None:
+    cfg = tmp_path / "duplicate_ids.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "alphaapollo": {
+                    "tools": [
+                        {"id": "python", "tool_name": "python_code"},
+                        {"id": "python", "tool_name": "python_code"},
+                    ]
+                }
+            }
+        )
+    )
+    registry = ToolRegistry(fake_group)
+    with pytest.raises(ToolRegistryError):
         registry.load_yaml(cfg)
 
 
