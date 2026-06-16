@@ -396,6 +396,32 @@ def top_k_codapo_questions(weights: torch.Tensor, index, percentile: float) -> l
     return top_uids
 
 
+def select_codapo_top_questions(weights: torch.Tensor, index, percentile: float) -> list:
+    """``top_k_codapo_questions`` with pad sentinel rows excluded.
+
+    Pad rows (uid starting with ``__pad_``) are singleton GRPO groups whose
+    ``codapo_weights`` are copied from real rows by ``pad_dataproto_to_divisor``.
+    Passed into ``torch.quantile`` they each contribute a real-valued entry and
+    shift the difficulty threshold, inflating the selected set — the fork selects
+    over real prompts only. Filter to real rows (keeping weight↔uid alignment),
+    then delegate. With no pad rows present this is a no-op pass-through.
+
+    Args:
+        weights: per-entity CoDaPO weights (``batch["codapo_weights"]``), 1-D tensor.
+        index: per-entity question uid array (``batch.non_tensor_batch["uid"]``).
+        percentile: quantile cutoff in (0, 1), forwarded unchanged.
+
+    Returns:
+        ``top_uids`` from ``top_k_codapo_questions`` over the real rows only.
+    """
+    real_idx = [i for i, u in enumerate(index) if not str(u).startswith("__pad_")]
+    if len(real_idx) < len(index):
+        sel = torch.tensor(real_idx, device=weights.device)
+        weights = weights.index_select(0, sel)
+        index = [index[i] for i in real_idx]
+    return top_k_codapo_questions(weights, index, percentile)
+
+
 def validate_codapo_config(percentile: float, repeat_count: int) -> None:
     """Validate CoDaPO config knobs and emit a sanity-check warning.
 
@@ -477,6 +503,16 @@ def _compute_advantage_codapo(data, algo_config, alphaapollo_codapo_cfg):
             outcome,
             dtype=data.batch["token_level_rewards"].dtype,
             device=data.batch["token_level_rewards"].device,
+        )
+    else:
+        # On the codapo path episode_rewards is set per row in
+        # gather_rollout_data; its absence means the CoDaPO difficulty signal
+        # silently degrades to the SHAPED token_level_rewards. Warn loudly
+        # rather than fail silently so a mis-wired rollout is visible.
+        logger.warning(
+            "codapo: 'episode_rewards' absent from non_tensor_batch — CoDaPO "
+            "difficulty falls back to shaped token_level_rewards (outcome_scores "
+            "unset). Expected gather_rollout_data to populate it on the codapo path."
         )
 
     advantages, returns = adv_fn(**adv_kwargs)

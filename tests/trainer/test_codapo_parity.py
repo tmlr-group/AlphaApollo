@@ -508,6 +508,59 @@ def test_reorganize_batch_for_odd_step_fail_loud_on_missing_env_kwargs():
         reorganize_batch_for_odd_step(batch, {"q-A"}, repeat_count=2)
 
 
+# ----------------------------------------------------------------------------- (k)
+def test_select_codapo_top_questions_excludes_pad_rows():
+    """(k) select_codapo_top_questions excludes ``__pad_`` sentinel rows before the
+    top-K quantile, matching the fork (selection over real prompts only).
+
+    Regression guard for the parity bug where the trainer passed the full padded
+    ``uid`` / ``codapo_weights`` into ``top_k_codapo_questions``. Pad rows are
+    singleton GRPO groups whose weights are copied from real rows, so each one
+    enters ``torch.quantile`` and drags the difficulty threshold down, inflating
+    the selected set. Three pad rows at the minimum weight pull the median from
+    0.45 to 0.30, expanding selection from 4 real questions to 6 — so the
+    unfiltered call diverges from the fork while the filtered helper does not.
+    """
+    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.trainer.codapo import (
+        select_codapo_top_questions,
+        top_k_codapo_questions,
+    )
+
+    GROUP_SIZE, PERCENTILE = 4, 0.5
+    real_uids, real_weights = [], []
+    for q, w in enumerate([0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80]):
+        real_uids += [f"q{q}"] * GROUP_SIZE
+        real_weights += [w] * GROUP_SIZE
+
+    # 3 pad rows inherit a real weight; uid overwritten with the sentinel the
+    # trainer writes (singleton groups that drag the quantile down).
+    PAD = 3
+    pad_uids = [f"__pad_0_{i}__" for i in range(PAD)]
+    pad_weights = [real_weights[0]] * PAD
+
+    padded_w = torch.tensor(real_weights + pad_weights)
+    padded_idx = real_uids + pad_uids
+
+    fork = top_k_codapo_questions(torch.tensor(real_weights), list(real_uids), PERCENTILE)
+    fixed = select_codapo_top_questions(padded_w.clone(), list(padded_idx), PERCENTILE)
+    buggy = [u for u in top_k_codapo_questions(padded_w.clone(), list(padded_idx), PERCENTILE)
+             if not str(u).startswith("__pad_")]
+
+    assert frozenset(fixed) == frozenset(fork), (
+        f"pad rows leaked into selection: fixed={sorted(set(fixed))} fork={sorted(set(fork))}"
+    )
+    assert not any(str(u).startswith("__pad_") for u in fixed), (
+        f"pad sentinel must never appear in the selected set: {fixed}"
+    )
+    # Guard integrity: the unfiltered call MUST diverge from the fork, else this
+    # test would not actually exercise the bug.
+    assert frozenset(buggy) != frozenset(fork), (
+        "unfiltered selection unexpectedly matched the fork — pad skew too weak "
+        "to exercise the regression"
+    )
+
+
 if __name__ == "__main__":
     import pytest as _pt
 

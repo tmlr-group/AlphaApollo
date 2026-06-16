@@ -249,9 +249,16 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                             # even->odd handoff use the question-text string
                             # consistently end-to-end.
                             if _is_even and "codapo_weights" in batch.batch:
-                                from alphaapollo.trainer.codapo import top_k_codapo_questions
+                                from alphaapollo.trainer.codapo import select_codapo_top_questions
                                 _pct = float(self.config.alphaapollo.codapo.get("percentile", 0.75))
-                                _top_uids = top_k_codapo_questions(
+                                # select_codapo_top_questions excludes pad sentinel rows
+                                # before top-K. Pad rows are singleton GRPO groups whose
+                                # codapo_weights are copied from real rows by
+                                # pad_dataproto_to_divisor; left in, they each contribute
+                                # a real-valued entry to torch.quantile, shifting the
+                                # difficulty threshold and inflating codapo_selected_count.
+                                # The fork selects over real prompts only (parity).
+                                _top_uids = select_codapo_top_questions(
                                     batch.batch["codapo_weights"], batch.non_tensor_batch["uid"], _pct
                                 )
                                 _anchor = batch.non_tensor_batch["anchor_obs"]
