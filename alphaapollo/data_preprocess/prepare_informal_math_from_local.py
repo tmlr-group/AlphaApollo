@@ -26,8 +26,13 @@ import pandas as pd
 
 
 def _build_env_kwargs(row: pd.Series) -> Dict[str, Any]:
-    extra_info = row.get("extra_info") or {}
-    reward_model = row.get("reward_model") or {}
+    # Use an explicit isinstance check, not ``... or {}``: a parquet column can
+    # round-trip a dict as a numpy ndarray, and ``ndarray or {}`` raises
+    # "ValueError: truth value of an array is ambiguous".
+    extra_info = row.get("extra_info")
+    extra_info = extra_info if isinstance(extra_info, dict) else {}
+    reward_model = row.get("reward_model")
+    reward_model = reward_model if isinstance(reward_model, dict) else {}
     return {
         # env reset reads these three (envs.py:76-78); gt_traj is the worked solution
         "question": extra_info.get("question", ""),
