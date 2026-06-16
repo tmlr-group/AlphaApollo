@@ -20,6 +20,9 @@ Each assertion is enumerated so a reviewer can map a failure to the contract:
 (f) provenance + created_by are recorded on the returned Artifact.
 (g) ``get`` on a ref whose content is missing raises a clear ``ValueError``.
 (h) empty bytes round-trip (boundary).
+(i) malformed hashes are rejected before path derivation.
+(j) tampered on-disk content is rejected by sha256 re-check.
+(k) refs resolve across store instances sharing the same root.
 """
 
 from __future__ import annotations
@@ -100,7 +103,7 @@ def test_provenance_recorded(tmp_artifact_root: pathlib.Path) -> None:
 # (g) missing content raises a clear error
 def test_get_missing_raises_value_error(tmp_artifact_root: pathlib.Path) -> None:
     store = ArtifactStore(tmp_artifact_root)
-    missing = ArtifactRef(id="deadbeef", hash="deadbeef")
+    missing = ArtifactRef(id="missing", hash="0" * 64)
     with pytest.raises(ValueError):
         store.get(missing)
 
@@ -111,6 +114,42 @@ def test_empty_bytes_round_trip(tmp_artifact_root: pathlib.Path) -> None:
     artifact = store.put(b"", type_="witness", created_by="t")
     assert artifact.hash == hashlib.sha256(b"").hexdigest()
     assert store.get(store.ref(artifact)) == b""
+
+
+# (i) malformed hashes rejected before path derivation
+@pytest.mark.parametrize(
+    "bad_hash",
+    ["../escape", "../../secret", "deadbeef", "not-a-sha256", "g" * 64],
+)
+def test_get_rejects_malformed_hash(
+    tmp_artifact_root: pathlib.Path,
+    bad_hash: str,
+) -> None:
+    store = ArtifactStore(tmp_artifact_root)
+    ref = ArtifactRef(id="bad", hash=bad_hash)
+    with pytest.raises(ValueError):
+        store.get(ref)
+
+
+# (j) tampered on-disk content rejected by sha256 re-check
+def test_get_rejects_tampered_content(tmp_artifact_root: pathlib.Path) -> None:
+    store = ArtifactStore(tmp_artifact_root)
+    artifact = store.put(b"original", type_="witness", created_by="test")
+
+    pathlib.Path(artifact.content_ref).write_bytes(b"tampered")
+
+    with pytest.raises(ValueError):
+        store.get(store.ref(artifact))
+
+
+# (k) valid refs resolve across store instances sharing the same root
+def test_ref_resolves_across_store_instances(tmp_artifact_root: pathlib.Path) -> None:
+    first = ArtifactStore(tmp_artifact_root)
+    artifact = first.put(b"payload", type_="witness", created_by="test")
+    ref = first.ref(artifact)
+
+    second = ArtifactStore(tmp_artifact_root)
+    assert second.get(ref) == b"payload"
 
 
 if __name__ == "__main__":  # pragma: no cover — direct-run convenience
