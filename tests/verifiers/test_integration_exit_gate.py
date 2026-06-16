@@ -9,9 +9,12 @@ paths end-to-end:
   - one real HumanEval gold solution passes its pytest ``check`` → ``ExecutableVerifier``
     PASS at trust 2 with a retrievable witness; a wrong copy → FAIL.
 
-Marked ``lean``/``docker`` so it runs outside the quick suite
-(``pytest -m "lean or docker"``). Skips cleanly when the Docker daemon or the pinned
-image is unavailable, so the GPU-free gate is never blocked.
+The two **formal** tests are marked ``lean``/``docker`` so they run outside the quick
+suite (``pytest -m "lean or docker"``) and skip cleanly when the Docker daemon or the
+pinned image is unavailable, so the GPU-free gate is never blocked. The two
+**executable** tests use a real pytest subprocess only (no Docker), so they are
+unmarked and DO run in the quick suite; they skip when the vendored HumanEval data is
+absent.
 """
 
 from __future__ import annotations
@@ -134,7 +137,11 @@ def test_real_lean_corrupted_proof_fails(tmp_path: pathlib.Path) -> None:
 # ===========================================================================
 # Executable exit gate — real pytest, trust 2, retrievable witness
 # ===========================================================================
-def _build_check_module(record: dict, body: str) -> str:
+def _build_check_module(record: dict) -> str:
+    # The check module is driven entirely by the record's official ``test`` + the
+    # ``entry_point`` resolved from the imported ``solution`` module. Correctness of
+    # the candidate is exercised via ``solution.py`` (the ``code`` written separately),
+    # not via this module, so no solution body is needed here.
     return (
         "from solution import *  # noqa: F401,F403\n"
         f"{record['test']}\n\n\n"
@@ -147,7 +154,7 @@ def _build_check_module(record: dict, body: str) -> str:
 def test_real_pytest_gold_passes_trust_two_with_witness(tmp_path: pathlib.Path) -> None:
     record = _humaneval_record()
     code = record["prompt"] + record["canonical_solution"]
-    test = _build_check_module(record, record["canonical_solution"])
+    test = _build_check_module(record)
     store = ArtifactStore(tmp_path / "store")
     runner = SubprocessPytestRunner()
 
@@ -168,7 +175,7 @@ def test_real_pytest_wrong_solution_fails() -> None:
     # A deliberately wrong body: return a constant of the wrong type.
     wrong_body = "    return None\n"
     code = record["prompt"] + wrong_body
-    test = _build_check_module(record, wrong_body)
+    test = _build_check_module(record)
 
     result = ExecutableVerifier(SubprocessPytestRunner()).verify(
         {"code": code, "test": test}, _code_spec()

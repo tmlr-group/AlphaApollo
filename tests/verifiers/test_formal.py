@@ -204,6 +204,21 @@ def test_is_formal_problem_rejects_non_formal() -> None:
     assert is_formal_problem(aime) is False
 
 
+def test_is_formal_problem_rejects_formal_domain_without_lean4_criterion() -> None:
+    """FORMAL domain alone is not enough — the lean4-compile criterion is required.
+
+    Guards the second half of the routing predicate (``domain == FORMAL`` AND a
+    ``"lean4 … compile"`` success-criterion): a FORMAL spec lacking that criterion
+    must NOT route to the formal layer.
+    """
+    formal_no_lean4 = ProblemSpec(
+        problem_statement="prove something",
+        domain=Domain.FORMAL,
+        success_criteria=["prove it"],
+    )
+    assert is_formal_problem(formal_no_lean4) is False
+
+
 # ===========================================================================
 # Source / construction assertions
 # ===========================================================================
