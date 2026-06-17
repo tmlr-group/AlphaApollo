@@ -37,6 +37,7 @@ def _result(
     trust_level: int,
     *,
     score: float | None = None,
+    details: dict | None = None,
 ) -> VerifierResult:
     """Build a per-layer ``VerifierResult`` for an aggregation fixture."""
     return VerifierResult(
@@ -45,6 +46,7 @@ def _result(
         trust_level=trust_level,
         verdict=verdict,
         score=score if score is not None else (1.0 if verdict is Verdict.PASS else 0.0),
+        details=details or {},
     )
 
 
@@ -98,18 +100,17 @@ def test_formal_pass_aggregates_to_trust_three() -> None:
 
 
 def test_failing_higher_layer_never_raises_trust() -> None:
-    # Only the weak layer passes (trust 1); the deterministic layers fail.
+    # Only the weak layer passes (trust 1); the deterministic layer fails.
     results = [
         _result(VerifierLayer.WEAK, Verdict.PASS, 1),
         _result(VerifierLayer.EXECUTABLE, Verdict.FAIL, 2),
     ]
     report = _graph().aggregate(results, VerifierGraphConfig(composition=VerifierComposition.OR))
 
-    # A trust-bearing layer passed (weak) so OR is a PASS, but trust caps at 1 — a
-    # weak pass alone can never certify a solve.
-    assert report.verdict is Verdict.PASS
-    assert report.trust_level == 1
-    assert report.is_solve is False  # trust 1 < solve bar (2) — T-02-25
+    # Weak is advisory and cannot vote through a failing deterministic layer.
+    assert report.verdict is Verdict.FAIL
+    assert report.trust_level == 0
+    assert report.is_solve is False
 
 
 # ===========================================================================
@@ -144,6 +145,66 @@ def test_and_ignores_no_trust_stubs() -> None:
     report = _graph().aggregate(results, VerifierGraphConfig(composition=VerifierComposition.AND))
     assert report.verdict is Verdict.PASS
     assert report.trust_level == 2
+
+
+def test_and_ignores_inapplicable_executable_when_formal_passes() -> None:
+    # A formal problem should be certified by the formal layer; the executable
+    # verifier abstains via domain-gated INCONCLUSIVE and must not block AND.
+    results = [
+        _result(VerifierLayer.WEAK, Verdict.PASS, 1),
+        _result(
+            VerifierLayer.EXECUTABLE,
+            Verdict.INCONCLUSIVE,
+            2,
+            details={"inapplicable": "non-code domain (FORMAL)"},
+        ),
+        _result(VerifierLayer.FORMAL, Verdict.PASS, 3),
+    ]
+    report = _graph().aggregate(results, VerifierGraphConfig(composition=VerifierComposition.AND))
+
+    assert report.verdict is Verdict.PASS
+    assert report.trust_level == 3
+    assert report.is_solve is True
+
+
+def test_and_ignores_inapplicable_formal_when_executable_passes() -> None:
+    # A code problem should be certified by the executable layer; the formal
+    # verifier abstains via domain-gated INCONCLUSIVE and must not block AND.
+    results = [
+        _result(VerifierLayer.WEAK, Verdict.PASS, 1),
+        _result(VerifierLayer.EXECUTABLE, Verdict.PASS, 2),
+        _result(
+            VerifierLayer.FORMAL,
+            Verdict.INCONCLUSIVE,
+            3,
+            details={"inapplicable": "non-formal domain"},
+        ),
+    ]
+    report = _graph().aggregate(results, VerifierGraphConfig(composition=VerifierComposition.AND))
+
+    assert report.verdict is Verdict.PASS
+    assert report.trust_level == 2
+    assert report.is_solve is True
+
+
+def test_and_weak_fail_does_not_block_applicable_formal_pass() -> None:
+    # Weak is advisory: even a low-score FAIL cannot block an applicable
+    # trust-bearing formal PASS from becoming the aggregate verdict.
+    results = [
+        _result(VerifierLayer.WEAK, Verdict.FAIL, 1),
+        _result(
+            VerifierLayer.EXECUTABLE,
+            Verdict.INCONCLUSIVE,
+            2,
+            details={"inapplicable": "non-code domain (FORMAL)"},
+        ),
+        _result(VerifierLayer.FORMAL, Verdict.PASS, 3),
+    ]
+    report = _graph().aggregate(results, VerifierGraphConfig(composition=VerifierComposition.AND))
+
+    assert report.verdict is Verdict.PASS
+    assert report.trust_level == 3
+    assert report.is_solve is True
 
 
 # ===========================================================================
@@ -210,6 +271,29 @@ def test_weighted_uses_default_threshold_when_unspecified() -> None:
     report = _graph().aggregate(results, config)
     assert report.verdict is Verdict.PASS
     assert report.trust_level == 3
+
+
+def test_weighted_excludes_inapplicable_abstentions_from_denominator() -> None:
+    results = [
+        _result(VerifierLayer.WEAK, Verdict.FAIL, 1),
+        _result(VerifierLayer.EXECUTABLE, Verdict.PASS, 2),
+        _result(
+            VerifierLayer.FORMAL,
+            Verdict.INCONCLUSIVE,
+            3,
+            details={"inapplicable": "non-formal domain"},
+        ),
+    ]
+    # If the inapplicable formal abstention is counted in the denominator, this is
+    # 0.4 / (0.4 + 0.6) < 0.5 and FAILs. If it abstains, executable is 0.4 / 0.4.
+    config = VerifierGraphConfig(
+        composition=VerifierComposition.WEIGHTED,
+        weights={"executable": 0.4, "formal": 0.6, "threshold": 0.5},
+    )
+    report = _graph().aggregate(results, config)
+
+    assert report.verdict is Verdict.PASS
+    assert report.trust_level == 2
 
 
 # ===========================================================================
