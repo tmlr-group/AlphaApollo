@@ -30,9 +30,11 @@ from alphaapollo.verifiers.eval_accuracy import (
     AccuracyReport,
     EvalAccuracyError,
     LabeledSample,
+    _build_executable_test,
     evaluate,
     main,
 )
+from alphaapollo.verifiers.executable import ExecutableVerifier, SubprocessPytestRunner
 from alphaapollo.verifiers.graph import VerifierGraph
 
 
@@ -268,6 +270,52 @@ def test_empty_gold_raises() -> None:
         assert "gold" in str(exc)
     else:  # pragma: no cover - the raise is the contract
         raise AssertionError("expected EvalAccuracyError on an empty gold set")
+
+
+# ===========================================================================
+# (h) the executable harness wires check() to the dataset entry_point (F4)
+# ===========================================================================
+def test_build_executable_test_uses_entry_point_not_last_callable() -> None:
+    # A HumanEval problem with helpers breaks the old "last callable in dir()" heuristic
+    # (it picks a helper → gold false-FAILs / a mutated entry point false-PASSes). The
+    # harness must wire check() to the dataset's entry_point (F4).
+    module = _build_executable_test(
+        check_body="def check(candidate):\n    assert candidate(21) == 42",
+        entry_point="solve",
+    )
+    assert "getattr(_m, 'solve')" in module
+    assert "dir(_m)" not in module  # NOT the buggy last-callable fallback
+
+
+def test_build_executable_test_entry_point_runs_correct_function() -> None:
+    # The entry_point 'solve' is NOT the alphabetically-last public callable; the buggy
+    # dir()[-1] heuristic would target zzz_last and false-FAIL a correct solution. Real
+    # subprocess is used because the F4 bug only manifests when the module actually runs.
+    code = (
+        "def solve(n):\n"      # entry point (alphabetically before zzz_last)
+        "    return n * 2\n"
+        "def zzz_last(n):\n"   # buggy dir()[-1] picks this
+        "    return 999\n"
+    )
+    module = _build_executable_test(
+        check_body="def check(candidate):\n    assert candidate(21) == 42",
+        entry_point="solve",
+    )
+    result = ExecutableVerifier(SubprocessPytestRunner(timeout=10)).verify(
+        {"code": code, "test": module}, _spec()
+    )
+    assert result.verdict is Verdict.PASS  # solve(21) == 42 is correct
+
+
+# ===========================================================================
+# (i) --jobs parallel scoring is order-preserving / deterministic (XCUT-04)
+# ===========================================================================
+def test_jobs_parallel_matches_serial() -> None:
+    def run(jobs: int):
+        graph = _make_graph(weak_decide=_inconclusive, executable_decide=_exec_decide_perfect)
+        return evaluate(graph, _samples(), jobs=jobs).as_dict()
+
+    assert run(1) == run(4)
 
 
 if __name__ == "__main__":  # pragma: no cover - runnable-script entrypoint

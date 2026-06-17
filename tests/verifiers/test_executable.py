@@ -114,6 +114,23 @@ def test_details_are_deterministic_across_two_runs() -> None:
     assert first == second
 
 
+def test_formal_domain_abstains_as_inconclusive() -> None:
+    # A FORMAL (Lean) spec is judged by the formal layer, NOT by running the proof as a
+    # pytest suite. The executable layer must abstain (INCONCLUSIVE) so it neither FAILs
+    # nor short-circuits the real trust-bearing formal layer (F3 domain-gating).
+    spec = ProblemSpec(
+        problem_statement="theorem t : 1 = 1",
+        domain=Domain.FORMAL,
+        success_criteria=["lean4 theorem compiles with no sorry"],
+    )
+    runner = FakePytestRunner(
+        {"tests": [{"nodeid": "t::a", "outcome": "passed"}], "exitcode": 0}
+    )
+    result = ExecutableVerifier(runner).verify("a lean proof string", spec)
+    assert result.verdict is Verdict.INCONCLUSIVE
+    assert result.details.get("inapplicable") == "non-code domain (FORMAL)"
+
+
 # ---------------------------------------------------------------------------
 # AnswerChecker — AIME exact match (D-11)
 # ---------------------------------------------------------------------------
