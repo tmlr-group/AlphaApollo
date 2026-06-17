@@ -91,24 +91,41 @@ def test_nonterminating_mutant_is_genuinely_wrong() -> None:
     assert bd._mutant_is_genuinely_wrong(_PROMPT, hang, _TEST, _ENTRY) is True
 
 
-def test_plan_executable_keeps_only_genuinely_wrong() -> None:
-    """``_plan_executable`` drops behaviour-preserving mutants from ``corrupted``.
+def test_plan_executable_drops_behaviour_preserving_mutant() -> None:
+    """``_plan_executable`` DROPS a behaviour-preserving mutant from ``corrupted``.
 
-    Build a one-record HumanEval-shaped input whose off-by-one mutation lands on a
-    literal the check DOES exercise (so it breaks) — every emitted corrupted sample
-    must therefore actually fail its check. This is the filter F5 added: without it,
-    behaviour-preserving mutants leak in as mislabeled-wrong samples.
+    This is the red→green guard for the *executable half* of F5 — the
+    ``if not _mutant_is_genuinely_wrong(...): continue`` filter call site inside
+    ``_plan_executable``. The fixture's canonical solution carries a DEAD literal
+    (``pad = 10``) that the entry point never reads, so the off-by-one mutation
+    (``pad = 10`` → ``9``/``11``) is behaviour-preserving: the mutant still returns
+    ``a + b`` and PASSES the check, making it a CORRECT solution that must NOT be
+    emitted under the ``corrupted`` label.
+
+    With the filter in place the ``__off_by_one`` sample is dropped; remove the
+    filter and that mislabeled sample leaks in — so BOTH assertions below go RED if
+    the F5 executable fix is reverted. (The prior version of this test used a body
+    with no behaviour-preserving mutant, so it stayed green with the filter removed
+    and did not actually guard the fix.)
     """
     record = {
         "task_id": "Test/0",
         "prompt": _PROMPT,
-        "canonical_solution": "    return a + b\n",
+        "canonical_solution": "    pad = 10\n    return a + b\n",
         "test": _TEST,
         "entry_point": _ENTRY,
     }
     plan = bd._plan_executable([record])
-    # Every corrupted sample emitted must be genuinely wrong (the F5 invariant):
-    # re-run each through the oracle and confirm it fails.
+    names = {sample["name"] for sample in plan["corrupted"]}
+
+    # The behaviour-preserving off-by-one mutant must have been filtered out, and
+    # the genuinely-wrong wrong-return mutant must remain.
+    assert "Test_0__off_by_one" not in names, (
+        f"behaviour-preserving mutant leaked past the F5 filter: {sorted(names)}"
+    )
+    assert "Test_0__wrong_return" in names, sorted(names)
+
+    # Belt-and-braces: every emitted corrupted sample must be genuinely wrong.
     for sample in plan["corrupted"]:
         body = sample["source"][len(_PROMPT):]
         assert bd._mutant_is_genuinely_wrong(_PROMPT, body, _TEST, _ENTRY) is True, (
