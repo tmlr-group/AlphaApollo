@@ -346,10 +346,10 @@ def main() -> int:
     elif n_formal_corrupted < _MIN_FORMAL_CORRUPTED:
         logger.warning(
             "Formal corrupted count %d < target %d — add more gold proofs "
-            "(4 corrupted per gold; need >= %d gold).",
+            "(3 corrupted per gold; need >= %d gold).",
             n_formal_corrupted,
             _MIN_FORMAL_CORRUPTED,
-            (_MIN_FORMAL_CORRUPTED + 3) // 4,
+            (_MIN_FORMAL_CORRUPTED + 2) // 3,
         )
 
     if args.dry_run:

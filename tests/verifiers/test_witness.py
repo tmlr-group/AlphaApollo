@@ -46,12 +46,14 @@ def test_formal_pass_floor_is_zero() -> None:
 
 
 def test_executable_pass_floor_is_low() -> None:
-    risk = false_positive_risk(VerifierLayer.EXECUTABLE, Verdict.PASS)
-    assert 0.0 <= risk <= 0.05
+    # Pin the exact contract floor (D-08: EXECUTABLE pass = 0.02), not just a bound:
+    # a drift (e.g. 0.02 -> 0.04) must fail the test.
+    assert false_positive_risk(VerifierLayer.EXECUTABLE, Verdict.PASS) == 0.02
 
 
 def test_weak_pass_floor_is_high() -> None:
-    assert false_positive_risk(VerifierLayer.WEAK, Verdict.PASS) > 0.5
+    # Pin the exact contract floor (D-08: WEAK pass = 0.8, advisory-only / high risk).
+    assert false_positive_risk(VerifierLayer.WEAK, Verdict.PASS) == 0.8
 
 
 def test_fail_floors_are_low_for_deterministic_layers() -> None:
@@ -95,7 +97,9 @@ def test_risk_is_clamped_to_one() -> None:
         Verdict.PASS,
         ["flaky_test", "timeout", "low_coverage", "answer_extracted_not_executed"],
     )
-    assert risk <= 1.0
+    # The clamp must actually engage: unclamped this is 0.8 + 0.15+0.10+0.05+0.10 = 1.2.
+    # Assert == 1.0 (not just <= 1.0) so a broken clamp can't pass silently.
+    assert risk == 1.0
 
 
 def test_unknown_signal_is_ignored() -> None:
@@ -152,6 +156,21 @@ def test_executable_witness_round_trips(tmp_path: pathlib.Path) -> None:
     assert payload["report"]["exitcode"] == 0
 
 
+def test_executable_witness_hash_is_stable_across_writes(tmp_path: pathlib.Path) -> None:
+    """Same evidence → same sha256 for the executable witness too (T-02-20).
+
+    The executable payload embeds a nested ``report`` dict, where canonical
+    (sorted-key) serialization matters most — guard it explicitly, not just the
+    formal witness.
+    """
+    store = ArtifactStore(tmp_path / "store")
+    writer = WitnessWriter(store)
+    report = {"tests": [{"nodeid": "t::ok", "outcome": "passed"}], "exitcode": 0}
+    ref1 = writer.write_executable_witness(code="c", test="t", report=report)
+    ref2 = writer.write_executable_witness(code="c", test="t", report=report)
+    assert ref1.hash == ref2.hash
+
+
 def test_weak_witness_round_trips(tmp_path: pathlib.Path) -> None:
     store = ArtifactStore(tmp_path / "store")
     writer = WitnessWriter(store)
@@ -159,6 +178,15 @@ def test_weak_witness_round_trips(tmp_path: pathlib.Path) -> None:
     payload = json.loads(store.get(ref).decode("utf-8"))
     assert payload["kind"] == "weak_witness"
     assert payload["score"] == 0.91
+
+
+def test_weak_witness_hash_is_stable_across_writes(tmp_path: pathlib.Path) -> None:
+    """Same evidence → same sha256 for the weak witness too (T-02-20)."""
+    store = ArtifactStore(tmp_path / "store")
+    writer = WitnessWriter(store)
+    ref1 = writer.write_weak_witness(prompt="q", completion="a", score=0.91)
+    ref2 = writer.write_weak_witness(prompt="q", completion="a", score=0.91)
+    assert ref1.hash == ref2.hash
 
 
 # ===========================================================================

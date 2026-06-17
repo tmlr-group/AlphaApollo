@@ -150,6 +150,39 @@ def test_dict_candidate_proof_field_is_compiled() -> None:
 
 
 # ===========================================================================
+# FormalVerifier — domain-gating: abstains on a non-FORMAL spec (F3 / VERIFY-02)
+# ===========================================================================
+def test_non_formal_spec_votes_inconclusive_without_compiling() -> None:
+    """The trust-3 formal layer abstains (INCONCLUSIVE) on a non-FORMAL spec.
+
+    Domain-gating is the ``formal.py`` half of the F3 fix (commit ``b4a2b37``): a
+    layer votes INCONCLUSIVE outside its domain, so the formal verifier never
+    spuriously compiles a CODE/MATH candidate (nor spins up a Lean container). This
+    is a regression guard — reverting the ``spec.domain is not Domain.FORMAL``
+    early-return makes the runner fire and the candidate get judged, turning this
+    RED; it is GREEN on current code. (Complements PR #43's executable-layer guard.)
+    """
+    called = {"n": 0}
+
+    def _counting_runner(proof: str) -> tuple[int, str, str]:
+        called["n"] += 1
+        return 0, "", ""
+
+    code_spec = ProblemSpec(
+        problem_statement="Implement f.",
+        domain=Domain.CODE,
+        success_criteria=["pytest suite passes"],
+    )
+    result = FormalVerifier(_counting_runner).verify(_CLEAN_PROOF, code_spec)
+
+    assert result.verdict is Verdict.INCONCLUSIVE
+    assert result.trust_level == 3  # still the formal layer — just abstaining
+    assert result.layer is VerifierLayer.FORMAL
+    assert result.details.get("inapplicable") == "non-formal domain"
+    assert called["n"] == 0  # no wasted compile / container spin-up
+
+
+# ===========================================================================
 # SMT stub entry point (D-04)
 # ===========================================================================
 def test_smt_entry_point_is_inconclusive_stub() -> None:
@@ -202,6 +235,21 @@ def test_is_formal_problem_rejects_non_formal() -> None:
         success_criteria=["final_answer == 42"],
     )
     assert is_formal_problem(aime) is False
+
+
+def test_is_formal_problem_rejects_formal_domain_without_lean4_criterion() -> None:
+    """FORMAL domain alone is not enough — the lean4-compile criterion is required.
+
+    Guards the second half of the routing predicate (``domain == FORMAL`` AND a
+    ``"lean4 … compile"`` success-criterion): a FORMAL spec lacking that criterion
+    must NOT route to the formal layer.
+    """
+    formal_no_lean4 = ProblemSpec(
+        problem_statement="prove something",
+        domain=Domain.FORMAL,
+        success_criteria=["prove it"],
+    )
+    assert is_formal_problem(formal_no_lean4) is False
 
 
 # ===========================================================================
