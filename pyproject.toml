@@ -130,4 +130,5 @@ include = ["alphaapollo*"]
 markers = [
     "lean: integration test requiring the pinned alphaapollo-lean Docker image",
     "docker: integration test requiring a Docker daemon",
+    "network: marks tests that require network access"
 ]
