@@ -288,18 +288,28 @@ def test_minif2f_specs_field_coverage():
 def test_minif2f_header_preserved_in_problem_statement():
     """The Lean preamble (import / open) must survive ingest so a Phase 2 Lean
     verifier can compile the theorem. Without folding the header into
-    problem_statement the imports are dropped and this fails."""
+    problem_statement the imports are dropped and this fails. Granular Mathlib
+    imports are normalised to the umbrella import for v4.24 compatibility."""
     record = {
         "id": "mathd_test_1",
         "formal_statement": "theorem mathd_test_1 : 1 + 1 = 2 := sorry",
-        "header": "import Mathlib.Data.Real.Basic\n\nopen Real",
+        "header": (
+            "import Mathlib.Data.Real.Basic\n"
+            "import Mathlib.Algebra.BigOperators.Basic\n"
+            "\n"
+            "open Real\n"
+            "set_option maxHeartbeats 0"
+        ),
     }
     with patch("alphaapollo.schema.ingest._read_jsonl", return_value=[record]):
         specs = load_minif2f_lean4()
     assert len(specs) == 1
     ps = specs[0].problem_statement
-    assert "import Mathlib.Data.Real.Basic" in ps, "Lean header (imports) dropped"
+    assert ps.startswith("import Mathlib\n"), "Lean umbrella import missing"
+    assert "import Mathlib.Data.Real.Basic" not in ps
+    assert "import Mathlib.Algebra.BigOperators.Basic" not in ps
     assert "open Real" in ps
+    assert "set_option maxHeartbeats 0" in ps
     assert "theorem mathd_test_1" in ps
     # header must precede the theorem (compilable order)
     assert ps.index("import Mathlib") < ps.index("theorem mathd_test_1")
@@ -310,6 +320,21 @@ def test_real_minif2f_specs_carry_header():
     spec's problem_statement must include the import preamble."""
     specs = load_minif2f_lean4()
     assert all("import Mathlib" in s.problem_statement for s in specs)
+
+
+def test_real_minif2f_headers_use_umbrella_mathlib_import():
+    """Committed miniF2F granular imports are stale under the pinned Lean image;
+    ingest must replace them with a single umbrella ``import Mathlib`` while
+    preserving non-import preamble lines."""
+    specs = load_minif2f_lean4()
+    for spec in specs:
+        header = spec.problem_statement.split("\n\ntheorem ", maxsplit=1)[0]
+        assert header.splitlines()[0] == "import Mathlib"
+        assert all(
+            line == "import Mathlib" or not line.lstrip().startswith("import Mathlib.")
+            for line in header.splitlines()
+        )
+        assert "open BigOperators" in header
 
 
 # --- (j) IN-fix: source-id provenance ----------------------------------------

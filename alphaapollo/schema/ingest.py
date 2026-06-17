@@ -99,6 +99,17 @@ def _first_non_empty(record: dict[str, Any], keys: Iterable[str]) -> str:
     return ""
 
 
+def _normalise_minif2f_header(header: str) -> str:
+    """Make miniF2F Lean preambles robust against stale granular Mathlib imports."""
+    if not header:
+        return ""
+    non_mathlib_lines = [
+        line for line in header.splitlines()
+        if not line.lstrip().startswith("import Mathlib")
+    ]
+    return "\n".join(["import Mathlib", *non_mathlib_lines])
+
+
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     """Read a committed snapshot file into a list of dicts. Fails loud if absent."""
     if not path.exists():
@@ -189,11 +200,14 @@ def load_minif2f_lean4() -> list[ProblemSpec]:
             raise ValueError(
                 f"miniF2F fallback theorem name is not a valid identifier: {theorem_name!r}"
             )
-        # Preserve the Lean preamble (import Mathlib… / open …): a Phase 2 Lean
-        # verifier needs it to compile the theorem. ProblemSpec has no separate
-        # header field (frozen §3.2), so carry the full compilable unit
-        # (header + formal_statement) in problem_statement.
-        header = _first_non_empty(record, _MINIF2F_HEADER_KEYS)
+        # Preserve the Lean preamble (open / set_option, with a version-robust
+        # umbrella Mathlib import): a Phase 2 Lean verifier needs it to compile
+        # the theorem. ProblemSpec has no separate header field (frozen §3.2), so
+        # carry the full compilable unit (header + formal_statement) in
+        # problem_statement.
+        header = _normalise_minif2f_header(
+            _first_non_empty(record, _MINIF2F_HEADER_KEYS)
+        )
         problem_statement = f"{header}\n\n{statement}" if header else statement
         specs.append(
             ProblemSpec(
