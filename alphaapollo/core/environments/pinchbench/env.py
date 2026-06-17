@@ -1,6 +1,6 @@
 """Single PinchBench environment for RL training.
 
-Wraps research.sandbox.PinchBenchEnv for the RL training pipeline.
+Wraps core.environments.sandbox.PinchBenchEnv for the RL training pipeline.
 """
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ class PinchBenchTrainingEnv(BaseTextEnv):
             except Exception:
                 pass
 
-        from alphaapollo.research.sandbox.pinchbench_env import PinchBenchEnv
+        from alphaapollo.core.environments.sandbox.pinchbench_env import PinchBenchEnv
         from types import SimpleNamespace
         task_obj = SimpleNamespace(task_id=self._task_id)
         self._sandbox = PinchBenchEnv(

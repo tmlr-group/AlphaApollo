@@ -47,7 +47,7 @@ from alphaapollo.core.generation.evolving.utils.utils import (collect_tool_event
                                            load_run_configuration,
                                            save_problem_outputs,
                                            snapshot_memory)
-from verl.utils.reward_score.math import compute_score, last_boxed_only_string, remove_boxed
+from verl.utils.reward_score.math_reward import compute_score, last_boxed_only_string, remove_boxed
 from alphaapollo.core.environments.memory import NDimensionalMemory
 
 log = logging.getLogger(__name__)

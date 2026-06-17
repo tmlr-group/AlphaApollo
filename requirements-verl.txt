@@ -1,0 +1,19 @@
+# Pinned verl 0.9 dependency matrix for the AlphaApollo migration.
+# These versions are ALREADY installed in the `verl` conda env (the source of truth, D-01).
+# This file is a declaration/record only — do NOT run a separate install of these.
+# verl itself is installed editable from the submodule (see requirements / Plan 02): pip install -e third_party/verl --no-deps
+tensordict==0.10.0
+vllm>=0.8.5,<=0.12.0
+# transformers version follows vllm's pin (env: 4.57.6). Do not pin tighter than vllm requires.
+transformers
+# numpy<2.0.0: verl 0.9 floor; verl installed --no-deps so declared here (env: 1.26.4)
+numpy<2.0.0
+# tensorboard: verl 0.9 declares this as a logger dependency (env: 2.20.0)
+tensorboard
+
+# --- Full validated runtime matrix (8×A800-80GB, Phase 12 D-01) — canonical source of truth ---
+# torch==2.9.0+cu128         (installed via installation.sh --index-url .../cu128)
+# flash-attn==2.8.3          (installed via installation.sh --no-build-isolation)
+# ray[default]==2.55.1       (via pyproject [vllm] extra)
+# peft                       (LoRA SFT extra)
+# orjson                     (Phase 12 install-chain dep)

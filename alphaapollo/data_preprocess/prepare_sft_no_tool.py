@@ -49,15 +49,14 @@ from datasets import load_dataset
 
 from verl.utils.hdfs_io import copy, makedirs
 
-from verl.utils.reward_score.math import last_boxed_only_string, remove_boxed
+from verl.utils.reward_score.math_reward import last_boxed_only_string, remove_boxed
 
 
 def extract_solution(solution_str):
-    # print(f"===> solution_str: {solution_str}")
     try:
         return remove_boxed(last_boxed_only_string(solution_str))
-    except:
-        print(f"No boxed answer found, return the original solution string: {solution_str}")
+    except (ValueError, TypeError, IndexError):
+        LOG.warning("No boxed answer found; returning raw solution string: %s", solution_str)
         return str(solution_str)
 
 
@@ -163,6 +162,13 @@ def process_example(
 
     gt_traj = _first_non_empty(example, SOLUTION_KEYS)
 
+    # The assistant SFT turn content is gt_traj; for datasets without a full
+    # solution trace it resolves to "" which would train verl on a zero-length
+    # target. Skip such rows so MultiTurnSFTDataset never sees empty targets (WR-04).
+    if not gt_traj:
+        LOG.warning("Skipping index %s (split=%s): empty SFT solution/target", idx, split)
+        return None
+
     prompt = _build_prompt(question)
 
     extra_info = {
@@ -188,7 +194,14 @@ def process_example(
     if not metadata:     # {} → None
         metadata = None
 
+    # Build verl-0.9 MultiTurnSFTDataset-compatible messages column (messages_key="messages").
+    # Each entry is a list of {role, content} dicts; the assistant turn carries gt_traj.
+    messages = _build_prompt(question) + [{"role": "assistant", "content": gt_traj}]
+
     record = {
+        # verl-0.9 MultiTurnSFTDataset primary key — list of {role, content} dicts
+        "messages": messages,
+        # Legacy flat columns kept for backward-compat with other consumers
         "question": SYSTEM_PROMPT + question,
         "answer": gt_traj,
     }

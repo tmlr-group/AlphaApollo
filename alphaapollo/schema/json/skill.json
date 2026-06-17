@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "Domain": {
+      "description": "ProblemSpec domain tag (\u00a73.2: math/physics/bio/code/...).",
+      "enum": [
+        "math",
+        "physics",
+        "bio",
+        "code",
+        "formal",
+        "science",
+        "other"
+      ],
+      "title": "Domain",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "\u00a73.8 reusable skill record.",
+  "properties": {
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "domain": {
+      "$ref": "#/$defs/Domain"
+    },
+    "examples": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Examples",
+      "type": "array"
+    },
+    "failure_modes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Failure Modes",
+      "type": "array"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "performance_stats": {
+      "additionalProperties": true,
+      "title": "Performance Stats",
+      "type": "object"
+    },
+    "preconditions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Preconditions",
+      "type": "array"
+    },
+    "procedure": {
+      "default": "",
+      "title": "Procedure",
+      "type": "string"
+    },
+    "tool_requirements": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Tool Requirements",
+      "type": "array"
+    },
+    "update_history": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Update History",
+      "type": "array"
+    },
+    "verifier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Verifier"
+    },
+    "version": {
+      "default": "0.1.0",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "domain"
+  ],
+  "title": "Skill",
+  "type": "object"
+}

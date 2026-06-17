@@ -42,7 +42,7 @@ json_output_path=~/data/$data_source/${model_name}_${env_name}.json
 save_path=~/data/$data_source/${model_name}_${env_name}.parquet
 
 PYTHONPATH="${PROJECT_ROOT}/alphaapollo/core/generation:${BASE_PYTHONPATH}" \
-$PYTHON_EXEC -m alphaapollo.core.generation.verl.trainer.main_generation \
+$PYTHON_EXEC -m alphaapollo.trainer.main_generation \
     trainer.nnodes=1 \
     trainer.n_gpus_per_node=1\
     data.path=$data_path \

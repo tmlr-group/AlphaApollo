@@ -1,0 +1,164 @@
+# AlphaApollo real training config — informal_math CoDaPO overlay
+#
+# Purpose: Full AlphaApollo hydra config for informal_math_training wired to the CoDaPO
+# advantage estimator (Phase 10, Wave 0 namespace gate — CODA-04). This is the config the
+# `--cfg job` gate (Plan 10-01) runs against to confirm the codapo knob namespace resolves
+# with no ConfigKeyError before Waves 1-3 implement the registered `codapo` adv-estimator fn.
+#
+# V-gate rule: AlphaApollo custom fields MUST live under alphaapollo.* or env.* ONLY.
+# They must NEVER appear inside actor_rollout_ref.*, algorithm.*, critic.*, or any
+# other verl dataclass namespace — omega_conf_to_dataclass strict mode raises
+# ConfigKeyError on unknown keys in those namespaces. (D-05)
+#
+# CoDaPO-specific namespace note: codapo knobs (percentile, repeat_count, weight_offset)
+# live under alphaapollo.codapo.* (NOT algorithm.codapo.*) because verl 0.9 AlgoConfig is
+# a frozen structured dataclass with no codapo field (verified algorithm.py:617).
+# adv_estimator=codapo is a valid verl string field (core_algos.py:126) and stays in
+# verl's algorithm.adv_estimator — only the field VALUE is custom, not a new field name.
+#
+# W: This file is named ppo_trainer_informal_math_codapo.yaml (NOT ppo_trainer.yaml) so the
+# defaults entry `- ppo_trainer` resolves to VERL'S BASE config (pulled in via the
+# hydra.searchpath pkg:// reference below) instead of colliding with itself. Inheriting
+# verl's base is mandatory: a standalone overlay omits the full rollout/actor/ref/critic/
+# fsdp/optim struct, so a real run dies at the first unknown key (e.g.
+# actor_rollout_ref.rollout.gpu_memory_utilization "not in struct"). The Phase-2 smoke
+# masked this by running verl's own main; the AlphaApollo entry path needs real inheritance.
+# alphaapollo.* and env.* are added by _self_ as NEW top-level keys (allowed — they are
+# never fed to a verl dataclass; only make_envs / the trainer read them directly).
+#
+# D-04: adds full env.* block that make_envs reads (env_name, rollout.n, resources_per_worker,
+#       seed, informal_math.*)
+
+# Put verl's installed config package on Hydra's search path so `- ppo_trainer` below
+# resolves to verl/trainer/config/ppo_trainer.yaml (and its nested group defaults).
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - _self_
+
+# ---------------------------------------------------------------------------
+# AlphaApollo custom namespace (V-gate: these fields ONLY live here, not in
+# any verl dataclass namespace such as actor_rollout_ref.*, algorithm.*, etc.)
+# Relocated from the fork's actor_rollout_ref.actor.use_invalid_action_penalty /
+# invalid_action_penalty_coef (D-05).
+#
+# codapo: LOCKED knobs for the CoDaPO advantage estimator (Wave 1 registers the
+# "codapo" fn in core_algos.ADV_ESTIMATOR_REGISTRY; it reads these via the
+# alphaapollo.codapo.* namespace, NOT algorithm.codapo.* — see header note above).
+# ---------------------------------------------------------------------------
+alphaapollo:
+  use_invalid_action_penalty: true
+  invalid_action_penalty_coef: 0.1
+  normalize_by_length: false
+  # Not consumed by any code path today: CoDaPO even/odd dual-update dispatch is
+  # driven by DuplicateBatchDataLoader + algorithm.adv_estimator==codapo (trainer.py),
+  # and the env step count comes from env.max_steps / env.history_length below.
+  # Set to false to stay consistent with the single-step env defaults.
+  multi_turn: false
+  reward_manager: episode
+  codapo:
+    percentile: 0.75      # top-K cutoff: keep top (1-percentile) by CoDaValue
+    repeat_count: 4       # rollout repeats per selected question (≈ 1/(1-percentile))
+    weight_offset: 0.1    # CoDaValue floor (prevents zero-contribution)
+
+# ---------------------------------------------------------------------------
+# AlphaApollo env namespace — the full block make_envs reads
+# (alphaapollo/core/environments/env_manager.py::make_envs)
+# ---------------------------------------------------------------------------
+env:
+  env_name: informal_math_training
+  seed: 0
+  max_steps: 1            # single-step only — multi-step env path is unsupported
+  history_length: 1       # single-step only — multi-step env path is unsupported
+  rollout:
+    n: 8                    # GRPO grouping in env layer (NOT verl rollout.n, which stays 1)
+  resources_per_worker:
+    num_cpus: 0.1
+  # NOTE: two sub-blocks are required (matches examples/configs/generation_api.yaml):
+  #   - env.informal_math           → read by the manager for memory_type
+  #     (env_manager.py:286/288/293/296/316)
+  #   - env.informal_math_training  → read by the env builder, passed per-env to
+  #     InformalMathTrainingEnv (informal_math_training/envs.py:56)
+  # Keep both in sync.
+  informal_math:
+    memory_type: simple
+    log_requests: false
+    python_code_timeout: 30
+    enable_python_code: false   # no-tool target (D-03)
+    enable_local_rag: false
+  informal_math_training:
+    memory_type: simple
+    log_requests: false
+    python_code_timeout: 30
+    enable_python_code: false   # no-tool target (D-03)
+    enable_local_rag: false
+
+# ---------------------------------------------------------------------------
+# verl-owned namespaces: only fields present in the verl 0.9 schema
+# ---------------------------------------------------------------------------
+
+actor_rollout_ref:
+  model:
+    # Parametrized — bound at launch; no hardcoded user path committed (T-04-01)
+    path: ${oc.env:AA_MODEL_PATH,???}
+
+  rollout:
+    name: vllm
+    # W: GRPO grouping is in env.rollout.n; verl rollout.n MUST be 1
+    n: 1
+    tensor_model_parallel_size: 1
+    # Disable verl tool-loop multi-turn — AlphaApollo drives its own multi-turn
+    multi_turn:
+      enable: false
+    val_kwargs:
+      do_sample: true
+      n: 1
+
+  actor:
+    # Note: use_invalid_action_penalty / invalid_action_penalty_coef are under
+    # alphaapollo.* (D-05); do NOT add them here (ConfigKeyError).
+    use_dynamic_bsz: false
+    ppo_mini_batch_size: 8
+    ppo_micro_batch_size_per_gpu: 4
+
+algorithm:
+  # CoDaPO advantage estimator — adv_estimator is a verl-native string field
+  # (core_algos.py:126); registry resolves the string at runtime (Wave 1 registers
+  # the "codapo" fn). Do NOT add a `codapo:` sub-block here — AlgoConfig is a frozen
+  # structured dataclass with no codapo field (algorithm.py:617); see header note.
+  adv_estimator: codapo
+  # verl AlgoConfig.filter_groups defaults to None; the AlphaApollo rollout loop
+  # reads algorithm.filter_groups.enable / .max_num_gen_batches
+  # (multi_turn_rollout/rollout_loop.py:598,659), so it must be populated (matches
+  # tests/poc-scaffold/ppo_trainer.yaml). FilterGroupsConfig is a real verl 0.9 field.
+  filter_groups:
+    enable: false
+    max_num_gen_batches: 10
+
+data:
+  # Parametrized — bound at launch; no hardcoded user path committed (T-04-01)
+  train_files: ${oc.env:AA_TRAIN_FILES,???}
+  val_files: ${oc.env:AA_VAL_FILES,???}
+  train_batch_size: 8
+  val_batch_size: 8           # small for the thin smoke; env_num for val envs
+  max_prompt_length: 4096
+  max_response_length: 1024
+  return_raw_chat: true       # rollout self-tokenizes from raw_prompt (ROLLOUT-04)
+
+trainer:
+  n_gpus_per_node: 2
+  nnodes: 1
+  total_training_steps: 2
+  total_epochs: 1
+  balance_batch: true
+  # console only — no W&B secrets in committed config (T-04-01)
+  logger: ["console"]
+  project_name: aa_phase10
+  experiment_name: informal_math_codapo
+  # Disable checkpoint I/O to prevent writes into third_party/verl/ (T-04-02)
+  save_freq: -1
+  test_freq: -1
+  val_before_train: false

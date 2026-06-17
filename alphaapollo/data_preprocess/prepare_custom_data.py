@@ -24,7 +24,7 @@ import pandas as pd
 from datasets import load_dataset
 
 from verl.utils.hdfs_io import copy, makedirs
-from verl.utils.reward_score.math import last_boxed_only_string, remove_boxed
+from verl.utils.reward_score.math_reward import last_boxed_only_string, remove_boxed
 
 
 def extract_solution(solution_str):

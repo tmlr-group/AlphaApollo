@@ -1,0 +1,47 @@
+{
+  "additionalProperties": false,
+  "description": "\u00a73.8 session checkpoint snapshot references.",
+  "properties": {
+    "branch_snapshots": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Branch Snapshots",
+      "type": "array"
+    },
+    "session_snapshot_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Snapshot Ref"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "title": "Timestamp",
+      "type": "string"
+    },
+    "workspace_snapshot": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workspace Snapshot"
+    }
+  },
+  "required": [
+    "timestamp"
+  ],
+  "title": "Checkpoint",
+  "type": "object"
+}

@@ -5,7 +5,7 @@ sidebar_position: 6
 
 # Agent Context Management
 
-The `alphaapollo.research.context` module generates per-agent context entry files from a single source of truth — `.agent-context/CONTEXT.md`. Once the generated files are committed, any AI coding assistant (Claude Code, OpenAI Codex, etc.) that opens the project automatically loads the full codebase context at session start, with no manual setup required.
+The `alphaapollo.core.tools.context` module generates per-agent context entry files from a single source of truth — `.agent-context/CONTEXT.md`. Once the generated files are committed, any AI coding assistant (Claude Code, OpenAI Codex, etc.) that opens the project automatically loads the full codebase context at session start, with no manual setup required.
 
 ## How It Works
 
@@ -44,14 +44,7 @@ Reference: https://platform.openai.com/docs/codex/agents-md
 pip install -e ".[research]"
 ```
 
-If you ran `bash installation.sh`, the `.pth` workaround is applied automatically. If you installed manually with `pip install -e .` or `pip install -e ".[research]"`, also run:
-
-```bash
-# Register the repo root so alphaapollo-context CLI can find alphaapollo.research
-python -c "import site; open(site.getsitepackages()[0]+'/alphaapollo-research.pth','w').write('$(pwd)\n')"
-```
-
-> **Why is this needed?** `pyproject.toml` maps `package-dir` to `alphaapollo/core/generation` (for the `verl` package), so the editable install does not put `alphaapollo.research` on `sys.path` for installed entry-point scripts. The `.pth` file patches that. Run it once per conda/virtual environment. Alternatively, use `python -m alphaapollo.research.context generate` from the repo root — it works without the `.pth` file.
+The `alphaapollo.core.tools.context` module lives under `alphaapollo/core/tools/context/`, which is discovered automatically by the editable install (`pip install -e .`). No `.pth` workaround is required.
 
 ## Usage
 
@@ -60,7 +53,7 @@ python -c "import site; open(site.getsitepackages()[0]+'/alphaapollo-research.pt
 alphaapollo-context generate
 
 # Equivalent via python -m
-python -m alphaapollo.research.context generate
+python -m alphaapollo.core.tools.context generate
 
 # Generate for a specific agent only
 alphaapollo-context generate --target claude
@@ -132,10 +125,10 @@ git commit -m "docs: update agent context"
 
 ## Adding a New Target
 
-To support a new AI assistant, create an adapter class in `alphaapollo/research/context/adapters/`:
+To support a new AI assistant, create an adapter class in `alphaapollo/core/tools/context/adapters/`:
 
 ```python
-# alphaapollo/research/context/adapters/myagent.py
+# alphaapollo/core/tools/context/adapters/myagent.py
 from pathlib import Path
 
 class MyAgentAdapter:
@@ -146,7 +139,7 @@ class MyAgentAdapter:
         self._output_path.write_text(context_body, encoding="utf-8")
 ```
 
-Then register it in `alphaapollo/research/context/core.py` by adding an entry to the adapter registry, and add `myagent` to the `targets` list in `.agent-context/CONTEXT.md`.
+Then register it in `alphaapollo/core/tools/context/core.py` by adding an entry to the adapter registry, and add `myagent` to the `targets` list in `.agent-context/CONTEXT.md`.
 
 ## Key Classes
 

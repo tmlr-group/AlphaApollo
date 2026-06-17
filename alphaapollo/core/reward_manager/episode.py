@@ -16,15 +16,28 @@
 from verl import DataProto
 import torch
 import numpy as np
+from verl.workers.reward_manager import register
+from verl.workers.reward_manager.abstract import AbstractRewardManager
 
-class EpisodeRewardManager:
+# Probability of emitting a debug print for a sampled (prompt, response, score)
+# triple, gated additionally by num_examine. Controls log verbosity only; has no
+# effect on the reward tensor.
+EXAMINE_PRINT_PROB = 0.1
+
+@register("episode")
+class EpisodeRewardManager(AbstractRewardManager):
     """The reward manager.
     """
 
-    def __init__(self, tokenizer, num_examine, normalize_by_length=False) -> None:
+    def __init__(self, tokenizer, num_examine, compute_score=None, reward_fn_key="data_source",
+                 normalize_by_length=False, **kwargs) -> None:
         self.tokenizer = tokenizer
-        self.num_examine = num_examine  # the number of batches of decoded responses to print to the console
+        self.num_examine = num_examine  # number of decoded-response batches to print
         self.normalize_by_length = normalize_by_length
+        # compute_score and reward_fn_key are accepted for the abstract contract /
+        # load_reward_manager reward_kwargs path but are unused on the rule-reward path.
+        self.compute_score = compute_score
+        self.reward_fn_key = reward_fn_key
 
     def __call__(self, data: DataProto, return_dict=False):
         """We will expand this function gradually based on the available datasets"""
@@ -32,7 +45,7 @@ class EpisodeRewardManager:
         # If there is rm score, we directly return rm score. Otherwise, we compute via rm_score_fn
         if "rm_scores" in data.batch.keys():
             if return_dict:
-                return {"reward_tensor": data.batch["rm_scores"]}
+                return {"reward_tensor": data.batch["rm_scores"], "reward_extra_info": {}}
             else:
                 return data.batch["rm_scores"]
 
@@ -73,15 +86,24 @@ class EpisodeRewardManager:
             episode_lengths = data_item.non_tensor_batch['episode_lengths']
 
             if self.normalize_by_length:
-                score = episode_rewards / episode_lengths
+                # A zero-length episode has no steps to normalize over, so raw ==
+                # normalized intent; fall back to the raw reward instead of dividing
+                # by zero (NaN/inf would otherwise propagate into the reward tensor
+                # and downstream advantage/optimizer).
+                if episode_lengths != 0:
+                    score = episode_rewards / episode_lengths
+                else:
+                    score = episode_rewards
             else:
                 score = episode_rewards
-            reward_tensor[i, valid_response_length - 1] = torch.tensor(score, dtype=torch.float32, device=prompt_ids.device)
+            if valid_response_length > 0:
+                reward_tensor[i, valid_response_length - 1] = torch.tensor(score, dtype=torch.float32, device=prompt_ids.device)
+            # else: leave row all-zero (no valid response token to attribute reward to)
 
             if data_source not in already_print_data_sources:
                 already_print_data_sources[data_source] = 0
 
-            if already_print_data_sources[data_source] < self.num_examine and np.random.random() < 0.1:
+            if already_print_data_sources[data_source] < self.num_examine and np.random.random() < EXAMINE_PRINT_PROB:
                 already_print_data_sources[data_source] += 1
                 print(f"[{data_source}][prompt]", prompt_str)
                 print(f"[{data_source}][response]", response_str)

@@ -13,7 +13,7 @@ AlphaApollo supports multiple training and inference paradigms for LLM post-trai
 
 | Pipeline                                          | Description                                                   | Entry Point                              |
 | ------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------- |
-| [Supervised Fine-Tuning (SFT)](./sft.md)          | Train on curated instruction-response pairs                   | `verl.trainer.fsdp_sft_trainer`          |
+| [Supervised Fine-Tuning (SFT)](./sft.md)          | Train on curated instruction-response pairs                   | `alphaapollo.trainer.main_sft`           |
 | [RL Training](./rl-training.md)                   | Reinforcement learning with PPO, GRPO, etc.           | `verl.trainer.main_ppo`                  |
 | [Evolving Pipeline](./evolving-pipeline.md)       | Inference-time self-improvement via policy-verifier loops     | `examples/evolving/evolving_main.py`     |
 

@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import torch
 import numpy as np
 from verl import DataProto
@@ -24,10 +25,164 @@ import uuid
 from verl.models.transformers.qwen2_vl import get_rope_index
 from alphaapollo.core.generation.multi_turn_rollout.utils import filter_group_data, process_image, to_list_of_dict, torch_to_numpy
 from alphaapollo.core.environments import EnvironmentManagerBase
-from typing import List, Dict
-from verl.protocol import pad_dataproto_to_divisor, unpad_dataproto
+from typing import Any, List, Dict
+from verl.utils.ray_utils import get_event_loop
 
-class TrajectoryCollector:
+
+# ============================================================================
+# TokenOutput -> DataProto 组装（E 核心，已实现，非 TODO）
+# 约定（verl 文本）：prompt 左填充、response 右填充；position_ids 由 attention_mask 推。
+# ============================================================================
+def _assemble_one_row(
+    prompt_ids: list[int],
+    response_ids: list[int],
+    log_probs: list[float] | None,
+    *,
+    pad_id: int,
+    max_prompt_len: int,
+    max_resp_len: int,
+) -> dict[str, torch.Tensor]:
+    """单个 (prompt, TokenOutput) → 一行的张量字段（每step一行的「一行」）。"""
+    p = prompt_ids[-max_prompt_len:]                 # 超长截左（保留最近 obs）
+    r = response_ids[:max_resp_len]                  # 超长截右
+    lp = (log_probs or [0.0] * len(response_ids))[:max_resp_len]
+
+    n_lpad, n_rpad = max_prompt_len - len(p), max_resp_len - len(r)
+    prompts = [pad_id] * n_lpad + p                  # 左填充
+    responses = r + [pad_id] * n_rpad                # 右填充
+    rollout_log_probs = lp + [0.0] * (max_resp_len - len(lp))
+    input_ids = prompts + responses
+    attention_mask = [0] * n_lpad + [1] * len(p) + [1] * len(r) + [0] * n_rpad
+
+    am = torch.tensor(attention_mask, dtype=torch.long)
+    position_ids = torch.clamp(am.cumsum(dim=-1) - 1, min=0)   # 左填充安全的 position id
+    return {
+        "prompts": torch.tensor(prompts, dtype=torch.long),
+        "responses": torch.tensor(responses, dtype=torch.long),
+        "input_ids": torch.tensor(input_ids, dtype=torch.long),
+        "attention_mask": am,
+        "position_ids": position_ids,
+        "rollout_log_probs": torch.tensor(rollout_log_probs, dtype=torch.float),
+        "rm_scores": torch.zeros(max_resp_len, dtype=torch.float),   # slot only; the reward manager fills values
+    }
+
+
+def assemble_step_dataproto(
+    prompt_ids_list: list[list[int]],
+    token_outputs: list,                 # list[TokenOutput]
+    *,
+    uids: list,
+    traj_uids: list,
+    data_sources: list,
+    pad_id: int,
+    max_prompt_len: int,
+    max_resp_len: int,
+) -> DataProto:
+    """List[TokenOutput] → 「每step一行」DataProto，字段对齐旧 generate_sequences 输出。
+
+    走 collate_fn(np.fromiter) + from_single_dict，与数据格式 gate 完全同一条路径，
+    所以组装结果天然满足 to_tensordict 契约。
+    """
+    rows = []
+    for pids, out, uid, tuid, ds in zip(
+        prompt_ids_list, token_outputs, uids, traj_uids, data_sources, strict=True
+    ):
+        row = _assemble_one_row(
+            list(pids), list(out.token_ids), out.log_probs,
+            pad_id=pad_id, max_prompt_len=max_prompt_len, max_resp_len=max_resp_len,
+        )
+        row.update(uid=uid, traj_uid=tuid, data_source=ds)   # non_tensor
+        rows.append(row)
+    return DataProto.from_single_dict(collate_fn(rows))
+
+
+def _build_sampling_params(config, meta_info=None, validate: bool = False) -> dict[str, Any]:
+    """meta_info(do_sample/validate) + rollout.* → verl 0.9 sampling_params dict (full fork parity)."""
+    rc = config.actor_rollout_ref.rollout
+    meta_info = meta_info or {}
+    do_sample = meta_info.get("do_sample", True)
+    validate = validate or meta_info.get("validate", False)
+
+    params: dict[str, Any] = {
+        "logprobs": True,                                  # 灰色区 O: keeps TokenOutput.log_probs → rollout_log_probs
+        "max_new_tokens": rc.response_length,              # = rollout.response_length (closes the scaffold TODO)
+        "n": 1,                                            # GRPO via env.rollout.n; verl rollout.n MUST be 1
+    }
+    if not do_sample:                                      # greedy override (fork: do_sample=False branch)
+        params.update(temperature=0.0, top_p=1.0, top_k=-1)
+    elif validate:                                         # validate branch: val_kwargs.* (SamplingConfig has no rep_pen/seed)
+        vk = rc.val_kwargs
+        params.update(temperature=vk.temperature,
+                      top_p=getattr(vk, "top_p", 1.0),
+                      top_k=getattr(vk, "top_k", -1))
+    else:                                                  # train branch: full rollout.* parity
+        params.update(temperature=rc.temperature,
+                      top_p=getattr(rc, "top_p", 1.0),
+                      top_k=getattr(rc, "top_k", -1),
+                      repetition_penalty=getattr(rc, "repetition_penalty", 1.0))
+        seed = getattr(rc, "seed", None)                   # fork: config.get("seed", 0); only set if present
+        if seed is not None:
+            params["seed"] = seed
+    return params
+
+
+class AsyncTrajectoryMixin:
+    """混入 TrajectoryCollector。负责把单步批量生成从同步 worker 调用
+    改成异步 LLMServerClient 调用。"""
+
+    # 由 TrajectoryCollector.__init__ 注入：
+    #   self.config, self.tokenizer, self.processor
+    #   self.llm_client   <- 来自 trainer.llm_server_manager.get_client()
+
+    async def _generate_one(self, prompt_ids: list[int], sampling_params: dict):
+        """单请求异步生成。返回 TokenOutput。"""
+        return await self.llm_client.generate(
+            request_id=uuid.uuid4().hex,
+            prompt_ids=prompt_ids,
+            sampling_params=sampling_params,
+        )
+
+    async def _generate_batch_async(self, batch_prompt_ids: list[list[int]], sampling_params):
+        """整步批量并发生成（async per-turn generation via LLMServerClient）。"""
+        tasks = [self._generate_one(pids, sampling_params) for pids in batch_prompt_ids]
+        return await asyncio.gather(*tasks)   # List[TokenOutput]
+
+    def generate_step(self, batch: DataProto, validate: bool = False) -> DataProto:
+        """同步入口（从同步 multi_turn_loop 调用），内部跑异步并发。
+
+        Reads raw_prompt_ids from non_tensor_batch, drives async LLMServerClient.
+        读取 batch.non_tensor_batch["raw_prompt_ids"] 并发调 LLMServerClient.generate。
+        """
+        sampling_params = _build_sampling_params(self.config, meta_info=getattr(batch, "meta_info", None))
+        batch_prompt_ids = [list(ids) for ids in batch.non_tensor_batch["raw_prompt_ids"]]
+
+        loop = get_event_loop()
+        token_outputs = loop.run_until_complete(
+            self._generate_batch_async(batch_prompt_ids, sampling_params)
+        )
+        return self._token_outputs_to_dataproto(batch, token_outputs)
+
+    def _token_outputs_to_dataproto(self, batch: DataProto, token_outputs) -> DataProto:
+        """把 List[TokenOutput] 组装成旧 generate_sequences 的输出字段（已实现）。
+
+        委托给模块级 assemble_step_dataproto（纯函数，可脱离 Ray/worker 单测）。
+        prompt 左填充 / response 右填充 / position_ids 由 mask 推。
+        """
+        rc = self.config.actor_rollout_ref.rollout
+        return assemble_step_dataproto(
+            prompt_ids_list=[list(ids) for ids in batch.non_tensor_batch["raw_prompt_ids"]],
+            token_outputs=token_outputs,
+            uids=list(batch.non_tensor_batch["uid"]),
+            traj_uids=list(batch.non_tensor_batch.get("traj_uid", batch.non_tensor_batch["uid"])),
+            data_sources=list(batch.non_tensor_batch.get(
+                "data_source", ["unknown"] * len(token_outputs))),
+            pad_id=self.tokenizer.pad_token_id,
+            max_prompt_len=rc.prompt_length,
+            max_resp_len=rc.response_length,
+        )
+
+
+class TrajectoryCollector(AsyncTrajectoryMixin):
     def __init__(self, config, tokenizer: PreTrainedTokenizer, processor=None):
         """
         Initialize the TrajectoryProcessor class.
@@ -193,7 +348,10 @@ class TrajectoryCollector:
         Returns:
             DataProto: Contains processed batch data with preserved metadata
         """
-        batch_size = len(gen_batch.batch['input_ids'])
+        # verl 0.9 no longer tokenizes input_ids into the dataset batch (raw_prompt +
+        # dummy_tensor only); size from the batch itself. per-sample prompts are built
+        # from non_tensor raw_prompt + obs in preprocess_single_sample below.
+        batch_size = len(gen_batch.batch)
         processed_samples = []
         
         # Process each sample in parallel
@@ -256,6 +414,28 @@ class TrajectoryCollector:
                     data['episode_rewards'] = episode_rewards[bs]
                     # episode_lengths
                     data['episode_lengths'] = episode_lengths[bs]
+
+                    # Bake the real episode reward into the kept rm_scores slot at the
+                    # last valid response token, mirroring EpisodeRewardManager attribution
+                    # (episode.py). episode_rewards/episode_lengths are np scalars here;
+                    # rm_scores is the per-row [max_resp_len] float tensor from
+                    # _assemble_one_row (currently zeros). EpisodeRewardManager short-circuits
+                    # on rm_scores presence and returns THIS real value instead of zeros.
+                    normalize_by_length = self.config.get("alphaapollo", {}).get("normalize_by_length", False)
+                    prompt_length = data['prompts'].shape[-1]
+                    valid_response_length = int(data['attention_mask'][prompt_length:].sum())
+                    if normalize_by_length:
+                        # Guard against a zero episode length (mirrors episode.py):
+                        # avoids a ZeroDivisionError in the degenerate empty-episode
+                        # case; fall back to the unnormalized reward.
+                        _ep_len = float(episode_lengths[bs])
+                        score = float(episode_rewards[bs]) / _ep_len if _ep_len > 0 else float(episode_rewards[bs])
+                    else:
+                        score = float(episode_rewards[bs])
+                    if valid_response_length > 0:
+                        data['rm_scores'][valid_response_length - 1] = score
+                    # else: leave the row's rm_scores all-zero (no valid response token to attribute reward to)
+
                     # tool_callings
                     data['tool_callings'] = tool_callings[bs]
                     # success_rate
@@ -273,9 +453,9 @@ class TrajectoryCollector:
 
     def vanilla_multi_turn_loop(
             self,
-            gen_batch: DataProto, 
-            actor_rollout_wg, 
+            gen_batch: DataProto,
             envs: EnvironmentManagerBase,
+            actor_rollout_wg=None,
             ) -> DataProto:
         """
         Collects trajectories through parallel agent-environment agent_loop.
@@ -294,8 +474,15 @@ class TrajectoryCollector:
 
         batch_size = len(gen_batch.batch)
 
-        # Initial observations from the environment
-        obs, infos = envs.reset(kwargs=gen_batch.non_tensor_batch.pop('env_kwargs', None))
+        # Initial observations from the environment.
+        # Read env_kwargs non-destructively (.get, not .pop). The dynamic-sampling (DAPO)
+        # path re-invokes this loop with the SAME gen_batch on each resample retry;
+        # a destructive .pop() would consume env_kwargs on the first rollout and yield
+        # None on every retry (envs.reset(kwargs=None) -> TypeError in env.reset).
+        # .get() is parity-safe: gen_batch is never unioned into the training batch
+        # (trainer.py replaces batch with the rollout output), preprocess_batch builds
+        # a fresh batch, and CoDaPO reads env_kwargs["question"] before this call site.
+        obs, infos = envs.reset(kwargs=gen_batch.non_tensor_batch.get('env_kwargs', None))
 
         lenght_obs = len(obs['text']) if obs['text'] is not None else len(obs['image'])
         assert len(gen_batch.batch) == lenght_obs, f"gen_batch size {len(gen_batch.batch)} does not match obs size {lenght_obs}"
@@ -324,30 +511,24 @@ class TrajectoryCollector:
 
             batch = self.preprocess_batch(gen_batch=gen_batch, obs=obs)
 
-            batch_keys_to_pop = ["input_ids", "attention_mask", "position_ids"]
-            non_tensor_batch_keys_to_pop = ["raw_prompt_ids"]
-            if "multi_modal_data" in batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("multi_modal_data")
-            if "raw_prompt" in batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("raw_prompt")
-            if "tools_kwargs" in batch.non_tensor_batch:
-                non_tensor_batch_keys_to_pop.append("tools_kwargs")
-            batch_input = batch.pop(
-                batch_keys=batch_keys_to_pop,
-                non_tensor_batch_keys=non_tensor_batch_keys_to_pop,
-            )
-
-            batch_input.meta_info = gen_batch.meta_info
-
-            # pad to be divisible by dp_size
-            batch_input_padded, pad_size = pad_dataproto_to_divisor(batch_input, actor_rollout_wg.world_size)
-            batch_output_padded = actor_rollout_wg.generate_sequences(batch_input_padded)
-            # # unpad
-            batch_output = unpad_dataproto(batch_output_padded, pad_size=pad_size)
-
+            # uid/traj_uid/data_source must be on batch BEFORE generate_step reads them
             batch.non_tensor_batch['uid'] = uid_batch
             batch.non_tensor_batch['traj_uid'] = traj_uid
+            # raw_prompt_ids stays in non_tensor_batch (not popped) so generate_step can read it
+            batch_input = batch          # raw_prompt_ids/uid/traj_uid/data_source stay in non_tensor_batch
+            batch_input.meta_info = gen_batch.meta_info
 
+            # Replace pad→generate_sequences→unpad with a single async LLMServerClient call
+            batch_output = self.generate_step(batch_input)
+
+            # generate_step (assemble_step_dataproto) rebuilds the canonical left-padded
+            # prompt tensors, so they overlap the pre-generation copies preprocess_batch
+            # produced. verl 0.9 union asserts overlapping keys are equal, so drop the
+            # pre-generation copies and let the generation output win (this is the
+            # pad→generate_sequences→unpad replacement — the generation output is canonical).
+            for _k in ("input_ids", "attention_mask", "position_ids"):
+                if _k in batch.batch.keys():
+                    batch.batch.pop(_k)
             batch = batch.union(batch_output)
             
             text_actions = self.tokenizer.batch_decode(batch.batch['responses'], skip_special_tokens=True)
@@ -426,9 +607,9 @@ class TrajectoryCollector:
     
     def dynamic_multi_turn_loop(
             self,
-            gen_batch: DataProto, 
-            actor_rollout_wg, 
+            gen_batch: DataProto,
             envs: EnvironmentManagerBase,
+            actor_rollout_wg=None,
             ) -> DataProto:
         """
         Conduct dynamic rollouts until a target batch size is met. 
@@ -454,7 +635,22 @@ class TrajectoryCollector:
         total_traj_uid = []
         total_tool_callings = []
         try_count: int = 0
-        max_try_count = self.config.algorithm.filter_groups.max_num_gen_batches
+        # Absent-safe read — filter_groups may be None when dynamic sampling is disabled.
+        # This site is only reached when the multi_turn_loop guard has already confirmed
+        # filter_groups is enabled; the defensive read here ensures no AttributeError if ever
+        # reached unexpectedly with filter_groups=None.
+        _fg = self.config.algorithm.get("filter_groups") or {}
+        max_try_count = _fg.get("max_num_gen_batches")
+        # Fail-fast on a clear, actionable error instead of an opaque
+        # `TypeError: '<' not supported between 'int' and 'NoneType'` mid-rollout.
+        # This branch is only reached when filter_groups.enable is True (the
+        # multi_turn_loop guard), so max_num_gen_batches MUST be a positive int.
+        if max_try_count is None or max_try_count <= 0:
+            raise ValueError(
+                "algorithm.filter_groups.enable=True requires "
+                "algorithm.filter_groups.max_num_gen_batches to be a positive int "
+                "(the dynamic-sampling retry cap); got %r" % (max_try_count,)
+            )
 
         while len(total_batch_list) < self.config.data.train_batch_size * self.config.env.rollout.n and try_count < max_try_count:
 
@@ -494,9 +690,9 @@ class TrajectoryCollector:
 
     def multi_turn_loop(
             self,
-            gen_batch: DataProto, 
-            actor_rollout_wg, 
+            gen_batch: DataProto,
             envs: EnvironmentManagerBase,
+            actor_rollout_wg=None,
             is_train: bool = True,
             ) -> DataProto:
         """
@@ -515,7 +711,11 @@ class TrajectoryCollector:
             gen_batch = gen_batch.repeat(repeat_times=self.config.env.rollout.n, interleave=True)
             
         # Initial observations from the environment
-        if self.config.algorithm.filter_groups.enable and is_train:
+        # Absent-safe read — algorithm.filter_groups defaults to None in verl 0.9
+        # AlgoConfig; treat None as disabled (enable=False) to avoid AttributeError on the
+        # smoke path. Only enter the dynamic branch when filter_groups is present AND enabled.
+        _fg = self.config.algorithm.get("filter_groups")
+        if _fg is not None and _fg.get("enable", False) and is_train:
             # Dynamic Sampling (for DAPO)
             total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid, totoal_tool_callings = \
                 self.dynamic_multi_turn_loop(
