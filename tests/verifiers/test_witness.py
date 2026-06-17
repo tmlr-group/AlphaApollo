@@ -25,6 +25,7 @@ import pytest
 from alphaapollo.execution.artifact_store import ArtifactStore
 from alphaapollo.schema.enums import Domain, Verdict, VerifierLayer
 from alphaapollo.schema.models import ProblemSpec
+from alphaapollo.verifiers.executable import _canonical_pytest_report
 from alphaapollo.verifiers.formal import FormalVerifier
 from alphaapollo.verifiers.fp_risk import WitnessWriter, false_positive_risk
 from tests.verifiers.conftest import FakeLeanRunner
@@ -186,6 +187,38 @@ def test_weak_witness_hash_is_stable_across_writes(tmp_path: pathlib.Path) -> No
     writer = WitnessWriter(store)
     ref1 = writer.write_weak_witness(prompt="q", completion="a", score=0.91)
     ref2 = writer.write_weak_witness(prompt="q", completion="a", score=0.91)
+    assert ref1.hash == ref2.hash
+
+
+def test_executable_witness_hash_is_stable_across_runtime_metadata(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Two runs with the same logical test result but different runtime metadata
+    (``duration`` / tmp paths) produce the SAME executable witness hash (VERIFY-06 /
+    T-02-20). The producer (``SubprocessPytestRunner``) projects the full
+    pytest-json-report through ``_canonical_pytest_report`` before it reaches the
+    witness writer, so the volatile fields never enter the hashed bytes.
+    """
+    store = ArtifactStore(tmp_path / "store")
+    writer = WitnessWriter(store)
+
+    report1 = _canonical_pytest_report({
+        "tests": [{"nodeid": "t::ok", "outcome": "passed"}],
+        "exitcode": 0,
+        "duration": 0.123,
+        "root": "/tmp/pytest-abc123",
+        "environment": {"Python": "3.11.0"},
+    })
+    report2 = _canonical_pytest_report({
+        "tests": [{"nodeid": "t::ok", "outcome": "passed"}],
+        "exitcode": 0,
+        "duration": 0.999,
+        "root": "/tmp/pytest-def456",
+        "environment": {"Python": "3.11.7"},
+    })
+
+    ref1 = writer.write_executable_witness(code="c", test="t", report=report1)
+    ref2 = writer.write_executable_witness(code="c", test="t", report=report2)
     assert ref1.hash == ref2.hash
 
 
