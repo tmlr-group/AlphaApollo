@@ -136,6 +136,8 @@ class ToolRegistry:
             raw = yaml.safe_load(cfg_path.read_text())
         except OSError as exc:
             raise ToolRegistryError(f"Cannot read tools config {cfg_path}") from exc
+        except yaml.YAMLError as exc:
+            raise ToolRegistryError(f"Cannot parse tools config {cfg_path}") from exc
         if not raw:
             raise ToolRegistryError(f"Empty/invalid tools config {cfg_path}")
 
@@ -163,6 +165,8 @@ class ToolRegistry:
         config-namespace isolation invariant) — never at the top level next to a
         verl-owned node.
         """
+        if not isinstance(raw, dict):
+            raise ToolRegistryError(f"tools config {cfg_path} must be a YAML mapping")
         namespace = raw.get("alphaapollo")
         if not isinstance(namespace, dict) or "tools" not in namespace:
             raise ToolRegistryError(
@@ -173,7 +177,31 @@ class ToolRegistry:
             raise ToolRegistryError(
                 f"'alphaapollo.tools' in {cfg_path} must be a list of ToolSpec mappings"
             )
-        return tools
+
+        seen: set[str] = set()
+        entries: list[dict] = []
+        for index, entry in enumerate(tools):
+            if not isinstance(entry, dict):
+                raise ToolRegistryError(
+                    f"alphaapollo.tools[{index}] in {cfg_path} must be a ToolSpec mapping"
+                )
+            tool_id = entry.get("id")
+            if not isinstance(tool_id, str) or not tool_id:
+                raise ToolRegistryError(
+                    f"alphaapollo.tools[{index}] in {cfg_path} must define a string id"
+                )
+            tool_name = entry.get("tool_name")
+            if tool_name is not None and not isinstance(tool_name, str):
+                raise ToolRegistryError(
+                    f"alphaapollo.tools[{index}].tool_name in {cfg_path} must be a string"
+                )
+            if tool_id in seen:
+                raise ToolRegistryError(
+                    f"Duplicate ToolSpec id {tool_id!r} in tools config {cfg_path}"
+                )
+            seen.add(tool_id)
+            entries.append(entry)
+        return entries
 
     @classmethod
     def from_yaml(cls, tool_group: ToolGroup, path: pathlib.Path | str | None = None) -> ToolRegistry:

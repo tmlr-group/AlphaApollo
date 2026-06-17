@@ -39,6 +39,20 @@ from alphaapollo.schema.refs import ArtifactRef, ProvenanceRef
 
 logger = logging.getLogger(__name__)
 
+_SHA256_HEX_LENGTH = 64
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+
+
+def _validate_sha256_digest(digest: str) -> str:
+    """Return a normalized sha256 hex digest, or raise on malformed refs."""
+    if not isinstance(digest, str):
+        raise ValueError("ArtifactRef hash must be a sha256 hex string")
+    if len(digest) != _SHA256_HEX_LENGTH or any(ch not in _HEX_CHARS for ch in digest):
+        raise ValueError(
+            "ArtifactRef hash must be a 64-character sha256 hex digest"
+        )
+    return digest.lower()
+
 
 class ArtifactStore:
     """Local sha256 content-addressed store: ``put`` / ``get`` / ``ref``.
@@ -102,17 +116,26 @@ class ArtifactStore:
     def get(self, ref: ArtifactRef) -> bytes:
         """Return the exact original bytes referenced by ``ref`` (by content hash).
 
-        Reads ``root / ref.hash[:2] / ref.hash``. Raises ``ValueError`` if the
-        ref carries no hash or the content is missing on disk (fail loud — a
-        dangling witness ref is a hard error, never a silent empty result).
+        Reads ``root / ref.hash[:2] / ref.hash`` after validating that ``ref.hash``
+        is a sha256 hex digest. The loaded bytes are re-hashed before return, so a
+        malformed ref, missing file, or tampered on-disk artifact fails loud.
         """
         if not ref.hash:
             raise ValueError("ArtifactRef has no content hash; cannot resolve content")
-        path = self._path_for(ref.hash)
+        digest = _validate_sha256_digest(ref.hash)
+        path = self._path_for(digest)
         try:
-            return path.read_bytes()
+            content = path.read_bytes()
         except OSError as exc:
-            raise ValueError(f"No stored content for artifact hash {ref.hash!r}") from exc
+            raise ValueError(f"No stored content for artifact hash {digest!r}") from exc
+
+        actual = hashlib.sha256(content).hexdigest()
+        if actual != digest:
+            raise ValueError(
+                f"Stored content for artifact hash {digest!r} failed sha256 "
+                f"verification; actual hash is {actual!r}"
+            )
+        return content
 
     def ref(self, artifact: Artifact) -> ArtifactRef:
         """Build an :class:`ArtifactRef` resolving back to ``artifact`` by hash.

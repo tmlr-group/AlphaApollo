@@ -114,6 +114,23 @@ def test_details_are_deterministic_across_two_runs() -> None:
     assert first == second
 
 
+def test_formal_domain_abstains_as_inconclusive() -> None:
+    # A FORMAL (Lean) spec is judged by the formal layer, NOT by running the proof as a
+    # pytest suite. The executable layer must abstain (INCONCLUSIVE) so it neither FAILs
+    # nor short-circuits the real trust-bearing formal layer (F3 domain-gating).
+    spec = ProblemSpec(
+        problem_statement="theorem t : 1 = 1",
+        domain=Domain.FORMAL,
+        success_criteria=["lean4 theorem compiles with no sorry"],
+    )
+    runner = FakePytestRunner(
+        {"tests": [{"nodeid": "t::a", "outcome": "passed"}], "exitcode": 0}
+    )
+    result = ExecutableVerifier(runner).verify("a lean proof string", spec)
+    assert result.verdict is Verdict.INCONCLUSIVE
+    assert result.details.get("inapplicable") == "non-code domain (FORMAL)"
+
+
 # ---------------------------------------------------------------------------
 # AnswerChecker — AIME exact match (D-11)
 # ---------------------------------------------------------------------------
@@ -184,6 +201,55 @@ def test_routing_selects_answer_checker_for_aime() -> None:
 # ---------------------------------------------------------------------------
 # Real subprocess pytest path + replay determinism (XCUT-04)
 # ---------------------------------------------------------------------------
+def test_subprocess_runner_uses_sandbox_manager(tmp_path: pathlib.Path) -> None:
+    class _FakeBackend:
+        def __init__(self, workdir: pathlib.Path) -> None:
+            self.workdir = str(workdir)
+            self.exec_calls = 0
+            self.released = False
+
+        def exec(self, cmd: str) -> ToolCallRecord:
+            self.exec_calls += 1
+            assert "pytest.main" in cmd
+            (pathlib.Path(self.workdir) / "report.xml").write_text(
+                (
+                    '<?xml version="1.0" encoding="utf-8"?>'
+                    '<testsuite tests="1"><testcase classname="t" name="ok" /></testsuite>'
+                ),
+                encoding="utf-8",
+            )
+            return ToolCallRecord(tool_id="local_python", exit_code=0)
+
+        def release(self) -> None:
+            self.released = True
+
+    class _FakeSandboxManager:
+        def __init__(self, backend: _FakeBackend) -> None:
+            self.backend = backend
+            self.acquire_kwargs: dict | None = None
+
+        def acquire(self, **kwargs: object) -> _FakeBackend:
+            self.acquire_kwargs = dict(kwargs)
+            return self.backend
+
+    class _FallbackRunner(SubprocessPytestRunner):
+        @staticmethod
+        def _has_json_report() -> bool:
+            return False
+
+    backend = _FakeBackend(tmp_path)
+    manager = _FakeSandboxManager(backend)
+    runner = _FallbackRunner(timeout=7, sandbox_manager=manager)
+
+    report = runner("def f(): return 1", "from solution import f\n\ndef test_f(): assert f() == 1")
+
+    assert manager.acquire_kwargs == {"kind": "python", "timeout": 7}
+    assert backend.exec_calls == 1
+    assert backend.released is True
+    assert report["exitcode"] == 0
+    assert report["tests"][0]["outcome"] == "passed"
+
+
 def test_subprocess_runner_green_suite_passes() -> None:
     runner = SubprocessPytestRunner(timeout=30)
     code = "def add(a, b):\n    return a + b\n"

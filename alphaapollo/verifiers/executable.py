@@ -9,7 +9,8 @@ threat T-02-14).
 ``ExecutableVerifier`` (pytest / HumanEval, VERIFY-03)
     Runs a candidate ``code + test`` pair through an injectable ``PytestRunner``
     (the seam from ``verifiers/base.py``; tests inject ``FakePytestRunner``, prod =
-    :class:`SubprocessPytestRunner` over the hardened ``LocalSubprocessBackend``).
+    :class:`SubprocessPytestRunner` through the hardened ``SandboxManager`` local
+    backend).
     A green suite -> ``PASS`` trust 2; a red suite -> ``FAIL`` with the FIRST failing
     case parsed into ``result.details`` as a STABLE subset only
     (``{"failing_test", "message", "lineno"}``, abspaths/timestamps stripped, sorted
@@ -312,12 +313,18 @@ class SubprocessPytestRunner:
     installed it falls back to the stdlib ``--junitxml`` + ``xml.etree`` parse — both
     paths yield the same stable ``{"tests": [{"nodeid", "outcome", "call": {...}}]}``
     shape the ``ExecutableVerifier`` consumes, so no package install is required
-    (RESEARCH A5 fallback). Runs under the hardened ``LocalSubprocessBackend`` cwd to
-    inherit its clean-env + rlimit + no-net isolation (threat T-02-16).
+    (RESEARCH A5 fallback). The pytest process is launched through the hardened
+    ``SandboxManager`` local backend, inheriting its clean env + rlimit + fresh cwd
+    + timeout boundary (threat T-02-16).
     """
 
-    def __init__(self, *, timeout: int = 30) -> None:
+    def __init__(self, *, timeout: int = 30, sandbox_manager: Any | None = None) -> None:
         self._timeout = timeout
+        if sandbox_manager is None:
+            from alphaapollo.execution.sandbox_manager import SandboxManager
+
+            sandbox_manager = SandboxManager()
+        self._sandbox_manager = sandbox_manager
 
     @staticmethod
     def _has_json_report() -> bool:
@@ -328,65 +335,87 @@ class SubprocessPytestRunner:
     def __call__(self, code: str, test: str) -> dict[str, Any]:
         """Run ``test`` against ``code`` via pytest and return the parsed report dict."""
         import json
-        import os
-        import subprocess
-        import sys
-        import tempfile
+        import pathlib
 
-        workdir = tempfile.mkdtemp(prefix="apollo_pytest_")
+        backend = self._sandbox_manager.acquire(kind="python", timeout=self._timeout)
         try:
-            code_path = os.path.join(workdir, "solution.py")
-            test_path = os.path.join(workdir, "test_solution.py")
-            with open(code_path, "w", encoding="utf-8") as handle:
-                handle.write(code)
-            with open(test_path, "w", encoding="utf-8") as handle:
-                handle.write(test)
-
-            clean_env = {
-                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                "PYTHONHASHSEED": "0",
-                "PYTHONNOUSERSITE": "1",
-                "PYTHONPATH": workdir,
-                "LC_CTYPE": "C.UTF-8",
-            }
+            workdir = pathlib.Path(backend.workdir)
+            code_path = workdir / "solution.py"
+            test_path = workdir / "test_solution.py"
+            code_path.write_text(code, encoding="utf-8")
+            test_path.write_text(test, encoding="utf-8")
 
             if self._has_json_report():
-                report_path = os.path.join(workdir, "report.json")
-                cmd = [
-                    sys.executable, "-m", "pytest", test_path, "-q",
-                    "--json-report", "--json-report-file=%s" % report_path,
-                ]
-                try:
-                    subprocess.run(  # noqa: S603 — sandboxed, fixed argv
-                        cmd, cwd=workdir, env=clean_env, capture_output=True,
-                        text=True, timeout=self._timeout,
-                    )
-                except subprocess.TimeoutExpired:
-                    # A non-terminating candidate (e.g. a corrupted mutation that
-                    # deletes a loop's exit) must FAIL, not crash the harness — the
-                    # timeout IS the verdict. Surfaced by the 02-07 real-data gate.
+                report_path = workdir / "report.json"
+                record = backend.exec(_pytest_harness([
+                    str(test_path),
+                    "-q",
+                    "--json-report",
+                    "--json-report-file=%s" % report_path,
+                ]))
+                if _record_timed_out(record):
                     return _timeout_report(self._timeout)
-                with open(report_path, encoding="utf-8") as handle:
-                    return json.loads(handle.read())
+                if not report_path.exists():
+                    return _runner_error_report(record)
+                try:
+                    return json.loads(report_path.read_text(encoding="utf-8"))
+                except json.JSONDecodeError:
+                    return _runner_error_report(record)
 
             # stdlib fallback: --junitxml parsed into the same stable shape.
-            xml_path = os.path.join(workdir, "report.xml")
-            cmd = [
-                sys.executable, "-m", "pytest", test_path, "-q",
+            xml_path = workdir / "report.xml"
+            record = backend.exec(_pytest_harness([
+                str(test_path),
+                "-q",
                 "--junitxml=%s" % xml_path,
-            ]
-            try:
-                completed = subprocess.run(  # noqa: S603 — sandboxed, fixed argv
-                    cmd, cwd=workdir, env=clean_env, capture_output=True,
-                    text=True, timeout=self._timeout,
-                )
-            except subprocess.TimeoutExpired:
+            ]))
+            if _record_timed_out(record):
                 return _timeout_report(self._timeout)
-            return _junitxml_to_report(xml_path, completed.returncode)
+            return _junitxml_to_report(str(xml_path), record.exit_code)
         finally:
-            import shutil
+            backend.release()
 
-            shutil.rmtree(workdir, ignore_errors=True)
+
+def _pytest_harness(args: list[str]) -> str:
+    """Python source run inside the sandbox to execute pytest in-process."""
+    return (
+        "from __future__ import annotations\n"
+        "import pytest\n"
+        "raise SystemExit(pytest.main(%r))\n" % args
+    )
+
+
+def _record_timed_out(record: Any) -> bool:
+    """True when the sandbox backend reports its timeout boundary fired."""
+    message = "%s\n%s" % (
+        getattr(record, "stdout", ""),
+        getattr(record, "stderr", ""),
+    )
+    lower = message.lower()
+    return (
+        getattr(record, "exit_code", 0) != 0
+        and ("timeout" in lower or "timed out" in lower)
+    )
+
+
+def _runner_error_report(record: Any) -> dict[str, Any]:
+    """Stable fail report when pytest exits/crashes before producing a report file."""
+    message = (
+        getattr(record, "stderr", "")
+        or getattr(record, "stdout", "")
+        or "pytest runner exited with code %s" % getattr(record, "exit_code", "unknown")
+    )
+    return {
+        "tests": [{
+            "nodeid": "pytest::runner_error",
+            "outcome": "failed",
+            "call": {"crash": {
+                "message": _strip_volatile(str(message)),
+                "lineno": None,
+            }},
+        }],
+        "exitcode": getattr(record, "exit_code", -1),
+    }
 
 
 def _timeout_report(timeout: int) -> dict[str, Any]:
