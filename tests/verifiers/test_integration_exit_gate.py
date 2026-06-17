@@ -5,7 +5,8 @@ paths end-to-end:
 
   - one real DeepSeek-Prover-V2 miniF2F gold proof compiles in the pinned
     ``alphaapollo-lean:v4.24.0`` image → ``FormalVerifier`` PASS at trust 3 with a
-    retrievable witness; a corrupted (``sorry``) copy → FAIL.
+    retrievable witness; each of the 3 guaranteed-wrong corruption schemes
+    (``sorry`` / ``wrong_tactic`` / ``syntax_error``) → FAIL.
   - one real HumanEval gold solution passes its pytest ``check`` → ``ExecutableVerifier``
     PASS at trust 2 with a retrievable witness; a wrong copy → FAIL.
 
@@ -20,8 +21,10 @@ absent.
 from __future__ import annotations
 
 import gzip
+import importlib.util
 import json
 import pathlib
+import random
 
 import pytest
 
@@ -119,19 +122,42 @@ def test_real_lean_gold_proof_passes_trust_three_with_witness(tmp_path: pathlib.
     assert payload["compile_log"]["exit_code"] == 0
 
 
+def _formal_mutations() -> dict:
+    """Load the REAL guaranteed-wrong mutation fns from ``build_datasets.py``.
+
+    The integration test must reject the *same* corruptions that feed the FP=0
+    headline gate — not hand-rolled lookalikes. We import ``_FORMAL_MUTATIONS``
+    (``sorry`` / ``wrong_tactic`` / ``syntax_error``) straight from the generator so
+    there is a single source of truth; each is structurally invalid regardless of the
+    statement, so it is guaranteed ``verdict = FAIL``. The module is stdlib-only and
+    guarded by ``if __name__ == "__main__"``, so importing it has no side effects.
+    """
+    path = _GOLD_DIR / "build_datasets.py"
+    spec = importlib.util.spec_from_file_location("verifier_gold_build_datasets", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return dict(module._FORMAL_MUTATIONS)
+
+
 @pytest.mark.lean
 @pytest.mark.docker
 @_skip_lean
-def test_real_lean_corrupted_proof_fails(tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize("kind", ["sorry", "wrong_tactic", "syntax_error"])
+def test_real_lean_corrupted_proof_fails(kind: str) -> None:
+    """Each of the 3 guaranteed-wrong formal corruption schemes → FAIL (FP=0).
+
+    The gate's FP=0 invariant relies on ALL three schemes being rejected, not just
+    ``sorry``; this parametrizes over the real ``_FORMAL_MUTATIONS`` so every scheme
+    is re-verified through the real ``FormalVerifier`` + Lean image.
+    """
     _name, proof = _first_gold_proof()
-    # `sorry` corruption: structurally incomplete → MUST fail (no false positive).
-    head = proof.split(":= by", 1)[0]
-    corrupted = head + ":= by\n  sorry\n"
+    mutate = _formal_mutations()[kind]
+    corrupted = mutate(proof, random.Random(0))
     verifier = FormalVerifier(DockerLeanRunner(SandboxManager()))
 
     result = verifier.verify(corrupted, _formal_spec())
 
-    assert result.verdict is Verdict.FAIL
+    assert result.verdict is Verdict.FAIL, f"{kind} corruption must FAIL (no false positive)"
 
 
 # ===========================================================================
