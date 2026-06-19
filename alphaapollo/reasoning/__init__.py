@@ -20,6 +20,11 @@ import not-yet-existing modules here.
 from __future__ import annotations
 
 from alphaapollo.reasoning.model_router import ModelRouter, ModelRouterError
+from alphaapollo.reasoning.orchestrator import (
+    STEP_EVENT_ORDER,
+    Orchestrator,
+    OrchestratorError,
+)
 from alphaapollo.reasoning.session_llm import (
     OpenAISessionLLM,
     RecordedSessionLLM,
@@ -36,4 +41,8 @@ __all__ = [
     # routing seam (ModelRouter)
     "ModelRouter",
     "ModelRouterError",
+    # lifecycle dispatcher (Orchestrator)
+    "Orchestrator",
+    "OrchestratorError",
+    "STEP_EVENT_ORDER",
 ]
