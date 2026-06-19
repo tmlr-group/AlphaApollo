@@ -217,8 +217,11 @@ class SessionLLMJudgeAdapter:
         """Build the thinking-off judge prompt (NO gold ever supplied — T-03-06-05)."""
         steps_block = ""
         if steps:
+            # IN-01: 1-indexed so the judge's "Step N" labels match the candidate's
+            # own 1-based "Step 1/2/..." markers; a returned wrong_step then points at
+            # the same step the solver labeled (no 0-vs-1 off-by-one in revise).
             steps_block = "\n\nSteps:\n" + "\n".join(
-                f"{i}. {s}" for i, s in enumerate(steps)
+                f"{i + 1}. {s}" for i, s in enumerate(steps)
             )
         user = (
             "You are judging a candidate solution's reasoning. Decide whether it "
