@@ -1,0 +1,146 @@
+"""Tests for alphaapollo.session.program_graph (SESSION-02).
+
+Covers ``ProgramGraph`` ops (``add_node``/``next_node``/``fork``) and
+``BranchState`` status transitions over the frozen §3.3 contracts:
+
+  - fork carries ``parent_id`` + a COPIED (non-aliased) parent state
+  - transition to VERIFIED requires ``trust_level >= 2`` (reused _SOLVE_TRUST_BAR)
+  - transition to FAILED / PRUNED from ACTIVE is legal
+  - an illegal transition out of a terminal status fails loud (ProgramGraphError)
+
+GPU/Docker/Ray-free: pure model-ops over Pydantic contracts.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from alphaapollo.schema.enums import BranchStatus
+from alphaapollo.schema.models import (
+    ArtifactRef,
+    BranchState,
+    Edge,
+    ProgramGraph,
+    ProgramNode,
+)
+from alphaapollo.session.program_graph import (
+    ProgramGraphError,
+    add_node,
+    fork,
+    next_node,
+    transition,
+)
+
+from tests.session.conftest import make_branch
+
+
+# ---------------------------------------------------------------------------
+# add_node
+# ---------------------------------------------------------------------------
+def test_add_node_appends_and_sets_entry_when_unset() -> None:
+    graph = ProgramGraph()
+    node = ProgramNode(id="n0", type="propose")
+    out = add_node(graph, node)
+    assert [n.id for n in out.nodes] == ["n0"]
+    assert out.entry_node_id == "n0"
+
+
+def test_add_node_does_not_override_existing_entry() -> None:
+    graph = ProgramGraph(nodes=[ProgramNode(id="n0", type="propose")], entry_node_id="n0")
+    out = add_node(graph, ProgramNode(id="n1", type="verify"))
+    assert [n.id for n in out.nodes] == ["n0", "n1"]
+    assert out.entry_node_id == "n0"  # unchanged
+
+
+def test_add_node_is_functional_does_not_mutate_input() -> None:
+    graph = ProgramGraph()
+    add_node(graph, ProgramNode(id="n0", type="propose"))
+    assert graph.nodes == []  # original untouched
+    assert graph.entry_node_id is None
+
+
+# ---------------------------------------------------------------------------
+# next_node
+# ---------------------------------------------------------------------------
+def test_next_node_resolves_expected_next() -> None:
+    graph = ProgramGraph(
+        nodes=[ProgramNode(id="n0", type="propose"), ProgramNode(id="n1", type="verify")],
+        edges=[Edge(source="n0", target="n1")],
+        entry_node_id="n0",
+    )
+    branch = make_branch(expected_next="n1")
+    assert next_node(graph, branch).id == "n1"
+
+
+def test_next_node_returns_none_when_unset() -> None:
+    graph = ProgramGraph(nodes=[ProgramNode(id="n0", type="propose")], entry_node_id="n0")
+    branch = make_branch(expected_next=None)
+    assert next_node(graph, branch) is None
+
+
+# ---------------------------------------------------------------------------
+# fork
+# ---------------------------------------------------------------------------
+def test_fork_carries_parent_id_and_active_status() -> None:
+    parent = make_branch(branch_id="p", trust_level=2)
+    child = fork(parent, branch_id="c")
+    assert child.branch_id == "c"
+    assert child.parent_id == "p"
+    assert child.status is BranchStatus.ACTIVE
+    assert child.current_context_ref == parent.current_context_ref
+
+
+def test_fork_copies_state_not_aliased() -> None:
+    parent = make_branch(
+        branch_id="p",
+        artifact_deps=[ArtifactRef(id="a0")],
+    )
+    child = fork(parent, branch_id="c")
+    # Mutating the child's copied lists must NOT touch the parent.
+    child.artifact_deps.append(ArtifactRef(id="a1"))
+    child.cost_so_far.tokens += 100
+    assert [r.id for r in parent.artifact_deps] == ["a0"]
+    assert parent.cost_so_far.tokens == 0
+
+
+# ---------------------------------------------------------------------------
+# transition — trust gate + legal/illegal moves
+# ---------------------------------------------------------------------------
+def test_transition_to_verified_requires_trust_bar() -> None:
+    low = make_branch(trust_level=1)
+    with pytest.raises(ProgramGraphError):
+        transition(low, BranchStatus.VERIFIED)
+
+
+def test_transition_to_verified_succeeds_at_trust_bar() -> None:
+    high = make_branch(trust_level=2)
+    out = transition(high, BranchStatus.VERIFIED)
+    assert out.status is BranchStatus.VERIFIED
+
+
+def test_transition_active_to_failed_and_pruned() -> None:
+    assert transition(make_branch(), BranchStatus.FAILED).status is BranchStatus.FAILED
+    assert transition(make_branch(), BranchStatus.PRUNED).status is BranchStatus.PRUNED
+    assert (
+        transition(make_branch(), BranchStatus.CHECKPOINTED).status
+        is BranchStatus.CHECKPOINTED
+    )
+
+
+def test_transition_out_of_terminal_status_fails_loud() -> None:
+    verified = make_branch(trust_level=2, status=BranchStatus.VERIFIED)
+    with pytest.raises(ProgramGraphError):
+        transition(verified, BranchStatus.ACTIVE)
+    failed = make_branch(status=BranchStatus.FAILED)
+    with pytest.raises(ProgramGraphError):
+        transition(failed, BranchStatus.VERIFIED)
+
+
+def test_transition_is_functional_does_not_mutate_input() -> None:
+    branch = make_branch(trust_level=2)
+    transition(branch, BranchStatus.VERIFIED)
+    assert branch.status is BranchStatus.ACTIVE  # original untouched
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
