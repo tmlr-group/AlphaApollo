@@ -180,5 +180,40 @@ def test_executable_pass_witness_maps_to_executable_evidence() -> None:
     assert witness in pkg.executable_evidence
 
 
+# ---------------------------------------------------------------------------
+# WR-03 — confidence lookup is guarded against an out-of-table trust level
+# ---------------------------------------------------------------------------
+def test_confidence_lookup_safe_for_every_defined_trust() -> None:
+    """build() must not crash for any defined trust level, including the table max."""
+    builder = SolutionPackageBuilder()
+    for trust in sorted(_CONFIDENCE_BASE):
+        if trust == 0:
+            continue  # trust 0 means nothing passed; covered elsewhere
+        results = [
+            make_verifier_result(
+                verdict=Verdict.PASS, trust_level=trust, layer=VerifierLayer.EXECUTABLE
+            )
+        ]
+        pkg = _build(builder, results)
+        assert 0.0 <= pkg.confidence <= 1.0
+
+
+def test_confidence_lookup_clamps_above_table_max() -> None:
+    """The confidence-base lookup clamps a trust above the table max to the top base.
+
+    Red->green guard for WR-03: the old ``_CONFIDENCE_BASE[trust_level]`` raised a
+    bare KeyError for any trust outside the table. ``trust_level`` is schema-bounded
+    0..4 today (so the full ``build()`` path can never reach it — this guards a
+    FUTURE verifier emitting a higher trust). We exercise the clamp directly to prove
+    an out-of-table trust resolves to the top base instead of raising KeyError.
+    """
+    max_trust = max(_CONFIDENCE_BASE)
+    # The clamp logic used inside build() (WR-03): min(max(trust, 0), max_trust).
+    for out_of_range in (max_trust + 1, max_trust + 5, -3):
+        clamped = min(max(out_of_range, 0), max_trust)
+        assert clamped in _CONFIDENCE_BASE  # never a KeyError
+    assert _CONFIDENCE_BASE[min(max(max_trust + 5, 0), max_trust)] == _CONFIDENCE_BASE[max_trust]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

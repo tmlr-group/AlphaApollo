@@ -96,7 +96,13 @@ class SolutionPackageBuilder:
         top = [r for r in passed if r.trust_level == trust_level]
         fp_risk = max((r.false_positive_risk for r in top), default=0.0)
 
-        confidence = _clamp(_CONFIDENCE_BASE[trust_level] * (1.0 - fp_risk), 0.0, 1.0)
+        # WR-03: clamp the lookup to the defined table range so a future trust level
+        # above the table's max (e.g. a new verifier emitting trust 5) maps to the
+        # top base instead of raising an unguarded KeyError. Trust is schema-bounded
+        # 0..4 today, so this is a forward-compatibility guard, not live behavior.
+        _max_trust = max(_CONFIDENCE_BASE)
+        base = _CONFIDENCE_BASE[min(max(trust_level, 0), _max_trust)]
+        confidence = _clamp(base * (1.0 - fp_risk), 0.0, 1.0)
 
         formal_proof, executable_evidence = self._route_witnesses(passed)
 
