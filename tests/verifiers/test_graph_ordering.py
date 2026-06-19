@@ -267,6 +267,124 @@ def test_formal_spec_routes_to_formal_layer() -> None:
     assert layers["formal"].calls == 1
 
 
+# ===========================================================================
+# D-17c: weak-judge step feedback drives revise without weak certifying/blocking
+# ===========================================================================
+def test_weak_step_feedback_fail_reaches_repairable_failures() -> None:
+    # Post-D-17c a WEAK FAIL carrying structured step feedback ("weak_step_feedback")
+    # is routed into repairable_failures so it flows to revise (it was EXCLUDED
+    # before). It must NOT short-circuit and must NOT raise the aggregate trust.
+    trace: list[str] = []
+    graph, layers = _all_pass_graph(trace)
+    layers["weak"]._verdict = Verdict.FAIL
+    layers["weak"]._details = {
+        "weak_step_feedback": "Step 2 squares 7 incorrectly.",
+        "wrong_step": 2,
+    }
+
+    report = graph.verify("candidate", _formal_spec())
+
+    # The weak step feedback is flagged for revise (layer == "weak").
+    weak_flags = [f for f in report.repairable_failures if f["layer"] == "weak"]
+    assert len(weak_flags) == 1
+    assert weak_flags[0]["details"]["weak_step_feedback"] == "Step 2 squares 7 incorrectly."
+    assert weak_flags[0]["details"]["wrong_step"] == 2
+    # Weak can neither block nor certify: no short-circuit, formal still ran, and a
+    # weak FAIL never raises the aggregate trust above the deterministic outcome.
+    assert report.short_circuited is False
+    assert layers["formal"].calls == 1
+
+
+def test_weak_fail_does_not_raise_trust_or_certify() -> None:
+    # An advisory WEAK FAIL with step feedback must not raise report.trust_level
+    # (weak is trust 1 < the solve bar 2 and never votes). Make the only PASS a
+    # trust-3 formal pass; the weak FAIL must not perturb the aggregate trust.
+    trace: list[str] = []
+    graph, layers = _all_pass_graph(trace)
+    layers["weak"]._verdict = Verdict.FAIL
+    layers["weak"]._details = {"weak_step_feedback": "wrong step", "wrong_step": 1}
+
+    report = graph.verify("candidate", _formal_spec())
+
+    assert report.verdict is Verdict.PASS  # driven by the trust-bearing formal layer
+    assert report.trust_level == 3  # weak (1) did NOT inflate/deflate the trust
+    assert report.is_solve is True  # the formal trust-3 PASS certifies, NOT weak
+
+
+def test_format_invalid_answer_checker_fail_is_not_repairable() -> None:
+    # A format-invalid AnswerChecker FAIL ({"format_valid": False, "error": ...},
+    # NO "extracted") is NOT repairable post-D-17 — only the WEAK weak_step_feedback
+    # FAIL and the executable failing_test FAIL are. (It is non-repairable, so on an
+    # AIME route it short-circuits before the expensive layers.)
+    trace: list[str] = []
+    graph, layers = _all_pass_graph(trace)
+    layers["answer_checker"]._verdict = Verdict.FAIL
+    layers["answer_checker"]._trust_level = 1
+    layers["answer_checker"]._details = {"format_valid": False, "error": "no integer answer found"}
+
+    report = graph.verify("no answer here", _aime_spec())
+
+    # The format-invalid AnswerChecker FAIL is NOT flagged as repairable.
+    assert all(f["layer"] != "executable" for f in report.repairable_failures)
+    assert report.repairable_failures == [] or all(
+        "format_valid" not in f["details"] for f in report.repairable_failures
+    )
+
+
+def test_executable_failing_test_still_repairable_regression() -> None:
+    # Regression: the executable failing_test key is still repairable (the weak key
+    # is ADDED, not a replacement).
+    trace: list[str] = []
+    graph, layers = _all_pass_graph(trace)
+    layers["executable"]._verdict = Verdict.FAIL
+    layers["executable"]._details = {"failing_test": "t::case", "message": "assert 1 == 2"}
+
+    report = graph.verify({"code": "x", "test": "x"}, _formal_spec())
+
+    exec_flags = [f for f in report.repairable_failures if f["layer"] == "executable"]
+    assert len(exec_flags) == 1
+    assert exec_flags[0]["details"]["failing_test"] == "t::case"
+
+
+def test_aime_run_no_trust_two_pass_yields_repairable_weak_signal() -> None:
+    # D-17c/d: an AIME-routed run with a format-valid AnswerChecker (trust < 2) +
+    # a weak FAIL with step feedback reports is_solve False (no trust-2 PASS exists)
+    # AND a non-empty repairable_failures (so revise has a GT-free signal to act on).
+    trace: list[str] = []
+    graph, layers = _all_pass_graph(trace)
+    # AnswerChecker is now format-valid at a LOW trust (below the solve bar).
+    layers["answer_checker"]._verdict = Verdict.PASS
+    layers["answer_checker"]._trust_level = 1
+    layers["answer_checker"]._details = {"extracted": 42, "format_valid": True}
+    # On a real AIME route the trust-bearing formal/scientific/meta layers abstain
+    # (domain-gated INCONCLUSIVE) — so NO trust-2+ layer passes. Model that here.
+    layers["formal"]._verdict = Verdict.INCONCLUSIVE
+    layers["formal"]._trust_level = 3
+    layers["formal"]._details = {"inapplicable": "non-formal domain"}
+    # The weak judge flags a wrong step.
+    layers["weak"]._verdict = Verdict.FAIL
+    layers["weak"]._details = {"weak_step_feedback": "Step 3 is wrong.", "wrong_step": 3}
+
+    report = graph.verify(r"\boxed{42}", _aime_spec())
+
+    assert report.is_solve is False  # AIME has no trust-2 layer post-D-17a
+    assert any(f["layer"] == "weak" for f in report.repairable_failures)
+
+
+def test_extracted_key_retained_as_documented_dead_key() -> None:
+    # The "extracted" key STAYS in _REPAIRABLE_DETAIL_KEYS as a documented harmless
+    # DEAD key (it only ever appears on an AnswerChecker PASS, which _is_repairable_fail
+    # short-circuits before checking keys). A code comment must record this so a future
+    # stray "extracted" key on some other layer's FAIL cannot silently become repairable.
+    import pathlib
+
+    src = pathlib.Path("alphaapollo/verifiers/graph.py").read_text(encoding="utf-8")
+    assert '"extracted"' in src  # retained in _REPAIRABLE_DETAIL_KEYS
+    assert "weak_step_feedback" in src  # the new repairable key was added
+    # A documentation note about the dead key must be present (DEAD / dead key).
+    assert "DEAD" in src or "dead key" in src
+
+
 def test_per_layer_results_are_collected_for_phase3_emit() -> None:
     trace: list[str] = []
     graph, _ = _all_pass_graph(trace)

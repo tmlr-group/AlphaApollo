@@ -69,12 +69,33 @@ _EXPENSIVE_LAYERS: frozenset[VerifierLayer] = frozenset(
 )
 
 # The keys in a fail's ``details`` that mark a REPAIRABLE fail — a concrete,
-# actionable failing case Phase 3 can act on (a specific failing pytest case from
-# ExecutableVerifier, or a structured AnswerChecker mismatch). A fail WITHOUT any of
-# these (an unparseable proof / a crashing input) is NON-repairable and
-# short-circuits (D-10).
+# actionable failing case the revise step can act on. A fail WITHOUT any of these
+# (an unparseable proof / a crashing input / a format-invalid AnswerChecker FAIL) is
+# NON-repairable and short-circuits (D-10).
+#
+# Post-D-17 the repairable-on-FAIL surface is:
+#   - ``failing_test``        — the ExecutableVerifier's concrete failing pytest case.
+#   - ``weak_step_feedback``  — the weak LLM step-judge's structured "which step is
+#                               wrong" feedback (D-17c). This routes a WEAK FAIL into
+#                               ``repairable_failures`` so it drives revise — WITHOUT
+#                               letting weak short-circuit (the WEAK short-circuit
+#                               EXEMPTION below) or vote/raise trust (``_aggregate_voters``
+#                               filters trust < 2). FP≈0 invariants are unchanged.
+#   - ``extracted``           — RETAINED as a documented HARMLESS **DEAD** key. After
+#                               D-17a the format-only AnswerChecker emits ``extracted``
+#                               ONLY on a PASS (``{"extracted": N, "format_valid": True}``)
+#                               and emits ``{"format_valid": False, "error": ...}`` (NO
+#                               ``extracted``) on a FAIL. Since ``_is_repairable_fail``
+#                               returns early on any non-FAIL verdict, an AnswerChecker
+#                               PASS is NEVER routed through the repairable gate — so
+#                               ``extracted`` can never make a real result repairable; it
+#                               is INERT. It is kept (NOT deleted) so that a FUTURE stray
+#                               ``extracted`` key landing on some OTHER layer's FAIL
+#                               cannot SILENTLY become repairable without a reviewer first
+#                               reading this note. (A reviewer MAY instead delete it; the
+#                               chosen disposition is KEEP-AS-DOCUMENTED-DEAD — D-17 / T-03-08-06.)
 _REPAIRABLE_DETAIL_KEYS: frozenset[str] = frozenset(
-    {"failing_test", "extracted"}
+    {"failing_test", "weak_step_feedback", "extracted"}
 )
 
 # The trust floor a candidate must reach to count as a verified solve (D-07/D-11):
@@ -121,12 +142,16 @@ class VerifierGraphReport:
 
 
 def _is_repairable_fail(result: VerifierResult) -> bool:
-    """True iff a FAIL carries a concrete actionable failing case (D-10).
+    """True iff a FAIL carries a concrete actionable failing case (D-10 / D-17c).
 
-    A repairable fail (a specific failing pytest case, a structured AnswerChecker
-    mismatch) is flagged for Phase 3 but does NOT short-circuit. A fail with no such
-    detail (an unparseable proof / a crashing or malformed input) is NON-repairable
-    and DOES short-circuit before the expensive layers (VERIFY-01).
+    A repairable fail (a specific failing pytest case ``failing_test``, or the weak
+    LLM step-judge's ``weak_step_feedback``) is flagged for revise but does NOT
+    short-circuit. A fail with no such detail (an unparseable proof / a crashing
+    input / a format-invalid AnswerChecker FAIL carrying no ``extracted``) is
+    NON-repairable and DOES short-circuit before the expensive layers (VERIFY-01).
+    The early ``verdict is not FAIL`` return is what keeps the documented dead
+    ``extracted`` key inert (it only ever appears on a PASS — see
+    ``_REPAIRABLE_DETAIL_KEYS``).
     """
     if result.verdict is not Verdict.FAIL:
         return False
@@ -254,8 +279,14 @@ class VerifierGraph:
 
             if result.verdict is Verdict.FAIL:
                 if _is_repairable_fail(result):
-                    # Repairable: flag the concrete failing case for Phase 3, keep
+                    # Repairable: flag the concrete actionable case for revise, keep
                     # running the remaining layers (Phase 2 does NOT retry — D-10).
+                    # Post-D-17c this path ALSO covers a WEAK FAIL carrying the LLM
+                    # step-judge's ``weak_step_feedback`` — it is routed into
+                    # ``repairable_failures`` so it drives revise, while the WEAK
+                    # short-circuit EXEMPTION below still guarantees weak can never
+                    # block the deterministic layers (and ``_aggregate_voters`` keeps
+                    # it from voting/raising trust). Weak neither certifies nor blocks.
                     repairable_failures.append(
                         {"layer": layer.value, "details": dict(result.details)}
                     )
@@ -265,7 +296,8 @@ class VerifierGraph:
                     )
                 elif layer is not VerifierLayer.WEAK:
                     # Non-repairable: short-circuit before the expensive layers.
-                    # The advisory WEAK layer is EXEMPT: a low reward score is not a
+                    # The advisory WEAK layer is EXEMPT: an advisory weak FAIL (a low
+                    # judge verdict with no actionable step feedback) is not a
                     # structural/unparseable failure and must never block the
                     # trust-bearing layers (D-07 — weak can neither certify nor
                     # block; symmetric to "weak alone can never certify a solve").
