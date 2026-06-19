@@ -384,7 +384,6 @@ class ProposeEvaluateReviseLoop:
             self._emit(LifecycleEvent.MODEL_ROUTE, branch, contamination_flags)
 
             completion = self._llm.propose(messages)
-            self._emit(LifecycleEvent.PROPOSE_END, branch, contamination_flags)
 
             # Meter this round's spend up-front so the step's RECORDING events carry
             # the round CostProgressRecord (BUDGET_CHARGE itself is observe-only in
@@ -397,6 +396,15 @@ class ProposeEvaluateReviseLoop:
                 type_="completion",
                 created_by="loop",
                 provenance=ProvenanceRef(id=f"round:{round_index}"),
+            )
+            # PROPOSE_END records the round's completion blob ref (HypothesisCreated)
+            # so replay (replay_session) can recover the ordered completions from the
+            # trajectory WITHOUT re-calling the model (D-05/XCUT-04).
+            self._emit(
+                LifecycleEvent.PROPOSE_END,
+                branch,
+                contamination_flags,
+                payload={"output_ref": output_ref.model_dump(mode="json"), "round_index": round_index},
             )
 
             self._emit(LifecycleEvent.VERIFY_START, branch, contamination_flags)
@@ -739,8 +747,89 @@ class ProposeEvaluateReviseLoop:
         self._orchestrator.emit(event, ctx)
 
 
+def _recorded_completions(store: Any) -> list[str]:
+    """Recover the ordered recorded completions from a TrajectoryStore (D-05).
+
+    Reads the trajectory back (``read_events`` — causal/append order) and, for each
+    PROPOSE_END event carrying an ``output_ref`` (the round's completion blob),
+    dereferences the blob via ``store.get_blob``. The result is the EXACT ordered
+    completion list the live run produced — the replay re-feed source (XCUT-04).
+    """
+    from alphaapollo.schema.enums import TrajectoryEventType
+
+    completions: list[tuple[int, str]] = []
+    for event in store.read_events():
+        if event.type is not TrajectoryEventType.HYPOTHESIS_CREATED:
+            continue
+        ref_payload = event.payload.get("output_ref")
+        if not ref_payload:
+            continue
+        ref = ArtifactRef.model_validate(ref_payload)
+        blob = store.get_blob(ref)
+        round_index = int(event.payload.get("round_index", len(completions)))
+        completions.append((round_index, blob.decode("utf-8")))
+    completions.sort(key=lambda pair: pair[0])
+    return [text for _idx, text in completions]
+
+
+def replay_session(
+    session: ProblemSession,
+    *,
+    branch: BranchState,
+    store: Any,
+    verifier_graph: Any,
+    builder: SolutionPackageBuilder,
+    router: Any | None = None,
+    answer_strategy: AnswerExtractStrategy | None = None,
+    llm: Any | None = None,
+    max_revise_rounds: int = 4,
+) -> LoopResult:
+    """Replay a recorded run model-free, reproducing trust + SolutionPackage (XCUT-04).
+
+    Recovers the recorded completions from ``store`` (``read_events`` + dereferenced
+    blobs), re-feeds them through the SAME ``verifier_graph`` and pure ``builder`` by
+    constructing a ``RecordedSessionLLM`` over the dereferenced completions and
+    re-running :meth:`ProposeEvaluateReviseLoop.run` — so replay re-walks the exact
+    termination logic and re-builds the package. It MUST NOT call ``llm.propose``:
+    pass a guard ``SessionLLM`` (e.g. one that raises) to prove the run is model-free
+    (D-05). Replay writes to a FRESH in-memory-style store layered over the original
+    ArtifactStore so the recorded log is never mutated.
+
+    Args:
+        llm: Ignored for the re-feed (a ``RecordedSessionLLM`` over the recovered
+            completions is always used); accepted only so a caller can pass a raising
+            guard to assert model-free replay. If the guard is ever invoked the
+            recorded set was too short — a bug, surfaced as a fail-loud exhaustion.
+    """
+    from alphaapollo.reasoning.session_llm import RecordedSessionLLM
+    from alphaapollo.reasoning.model_router import ModelRouter
+
+    # Recover the recorded completions FIRST (read happens before any replay append),
+    # so re-running over the SAME store reproduces the original TrajectoryRef in the
+    # rebuilt SolutionPackage (the trajectory is the system-of-record — XCUT-04).
+    completions = _recorded_completions(store)
+    if not completions:
+        raise LoopError("replay_session: no recorded completions found in the store")
+
+    recorded_llm = RecordedSessionLLM(list(completions))
+    orchestrator = Orchestrator(store=store, session_id=session.id)
+
+    loop = ProposeEvaluateReviseLoop(
+        verifier_graph=verifier_graph,
+        llm=recorded_llm,
+        router=router or ModelRouter(),
+        orchestrator=orchestrator,
+        store=store,
+        builder=builder,
+        answer_strategy=answer_strategy,
+        max_revise_rounds=max_revise_rounds,
+    )
+    return loop.run(session, branch=branch)
+
+
 __all__ = [
     "ProposeEvaluateReviseLoop",
+    "replay_session",
     "LoopError",
     "LoopResult",
     "RoundRecord",
