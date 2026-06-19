@@ -22,6 +22,7 @@ from alphaapollo.session.program_graph import (
     next_node,
     transition,
 )
+from alphaapollo.session.workspace import WorkspaceError, generate_workspace
 
 __all__ = [
     # program_graph (SESSION-02)
@@ -30,4 +31,7 @@ __all__ = [
     "next_node",
     "fork",
     "transition",
+    # workspace (SESSION-03)
+    "generate_workspace",
+    "WorkspaceError",
 ]
