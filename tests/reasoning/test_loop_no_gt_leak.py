@@ -192,6 +192,61 @@ def test_sentinel_in_no_recorded_payload(tmp_path: pathlib.Path) -> None:
         assert not _sentinel_in(flat), "GT sentinel leaked into a recorded payload"
 
 
+# ===========================================================================
+# CR-01 — D-07 contamination provenance is wired (NOT permanently empty)
+# ===========================================================================
+def test_contamination_flags_populated_from_contaminated_input(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A contaminated input must populate contamination_flags AND force every
+    stamped payload's training_eligibility False — even on a VERIFIED solve.
+
+    Red→green guard for CR-01: the old ``constraints and [] or []`` expression made
+    contamination_flags permanently empty, so a contaminated spec was wrongly
+    eligible. Here the workspace carries an input artifact whose
+    ``contamination_flags`` are non-empty; the loop must propagate them.
+    """
+    from alphaapollo.reasoning.loop import _contamination_flags
+    from alphaapollo.schema.models import Artifact, Workspace
+
+    artifact = Artifact(
+        id="contaminated-input",
+        type="dataset",
+        contamination_flags=["seen_in_pretrain"],
+    )
+    session = ProblemSession(
+        id="sess-contaminated",
+        created_at=datetime.datetime.now(datetime.timezone.utc),
+        spec=ProblemSpec(problem_statement="compute", domain=Domain.MATH),
+        workspace=Workspace(files={"input.json": artifact}),
+    )
+
+    flags = _contamination_flags(session)
+    assert flags, "contamination_flags must NOT be empty for a contaminated input"
+    assert "seen_in_pretrain" in flags
+
+    # Belt-and-suspenders: stamp_payload must force training_eligibility False even
+    # when the caller passes training_eligible=True (the VERIFIED branch case).
+    stamped = TrajectoryStore.stamp_payload(
+        {}, source_flags=flags, training_eligible=True
+    )
+    assert stamped["training_eligibility"] is False
+    assert stamped["contamination_flags"] == flags
+
+
+def test_contamination_flags_empty_for_clean_spec() -> None:
+    """A clean spec (no contamination provenance) yields an empty flag list, so a
+    VERIFIED branch on a clean spec stays training-eligible (D-07)."""
+    from alphaapollo.reasoning.loop import _contamination_flags
+
+    session = ProblemSession(
+        id="sess-clean",
+        created_at=datetime.datetime.now(datetime.timezone.utc),
+        spec=ProblemSpec(problem_statement="compute", domain=Domain.MATH),
+    )
+    assert _contamination_flags(session) == []
+
+
 if __name__ == "__main__":  # pragma: no cover
     import sys
 

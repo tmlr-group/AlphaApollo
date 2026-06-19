@@ -61,7 +61,12 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.reasoning.orchestrator import STEP_EVENT_ORDER, Orchestrator
-from alphaapollo.schema.enums import BranchStatus, Verdict, VerifierLayer
+from alphaapollo.schema.enums import (
+    BranchStatus,
+    ContaminationPolicy,
+    Verdict,
+    VerifierLayer,
+)
 from alphaapollo.schema.events import LifecycleEvent
 from alphaapollo.schema.models import (
     BranchState,
@@ -361,8 +366,11 @@ class ProposeEvaluateReviseLoop:
         """
         spec = session.spec
         # Contamination flags inherited from the spec/input artifacts; the loop is
-        # conservative (training-eligible only on a VERIFIED branch — D-07).
-        contamination_flags = list(getattr(spec, "constraints", []) and [] or [])
+        # conservative (training-eligible only on a VERIFIED branch AND only on a
+        # spec with NO contamination provenance — D-07). stamp_payload forces
+        # training_eligibility False whenever these flags are non-empty, so a
+        # contaminated spec can NEVER be marked training-eligible.
+        contamination_flags = _contamination_flags(session)
         messages = self._initial_messages(session)
 
         result = LoopResult(
@@ -745,6 +753,48 @@ class ProposeEvaluateReviseLoop:
         if payload is not None:
             ctx["payload"] = payload
         self._orchestrator.emit(event, ctx)
+
+
+def _contamination_flags(session: ProblemSession) -> list[str]:
+    """Derive the spec/input contamination provenance honestly (D-07).
+
+    The frozen §3.2 ``ProblemSpec`` carries NO ``contamination_flags`` field and no
+    new field may be added (XCUT-03), so this reads the contamination provenance
+    that genuinely exists on the §3 bus, conservatively:
+
+      - ``ComponentSpec.contamination_policy`` (an enum present on the spec when the
+        spec is a contamination-aware ComponentSpec). Any policy other than
+        ``ContaminationPolicy.NONE`` (FLAG / QUARANTINE / REJECT) marks the spec
+        contaminated.
+      - ``Artifact.contamination_flags`` on any §3.8 input ``Artifact`` reachable
+        from the session workspace files (each Artifact carries its own
+        ``contamination_flags`` list).
+
+    The result feeds ``stamp_payload(source_flags=...)`` which forces
+    ``training_eligibility`` False whenever the returned list is non-empty — so a
+    contaminated spec is NEVER admitted into training data (T-03-01-03). When no
+    contamination provenance exists the list is empty (a clean spec on a VERIFIED
+    branch stays training-eligible).
+    """
+    flags: list[str] = []
+
+    spec = session.spec
+    policy = getattr(spec, "contamination_policy", None)
+    if policy is not None and policy is not ContaminationPolicy.NONE:
+        policy_value = getattr(policy, "value", str(policy))
+        flags.append(f"spec_contamination_policy:{policy_value}")
+
+    # Explicit per-spec flags, if a contamination-aware spec ever carries them.
+    flags.extend(str(f) for f in getattr(spec, "contamination_flags", []) or [])
+
+    # Any §3.8 input Artifact reachable via the workspace carries its own flags.
+    files = getattr(getattr(session, "workspace", None), "files", {}) or {}
+    for value in files.values():
+        artifact_flags = getattr(value, "contamination_flags", None)
+        if artifact_flags:
+            flags.extend(str(f) for f in artifact_flags)
+
+    return sorted(set(flags))
 
 
 def _recorded_completions(store: Any) -> list[str]:
