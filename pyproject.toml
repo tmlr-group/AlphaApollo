@@ -130,5 +130,6 @@ include = ["alphaapollo*"]
 markers = [
     "lean: integration test requiring the pinned alphaapollo-lean Docker image",
     "docker: integration test requiring a Docker daemon",
-    "network: marks tests that require network access"
+    "network: marks tests that require network access",
+    "real_model: integration test requiring a real Qwen3-8B vLLM endpoint (TRACK-01); skips cleanly when absent/unhealthy"
 ]
