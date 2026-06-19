@@ -19,6 +19,16 @@ import not-yet-existing modules here.
 
 from __future__ import annotations
 
+from alphaapollo.reasoning.loop import (
+    AimeBoxedStrategy,
+    AnswerExtractStrategy,
+    LoopError,
+    LoopResult,
+    ProposeEvaluateReviseLoop,
+    RoundRecord,
+    SessionLLMJudgeAdapter,
+    replay_session,
+)
 from alphaapollo.reasoning.model_router import ModelRouter, ModelRouterError
 from alphaapollo.reasoning.orchestrator import (
     STEP_EVENT_ORDER,
@@ -45,4 +55,13 @@ __all__ = [
     "Orchestrator",
     "OrchestratorError",
     "STEP_EVENT_ORDER",
+    # propose-evaluate-revise loop (ProposeEvaluateReviseLoop)
+    "ProposeEvaluateReviseLoop",
+    "replay_session",
+    "LoopError",
+    "LoopResult",
+    "RoundRecord",
+    "AnswerExtractStrategy",
+    "AimeBoxedStrategy",
+    "SessionLLMJudgeAdapter",
 ]
