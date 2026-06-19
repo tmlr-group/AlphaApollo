@@ -21,8 +21,14 @@ from alphaapollo.eval.headline import (
     run_aime_harness,
     score_aime,
 )
-# NOTE: the D-18b improvement.py surfaces (``improvement_rate``, ``PairwiseJudge`` …)
-# are added to this re-export by Task 2.
+from alphaapollo.eval.improvement import (
+    ImprovementError,
+    NullPairwiseJudge,
+    PairwiseJudge,
+    improvement_rate,
+    objective_signals,
+    round_improved,
+)
 
 __all__ = [
     # headline.py (Task 1)
@@ -33,4 +39,11 @@ __all__ = [
     "check_non_regression",
     "score_aime",
     "run_aime_harness",
+    # improvement.py (Task 2)
+    "ImprovementError",
+    "NullPairwiseJudge",
+    "PairwiseJudge",
+    "improvement_rate",
+    "objective_signals",
+    "round_improved",
 ]
