@@ -252,8 +252,20 @@ def test_track01_real_headline_run():
     if judge_cmd:  # pragma: no cover - operator-configured real judge path
         from alphaapollo.eval.improvement import PairwiseJudge  # noqa: F401 - seam ref
 
-        # The operator binds a real coding-agent / pairwise-LLM judge here (subprocess or
-        # SessionLLM-backed). When unset we fall back to objective-only (NullPairwiseJudge).
+        # WR-05: no real adapter is wired yet, so an operator who SETS this env var
+        # would otherwise SILENTLY get objective-only signals (by_judge=0.0) with no
+        # indication. Warn loudly so the silent fallback can never be mistaken for a
+        # real pairwise judgment before recording official improvement_rate numbers.
+        # TODO(operator): wire a real subprocess / SessionLLM-backed PairwiseJudge here.
+        import warnings
+
+        warnings.warn(
+            f"ALPHAAPOLLO_PAIRWISE_JUDGE_CMD={judge_cmd!r} is set but no real "
+            "pairwise-judge adapter is wired yet; falling back to NullPairwiseJudge "
+            "(objective-only). Wire the real judge adapter before recording official "
+            "improvement_rate numbers.",
+            stacklevel=1,
+        )
         judge = NullPairwiseJudge()  # operator replaces with the real judge adapter
     else:
         judge = NullPairwiseJudge()  # objective-only signal; the judge source is skipped
