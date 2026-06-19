@@ -51,17 +51,33 @@ class _FakeCompletions:
 class _FakeOpenAIClient:
     """Mock OpenAI client exposing only ``.chat.completions.create``."""
 
-    def __init__(self, content: str = "  bare answer  ") -> None:
+    last_init_kwargs: dict | None = None
+
+    def __init__(self, content: str = "  bare answer  ", **init_kwargs) -> None:
         self.completions = _FakeCompletions(content)
         self.chat = SimpleNamespace(completions=self.completions)
+        # record construction kwargs (used to assert hardened client config)
+        type(self).last_init_kwargs = init_kwargs
 
 
 def _make_adapter(client: _FakeOpenAIClient, **overrides) -> OpenAISessionLLM:
-    """Build an OpenAISessionLLM with its OpenAI client swapped for ``client``."""
+    """Build an OpenAISessionLLM whose lazy ``from openai import OpenAI`` yields ``client``.
+
+    Patches ``openai.OpenAI`` so the real (network-touching) client is never
+    constructed — the adapter's lazy import resolves to a factory returning the
+    in-process fake. The adapter code is exercised unchanged.
+    """
+    import openai
+
     kwargs = {"model": "Qwen/Qwen3-8B", "base_url": "http://localhost:8000/v1"}
     kwargs.update(overrides)
-    adapter = OpenAISessionLLM(**kwargs)
-    adapter._client = client  # inject the mock (lazy-built real one is discarded)
+
+    original = openai.OpenAI
+    try:
+        openai.OpenAI = lambda **kw: client  # the lazy `from openai import OpenAI` factory
+        adapter = OpenAISessionLLM(**kwargs)
+    finally:
+        openai.OpenAI = original
     return adapter
 
 
@@ -71,30 +87,50 @@ def _make_adapter(client: _FakeOpenAIClient, **overrides) -> OpenAISessionLLM:
 
 
 def test_module_top_has_no_openai_import():
-    """The import region must not pull `openai` (only methods reference it)."""
+    """No top-level `import openai` / `from openai` (lazy-import only, D-08).
+
+    Scans only actual top-level import statements (depth 0), so neither the
+    module docstring nor in-method lazy imports trip the guard.
+    """
     source = _SESSION_LLM_PATH.read_text(encoding="utf-8")
-    import_region: list[str] = []
-    for raw in source.splitlines():
-        line = raw.strip()
-        if line.startswith("class ") or line.startswith("def "):
-            break  # end of the module-top import region
-        if line.startswith("#") or not line:
-            continue
-        import_region.append(line)
-    region_text = "\n".join(import_region)
-    assert "openai" not in region_text, (
-        "module top must not import openai (lazy-import only): " + region_text
+    top_level_imports = [
+        line
+        for line in source.splitlines()
+        if re.match(r"^(import|from)\s", line)  # column 0 -> module-top only
+    ]
+    offending = [ln for ln in top_level_imports if "openai" in ln]
+    assert not offending, (
+        "module top must not import openai (lazy-import only): " + repr(offending)
     )
 
 
 def test_import_succeeds_without_touching_openai():
-    """Re-importing the module must not raise even if openai is absent."""
-    import importlib
+    """Importing the module in a fresh interpreter must not raise / pull openai.
 
-    import alphaapollo.reasoning.session_llm as mod
+    Run in a subprocess that pre-poisons ``sys.modules['openai']`` to ``None`` so
+    that ANY import of ``openai`` at module-load time would raise ``ImportError``.
+    A clean exit proves the module top is openai-free (D-08) without mutating the
+    in-process module registry of the running suite.
+    """
+    import subprocess
+    import sys
+    import textwrap
 
-    importlib.reload(mod)
-    assert hasattr(mod, "OpenAISessionLLM")
+    script = textwrap.dedent(
+        """
+        import sys
+        sys.modules["openai"] = None  # any `import openai` now raises ImportError
+        import alphaapollo.reasoning.session_llm as mod
+        assert hasattr(mod, "OpenAISessionLLM")
+        assert hasattr(mod, "RecordedSessionLLM")
+        print("OK")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert "OK" in result.stdout
 
 
 # ---------------------------------------------------------------------------
