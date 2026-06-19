@@ -81,6 +81,59 @@ class Scorer(Protocol):
 
 
 @runtime_checkable
+class JudgeClient(Protocol):
+    """Injectable LLM step-judge collaborator for ``WeakVerifier`` (D-17b).
+
+    The weak layer is the *solver model judging its own solution and its
+    intermediate steps* (D-17b/D-17e): the SAME Qwen3-8B that proposes/revises
+    is asked, as a judge, whether the solution converged and — if not — WHICH
+    step is wrong. The structured verdict it returns is what drives the GT-free
+    revise signal (D-17c).
+
+    Production implementation = a thin adapter wrapping the reasoning-layer
+    ``SessionLLM`` (03-03), built at the loop-wiring site (03-06), NOT here. This
+    Protocol lives in ``verifiers/base.py`` (mirroring the ``Scorer`` seam) SO
+    THAT ``verifiers/`` NEVER imports ``alphaapollo.reasoning`` — keeping the
+    import direction one-way (no ``verifiers → reasoning`` cycle, threat
+    T-03-08-05). Tests inject a CPU recorded/fake ``JudgeClient``
+    (``FakeJudgeClient`` in ``tests/verifiers/conftest.py``) so the verifier
+    suite stays GPU-free.
+
+    Thinking-off (D-19a): the production ``SessionLLM`` runs with thinking OFF by
+    default, so the adapter's judge completion is a bare, parseable structured
+    verdict (the ``{"converged", "wrong_step", "step_feedback", "format_issue"}``
+    dict) — NOT a ``<think>`` trace. The ``WeakVerifier`` therefore parses a plain
+    dict; it does not strip a reasoning block. It still parses DEFENSIVELY (a
+    malformed / non-dict verdict collapses to ``INCONCLUSIVE`` via the weak layer's
+    never-raise boundary).
+    """
+
+    def judge(
+        self,
+        *,
+        problem: str,
+        solution: str,
+        steps: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Judge ``solution`` (and its ``steps``) for ``problem``; return a verdict dict.
+
+        Args:
+            problem: The problem statement the solution answers.
+            solution: The candidate solution text being judged.
+            steps: The candidate's parsed intermediate steps (or ``None`` when no
+                step structure could be extracted) — the judge points at the first
+                wrong one.
+
+        Returns:
+            A structured judgement dict, e.g.
+            ``{"converged": bool, "wrong_step": int | None, "step_feedback": str,
+            "format_issue": str | None}``. The ``WeakVerifier`` maps this onto an
+            advisory (trust-1) ``VerifierResult`` — it NEVER certifies a solve.
+        """
+        ...
+
+
+@runtime_checkable
 class LeanRunner(Protocol):
     """Injectable Lean compile-check collaborator for ``FormalVerifier`` (D-03/D-04).
 
@@ -114,6 +167,7 @@ class PytestRunner(Protocol):
 __all__ = [
     "Verifier",
     "Scorer",
+    "JudgeClient",
     "LeanRunner",
     "PytestRunner",
 ]
