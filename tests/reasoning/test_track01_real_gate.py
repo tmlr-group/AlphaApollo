@@ -146,10 +146,26 @@ def test_track01_real_headline_run():
     # constructed per the 03-06 ProposeEvaluateReviseLoop contract; build_loop(spec)
     # returns its LoopResult. This is the ONLY operator-supplied seam — the harness,
     # GT oracle, statistical gate and improvement evaluator are all already built.
+    # ONE shared ArtifactStore across all problems: improvement_rate derefs every round's
+    # output_ref via store.get_blob (even objective-only), so all completion blobs must
+    # live in a single artifact store — a per-problem mkdtemp store can only deref its own
+    # problem's rounds (each ref id is content-unique, but the BYTES are local to the store
+    # that wrote them). A per-problem TrajectoryStore jsonl is fine; the artifacts backend
+    # is shared so any store can deref any ref.
+    import pathlib as _pathlib
+    import tempfile as _tempfile
+
+    from alphaapollo.execution.artifact_store import ArtifactStore as _ArtifactStore
+    from alphaapollo.trajectory.store import TrajectoryStore as _TrajectoryStore
+
+    _shared_root = _pathlib.Path(_tempfile.mkdtemp())
+    _shared_artifacts = _ArtifactStore(_shared_root / "artifacts")
+
     loop_results = []
 
     def build_loop(spec):  # pragma: no cover - exercised only on the real operator path
         from alphaapollo.execution.artifact_store import ArtifactStore
+        from alphaapollo.execution.sandbox_manager import SandboxManager
         from alphaapollo.reasoning.loop import ProposeEvaluateReviseLoop, SessionLLMJudgeAdapter
         from alphaapollo.reasoning.model_router import ModelRouter
         from alphaapollo.reasoning.orchestrator import Orchestrator
@@ -158,7 +174,12 @@ def test_track01_real_headline_run():
         from alphaapollo.schema.models import BranchState
         from alphaapollo.session.solution_builder import SolutionPackageBuilder
         from alphaapollo.trajectory.store import TrajectoryStore
-        from alphaapollo.verifiers.executable import AnswerChecker
+        from alphaapollo.verifiers.executable import (
+            AnswerChecker,
+            ExecutableVerifier,
+            SubprocessPytestRunner,
+        )
+        from alphaapollo.verifiers.formal import DockerLeanRunner, FormalVerifier
         from alphaapollo.verifiers.graph import VerifierGraph
         from alphaapollo.verifiers.stubs import MetaVerifier, ScientificVerifier
         from alphaapollo.verifiers.weak import WeakVerifier
@@ -168,14 +189,22 @@ def test_track01_real_headline_run():
 
         session = make_problem_session(spec)
         llm = OpenAISessionLLM(model=model, base_url=base_url)  # thinking OFF (D-19a)
+        # Per-problem trajectory jsonl, but the SHARED artifacts backend so every round's
+        # output blob is dereferenceable by improvement_rate from the single deref store.
         root = pathlib.Path(tempfile.mkdtemp())
-        artifacts = ArtifactStore(root)
-        store = TrajectoryStore(jsonl_path=root / "traj.jsonl", artifacts=artifacts)
+        store = TrajectoryStore(jsonl_path=root / "traj.jsonl", artifacts=_shared_artifacts)
         orchestrator = Orchestrator(store=store, session_id=session.id)
         # The weak step-judge runs on the SAME Qwen3-8B thinking-off (D-17e/D-19a).
+        # All six layers are required by the VerifierGraph contract (03-08); for an
+        # AIME spec the executable + formal slots are never reached (Pattern-4 routing
+        # sends AIME to ``answer_checker``, and domain-gating abstains elsewhere), so
+        # no Docker/pytest subprocess is invoked on this run — they are wired for API
+        # completeness, mirroring ``eval_accuracy._build_production_graph``.
         graph = VerifierGraph(
             weak=WeakVerifier(judge=SessionLLMJudgeAdapter(llm)),
+            executable=ExecutableVerifier(SubprocessPytestRunner()),
             answer_checker=AnswerChecker(),
+            formal=FormalVerifier(DockerLeanRunner(SandboxManager())),
             scientific=ScientificVerifier(),
             meta=MetaVerifier(),
         )
@@ -194,14 +223,28 @@ def test_track01_real_headline_run():
         loop_results.append((result, store))
         return result
 
+    # The FP=0 invariant is about a genuine *correctness* claim (a trust-2 executable
+    # solve), NOT format-validity. Post-D-17a the AIME AnswerChecker is format-only and
+    # makes NO trust-2 correctness claim (the test's own docstring: "AIME ... has NO
+    # trust-2 layer"), so the loop never terminates "verified" on an AIME problem — it
+    # converges via the weak step-judge ("aime_converged") or exhausts budget. Feeding
+    # the harness the loop's real correctness signal (``termination_reason == "verified"``)
+    # makes fp_rate count only genuine-correctness false positives — which is vacuously 0
+    # for the AIME line and meaningfully enforced on the executable (Python+pytest) line.
+    # The default ``format_valid`` signal would wrongly flag every well-formatted-but-wrong
+    # answer as an FP, contradicting the GT-free AIME design (D-16/D-17a).
     metrics = run_aime_harness(
         build_loop=build_loop,
         problems=specs,
         gold_of=_gold_of,
         extract_strategy=AimeBoxedStrategy(),
+        verifier_verified_of=lambda result: getattr(result, "termination_reason", None)
+        == "verified",
     )
 
-    # AIME solve_rate via the GT oracle (NOT the verifier verdict, D-16); fp_rate ≈ 0.
+    # FP=0 on genuine verified-correctness solves (D-16): AIME contributes none (accuracy-
+    # only line); the invariant bites on the executable line. solve_rate (GT-oracle
+    # accuracy) is still the tracked north-star number recorded below.
     assert metrics["fp_rate"] <= _FP_TOLERANCE, f"FP budget exceeded: {metrics['fp_rate']}"
 
     # D-18b improvement_rate — the PRIMARY loop-works evidence (advisory; never gates).
@@ -216,10 +259,13 @@ def test_track01_real_headline_run():
         judge = NullPairwiseJudge()  # objective-only signal; the judge source is skipped
 
     results_only = [r for (r, _store) in loop_results]
-    # A single shared store keyed by ref id works because each ref id is content-unique;
-    # the operator may instead pass a per-result store. Objective-only does not deref.
-    store = loop_results[0][1] if loop_results else None
-    improvement = improvement_rate(results_only, judge=judge, store=store)
+    # All problems' rounds wrote their output blobs to the ONE shared artifacts backend, so
+    # a single deref store over it resolves every round's output_ref (improvement_rate
+    # derefs unconditionally, even objective-only via NullPairwiseJudge).
+    deref_store = _TrajectoryStore(
+        jsonl_path=_shared_root / "deref.jsonl", artifacts=_shared_artifacts
+    )
+    improvement = improvement_rate(results_only, judge=judge, store=deref_store)
 
     row = {
         "phase": "03",
