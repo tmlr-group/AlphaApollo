@@ -16,8 +16,8 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.schema.enums import BranchStatus, Domain
-from alphaapollo.schema.models import BranchState, ProblemSpec
+from alphaapollo.schema.enums import BranchStatus, Domain, Verdict, VerifierLayer
+from alphaapollo.schema.models import BranchState, ProblemSpec, VerifierResult
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,33 @@ def make_branch(**overrides: Any) -> BranchState:
     }
     base.update(overrides)
     return BranchState(**base)
+
+
+def make_verifier_result(
+    *,
+    verdict: Verdict,
+    trust_level: int,
+    fp_risk: float = 0.0,
+    layer: VerifierLayer,
+    **overrides: Any,
+) -> VerifierResult:
+    """Build a valid ``VerifierResult`` for SolutionPackageBuilder tests.
+
+    ``layer`` is the ``VerifierLayer`` (weak/executable/scientific/formal/meta);
+    ``trust_level`` is the result's certified trust; ``fp_risk`` maps onto the
+    frozen ``false_positive_risk`` field. ``verifier_id`` defaults from the layer
+    so the witness/aggregate assertions stay readable.
+    """
+    base: dict[str, Any] = {
+        "verifier_id": f"{layer.value}-verifier",
+        "layer": layer,
+        "trust_level": trust_level,
+        "verdict": verdict,
+        "score": 1.0 if verdict is Verdict.PASS else 0.0,
+        "false_positive_risk": fp_risk,
+    }
+    base.update(overrides)
+    return VerifierResult(**base)
 
 
 # ---------------------------------------------------------------------------
@@ -95,3 +122,17 @@ def branch() -> BranchState:
 @pytest.fixture
 def fake_registry() -> FakeToolRegistry:
     return FakeToolRegistry(tool_ids=["python_exec", "lean_check"])
+
+
+@pytest.fixture
+def real_snapshotter(tmp_path):
+    """A real ``WorkspaceSnapshotter`` persisting tars under ``tmp_path``.
+
+    Wires the genuine Phase-2 canonical-tar snapshot/restore path so
+    ``test_problem_session.py`` exercises the true XCUT-04 round-trip. The
+    snapshotter's copy/tar path needs no GPU/Docker/Ray daemon — only the local
+    filesystem — so the round-trip stays in the quick suite.
+    """
+    from alphaapollo.execution.workspace_snapshotter import WorkspaceSnapshotter
+
+    return WorkspaceSnapshotter(store_root=tmp_path / "snap-store")
