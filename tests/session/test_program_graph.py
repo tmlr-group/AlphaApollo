@@ -142,5 +142,30 @@ def test_transition_is_functional_does_not_mutate_input() -> None:
     assert branch.status is BranchStatus.ACTIVE  # original untouched
 
 
+# ---------------------------------------------------------------------------
+# WR-01 — CHECKPOINTED may ONLY resume to ACTIVE (no stale-trust shortcut)
+# ---------------------------------------------------------------------------
+def test_checkpointed_resumes_to_active() -> None:
+    cp = make_branch(status=BranchStatus.CHECKPOINTED)
+    assert transition(cp, BranchStatus.ACTIVE).status is BranchStatus.ACTIVE
+
+
+def test_checkpointed_cannot_shortcut_to_verified() -> None:
+    # A CHECKPOINTED branch with stale trust >= bar must NOT shortcut to VERIFIED
+    # without re-running the verifier on the resumed candidate (D-04).
+    cp = make_branch(trust_level=2, status=BranchStatus.CHECKPOINTED)
+    with pytest.raises(ProgramGraphError):
+        transition(cp, BranchStatus.VERIFIED)
+
+
+def test_checkpointed_cannot_shortcut_to_failed_or_pruned() -> None:
+    cp = make_branch(status=BranchStatus.CHECKPOINTED)
+    with pytest.raises(ProgramGraphError):
+        transition(cp, BranchStatus.FAILED)
+    cp2 = make_branch(status=BranchStatus.CHECKPOINTED)
+    with pytest.raises(ProgramGraphError):
+        transition(cp2, BranchStatus.PRUNED)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
