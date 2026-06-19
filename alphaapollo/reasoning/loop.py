@@ -822,6 +822,28 @@ def _recorded_completions(store: Any) -> list[str]:
     return [text for _idx, text in completions]
 
 
+def _make_replay_store_cls() -> type:
+    """Build the replay-only TrajectoryStore subclass lazily (import-light).
+
+    Imported here (not at module top) so ``alphaapollo.reasoning.loop`` keeps its
+    no-heavy-import discipline; the subclass writes replay events to a throw-away
+    JSONL but reports the ORIGINAL ``trajectory_ref`` so the rebuilt SolutionPackage
+    is byte-identical to the live run's (the original log is the system-of-record,
+    XCUT-04).
+    """
+    from alphaapollo.trajectory.store import TrajectoryStore
+
+    class _ReplayTrajectoryStore(TrajectoryStore):
+        def __init__(self, *, original_ref: Any, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self._original_ref = original_ref
+
+        def trajectory_ref(self):  # type: ignore[override]
+            return self._original_ref
+
+    return _ReplayTrajectoryStore
+
+
 def replay_session(
     session: ProblemSession,
     *,
@@ -851,25 +873,43 @@ def replay_session(
             guard to assert model-free replay. If the guard is ever invoked the
             recorded set was too short — a bug, surfaced as a fail-loud exhaustion.
     """
+    import pathlib as _pathlib
+    import tempfile as _tempfile
+
     from alphaapollo.reasoning.session_llm import RecordedSessionLLM
     from alphaapollo.reasoning.model_router import ModelRouter
 
     # Recover the recorded completions FIRST (read happens before any replay append),
-    # so re-running over the SAME store reproduces the original TrajectoryRef in the
-    # rebuilt SolutionPackage (the trajectory is the system-of-record — XCUT-04).
+    # so re-running reproduces the original TrajectoryRef in the rebuilt
+    # SolutionPackage (the trajectory is the system-of-record — XCUT-04).
     completions = _recorded_completions(store)
     if not completions:
         raise LoopError("replay_session: no recorded completions found in the store")
 
+    # CR-02 / D-05 / XCUT-04: replay MUST NOT mutate the recorded log. Layer a FRESH
+    # TrajectoryStore over a throw-away JSONL that SHARES the original read-only
+    # ArtifactStore (so recorded completion blobs are still dereferenceable) — every
+    # replay emit() then appends to the throw-away log, never to the original. Re-
+    # running replay_session on the same store therefore yields byte-identical
+    # results AND leaves the original jsonl unchanged (two replays = same event list).
+    replay_root = _pathlib.Path(_tempfile.mkdtemp(prefix="alphaapollo-replay-"))
+    original_ref = store.trajectory_ref()
+    replay_store_cls = _make_replay_store_cls()
+    replay_store = replay_store_cls(
+        jsonl_path=replay_root / "replay.jsonl",
+        artifacts=store._artifacts,  # share the read-only blob backend, not the log
+        original_ref=original_ref,
+    )
+
     recorded_llm = RecordedSessionLLM(list(completions))
-    orchestrator = Orchestrator(store=store, session_id=session.id)
+    orchestrator = Orchestrator(store=replay_store, session_id=session.id)
 
     loop = ProposeEvaluateReviseLoop(
         verifier_graph=verifier_graph,
         llm=recorded_llm,
         router=router or ModelRouter(),
         orchestrator=orchestrator,
-        store=store,
+        store=replay_store,
         builder=builder,
         answer_strategy=answer_strategy,
         max_revise_rounds=max_revise_rounds,

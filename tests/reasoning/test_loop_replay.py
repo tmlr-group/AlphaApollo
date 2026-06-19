@@ -198,6 +198,64 @@ def test_replay_is_model_free(tmp_path: pathlib.Path) -> None:
     assert replayed.final_trust >= 2
 
 
+# ===========================================================================
+# CR-02 — replay does NOT mutate the original log (D-05 / XCUT-04)
+# ===========================================================================
+def _replay_graph() -> FakeVerifierGraph:
+    return FakeVerifierGraph(
+        [
+            _Report(
+                verdict=Verdict.FAIL,
+                trust_level=0,
+                repairable_failures=[
+                    {"layer": "executable", "details": {"failing_test": "t::c", "message": "assert x"}}
+                ],
+            ),
+            _solve_report(),
+        ]
+    )
+
+
+def test_replay_does_not_mutate_original_log(tmp_path: pathlib.Path) -> None:
+    """A 2nd replay_session over the same store yields byte-identical results and
+    leaves the original recorded JSONL byte-for-byte unchanged (CR-02)."""
+    _live, store = _run_to_solve(tmp_path)
+    jsonl_path = pathlib.Path(store.trajectory_ref().location)
+
+    before_bytes = jsonl_path.read_bytes()
+    before_events = len(store.read_events())
+
+    first = replay_session(
+        _session(),
+        branch=BranchState(branch_id="b0"),
+        store=store,
+        verifier_graph=_replay_graph(),
+        builder=SolutionPackageBuilder(),
+        llm=RaisingSessionLLM(),
+    )
+    # The original log must not have grown after the first replay.
+    assert jsonl_path.read_bytes() == before_bytes
+    assert len(store.read_events()) == before_events
+
+    # A SECOND replay over the SAME (unmutated) store must reproduce identical
+    # results — only possible if the first replay never appended to the log.
+    second = replay_session(
+        _session(),
+        branch=BranchState(branch_id="b0"),
+        store=store,
+        verifier_graph=_replay_graph(),
+        builder=SolutionPackageBuilder(),
+        llm=RaisingSessionLLM(),
+    )
+    assert jsonl_path.read_bytes() == before_bytes
+    assert second.final_trust == first.final_trust
+    assert second.solution_package is not None
+    assert first.solution_package is not None
+    assert (
+        second.solution_package.model_dump() == first.solution_package.model_dump()
+    )
+
+
 if __name__ == "__main__":  # pragma: no cover
     import sys
 
