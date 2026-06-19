@@ -4,8 +4,10 @@ Public surface barrel (mirrors ``alphaapollo/schema/__init__.py``). This Wave-1
 plan (02-01) ships the interface-first contracts from ``base.py``; later plans
 add the concrete layers and the graph:
 
-  - 02-04: ``WeakVerifier`` (scalar-RM, trust 1), ``ExecutableVerifier`` +
-    ``AnswerChecker`` (pytest / AIME, trust 2).
+  - 02-04 / 03-08 (D-17): ``WeakVerifier`` (a Qwen3-8B LLM step-judge over an
+    injected ``JudgeClient`` seam, trust 1 advisory), ``ExecutableVerifier``
+    (pytest, trust 2) + ``AnswerChecker`` (now a GT-free AIME format/extraction
+    check at a low format-valid trust — D-17a).
   - 02-05: ``FormalVerifier`` (Lean, trust 3) + SMT stub, scientific/meta
     pass-through stubs, ``false_positive_risk`` floors, witness storage.
   - 02-06: ``VerifierGraph`` (cheap -> expensive composition, trust aggregation).
@@ -19,6 +21,7 @@ interface, behind the ``Scorer`` seam.
 from __future__ import annotations
 
 from alphaapollo.verifiers.base import (
+    JudgeClient,
     LeanRunner,
     PytestRunner,
     Scorer,
@@ -42,15 +45,15 @@ from alphaapollo.verifiers.graph import (
     VerifierGraphReport,
 )
 from alphaapollo.verifiers.stubs import MetaVerifier, ScientificVerifier
-from alphaapollo.verifiers.weak import RayScorerAdapter, WeakVerifier
+from alphaapollo.verifiers.weak import WeakVerifier
 
 __all__ = [
     "Verifier",
     "Scorer",
+    "JudgeClient",
     "LeanRunner",
     "PytestRunner",
     "WeakVerifier",
-    "RayScorerAdapter",
     "ExecutableVerifier",
     "AnswerChecker",
     "SubprocessPytestRunner",
