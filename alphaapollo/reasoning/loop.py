@@ -386,6 +386,11 @@ class ProposeEvaluateReviseLoop:
             completion = self._llm.propose(messages)
             self._emit(LifecycleEvent.PROPOSE_END, branch, contamination_flags)
 
+            # Meter this round's spend up-front so the step's RECORDING events carry
+            # the round CostProgressRecord (BUDGET_CHARGE itself is observe-only in
+            # the §5.7 map — the cost rides on the step's emitting rows, XCUT-05).
+            cost = self._round_cost(completion)
+
             # Record the completion as a blob so replay re-feeds it (D-05/XCUT-04).
             output_ref = self._store.put_blob(
                 completion.encode("utf-8"),
@@ -402,8 +407,14 @@ class ProposeEvaluateReviseLoop:
                 branch,
                 contamination_flags,
                 verifier_result=top_result,
+                cost_delta=cost,
             )
-            self._emit(LifecycleEvent.VERIFY_END, branch, contamination_flags)
+            self._emit(
+                LifecycleEvent.VERIFY_END,
+                branch,
+                contamination_flags,
+                cost_delta=cost,
+            )
 
             extracted, format_valid = self._answer_strategy.extract_and_validate(completion)
             last_results = list(getattr(report, "results", []) or [])
@@ -421,7 +432,8 @@ class ProposeEvaluateReviseLoop:
             )
 
             # --- budget metering (XCUT-05 honest metering) -----------------
-            cost = self._round_cost(completion)
+            # `cost` was computed up-front (above) so the step's recording events
+            # already carry it; here it accumulates into the branch/session total.
             branch = branch.model_copy(
                 update={"cost_so_far": branch.cost_so_far.add(cost)}
             )
