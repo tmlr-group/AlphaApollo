@@ -31,7 +31,7 @@ import logging
 
 from alphaapollo.schema.enums import BranchStatus
 from alphaapollo.schema.models import BranchState, ProgramGraph, ProgramNode
-from alphaapollo.verifiers.graph import _SOLVE_TRUST_BAR
+from alphaapollo.verifiers.graph import SOLVE_TRUST_BAR as _SOLVE_TRUST_BAR
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,13 @@ _LEGAL_FROM_ACTIVE: frozenset[BranchStatus] = frozenset(
 _TERMINAL_STATUSES: frozenset[BranchStatus] = frozenset(
     {BranchStatus.VERIFIED, BranchStatus.FAILED, BranchStatus.PRUNED}
 )
+
+# The ONLY legal target FROM CHECKPOINTED (WR-01). A checkpointed branch is neither
+# terminal nor ACTIVE, so without this guard BOTH the terminal and ACTIVE guards were
+# bypassed — letting CHECKPOINTED shortcut straight to VERIFIED/FAILED/PRUNED on stale
+# pre-checkpoint trust without re-running the verifier. The intended Phase-4 path is
+# CHECKPOINTED -> ACTIVE (resume) -> VERIFIED.
+_LEGAL_FROM_CHECKPOINTED: frozenset[BranchStatus] = frozenset({BranchStatus.ACTIVE})
 
 
 class ProgramGraphError(Exception):
@@ -115,9 +122,11 @@ def fork(parent: BranchState, *, branch_id: str) -> BranchState:
 def transition(branch: BranchState, to: BranchStatus) -> BranchState:
     """Return a NEW ``BranchState`` moved to status ``to``; fail loud if illegal.
 
-    Legal moves are ``ACTIVE -> {VERIFIED, FAILED, PRUNED, CHECKPOINTED}``. Moving
-    out of a terminal status (VERIFIED / FAILED / PRUNED) raises
-    ``ProgramGraphError``. A ``-> VERIFIED`` move additionally requires
+    Legal moves are ``ACTIVE -> {VERIFIED, FAILED, PRUNED, CHECKPOINTED}`` and
+    ``CHECKPOINTED -> ACTIVE`` (resume, Phase 4). Moving out of a terminal status
+    (VERIFIED / FAILED / PRUNED) raises ``ProgramGraphError``; a CHECKPOINTED branch
+    may ONLY resume to ACTIVE (no stale-trust shortcut to VERIFIED/FAILED/PRUNED —
+    WR-01). A ``-> VERIFIED`` move additionally requires
     ``branch.trust_level >= _SOLVE_TRUST_BAR`` (D-04: VERIFIED is a real solve);
     otherwise it raises. Functional: the input ``branch`` is never mutated.
     """
@@ -131,6 +140,11 @@ def transition(branch: BranchState, to: BranchStatus) -> BranchState:
         raise ProgramGraphError(
             f"illegal transition {current.value!r} -> {to.value!r} for branch "
             f"{branch.branch_id!r}; legal: {sorted(s.value for s in _LEGAL_FROM_ACTIVE)}"
+        )
+    if current is BranchStatus.CHECKPOINTED and to not in _LEGAL_FROM_CHECKPOINTED:
+        raise ProgramGraphError(
+            f"branch {branch.branch_id!r} is CHECKPOINTED; only ACTIVE resume is legal, "
+            f"not {to.value!r} (D-04: re-verify on resume, no stale-trust shortcut)"
         )
     if to is BranchStatus.VERIFIED and branch.trust_level < _SOLVE_TRUST_BAR:
         raise ProgramGraphError(

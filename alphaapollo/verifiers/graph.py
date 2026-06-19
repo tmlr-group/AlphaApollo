@@ -100,7 +100,12 @@ _REPAIRABLE_DETAIL_KEYS: frozenset[str] = frozenset(
 
 # The trust floor a candidate must reach to count as a verified solve (D-07/D-11):
 # trust >= 2 from a deterministic layer. A weak (trust-1) pass alone never reaches it.
-_SOLVE_TRUST_BAR = 2
+# PUBLIC single source of truth (WR-04): downstream modules (program_graph,
+# reasoning.loop) import this PUBLIC constant so a refactor here can never silently
+# diverge a private copy. ``_SOLVE_TRUST_BAR`` is retained as a backward-compatible
+# alias.
+SOLVE_TRUST_BAR = 2
+_SOLVE_TRUST_BAR = SOLVE_TRUST_BAR  # backward-compatible private alias
 
 
 class VerifierGraphError(Exception):
@@ -465,4 +470,5 @@ __all__ = [
     "VerifierGraph",
     "VerifierGraphReport",
     "VerifierGraphError",
+    "SOLVE_TRUST_BAR",
 ]

@@ -81,6 +81,7 @@ from alphaapollo.session.solution_builder import SolutionPackageBuilder
 # NOTE: import direction is one-way (T-03-06-06): reasoning/ imports the JudgeClient
 # Protocol FROM verifiers/base.py; verifiers/ NEVER imports alphaapollo.reasoning.
 from alphaapollo.verifiers.base import JudgeClient
+from alphaapollo.verifiers.graph import SOLVE_TRUST_BAR
 
 logger = logging.getLogger(__name__)
 
@@ -96,9 +97,11 @@ _REASON_AIME_CONVERGED = "aime_converged"
 _REASON_NON_REPAIRABLE = "non_repairable"
 _REASON_BUDGET_EXHAUSTED = "budget_exhausted"
 
-# The trust floor a candidate must reach to count as a verified solve (mirrors
-# graph._SOLVE_TRUST_BAR / transition's D-04 gate).
-_SOLVE_TRUST_BAR = 2
+# The trust floor a candidate must reach to count as a verified solve. WR-02:
+# imported from the SINGLE source of truth (alphaapollo.verifiers.graph) rather than
+# re-declared locally, so a change to the solve bar can never leave a stale copy here
+# (the reasoning -> verifiers import direction is the allowed one — T-03-06-06).
+_SOLVE_TRUST_BAR = SOLVE_TRUST_BAR
 
 # D-19b: split answer extraction on the LAST </think> so a stray/leaked thinking
 # block can never have its \boxed{} parsed as the final answer.
