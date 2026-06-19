@@ -5,8 +5,12 @@ drives. It:
 
   - ``open(spec, session_id=...)`` builds a ``ProblemSession`` (§3.2) with a
     generated 4-file ``Workspace`` (03-02 ``generate_workspace``) and a UTC
-    ``created_at``. The session is a frozen Pydantic model → fully serializable by
-    construction (``model_dump_json`` ↔ ``model_validate_json``).
+    ``created_at``. The session is a strict Pydantic model (``extra="forbid"`` +
+    ``validate_assignment=True``, NOT ``frozen``) → fully serializable by
+    construction (``model_dump_json`` ↔ ``model_validate_json``). It is NOT frozen
+    (IN-02): callers that need to update it (e.g. the loop's solution_package /
+    trajectory_ref wiring) must use ``model_copy(update=...)`` rather than relying on
+    immutability (see CR-03 — the loop returns a new session on its LoopResult).
   - ``snapshot(session, root=...)`` materializes the session deterministically into
     ``root`` (the session JSON + each workspace file) and returns a ``Checkpoint``
     whose refs are the Phase-2 ``WorkspaceSnapshotter`` canonical timestamp-free
@@ -77,8 +81,10 @@ class ProblemSessionManager:
     def open(self, spec: ProblemSpec, *, session_id: str) -> ProblemSession:
         """Open a ``ProblemSession`` from ``spec`` with a generated ``Workspace``.
 
-        The returned session is a frozen Pydantic model and therefore fully
-        serializable by construction (SESSION-01).
+        The returned session is a strict (``extra="forbid"`` +
+        ``validate_assignment=True``) but NOT frozen Pydantic model, and therefore
+        fully serializable by construction (SESSION-01). Mutating callers should use
+        ``model_copy(update=...)`` (IN-02 / CR-03).
         """
         workspace = generate_workspace(spec, tool_registry=self._tool_registry)
         session = ProblemSession(
