@@ -298,6 +298,12 @@ class LoopResult:
     FAILED meanings downstream without adding a frozen ``BranchStatus`` member
     (XCUT-03): ``"verified" | "aime_converged" | "non_repairable" |
     "budget_exhausted"``.
+
+    ``session`` carries the UPDATED :class:`ProblemSession` (CR-03): ``run`` no
+    longer mutates the caller's session in place (which would stale any pre-run
+    snapshot and corrupt replay round-trips); it returns a fresh ``model_copy`` here
+    with ``solution_package`` + ``trajectory_ref`` populated. The caller reads the
+    updated session off the result instead of off its own (now untouched) reference.
     """
 
     branch: BranchState
@@ -305,6 +311,7 @@ class LoopResult:
     termination_reason: str
     rounds: list[RoundRecord] = field(default_factory=list)
     solution_package: SolutionPackage | None = None
+    session: ProblemSession | None = None
 
 
 # ===========================================================================
@@ -518,8 +525,16 @@ class ProposeEvaluateReviseLoop:
             session, branch, last_results, last_extracted, contamination_flags
         )
         result.solution_package = package
-        session.solution_package = package
-        session.trajectory_ref = self._store.trajectory_ref()
+        # CR-03: do NOT mutate the caller's ProblemSession in place — that would
+        # stale any pre-run snapshot the caller holds and (in replay) make the
+        # restored session diverge from what was serialized. Return a NEW session on
+        # the LoopResult instead; the input ``session`` is left untouched.
+        result.session = session.model_copy(
+            update={
+                "solution_package": package,
+                "trajectory_ref": self._store.trajectory_ref(),
+            }
+        )
         return result
 
     # -----------------------------------------------------------------------

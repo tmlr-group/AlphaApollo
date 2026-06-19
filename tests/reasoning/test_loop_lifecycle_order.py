@@ -186,11 +186,17 @@ def test_session_state_wired_after_run(tmp_path: pathlib.Path) -> None:
     llm = FakeSessionLLM(["solved \\boxed{42}"])
     loop, store = _build(tmp_path, graph=graph, llm=llm)
     session = _session()
-    loop.run(session, branch=BranchState(branch_id="b0"))
+    result = loop.run(session, branch=BranchState(branch_id="b0"))
 
-    # SESSION-01 state: trajectory_ref + solution_package persisted on the session.
-    assert session.trajectory_ref is not None
-    assert session.solution_package is not None
+    # CR-03: run() returns a NEW session on the LoopResult instead of mutating the
+    # caller's in place. SESSION-01 state (trajectory_ref + solution_package) is
+    # wired on result.session; the input session is left untouched.
+    assert result.session is not None
+    assert result.session.trajectory_ref is not None
+    assert result.session.solution_package is not None
+    # The caller's original session must NOT have been mutated (no stale snapshot).
+    assert session.trajectory_ref is None
+    assert session.solution_package is None
 
 
 if __name__ == "__main__":  # pragma: no cover
