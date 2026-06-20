@@ -27,7 +27,7 @@ Three surfaces:
     rather than calling the model. It is pure (no I/O, no ``openai`` import, no
     chat template — thinking-off is a prod-adapter concern only).
 
-The SAME pinned model (Qwen3-8B, D-19) serves propose, revise, AND the 03-08
+The SAME pinned model (Qwen3-4B-Instruct-2507, D-19) serves propose, revise, AND the 03-08
 weak-judge: the JudgeClient adapter (03-06 wiring) consumes this exact seam, so
 the judge call inherits the thinking-off default (D-17e / D-19a).
 

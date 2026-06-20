@@ -1,4 +1,4 @@
-"""The trust-1 advisory ``WeakVerifier`` — a Qwen3-8B LLM step-judge (D-17b/D-19a).
+"""The trust-1 advisory ``WeakVerifier`` — a Qwen3-4B-Instruct-2507 LLM step-judge (D-17b/D-19a).
 
 Post-D-17b the weak layer IS the solver model judging its own solution and its
 intermediate steps (NOT a separate scalar-RM stage). It wraps the solver model

@@ -1,4 +1,4 @@
-"""TRACK-01 real Qwen3-8B-on-vLLM headline gate (03-07 Task 3 — the real checkpoint).
+"""TRACK-01 real Qwen3-4B-Instruct-2507-on-vLLM headline gate (03-07 Task 3 — the real checkpoint).
 
 This is the explicitly-invoked real-model headline run that records the FIRST tracked
 verified solve rate @ fixed budget B into the committed ``HEADLINE.json`` ledger. It
@@ -101,10 +101,12 @@ def test_track01_real_headline_run():
 
     OPERATOR STEPS (the checkpoint the executor pauses for):
       1. Fix the D-19c vLLM HTTP-500 precondition (pin / disable the instrumentator).
-      2. Serve Qwen/Qwen3-8B at /data0/models/hub/Qwen3-8B (fallback Qwen3-4B) on a vLLM
-         OpenAI-compatible endpoint; note its base_url.
-      3. export ALPHAAPOLLO_VLLM_BASE_URL=http://localhost:8000/v1
-         export ALPHAAPOLLO_HEADLINE_MODEL=Qwen/Qwen3-8B
+      2. Serve Qwen/Qwen3-4B-Instruct-2507 from its local snapshot under
+         /data0/models/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/<hash>/ (the
+         PHASES.md-sanctioned fallback; larger Qwen/Qwen3-8B is the alternative) on a
+         vLLM OpenAI-compatible endpoint; note its base_url.
+      3. export ALPHAAPOLLO_VLLM_BASE_URL=http://localhost:8001/v1
+         export ALPHAAPOLLO_HEADLINE_MODEL=Qwen/Qwen3-4B-Instruct-2507
          (optional) export ALPHAAPOLLO_PAIRWISE_JUDGE_CMD=<coding-agent / pairwise-LLM cmd>
       4. pytest tests/reasoning/test_track01_real_gate.py -m real_model -x -q
     """
@@ -194,7 +196,7 @@ def test_track01_real_headline_run():
         root = pathlib.Path(tempfile.mkdtemp())
         store = TrajectoryStore(jsonl_path=root / "traj.jsonl", artifacts=_shared_artifacts)
         orchestrator = Orchestrator(store=store, session_id=session.id)
-        # The weak step-judge runs on the SAME Qwen3-8B thinking-off (D-17e/D-19a).
+        # The weak step-judge runs on the SAME Qwen3-4B-Instruct-2507 thinking-off (D-17e/D-19a).
         # All six layers are required by the VerifierGraph contract (03-08); for an
         # AIME spec the executable + formal slots are never reached (Pattern-4 routing
         # sends AIME to ``answer_checker``, and domain-gating abstains elsewhere), so

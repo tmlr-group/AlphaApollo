@@ -175,7 +175,7 @@ class SessionLLMJudgeAdapter:
     ``verifiers/base.py``; ``verifiers/`` never imports ``reasoning`` — T-03-06-06).
 
     ``judge(*, problem, solution, steps)`` builds a judge prompt, calls
-    ``self._llm.propose(messages)`` on the SAME Qwen3-8B SessionLLM (D-17e), and
+    ``self._llm.propose(messages)`` on the SAME Qwen3-4B-Instruct-2507 SessionLLM (D-17e), and
     parses the completion into the structured verdict dict the ``WeakVerifier`` maps
     into ``details["weak_step_feedback"]``:
     ``{"converged": bool, "wrong_step": int|None, "step_feedback": str,
@@ -329,7 +329,7 @@ class ProposeEvaluateReviseLoop:
     Construct with the wired collaborators keyword-only (the house injected-seam
     idiom). The ``verifier_graph`` is constructed by the CALLER with a
     ``WeakVerifier(*, judge=SessionLLMJudgeAdapter(llm))`` so the weak step-judge
-    runs on the SAME Qwen3-8B thinking-off (D-19a).
+    runs on the SAME Qwen3-4B-Instruct-2507 thinking-off (D-19a).
     """
 
     def __init__(

@@ -1,10 +1,10 @@
 """Unit suite for the static single-model ModelRouter seam (03-03 Task 2, D-09).
 
 The MVP router is a pure passthrough: every ``route(context)`` returns the one
-pinned harness model config (Qwen/Qwen3-8B at /data0/models/hub/Qwen3-8B, D-19),
-regardless of context, behind a stable ``route()`` signature a Phase-8 learned
-router drops in behind. Fail-loud when unconfigured (mirrors ToolRegistry.get:
-never returns None).
+pinned harness model config (Qwen/Qwen3-4B-Instruct-2507 from its local snapshot,
+the PHASES.md-sanctioned fallback, D-19), regardless of context, behind a stable
+``route()`` signature a Phase-8 learned router drops in behind. Fail-loud when
+unconfigured (mirrors ToolRegistry.get: never returns None).
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ import pytest
 
 from alphaapollo.reasoning.model_router import ModelRouter, ModelRouterError
 
-_PINNED_MODEL = "Qwen/Qwen3-8B"
-_PINNED_PATH = "/data0/models/hub/Qwen3-8B"
+_PINNED_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
+_PINNED_PATH = "/data0/models/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554"
 
 
 def test_route_returns_pinned_config_for_any_context():

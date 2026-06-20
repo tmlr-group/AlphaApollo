@@ -1,6 +1,6 @@
 """Structural invariants for the trust-1 advisory ``WeakVerifier`` (VERIFY-04 / D-07).
 
-Post-D-17b the weak layer is a Qwen3-8B LLM **step-judge** over an injected
+Post-D-17b the weak layer is a Qwen3-4B-Instruct-2507 LLM **step-judge** over an injected
 ``JudgeClient`` (the behaviour suite is ``test_weak_judge.py``). This module keeps
 the two load-bearing STRUCTURAL invariants that must hold regardless of the judge:
 

@@ -495,7 +495,7 @@ def _build_production_graph() -> VerifierGraph:
         seam. For the labeled-accuracy gate we wire a judge that always reports
         convergence (an advisory trust-1 PASS that can neither certify nor block), so
         the gate is driven purely by the deterministic trust-bearing layers. The real
-        Qwen3-8B judge (a SessionLLM-backed adapter, thinking-off per D-19a) is wired
+        Qwen3-4B-Instruct-2507 judge (a SessionLLM-backed adapter, thinking-off per D-19a) is wired
         at the loop site (03-06), NOT in this offline accuracy harness.
         """
 

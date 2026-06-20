@@ -1,4 +1,4 @@
-"""Behaviour tests for the Qwen3-8B step-judge ``WeakVerifier`` (D-17b / D-19a).
+"""Behaviour tests for the Qwen3-4B-Instruct-2507 step-judge ``WeakVerifier`` (D-17b / D-19a).
 
 Runs GPU/Ray-free against the CPU ``FakeJudgeClient`` from
 ``tests/verifiers/conftest.py``. The load-bearing assertions:

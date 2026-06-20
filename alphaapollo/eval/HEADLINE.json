@@ -2,14 +2,14 @@
   "rows": [
     {
       "phase": "03",
-      "model_id": "Qwen/Qwen3-8B",
+      "model_id": "Qwen/Qwen3-4B-Instruct-2507",
       "slice": "aime2024",
       "B": "4x4096",
-      "solve_rate": 0.3,
+      "solve_rate": 0.36666666666666664,
       "pass@1_baseline": 0.3,
       "fp_rate": 0.0,
       "improvement_rate": 0.0,
-      "date": "2026-06-19",
+      "date": "2026-06-20",
       "trajectory_refs": {
         "per_problem_solve": [
           true,
@@ -18,11 +18,13 @@
           false,
           false,
           false,
+          false,
+          true,
           true,
           true,
           false,
           true,
-          false,
+          true,
           false,
           true,
           false,
@@ -32,10 +34,8 @@
           false,
           false,
           false,
-          false,
-          false,
-          false,
           true,
+          false,
           true,
           true,
           true,
@@ -46,7 +46,7 @@
         "improvement_breakdown": {
           "by_judge": 0.0,
           "by_objective": 0.0,
-          "n_revise_rounds": 43
+          "n_revise_rounds": 22
         }
       }
     }

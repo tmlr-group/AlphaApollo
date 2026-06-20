@@ -69,7 +69,7 @@ def _make_adapter(client: _FakeOpenAIClient, **overrides) -> OpenAISessionLLM:
     """
     import openai
 
-    kwargs = {"model": "Qwen/Qwen3-8B", "base_url": "http://localhost:8000/v1"}
+    kwargs = {"model": "Qwen/Qwen3-4B-Instruct-2507", "base_url": "http://localhost:8000/v1"}
     kwargs.update(overrides)
 
     original = openai.OpenAI
@@ -148,12 +148,12 @@ def test_propose_returns_stripped_content():
 def test_propose_uses_chat_completions_pattern():
     client = _FakeOpenAIClient()
     adapter = _make_adapter(
-        client, model="Qwen/Qwen3-8B", temperature=0.2, max_tokens=1234
+        client, model="Qwen/Qwen3-4B-Instruct-2507", temperature=0.2, max_tokens=1234
     )
     msgs = [{"role": "user", "content": "solve"}]
     adapter.propose(msgs)
     kw = client.completions.last_kwargs
-    assert kw["model"] == "Qwen/Qwen3-8B"
+    assert kw["model"] == "Qwen/Qwen3-4B-Instruct-2507"
     assert kw["messages"] == msgs
     assert kw["temperature"] == 0.2
     assert kw["max_tokens"] == 1234

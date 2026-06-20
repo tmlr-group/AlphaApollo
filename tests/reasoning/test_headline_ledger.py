@@ -135,7 +135,7 @@ def test_harness_extracts_through_strategy_not_naive_regex():
 def _valid_row(**overrides: Any) -> dict[str, Any]:
     row = {
         "phase": "03",
-        "model_id": "Qwen/Qwen3-8B",
+        "model_id": "Qwen/Qwen3-4B-Instruct-2507",
         "slice": "aime2024",
         "B": "4x4096",
         "solve_rate": 0.47,
@@ -156,7 +156,7 @@ def test_append_row_round_trips(tmp_path: pathlib.Path):
     data = json.loads(ledger.read_text(encoding="utf-8"))
     assert len(data["rows"]) == 1
     assert data["rows"][0]["improvement_rate"] == 0.55
-    assert data["rows"][0]["model_id"] == "Qwen/Qwen3-8B"
+    assert data["rows"][0]["model_id"] == "Qwen/Qwen3-4B-Instruct-2507"
 
 
 def test_append_row_rejects_missing_improvement_rate(tmp_path: pathlib.Path):

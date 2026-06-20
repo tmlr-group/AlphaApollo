@@ -80,7 +80,7 @@ def fake_session_llm():
 
 @pytest.fixture
 def fake_router() -> ModelRouter:
-    """A ``ModelRouter`` with the default pinned Qwen3-8B harness config (D-19)."""
+    """A ``ModelRouter`` with the default pinned Qwen3-4B-Instruct-2507 harness config (D-19)."""
     return ModelRouter()
 
 

@@ -5,11 +5,11 @@ returns the SAME pinned harness model config for EVERY call, regardless of
 context. It exists purely as a stable seam so a Phase-8 *learned* router can drop
 in behind the identical ``route()`` signature without touching any caller.
 
-Pinned harness model (D-19): ``Qwen/Qwen3-8B`` served from the local path
-``/data0/models/hub/Qwen3-8B`` via vLLM (documented fallback: ``Qwen3-4B``). The
+Pinned harness model (D-19, using the PHASES.md-sanctioned ``Qwen3-4B`` fallback):
+``Qwen/Qwen3-4B-Instruct-2507`` served from the local snapshot path via vLLM. The
 SAME pinned model serves propose, revise, AND the 03-08 weak-judge (D-17e): the
 JudgeClient adapter (03-06 wiring) consumes this config through the ``SessionLLM``
-seam, so the judge runs on the identical Qwen3-8B endpoint with the same
+seam, so the judge runs on the identical Qwen3-4B endpoint with the same
 thinking-off default (D-19a).
 
 Lifecycle: the loop emits the ``MODEL_ROUTE`` lifecycle point (via the
@@ -32,11 +32,12 @@ import logging
 logger = logging.getLogger(__name__)
 
 # The pinned standard-harness model (D-19). Recorded exactly so solve-rate deltas
-# attribute to the harness, not a silent model swap. Fallback `Qwen3-4B` at
-# `/data0/models/hub/Qwen3-4B` is the documented degrade path (not auto-selected).
+# attribute to the harness, not a silent model swap. Uses the PHASES.md-sanctioned
+# `Qwen3-4B` fallback (`Qwen/Qwen3-4B-Instruct-2507`); the larger `Qwen/Qwen3-8B`
+# at `/data0/models/hub/Qwen3-8B` remains the documented alternative.
 _PINNED_MODEL_CONFIG: dict = {
-    "model": "Qwen/Qwen3-8B",
-    "model_path": "/data0/models/hub/Qwen3-8B",
+    "model": "Qwen/Qwen3-4B-Instruct-2507",
+    "model_path": "/data0/models/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554",
     "temperature": 0.0,
     "max_tokens": 4096,
 }
@@ -56,7 +57,7 @@ class ModelRouter:
 
     ``model_config`` defaults to the pinned harness config (deep-copied so the
     module-level constant can never be mutated by a caller). Passing an explicit
-    config overrides it verbatim (e.g. to pin the ``Qwen3-4B`` fallback).
+    config overrides it verbatim (e.g. to pin the larger ``Qwen3-8B`` alternative).
     """
 
     def __init__(self, *, model_config: dict | None = None) -> None:
@@ -87,7 +88,7 @@ class ModelRouter:
         if not self._model_config:  # None or empty -> unconfigured
             raise ModelRouterError(
                 "ModelRouter has no model configured; cannot route "
-                "(expected the pinned Qwen/Qwen3-8B config or an explicit override)"
+                "(expected the pinned Qwen/Qwen3-4B-Instruct-2507 config or an explicit override)"
             )
         # Defensive: a config without a model id is not routable.
         if not self._model_config.get("model"):

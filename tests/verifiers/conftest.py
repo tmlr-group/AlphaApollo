@@ -74,7 +74,7 @@ class FakeScorer:
 class FakeJudgeClient:
     """CPU stand-in for the ``JudgeClient`` protocol (``judge`` -> verdict dict).
 
-    The production judge is the Qwen3-8B solver model self-judging via a thin
+    The production judge is the Qwen3-4B-Instruct-2507 solver model self-judging via a thin
     adapter over the reasoning ``SessionLLM`` (thinking-off, D-19a); this fake keeps
     the WeakVerifier step-judge wiring + its never-raise/defensive-parse contract
     GPU-free. ``judge`` returns either a fixed ``verdict`` dict or, when

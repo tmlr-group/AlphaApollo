@@ -4,7 +4,7 @@ Public surface barrel (mirrors ``alphaapollo/schema/__init__.py``). This Wave-1
 plan (02-01) ships the interface-first contracts from ``base.py``; later plans
 add the concrete layers and the graph:
 
-  - 02-04 / 03-08 (D-17): ``WeakVerifier`` (a Qwen3-8B LLM step-judge over an
+  - 02-04 / 03-08 (D-17): ``WeakVerifier`` (a Qwen3-4B-Instruct-2507 LLM step-judge over an
     injected ``JudgeClient`` seam, trust 1 advisory), ``ExecutableVerifier``
     (pytest, trust 2) + ``AnswerChecker`` (now a GT-free AIME format/extraction
     check at a low format-valid trust — D-17a).

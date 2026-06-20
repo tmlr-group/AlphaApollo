@@ -85,7 +85,7 @@ class JudgeClient(Protocol):
     """Injectable LLM step-judge collaborator for ``WeakVerifier`` (D-17b).
 
     The weak layer is the *solver model judging its own solution and its
-    intermediate steps* (D-17b/D-17e): the SAME Qwen3-8B that proposes/revises
+    intermediate steps* (D-17b/D-17e): the SAME Qwen3-4B-Instruct-2507 that proposes/revises
     is asked, as a judge, whether the solution converged and — if not — WHICH
     step is wrong. The structured verdict it returns is what drives the GT-free
     revise signal (D-17c).
