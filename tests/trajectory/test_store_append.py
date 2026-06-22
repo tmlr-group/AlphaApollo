@@ -56,11 +56,27 @@ def test_trajectory_ref_points_at_the_log(tmp_store):
 
 
 def test_import_is_gpu_docker_free():
-    # Importing the store must NOT pull a heavy runtime dependency.
-    import alphaapollo.trajectory.store  # noqa: F401
+    # C-02: importing the store ALONE must NOT pull a heavy runtime dependency. Probe
+    # in a FRESH subprocess so a sibling test that imported e.g. openai earlier in
+    # THIS process can't leak into a global ``sys.modules`` check — the store's OWN
+    # imports are the invariant, not the ambient process state (mirrors the
+    # subprocess import-hygiene smoke used in tests/reasoning/test_session_llm.py).
+    import subprocess
+    import textwrap
 
-    for heavy in ("torch", "ray", "openai", "docker"):
-        assert heavy not in sys.modules, f"importing the store must not pull {heavy!r}"
+    probe = textwrap.dedent(
+        """
+        import sys
+        import alphaapollo.trajectory.store  # noqa: F401
+        heavy = [m for m in ("torch", "ray", "openai", "docker") if m in sys.modules]
+        if heavy:
+            raise SystemExit("importing the store pulled heavy deps: " + repr(heavy))
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr).strip()
 
 
 if __name__ == "__main__":
