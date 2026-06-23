@@ -36,7 +36,9 @@ end in ``Error``; no field added to the frozen ``VerifierResult``.
 
 from __future__ import annotations
 
+import base64
 import logging
+import re
 from typing import Any
 
 from alphaapollo.schema.enums import Domain, Verdict, VerifierLayer
@@ -62,6 +64,157 @@ _SMT_VERIFIER_ID = "formal_smt"
 # (a wrong proof or broken syntax). Both are matched case-insensitively.
 _SORRY_MARKER = "sorry"
 _ERROR_MARKER = "error:"
+
+# #1 theorem-preservation (FP=0, threat T-02-17): a candidate certifies only if it
+# preserves the SPEC's theorem — both the NAME and the STATEMENT (the proposition
+# after the name, up to ``:=``) — not merely "some Lean compiles". Without this a
+# trivial substitute (``theorem evil : True := trivial``) or a same-name-wrong-body
+# (``theorem <real_name> : True := trivial``) would compile and pass at trust 3.
+# Checked BEFORE running Lean: a candidate that does not even claim the spec's
+# theorem is rejected without wasting a compile (per the PR #67 review).
+_THEOREM_DECL_RE = re.compile(r"(?:^|\n)\s*(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)")
+# Bracket pairs that may nest in a Lean theorem signature (incl. Lean's anonymous
+# constructor ``⟨ ⟩``). The statement ends at the proof-assignment ``:=`` at depth 0;
+# a ``:=`` INSIDE a binder default (e.g. ``(x : Nat := 5)``) is at depth > 0 and must
+# NOT truncate the statement (otherwise a trivial theorem sharing only the binder
+# prefix could spoof a match — an FP=0 hole).
+_OPENERS = "([{⟨"
+_CLOSERS = ")]}⟩"
+
+
+def _normalize_statement(text: str) -> str:
+    """Collapse all whitespace so statements compare modulo formatting."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _statement_after_head(source: str, start: int) -> str:
+    """Statement text from ``start`` (just past the theorem name) to the depth-0 ``:=``.
+
+    Tracks bracket depth so a ``:=`` inside a binder default does not cut the statement
+    short; falls back to the rest of ``source`` when there is no proof assignment (e.g.
+    a bare statement spec with no ``:=``).
+    """
+    depth = 0
+    i = start
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if ch in _OPENERS:
+            depth += 1
+        elif ch in _CLOSERS:
+            depth = max(0, depth - 1)
+        elif depth == 0 and source.startswith(":=", i):
+            return source[start:i]
+        i += 1
+    return source[start:]
+
+
+def _blank_comments_and_strings(source: str) -> str:
+    """Blank Lean comments (line ``-- …`` + nestable block ``/- … -/``) AND string
+    literals, preserving newlines, so a theorem hidden inside a comment OR a string
+    cannot spoof the preservation check.
+
+    A single left-to-right pass tracks whether it is inside a line comment, a (nested)
+    block comment, or a ``"…"`` string, so a ``"`` inside a comment and a ``--`` inside
+    a string are each treated as ordinary content. Blanked characters become spaces
+    (newlines kept, so line-start structure survives). This is used ONLY for the text
+    scan — never for compilation, so it can never alter what Lean actually verifies.
+    """
+    res: list[str] = []
+    i, n = 0, len(source)
+    depth = 0  # block-comment nesting
+    in_line = False  # line comment
+    in_str = False  # string literal
+    while i < n:
+        ch = source[i]
+        pair = source[i : i + 2]
+        if in_line:
+            res.append("\n" if ch == "\n" else " ")
+            if ch == "\n":
+                in_line = False
+            i += 1
+        elif depth > 0:
+            if pair == "/-":
+                depth += 1
+                res.append("  ")
+                i += 2
+            elif pair == "-/":
+                depth -= 1
+                res.append("  ")
+                i += 2
+            else:
+                res.append("\n" if ch == "\n" else " ")
+                i += 1
+        elif in_str:
+            if ch == "\\" and i + 1 < n:  # escape: blank both chars (so \" is not an end)
+                res.append("  ")
+                i += 2
+            elif ch == '"':
+                in_str = False
+                res.append(" ")
+                i += 1
+            else:
+                res.append("\n" if ch == "\n" else " ")
+                i += 1
+        elif pair == "/-":
+            depth += 1
+            res.append("  ")
+            i += 2
+        elif pair == "--":
+            in_line = True
+            res.append("  ")
+            i += 2
+        elif ch == '"':
+            in_str = True
+            res.append(" ")
+            i += 1
+        else:
+            res.append(ch)
+            i += 1
+    return "".join(res)
+
+
+def _theorems_in(source: str) -> list[tuple[str, str]]:
+    """Every top-level theorem/lemma in ``source`` as ``(name, normalized_statement)``.
+
+    Comments AND string literals are blanked first so a theorem hidden in a ``-- …`` /
+    ``/- … -/`` comment or a ``"…"`` string cannot spoof a match (an FP=0 hole). The
+    blanking is text-scan-only and never touches what Lean compiles.
+    """
+    if not isinstance(source, str):
+        return []
+    scrubbed = _blank_comments_and_strings(source)
+    return [
+        (m.group(1), _normalize_statement(_statement_after_head(scrubbed, m.end())))
+        for m in _THEOREM_DECL_RE.finditer(scrubbed)
+    ]
+
+
+def _expected_theorem(spec: ProblemSpec) -> tuple[str, str] | None:
+    """The ``(name, statement)`` the candidate must preserve, taken from the spec.
+
+    The real ingest path (``schema/ingest.py:load_minif2f_lean4``) writes the Lean
+    theorem (``theorem <name> … : <prop>``) into ``problem_statement``. Returns
+    ``None`` when no theorem is parseable (e.g. a generic placeholder spec), in which
+    case identity cannot be enforced here.
+    """
+    thms = _theorems_in(spec.problem_statement)
+    return thms[0] if thms else None
+
+
+def _preserves_expected_theorem(proof: str, spec: ProblemSpec) -> bool:
+    """True iff ``proof`` contains a theorem matching the spec's ``(name, statement)``.
+
+    When the spec carries no parseable theorem the identity cannot be checked, and
+    this returns ``True`` so a theorem-less spec is not falsely failed — the live
+    ingest path always carries the theorem, so identity IS enforced there. (Wiring the
+    per-problem theorem into the eval loader's generic base_spec is a follow-up so the
+    offline gate enforces identity too.)
+    """
+    expected = _expected_theorem(spec)
+    if expected is None:
+        return True
+    return expected in _theorems_in(proof)
 
 
 def _proof_text(candidate: Any) -> str:
@@ -153,6 +306,26 @@ class FormalVerifier:
                 details={"inapplicable": "non-formal domain"},
             )
         proof = _proof_text(candidate)
+
+        # #1 (FP=0, threat T-02-17): preserve the spec's theorem (name + statement)
+        # BEFORE running Lean. A candidate that does not even claim the requested
+        # theorem — a trivial substitute (``theorem evil : True := trivial``) or a
+        # same-name-wrong-body (``theorem <real_name> : True := trivial``) — is a FAIL,
+        # not a certification, and is rejected without wasting a compile.
+        if spec is not None and not _preserves_expected_theorem(proof, spec):
+            logger.warning(
+                "FormalVerifier: candidate does not preserve the spec's theorem "
+                "(name + statement) — refusing to compile/certify (statement_mismatch)."
+            )
+            return VerifierResult(
+                verifier_id=_VERIFIER_ID,
+                layer=VerifierLayer.FORMAL,
+                trust_level=_FORMAL_TRUST_LEVEL,
+                verdict=Verdict.FAIL,
+                score=0.0,
+                false_positive_risk=_FP_RISK_ON_FAIL,
+                details={"reason": "statement_mismatch"},
+            )
 
         try:
             exit_code, stdout, stderr = self._runner(proof)
@@ -256,6 +429,12 @@ def _fail_reason(exit_code: int, stdout: str, stderr: str) -> str:
     return "unknown"
 
 
+# Max base64 characters written per ``exec`` call. Each chunk is its own execve, so
+# this keeps every command well under MAX_ARG_STRLEN (Linux single-arg cap ~128 KiB);
+# 32 KiB leaves wide margin while keeping the number of round-trips small.
+_B64_CHUNK = 32768
+
+
 # ===========================================================================
 # Production LeanRunner (Docker-backed; NOT exercised in the GPU/Docker-free suite)
 # ===========================================================================
@@ -288,9 +467,30 @@ class DockerLeanRunner:
         """Compile ``proof`` in the Lean container and return ``(exit, stdout, stderr)``."""
         backend = self._sandbox_manager.acquire("lean")
         try:
-            # Write the candidate proof into the pinned project tree, then compile.
-            heredoc = f"cat > {self._proof_path} <<'APOLLO_EOF'\n{proof}\nAPOLLO_EOF"
-            backend.exec(heredoc)
+            # #2: write the candidate proof WITHOUT a shell heredoc. A heredoc with a
+            # fixed sentinel (``cat > f <<'APOLLO_EOF' … APOLLO_EOF``) is escapable: a
+            # proof line equal to the sentinel ends the heredoc early and the remainder
+            # runs as in-container shell (injection). Instead base64-encode the proof
+            # and decode it in-container — the payload is pure ``[A-Za-z0-9+/=]`` (no
+            # shell metacharacters, no newline, no quote), so no proof content can break
+            # out of the command (threat T-02-21 hardening).
+            #
+            # The base64 is streamed in bounded CHUNKS, each its own ``exec`` (its own
+            # ``execve``), so the per-command length stays well under ARG_MAX /
+            # MAX_ARG_STRLEN regardless of proof size — no command-length ceiling. The
+            # first chunk truncates (``>``) the temp file; later chunks append (``>>``).
+            encoded = base64.b64encode(proof.encode("utf-8")).decode("ascii")
+            b64_path = f"{self._proof_path}.b64"
+            if not encoded:
+                backend.exec(f"printf '%s' '' > {b64_path}")
+            else:
+                for offset in range(0, len(encoded), _B64_CHUNK):
+                    piece = encoded[offset : offset + _B64_CHUNK]
+                    redirect = ">" if offset == 0 else ">>"
+                    backend.exec(f"printf '%s' '{piece}' {redirect} {b64_path}")
+            # ``base64 -d < file`` (stdin) decodes portably; ``base64 -d FILE`` with a
+            # positional path is GNU-only and errors on BSD/macOS base64.
+            backend.exec(f"base64 -d < {b64_path} > {self._proof_path} && rm -f {b64_path}")
             # MUST run from the pinned project root (/work): `lake env` resolves the
             # mathlib LEAN_PATH from the project's lakefile + .lake build cache. The
             # Docker WORKDIR is /work, but CLISandboxEnv tracks its own cwd from "/",

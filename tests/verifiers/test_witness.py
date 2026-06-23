@@ -253,8 +253,14 @@ def test_formal_fail_writes_no_witness(tmp_path: pathlib.Path) -> None:
 
 
 def test_formal_pass_without_writer_has_no_witness() -> None:
-    """A pass still emits a correct result when no writer is wired (witness optional)."""
-    result = FormalVerifier(FakeLeanRunner(exit_code=0)).verify("p", _formal_spec())
+    """A pass still emits a correct result when no writer is wired (witness optional).
+
+    Candidate matches the spec's statement (``: 1 = 1``) so it clears the #1
+    statement-preservation gate and reaches the clean-compile PASS.
+    """
+    result = FormalVerifier(FakeLeanRunner(exit_code=0)).verify(
+        "theorem t : 1 = 1 := by rfl", _formal_spec()
+    )
     assert result.verdict is Verdict.PASS
     assert result.witness is None
 
