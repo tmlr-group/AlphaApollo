@@ -78,14 +78,18 @@ def _bullets(items: list[str]) -> str:
 
 
 def _render_problem_md(spec: ProblemSpec) -> str:
-    """Render PROBLEM.md from the spec (functional, prompt-injected)."""
+    """Render PROBLEM.md from the spec (functional, prompt-injected).
+
+    ``success_criteria`` is intentionally NOT rendered here: for AIME problems
+    it encodes the gold answer (``final_answer == N``) and must never reach the
+    policy model (GT-isolation, D-15/16/17a).  The verifier evaluates correctness
+    independently; the model only needs the problem statement and constraints.
+    """
     return (
         "# PROBLEM\n\n"
         f"{spec.problem_statement}\n\n"
         "## Constraints\n\n"
-        f"{_bullets(list(spec.constraints))}\n\n"
-        "## Success Criteria\n\n"
-        f"{_bullets(list(spec.success_criteria))}\n"
+        f"{_bullets(list(spec.constraints))}\n"
     )
 
 

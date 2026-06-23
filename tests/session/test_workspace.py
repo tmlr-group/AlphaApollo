@@ -30,7 +30,7 @@ def test_generates_exactly_the_four_standard_files() -> None:
     assert set(ws.files.keys()) == _STANDARD_FILES
 
 
-def test_problem_md_contains_statement_constraints_and_criteria() -> None:
+def test_problem_md_contains_statement_and_constraints() -> None:
     spec = make_spec(
         problem_statement="UNIQUE-STATEMENT-XYZ",
         constraints=["C-ALPHA", "C-BETA"],
@@ -39,7 +39,26 @@ def test_problem_md_contains_statement_constraints_and_criteria() -> None:
     problem = generate_workspace(spec, tool_registry=FakeToolRegistry()).files["PROBLEM.md"]
     assert "UNIQUE-STATEMENT-XYZ" in problem
     assert "C-ALPHA" in problem and "C-BETA" in problem
-    assert "solved" in problem and "correctly" in problem
+
+
+def test_problem_md_does_not_expose_success_criteria() -> None:
+    """GT-isolation regression (Fixes #62): success_criteria must NOT appear in PROBLEM.md.
+
+    For AIME problems success_criteria encodes the gold answer (``final_answer == N``).
+    Rendering it into PROBLEM.md would expose the answer to the policy model before it
+    solves the problem.  RED before this fix (success_criteria was rendered); GREEN after.
+    """
+    from alphaapollo.schema.enums import Domain
+    from alphaapollo.schema.models import ProblemSpec
+
+    spec = ProblemSpec(
+        problem_statement="Find the number of ...",
+        domain=Domain.MATH,
+        success_criteria=["final_answer == 777"],
+    )
+    problem = generate_workspace(spec, tool_registry=FakeToolRegistry()).files["PROBLEM.md"]
+    assert "777" not in problem, "GT leak: gold answer found in PROBLEM.md"
+    assert "final_answer" not in problem, "GT leak: success_criteria found in PROBLEM.md"
 
 
 def test_tools_md_lists_exactly_registry_ids() -> None:
