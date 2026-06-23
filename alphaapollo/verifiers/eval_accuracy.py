@@ -46,6 +46,8 @@ import gzip
 import json
 import logging
 import pathlib
+import subprocess
+import sys
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
@@ -410,12 +412,17 @@ def load_formal_samples(
     root: pathlib.Path,
     *,
     spec: ProblemSpec | None = None,
+    allow_missing_formal: bool = False,
 ) -> list[LabeledSample]:
     """Load the formal gold + corrupted Lean labeled samples from ``root`` (CLI path).
 
     Each ``formal/{gold,corrupted}/<name>.lean`` becomes a proof-source candidate the
-    FormalVerifier compiles. Returns an empty list when the formal sets are not yet
-    populated (the Lean-image checkpoint fills them — 02-07 Task 2).
+    FormalVerifier compiles.
+
+    When the formal directories exist but ``manifest.json`` is missing, this function
+    raises ``EvalAccuracyError`` by default (fail-loud — the headline gate must not
+    silently skip the trust-3 path, Problem 5 fix).  Pass ``allow_missing_formal=True``
+    to skip with a warning instead (dev / incremental rollout only).
     """
     samples: list[LabeledSample] = []
     base_spec = spec or ProblemSpec(
@@ -429,7 +436,17 @@ def load_formal_samples(
             continue
         manifest_path = directory / "manifest.json"
         if not manifest_path.exists():
-            continue  # not yet populated (Lean image still building) — skip.
+            if allow_missing_formal:
+                logger.warning(
+                    "formal %s manifest missing — skipping (allow_missing_formal=True)",
+                    subdir,
+                )
+                continue
+            raise EvalAccuracyError(
+                f"Missing formal manifest for {subdir!r}: {manifest_path}. "
+                f"Run `python data/verifier_gold/build_datasets.py` first, "
+                f"or pass --allow-missing-formal to skip (dev only)."
+            )
         for entry in _read_manifest(directory):
             name = str(entry["name"])
             source_path = directory / f"{name}.lean"
@@ -448,7 +465,12 @@ def load_formal_samples(
     return samples
 
 
-def load_labeled_samples(gold_root: pathlib.Path, corrupted_root: pathlib.Path) -> list[LabeledSample]:
+def load_labeled_samples(
+    gold_root: pathlib.Path,
+    corrupted_root: pathlib.Path,
+    *,
+    allow_missing_formal: bool = False,
+) -> list[LabeledSample]:
     """Load all labeled samples (executable + formal) from the committed sets.
 
     ``gold_root`` and ``corrupted_root`` are both the ``data/verifier_gold`` tree
@@ -458,10 +480,10 @@ def load_labeled_samples(gold_root: pathlib.Path, corrupted_root: pathlib.Path) 
     """
     samples: list[LabeledSample] = []
     samples.extend(load_executable_samples(gold_root))
-    samples.extend(load_formal_samples(gold_root))
+    samples.extend(load_formal_samples(gold_root, allow_missing_formal=allow_missing_formal))
     if corrupted_root != gold_root:
         samples.extend(load_executable_samples(corrupted_root))
-        samples.extend(load_formal_samples(corrupted_root))
+        samples.extend(load_formal_samples(corrupted_root, allow_missing_formal=allow_missing_formal))
     if not samples:
         raise EvalAccuracyError(f"no labeled samples loaded from {gold_root} / {corrupted_root} — are the gold/corrupted sets populated?")
     return samples
@@ -544,6 +566,13 @@ def main(
         help="parallel scoring threads (I/O-bound Docker/pytest; order-preserving, "
              "determinism-neutral). Default 1.",
     )
+    parser.add_argument(
+        "--allow-missing-formal",
+        action="store_true",
+        help="skip formal samples when the formal manifest is missing (DEV ONLY). "
+             "By default a missing formal manifest is a hard error — the trust-3 path "
+             "must not be silently skipped in a headline-gate run.",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -551,7 +580,33 @@ def main(
     if samples is None:
         if args.gold is None or args.corrupted is None:
             parser.error("--gold and --corrupted are required (or inject samples=)")
-        samples = load_labeled_samples(args.gold, args.corrupted)
+
+        # Auto-generate datasets if they haven't been built yet (Problem 4 fix:
+        # clean-checkout reproducibility).  build_datasets.py is deterministic
+        # (seeded, sorted) — running it twice produces byte-identical output.
+        _gold_root = pathlib.Path(args.gold)
+        _exec_gold_manifest = _gold_root / "executable" / "gold" / "manifest.json"
+        if not _exec_gold_manifest.exists():
+            logger.info(
+                "executable gold manifest missing — auto-generating datasets via "
+                "build_datasets.py"
+            )
+            _build_script = _gold_root / "build_datasets.py"
+            if not _build_script.exists():
+                raise EvalAccuracyError(
+                    f"Dataset manifest missing and build script not found: {_build_script}. "
+                    f"Run `python data/verifier_gold/build_datasets.py` first."
+                )
+            subprocess.run(
+                [sys.executable, str(_build_script)],
+                cwd=_gold_root.parent.parent,  # repo root
+                check=True,
+            )
+
+        samples = load_labeled_samples(
+            args.gold, args.corrupted,
+            allow_missing_formal=args.allow_missing_formal,
+        )
 
     graph = (graph_factory or _build_production_graph)()
     report = evaluate(graph, samples, jobs=args.jobs)
