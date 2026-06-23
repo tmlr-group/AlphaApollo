@@ -69,6 +69,56 @@ class FakeScorer:
 
 
 # ---------------------------------------------------------------------------
+# Judge-client fake (WeakVerifier step-judge seam — D-17b)
+# ---------------------------------------------------------------------------
+class FakeJudgeClient:
+    """CPU stand-in for the ``JudgeClient`` protocol (``judge`` -> verdict dict).
+
+    The production judge is the Qwen3-4B-Instruct-2507 solver model self-judging via a thin
+    adapter over the reasoning ``SessionLLM`` (thinking-off, D-19a); this fake keeps
+    the WeakVerifier step-judge wiring + its never-raise/defensive-parse contract
+    GPU-free. ``judge`` returns either a fixed ``verdict`` dict or, when
+    ``judge_fn`` is supplied, one computed from ``(problem, solution, steps)`` so a
+    test can drive convergence / wrong-step / malformed paths deterministically.
+    Setting ``raises=True`` makes ``judge`` raise to exercise the never-raise
+    contract; ``verdict`` may also be a NON-dict (e.g. a stray ``<think>``-polluted
+    string) to exercise the defensive-parse boundary.
+    """
+
+    _UNSET = object()
+
+    def __init__(
+        self,
+        verdict: object = _UNSET,
+        *,
+        judge_fn: Callable[[str, str, "list[str] | None"], object] | None = None,
+        raises: bool = False,
+    ) -> None:
+        # Distinguish "no verdict supplied" (default converged) from an explicit
+        # ``verdict=None`` (a malformed non-dict verdict the defensive-parse path
+        # must collapse to INCONCLUSIVE).
+        self._verdict = {"converged": True} if verdict is self._UNSET else verdict
+        self._judge_fn = judge_fn
+        self._raises = raises
+        self.calls: list[dict] = []
+
+    def judge(
+        self,
+        *,
+        problem: str,
+        solution: str,
+        steps: "list[str] | None" = None,
+    ) -> object:
+        """Return a deterministic CPU judgement for ``(problem, solution, steps)``."""
+        self.calls.append({"problem": problem, "solution": solution, "steps": steps})
+        if self._raises:
+            raise RuntimeError("FakeJudgeClient configured to raise")
+        if self._judge_fn is not None:
+            return self._judge_fn(problem, solution, steps)
+        return self._verdict
+
+
+# ---------------------------------------------------------------------------
 # Lean-runner fake (FormalVerifier seam — D-03/D-04)
 # ---------------------------------------------------------------------------
 class FakeLeanRunner:
@@ -130,6 +180,18 @@ def fake_scorer() -> FakeScorer:
 def fake_scorer_factory() -> Callable[..., FakeScorer]:
     """Factory so a test can build a ``FakeScorer`` with custom behavior."""
     return FakeScorer
+
+
+@pytest.fixture
+def fake_judge_client() -> FakeJudgeClient:
+    """A ``FakeJudgeClient`` reporting a converged (no-issue) judgement."""
+    return FakeJudgeClient({"converged": True})
+
+
+@pytest.fixture
+def fake_judge_client_factory() -> Callable[..., FakeJudgeClient]:
+    """Factory so a test can build a ``FakeJudgeClient`` with custom behavior."""
+    return FakeJudgeClient
 
 
 @pytest.fixture

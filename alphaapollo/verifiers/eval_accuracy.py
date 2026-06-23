@@ -510,17 +510,31 @@ def _build_production_graph() -> VerifierGraph:
     from alphaapollo.verifiers.stubs import MetaVerifier, ScientificVerifier
     from alphaapollo.verifiers.weak import WeakVerifier
 
-    class _AbstainScorer:
-        """A neutral scorer: weak always abstains (score 0) — advisory, never gates."""
+    class _AbstainJudge:
+        """A neutral ``JudgeClient`` (D-17b): weak abstains — advisory, never gates.
 
-        def score(self, prompt: str, completion: str) -> float:  # noqa: ARG002
-            return 0.0
+        Post-D-17 the weak layer is an LLM step-judge over an injected ``JudgeClient``
+        seam. For the labeled-accuracy gate we wire a judge that always reports
+        convergence (an advisory trust-1 PASS that can neither certify nor block), so
+        the gate is driven purely by the deterministic trust-bearing layers. The real
+        Qwen3-4B-Instruct-2507 judge (a SessionLLM-backed adapter, thinking-off per D-19a) is wired
+        at the loop site (03-06), NOT in this offline accuracy harness.
+        """
+
+        def judge(
+            self,
+            *,
+            problem: str,  # noqa: ARG002
+            solution: str,  # noqa: ARG002
+            steps: list[str] | None = None,  # noqa: ARG002
+        ) -> dict[str, Any]:
+            return {"converged": True, "wrong_step": None}
 
     from alphaapollo.execution.sandbox_manager import SandboxManager  # lazy: Docker-only
 
     sandbox = SandboxManager()
     return VerifierGraph(
-        weak=WeakVerifier(_AbstainScorer()),
+        weak=WeakVerifier(judge=_AbstainJudge()),
         executable=ExecutableVerifier(SubprocessPytestRunner()),
         answer_checker=AnswerChecker(),
         formal=FormalVerifier(DockerLeanRunner(sandbox)),

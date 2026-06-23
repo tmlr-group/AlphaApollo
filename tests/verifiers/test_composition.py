@@ -296,6 +296,33 @@ def test_weighted_excludes_inapplicable_abstentions_from_denominator() -> None:
     assert report.trust_level == 2
 
 
+@pytest.mark.parametrize("threshold", [-0.1, 1.1])
+def test_weighted_rejects_out_of_range_threshold(threshold: float) -> None:
+    config = VerifierGraphConfig(
+        composition=VerifierComposition.WEIGHTED,
+        weights={"threshold": threshold},
+    )
+
+    with pytest.raises(VerifierGraphError, match="threshold"):
+        _graph().aggregate([_result(VerifierLayer.EXECUTABLE, Verdict.PASS, 2)], config)
+
+
+def test_weighted_all_failing_voters_cannot_pass() -> None:
+    results = [
+        _result(VerifierLayer.EXECUTABLE, Verdict.FAIL, 2),
+        _result(VerifierLayer.FORMAL, Verdict.FAIL, 3),
+    ]
+    config = VerifierGraphConfig(
+        composition=VerifierComposition.WEIGHTED,
+        weights={"executable": 0.5, "formal": 0.5, "threshold": 0.0},
+    )
+
+    report = _graph().aggregate(results, config)
+
+    assert report.verdict is Verdict.FAIL
+    assert report.trust_level == 0
+
+
 # ===========================================================================
 # Determinism + fail-loud config (XCUT-04)
 # ===========================================================================

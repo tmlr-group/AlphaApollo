@@ -1,11 +1,16 @@
-"""Behaviour tests for the trust-2 executable layer (VERIFY-03 / D-11).
+"""Behaviour tests for the trust-2 executable layer (VERIFY-03 / D-11, D-17a).
 
 Covers ``ExecutableVerifier`` (pytest green->PASS / red->FAIL with a deterministic
-failing case in ``details``) and ``AnswerChecker`` (AIME exact-match, NOT
-containment). The pytest path is driven by the in-process ``FakePytestRunner`` (no
-real subprocess) for the logic + determinism assertions; one real-subprocess
-``SubprocessPytestRunner`` test exercises the end-to-end pytest path and the
-byte-identical replay guarantee (XCUT-04).
+failing case in ``details``) and ``AnswerChecker`` — which, post-D-17a, is a
+**GT-free format/extraction check**, NOT a correctness oracle: it extracts the
+``\\boxed{int∈[0,999]}`` answer and emits a low-trust *format-valid* result; it
+NEVER reads ``gold``/``success_criteria`` for a gold integer and NEVER puts
+``gold``/``expected`` in ``details``. Correctness for AIME is the eval-layer GT
+oracle's job (D-16, 03-07), so AIME has no trust-2 layer. The pytest path is driven
+by the in-process ``FakePytestRunner`` (no real subprocess) for the logic +
+determinism assertions; one real-subprocess ``SubprocessPytestRunner`` test
+exercises the end-to-end pytest path and the byte-identical replay guarantee
+(XCUT-04).
 """
 
 from __future__ import annotations
@@ -196,62 +201,105 @@ def test_formal_domain_abstains_as_inconclusive() -> None:
 
 
 # ---------------------------------------------------------------------------
-# AnswerChecker — AIME exact match (D-11)
+# AnswerChecker — GT-free format/extraction check (D-17a)
+#
+# Post-D-17a AnswerChecker is a PURE FORMAT/EXTRACTION check: a valid
+# ``\boxed{int∈[0,999]}`` → a low-trust FORMAT-VALID PASS (trust < the solve bar
+# 2); an unextractable/out-of-range candidate → FAIL with NO ``"extracted"`` key.
+# It NEVER reads gold and NEVER puts ``gold``/``expected`` in ``details``.
 # ---------------------------------------------------------------------------
-def test_correct_answer_passes_at_trust_two() -> None:
-    result = AnswerChecker().verify("The final answer is 42.", _aime_spec(42))
+_NO_GOLD_KEYS = ("gold", "expected")
+
+
+def _assert_no_gold(details: dict) -> None:
+    """Guard: a GT-free check must never leak gold/expected into its details (D-17a)."""
+    for key in _NO_GOLD_KEYS:
+        assert key not in details, f"AnswerChecker details leaked GT key {key!r}: {details!r}"
+
+
+def test_format_valid_answer_passes_at_low_trust_below_solve_bar() -> None:
+    # A valid \boxed{N} → a FORMAT-VALID PASS at a trust STRICTLY BELOW the solve
+    # bar (2), so an AIME run can never reach is_solve via this layer (D-17a/d).
+    result = AnswerChecker().verify(r"The final answer is \boxed{42}.", _aime_spec(42))
     assert result.verdict is Verdict.PASS
-    assert result.trust_level == 2
     assert result.layer is VerifierLayer.EXECUTABLE
+    assert result.trust_level < 2  # format-valid ≠ correct — below the solve bar
+    assert result.details["format_valid"] is True
+    assert result.details["extracted"] == 42
+    _assert_no_gold(result.details)
 
 
-def test_zero_padded_answer_passes() -> None:
-    # 042 == gold 42 (int parse).
+def test_format_valid_pass_is_independent_of_any_gold() -> None:
+    # The SAME candidate is format-valid regardless of what gold the spec carries —
+    # AnswerChecker never compares against gold (D-17a). A \boxed{7} passes the
+    # FORMAT check even though the AIME gold is 42.
+    result = AnswerChecker().verify(r"\boxed{7}", _aime_spec(42))
+    assert result.verdict is Verdict.PASS  # format-valid (NOT a correctness claim)
+    assert result.details["extracted"] == 7
+    _assert_no_gold(result.details)
+
+
+def test_zero_padded_answer_is_format_valid() -> None:
     result = AnswerChecker().verify(r"\boxed{042}", _aime_spec(42))
     assert result.verdict is Verdict.PASS
-
-
-def test_wrong_answer_fails() -> None:
-    result = AnswerChecker().verify("The answer is 7.", _aime_spec(42))
-    assert result.verdict is Verdict.FAIL
-
-
-def test_exact_match_not_containment() -> None:
-    # The analog's bug: "142" must NOT pass gold 42 (containment would wrongly pass).
-    result = AnswerChecker().verify(r"\boxed{142}", _aime_spec(42))
-    assert result.verdict is Verdict.FAIL
+    assert result.details["extracted"] == 42
+    _assert_no_gold(result.details)
 
 
 def test_boxed_takes_priority_over_trailing_int() -> None:
-    # Both a boxed answer and trailing noise present -> boxed wins.
+    # Both a boxed answer and trailing noise present -> boxed wins (extraction order).
     result = AnswerChecker().verify(r"work... \boxed{42} ... 999", _aime_spec(42))
     assert result.verdict is Verdict.PASS
+    assert result.details["extracted"] == 42
+    _assert_no_gold(result.details)
 
 
-def test_out_of_range_answer_fails_not_raises() -> None:
-    result = AnswerChecker().verify("answer is 1234", _aime_spec(42))
-    assert result.verdict is Verdict.FAIL  # 1234 outside 0..999
+def test_out_of_range_answer_is_format_invalid_fail() -> None:
+    result = AnswerChecker().verify("answer is 1234", _aime_spec(42))  # 1234 > 999
+    assert result.verdict is Verdict.FAIL
+    assert result.details["format_valid"] is False
+    assert "error" in result.details
+    assert "extracted" not in result.details  # a FAIL carries NO extracted (non-repairable)
+    _assert_no_gold(result.details)
 
 
-def test_unextractable_answer_fails_not_raises() -> None:
+def test_unextractable_answer_is_format_invalid_fail() -> None:
     result = AnswerChecker().verify("no number here", _aime_spec(42))
     assert result.verdict is Verdict.FAIL
+    assert result.details == {
+        "format_valid": False,
+        "error": result.details["error"],
+    }
+    assert "extracted" not in result.details
+    _assert_no_gold(result.details)
 
 
-def test_no_gold_criterion_is_inconclusive() -> None:
-    spec = ProblemSpec(problem_statement="x", domain=Domain.MATH, success_criteria=[])
-    result = AnswerChecker().verify("42", spec)
-    assert result.verdict is Verdict.INCONCLUSIVE
+def test_never_reads_gold_for_any_outcome() -> None:
+    # Red→green guard (D-17a / T-03-08-01): neither a format-valid PASS nor a
+    # format-invalid FAIL may carry gold/expected, AND the result must not depend
+    # on the spec's gold at all. An empty success_criteria spec still yields a
+    # format-valid PASS for a valid box (no "no gold → INCONCLUSIVE" path anymore).
+    no_gold_spec = ProblemSpec(
+        problem_statement="x", domain=Domain.MATH, success_criteria=[]
+    )
+    ok = AnswerChecker().verify(r"\boxed{42}", no_gold_spec)
+    bad = AnswerChecker().verify("no number", no_gold_spec)
+    assert ok.verdict is Verdict.PASS and ok.details["extracted"] == 42
+    assert bad.verdict is Verdict.FAIL
+    _assert_no_gold(ok.details)
+    _assert_no_gold(bad.details)
 
 
-def test_answer_computed_via_backend_python_code() -> None:
+def test_answer_extracted_via_backend_python_code() -> None:
     class _FakeBackend:
         def exec(self, cmd: str) -> ToolCallRecord:
             return ToolCallRecord(tool_id="local_python", stdout="42\n", exit_code=0)
 
     candidate = "<python_code>print(6*7)</python_code>"
     result = AnswerChecker(backend=_FakeBackend()).verify(candidate, _aime_spec(42))
-    assert result.verdict is Verdict.PASS
+    assert result.verdict is Verdict.PASS  # 42 extracted from stdout → format-valid
+    assert result.details["extracted"] == 42
+    _assert_no_gold(result.details)
 
 
 # ---------------------------------------------------------------------------
@@ -374,14 +422,44 @@ def test_subprocess_runner_json_report_path_strips_volatile_metadata() -> None:
 # ---------------------------------------------------------------------------
 # Source assertions (acceptance criteria)
 # ---------------------------------------------------------------------------
-def test_source_certifies_at_trust_two() -> None:
-    assert "trust_level=_EXECUTABLE_TRUST_LEVEL" in _EXEC_SOURCE
+def test_executable_layer_still_certifies_at_trust_two() -> None:
+    # The pytest ExecutableVerifier remains a trust-2 deterministic layer.
     assert "_EXECUTABLE_TRUST_LEVEL = 2" in _EXEC_SOURCE
 
 
-def test_source_uses_exact_match_not_containment() -> None:
-    assert "extracted == gold" in _EXEC_SOURCE  # exact match
-    assert " in stdout" not in _EXEC_SOURCE  # NOT containment over stdout
+def test_source_answer_checker_is_gt_free() -> None:
+    # D-17a: AnswerChecker no longer compares against gold and no longer reads
+    # success_criteria for a gold integer. The format-valid trust is below 2.
+    assert "extracted == gold" not in _EXEC_SOURCE  # the GT compare is removed
+    assert "_FORMAT_VALID_TRUST_LEVEL = 1" in _EXEC_SOURCE
+
+
+def test_answer_checker_verify_does_not_read_gold() -> None:
+    # Grep the AnswerChecker.verify method body (executable lines only — strip
+    # docstring/comment prose): it must NOT call _parse_gold_answer nor read
+    # .success_criteria for a gold integer inside verify (D-17a).
+    start = _EXEC_SOURCE.index("class AnswerChecker")
+    end = _EXEC_SOURCE.index("def is_aime_answer_problem")
+    class_body = _EXEC_SOURCE[start:end]
+    # Keep only non-comment, non-docstring CODE lines so a doc/prose mention of a GT
+    # term does not false-positive (the docstring *describes* the GT-free guarantee).
+    code_lines = []
+    in_doc = False
+    for line in class_body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith('"""') or stripped.startswith("'''"):
+            # Toggle for a docstring; a one-line """...""" toggles twice → net off.
+            in_doc = not in_doc
+            if stripped.count('"""') == 2 or stripped.count("'''") == 2:
+                in_doc = False
+            continue
+        if in_doc or stripped.startswith("#"):
+            continue
+        code_lines.append(line)
+    code = "\n".join(code_lines)
+    assert "_parse_gold_answer(" not in code
+    assert ".success_criteria" not in code
+    assert "gold = " not in code  # the old `gold = _parse_gold_answer(spec)` read path
 
 
 # ---------------------------------------------------------------------------
@@ -444,6 +522,8 @@ def test_junitxml_skipped_not_inflated_to_passed() -> None:
     runner = FakePytestRunner(report)
     result = ExecutableVerifier(runner).verify({"code": "", "test": ""}, _code_spec())
     assert result.verdict is not Verdict.PASS
+
+
 # CR-P3A1: forged report.json must not override subprocess exit code
 # ---------------------------------------------------------------------------
 def test_forged_report_json_cannot_lie_about_exitcode(tmp_path: pathlib.Path) -> None:

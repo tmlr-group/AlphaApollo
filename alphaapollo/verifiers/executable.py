@@ -17,17 +17,25 @@ threat T-02-14).
     keys) so two identical runs produce byte-identical ``details`` (XCUT-04 /
     threat T-02-15).
 
-``AnswerChecker`` (AIME, D-11)
-    Extracts the integer answer (validated ``0..999``) from the candidate, optionally
-    executes solution Python in the ``LocalSubprocessBackend`` to compute it, then
-    **EXACT-matches** (NOT containment — the ``informalmath_verify`` analog's bug,
-    where ``"142"`` would wrongly "contain" gold ``42``) against the gold parsed from
-    ``spec.success_criteria`` (``final_answer == {N}``). This runs in the executable
-    layer at trust 2, NOT the weak RM.
+``AnswerChecker`` (AIME format/extraction — D-17a, GT-FREE)
+    Post-D-17a this is a **pure format/extraction check**, NOT a correctness oracle.
+    It extracts the integer answer (validated ``0..999``) from the candidate
+    (optionally executing embedded ``<python_code>`` in the ``LocalSubprocessBackend``
+    to compute it) and emits a **low-trust FORMAT-VALID** result. It NEVER reads
+    ``gold``/``success_criteria`` for a gold integer and NEVER puts ``gold``/``expected``
+    in ``details`` — that source-level GT removal is the PRIMARY ground-truth defense
+    (T-03-08-01), superseding D-15's consumer-side white-list (which survives as
+    defense-in-depth). Because its trust is strictly BELOW the solve bar (2),
+    **AIME has no trust-2 layer**, so a ``VerifierGraph`` run over an AIME spec can
+    never report ``is_solve`` (D-17a/d). Correctness for AIME is the eval-layer GT
+    oracle's job (D-16, 03-07); the weak-judge's structured step feedback is the
+    GT-free revise signal.
 
 Routing (Pattern 4 / D-13): a ``ProblemSpec`` with ``domain == MATH`` and a
-``final_answer == N`` success-criterion is judged by ``AnswerChecker``; everything
-else uses the pytest path.
+``final_answer == N`` success-criterion still routes to ``AnswerChecker`` (the
+FORMAT-check slot); everything else uses the pytest path. (The routing predicate
+``is_aime_answer_problem`` reads ``success_criteria`` only to DETECT an AIME spec —
+``AnswerChecker.verify`` itself never reads gold.)
 
 Conventions (CONVENTIONS.md): ``from __future__ import annotations`` first; stdlib
 -> ``alphaapollo.*`` import groups; ``%``-style lazy logger args; custom exceptions
@@ -46,8 +54,18 @@ from alphaapollo.verifiers.base import PytestRunner
 
 logger = logging.getLogger(__name__)
 
-# The executable layer is deterministic -> allowed to certify at trust 2 (D-11).
+# The pytest ExecutableVerifier is deterministic -> allowed to certify at trust 2 (D-11).
 _EXECUTABLE_TRUST_LEVEL = 2
+
+# D-17a: AnswerChecker is a GT-free FORMAT/EXTRACTION check, NOT a correctness
+# oracle. A format-valid candidate is pinned STRICTLY BELOW the solve bar (2 — see
+# graph._SOLVE_TRUST_BAR) so an AIME run can NEVER reach is_solve via this layer:
+# format-valid ≠ correct. Correctness is the eval-layer GT oracle's job (D-16, 03-07).
+_FORMAT_VALID_TRUST_LEVEL = 1
+
+# A format-valid extraction is only a format signal, never a correctness claim, so
+# its FP risk carries a non-zero floor (it must never be trusted as a solve).
+_FP_RISK_ON_FORMAT_VALID = 0.8
 
 # Deterministic checks: a green pass carries near-zero FP risk; a fail is certain.
 _FP_RISK_ON_PASS = 0.02
@@ -263,12 +281,22 @@ def _parse_gold_answer(spec: ProblemSpec) -> int | None:
 
 
 class AnswerChecker:
-    """Deterministic trust-2 AIME exact-match checker (D-11) — the executable layer.
+    """GT-free AIME format/extraction check (D-17a) — the executable-slot FORMAT check.
 
     ``verify(candidate, spec)`` extracts the candidate integer (optionally executing
     embedded ``<python_code>`` in the injected ``LocalSubprocessBackend`` to compute
-    it) and **EXACT-matches** it against the gold parsed from ``success_criteria``.
-    EXACT — not containment — so a candidate ``142`` must NOT pass gold ``42``.
+    it) and emits a **low-trust FORMAT-VALID** result — it does NOT compare against
+    gold. A valid ``\\boxed{int∈[0,999]}`` → ``PASS`` at ``_FORMAT_VALID_TRUST_LEVEL``
+    (strictly below the solve bar 2), ``details={"extracted": N, "format_valid": True}``
+    (NO ``gold``/``expected``). An unextractable / out-of-range candidate → ``FAIL``,
+    ``details={"format_valid": False, "error": ...}`` (NO ``"extracted"`` — so this
+    FAIL is structurally NON-repairable, see ``graph._is_repairable_fail``).
+
+    This is the PRIMARY ground-truth defense (D-17a / T-03-08-01): ``verify`` NEVER
+    reads ``spec.success_criteria`` for a gold integer and NEVER calls
+    ``_parse_gold_answer``. Format-valid ≠ correct: AIME correctness is decided by the
+    eval-layer GT oracle (D-16, 03-07), and because this layer's trust is below 2 the
+    graph can never report ``is_solve`` for an AIME spec (D-17a/d).
 
     ``backend`` is an optional ``SandboxManager``-acquired ``LocalSubprocessBackend``
     used only when the candidate carries a ``<python_code>`` block whose stdout is
@@ -293,42 +321,38 @@ class AnswerChecker:
         return _extract_aime_answer(text)
 
     def verify(self, candidate: Any, spec: ProblemSpec) -> VerifierResult:
-        """Exact-match the candidate's AIME integer against gold at trust 2 (D-11)."""
-        gold = _parse_gold_answer(spec)
-        if gold is None:
-            # Not an AIME exact-match problem -> cannot certify; inconclusive.
-            return VerifierResult(
-                verifier_id="answer_checker",
-                layer=VerifierLayer.EXECUTABLE,
-                trust_level=_EXECUTABLE_TRUST_LEVEL,
-                verdict=Verdict.INCONCLUSIVE,
-                score=0.0,
-                false_positive_risk=0.0,
-                details={"error": "no gold final_answer in success_criteria"},
-            )
+        """Format/extraction-check the candidate's AIME integer (GT-FREE — D-17a).
 
+        NEVER reads gold: ``spec`` is accepted for interface uniformity but its
+        ``success_criteria`` is NOT consulted for a gold integer. A valid extraction
+        → a low-trust FORMAT-VALID ``PASS`` (below the solve bar 2); an unextractable
+        / out-of-range candidate → a ``FAIL`` carrying no ``"extracted"`` key.
+        """
         try:
             extracted = self._answer_from_candidate(candidate)
         except AnswerExtractionError as exc:
+            # Format-invalid: NO "extracted" key (stays non-repairable), NO gold.
             return VerifierResult(
                 verifier_id="answer_checker",
                 layer=VerifierLayer.EXECUTABLE,
-                trust_level=_EXECUTABLE_TRUST_LEVEL,
+                trust_level=_FORMAT_VALID_TRUST_LEVEL,
                 verdict=Verdict.FAIL,
                 score=0.0,
                 false_positive_risk=_FP_RISK_ON_FAIL,
-                details={"error": str(exc), "gold": gold},
+                details={"format_valid": False, "error": str(exc)},
             )
 
-        passed = extracted == gold  # EXACT match — NOT containment (the analog's bug)
+        # Format-valid: a single canonical integer in 0..999 was extracted. This is
+        # a FORMAT signal at a trust BELOW the solve bar — never a correctness claim,
+        # never reads gold (D-17a).
         return VerifierResult(
             verifier_id="answer_checker",
             layer=VerifierLayer.EXECUTABLE,
-            trust_level=_EXECUTABLE_TRUST_LEVEL,
-            verdict=Verdict.PASS if passed else Verdict.FAIL,
-            score=1.0 if passed else 0.0,
-            false_positive_risk=_FP_RISK_ON_PASS if passed else _FP_RISK_ON_FAIL,
-            details={"gold": gold, "extracted": extracted},
+            trust_level=_FORMAT_VALID_TRUST_LEVEL,
+            verdict=Verdict.PASS,
+            score=1.0,
+            false_positive_risk=_FP_RISK_ON_FORMAT_VALID,
+            details={"extracted": extracted, "format_valid": True},
         )
 
 
@@ -401,7 +425,6 @@ class SubprocessPytestRunner:
                 try:
                     raw = json.loads(report_path.read_text(encoding="utf-8"))
                     raw["exitcode"] = record.exit_code  # CR-P3A1: subprocess exit code is ground truth; forged report.json cannot lie about outcome
-                    return raw
                 except json.JSONDecodeError:
                     return _runner_error_report(record)
                 # Project the full pytest-json-report payload onto the stable subset
