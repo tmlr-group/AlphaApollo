@@ -399,6 +399,8 @@ class SubprocessPytestRunner:
                     return _runner_error_report(record)
                 try:
                     raw = json.loads(report_path.read_text(encoding="utf-8"))
+                    raw["exitcode"] = record.exit_code  # CR-P3A1: subprocess exit code is ground truth; forged report.json cannot lie about outcome
+                    return raw
                 except json.JSONDecodeError:
                     return _runner_error_report(record)
                 # Project the full pytest-json-report payload onto the stable subset
