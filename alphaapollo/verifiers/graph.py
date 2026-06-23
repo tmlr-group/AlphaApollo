@@ -449,11 +449,13 @@ class VerifierGraph:
 
         if total_mass <= 0.0:
             return Verdict.INCONCLUSIVE
+        if pass_mass <= 0.0:
+            return Verdict.FAIL
         return Verdict.PASS if (pass_mass / total_mass) >= threshold else Verdict.FAIL
 
     @staticmethod
     def _validate_config(config: VerifierGraphConfig) -> None:
-        """Fail loud on a malformed config (a non-finite / negative weight)."""
+        """Fail loud on a malformed config (bad threshold / weight)."""
         if not isinstance(config, VerifierGraphConfig):
             raise VerifierGraphError(
                 f"config must be a VerifierGraphConfig, got {type(config)!r}"
@@ -462,7 +464,13 @@ class VerifierGraph:
             fvalue = float(value)
             if fvalue != fvalue or fvalue in (float("inf"), float("-inf")):
                 raise VerifierGraphError(f"non-finite weight for {key!r}: {value!r}")
-            if key != "threshold" and fvalue < 0.0:
+            if key == "threshold":
+                if not 0.0 <= fvalue <= 1.0:
+                    raise VerifierGraphError(
+                        f"threshold must be in [0.0, 1.0], got {value!r}"
+                    )
+                continue
+            if fvalue < 0.0:
                 raise VerifierGraphError(f"negative weight for {key!r}: {value!r}")
 
 
