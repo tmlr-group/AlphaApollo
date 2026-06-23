@@ -165,9 +165,22 @@ def round_improved(
 
     The judge is ONE advisory input, NOT the sole arbiter (D-18c). Returns
     ``{"improved": bool, "judge_verdict": str, "objective": dict}``.
+
+    Blob deref happens ONLY for a real judge: the objective signals (D-18b-ii) are
+    judge-FREE (read purely from the two ``RoundRecord``s, never the output blobs), and the
+    :class:`NullPairwiseJudge` no-op default ignores its outputs, so the objective-only
+    fallback (what the Task-3 real run uses) is NOT coupled to blob availability. A REAL
+    pairwise judge still derefs both outputs, so it still requires every round's blob to be
+    resolvable from the single ``store`` — i.e. ONE shared artifact backend across all
+    problems (the F6 invariant; see ``test_improvement_rate_*_backend`` / issue #F6).
     """
-    prev_output = _deref_output(store, prev)
-    next_output = _deref_output(store, next_)
+    if isinstance(judge, NullPairwiseJudge):
+        # Objective-only: the no-op judge never reads the outputs — skip the deref so a
+        # null-judge run cannot fail on a blob that lives in another problem's backend.
+        prev_output = next_output = ""
+    else:
+        prev_output = _deref_output(store, prev)
+        next_output = _deref_output(store, next_)
 
     verdict = judge.judge(feedback=feedback, prev_output=prev_output, next_output=next_output)
     if verdict not in _VALID_VERDICTS:

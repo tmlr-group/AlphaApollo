@@ -271,3 +271,99 @@ def test_objective_only_via_null_judge():
     assert res["improvement_rate"] == 1.0
     assert res["by_judge"] == 0.0
     assert res["by_objective"] == 1.0
+
+
+# ===========================================================================
+# F6 regression — improvement_rate over MULTIPLE problems + the shared-backend
+# invariant. The fakes above use one in-memory dict keyed by ref.id, so they can
+# NEVER express F6 (the operator-seam bug the real headline run surfaced): every
+# problem's blobs live in the same dict. These tests use the REAL content-addressed
+# ArtifactStore + TrajectoryStore, where each store reads from its OWN root, so a
+# cross-problem deref against the wrong backend fails loud — exactly the bug.
+# ===========================================================================
+def _real_round(store, *, idx, trust, blob, repairable_failures=None, format_valid=False):
+    """A RoundRecord whose output_ref resolves to REAL bytes written into ``store``."""
+    ref = store.put_blob(blob, type_="completion", created_by="loop")
+    return RoundRecord(
+        round_index=idx,
+        trust_level=trust,
+        repairable_failures=repairable_failures if repairable_failures is not None else [_weak_fail()],
+        extracted=None,
+        format_valid=format_valid,
+        output_ref=ref,
+    )
+
+
+def _two_real_problems(store_a, store_b):
+    """Two 2-round problems whose blobs are written via ``store_a`` / ``store_b``."""
+    a = _loop_result([
+        _real_round(store_a, idx=0, trust=0, blob=b"A round0"),
+        _real_round(store_a, idx=1, trust=1, blob=b"A round1"),
+    ])
+    b = _loop_result([
+        _real_round(store_b, idx=0, trust=0, blob=b"B round0"),
+        _real_round(store_b, idx=1, trust=1, blob=b"B round1"),
+    ])
+    return a, b
+
+
+def test_improvement_rate_null_judge_does_not_require_blob_deref(tmp_path):
+    """F6 regression (objective-only path): NullPairwiseJudge improvement_rate must NOT
+    deref output blobs, so the pre-fix per-problem-backend wiring cannot make it fail loud.
+
+    Before the source hardening, ``round_improved`` dereferenced both outputs
+    unconditionally; with problem B's blob in a SEPARATE backend, the deref raised
+    ``ValueError: No stored content ...``. The Task-3 real run uses NullPairwiseJudge
+    (objective-only), so this is precisely the F6 failure mode. The judge-free objective
+    signals (D-18b-ii) read only the RoundRecords, so the result is unchanged.
+    """
+    from alphaapollo.execution.artifact_store import ArtifactStore
+    from alphaapollo.trajectory.store import TrajectoryStore
+
+    art_a = ArtifactStore(tmp_path / "a_art")
+    art_b = ArtifactStore(tmp_path / "b_art")  # SEPARATE backend (the pre-fix bug wiring)
+    store_a = TrajectoryStore(jsonl_path=tmp_path / "a.jsonl", artifacts=art_a)
+    store_b = TrajectoryStore(jsonl_path=tmp_path / "b.jsonl", artifacts=art_b)
+    a, b = _two_real_problems(store_a, store_b)
+
+    # deref store points at backend A only — it CANNOT resolve problem B's blobs.
+    res = improvement_rate([a, b], judge=NullPairwiseJudge(), store=store_a)
+    assert res["n_revise_rounds"] == 2  # one transition per problem, both resolved
+    assert res["by_judge"] == 0.0  # null judge contributes nothing
+
+
+def test_improvement_rate_real_judge_requires_one_shared_backend(tmp_path):
+    """F6 regression (real-judge path): a REAL pairwise judge consults each round's output,
+    so every problem's blob MUST be resolvable from the single ``store`` — i.e. ONE shared
+    artifact backend across all problems (the gate fix). Per-problem backends fail loud.
+    """
+    from alphaapollo.execution.artifact_store import ArtifactStore
+    from alphaapollo.trajectory.store import TrajectoryStore
+
+    # --- per-problem backends -> the real judge's cross-problem deref fails loud (the bug)
+    store_a = TrajectoryStore(jsonl_path=tmp_path / "a.jsonl", artifacts=ArtifactStore(tmp_path / "a_art"))
+    store_b = TrajectoryStore(jsonl_path=tmp_path / "b.jsonl", artifacts=ArtifactStore(tmp_path / "b_art"))
+    a, b = _two_real_problems(store_a, store_b)
+    with pytest.raises(ValueError, match="No stored content"):
+        improvement_rate([a, b], judge=FakePairwiseJudge(["same", "same"]), store=store_a)
+
+    # --- ONE shared backend -> every round's blob resolves from the single deref store
+    shared = ArtifactStore(tmp_path / "shared_art")
+    s_a = TrajectoryStore(jsonl_path=tmp_path / "sa.jsonl", artifacts=shared)
+    s_b = TrajectoryStore(jsonl_path=tmp_path / "sb.jsonl", artifacts=shared)
+    a2, b2 = _two_real_problems(s_a, s_b)
+    deref = TrajectoryStore(jsonl_path=tmp_path / "deref.jsonl", artifacts=shared)
+    res = improvement_rate([a2, b2], judge=FakePairwiseJudge(["improved", "improved"]), store=deref)
+    assert res["n_revise_rounds"] == 2
+    assert res["by_judge"] == pytest.approx(1.0)  # both transitions judged 'improved'
+
+
+def test_round_improved_invalid_verdict_raises_improvement_error():
+    """The fail-loud guard: a judge returning an out-of-vocab verdict raises ImprovementError
+    (previously imported but never exercised by any test)."""
+    prev = _round(idx=0, trust=0, repairable_failures=[_weak_fail()], out="p")
+    next_ = _round(idx=1, trust=0, repairable_failures=[_weak_fail()], out="n")
+    store = FakeStore({"p": b"a", "n": b"b"})
+    judge = FakePairwiseJudge(["definitely-better"])  # not in {improved, same, worse}
+    with pytest.raises(ImprovementError, match="expected one of"):
+        round_improved(prev, next_, judge=judge, feedback="f", store=store)
