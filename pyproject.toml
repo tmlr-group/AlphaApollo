@@ -125,3 +125,10 @@ include-package-data = true
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["alphaapollo*"]
+
+[tool.pytest.ini_options]
+markers = [
+    "lean: integration test requiring the pinned alphaapollo-lean Docker image",
+    "docker: integration test requiring a Docker daemon",
+    "network: marks tests that require network access"
+]
