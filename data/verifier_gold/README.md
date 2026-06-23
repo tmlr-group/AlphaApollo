@@ -157,6 +157,6 @@ the verified DeepSeek-Prover-V2 proofs there.
 | Set                  | Count | Minimum | Notes                                    |
 |----------------------|-------|---------|------------------------------------------|
 | Executable gold      | 164   | —       | HumanEval canonical solutions (MIT)      |
-| Executable corrupted | 420   | 100     | 3-way mutation scheme                    |
-| Formal gold          | ≥ 10  | 10      | populated at the Lean-image checkpoint   |
-| Formal corrupted     | ≥ 40  | 40      | 4 per gold proof                         |
+| Executable corrupted | 393   | 100     | 3-way scheme + genuine-wrong filter      |
+| Formal gold          | 15    | 10      | DeepSeek-Prover-V2 (15 committed)        |
+| Formal corrupted     | 45    | 40      | 3 per gold proof (15 × 3)                |

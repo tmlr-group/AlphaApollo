@@ -12,7 +12,7 @@ to simulate a stateful shell session. FsDiff is computed via git.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 import docker
 from docker.models.containers import Container
@@ -80,10 +80,16 @@ class CLISandboxEnv(BaseEnv):
         image_name: str,
         instance_id: str,
         workdir: str = "/",
+        network_mode: str | None = None,
     ) -> None:
         self._image_name = image_name
         self._instance_id = instance_id
         self._cwd: str = workdir
+        # #6: Docker network policy. ``network_mode="none"`` runs the container with
+        # NO network (the enforcement the formal/Lean + executable sandboxes need —
+        # threat T-02-21). ``None`` leaves Docker's default (bridge); the caller
+        # (SandboxManager) sets "none" for trust-bearing kinds.
+        self._network_mode = network_mode
         self._client: docker.DockerClient = docker.from_env()
         self._container: Optional[Container] = None
         self._start_container()
@@ -105,15 +111,19 @@ class CLISandboxEnv(BaseEnv):
             pass
 
         logger.info("Starting container %s from image %s", container_name, self._image_name)
-        self._container = self._client.containers.run(
-            image=self._image_name,
-            command="/bin/bash",
-            tty=True,
-            stdin_open=True,
-            detach=True,
-            remove=False,
-            name=container_name,
-        )
+        run_kwargs: dict[str, Any] = {
+            "image": self._image_name,
+            "command": "/bin/bash",
+            "tty": True,
+            "stdin_open": True,
+            "detach": True,
+            "remove": False,
+            "name": container_name,
+        }
+        # #6: enforce the no-network policy at the Docker runtime (not just in docs).
+        if self._network_mode is not None:
+            run_kwargs["network_mode"] = self._network_mode
+        self._container = self._client.containers.run(**run_kwargs)
 
     def close(self) -> None:
         """Stop and remove the container. Call when the task is finished."""
