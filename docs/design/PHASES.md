@@ -31,13 +31,13 @@
 A single fixed harness reused by every phase's "real-model evaluation" so numbers are comparable across phases.
 
 - **Models under test (held FIXED across all phases — we vary the harness, not the model, so solve-rate deltas attribute to AlphaApollo)**:
-  - **Primary headline model (Phases 2–7, the tracked number)**: **`Qwen/Qwen3.5-8B`** — current-generation small reasoner with a thinking mode (enable thinking for math/Lean); serves on a single GPU. If `Qwen3.5` is not yet on Hugging Face when you start, pin the latest **`Qwen/Qwen3-8B`** and keep it fixed for the whole track.
+  - **Primary headline model (Phases 2–7, the tracked number)**: **`Qwen/Qwen3-8B`** — current-generation small reasoner with a thinking mode (enable thinking for math/Lean); serves on a single GPU. If `Qwen3.5` is not yet on Hugging Face when you start, pin the latest **`Qwen/Qwen3-8B`** and keep it fixed for the whole track.
   - **Second family / cross-model robustness (Phase 4 MVP slice + Phase 8)**: **`google/gemma-3-12b-it`** — re-run the MVP slice on a different model family to confirm solve-rate-@-budget gains come from the harness, not from overfitting to Qwen.
   - **Scale-up (Phase 8 benchmark-grade)**: **`Qwen/Qwen3.5-32B`** (or `Qwen/Qwen3-32B`, or MoE `Qwen/Qwen3-30B-A3B`) and **`google/gemma-3-27b-it`**; an optional dedicated reasoning checkpoint for HLE / FrontierMath / ArXivLean.
   - **GPU-free smoke (CI plumbing only, never the headline)**: any hosted API via `core/generation/api_generation.py` — used to test wiring, not to record solve rates.
   - **Reasoning-budget fairness**: for thinking models the fixed budget `B` counts thinking tokens too, so the budget constraint stays comparable across models and modes.
   - **Version note (Jan-2026 knowledge cutoff)**: the ids above reflect Qwen3/Qwen3.5 and Gemma 3 naming at time of writing. The implementing agent should pin the **latest available checkpoint** of each family on Hugging Face, hold it FIXED across phases, and record the exact id in every ledger row — we vary the harness, not the model.
-- **Serving**: `python alphaapollo/utils/ray_serve_llm.py --model_path Qwen/Qwen3.5-8B --gpus "0" --port 8000` (vLLM; enable Qwen3 thinking mode for math/Lean). The exact model id is logged in every ledger row.
+- **Serving**: `python alphaapollo/utils/ray_serve_llm.py --model_path Qwen/Qwen3-8B --gpus "0" --port 8000` (vLLM; enable Qwen3 thinking mode for math/Lean). The exact model id is logged in every ledger row.
 - **Standard datasets (by domain)**:
   - Math: **AIME 2024** (30) as the primary tracked slice; **MATH-500** for larger-N runs.
   - Formal (Lean): **miniF2F** test split.
@@ -53,7 +53,7 @@ A single fixed harness reused by every phase's "real-model evaluation" so number
   5. **verifier false-positive rate** (package marked solved but actually wrong — checked against gold)
 - **Determinism**: fixed seeds; two identical runs must agree within a stated tolerance.
 
-> Early infra phases (0, 1, 5, 9) cannot move the headline solve rate by themselves; their "real-model evaluation" is a real-data correctness/regression check on the same harness, and the headline number is first established at **Phase 2** and must be **non-decreasing** thereafter.
+> Early infra phases (0, 1, 5, 9) cannot move the headline solve rate by themselves; their "real-model evaluation" is a real-data correctness/regression check on the same harness, and the headline number is first established at **Phase 2** and must be **non-decreasing** thereafter **within statistical tolerance** (no statistically significant regression — paired test / CI, not a strict point gate; a per-instance feedback-driven improvement rate is the primary early-phase evidence — see Phase-3 D-18).
 
 ---
 
@@ -116,7 +116,7 @@ Standing regression suite from Phase 0 onward:
 - *Lifecycle*: `verify_start → before_verifier(per layer) → verifier_result → verify_end`; `verifier_result` emits `VerifierPassed/Failed/ClaimVerified`.
 
 **Real-model evaluation** (verifier accuracy on real labeled data):
-- *Setting*: run `FormalVerifier` on **miniF2F gold proofs** (must pass) and corrupted copies (must fail); run `ExecutableVerifier` on **HumanEval/MBPP reference solutions** (pass) and known-wrong solutions (fail). Optionally have **Qwen3.5-8B** generate 10 AIME candidate answers to confirm answer-extraction + weak-verifier behavior.
+- *Setting*: run `FormalVerifier` on **miniF2F gold proofs** (must pass) and corrupted copies (must fail); run `ExecutableVerifier` on **HumanEval/MBPP reference solutions** (pass) and known-wrong solutions (fail). Optionally have **Qwen3-8B** generate 10 AIME candidate answers to confirm answer-extraction + weak-verifier behavior.
 - *Metrics*: verifier **true-positive rate ≥ 99%** on gold, **false-positive rate = 0** on corrupted/wrong (formal/executable layers must not pass a wrong solution); weak-verifier precision/recall reported on the labeled set.
 
 **Exit gate**: integration test verifies a Lean proof and a pytest suite at correct trust with stored witnesses; verifier FP rate = 0 on the formal/executable labeled set; cross-cutting gates green.
@@ -141,7 +141,7 @@ Standing regression suite from Phase 0 onward:
 - *SolutionPackage*: `trust_level` = highest passed layer; `confidence` derived from trust + meta; `reproducibility_instructions` + `trajectory_summary` present.
 
 **Real-model evaluation** (FIRST tracked solve rate):
-- *Setting*: **Qwen3.5-8B + AIME 2024 (30 problems)**, single-branch revise loop, budget `B` = ≤ 4 revise rounds × 4k tokens, temp 0.7. Baseline: greedy pass@1 and best-of-4@same-B.
+- *Setting*: **Qwen3-8B + AIME 2024 (30 problems)**, single-branch revise loop, budget `B` = ≤ 4 revise rounds × 4k tokens, temp 0.7. Baseline: greedy pass@1 and best-of-4@same-B.
 - *Metrics*: **verified solve rate @ B** (headline, recorded in ledger), pass@1, false-positive rate.
 - *Target*: revise-against-verifier solve rate **> greedy pass@1** at equal `B`; FP rate ≈ 0 (math answer-match).
 
@@ -167,7 +167,7 @@ Standing regression suite from Phase 0 onward:
 - *Lifecycle*: `schedule_tick → branch_fork/prune/promote → session_checkpoint → budget_threshold/exhausted`; a `budget_threshold` veto halts the run.
 
 **Real-model evaluation** (KEY cross-phase improvement test):
-- *Setting*: **Qwen3.5-8B + AIME 2024 (30)** at the **same fixed `B` as Phase 2**, now with multi-branch RunManager allocation. Also sweep `B ∈ {1×,2×,4×,8×}` for the curve.
+- *Setting*: **Qwen3-8B + AIME 2024 (30)** at the **same fixed `B` as Phase 2**, now with multi-branch RunManager allocation. Also sweep `B ∈ {1×,2×,4×,8×}` for the curve.
 - *Metrics*: **verified solve rate @ B** vs Phase 2; solves-vs-budget curve vs best-of-N@B baseline.
 - *Target*: solve rate @ B **≥ Phase 2** and **≥ best-of-N@B** (adaptive allocation beats single-branch and blind best-of-N at equal budget). Recorded in ledger.
 
@@ -192,7 +192,7 @@ Standing regression suite from Phase 0 onward:
 - *Reproducibility*: same seed → same per-task verdicts, within-tolerance cost.
 
 **Real-model evaluation** (MVP proof):
-- *Setting*: **Qwen3.5-8B across AIME 2024 (math), miniF2F slice (Lean), Terminal-Bench slice (code)**, frozen/no-memory, fixed `B`. Baseline: best-of-N@B. **Cross-family check**: re-run the same slice with **`google/gemma-3-12b-it`** — the harness must beat its own best-of-N@B baseline on Gemma too (gains are not Qwen-specific).
+- *Setting*: **Qwen3-8B across AIME 2024 (math), miniF2F slice (Lean), Terminal-Bench slice (code)**, frozen/no-memory, fixed `B`. Baseline: best-of-N@B. **Cross-family check**: re-run the same slice with **`google/gemma-3-12b-it`** — the harness must beat its own best-of-N@B baseline on Gemma too (gains are not Qwen-specific).
 - *Metrics*: per-benchmark **verified solve rate @ B**; FP rate (must stay ~0 for formal/executable); curve vs baseline.
 - *Target*: solve rate @ B ≥ baseline on all three; Lean packages reach trust 3.
 
@@ -218,7 +218,7 @@ Standing regression suite from Phase 0 onward:
 - *Round-trip*: an exported sample loads under `ppo_trainer_smoke.yaml` without error.
 
 **Real-model evaluation** (regression, not improvement):
-- *Setting*: re-run the **Phase 4 standard slice** (Qwen3.5-8B, 3 benchmarks, fixed `B`) through the UI-driven path.
+- *Setting*: re-run the **Phase 4 standard slice** (Qwen3-8B, 3 benchmarks, fixed `B`) through the UI-driven path.
 - *Metrics*: **verified solve rate @ B within noise of Phase 4** (UI/export must not change solving); one exported AIME trajectory consumed by trainer smoke.
 
 **Exit gate**: a user can run a task from the terminal, watch it solve, inspect the trajectory, export a training sample consumed by trainer smoke; solve rate unchanged vs Phase 4; cross-cutting gates green. **MVP (HLD P0) complete.**
@@ -241,7 +241,7 @@ Standing regression suite from Phase 0 onward:
 - *Provenance-aware replay*: a memory-using run is still deterministically replayable (retrieved items pinned by ref).
 
 **Real-model evaluation** (memory should help, eval must not leak):
-- *Setting*: **Qwen3.5-8B**, solve **AIME 2024** with memory enabled, then a related set (**AIME 2025** or MATH-500 subset) at fixed `B`; separately run the frozen no-memory eval of Phase 4.
+- *Setting*: **Qwen3-8B**, solve **AIME 2024** with memory enabled, then a related set (**AIME 2025** or MATH-500 subset) at fixed `B`; separately run the frozen no-memory eval of Phase 4.
 - *Metrics*: **verified solve rate @ B on the second set with vs without memory** (expect improvement); Phase-4 eval-mode solve rate **unchanged** and leak control still 0.
 - *Target*: memory raises solve rate @ B on the related set; no eval-mode leakage.
 
@@ -265,7 +265,7 @@ Standing regression suite from Phase 0 onward:
 - *Quality filter*: contaminated / non-eligible trajectories are excluded from distilled datasets.
 
 **Real-model evaluation** (skills should help on held-out):
-- *Setting*: **Qwen3.5-8B**, extract skills from a **MATH training slice**, evaluate on **MATH-500 held-out** (and AIME 2024) at fixed `B`, skills on vs off.
+- *Setting*: **Qwen3-8B**, extract skills from a **MATH training slice**, evaluate on **MATH-500 held-out** (and AIME 2024) at fixed `B`, skills on vs off.
 - *Metrics*: **verified solve rate @ B with vs without skills** on held-out; mean budget per solve.
 - *Target*: skills raise solve rate @ B or lower budget-per-solve on held-out (no contamination from the training slice).
 
@@ -290,7 +290,7 @@ Standing regression suite from Phase 0 onward:
 - *AlphaDiana*: AlphaApollo runs as one candidate agent inside AlphaDiana and returns a scored result.
 
 **Real-model evaluation** (benchmark-grade, multi-model):
-- *Setting*: **Qwen3.5-8B, Qwen3.5-32B, and `google/gemma-3-27b-it`** across **HLE / FrontierMath / ArXivLean / Terminal-Bench** subsets at fixed `B` (and the curve).
+- *Setting*: **Qwen3-8B, Qwen3.5-32B, and `google/gemma-3-27b-it`** across **HLE / FrontierMath / ArXivLean / Terminal-Bench** subsets at fixed `B` (and the curve).
 - *Metrics*: per-benchmark **verified solve rate @ B**, reproducibility delta across two runs, **FP rate** (meta/scientific verifiers should reduce it vs Phase 4).
 - *Target*: reproducible solve rate @ B on each benchmark subset; FP rate ≤ Phase 4; the 32B model ≥ the 8B at equal `B`; gains hold across both the Qwen and Gemma families.
 
@@ -322,20 +322,20 @@ Standing regression suite from Phase 0 onward:
 
 ## Performance Tracking Ledger
 
-Fill one row as each phase's real-model evaluation passes. Same standard slice ⇒ numbers are comparable; the headline column must be **non-decreasing** from Phase 2 on. (Values below are placeholders to be filled by the implementing agent.)
+Fill one row as each phase's real-model evaluation passes. Same standard slice ⇒ numbers are comparable; the headline column must be **non-decreasing** from Phase 2 on **within statistical tolerance** (no significant regression; report a CI on the delta + an `improvement_rate` alongside — Phase-3 D-18). (Values below are placeholders to be filled by the implementing agent.)
 
 | Phase | Model | Benchmark slice | Budget `B` | Verified solve rate @ B | Baseline (pass@1 / best-of-N@B) | FP rate | Notes |
 |---|---|---|---|---|---|---|---|
 | 0 | — (data only) | AIME24+miniF2F ingest | — | n/a (ingest 100%) | — | — | contracts only |
-| 1 | Qwen3.5-8B (opt.) | miniF2F gold / HumanEval | — | n/a (verifier TP≥99%, FP=0) | — | 0 | verifier accuracy |
-| 2 | Qwen3.5-8B | AIME 2024 (30) | 4 rounds×4k | ____ | ____ (pass@1) | ____ | first tracked number |
-| 3 | Qwen3.5-8B | AIME 2024 (30) | same as P2 | ____ (≥ P2) | ____ (best-of-N@B) | ____ | scheduler must beat single-branch + best-of-N |
-| 4 | Qwen3.5-8B (+ Gemma-3-12B) | AIME + miniF2F + Terminal-Bench | fixed `B` | ____ (≥ baseline) | ____ | ____ | **MVP proof** + cross-family check |
-| 5 | Qwen3.5-8B | = Phase 4 slice | fixed `B` | ____ (≈ P4) | ____ | ____ | regression only |
-| 6 | Qwen3.5-8B | AIME24 → AIME25/MATH-500 | fixed `B` | ____ (mem on > off) | ____ | ____ | memory helps; eval no-leak |
-| 7 | Qwen3.5-8B | MATH-500 held-out | fixed `B` | ____ (skills on > off) | ____ | ____ | skills help held-out |
-| 8 | Qwen3.5-8B/32B + Gemma-3-27B | HLE/FrontierMath/ArXivLean/Terminal-Bench | fixed `B` + curve | ____ | ____ | ____ (≤ P4) | benchmark-grade, reproducible |
-| 9 | Qwen3.5-8B/32B | = Phase 8 slice | fixed `B` | ____ (= P8) | ____ | ____ | distributed parity |
+| 1 | Qwen3-8B (opt.) | miniF2F gold / HumanEval | — | n/a (verifier TP≥99%, FP=0) | — | 0 | verifier accuracy |
+| 2 | Qwen3-8B | AIME 2024 (30) | 4 rounds×4k | ____ | ____ (pass@1) | ____ | first tracked number |
+| 3 | Qwen3-8B | AIME 2024 (30) | same as P2 | ____ (≥ P2) | ____ (best-of-N@B) | ____ | scheduler must beat single-branch + best-of-N |
+| 4 | Qwen3-8B (+ Gemma-3-12B) | AIME + miniF2F + Terminal-Bench | fixed `B` | ____ (≥ baseline) | ____ | ____ | **MVP proof** + cross-family check |
+| 5 | Qwen3-8B | = Phase 4 slice | fixed `B` | ____ (≈ P4) | ____ | ____ | regression only |
+| 6 | Qwen3-8B | AIME24 → AIME25/MATH-500 | fixed `B` | ____ (mem on > off) | ____ | ____ | memory helps; eval no-leak |
+| 7 | Qwen3-8B | MATH-500 held-out | fixed `B` | ____ (skills on > off) | ____ | ____ | skills help held-out |
+| 8 | Qwen3-8B/32B + Gemma-3-27B | HLE/FrontierMath/ArXivLean/Terminal-Bench | fixed `B` + curve | ____ | ____ | ____ (≤ P4) | benchmark-grade, reproducible |
+| 9 | Qwen3-8B/32B | = Phase 8 slice | fixed `B` | ____ (= P8) | ____ | ____ | distributed parity |
 
 ---
 
