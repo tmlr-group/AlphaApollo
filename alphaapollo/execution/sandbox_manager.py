@@ -68,6 +68,7 @@ DEFAULT_TIMEOUT_SECONDS = 30
 DEFAULT_CPU_SECONDS = 30
 DEFAULT_ADDRESS_SPACE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 DEFAULT_MAX_PROCESSES = 64
+DEFAULT_MAX_OPEN_FILES = 64  # CR-P3A2: low fd cap limits socket creation without network namespace
 
 
 class SandboxError(Exception):
@@ -133,6 +134,7 @@ def _make_rlimit_preexec(
     cpu_seconds: int,
     address_space_bytes: int,
     max_processes: int,
+    max_open_files: int,  # CR-P3A2: low fd cap limits socket creation without network namespace
 ):
     """Build a ``preexec_fn`` applying ``resource.setrlimit`` caps (threat T-02-06).
 
@@ -146,6 +148,7 @@ def _make_rlimit_preexec(
             (resource.RLIMIT_CPU, cpu_seconds),
             (resource.RLIMIT_AS, address_space_bytes),
             (resource.RLIMIT_NPROC, max_processes),
+            (resource.RLIMIT_NOFILE, max_open_files),  # CR-P3A2: constrain outbound sockets
         ):
             try:
                 resource.setrlimit(res_id, (soft, soft))
@@ -173,6 +176,7 @@ class LocalSubprocessBackend:
         cpu_seconds: int = DEFAULT_CPU_SECONDS,
         address_space_bytes: int = DEFAULT_ADDRESS_SPACE_BYTES,
         max_processes: int = DEFAULT_MAX_PROCESSES,
+        max_open_files: int = DEFAULT_MAX_OPEN_FILES,  # CR-P3A2: low fd cap to constrain sockets
     ) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be a positive number of seconds")
@@ -180,6 +184,7 @@ class LocalSubprocessBackend:
         self._cpu_seconds = cpu_seconds
         self._address_space_bytes = address_space_bytes
         self._max_processes = max_processes
+        self._max_open_files = max_open_files
         # Fresh, isolated working directory per acquire (T-02-08).
         self._workdir = tempfile.mkdtemp(prefix="apollo_local_sbx_")
         self._released = False
@@ -225,6 +230,7 @@ class LocalSubprocessBackend:
                         self._cpu_seconds,
                         self._address_space_bytes,
                         self._max_processes,
+                        self._max_open_files,
                     ),
                 )
             except subprocess.TimeoutExpired:

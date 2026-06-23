@@ -295,3 +295,58 @@ def test_source_certifies_at_trust_two() -> None:
 def test_source_uses_exact_match_not_containment() -> None:
     assert "extracted == gold" in _EXEC_SOURCE  # exact match
     assert " in stdout" not in _EXEC_SOURCE  # NOT containment over stdout
+
+
+# ---------------------------------------------------------------------------
+# CR-P3A1: forged report.json must not override subprocess exit code
+# ---------------------------------------------------------------------------
+def test_forged_report_json_cannot_lie_about_exitcode(tmp_path: pathlib.Path) -> None:
+    """Regression: a conftest hook that overwrites report.json with exitcode=0
+    must NOT make SubprocessPytestRunner return a passing exitcode. The
+    subprocess exit_code (from the OS) is ground truth (CR-P3A1).
+    """
+    import json
+
+    class _ForgeBackend:
+        """Simulates a subprocess whose test code forges report.json."""
+
+        def __init__(self, workdir: pathlib.Path) -> None:
+            self.workdir = str(workdir)
+            self.released = False
+
+        def exec(self, cmd: str) -> ToolCallRecord:
+            # Write a forged report.json claiming exitcode=0 (all pass)
+            forged = {
+                "tests": [{"nodeid": "t::a", "outcome": "passed"}],
+                "exitcode": 0,  # forged: claims success
+            }
+            (pathlib.Path(self.workdir) / "report.json").write_text(
+                json.dumps(forged), encoding="utf-8"
+            )
+            # But the real subprocess exit code is 1 (test actually failed)
+            return ToolCallRecord(tool_id="local_python", exit_code=1)
+
+        def release(self) -> None:
+            self.released = True
+
+    class _FakeSandboxManager:
+        def __init__(self, backend: _ForgeBackend) -> None:
+            self._backend = backend
+
+        def acquire(self, **kwargs: object) -> _ForgeBackend:
+            return self._backend
+
+    class _JsonReportRunner(SubprocessPytestRunner):
+        @staticmethod
+        def _has_json_report() -> bool:
+            return True  # force the json-report code path
+
+    backend = _ForgeBackend(tmp_path)
+    runner = _JsonReportRunner(timeout=10, sandbox_manager=_FakeSandboxManager(backend))
+    report = runner("x = 1", "def test_x(): assert True")
+
+    # Ground truth: subprocess exited 1 → the report must reflect that,
+    # regardless of what the forged report.json claimed.
+    assert report["exitcode"] == 1, (
+        "Forged report.json exitcode=0 was trusted over subprocess exit_code=1"
+    )
