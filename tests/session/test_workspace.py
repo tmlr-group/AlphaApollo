@@ -34,7 +34,7 @@ def test_problem_md_contains_statement_and_constraints() -> None:
     spec = make_spec(
         problem_statement="UNIQUE-STATEMENT-XYZ",
         constraints=["C-ALPHA", "C-BETA"],
-        success_criteria=["final_answer == 42"],  # must NOT appear in PROBLEM.md
+        success_criteria="solved correctly".split(),  # ["solved", "correctly"]
     )
     problem = generate_workspace(spec, tool_registry=FakeToolRegistry()).files["PROBLEM.md"]
     assert "UNIQUE-STATEMENT-XYZ" in problem
