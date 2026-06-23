@@ -31,9 +31,11 @@ OQ-2 — standard Budget B mapping (FROZEN §3.8 fields, NO new field added):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -55,15 +57,24 @@ _MINIF2F_SNAPSHOT = _SNAPSHOT_DIR / "minif2f_lean4_10.jsonl"
 # --- Standard Budget B (OQ-2 mapping onto the frozen §3.8 fields ONLY) -------
 # "up to 8 branches x 4k tokens + <=8 tool/verifier calls" (ROADMAP). See the
 # module docstring for the full rationale. No new Budget field is introduced.
-_STANDARD_BUDGET = Budget(
-    max_tool_calls=8,
-    per_branch_caps={"branch_count": 8, "max_tokens_per_branch": 4000},
-)
+def _standard_budget() -> Budget:
+    """Return a fresh standard Budget B (OQ-2 mapping; frozen §3.8 fields only).
+
+    A factory rather than a module-level singleton, so no caller can alias or
+    mutate a shared instance (IN-02). Each ingested ``ProblemSpec`` gets its own
+    independent Budget.
+    """
+    return Budget(
+        max_tool_calls=8,
+        per_branch_caps={"branch_count": 8, "max_tokens_per_branch": 4000},
+    )
 
 # --- Field-normalisation keys (first-non-empty, prepare_rl_training_data.py) --
 _AIME_STATEMENT_KEYS = ("problem", "question", "prompt", "Problem", "statement")
 _AIME_ANSWER_KEYS = ("answer", "final_answer", "ground_truth", "solution")
 _MINIF2F_STATEMENT_KEYS = ("formal_statement", "informal_stmt", "statement")
+# Lean preamble (import Mathlib… / open …) needed to compile the theorem.
+_MINIF2F_HEADER_KEYS = ("header",)
 
 # Lean theorem-name extraction (success_criteria string, D-13).
 _LEAN_THEOREM_RE = re.compile(r"theorem\s+([A-Za-z0-9_']+)")
@@ -86,6 +97,17 @@ def _first_non_empty(record: dict[str, Any], keys: Iterable[str]) -> str:
             if value:
                 return value
     return ""
+
+
+def _normalise_minif2f_header(header: str) -> str:
+    """Make miniF2F Lean preambles robust against stale granular Mathlib imports."""
+    if not header:
+        return ""
+    non_mathlib_lines = [
+        line for line in header.splitlines()
+        if not line.lstrip().startswith("import Mathlib")
+    ]
+    return "\n".join(["import Mathlib", *non_mathlib_lines])
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -117,21 +139,37 @@ def load_aime2024() -> list[ProblemSpec]:
     """
     specs: list[ProblemSpec] = []
     for record in _read_jsonl(_AIME_SNAPSHOT):
+        # A non-dict JSONL entry (bare scalar/array) yields empty fields and fails
+        # loud below; guard id extraction so it raises ValueError, not AttributeError.
+        record_id = record.get("id") if isinstance(record, dict) else None
         statement = _first_non_empty(record, _AIME_STATEMENT_KEYS)
         answer = _first_non_empty(record, _AIME_ANSWER_KEYS)
         if not statement:
-            raise ValueError(f"AIME record missing problem statement: {record.get('id')!r}")
+            raise ValueError(f"AIME record missing problem statement: {record_id!r}")
         if not answer:
-            raise ValueError(f"AIME record missing answer: {record.get('id')!r}")
+            raise ValueError(f"AIME record missing answer: {record_id!r}")
+        if not re.fullmatch(r"-?\d+", answer):
+            raise ValueError(
+                f"AIME answer not an integer: {answer!r} (id={record_id!r})"
+            )
+        ival = int(answer)
+        if not 0 <= ival <= 999:
+            raise ValueError(
+                f"AIME answer out of 0..999: {ival} (id={record_id!r})"
+            )
         specs.append(
             ProblemSpec(
                 problem_statement=statement,
                 domain=Domain.MATH,
                 constraints=["final answer is an integer in 0..999"],
                 allowed_tools=["python"],
-                budget=_STANDARD_BUDGET.model_copy(deep=True),
-                success_criteria=[f"final_answer == {answer}"],
+                budget=_standard_budget(),
+                # Emit the parsed int so the criterion never carries a
+                # leading-zero literal (e.g. "025") that a future verifier
+                # evaluating the string as code could misread.
+                success_criteria=[f"final_answer == {ival}"],
                 verifier_config=VerifierGraphConfig(composition=VerifierComposition.AND),
+                source_id=_normalise_text(record_id) or None,
             )
         )
     logger.info("Loaded %d AIME 2024 ProblemSpec from %s", len(specs), _AIME_SNAPSHOT)
@@ -146,22 +184,40 @@ def load_minif2f_lean4() -> list[ProblemSpec]:
     """
     specs: list[ProblemSpec] = []
     for record in _read_jsonl(_MINIF2F_SNAPSHOT):
+        # A non-dict JSONL entry (bare scalar/array) yields empty fields and fails
+        # loud below; guard id extraction so it raises ValueError, not AttributeError.
+        record_id = record.get("id") if isinstance(record, dict) else None
         statement = _first_non_empty(record, _MINIF2F_STATEMENT_KEYS)
         if not statement:
-            raise ValueError(f"miniF2F record missing formal statement: {record.get('id')!r}")
+            raise ValueError(f"miniF2F record missing formal statement: {record_id!r}")
         # Theorem name: prefer the parsed name from the Lean statement, fall back to id.
         match = _LEAN_THEOREM_RE.search(statement)
-        theorem_name = match.group(1) if match else _normalise_text(record.get("id"))
+        theorem_name = match.group(1) if match else _normalise_text(record_id)
         if not theorem_name:
-            raise ValueError(f"miniF2F record missing theorem name: {record.get('id')!r}")
+            raise ValueError(f"miniF2F record missing theorem name: {record_id!r}")
+        # Fallback id must be a valid Lean identifier (letters/digits/_, starts with letter).
+        if not match and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_']*", theorem_name):
+            raise ValueError(
+                f"miniF2F fallback theorem name is not a valid identifier: {theorem_name!r}"
+            )
+        # Preserve the Lean preamble (open / set_option, with a version-robust
+        # umbrella Mathlib import): a Phase 2 Lean verifier needs it to compile
+        # the theorem. ProblemSpec has no separate header field (frozen §3.2), so
+        # carry the full compilable unit (header + formal_statement) in
+        # problem_statement.
+        header = _normalise_minif2f_header(
+            _first_non_empty(record, _MINIF2F_HEADER_KEYS)
+        )
+        problem_statement = f"{header}\n\n{statement}" if header else statement
         specs.append(
             ProblemSpec(
-                problem_statement=statement,
+                problem_statement=problem_statement,
                 domain=Domain.FORMAL,
                 allowed_tools=["lean4"],
-                budget=_STANDARD_BUDGET.model_copy(deep=True),
+                budget=_standard_budget(),
                 success_criteria=[f"lean4 theorem {theorem_name} compiles with no sorry"],
                 verifier_config=VerifierGraphConfig(composition=VerifierComposition.AND),
+                source_id=_normalise_text(record_id) or None,
             )
         )
     logger.info("Loaded %d miniF2F-Lean4 ProblemSpec from %s", len(specs), _MINIF2F_SNAPSHOT)
@@ -173,15 +229,18 @@ def make_problem_session(spec: ProblemSpec) -> ProblemSession:
 
     The standard Budget B is carried on ``spec.budget`` (set by the loaders); the
     session's other required fields are minimally populated. ``id`` is derived from
-    a stable hash of the statement so repeated calls on the same spec are
-    deterministic (XCUT-04 replay-friendly), without depending on wall-clock state.
+    ``spec.source_id`` when present (so a session traces back to its source row,
+    e.g. ``session-formal-mathd_algebra_478``), else a stable hash of the
+    statement. Either way it is deterministic (XCUT-04 replay-friendly) and does
+    not depend on wall-clock state.
     """
-    import hashlib
-    from datetime import datetime, timezone
-
-    digest = hashlib.sha256(spec.problem_statement.encode("utf-8")).hexdigest()[:16]
+    if spec.source_id:
+        # Slug the source id to keep the session id a clean, stable token.
+        key = re.sub(r"[^A-Za-z0-9_.-]+", "-", spec.source_id.strip()).strip("-")
+    if not spec.source_id or not key:
+        key = hashlib.sha256(spec.problem_statement.encode("utf-8")).hexdigest()[:16]
     return ProblemSession(
-        id=f"session-{spec.domain.value}-{digest}",
+        id=f"session-{spec.domain.value}-{key}",
         created_at=datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
         spec=spec,
     )

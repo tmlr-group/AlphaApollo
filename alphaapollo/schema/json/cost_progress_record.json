@@ -1,9 +1,10 @@
 {
   "additionalProperties": false,
-  "description": "\u00a73.7 budget-spend record. Per-step deltas sum to a session total (SCHEMA-05).\n\n``add()`` / ``__add__`` perform field-wise summation so per-step deltas roll up\nto a running session total. ``budget_consumed_fraction`` tracks spend against\nthe session's fixed budget B (constraint tracking); ``is_exhausted`` flags\nB-exhaustion. All arithmetic is data-only (no I/O).",
+  "description": "\u00a73.7 budget-spend record. Per-step deltas sum to a session total (SCHEMA-05).\n\n``add()`` / ``__add__`` perform field-wise summation so per-step deltas roll up\nto a running session total. ``budget_consumed_fraction`` tracks spend against\nthe session's fixed budget B (constraint tracking); ``is_exhausted`` flags\nB-exhaustion. All arithmetic is data-only (no I/O).\n\nDelta vs total semantics (IN-06 clarification):\n  - Each ``CostProgressRecord`` stores *delta* values (per-step increments).\n  - ``add()`` sums deltas field-wise into a running *total*.\n  - ``budget_consumed_fraction`` in a delta = fractional spend of ONE step.\n  - ``budget_consumed_fraction`` in a total = cumulative fraction (may exceed 1.0\n    when the sum of deltas exceeds the budget).\n  - Use ``clamped_fraction`` to get a value in [0.0, 1.0] guaranteed.\n  - ``is_exhausted`` is True when the total fraction >= 1.0.",
   "properties": {
     "artifacts_produced": {
       "default": 0,
+      "minimum": 0,
       "title": "Artifacts Produced",
       "type": "integer"
     },
@@ -19,36 +20,43 @@
     },
     "cache_hits": {
       "default": 0,
+      "minimum": 0,
       "title": "Cache Hits",
       "type": "integer"
     },
     "cpu_s": {
       "default": 0.0,
+      "minimum": 0.0,
       "title": "Cpu S",
       "type": "number"
     },
     "gpu_s": {
       "default": 0.0,
+      "minimum": 0.0,
       "title": "Gpu S",
       "type": "number"
     },
     "reasoning_tokens": {
       "default": 0,
+      "minimum": 0,
       "title": "Reasoning Tokens",
       "type": "integer"
     },
     "sandbox_time_s": {
       "default": 0.0,
+      "minimum": 0.0,
       "title": "Sandbox Time S",
       "type": "number"
     },
     "tokens": {
       "default": 0,
+      "minimum": 0,
       "title": "Tokens",
       "type": "integer"
     },
     "tool_calls": {
       "default": 0,
+      "minimum": 0,
       "title": "Tool Calls",
       "type": "integer"
     },
@@ -59,11 +67,13 @@
     },
     "verifier_calls": {
       "default": 0,
+      "minimum": 0,
       "title": "Verifier Calls",
       "type": "integer"
     },
     "wall_clock_s": {
       "default": 0.0,
+      "minimum": 0.0,
       "title": "Wall Clock S",
       "type": "number"
     }

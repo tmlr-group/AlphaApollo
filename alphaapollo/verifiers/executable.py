@@ -210,9 +210,10 @@ class ExecutableVerifier:
         report = self._runner(code, test)
 
         tests = report.get("tests", [])
-        any_failed = any(t.get("outcome") == "failed" for t in tests)
-        # A run with no tests collected is not a pass (nothing was actually checked).
-        green = bool(tests) and not any_failed and report.get("exitcode", 0) == 0
+        any_passed = any(t.get("outcome") == "passed" for t in tests)
+        any_bad = any(t.get("outcome") in ("failed", "error") for t in tests)
+        # CR-P7: require at least one real "passed" — an all-skipped suite is not a pass.
+        green = any_passed and not any_bad and report.get("exitcode", 0) == 0
 
         if green:
             return VerifierResult(
@@ -423,6 +424,7 @@ class SubprocessPytestRunner:
                     return _runner_error_report(record)
                 try:
                     raw = json.loads(report_path.read_text(encoding="utf-8"))
+                    raw["exitcode"] = record.exit_code  # CR-P3A1: subprocess exit code is ground truth; forged report.json cannot lie about outcome
                 except json.JSONDecodeError:
                     return _runner_error_report(record)
                 # Project the full pytest-json-report payload onto the stable subset
@@ -527,6 +529,9 @@ def _junitxml_to_report(xml_path: str, exitcode: int) -> dict[str, Any]:
                 "outcome": "failed",
                 "call": {"crash": {"message": problem.get("message", ""), "lineno": None}},
             })
+        elif case.find("skipped") is not None:
+            # CR-P7: <skipped/> must NOT inflate to "passed".
+            tests.append({"nodeid": nodeid, "outcome": "skipped"})
         else:
             tests.append({"nodeid": nodeid, "outcome": "passed"})
     return {"tests": tests, "exitcode": exitcode}

@@ -143,6 +143,18 @@
       "title": "Problem Statement",
       "type": "string"
     },
+    "source_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Id"
+    },
     "success_criteria": {
       "items": {
         "type": "string"

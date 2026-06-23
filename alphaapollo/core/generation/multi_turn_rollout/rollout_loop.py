@@ -425,7 +425,11 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                     prompt_length = data['prompts'].shape[-1]
                     valid_response_length = int(data['attention_mask'][prompt_length:].sum())
                     if normalize_by_length:
-                        score = float(episode_rewards[bs]) / float(episode_lengths[bs])
+                        # Guard against a zero episode length (mirrors episode.py):
+                        # avoids a ZeroDivisionError in the degenerate empty-episode
+                        # case; fall back to the unnormalized reward.
+                        _ep_len = float(episode_lengths[bs])
+                        score = float(episode_rewards[bs]) / _ep_len if _ep_len > 0 else float(episode_rewards[bs])
                     else:
                         score = float(episode_rewards[bs])
                     if valid_response_length > 0:

@@ -460,3 +460,119 @@ def test_answer_checker_verify_does_not_read_gold() -> None:
     assert "_parse_gold_answer(" not in code
     assert ".success_criteria" not in code
     assert "gold = " not in code  # the old `gold = _parse_gold_answer(spec)` read path
+
+
+# ---------------------------------------------------------------------------
+# CR-P7: skipped / error suites must NOT pass (Xiao Finding 1)
+# ---------------------------------------------------------------------------
+def test_all_skipped_suite_is_not_a_pass() -> None:
+    """An all-skipped suite has no real assertion — must not yield PASS trust 2."""
+    runner = FakePytestRunner({
+        "tests": [
+            {"nodeid": "t::a", "outcome": "skipped"},
+            {"nodeid": "t::b", "outcome": "skipped"},
+        ],
+        "exitcode": 0,
+    })
+    result = ExecutableVerifier(runner).verify({"code": "", "test": ""}, _code_spec())
+    assert result.verdict is not Verdict.PASS
+
+
+def test_single_skipped_among_passed_still_passes() -> None:
+    """A mix of passed + skipped is fine — the real passed assertion counts."""
+    runner = FakePytestRunner({
+        "tests": [
+            {"nodeid": "t::a", "outcome": "passed"},
+            {"nodeid": "t::b", "outcome": "skipped"},
+        ],
+        "exitcode": 0,
+    })
+    result = ExecutableVerifier(runner).verify({"code": "", "test": ""}, _code_spec())
+    assert result.verdict is Verdict.PASS
+
+
+def test_error_outcome_is_not_a_pass() -> None:
+    """A collection/fixture error must not be treated as a pass."""
+    runner = FakePytestRunner({
+        "tests": [{"nodeid": "t::a", "outcome": "error"}],
+        "exitcode": 1,
+    })
+    result = ExecutableVerifier(runner).verify({"code": "", "test": ""}, _code_spec())
+    assert result.verdict is not Verdict.PASS
+
+
+def test_junitxml_skipped_not_inflated_to_passed() -> None:
+    """Junit <skipped/> must map to 'skipped', never 'passed' (CR-P7)."""
+    import tempfile
+    from alphaapollo.verifiers.executable import _junitxml_to_report
+
+    xml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<testsuite tests="2">'
+        '<testcase classname="t" name="a"><skipped message="no reason"/></testcase>'
+        '<testcase classname="t" name="b"><skipped/></testcase>'
+        '</testsuite>'
+    )
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".xml", delete=False) as f:
+        f.write(xml)
+        f.flush()
+        report = _junitxml_to_report(f.name, exitcode=0)
+    assert all(t["outcome"] == "skipped" for t in report["tests"])
+    # Feeding this into verify must NOT produce PASS.
+    runner = FakePytestRunner(report)
+    result = ExecutableVerifier(runner).verify({"code": "", "test": ""}, _code_spec())
+    assert result.verdict is not Verdict.PASS
+
+
+# CR-P3A1: forged report.json must not override subprocess exit code
+# ---------------------------------------------------------------------------
+def test_forged_report_json_cannot_lie_about_exitcode(tmp_path: pathlib.Path) -> None:
+    """Regression: a conftest hook that overwrites report.json with exitcode=0
+    must NOT make SubprocessPytestRunner return a passing exitcode. The
+    subprocess exit_code (from the OS) is ground truth (CR-P3A1).
+    """
+    import json
+
+    class _ForgeBackend:
+        """Simulates a subprocess whose test code forges report.json."""
+
+        def __init__(self, workdir: pathlib.Path) -> None:
+            self.workdir = str(workdir)
+            self.released = False
+
+        def exec(self, cmd: str) -> ToolCallRecord:
+            # Write a forged report.json claiming exitcode=0 (all pass)
+            forged = {
+                "tests": [{"nodeid": "t::a", "outcome": "passed"}],
+                "exitcode": 0,  # forged: claims success
+            }
+            (pathlib.Path(self.workdir) / "report.json").write_text(
+                json.dumps(forged), encoding="utf-8"
+            )
+            # But the real subprocess exit code is 1 (test actually failed)
+            return ToolCallRecord(tool_id="local_python", exit_code=1)
+
+        def release(self) -> None:
+            self.released = True
+
+    class _FakeSandboxManager:
+        def __init__(self, backend: _ForgeBackend) -> None:
+            self._backend = backend
+
+        def acquire(self, **kwargs: object) -> _ForgeBackend:
+            return self._backend
+
+    class _JsonReportRunner(SubprocessPytestRunner):
+        @staticmethod
+        def _has_json_report() -> bool:
+            return True  # force the json-report code path
+
+    backend = _ForgeBackend(tmp_path)
+    runner = _JsonReportRunner(timeout=10, sandbox_manager=_FakeSandboxManager(backend))
+    report = runner("x = 1", "def test_x(): assert True")
+
+    # Ground truth: subprocess exited 1 → the report must reflect that,
+    # regardless of what the forged report.json claimed.
+    assert report["exitcode"] == 1, (
+        "Forged report.json exitcode=0 was trusted over subprocess exit_code=1"
+    )

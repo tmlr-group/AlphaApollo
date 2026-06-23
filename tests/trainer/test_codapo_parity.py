@@ -56,6 +56,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
 REPO = Path(__file__).resolve().parents[2]  # tests/trainer -> repo root
@@ -81,6 +82,38 @@ _ORACLE_PATH = (
 )
 
 
+def _oracle_skip_reason(path: Path) -> str | None:
+    """Skip reason if the v2 oracle file is absent, else None.
+
+    X1 gate semantics: a missing `ref/AlphaApollo-v2-dev/` fixture must SKIP the
+    parity checks (graceful, actionable) rather than hard-error with a bare
+    FileNotFoundError — and the skip must read 'NOT verified' so a skipped parity
+    is never mistaken for a green/verified parity (no silent false-green).
+    """
+    if not path.exists():
+        return (
+            f"v2 oracle not found at {path} — CoDaPO parity NOT verified. "
+            "See tests/trainer/README.md to provision ref/AlphaApollo-v2-dev/."
+        )
+    return None
+
+
+requires_oracle = pytest.mark.skipif(
+    _oracle_skip_reason(_ORACLE_PATH) is not None,
+    reason=_oracle_skip_reason(_ORACLE_PATH) or "",
+)
+
+
+def test_missing_oracle_skips_not_errors(tmp_path):
+    """X1 regression: an absent oracle path yields a skip reason (graceful skip),
+    a present path yields None (parity runs). Guards both against a hard
+    FileNotFoundError and against a silent false-green when ref/ is missing."""
+    assert _oracle_skip_reason(tmp_path / "nope.py") is not None
+    present = tmp_path / "core_algos.py"
+    present.write_text("# present\n")
+    assert _oracle_skip_reason(present) is None
+
+
 def _load_oracle():
     """Load the v2 oracle module by file path (dir name has a hyphen — not dotted-importable)."""
     spec = importlib.util.spec_from_file_location("_v2_oracle_core_algos", _ORACLE_PATH)
@@ -102,6 +135,7 @@ def _make_synthetic_batch():
 
 
 # ----------------------------------------------------------------------------- (a)
+@requires_oracle
 def test_codapo_advantage_parity():
     """(a) advantages match the v2 oracle element-wise (torch.allclose atol=1e-5)."""
     token_level_rewards, response_mask, old_log_probs, index = _make_synthetic_batch()
@@ -133,6 +167,7 @@ def test_codapo_advantage_parity():
 
 
 # ----------------------------------------------------------------------------- (b)
+@requires_oracle
 def test_codapo_weights_parity():
     """(b) per-question weights (batch["codapo_weights"]) match oracle's 3rd return elem."""
     token_level_rewards, response_mask, old_log_probs, index = _make_synthetic_batch()
@@ -471,6 +506,59 @@ def test_reorganize_batch_for_odd_step_fail_loud_on_missing_env_kwargs():
 
     with __import__("pytest").raises(KeyError):
         reorganize_batch_for_odd_step(batch, {"q-A"}, repeat_count=2)
+
+
+# ----------------------------------------------------------------------------- (k)
+def test_select_codapo_top_questions_excludes_pad_rows():
+    """(k) select_codapo_top_questions excludes ``__pad_`` sentinel rows before the
+    top-K quantile, matching the fork (selection over real prompts only).
+
+    Regression guard for the parity bug where the trainer passed the full padded
+    ``uid`` / ``codapo_weights`` into ``top_k_codapo_questions``. Pad rows are
+    singleton GRPO groups whose weights are copied from real rows, so each one
+    enters ``torch.quantile`` and drags the difficulty threshold down, inflating
+    the selected set. Three pad rows at the minimum weight pull the median from
+    0.45 to 0.30, expanding selection from 4 real questions to 6 — so the
+    unfiltered call diverges from the fork while the filtered helper does not.
+    """
+    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.trainer.codapo import (
+        select_codapo_top_questions,
+        top_k_codapo_questions,
+    )
+
+    GROUP_SIZE, PERCENTILE = 4, 0.5
+    real_uids, real_weights = [], []
+    for q, w in enumerate([0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80]):
+        real_uids += [f"q{q}"] * GROUP_SIZE
+        real_weights += [w] * GROUP_SIZE
+
+    # 3 pad rows inherit a real weight; uid overwritten with the sentinel the
+    # trainer writes (singleton groups that drag the quantile down).
+    PAD = 3
+    pad_uids = [f"__pad_0_{i}__" for i in range(PAD)]
+    pad_weights = [real_weights[0]] * PAD
+
+    padded_w = torch.tensor(real_weights + pad_weights)
+    padded_idx = real_uids + pad_uids
+
+    fork = top_k_codapo_questions(torch.tensor(real_weights), list(real_uids), PERCENTILE)
+    fixed = select_codapo_top_questions(padded_w.clone(), list(padded_idx), PERCENTILE)
+    buggy = [u for u in top_k_codapo_questions(padded_w.clone(), list(padded_idx), PERCENTILE)
+             if not str(u).startswith("__pad_")]
+
+    assert frozenset(fixed) == frozenset(fork), (
+        f"pad rows leaked into selection: fixed={sorted(set(fixed))} fork={sorted(set(fork))}"
+    )
+    assert not any(str(u).startswith("__pad_") for u in fixed), (
+        f"pad sentinel must never appear in the selected set: {fixed}"
+    )
+    # Guard integrity: the unfiltered call MUST diverge from the fork, else this
+    # test would not actually exercise the bug.
+    assert frozenset(buggy) != frozenset(fork), (
+        "unfiltered selection unexpectedly matched the fork — pad skew too weak "
+        "to exercise the regression"
+    )
 
 
 if __name__ == "__main__":

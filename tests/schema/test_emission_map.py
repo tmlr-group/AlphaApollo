@@ -125,6 +125,84 @@ def test_emission_values_are_valid_types():
             assert isinstance(emitted, TrajectoryEventType), event
 
 
+# Full 43-row snapshot of the §5.7 "Emits TrajectoryEvent" column (IN-04).
+# Any silent drift in the map fails this gate before it reaches Phase 3.
+_T = TrajectoryEventType
+EXPECTED_EMISSION_MAP: dict[str, TrajectoryEventType | None] = {
+    # Session & checkpoint (6)
+    "session_open": None,
+    "session_checkpoint": None,
+    "session_before_fork": None,
+    "session_before_rollback": None,
+    "session_rollback": None,
+    "session_close": _T.SOLUTION_PACKAGED,
+    # Discovery (1)
+    "registry_discover": None,
+    # Run & schedule (3)
+    "run_start": _T.PROBLEM_UNDERSTOOD,
+    "schedule_tick": None,
+    "run_end": None,
+    # Branch (6)
+    "branch_create": _T.PROBLEM_DECOMPOSED,
+    "branch_before_step": None,
+    "branch_step_end": None,
+    "branch_fork": _T.BRANCH_FORKED,
+    "branch_prune": _T.BRANCH_PRUNED,
+    "branch_promote": None,
+    # Propose & model (6)
+    "memory_retrieve": _T.EVIDENCE_ADDED,
+    "propose_start": None,
+    "model_route": None,
+    "before_model_request": None,
+    "after_model_response": None,
+    "propose_end": _T.HYPOTHESIS_CREATED,
+    # Tool (5)
+    "tool_before": None,
+    "tool_exec_start": None,
+    "tool_exec_update": None,
+    "tool_exec_end": None,
+    "tool_result": _T.TOOL_CALLED,
+    # Verify (5)
+    "verify_start": None,
+    "before_verifier": None,
+    "verifier_result": _T.VERIFIER_PASSED,
+    "trust_promote": None,
+    "verify_end": _T.ARTIFACT_GENERATED,
+    # Revise (3)
+    "revise_start": None,
+    "revise_plan": _T.ASSUMPTION_CHANGED,
+    "revise_end": None,
+    # Budget (3)
+    "budget_charge": None,
+    "budget_threshold": None,
+    "budget_exhausted": None,
+    # Memory, steering & solution (5)
+    "memory_write": None,
+    "steer_request": None,
+    "steer_apply": _T.HUMAN_INTERVENED,
+    "solution_build": None,
+    "solution_finalize": _T.SOLUTION_PACKAGED,
+}
+
+
+def test_emission_map_full_snapshot():
+    """All 43 LIFECYCLE_EMITS_TRAJECTORY entries match the documented §5.7 table (IN-04).
+
+    Replaces the 9-row spot-check with a complete snapshot so any silent drift
+    in the map fails before Phase 3 reads it as authoritative.
+    """
+    assert len(EXPECTED_EMISSION_MAP) == EXPECTED_LIFECYCLE_COUNT
+    for event in LifecycleEvent:
+        assert event.value in EXPECTED_EMISSION_MAP, (
+            f"EXPECTED_EMISSION_MAP is missing an entry for {event!r}; add it to the snapshot"
+        )
+        expected = EXPECTED_EMISSION_MAP[event.value]
+        actual = LIFECYCLE_EMITS_TRAJECTORY[event]
+        assert actual == expected, (
+            f"Emission mismatch for {event!r}: expected {expected!r}, got {actual!r}"
+        )
+
+
 if __name__ == "__main__":
     import pytest as _pt
 
