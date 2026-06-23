@@ -155,8 +155,12 @@ tests/                                  # ~213 new cases (full suite is GPU-free
 - **XCUT-06** **No headline-metric regression — FIRST ACTIVE.** The first tracked row establishes the floor; the gate is the **statistical** non-regression check (paired test / CI on Δsolve_rate, D-18a), **not** a strict point gate.
 
 **Standard commands (each person runs these within their own area — experiments are shared, run them as needed)**
+
+> **Environment:** run every command below inside the project's provisioned Python environment — the conda/venv that has the declared deps installed (`pytest`, `omegaconf`, `openai`, `fire`, …). The bare `python` below assumes that environment is **active** (`conda activate <your-alphaapollo-env>`); a stock interpreter without the deps will fail to even import `alphaapollo` (top-level `omegaconf`) or collect `tests/execution` (`fire`). See carryovers C-01/C-03 — those are environment-provisioning preconditions, not repo defects.
+
 ```bash
-# Full GPU-free suite, run PER-DIRECTORY (the supported mode) — expect 363 passed, 8 skipped
+# Full GPU-free suite, run PER-DIRECTORY (the supported mode) — counts vary slightly by env
+# (deps like openai/fire present ⇒ a few "skip-if-missing" cases run instead of skipping)
 for d in tests/trajectory tests/session tests/reasoning tests/verifiers tests/schema; do python -m pytest "$d" -q; done
 python -m pytest tests/schema -q                                                # XCUT-03 frozen-contract drift guard
 git diff third_party/verl                                                       # XCUT-01: empty
@@ -165,16 +169,22 @@ grep -rnE 'import alphaapollo\.reasoning|from alphaapollo\.reasoning' alphaapoll
 grep -rnE '\bgold\b|\bexpected\b' alphaapollo/reasoning alphaapollo/trajectory                     # GT-isolation: only at the eval GT oracle
 ruff check alphaapollo/trajectory alphaapollo/session alphaapollo/reasoning alphaapollo/eval tests # lint gate
 ```
-TRACK-01 real headline run (coordinated by Shiyang, run jointly with Group C; needs a GPU + the `alphaapollo` env + a served `Qwen3-4B-Instruct-2507`):
+TRACK-01 real headline run (coordinated by Shiyang, run jointly with Group C; needs a GPU + the provisioned `alphaapollo` env + a served `Qwen3-4B-Instruct-2507`):
 ```bash
-# 1) serve on an IDLE GPU — native `vllm serve` (sidesteps the D-19c Ray-path prometheus_fastapi_instrumentator×starlette 500)
-CUDA_VISIBLE_DEVICES=2 /data2/chentao/envs/alphaapollo/bin/vllm serve \
-  /data0/models/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554 \
+# Set these per host (the literal values below are EXAMPLES from one operator's box — adjust to yours):
+export GPU=2                                              # an IDLE GPU id
+export VLLM_BIN="$(command -v vllm)"                      # vllm from your active alphaapollo env
+export PY="$(command -v python)"                          # python from your active alphaapollo env
+export QWEN3_4B_SNAPSHOT=/path/to/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/<hash>   # your local snapshot
+
+# 1) serve on the IDLE GPU — native `vllm serve` (sidesteps the D-19c Ray-path prometheus_fastapi_instrumentator×starlette 500)
+CUDA_VISIBLE_DEVICES="$GPU" "$VLLM_BIN" serve \
+  "$QWEN3_4B_SNAPSHOT" \
   --served-model-name Qwen/Qwen3-4B-Instruct-2507 --port 8001 --gpu-memory-utilization 0.85 --max-model-len 16384
 # 2) run — bypass the host SOCKS proxy for localhost (httpx does NOT honour curl's bypass)
 env -u ALL_PROXY -u HTTP_PROXY -u HTTPS_PROXY NO_PROXY=localhost,127.0.0.1 \
   ALPHAAPOLLO_VLLM_BASE_URL=http://localhost:8001/v1 ALPHAAPOLLO_HEADLINE_MODEL=Qwen/Qwen3-4B-Instruct-2507 \
-  /data2/chentao/envs/alphaapollo/bin/python -m pytest tests/reasoning/test_track01_real_gate.py -m real_model -x -q
+  "$PY" -m pytest tests/reasoning/test_track01_real_gate.py -m real_model -x -q
 # → appends the phase-03 row to alphaapollo/eval/HEADLINE.json (COMMIT it — the row is the XCUT-06 source of truth)
 # (the gate SKIPS CLEANLY when the endpoint is unset/unhealthy, so the GPU-free CI stays green)
 ```
@@ -320,7 +330,7 @@ Groups own three **co-equal domains** (not a heavy/light split, and no group doe
 > The 5 code-review **warnings** (WR-01 CHECKPOINTED transition guard `3b4d865`; WR-02/WR-04 single public `SOLVE_TRUST_BAR` `844a9dd`; WR-03 `_CONFIDENCE_BASE` out-of-table clamp `d5a5611`; WR-05 loud warn when `ALPHAAPOLLO_PAIRWISE_JUDGE_CMD` is set-but-unwired `1524017`) and 2 **info** items (IN-01 1-indexed judge step labels `8b80ed5`; IN-02 docstring fix `2003b79`) are also fixed — re-verify by spot-check, no red→green required. Each is owned by the module owner above (e.g. WR-01 → Tangyu/loop-status; WR-03/WR-04 → Jinbo/solution_builder + Jiaxuan/graph).
 
 **Carryovers — standing items (tracked in `STATE.md` / surfaced this phase, not introduced by the loop)**
-- **C-01** `tests/execution/test_tool_registry.py` **fails to collect** — `ModuleNotFoundError: No module named 'fire'` via the Phase-1 `alphaapollo.core.tools.core` transitive import. **Pre-existing** (the file predates Phase 2; Phase 2 never touched `tests/execution/`), but it blocks the *combined* suite collection. Fix = env dependency (`pip install fire`). — **owner Xiangyu Lu**.
+- **C-01** *(environment-provisioning precondition, not a repo defect)* `tests/execution/test_tool_registry.py` **fails to collect** — `ModuleNotFoundError: No module named 'fire'` via the Phase-1 `alphaapollo.core.tools.core` transitive import. Note `fire` is a **declared dependency** (`pyproject.toml`) imported by *production* modules (`alphaapollo/core/**`), so the missing-dep breaks production import, not just this test — the test is only the trip-wire. Satisfied by provisioning the env (`pip install fire`, or just use the provisioned `alphaapollo` env, which has it). Does **not** reproduce once the declared deps are installed. — **owner Xiangyu Lu**.
 - **C-02** **Test-isolation pollution**: `tests/trajectory/test_store_append.py::test_import_is_gpu_docker_free` can see `openai` in `sys.modules` when run **after** a reasoning gate test in one combined process; it **passes per-directory** (the supported run mode). Harden the guard to assert the *module's own* imports rather than global `sys.modules` cleanliness. — **owner Zongze Li** (the trajectory test is his).
-- **C-03** *(was Phase-1 C-01)* `tests/poc-scaffold/` fails to collect because the active `verl` resolves to an external install (`/data1/chentao/sangni/code/WorldLoop/verl`), not the repo submodule (which is untouched — `git diff` empty). Phase 2 has zero verl coupling so it is not blocked, but this **must be fixed (PYTHONPATH → submodule) before any later phase relies on the verl parity gates**. — **owner Xiangyu Lu**.
+- **C-03** *(was Phase-1 C-01; environment-provisioning precondition, not a repo defect)* `tests/poc-scaffold/` fails to collect on a host where the active `verl` resolves to an **external install** (e.g. some operators have a `WorldLoop/verl` on `PYTHONPATH`) instead of the repo submodule (which is untouched — `git diff third_party/verl` empty). In a correctly provisioned env `verl` already resolves to `third_party/verl/verl` and the scaffold collects/passes. Phase 2 has zero verl coupling so it is not blocked, but each host **must ensure `verl` resolves to the submodule before any later phase relies on the verl parity gates**. — **owner Xiangyu Lu**.
 - **C-04** *(operator precondition, recorded — not a code task)* the **D-19c** vLLM-HTTP-500 (`prometheus_fastapi_instrumentator × starlette`) only affects the **Ray-Serve** path (`ray_serve_llm.py`, `log_engine_metrics=True`); **native `vllm serve` sidesteps it entirely**, which is the supported way to serve the TRACK-01 endpoint. The host SOCKS proxy must be bypassed for `localhost` (`NO_PROXY=localhost,127.0.0.1`). — recorded by the coordination layer for whoever runs SC5.

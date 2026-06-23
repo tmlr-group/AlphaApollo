@@ -78,6 +78,16 @@ def test_next_node_returns_none_when_unset() -> None:
     assert next_node(graph, branch) is None
 
 
+def test_next_node_raises_on_dangling_expected_next() -> None:
+    # A non-null expected_next naming no node in the graph is a broken invariant
+    # and must fail loud — NOT degrade to a silent None (guards against a
+    # regression that turns the raise into `return None`).
+    graph = ProgramGraph(nodes=[ProgramNode(id="n0", type="propose")], entry_node_id="n0")
+    branch = make_branch(expected_next="does-not-exist")
+    with pytest.raises(ProgramGraphError):
+        next_node(graph, branch)
+
+
 # ---------------------------------------------------------------------------
 # fork
 # ---------------------------------------------------------------------------
@@ -101,6 +111,23 @@ def test_fork_copies_state_not_aliased() -> None:
     child.cost_so_far.tokens += 100
     assert [r.id for r in parent.artifact_deps] == ["a0"]
     assert parent.cost_so_far.tokens == 0
+
+
+def test_fork_resets_trust_to_zero() -> None:
+    # A fresh fork must earn its OWN trust: it must NOT inherit the parent's
+    # trust_level, or a child could shortcut to VERIFIED without re-verification.
+    parent = make_branch(branch_id="p", trust_level=2)
+    child = fork(parent, branch_id="c")
+    assert child.trust_level == 0
+    # And therefore the child cannot be marked VERIFIED until it re-earns trust.
+    with pytest.raises(ProgramGraphError):
+        transition(child, BranchStatus.VERIFIED)
+
+
+def test_fork_rejects_empty_branch_id() -> None:
+    parent = make_branch(branch_id="p")
+    with pytest.raises(ProgramGraphError):
+        fork(parent, branch_id="")
 
 
 # ---------------------------------------------------------------------------
@@ -128,12 +155,29 @@ def test_transition_active_to_failed_and_pruned() -> None:
 
 
 def test_transition_out_of_terminal_status_fails_loud() -> None:
+    # Each move below targets a status the trust gate would NOT block on its own,
+    # so the raise can only come from the terminal guard (not masked by the
+    # trust_level < bar check — that masking was the original test's blind spot).
     verified = make_branch(trust_level=2, status=BranchStatus.VERIFIED)
     with pytest.raises(ProgramGraphError):
         transition(verified, BranchStatus.ACTIVE)
+    # FAILED -> PRUNED: PRUNED is not trust-gated, so only the terminal guard
+    # can raise here (FAILED -> VERIFIED would have passed even without the
+    # terminal guard, since trust 0 < bar trips the trust gate anyway).
     failed = make_branch(status=BranchStatus.FAILED)
     with pytest.raises(ProgramGraphError):
-        transition(failed, BranchStatus.VERIFIED)
+        transition(failed, BranchStatus.PRUNED)
+    # PRUNED is terminal too — no move out of it (incl. to ACTIVE, untrust-gated).
+    pruned = make_branch(status=BranchStatus.PRUNED)
+    with pytest.raises(ProgramGraphError):
+        transition(pruned, BranchStatus.ACTIVE)
+
+
+def test_transition_active_to_active_is_illegal() -> None:
+    # ACTIVE is not a legal target FROM ACTIVE — a no-op self-transition must
+    # fail loud rather than silently return an unchanged branch.
+    with pytest.raises(ProgramGraphError):
+        transition(make_branch(), BranchStatus.ACTIVE)
 
 
 def test_transition_is_functional_does_not_mutate_input() -> None:
