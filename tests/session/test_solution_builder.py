@@ -110,6 +110,30 @@ def test_fp_risk_picked_from_top_trust_passing_layer() -> None:
     assert pkg.confidence == pytest.approx(_CONFIDENCE_BASE[2] * (1 - 0.1))
 
 
+def test_fp_risk_is_max_among_same_top_trust_ties() -> None:
+    """Among PASS results AT THE SAME top trust level, fp_risk is the MAX (the
+    conservative, lowest-confidence pick) — not the min/first.
+
+    Guards SESSION-04 / D-13. The cross-trust case above only proves build() looks
+    at the top trust level; this pins the same-trust tie-break, so a future change
+    of ``max(...)`` to ``min(...)`` / first-wins fails here (red) instead of
+    silently inflating confidence.
+    """
+    builder = SolutionPackageBuilder()
+    results = [
+        make_verifier_result(
+            verdict=Verdict.PASS, trust_level=2, fp_risk=0.1, layer=VerifierLayer.EXECUTABLE
+        ),
+        make_verifier_result(
+            verdict=Verdict.PASS, trust_level=2, fp_risk=0.6, layer=VerifierLayer.EXECUTABLE
+        ),
+    ]
+    pkg = _build(builder, results)
+    assert pkg.trust_level == 2
+    # conservative tie-break: uses the MAX fp_risk (0.6), not 0.1 → lower confidence.
+    assert pkg.confidence == pytest.approx(_CONFIDENCE_BASE[2] * (1 - 0.6))
+
+
 def test_metadata_is_carried_through() -> None:
     builder = SolutionPackageBuilder()
     results = [make_verifier_result(verdict=Verdict.PASS, trust_level=2, layer=VerifierLayer.EXECUTABLE)]
