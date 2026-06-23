@@ -112,6 +112,42 @@ def _first_failure_details(report: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _canonical_pytest_report(report: dict[str, Any]) -> dict[str, Any]:
+    """Project a pytest report onto the STABLE, replay-invariant evidence subset.
+
+    The ``--json-report`` path returns the FULL ``pytest-json-report`` payload, which
+    carries volatile runtime metadata (``created`` / ``duration``, an absolute
+    ``root``, an ``environment`` block, per-phase ``setup``/``call``/``teardown``
+    durations). Those fields break byte-identical witness replay (VERIFY-06 stable
+    hash / threat T-02-20): two logically identical passes would otherwise hash to
+    different sha256s. Reduce the report to exactly the same shape the stdlib
+    ``--junitxml`` fallback already emits — ``{"tests": [{"nodeid", "outcome",
+    "call": {"crash": {...}}}], "exitcode"}`` with messages stripped of
+    abspaths/timestamps — so BOTH runner paths yield identical, environment-
+    independent evidence (the ``PytestRunner`` stable-subset contract). The
+    ``ExecutableVerifier`` reads only ``outcome`` / ``exitcode`` / ``call.crash`` so
+    the verdict is unchanged; only the volatile metadata is dropped.
+    """
+    tests: list[dict[str, Any]] = []
+    for test in report.get("tests", []) or []:
+        nodeid = test.get("nodeid", "")
+        outcome = test.get("outcome", "")
+        if outcome == "passed":
+            tests.append({"nodeid": nodeid, "outcome": "passed"})
+            continue
+        call = test.get("call", {}) or {}
+        crash = call.get("crash", {}) or {}
+        tests.append({
+            "nodeid": nodeid,
+            "outcome": outcome,
+            "call": {"crash": {
+                "message": _strip_volatile(str(crash.get("message", ""))),
+                "lineno": crash.get("lineno"),
+            }},
+        })
+    return {"tests": tests, "exitcode": report.get("exitcode", 0)}
+
+
 # ===========================================================================
 # ExecutableVerifier (VERIFY-03)
 # ===========================================================================
@@ -309,11 +345,15 @@ def is_aime_answer_problem(spec: ProblemSpec) -> bool:
 class SubprocessPytestRunner:
     """Production ``PytestRunner``: runs pytest in a subprocess and parses a report.
 
-    Prefers ``pytest --json-report`` (clean dict). When ``pytest-json-report`` is not
-    installed it falls back to the stdlib ``--junitxml`` + ``xml.etree`` parse — both
-    paths yield the same stable ``{"tests": [{"nodeid", "outcome", "call": {...}}]}``
-    shape the ``ExecutableVerifier`` consumes, so no package install is required
-    (RESEARCH A5 fallback). The pytest process is launched through the hardened
+    Prefers ``pytest --json-report``. When ``pytest-json-report`` is not installed it
+    falls back to the stdlib ``--junitxml`` + ``xml.etree`` parse. Both paths return
+    the SAME stable ``{"tests": [{"nodeid", "outcome", "call": {...}}], "exitcode"}``
+    shape the ``ExecutableVerifier`` consumes — the json-report payload is projected
+    through ``_canonical_pytest_report`` to drop volatile runtime metadata
+    (``duration`` / ``created`` / abspaths / ``environment``), so the report (and the
+    witness hash derived from it) is replay-invariant regardless of whether
+    ``pytest-json-report`` is installed (VERIFY-06 / T-02-20). No package install is
+    required (RESEARCH A5 fallback). The pytest process is launched through the hardened
     ``SandboxManager`` local backend, inheriting its clean env + rlimit + fresh cwd
     + timeout boundary (threat T-02-16).
     """
@@ -363,6 +403,10 @@ class SubprocessPytestRunner:
                     return raw
                 except json.JSONDecodeError:
                     return _runner_error_report(record)
+                # Project the full pytest-json-report payload onto the stable subset
+                # so the witness hash is replay-invariant (VERIFY-06 / T-02-20) and
+                # both runner paths return the same shape.
+                return _canonical_pytest_report(raw)
 
             # stdlib fallback: --junitxml parsed into the same stable shape.
             xml_path = workdir / "report.xml"

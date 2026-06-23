@@ -291,6 +291,7 @@ class DockerBackend:
         instance_id: str | None = None,
         workdir: str = "/",
         tool_id: str = "docker",
+        network_mode: str | None = None,
     ) -> None:
         if not image:
             raise ValueError("DockerBackend requires a non-empty image name")
@@ -300,8 +301,13 @@ class DockerBackend:
 
         self._instance_id = instance_id or uuid.uuid4().hex[:12]
         self._tool_id = tool_id
+        # #6: thread the Docker network policy through to the container runtime.
+        self._network_mode = network_mode
         self._env = CLISandboxEnv(
-            image_name=image, instance_id=self._instance_id, workdir=workdir
+            image_name=image,
+            instance_id=self._instance_id,
+            workdir=workdir,
+            network_mode=network_mode,
         )
         self._released = False
         logger.debug(
@@ -336,6 +342,15 @@ class DockerBackend:
 # ---------------------------------------------------------------------------
 # SandboxManager (D-01 — acquire/exec/release facade)
 # ---------------------------------------------------------------------------
+def _network_mode(network: bool | None) -> str | None:
+    """Map a ``required_sandbox.network`` policy to a Docker ``network_mode``.
+
+    ``False`` (the tools.yaml policy for the trust-bearing sandboxes) -> ``"none"``
+    (no container network); ``True``/``None`` -> ``None`` (Docker's default bridge).
+    """
+    return "none" if network is False else None
+
+
 class SandboxManager:
     """Dispatch a sandbox *kind* to a concrete backend (D-01).
 
@@ -344,11 +359,16 @@ class SandboxManager:
     Each ``acquire`` returns an isolated backend; the caller ``release()``s it.
     """
 
-    def acquire(self, kind: str, **kwargs: Any) -> Backend:
+    def acquire(self, kind: str, *, network: bool | None = None, **kwargs: Any) -> Backend:
         """Acquire an isolated backend for ``kind``.
 
         Args:
             kind: ``"python"`` (local) or ``"cli"``/``"lean"``/``"swe"`` (Docker).
+            network: the sandbox network policy from the tool config's
+                ``required_sandbox.network`` (``tools.yaml``). ``False`` disables the
+                container network (``network_mode="none"``); ``None`` falls back to the
+                per-kind default (lean is no-network — tools.yaml declares
+                ``network: false``). An explicit ``network_mode`` kwarg still wins.
             **kwargs: backend-specific options — ``timeout``/``cpu_seconds``/… for
                 local; ``image``/``instance_id``/``workdir`` for Docker.
 
@@ -362,6 +382,16 @@ class SandboxManager:
             if image is None:
                 # Sensible per-kind default images; Lean uses the pinned image.
                 image = "alphaapollo-lean:v4.24.0" if kind == "lean" else "ubuntu:22.04"
+            # #6: honor the network policy declared in tools.yaml
+            # (``required_sandbox.network``) — threaded here, then to DockerBackend and
+            # CLISandboxEnv -> ``docker run``. ``network=False`` disables the network;
+            # the Lean sandbox defaults to no-network (tools.yaml ``network: false``;
+            # the formal compile needs no egress — threat T-02-21). An explicit
+            # ``network_mode`` kwarg overrides.
+            policy = network if network is not None else (False if kind == "lean" else None)
+            mode = _network_mode(policy)
+            if mode is not None:
+                kwargs.setdefault("network_mode", mode)
             return DockerBackend(image=image, tool_id=kind, **kwargs)
         raise ValueError(
             "Unknown sandbox kind %r (expected one of %s)"

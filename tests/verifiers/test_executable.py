@@ -20,6 +20,7 @@ from alphaapollo.verifiers.executable import (
     AnswerChecker,
     ExecutableVerifier,
     SubprocessPytestRunner,
+    _canonical_pytest_report,
     is_aime_answer_problem,
 )
 
@@ -112,6 +113,69 @@ def test_details_are_deterministic_across_two_runs() -> None:
     first = verifier.verify({"code": "x", "test": "y"}, _code_spec()).details
     second = verifier.verify({"code": "x", "test": "y"}, _code_spec()).details
     assert first == second
+
+
+# ===========================================================================
+# Report canonicalization (VERIFY-06 / T-02-20 — replay-stable witness evidence)
+# ===========================================================================
+def _full_json_report(*, duration: float, root: str) -> dict:
+    """A full pytest-json-report-shaped payload: stable evidence + volatile metadata."""
+    return {
+        "created": 1_700_000_000.0 + duration,
+        "duration": duration,
+        "root": root,
+        "environment": {"Python": "3.11.0", "Platform": root},
+        "exitcode": 0,
+        "summary": {"passed": 1, "total": 1},
+        "tests": [{
+            "nodeid": "test_solution.py::test_ok",
+            "lineno": 1,
+            "outcome": "passed",
+            "keywords": ["test_ok"],
+            "setup": {"duration": duration, "outcome": "passed"},
+            "call": {"duration": duration, "outcome": "passed"},
+            "teardown": {"duration": duration, "outcome": "passed"},
+        }],
+    }
+
+
+def test_canonical_report_drops_volatile_metadata() -> None:
+    """The stable subset keeps only nodeid/outcome/exitcode — no duration/paths/env."""
+    canon = _canonical_pytest_report(_full_json_report(duration=0.123, root="/tmp/pytest-abc"))
+    assert canon == {
+        "tests": [{"nodeid": "test_solution.py::test_ok", "outcome": "passed"}],
+        "exitcode": 0,
+    }
+    assert "duration" not in canon and "created" not in canon
+    assert "root" not in canon and "environment" not in canon
+
+
+def test_canonical_report_is_invariant_to_runtime_metadata() -> None:
+    """Same logical result + different duration/abspath → byte-identical canonical report."""
+    a = _canonical_pytest_report(_full_json_report(duration=0.123, root="/tmp/pytest-abc123"))
+    b = _canonical_pytest_report(_full_json_report(duration=0.999, root="/tmp/pytest-def456"))
+    assert a == b
+
+
+def test_canonical_report_preserves_failure_evidence_stably() -> None:
+    """A failed test keeps nodeid/outcome + crash, with abspaths/timestamps stripped."""
+    canon = _canonical_pytest_report({
+        "duration": 0.5,
+        "exitcode": 1,
+        "tests": [{
+            "nodeid": "test_solution.py::test_x",
+            "outcome": "failed",
+            "call": {"duration": 0.5, "crash": {
+                "message": "AssertionError at /tmp/pytest-of-x/test_solution.py 12:34:56",
+                "lineno": 7,
+            }},
+        }],
+    })
+    crash = canon["tests"][0]["call"]["crash"]
+    assert canon["exitcode"] == 1
+    assert canon["tests"][0]["outcome"] == "failed"
+    assert "/tmp/pytest-of-x/" not in crash["message"] and "12:34:56" not in crash["message"]
+    assert crash["lineno"] == 7
 
 
 def test_formal_domain_abstains_as_inconclusive() -> None:
@@ -282,6 +346,29 @@ def test_subprocess_runner_nonterminating_candidate_times_out_to_fail() -> None:
     result = ExecutableVerifier(runner).verify({"code": code, "test": test}, _code_spec())
     assert result.verdict is Verdict.FAIL
     assert "timed out" in result.details.get("message", "")
+
+
+@pytest.mark.skipif(
+    not SubprocessPytestRunner._has_json_report(),
+    reason="pytest-json-report not installed — json-report path unavailable",
+)
+def test_subprocess_runner_json_report_path_strips_volatile_metadata() -> None:
+    """When ``pytest-json-report`` IS installed, the json-report path must return the
+    same stable subset the junitxml path emits — no volatile ``duration`` / ``created``
+    / ``root`` / ``environment`` fields leak through to the witness (VERIFY-06 /
+    T-02-20). This is the real-plugin counterpart to the ``_canonical_pytest_report``
+    unit tests, exercising the full subprocess → json-report → projection chain.
+    """
+    runner = SubprocessPytestRunner(timeout=30)
+    code = "def add(a, b):\n    return a + b\n"
+    test = "from solution import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+    report = runner(code, test)
+    assert set(report) == {"tests", "exitcode"}
+    assert report["exitcode"] == 0
+    assert report["tests"][0]["outcome"] == "passed"
+    # No volatile runtime metadata anywhere in the returned report.
+    assert not ({"duration", "created", "root", "environment", "summary"} & set(report))
+    assert set(report["tests"][0]) <= {"nodeid", "outcome", "call"}
 
 
 # ---------------------------------------------------------------------------

@@ -25,6 +25,7 @@ import pytest
 from alphaapollo.execution.artifact_store import ArtifactStore
 from alphaapollo.schema.enums import Domain, Verdict, VerifierLayer
 from alphaapollo.schema.models import ProblemSpec
+from alphaapollo.verifiers.executable import _canonical_pytest_report
 from alphaapollo.verifiers.formal import FormalVerifier
 from alphaapollo.verifiers.fp_risk import WitnessWriter, false_positive_risk
 from tests.verifiers.conftest import FakeLeanRunner
@@ -46,12 +47,14 @@ def test_formal_pass_floor_is_zero() -> None:
 
 
 def test_executable_pass_floor_is_low() -> None:
-    risk = false_positive_risk(VerifierLayer.EXECUTABLE, Verdict.PASS)
-    assert 0.0 <= risk <= 0.05
+    # Pin the exact contract floor (D-08: EXECUTABLE pass = 0.02), not just a bound:
+    # a drift (e.g. 0.02 -> 0.04) must fail the test.
+    assert false_positive_risk(VerifierLayer.EXECUTABLE, Verdict.PASS) == 0.02
 
 
 def test_weak_pass_floor_is_high() -> None:
-    assert false_positive_risk(VerifierLayer.WEAK, Verdict.PASS) > 0.5
+    # Pin the exact contract floor (D-08: WEAK pass = 0.8, advisory-only / high risk).
+    assert false_positive_risk(VerifierLayer.WEAK, Verdict.PASS) == 0.8
 
 
 def test_fail_floors_are_low_for_deterministic_layers() -> None:
@@ -95,7 +98,9 @@ def test_risk_is_clamped_to_one() -> None:
         Verdict.PASS,
         ["flaky_test", "timeout", "low_coverage", "answer_extracted_not_executed"],
     )
-    assert risk <= 1.0
+    # The clamp must actually engage: unclamped this is 0.8 + 0.15+0.10+0.05+0.10 = 1.2.
+    # Assert == 1.0 (not just <= 1.0) so a broken clamp can't pass silently.
+    assert risk == 1.0
 
 
 def test_unknown_signal_is_ignored() -> None:
@@ -152,6 +157,21 @@ def test_executable_witness_round_trips(tmp_path: pathlib.Path) -> None:
     assert payload["report"]["exitcode"] == 0
 
 
+def test_executable_witness_hash_is_stable_across_writes(tmp_path: pathlib.Path) -> None:
+    """Same evidence → same sha256 for the executable witness too (T-02-20).
+
+    The executable payload embeds a nested ``report`` dict, where canonical
+    (sorted-key) serialization matters most — guard it explicitly, not just the
+    formal witness.
+    """
+    store = ArtifactStore(tmp_path / "store")
+    writer = WitnessWriter(store)
+    report = {"tests": [{"nodeid": "t::ok", "outcome": "passed"}], "exitcode": 0}
+    ref1 = writer.write_executable_witness(code="c", test="t", report=report)
+    ref2 = writer.write_executable_witness(code="c", test="t", report=report)
+    assert ref1.hash == ref2.hash
+
+
 def test_weak_witness_round_trips(tmp_path: pathlib.Path) -> None:
     store = ArtifactStore(tmp_path / "store")
     writer = WitnessWriter(store)
@@ -159,6 +179,47 @@ def test_weak_witness_round_trips(tmp_path: pathlib.Path) -> None:
     payload = json.loads(store.get(ref).decode("utf-8"))
     assert payload["kind"] == "weak_witness"
     assert payload["score"] == 0.91
+
+
+def test_weak_witness_hash_is_stable_across_writes(tmp_path: pathlib.Path) -> None:
+    """Same evidence → same sha256 for the weak witness too (T-02-20)."""
+    store = ArtifactStore(tmp_path / "store")
+    writer = WitnessWriter(store)
+    ref1 = writer.write_weak_witness(prompt="q", completion="a", score=0.91)
+    ref2 = writer.write_weak_witness(prompt="q", completion="a", score=0.91)
+    assert ref1.hash == ref2.hash
+
+
+def test_executable_witness_hash_is_stable_across_runtime_metadata(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Two runs with the same logical test result but different runtime metadata
+    (``duration`` / tmp paths) produce the SAME executable witness hash (VERIFY-06 /
+    T-02-20). The producer (``SubprocessPytestRunner``) projects the full
+    pytest-json-report through ``_canonical_pytest_report`` before it reaches the
+    witness writer, so the volatile fields never enter the hashed bytes.
+    """
+    store = ArtifactStore(tmp_path / "store")
+    writer = WitnessWriter(store)
+
+    report1 = _canonical_pytest_report({
+        "tests": [{"nodeid": "t::ok", "outcome": "passed"}],
+        "exitcode": 0,
+        "duration": 0.123,
+        "root": "/tmp/pytest-abc123",
+        "environment": {"Python": "3.11.0"},
+    })
+    report2 = _canonical_pytest_report({
+        "tests": [{"nodeid": "t::ok", "outcome": "passed"}],
+        "exitcode": 0,
+        "duration": 0.999,
+        "root": "/tmp/pytest-def456",
+        "environment": {"Python": "3.11.7"},
+    })
+
+    ref1 = writer.write_executable_witness(code="c", test="t", report=report1)
+    ref2 = writer.write_executable_witness(code="c", test="t", report=report2)
+    assert ref1.hash == ref2.hash
 
 
 # ===========================================================================
@@ -192,8 +253,14 @@ def test_formal_fail_writes_no_witness(tmp_path: pathlib.Path) -> None:
 
 
 def test_formal_pass_without_writer_has_no_witness() -> None:
-    """A pass still emits a correct result when no writer is wired (witness optional)."""
-    result = FormalVerifier(FakeLeanRunner(exit_code=0)).verify("p", _formal_spec())
+    """A pass still emits a correct result when no writer is wired (witness optional).
+
+    Candidate matches the spec's statement (``: 1 = 1``) so it clears the #1
+    statement-preservation gate and reaches the clean-compile PASS.
+    """
+    result = FormalVerifier(FakeLeanRunner(exit_code=0)).verify(
+        "theorem t : 1 = 1 := by rfl", _formal_spec()
+    )
     assert result.verdict is Verdict.PASS
     assert result.witness is None
 
