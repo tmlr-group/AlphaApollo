@@ -351,5 +351,114 @@ def test_docker_fs_diff_reports_created_file() -> None:
         backend.release()
 
 
+# ---------------------------------------------------------------------------
+# #6 — Docker no-network policy is THREADED to the runtime (Docker-free unit tests)
+# ---------------------------------------------------------------------------
+def test_lean_sandbox_defaults_to_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``acquire("lean")`` must construct the backend with ``network_mode="none"``.
+
+    RED before the fix: SandboxManager set no network policy, so the Lean container
+    inherited Docker's default bridge network despite the ``--network=none`` docs.
+    GREEN after: the lean kind defaults ``network_mode="none"``.
+    """
+    import alphaapollo.execution.sandbox_manager as sm
+
+    captured: dict = {}
+
+    def _fake_backend(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(sm, "DockerBackend", _fake_backend)
+    sm.SandboxManager().acquire("lean")
+    assert captured.get("network_mode") == "none"
+
+
+def test_explicit_network_mode_overrides_lean_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An explicit ``network_mode`` kwarg overrides the lean no-network default."""
+    import alphaapollo.execution.sandbox_manager as sm
+
+    captured: dict = {}
+    monkeypatch.setattr(sm, "DockerBackend", lambda **kw: captured.update(kw) or object())
+    sm.SandboxManager().acquire("lean", network_mode="bridge")
+    assert captured.get("network_mode") == "bridge"
+
+
+def test_cli_sandbox_env_threads_network_mode_to_docker_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``CLISandboxEnv(network_mode="none")`` must reach ``containers.run`` as a kwarg.
+
+    RED before the fix: ``CLISandboxEnv`` took no ``network_mode`` and ``containers.run``
+    was called without it (network never disabled). GREEN after: the policy is passed
+    through to the Docker runtime call. Mocks the docker client — no daemon needed.
+
+    Import-gated on ``fire``: the sandbox package ``__init__`` transitively imports
+    ``env_manager`` which requires ``fire`` (carryover C-01). Where ``fire`` is absent
+    this skips; where present (CI / A800) it runs.
+    """
+    pytest.importorskip("fire")
+    import alphaapollo.core.environments.sandbox.cli_sandbox_env as cse
+
+    captured: dict = {}
+
+    class _FakeContainers:
+        def get(self, name):  # noqa: ANN001, ANN201
+            raise cse.docker.errors.NotFound("no such container")
+
+        def run(self, **kwargs):  # noqa: ANN003, ANN201
+            captured.update(kwargs)
+            return object()
+
+    class _FakeClient:
+        containers = _FakeContainers()
+
+    monkeypatch.setattr(cse.docker, "from_env", lambda: _FakeClient())
+    cse.CLISandboxEnv(image_name="alphaapollo-lean:v4.24.0", instance_id="net6", network_mode="none")
+    assert captured.get("network_mode") == "none"
+
+
+def test_network_policy_false_disables_container_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``network=False`` policy (from ``required_sandbox.network``) → ``network_mode="none"``;
+    ``network=True`` leaves Docker's default."""
+    import alphaapollo.execution.sandbox_manager as sm
+
+    captured: dict = {}
+    monkeypatch.setattr(sm, "DockerBackend", lambda **kw: captured.update(kw) or object())
+
+    sm.SandboxManager().acquire("cli", network=False)
+    assert captured.get("network_mode") == "none"
+
+    captured.clear()
+    sm.SandboxManager().acquire("cli", network=True)
+    assert "network_mode" not in captured
+
+
+def test_tools_yaml_lean_sandbox_declares_no_network() -> None:
+    """The enforcement is driven by the config: ``tools.yaml`` declares the lean4
+    sandbox ``network: false``, which maps to a no-network ``network_mode``."""
+    import pathlib
+
+    import alphaapollo.execution as execpkg
+    from alphaapollo.execution.sandbox_manager import _network_mode
+
+    yaml = pytest.importorskip("yaml")
+    cfg = yaml.safe_load(
+        (pathlib.Path(execpkg.__file__).parent / "configs" / "tools.yaml").read_text()
+    )
+
+    def _walk(node):
+        if isinstance(node, dict):
+            if node.get("id") == "lean4":
+                yield node
+            for v in node.values():
+                yield from _walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                yield from _walk(v)
+
+    lean = next(_walk(cfg))
+    assert lean["required_sandbox"]["network"] is False
+    assert _network_mode(lean["required_sandbox"]["network"]) == "none"
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-x", "-q"]))
