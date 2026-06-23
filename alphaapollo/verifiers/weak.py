@@ -148,7 +148,7 @@ class WeakVerifier:
                 # Defensive parse (D-19a): a non-dict verdict (e.g. a stray
                 # <think>-polluted string) is not actionable → INCONCLUSIVE.
                 raise TypeError(
-                    "judge returned a non-dict verdict: %r" % type(verdict).__name__
+                    f"judge returned a non-dict verdict: {type(verdict).__name__!r}"
                 )
         except Exception as exc:  # noqa: BLE001 — never-raise boundary (VERIFY-04/T-02-13)
             # A judge call failure (GPU/Ray error, malformed / non-dict verdict, an
