@@ -9,7 +9,7 @@ python3 -m alphaapollo.data_preprocess.prepare_sft_tool \
     --data_source $data_source
 
 torchrun --standalone --nnodes=1 --nproc_per_node=$nproc_per_node \
-     -m alphaapollo.trainer.main_sft \
+     -m alphaapollo.learning.off_policy.main_off_policy \
     data.train_files=$HOME/data/$data_source/train.parquet \
     data.val_files=$HOME/data/$data_source/test.parquet \
     data.messages_key=messages \

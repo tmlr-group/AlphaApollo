@@ -76,7 +76,7 @@ export NO_PROXY=localhost,127.0.0.1
 # Thin live smoke — one training step, val_before_train so _validate() fires
 # at step 0 before any weight update.
 # ---------------------------------------------------------------------------
-python3 -m alphaapollo.trainer.main_ppo \
+python3 -m alphaapollo.learning.on_policy.main_on_policy \
     trainer.total_training_steps=1 \
     trainer.val_before_train=true \
     trainer.save_freq=-1 \

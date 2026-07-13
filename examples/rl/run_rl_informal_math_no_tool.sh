@@ -34,7 +34,7 @@ python3 -m alphaapollo.data_preprocess.prepare_rl_validation_data \
     --data_source $test_data_source \
     --splits test
 
-python3 -m alphaapollo.trainer.main_ppo \
+python3 -m alphaapollo.learning.on_policy.main_on_policy \
     algorithm.adv_estimator=grpo \
     data.train_files=$HOME/data/$data_source/train.parquet \
     data.val_files=$HOME/data/$test_data_source/test.parquet \

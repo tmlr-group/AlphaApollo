@@ -91,7 +91,7 @@ else
     echo "[codapo-example] AA_VAL_FILES overridden; skipping prepare_merged_validation_data" >&2
 fi
 
-"${PYBIN}" -m alphaapollo.trainer.main_ppo \
+"${PYBIN}" -m alphaapollo.learning.on_policy.main_on_policy \
     --config-name ppo_trainer_informal_math_codapo \
     algorithm.adv_estimator=codapo \
     alphaapollo.codapo.percentile=0.75 \

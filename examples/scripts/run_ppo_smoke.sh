@@ -109,7 +109,7 @@ fi
 # 4. Launch the PARENT verl-native trainer
 #    NOT the AlphaApollo task_runner or subclass trainer entry (D-01: parent fit() this phase)
 # ---------------------------------------------------------------------------
-CONFIG_PATH="${REPO_ROOT}/alphaapollo/trainer/configs"
+CONFIG_PATH="${REPO_ROOT}/alphaapollo/learning/on_policy/configs"
 
 echo "[smoke] Launching verl.trainer.main_ppo with smoke config..."
 echo "[smoke] Log: ${LOG_FILE}"

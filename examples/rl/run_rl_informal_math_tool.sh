@@ -1,7 +1,7 @@
 # Tool-enabled informal_math RL run — mirror of run_rl_informal_math_no_tool.sh,
 # differing ONLY by env.informal_math_training.enable_python_code=true (python_code
 # tool active) and a distinct experiment_name/ckpt dir. Migrated to ride the SAME
-# AlphaApollo seam (alphaapollo.trainer.main_ppo) as the no-tool run (Plan 07-03
+# AlphaApollo seam (alphaapollo.learning.on_policy.main_on_policy) as the no-tool run (Plan 07-03
 # tool-run structural check). Pre-migration this script used verl.trainer.main_ppo
 # (upstream entry), VLLM_ATTENTION_BACKEND=XFORMERS (dropped in vLLM 0.12), the wrong
 # env.informal_math.* namespace, an undefined num_cpus_per_env_worker, and the
@@ -38,7 +38,7 @@ python3 -m alphaapollo.data_preprocess.prepare_rl_validation_data \
     --data_source $test_data_source \
     --splits test
 
-python3 -m alphaapollo.trainer.main_ppo \
+python3 -m alphaapollo.learning.on_policy.main_on_policy \
     algorithm.adv_estimator=grpo \
     data.train_files=$HOME/data/$data_source/train.parquet \
     data.val_files=$HOME/data/$test_data_source/test.parquet \

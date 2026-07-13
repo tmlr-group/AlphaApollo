@@ -24,7 +24,7 @@ export HF_DATASETS_CACHE="$HOME/.cache/datasets"
 
 PYBIN="${AA_PYTHON:-/data1/xiao/envs/miniconda3/envs/verl/bin/python}"
 
-"${PYBIN}" -m alphaapollo.trainer.main_ppo \
+"${PYBIN}" -m alphaapollo.learning.on_policy.main_on_policy \
     --config-name ppo_trainer_informal_math \
     algorithm.adv_estimator=grpo \
     algorithm.filter_groups.enable=true \
