@@ -45,7 +45,7 @@ class AlphaApolloTaskRunner(TaskRunner):
         # Registers @register_adv_est("codapo") as an import side-effect.
         # Must run BEFORE AlphaApolloRayPPOTrainer is instantiated/fit() resolves
         # adv_estimator, so the "codapo" registry entry exists when needed.
-        import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
+        import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
 
         # --- Reuse parent worker registration (actor/critic/ref — do not copy verl run() body) ---
         actor_rollout_cls, ray_worker_group_cls = self.add_actor_rollout_worker(config)
@@ -125,7 +125,7 @@ class AlphaApolloTaskRunner(TaskRunner):
         # --- AlphaApollo injection: envs + traj_collector ---
         from alphaapollo.core.environments import make_envs
         from alphaapollo.core.generation.multi_turn_rollout import TrajectoryCollector
-        from alphaapollo.trainer.trainer import AlphaApolloRayPPOTrainer
+        from alphaapollo.learning.on_policy.trainer import AlphaApolloRayPPOTrainer
 
         envs, val_envs = make_envs(config)
         traj_collector = TrajectoryCollector(config=config, tokenizer=tokenizer, processor=processor)

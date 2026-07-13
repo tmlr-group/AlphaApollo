@@ -6,7 +6,7 @@ preprocess:
 
 runner:
   launcher: python
-  module: alphaapollo.trainer.main_ppo
+  module: alphaapollo.learning.on_policy.main_on_policy
   overrides:
     - algorithm.adv_estimator=grpo
     - data.train_files=${preprocess.0.args.local_dir}/${preprocess.0.args.data_source}/train.parquet

@@ -41,7 +41,7 @@ def compute_episode_metrics(batch: DataProto) -> dict[str, Any]:
 
     CoDaPO: when ``codapo_weights`` is present in ``batch.batch`` (written by the
     registered ``codapo`` advantage estimator's side-channel — see
-    ``alphaapollo.trainer.codapo.compute_codapo_advantage_v3``), also emits
+    ``alphaapollo.learning.on_policy.algorithms.codapo.compute_codapo_advantage_v3``), also emits
     ``episode/codapo_weight_mean`` — a non-trivial mean (i.e. not constantly equal to
     ``weight_offset``) is the metrics-observable proof that confidence x difficulty
     reweighting varied across questions. Absent-safe: non-codapo runs never carry

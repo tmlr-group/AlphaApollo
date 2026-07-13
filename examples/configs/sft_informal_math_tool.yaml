@@ -6,7 +6,7 @@ preprocess:
 
 runner:
   launcher: torchrun
-  module: alphaapollo.trainer.main_sft
+  module: alphaapollo.learning.off_policy.main_off_policy
   torchrun:
     standalone: true
     nnodes: 1

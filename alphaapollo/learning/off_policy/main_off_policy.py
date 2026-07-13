@@ -18,7 +18,7 @@ Thin hydra @main entry that calls verl-native run_sft — pure passthrough, no S
 subclass.  All heavy imports (verl run_sft) live inside main_entry() to keep the module
 import-safe for --cfg job introspection and unit tests.
 
-The config is loaded from alphaapollo/trainer/configs/sft_trainer_informal_math.yaml which
+The config is loaded from alphaapollo/learning/off_policy/configs/sft_trainer_informal_math.yaml which
 inherits verl's sft_trainer_engine via hydra.searchpath overlay (mirrors ppo_trainer_informal_math).
 
 Note: run_sft calls initialize_global_process_group() so real training must be launched
@@ -26,11 +26,11 @@ under torchrun (the SFT launcher YAMLs already set launcher: torchrun).
 
 Usage:
     # GPU-free config resolve gate:
-    python -m alphaapollo.trainer.main_sft --cfg job
+    python -m alphaapollo.learning.off_policy.main_off_policy --cfg job
 
     # Real SFT training launch (GPU required — via alphaapollo.workflows.sft):
     torchrun --standalone --nnodes=1 --nproc-per-node=2 \\
-        -m alphaapollo.trainer.main_sft \\
+        -m alphaapollo.learning.off_policy.main_off_policy \\
         data.train_files=/path/to/train.parquet \\
         data.val_files=/path/to/val.parquet \\
         model.path=Qwen/Qwen2.5-3B-Instruct
@@ -49,7 +49,7 @@ def main_entry(config):
 
     Args:
         config: Hydra OmegaConf config loaded from
-            alphaapollo/trainer/configs/sft_trainer_informal_math.yaml.
+            alphaapollo/learning/off_policy/configs/sft_trainer_informal_math.yaml.
     """
     try:
         from verl.trainer.sft_trainer import auto_set_device

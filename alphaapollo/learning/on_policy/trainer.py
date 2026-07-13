@@ -45,7 +45,7 @@ from verl.utils.debug import marked_timer
 from verl.utils.metric import reduce_metrics
 from verl.utils.tracking import Tracking
 
-from . import algos
+from .algorithms import penalty as algos
 from . import metrics as aa_metrics
 
 
@@ -71,7 +71,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         # doubling the step count would make is_last_step fire at half the
         # intended duplicated-batch count.
         if str(self.config.algorithm.adv_estimator) == "codapo":
-            from alphaapollo.trainer.codapo import DuplicateBatchDataLoader, validate_codapo_config
+            from alphaapollo.learning.on_policy.algorithms.codapo import DuplicateBatchDataLoader, validate_codapo_config
             _cf = self.config.get("alphaapollo", {}).get("codapo", {})
             validate_codapo_config(_cf.get("percentile", 0.75), _cf.get("repeat_count", 4))
             self.train_dataloader = DuplicateBatchDataLoader(self.train_dataloader)
@@ -134,7 +134,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                 # anchor_obs on the even-step recording side -- both are the env's
                 # raw question string).
                 if _codapo and not _is_even and self._codapo_next_keys:
-                    from alphaapollo.trainer.codapo import reorganize_batch_for_odd_step
+                    from alphaapollo.learning.on_policy.algorithms.codapo import reorganize_batch_for_odd_step
                     _rc = int(self.config.alphaapollo.codapo.get("repeat_count", 4))
                     batch = reorganize_batch_for_odd_step(batch, self._codapo_next_keys, _rc)
 
@@ -233,7 +233,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         # grpo (and other) runs are unaffected.
                         _adv_est = str(self.config.algorithm.adv_estimator)
                         if _adv_est == "codapo":
-                            from alphaapollo.trainer.codapo import _compute_advantage_codapo
+                            from alphaapollo.learning.on_policy.algorithms.codapo import _compute_advantage_codapo
                             _aa_codapo = self.config.get("alphaapollo", {}).get("codapo", {})
                             batch = _compute_advantage_codapo(batch, self.config.algorithm, _aa_codapo)
 
@@ -249,7 +249,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                             # even->odd handoff use the question-text string
                             # consistently end-to-end.
                             if _is_even and "codapo_weights" in batch.batch:
-                                from alphaapollo.trainer.codapo import select_codapo_top_questions
+                                from alphaapollo.learning.on_policy.algorithms.codapo import select_codapo_top_questions
                                 _pct = float(self.config.alphaapollo.codapo.get("percentile", 0.75))
                                 # select_codapo_top_questions excludes pad sentinel rows
                                 # before top-K. Pad rows are singleton GRPO groups whose
@@ -308,11 +308,6 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         else:
                             _unpadded = batch
                         metrics.update(aa_metrics.compute_episode_metrics(_unpadded))
-                        # Opt-in frozen-baseline capture (env-var-guarded; default
-                        # training behavior unchanged when AA_BASELINE_DIR unset).
-                        if os.environ.get("AA_BASELINE_DIR"):
-                            from alphaapollo.trainer.baseline_capture import dump_baseline_step
-                            dump_baseline_step(batch, metrics, os.environ["AA_BASELINE_DIR"], self.global_steps)
 
                     # ============ critic / actor update: reuse base class ============
                     if self.use_critic:

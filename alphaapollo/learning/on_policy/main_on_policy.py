@@ -20,10 +20,10 @@ Heavy imports (ray, run_ppo, AlphaApolloTaskRunner) live INSIDE main_entry() to 
 the module import-safe for --cfg job introspection and unit tests.
 
 Usage:
-    python -m alphaapollo.trainer.main_ppo                        # normal launch
-    python -m alphaapollo.trainer.main_ppo --cfg job              # GPU-free config resolve gate
+    python -m alphaapollo.learning.on_policy.main_on_policy                        # normal launch
+    python -m alphaapollo.learning.on_policy.main_on_policy --cfg job              # GPU-free config resolve gate
     AA_MODEL_PATH=x AA_TRAIN_FILES=/tmp/x.parquet AA_VAL_FILES=/tmp/y.parquet \\
-        python -m alphaapollo.trainer.main_ppo --cfg job          # with placeholders
+        python -m alphaapollo.learning.on_policy.main_on_policy --cfg job          # with placeholders
 """
 
 from __future__ import annotations
@@ -38,11 +38,11 @@ def main_entry(config):
     All heavy imports are inside this function so the module stays import-safe.
 
     Args:
-        config: Hydra OmegaConf config loaded from alphaapollo/trainer/configs/ppo_trainer_informal_math.yaml.
+        config: Hydra OmegaConf config loaded from alphaapollo/learning/on_policy/configs/ppo_trainer_informal_math.yaml.
     """
     import ray
     from verl.trainer.main_ppo import run_ppo
-    from alphaapollo.trainer.task_runner import AlphaApolloTaskRunner
+    from alphaapollo.learning.on_policy.task_runner import AlphaApolloTaskRunner
     from verl.utils.device import auto_set_device
     from verl.experimental.reward_loop import migrate_legacy_reward_impl
 

@@ -13,13 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""AlphaApollo trainer extension layer (pure-Python foundation).
+"""Residual trainer package.
 
-AlphaApolloRayPPOTrainer is re-exported by trainer.py in Plan 02; this barrel
-intentionally does NOT forward-import it so wave-1 modules import cleanly.
+The RL/SFT training stack moved to ``alphaapollo.learning`` (on_policy / off_policy).
+Only ``main_generation.py`` (the env-driven N-samples eval entry, which extends
+``core.generation.api_generation`` and has no verl/training coupling) remains here
+pending its relocation to the reasoning/eval line. This barrel intentionally
+re-exports nothing so importing ``main_generation`` does not drag in moved modules.
 """
-
-from alphaapollo.trainer import algos, metrics
-from alphaapollo.trainer.algos import apply_invalid_action_penalty
-from alphaapollo.trainer.metrics import compute_episode_metrics
-from alphaapollo.trainer.trainer import AlphaApolloRayPPOTrainer
