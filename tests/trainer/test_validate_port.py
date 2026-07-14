@@ -21,8 +21,8 @@ import torch
 from tensordict import TensorDict
 
 from verl import DataProto
-from alphaapollo.trainer.metrics import compute_episode_metrics
-from alphaapollo.trainer.trainer import AlphaApolloRayPPOTrainer
+from alphaapollo.learning.on_policy.metrics import compute_episode_metrics
+from alphaapollo.learning.on_policy.trainer import AlphaApolloRayPPOTrainer
 
 
 # ---------------------------------------------------------------------------

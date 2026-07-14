@@ -24,14 +24,14 @@ from omegaconf import OmegaConf
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)
 )))
-CONFIG_PATH = os.path.join(REPO, "alphaapollo", "trainer", "configs", "ppo_trainer_informal_math.yaml")
+CONFIG_PATH = os.path.join(REPO, "alphaapollo", "learning", "on_policy", "configs", "ppo_trainer_informal_math.yaml")
 
 
 # --------------------------------------------------------------------------- Criterion 1
 def test_cfg_job_resolves():
     """AA_* env placeholders allow --cfg job to resolve the full config with no ConfigKeyError.
 
-    Runs alphaapollo.trainer.main_ppo --cfg job via subprocess to exercise the real hydra
+    Runs alphaapollo.learning.on_policy.main_on_policy --cfg job via subprocess to exercise the real hydra
     @main path. PASS = exit 0 and 'ConfigKeyError' absent from combined stdout+stderr.
     """
     env = {**os.environ,
@@ -39,7 +39,7 @@ def test_cfg_job_resolves():
            "AA_TRAIN_FILES": "/tmp/x.parquet",
            "AA_VAL_FILES": "/tmp/y.parquet"}
     result = subprocess.run(
-        [sys.executable, "-m", "alphaapollo.trainer.main_ppo", "--cfg", "job"],
+        [sys.executable, "-m", "alphaapollo.learning.on_policy.main_on_policy", "--cfg", "job"],
         capture_output=True,
         text=True,
         env=env,
@@ -109,7 +109,7 @@ def test_make_envs_succeeds():
 def test_task_runner_constructs():
     """AlphaApolloTaskRunner is a TaskRunner subclass and run() body is no longer a stub."""
     import verl.trainer.main_ppo as verl_main
-    from alphaapollo.trainer.task_runner import AlphaApolloTaskRunner
+    from alphaapollo.learning.on_policy.task_runner import AlphaApolloTaskRunner
 
     assert issubclass(AlphaApolloTaskRunner, verl_main.TaskRunner), \
         "AlphaApolloTaskRunner must be a subclass of verl TaskRunner"

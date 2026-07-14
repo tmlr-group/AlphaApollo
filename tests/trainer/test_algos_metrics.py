@@ -13,7 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for alphaapollo.trainer.algos and alphaapollo.trainer.metrics.
+"""Unit tests for alphaapollo.learning.on_policy.reward_manager.penalty and
+alphaapollo.learning.on_policy.metrics.
 
 Tests operate on synthetic in-memory DataProto (no GPU, no network, no file I/O).
 DataProto construction follows the idiom from tests/poc-scaffold/test_dataproto_format.py.
@@ -25,8 +26,8 @@ import numpy as np
 import pytest
 import torch
 
-from alphaapollo.trainer import algos
-from alphaapollo.trainer import metrics
+from alphaapollo.learning.on_policy.reward_manager import penalty as algos
+from alphaapollo.learning.on_policy import metrics
 from verl import DataProto
 
 
