@@ -22,7 +22,7 @@ CoDaPO lives in ``algorithms.codapo`` (registered via ``@register_adv_est``).
 """
 
 from alphaapollo.learning.on_policy import metrics
-from alphaapollo.learning.on_policy.reward_shaping import penalty
-from alphaapollo.learning.on_policy.reward_shaping.penalty import apply_invalid_action_penalty
+from alphaapollo.learning.on_policy.reward_manager import penalty
+from alphaapollo.learning.on_policy.reward_manager.penalty import apply_invalid_action_penalty
 from alphaapollo.learning.on_policy.metrics import compute_episode_metrics
 from alphaapollo.learning.on_policy.trainer import AlphaApolloRayPPOTrainer
