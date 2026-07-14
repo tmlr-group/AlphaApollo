@@ -64,19 +64,31 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         self.reward_fn = EpisodeRewardManager(self.tokenizer, num_examine=0,
                                               normalize_by_length=aa.get("normalize_by_length", False))
 
-        # CoDaLearning even/odd dual-update: wrap train_dataloader so each batch
-        # is yielded twice (DuplicateBatchDataLoader) and double the step count
-        # to match. total_training_steps is derived from len(train_dataloader)
-        # in the base __init__ BEFORE this wrap runs; doubling the loader without
-        # doubling the step count would make is_last_step fire at half the
-        # intended duplicated-batch count.
-        if str(self.config.algorithm.adv_estimator) == "codapo":
-            from alphaapollo.learning.on_policy.algorithms.codapo import DuplicateBatchDataLoader, validate_codapo_config
-            _cf = self.config.get("alphaapollo", {}).get("codapo", {})
-            validate_codapo_config(_cf.get("percentile", 0.75), _cf.get("repeat_count", 4))
-            self.train_dataloader = DuplicateBatchDataLoader(self.train_dataloader)
-            self.total_training_steps *= 2
-            self._codapo_next_keys = None  # even->odd state: set of question-text keys
+    # ---------------------------------------------------------------- algo hooks
+    # Template-method seams so per-algorithm trainers (algorithms/<algo>/) plug in
+    # without forking the parity-critical fit() loop. Base defaults = vanilla GRPO:
+    # _before_rollout is a pass-through, _compute_advantage is a byte-identical call
+    # to verl's native compute_advantage. Subclasses override only these hooks.
+    def _before_rollout(self, batch: DataProto, batch_idx: int) -> DataProto:
+        """Transform the PRE-rollout batch (default: identity). batch_idx is the raw
+        dataloader-yield counter (0-based, persists across epochs)."""
+        return batch
+
+    def _compute_advantage(self, batch: DataProto, batch_idx: int, metrics: dict) -> DataProto:
+        """Compute advantages (default: verl-native compute_advantage).
+
+        Runs after token_level_scores / penalty / kl are set in fit(). `metrics` is
+        passed so algorithm hooks can emit selection/diagnostic metrics.
+        """
+        return compute_advantage(
+            batch,
+            adv_estimator=str(self.config.algorithm.adv_estimator),
+            gamma=self.config.algorithm.gamma,
+            lam=self.config.algorithm.lam,
+            num_repeat=self.config.actor_rollout_ref.rollout.n,
+            norm_adv_by_std_in_grpo=self.config.algorithm.get("norm_adv_by_std_in_grpo", True),
+            config=self.config.algorithm,
+        )
 
     # ------------------------------------------------------------------ init_workers
     def init_workers(self):
@@ -100,43 +112,30 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         self.global_steps += 1
         last_val_metrics = None
 
-        # CoDaLearning even/odd dispatch state. _batch_idx counts raw
-        # (post-DuplicateBatchDataLoader) dataloader yields — even index =
-        # "prepare" step (full B + top-K selection), odd index = "apply" step
-        # (focused subset S + second policy update on the SAME duplicated batch).
-        _codapo = str(self.config.algorithm.adv_estimator) == "codapo"
-        _batch_idx = 0
+        # Raw dataloader-yield counter (0-based, persists across epochs). Passed to
+        # the algorithm hooks; algorithms that split even/odd yields (e.g. CoDaPO's
+        # DuplicateBatchDataLoader) derive their dispatch from batch_idx % 2.
+        batch_idx = 0
 
         for epoch in range(self.config.trainer.total_epochs):
             for batch_dict in self.train_dataloader:
                 metrics, timing_raw = {}, {}
-                _is_even = (_batch_idx % 2 == 0)
-                _batch_idx += 1
+                cur_idx = batch_idx
+                batch_idx += 1
                 batch: DataProto = DataProto.from_single_dict(batch_dict)
                 batch.non_tensor_batch["uid"] = np.array(
                     [str(__import__("uuid").uuid4()) for _ in range(len(batch.batch))], dtype=object
                 )
-                # Live pre-rollout uid, consumed by (1) GRPO advantage grouping and
-                # (2) CoDaPO odd-step reorganization (reorganize_batch_for_odd_step
-                # below, which reads uid + env_kwargs["question"] pre-rollout).
-                # Regenerated every iteration -- any uid reasoning must key off the
-                # uid VALUE, not row position (verl reorders rows via _balance_batch).
+                # Live pre-rollout uid, consumed by GRPO advantage grouping (and by
+                # algorithm hooks below). Regenerated every iteration -- any uid
+                # reasoning must key off the uid VALUE, not row position (verl
+                # reorders rows via _balance_batch).
 
-                # CoDaLearning odd-step reorganization: reorganize the PRE-rollout
-                # batch (built from the duplicated batch_dict) onto the focused
-                # subset S selected on the prior even step, BEFORE
-                # _get_env_gen_batch pops env_kwargs for rollout (the pop happens
-                # later, inside multi_turn_loop, so env_kwargs["question"] is
-                # still intact at this call site). uid is regenerated every
-                # iteration (see above -- it differs across the two
-                # DuplicateBatchDataLoader yields), so matching must use the
-                # question-text string (env_kwargs["question"], mirrored against
-                # anchor_obs on the even-step recording side -- both are the env's
-                # raw question string).
-                if _codapo and not _is_even and self._codapo_next_keys:
-                    from alphaapollo.learning.on_policy.algorithms.codapo import reorganize_batch_for_odd_step
-                    _rc = int(self.config.alphaapollo.codapo.get("repeat_count", 4))
-                    batch = reorganize_batch_for_odd_step(batch, self._codapo_next_keys, _rc)
+                # Algorithm hook: transform the PRE-rollout batch before
+                # _get_env_gen_batch pops env_kwargs for rollout. Default = identity;
+                # CoDaPO uses it for odd-step reorganization onto the prior even
+                # step's focused subset (env_kwargs["question"] is still intact here).
+                batch = self._before_rollout(batch, cur_idx)
 
                 gen_batch = self._get_env_gen_batch(batch)
                 is_last_step = self.global_steps >= self.total_training_steps
@@ -207,13 +206,12 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                     if self.use_critic:
                         batch = batch.union(self._compute_values(batch))
 
-                    # ============ advantage: verl-native, unmodified ============
+                    # ============ advantage ============
                     with marked_timer("adv", timing_raw, color="brown"):
                         batch.batch["token_level_scores"] = reward_tensor
-                        # token_level_scores is mutated in place by the invalid-action
-                        # penalty below; CoDaPO's difficulty signal reads the
-                        # unshaped episode_rewards instead, so it is unaffected by
-                        # this in-place mutation (see codapo.py).
+                        # token_level_scores may be mutated in place by the invalid-action
+                        # penalty below; algorithm hooks that need an unshaped difficulty
+                        # signal read episode_rewards instead (see CoDaPOTrainer).
                         aa = self.config.get("alphaapollo", {})
                         if aa.get("use_invalid_action_penalty", False):
                             batch, m = algos.apply_invalid_action_penalty(
@@ -226,67 +224,12 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         else:
                             batch.batch["token_level_rewards"] = batch.batch["token_level_scores"]
 
-                        # CoDaPO needs `batch` itself for its advantage computation,
-                        # which verl's native dispatch does not pass through for most
-                        # estimators. The non-codapo branch below stays
-                        # byte-identical to verl's native compute_advantage call so
-                        # grpo (and other) runs are unaffected.
-                        _adv_est = str(self.config.algorithm.adv_estimator)
-                        if _adv_est == "codapo":
-                            from alphaapollo.learning.on_policy.algorithms.codapo import _compute_advantage_codapo
-                            _aa_codapo = self.config.get("alphaapollo", {}).get("codapo", {})
-                            batch = _compute_advantage_codapo(batch, self.config.algorithm, _aa_codapo)
+                        # Algorithm hook: advantage computation. Default is a
+                        # byte-identical call to verl's native compute_advantage (grpo
+                        # etc. unaffected); CoDaPO overrides it to inject `batch` into
+                        # its estimator and run even-step top-K selection.
+                        batch = self._compute_advantage(batch, cur_idx, metrics)
 
-                            # CoDaLearning even-step top-K selection, run AFTER
-                            # advantages/codapo_weights are computed. Record selected
-                            # rows' KEY as the env's raw question-text string
-                            # (`anchor_obs` -- env_manager.py sets
-                            # "anchor": obs.copy() at env.reset(), which is the
-                            # question text for the non-multimodal informal-math env).
-                            # This is the SAME string as env_kwargs[i]["question"]
-                            # matched on the odd-step side
-                            # (reorganize_batch_for_odd_step), so both sides of the
-                            # even->odd handoff use the question-text string
-                            # consistently end-to-end.
-                            if _is_even and "codapo_weights" in batch.batch:
-                                from alphaapollo.learning.on_policy.algorithms.codapo import select_codapo_top_questions
-                                _pct = float(self.config.alphaapollo.codapo.get("percentile", 0.75))
-                                # select_codapo_top_questions excludes pad sentinel rows
-                                # before top-K. Pad rows are singleton GRPO groups whose
-                                # codapo_weights are copied from real rows by
-                                # pad_dataproto_to_divisor; left in, they each contribute
-                                # a real-valued entry to torch.quantile, shifting the
-                                # difficulty threshold and inflating codapo_selected_count.
-                                # The fork selects over real prompts only (parity).
-                                _top_uids = select_codapo_top_questions(
-                                    batch.batch["codapo_weights"], batch.non_tensor_batch["uid"], _pct
-                                )
-                                _anchor = batch.non_tensor_batch["anchor_obs"]
-                                _uids = list(batch.non_tensor_batch["uid"])
-                                _sel = set(_top_uids)
-                                # A selected uid spans multiple step-rows in the
-                                # every-step-one-row batch; only the first row's
-                                # anchor_obs is the initial-step question text, while
-                                # later rows may carry intermediate env observations.
-                                # Collecting every row would inject non-question
-                                # strings into the odd-step matching set, so record
-                                # only the first row per uid.
-                                _uid_to_key = {}
-                                for i, u in enumerate(_uids):
-                                    if u in _sel and u not in _uid_to_key:
-                                        _uid_to_key[u] = _anchor[i]
-                                self._codapo_next_keys = set(_uid_to_key.values())
-                                metrics["episode/codapo_selected_count"] = len(_top_uids)
-                        else:
-                            batch = compute_advantage(
-                                batch,
-                                adv_estimator=_adv_est,
-                                gamma=self.config.algorithm.gamma,
-                                lam=self.config.algorithm.lam,
-                                num_repeat=self.config.actor_rollout_ref.rollout.n,
-                                norm_adv_by_std_in_grpo=self.config.algorithm.get("norm_adv_by_std_in_grpo", True),
-                                config=self.config.algorithm,
-                            )
                         # Episode-level metrics, computed on the UNPADDED view: pad
                         # rows are row-copies that would otherwise inflate per-row
                         # broadcast metrics (e.g. success_rate). Training/advantage/

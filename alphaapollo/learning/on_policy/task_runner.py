@@ -125,7 +125,7 @@ class AlphaApolloTaskRunner(TaskRunner):
         # --- AlphaApollo injection: envs + traj_collector ---
         from alphaapollo.core.environments import make_envs
         from alphaapollo.core.generation.multi_turn_rollout import TrajectoryCollector
-        from alphaapollo.learning.on_policy.trainer import AlphaApolloRayPPOTrainer
+        from alphaapollo.learning.on_policy.registry import trainer_class_for
 
         envs, val_envs = make_envs(config)
         traj_collector = TrajectoryCollector(config=config, tokenizer=tokenizer, processor=processor)
@@ -146,9 +146,10 @@ class AlphaApolloTaskRunner(TaskRunner):
         )
         train_sampler = create_rl_sampler(config.data, train_dataset)
 
-        # --- build AlphaApolloRayPPOTrainer (subclass, not parent trainer directly) ---
+        # --- build the trainer (per-algorithm subclass, selected by adv_estimator) ---
         # do NOT pass reward_fn — EpisodeRewardManager is constructed inside trainer __init__
-        trainer = AlphaApolloRayPPOTrainer(
+        TrainerCls = trainer_class_for(config.algorithm.adv_estimator)
+        trainer = TrainerCls(
             config=config,
             tokenizer=tokenizer,
             processor=processor,
