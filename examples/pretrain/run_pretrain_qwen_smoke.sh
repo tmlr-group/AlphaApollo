@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# AlphaApollo Qwen-architecture pretrain smoke — TWO-ENV + Transformer Engine.
+#
+# Pretrains a Qwen2.5-0.5B-arch model (GQA 14->2, SwiGLU, RoPE theta=1e6,
+# RMSNorm, 28 layers x 896 hidden, ~0.55B params) FROM SCRATCH on mock data via
+# `alphaapollo.pretrain.main_pretrain`, using mcore 0.18 + Transformer Engine
+# fused kernels (--transformer-impl transformer_engine) + flash-attn attention.
+# Produces a torch_dist checkpoint at $CKPT; `checkpoint_bridge.py` then exports
+# it to HuggingFace Qwen2ForCausalLM for the RL env (alphaapollo-v3) to consume.
+#
+# TWO-ENV SPLIT: this runs in the `alphaapollo-pretrain` conda env (torch
+# 2.12+cu13 + TE 2.17 + megatron-core 0.18 clone + megatron-bridge 0.5.0). The
+# RL env (alphaapollo-v3, torch 2.9 + verl) is NEVER touched — the HF checkpoint
+# is the only crossing. See docs/design/pretrain-extension.md.
+#
+# NOTE on attention: flash-attn 2.7.4.post1 (source-built in the env) provides
+# the flash backend. TE's cuDNN *fused* attention hits CUDNN_STATUS_BAD_PARAM on
+# this Qwen config, so flash is used (TE auto-engages it once flash-attn imports;
+# --attention-backend flash makes it explicit). Do NOT use flash-attn 2.8.x — its
+# FA4/cute path conflicts with modelopt's nvidia-cutlass-dsl in this env.
+#
+# The env's conda activate.d hooks already set LD_LIBRARY_PATH (nccl/cudnn) and
+# PYTHONPATH (Megatron-LM-bridge clone root, for the full megatron namespace).
+#
+# USAGE:  CUDA_VISIBLE_DEVICES=1 bash examples/pretrain/run_pretrain_qwen_smoke.sh
+set -euo pipefail
+
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-1}"
+TRAIN_ITERS="${TRAIN_ITERS:-3}"
+CKPT="${CKPT:-/tmp/aa_qwen_smoke_ckpt}"
+source /data/tangyu/miniconda3/etc/profile.d/conda.sh && conda activate alphaapollo-pretrain
+
+torchrun --nproc_per_node 1 --nnodes 1 --master_port 29540 \
+  -m alphaapollo.pretrain.main_pretrain \
+  --num-layers 28 --hidden-size 896 --num-attention-heads 14 --num-query-groups 2 --ffn-hidden-size 4864 \
+  --seq-length 512 --max-position-embeddings 512 \
+  --tensor-model-parallel-size 1 --pipeline-model-parallel-size 1 \
+  --micro-batch-size 2 --global-batch-size 8 \
+  --train-iters "$TRAIN_ITERS" --eval-iters 0 --eval-interval 5 \
+  --mock-data --vocab-size 151936 \
+  --tokenizer-type NullTokenizer --null-tokenizer-eod-id 151915 \
+  --swiglu --normalization RMSNorm --position-embedding-type rope --rotary-base 1000000 \
+  --use-rotary-position-embeddings --group-query-attention \
+  --transformer-impl transformer_engine --attention-backend flash --bf16 --distributed-backend nccl \
+  --no-persist-layer-norm --no-gradient-accumulation-fusion \
+  --lr 1.0e-4 --lr-decay-style constant --min-lr 1.0e-5 --weight-decay 0.01 --clip-grad 1.0 \
+  --initial-loss-scale 65536 --log-interval 1 \
+  --exit-interval "$TRAIN_ITERS" --save-interval "$TRAIN_ITERS" \
+  --save "$CKPT" --load "$CKPT"
