@@ -13,10 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Off-policy loss plugins (placeholder).
+"""Off-policy algorithm plugins — one module per preference-optimization algorithm.
 
-SFT is a pure passthrough and needs no custom loss. Future two-forward losses (e.g.
-DPO) land here as ``<algo>.py``, registered via ``register_distillation_loss`` — with
-reference log-probs precomputed at preprocessing time to avoid threading a second
+DPO / SimPO / KTO each land here as ``<algo>.py``, registered through verl's
+register-only seams (``register_distillation_loss`` / ``register_policy_loss``) and
+selected by config. Their distinguishing feature is the loss form. SFT is a pure
+passthrough and has no file (mirrors GRPO being verl-native on the on-policy side).
+
+Design note: for two-forward losses (DPO), precompute reference log-probs at
+preprocessing time and read them as parquet columns, rather than threading a second
 frozen model through verl's single-model engine.
 """

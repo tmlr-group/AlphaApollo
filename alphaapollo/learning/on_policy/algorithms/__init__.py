@@ -19,9 +19,10 @@ Each advantage-estimator / policy-loss variant is a self-contained file register
 through verl's public seams (``@register_adv_est`` / ``register_policy_loss``) and
 selected by config (``algorithm.adv_estimator`` / ``...policy_loss.loss_mode``):
 
-- ``penalty``  — invalid-action penalty helpers (shared, GRPO baseline)
 - ``codapo``   — CoDaPO advantage estimator + DuplicateBatchDataLoader
 
-Registration is a pure import side-effect; ``task_runner`` imports the needed module
-before ``fit()`` resolves the estimator. Add a new algorithm as ``<algo>.py`` here.
+The verl-native baseline (GRPO) has no file here. Registration is a pure import
+side-effect; ``task_runner`` imports the needed module before ``fit()`` resolves the
+estimator. Add a new algorithm as ``<algo>.py`` here. (Reward-signal shaping such as
+the invalid-action penalty is NOT an algorithm — it lives in ``../shaping``.)
 """

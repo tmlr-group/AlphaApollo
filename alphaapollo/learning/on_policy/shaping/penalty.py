@@ -13,10 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""AlphaApollo trainer algorithm utilities.
+"""Invalid-action penalty — reward-signal shaping (not an algorithm).
 
-This module carries only the invalid-action penalty increment.
-Advantage computation stays verl-native.
+Adjusts ``token_level_scores`` in place before advantage computation; the advantage
+estimator itself stays verl-native / lives in ``../algorithms``.
 """
 
 from __future__ import annotations

@@ -17,6 +17,8 @@
 
 No sampling loop. Entry: ``main_off_policy`` (hydra) -> verl-native
 ``verl.trainer.sft_trainer.run_sft`` as a pure passthrough (no trainer subclass).
-Algorithm-specific loss variants (e.g. DPO) live under ``losses`` and attach through
-verl's register-only seams. SFT needs no custom loss, so ``losses`` is a placeholder.
+Preference-optimization algorithms (DPO / SimPO / KTO) live one-file-each under
+``algorithms`` — their distinguishing feature is the loss, attached through verl's
+register-only seams (``register_distillation_loss`` / ``register_policy_loss``). The
+verl-native baseline (SFT) has no file (mirrors GRPO on the on-policy side).
 """

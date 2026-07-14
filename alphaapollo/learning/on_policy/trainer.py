@@ -45,7 +45,7 @@ from verl.utils.debug import marked_timer
 from verl.utils.metric import reduce_metrics
 from verl.utils.tracking import Tracking
 
-from .algorithms import penalty as algos
+from .shaping import penalty as algos
 from . import metrics as aa_metrics
 
 
