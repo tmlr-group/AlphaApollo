@@ -76,8 +76,8 @@ def _make_penalty_mutated_group():
 def test_decouple_under_active_penalty():
     """(a) Under an active penalty, a correct row's weight is NOT pinned to
     weight_offset when id2accuracy derives from the unshaped outcome."""
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import _compute_codapo_core
+    import alphaapollo.learning.on_policy.algorithms.codapo.core  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo.core import _compute_codapo_core
 
     token_level_rewards, response_mask, old_log_probs, index = _make_penalty_mutated_group()
 
@@ -111,8 +111,8 @@ def test_decouple_under_active_penalty():
 def test_backward_compat_no_outcome_channel():
     """(b) Without outcome_scores, accuracy derives from
     token_level_rewards.sum(-1) == 1.0 (prior behavior, v2 parity path)."""
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import _compute_codapo_core
+    import alphaapollo.learning.on_policy.algorithms.codapo.core  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo.core import _compute_codapo_core
 
     bsz, seq_len = 2, 8
     token_level_rewards = torch.zeros(bsz, seq_len)
@@ -145,8 +145,8 @@ def test_pre_fix_collapse_without_outcome_channel():
     """(c) Negative / pre-fix reproduction: with the outcome channel ABSENT
     and the same 0.9/-0.1 penalty-mutated scores, accuracy collapses to 0.0
     and the weight pins to weight_offset for both rows."""
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import _compute_codapo_core
+    import alphaapollo.learning.on_policy.algorithms.codapo.core  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo.core import _compute_codapo_core
 
     token_level_rewards, response_mask, old_log_probs, index = _make_penalty_mutated_group()
 

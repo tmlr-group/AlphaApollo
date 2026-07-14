@@ -6,7 +6,7 @@ numeric parity** tests are the exception: they need a local v2 reference checkou
 ## Prerequisite: the v2 oracle (`ref/AlphaApollo-v2-dev/`)
 
 `test_codapo_parity.py` validates that the v3 CoDaPO reimplementation
-(`alphaapollo/trainer/codapo.py`) is **numerically identical** to the original v2
+(`alphaapollo/learning/on_policy/algorithms/codapo/core.py`) is **numerically identical** to the original v2
 implementation. It does this by loading the v2 `core_algos.py` as an oracle
 ("ground truth") and asserting element-wise `torch.allclose`.
 

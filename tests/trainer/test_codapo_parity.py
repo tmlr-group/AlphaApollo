@@ -24,9 +24,9 @@ Covers:
   (c) test_codapo_weights_sideband: calling compute_codapo_advantage_v3 with
       batch={"old_log_probs": ...} mutates that same dict to contain key
       "codapo_weights" (R-02 dict-reference write).
-  (d) test_codapo_registered: importing alphaapollo.trainer.codapo registers
-      "codapo" in ADV_ESTIMATOR_REGISTRY; get_adv_estimator_fn("codapo") returns
-      the registered fn.
+  (d) test_codapo_registered: importing
+      alphaapollo.learning.on_policy.algorithms.codapo registers "codapo" in
+      ADV_ESTIMATOR_REGISTRY; get_adv_estimator_fn("codapo") returns the registered fn.
   (e) test_codapo_topk_parity: top_k_codapo_questions returns the same top_uids
       set as inlining v2's exact selection snippet (D-02 selection-set parity,
       including a tie case to lock >= + dict-insertion-order semantics).
@@ -43,7 +43,7 @@ loaded by file path via importlib.util.spec_from_file_location.
 No GPU required. All assertions are CPU-only tensor math (subprocess test (g)
 spawns a config-resolution-only process — no model load, no GPU).
 
-Run:  python -m pytest alphaapollo/trainer/tests/test_codapo_parity.py -x
+Run:  python -m pytest tests/trainer/test_codapo_parity.py -x
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ if str(REPO) not in sys.path:
 
 from verl import DataProto  # noqa: E402 — after sys.path setup
 
-CODAPO_CONFIG_PATH = REPO / "alphaapollo" / "trainer" / "configs" / "ppo_trainer_informal_math_codapo.yaml"
+CODAPO_CONFIG_PATH = REPO / "alphaapollo" / "learning" / "on_policy" / "configs" / "ppo_trainer_informal_math_codapo.yaml"
 
 _ORACLE_PATH = (
     REPO
@@ -149,8 +149,8 @@ def test_codapo_advantage_parity():
         weight_offset=0.1,
     )
 
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import compute_codapo_advantage_v3
+    import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo import compute_codapo_advantage_v3
 
     batch_dict = {"old_log_probs": old_log_probs.clone()}
     adv_v3, _ret_v3 = compute_codapo_advantage_v3(
@@ -181,8 +181,8 @@ def test_codapo_weights_parity():
         weight_offset=0.1,
     )
 
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import compute_codapo_advantage_v3
+    import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo import compute_codapo_advantage_v3
 
     batch_dict = {"old_log_probs": old_log_probs.clone()}
     _adv_v3, _ret_v3 = compute_codapo_advantage_v3(
@@ -204,8 +204,8 @@ def test_codapo_weights_sideband():
     """(c) compute_codapo_advantage_v3 mutates batch dict in place to add 'codapo_weights' (R-02)."""
     token_level_rewards, response_mask, old_log_probs, index = _make_synthetic_batch()
 
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import compute_codapo_advantage_v3
+    import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo import compute_codapo_advantage_v3
 
     batch_dict = {"old_log_probs": old_log_probs.clone()}
     assert "codapo_weights" not in batch_dict
@@ -225,10 +225,10 @@ def test_codapo_weights_sideband():
 
 # ----------------------------------------------------------------------------- (d)
 def test_codapo_registered():
-    """(d) importing alphaapollo.trainer.codapo registers 'codapo' in ADV_ESTIMATOR_REGISTRY."""
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
+    """(d) importing the codapo package registers 'codapo' in ADV_ESTIMATOR_REGISTRY."""
+    import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
     from verl.trainer.ppo.core_algos import ADV_ESTIMATOR_REGISTRY, get_adv_estimator_fn
-    from alphaapollo.trainer.codapo import compute_codapo_advantage_v3
+    from alphaapollo.learning.on_policy.algorithms.codapo import compute_codapo_advantage_v3
 
     assert "codapo" in ADV_ESTIMATOR_REGISTRY
     assert get_adv_estimator_fn("codapo") is compute_codapo_advantage_v3
@@ -279,8 +279,8 @@ def test_codapo_topk_parity():
     """(e) top_k_codapo_questions selects the same top_uids set (frozenset) as
     inlining v2's exact selection snippet, including a tie case at the
     quantile threshold (>= inclusion + dict-insertion-order parity, D-02)."""
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import top_k_codapo_questions
+    import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo import top_k_codapo_questions
 
     weights, index = _make_topk_synthetic_inputs()
     percentile = 0.75
@@ -305,8 +305,8 @@ def test_codapo_topk_parity():
 def test_codapo_config_validation():
     """(f) validate_codapo_config raises ValueError on out-of-range knobs and
     emits the v2-literal [CoDaPO][WARNING] sanity message on deviation."""
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import validate_codapo_config
+    import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo import validate_codapo_config
 
     import pytest as _pt
 
@@ -329,7 +329,7 @@ def test_codapo_config_validation():
             caught.append(record.getMessage())
 
     handler = _Handler()
-    logger = logging.getLogger("alphaapollo.trainer.codapo")
+    logger = logging.getLogger("alphaapollo.learning.on_policy.algorithms.codapo.core")
     logger.addHandler(handler)
     logger.setLevel(logging.WARNING)
     try:
@@ -356,7 +356,7 @@ def test_cfg_job_codapo():
         [
             sys.executable,
             "-m",
-            "alphaapollo.trainer.main_ppo",
+            "alphaapollo.learning.on_policy.main_on_policy",
             "--config-name",
             "ppo_trainer_informal_math_codapo",
             "--cfg",
@@ -381,8 +381,8 @@ def test_duplicate_dataloader():
     """(h) DuplicateBatchDataLoader yields each batch twice consecutively;
     len() == 2N; state_dict/load_state_dict delegate to the wrapped loader
     (CoDaLearning even/odd plumbing — D-03 / CODA-05)."""
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import DuplicateBatchDataLoader
+    import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo import DuplicateBatchDataLoader
 
     class _FakeLoader:
         def __init__(self, batches):
@@ -460,8 +460,8 @@ def test_reorganize_batch_for_odd_step():
     cannot be the key in v3's env-driven architecture), repeats each matching
     group `repeat_count` times, truncates to original_batch_size, and
     reindexes both batch tensors and non_tensor arrays consistently (CODA-05)."""
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import reorganize_batch_for_odd_step
+    import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo import reorganize_batch_for_odd_step
 
     # 4 rows: rows 0,1 share question "q-A"; rows 2,3 share question "q-B".
     questions = ["q-A", "q-A", "q-B", "q-B"]
@@ -493,8 +493,8 @@ def test_reorganize_batch_for_odd_step_fail_loud_on_missing_env_kwargs():
     """(j) reorganize_batch_for_odd_step RAISES KeyError (does not silently pass
     the batch through unchanged) when env_kwargs is absent — a silent skip
     would invisibly break CODA-05's focused-subset-S requirement."""
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import reorganize_batch_for_odd_step
+    import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo import reorganize_batch_for_odd_step
 
     from tensordict import TensorDict
 
@@ -521,8 +521,8 @@ def test_select_codapo_top_questions_excludes_pad_rows():
     0.45 to 0.30, expanding selection from 4 real questions to 6 — so the
     unfiltered call diverges from the fork while the filtered helper does not.
     """
-    import alphaapollo.trainer.codapo  # noqa: F401 — registration side-effect
-    from alphaapollo.trainer.codapo import (
+    import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
+    from alphaapollo.learning.on_policy.algorithms.codapo import (
         select_codapo_top_questions,
         top_k_codapo_questions,
     )
