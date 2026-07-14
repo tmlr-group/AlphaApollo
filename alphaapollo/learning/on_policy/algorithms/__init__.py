@@ -24,5 +24,5 @@ selected by config (``algorithm.adv_estimator`` / ``...policy_loss.loss_mode``):
 The verl-native baseline (GRPO) has no file here. Registration is a pure import
 side-effect; ``task_runner`` imports the needed module before ``fit()`` resolves the
 estimator. Add a new algorithm as ``<algo>.py`` here. (Reward-signal shaping such as
-the invalid-action penalty is NOT an algorithm — it lives in ``../shaping``.)
+the invalid-action penalty is NOT an algorithm — it lives in ``../reward_shaping``.)
 """

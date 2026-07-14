@@ -23,6 +23,11 @@ applies before advantage computation:
 
 Future shaping ops (e.g. length normalization for the ``normalize_by_length`` flag)
 land here too. Algorithms live in ``../algorithms``.
+
+Named ``reward_shaping`` (not ``reward_manager``) on purpose: the reward *manager*
+that computes ``rm_scores`` is the external, verl-registered
+``alphaapollo.core.reward_manager.EpisodeRewardManager`` — this folder only *shapes*
+that signal, and must not be confused with it.
 """
 
-from alphaapollo.learning.on_policy.shaping.penalty import apply_invalid_action_penalty
+from alphaapollo.learning.on_policy.reward_shaping.penalty import apply_invalid_action_penalty

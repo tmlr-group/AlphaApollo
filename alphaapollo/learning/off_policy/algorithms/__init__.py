@@ -15,12 +15,14 @@
 
 """Off-policy algorithm plugins — one module per preference-optimization algorithm.
 
-DPO / SimPO / KTO each land here as ``<algo>.py``, registered through verl's
-register-only seams (``register_distillation_loss`` / ``register_policy_loss``) and
-selected by config. Their distinguishing feature is the loss form. SFT is a pure
-passthrough and has no file (mirrors GRPO being verl-native on the on-policy side).
+DPO / SimPO / KTO each land here as ``<algo>.py``. Start from ``template.py`` — it
+is an annotated, copy-to-create skeleton covering the three verl public seams
+(paired dataset via ``data.custom_cls``, a custom ``loss_fn``, and a thin
+``SFTTrainer`` subclass that swaps the loss). Their distinguishing feature is the
+loss form. SFT is a pure passthrough and has no file (mirrors GRPO being verl-native
+on the on-policy side).
 
-Design note: for two-forward losses (DPO), precompute reference log-probs at
+Design note: for two-forward losses (DPO/KTO), precompute reference log-probs at
 preprocessing time and read them as parquet columns, rather than threading a second
-frozen model through verl's single-model engine.
+frozen model through verl's single-model engine. (SimPO needs no reference model.)
 """
