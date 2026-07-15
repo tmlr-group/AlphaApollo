@@ -46,7 +46,7 @@ python "$MG/tools/preprocess_data.py" \
 ```bash
 cd /home/tangyujiang/AlphaApollo-v3-dev
 CUDA_VISIBLE_DEVICES=1,7 torchrun --nproc_per_node 2 --nnodes 1 --master_port 29562 \
-  -m alphaapollo.pretrain.main_pretrain \
+  -m alphaapollo.learning.off_policy.pretrain.main_pretrain \
   --num-layers 24 --hidden-size 896 --num-attention-heads 14 --num-query-groups 2 --ffn-hidden-size 4864 \
   --seq-length 2048 --max-position-embeddings 32768 \
   --tensor-model-parallel-size 1 --pipeline-model-parallel-size 1 \
@@ -74,7 +74,7 @@ CUDA_VISIBLE_DEVICES=1,7 torchrun --nproc_per_node 2 --nnodes 1 --master_port 29
 ```bash
 cd /home/tangyujiang/AlphaApollo-v3-dev
 python -c "
-from alphaapollo.pretrain.checkpoint_bridge import export_mcore_to_hf
+from alphaapollo.learning.off_policy.pretrain.checkpoint_bridge import export_mcore_to_hf
 export_mcore_to_hf('/tmp/code_pretrain_ckpt', '/tmp/code_hf',
     num_layers=24, hidden_size=896, num_attention_heads=14, num_query_groups=2,
     ffn_hidden_size=4864, vocab_size=151936)   # vocab 会自动从 ckpt 的 embedding 实际 shape 推断
@@ -114,10 +114,10 @@ CUDA_VISIBLE_DEVICES=1 bash examples/pretrain/run_pretrain_qwen_smoke.sh   # moc
 
 1. 复制骨架:
    ```bash
-   cp alphaapollo/pretrain/archs/example_custom.py alphaapollo/pretrain/archs/myarch.py
+   cp alphaapollo/learning/off_policy/pretrain/archs/example_custom.py alphaapollo/learning/off_policy/pretrain/archs/myarch.py
    ```
 2. 编辑 `myarch.py` 的 `build(args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None)`:把里面的 layer spec 换成你的自定义 spec / 自定义 attention/MLP 模块(返回一个 Megatron `GPTModel`)。函数签名不能改 —— Megatron 按这个调用。
-3. 训练时加 `--arch custom:alphaapollo.pretrain.archs.myarch:build`(其余参数同场景 A 第 3 步)。多卡 from-scratch 无需改其他代码。
+3. 训练时加 `--arch custom:alphaapollo.learning.off_policy.pretrain.archs.myarch:build`(其余参数同场景 A 第 3 步)。多卡 from-scratch 无需改其他代码。
 
 ⚠️ 自定义架构目前只能**预训练**。要进 RL env 还需为它写专属的 mcore→HF 转换器(`checkpoint_bridge` 目前是 Qwen2 专用的)。
 

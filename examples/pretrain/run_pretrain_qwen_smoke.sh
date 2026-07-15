@@ -3,7 +3,7 @@
 #
 # Pretrains a Qwen2.5-0.5B-arch model (GQA 14->2, SwiGLU, RoPE theta=1e6,
 # RMSNorm, 28 layers x 896 hidden, ~0.55B params) FROM SCRATCH on mock data via
-# `alphaapollo.pretrain.main_pretrain`, using mcore 0.18 + Transformer Engine
+# `alphaapollo.learning.off_policy.pretrain.main_pretrain`, using mcore 0.18 + Transformer Engine
 # fused kernels (--transformer-impl transformer_engine) + flash-attn attention.
 # Produces a torch_dist checkpoint at $CKPT; `checkpoint_bridge.py` then exports
 # it to HuggingFace Qwen2ForCausalLM for the RL env (alphaapollo-v3) to consume.
@@ -31,7 +31,7 @@ CKPT="${CKPT:-/tmp/aa_qwen_smoke_ckpt}"
 source /data/tangyu/miniconda3/etc/profile.d/conda.sh && conda activate alphaapollo-pretrain
 
 torchrun --nproc_per_node 1 --nnodes 1 --master_port 29540 \
-  -m alphaapollo.pretrain.main_pretrain \
+  -m alphaapollo.learning.off_policy.pretrain.main_pretrain \
   --num-layers 28 --hidden-size 896 --num-attention-heads 14 --num-query-groups 2 --ffn-hidden-size 4864 \
   --seq-length 512 --max-position-embeddings 512 \
   --tensor-model-parallel-size 1 --pipeline-model-parallel-size 1 \

@@ -3,7 +3,7 @@
 Top-level workflow re-exports (``evo`` / ``rl`` / ``sft`` / ``test``) are resolved
 LAZILY (PEP 562) so that ``import alphaapollo.<subpackage>`` does NOT eagerly
 pull in verl-coupled modules (``workflows.api`` → verl). This keeps verl-free
-leaf packages — notably :mod:`alphaapollo.pretrain` — importable in a runtime
+leaf packages — notably :mod:`alphaapollo.learning.off_policy.pretrain` — importable in a runtime
 that does not have verl installed (e.g. the standalone Megatron-LM pretrain
 runtime). The names are still available as ``alphaapollo.evo`` etc.; they are
 just imported on first attribute access.

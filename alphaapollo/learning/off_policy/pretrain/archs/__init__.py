@@ -4,7 +4,7 @@ Select the model architecture with ``--arch`` (an AlphaApollo arg added in
 ``main_pretrain``):
 
 * ``--arch gpt`` (default): the standard args-driven dense GPT (Qwen/Llama-style)
-  via the TE or local layer spec — :func:`alphaapollo.pretrain.model_provider.gpt_builder`.
+  via the TE or local layer spec — :func:`alphaapollo.learning.off_policy.pretrain.model_provider.gpt_builder`.
 * ``--arch custom:<module>:<function>``: import ``<module>.<function>`` and use it
   as the model builder. The function must have the signature::
 
@@ -31,7 +31,7 @@ from typing import Callable
 
 def _default_gpt_builder():
     """Lazy import to avoid any import cycle with model_provider."""
-    from alphaapollo.pretrain.model_provider import gpt_builder
+    from alphaapollo.learning.off_policy.pretrain.model_provider import gpt_builder
     return gpt_builder
 
 
@@ -56,7 +56,7 @@ def get_model_builder(arch: str) -> Callable:
         if not sep or not mod_path or not attr:
             raise ValueError(
                 f"--arch custom: needs '<module>:<function>', got {arch!r} "
-                f"(e.g. 'custom:alphaapollo.pretrain.archs.example_custom:build')"
+                f"(e.g. 'custom:alphaapollo.learning.off_policy.pretrain.archs.example_custom:build')"
             )
         mod = importlib.import_module(mod_path)
         if not hasattr(mod, attr):
@@ -66,5 +66,5 @@ def get_model_builder(arch: str) -> Callable:
         return ARCH_REGISTRY[arch]()
     raise ValueError(
         f"unknown --arch {arch!r}; use 'gpt' or 'custom:<module>:<function>', "
-        f"or register a named arch in alphaapollo.pretrain.archs.ARCH_REGISTRY"
+        f"or register a named arch in alphaapollo.learning.off_policy.pretrain.archs.ARCH_REGISTRY"
     )

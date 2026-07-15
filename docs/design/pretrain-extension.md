@@ -11,7 +11,7 @@
 
 - **Two conda envs.** Pretrain runs in **`alphaapollo-pretrain`** (torch 2.12.1+cu13 + Transformer Engine 2.17 + megatron-core 0.18.0 clone + megatron-bridge 0.5.0 + transformers 5.8.1). RL/SFT stays in **`alphaapollo-v3`** (torch 2.9 + verl + vLLM 0.12, **untouched**).
 - The **only interface** between them is a **HuggingFace-format checkpoint on disk**.
-- New code is an additive, **verl-free leaf package** `alphaapollo/pretrain/`. Zero edits to `third_party/verl/`; zero edits to existing `alphaapollo/trainer/` files.
+- New code is an additive, **verl-free leaf package** `alphaapollo/learning/off_policy/pretrain/`. Zero edits to `third_party/verl/`; zero edits to existing `alphaapollo/trainer/` files.
 - **Validated end-to-end (2026-07-13):** TE pretrain (Qwen2.5-0.5B arch, 3 iters loss 12.12→11.78) → `checkpoint_bridge` (mcore→HF Qwen2, 553M params) → verl `main_sft` in alphaapollo-v3 (2 steps loss 12.35→7.99). RL env never modified.
 
 ---
@@ -46,7 +46,7 @@ A single shared env was attempted (install TE + megatron-bridge into `alphaapoll
 │    (clone @ d0b3b7754, /home/tangyujiang/Megatron-LM-bridge)           │
 │  + megatron-bridge 0.5.0 · transformers 5.8.1                          │
 │                                                                        │
-│  alphaapollo/pretrain/   ← verl-FREE leaf package                      │
+│  alphaapollo/learning/off_policy/pretrain/   ← verl-FREE leaf package                      │
 │    main_pretrain.py     (0.18 pretrain() + model_provider + TE impl)   │
 │    model_provider.py    (dense GPTModel, TE/local layer spec)          │
 │    forward_step.py · data.py                                           │
@@ -70,7 +70,7 @@ For **pretrain**, verl is not on the path at all (pretrain runs in a verl-free e
 |---|---|---|
 | Custom arch, RL/SFT on **FSDP** (AA default) | HF `trust_remote_code` model | none |
 | Custom arch, RL/SFT on **Megatron** engine | a model provider in megatron-bridge | none (work is in megatron-bridge) |
-| Custom arch, **pretrain only** | `model_provider` in `alphaapollo/pretrain/` | none |
+| Custom arch, **pretrain only** | `model_provider` in `alphaapollo/learning/off_policy/pretrain/` | none |
 
 The often-cited blocker — *"a novel Megatron architecture must enter verl's `SupportedModel` registry; needs an upstream PR"* — is **outdated for verl 0.9**: the enum + its 5 registries sit under the in-tree `# below is the deprecated code` marker, off the engine's model-build path (which uses `AutoBridge`).
 
@@ -97,12 +97,12 @@ AA's RL loop serves the policy with vLLM. verl passes `trust_remote_code` to eve
 
 ---
 
-## 7. Package design — `alphaapollo/pretrain/`
+## 7. Package design — `alphaapollo/learning/off_policy/pretrain/`
 
 A verl-free leaf package, runnable in the `alphaapollo-pretrain` env (Python 3.12, CUDA-13 stack).
 
 ```
-alphaapollo/pretrain/
+alphaapollo/learning/off_policy/pretrain/
   __init__.py            # leaf: NO verl / verl-coupled imports
   main_pretrain.py       # 0.18 pretrain(cfg, ds_provider, model_provider, ModelType, fwd_step)
   model_provider.py      # dense GPTModel; TE or local layer spec from --transformer-impl
@@ -112,7 +112,7 @@ alphaapollo/pretrain/
 examples/pretrain/run_pretrain_qwen_smoke.sh   # alphaapollo-pretrain env + TE + --attention-backend unfused
 ```
 
-**`alphaapollo/__init__.py`** is import-safe (PEP 562 lazy re-export) so `import alphaapollo.pretrain` does not pull verl.
+**`alphaapollo/__init__.py`** is import-safe (PEP 562 lazy re-export) so `import alphaapollo.learning.off_policy.pretrain` does not pull verl.
 
 ---
 
@@ -165,11 +165,11 @@ Reproducible build: `/tmp/build_pretrain_env.sh` (idempotent, resume-on-interrup
 
 ## 12. Engineering standard (pretrain-scoped supplement to `docs/contribution/engineering-conventions.md`)
 
-1. **Additive only.** New code under `alphaapollo/pretrain/` + new entry/config/example files. Zero edits to `third_party/verl/` and existing `alphaapollo/trainer/`. The one documented exception is `alphaapollo/__init__.py` being import-safe (lazy).
+1. **Additive only.** New code under `alphaapollo/learning/off_policy/pretrain/` + new entry/config/example files. Zero edits to `third_party/verl/` and existing `alphaapollo/trainer/`. The one documented exception is `alphaapollo/__init__.py` being import-safe (lazy).
 2. **Two envs.** Pretrain = `alphaapollo-pretrain`; RL = `alphaapollo-v3`. Never install TE/bridge/mcore-0.18 into `alphaapollo-v3`. HF checkpoint is the only contract.
 3. **HF checkpoint = the only cross-stage contract.** No in-memory coupling between a Megatron pretrain process and a verl training process.
 4. **Clone patches are documented.** The two nvrx patches + the PYTHONPATH hook are recorded (§8) and reversible; they live in the pinned bridge clone, not in verl or AA core.
-5. **Config discipline (V-gate).** New knobs under `alphaapollo.pretrain.*` or `env.*`; never inside a verl dataclass namespace.
+5. **Config discipline (V-gate).** New knobs under `alphaapollo.learning.off_policy.pretrain.*` or `env.*`; never inside a verl dataclass namespace.
 
 ---
 

@@ -2,7 +2,7 @@
 
 Drives Megatron-LM's config-container pretrain path against **mcore 0.18** (the
 version ``megatron-bridge`` 0.5.0 pins — see ``docs/design/pretrain-extension.md``).
-Mirrors ``pretrain_gpt.py``'s ``__main__`` but lives under ``alphaapollo.pretrain``
+Mirrors ``pretrain_gpt.py``'s ``__main__`` but lives under ``alphaapollo.learning.off_policy.pretrain``
 (a verl-free leaf) and wires AlphaApollo's data/forward/model providers:
 
     parse_and_validate_args()                                  # megatron.training.arguments
@@ -11,7 +11,7 @@ Mirrors ``pretrain_gpt.py``'s ``__main__`` but lives under ``alphaapollo.pretrai
 
 The 0.18 ``pretrain()`` signature REQUIRES a ``model_provider`` (0.19 folded it
 into the config container). We pass ``partial(model_provider, gpt_builder)`` from
-``alphaapollo.pretrain.model_provider`` — it builds a dense args-driven ``GPTModel``
+``alphaapollo.learning.off_policy.pretrain.model_provider`` — it builds a dense args-driven ``GPTModel``
 (TE or local layer spec from ``--transformer-impl``). Megatron uses its OWN argparse
 (NOT Hydra) — launch with torchrun + CLI flags (see
 ``examples/pretrain/run_pretrain_qwen_smoke.sh``).
@@ -43,23 +43,23 @@ def _extra_args(parser):
         help="Model architecture for from-scratch pretrain. 'gpt' (default) = the "
              "args-driven dense GPT (Qwen/Llama-style). 'custom:<module>:<function>' "
              "= import that function as the model builder (your custom layer spec / "
-             "modules). See alphaapollo/pretrain/archs/.",
+             "modules). See alphaapollo/learning/off_policy/pretrain/archs/.",
     )
     return parser
 
 
 def main_entry() -> None:
-    # Heavy / Megatron imports are deferred so `import alphaapollo.pretrain.main_pretrain`
+    # Heavy / Megatron imports are deferred so `import alphaapollo.learning.off_policy.pretrain.main_pretrain`
     # works without a GPU (and without verl, since this is a verl-free leaf).
     from megatron.core.enums import ModelType
     from megatron.training import inprocess_restart, pretrain, set_startup_timestamps
     from megatron.training.argument_utils import pretrain_cfg_container_from_args
     from megatron.training.arguments import parse_and_validate_args
 
-    from alphaapollo.pretrain.archs import get_model_builder
-    from alphaapollo.pretrain.data import train_valid_test_datasets_provider
-    from alphaapollo.pretrain.forward_step import forward_step
-    from alphaapollo.pretrain.model_provider import model_provider
+    from alphaapollo.learning.off_policy.pretrain.archs import get_model_builder
+    from alphaapollo.learning.off_policy.pretrain.data import train_valid_test_datasets_provider
+    from alphaapollo.learning.off_policy.pretrain.forward_step import forward_step
+    from alphaapollo.learning.off_policy.pretrain.model_provider import model_provider
 
     _main_entry_time = time.time()
     set_startup_timestamps(program_start=_PROGRAM_START_TIME, main_entry=_main_entry_time)

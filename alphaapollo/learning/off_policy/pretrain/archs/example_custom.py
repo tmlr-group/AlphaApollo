@@ -2,7 +2,7 @@
 
 Use it with::
 
-    --arch custom:alphaapollo.pretrain.archs.example_custom:build
+    --arch custom:alphaapollo.learning.off_policy.pretrain.archs.example_custom:build
 
 This skeleton builds the SAME dense GPT as the default ``gpt_builder``, so it runs
 out-of-the-box and you can see the pluggable path works end-to-end (multi-GPU
