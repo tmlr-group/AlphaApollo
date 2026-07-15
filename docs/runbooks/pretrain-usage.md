@@ -67,7 +67,7 @@ CUDA_VISIBLE_DEVICES=1,7 torchrun --nproc_per_node 2 --nnodes 1 --master_port 29
 - **并行**:`--tensor/pipeline-model-parallel-size` 配 TP/PP,余下 GPU 为 DP。0.5B 用 DP 即可(TP=PP=1);大模型再上 TP/PP。
 - **数据**:`--data-path <mmap前缀>_text_document`;⚠️ **`--eval-interval` 不能是 0**(Megatron 内部 `train_iters // eval_interval` 会除零)。
 - **加速**:TE 内核(`--transformer-impl transformer_engine`)+ flash attention(`--attention-backend flash`,需 flash-attn 已装)。
-- **换自定义架构**:加 `--arch custom:<module>:<function>`(见场景 C)。
+- **换自定义架构**:加 `--arch custom:<module>:<Class>` 或 `--arch <注册名>`(见场景 C)。
 
 ### 4. mcore checkpoint → HuggingFace
 
@@ -116,8 +116,12 @@ CUDA_VISIBLE_DEVICES=1 bash examples/pretrain/run_pretrain_qwen_smoke.sh   # moc
    ```bash
    cp alphaapollo/learning/off_policy/pretrain/archs/example_custom.py alphaapollo/learning/off_policy/pretrain/archs/myarch.py
    ```
-2. 编辑 `myarch.py` 的 `build(args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None)`:把里面的 layer spec 换成你的自定义 spec / 自定义 attention/MLP 模块(返回一个 Megatron `GPTModel`)。函数签名不能改 —— Megatron 按这个调用。
-3. 训练时加 `--arch custom:alphaapollo.learning.off_policy.pretrain.archs.myarch:build`(其余参数同场景 A 第 3 步)。多卡 from-scratch 无需改其他代码。
+2. 编辑 `myarch.py` 里的类(它继承 `BaseModelBuilder`):把 `build(self, args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None)` 方法体里的 layer spec 换成你的自定义 spec / 自定义 attention/MLP 模块(返回一个 Megatron `GPTModel`),并把类名 / `@ARCHS.register("...")` 名字改成你的。`build` 方法签名不能改 —— adapter 按这个调用。
+3. 训练时二选一:
+   - `--arch custom:alphaapollo.learning.off_policy.pretrain.archs.myarch:MyArch`(动态导入该类)
+   - 或直接 `--arch myarch`(若你在 `myarch.py` 里用 `@ARCHS.register("myarch")` 注册了它)
+
+   (其余参数同场景 A 第 3 步)。多卡 from-scratch 无需改其他代码。
 
 ⚠️ 自定义架构目前只能**预训练**。要进 RL env 还需为它写专属的 mcore→HF 转换器(`checkpoint_bridge` 目前是 Qwen2 专用的)。
 
@@ -136,7 +140,7 @@ CUDA_VISIBLE_DEVICES=1 bash examples/pretrain/run_pretrain_qwen_smoke.sh   # moc
 
 | 用途 | flag |
 |---|---|
-| 架构(默认/自定义) | `--arch gpt` / `--arch custom:<module>:<fn>` |
+| 架构(默认/自定义) | `--arch gpt` / `--arch custom:<module>:<Class>` 或 `--arch <注册名>` |
 | 加速 | `--transformer-impl transformer_engine --attention-backend flash` |
 | 并行 | `--tensor-model-parallel-size` / `--pipeline-model-parallel-size`(余为 DP) |
 | 真/mock 数据 | `--data-path <mmap>` / `--mock-data` |
