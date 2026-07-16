@@ -12,14 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""AlphaApollo SFT training entry point.
+"""AlphaApollo off-policy training entry point (SFT and offline DPO).
 
-Thin hydra @main entry that calls verl-native run_sft — pure passthrough, no SFTTrainer
-subclass.  All heavy imports (verl run_sft) live inside main_entry() to keep the module
-import-safe for --cfg job introspection and unit tests.
+Thin hydra @main entry that dispatches to verl-native SFT or AlphaApollo offline DPO.
+All heavy imports live inside ``main_entry()`` to keep the module import-safe for
+``--cfg job`` introspection and unit tests.
 
-The config is loaded from alphaapollo/learning/off_policy/configs/sft_trainer_informal_math.yaml which
-inherits verl's sft_trainer_engine via hydra.searchpath overlay (mirrors ppo_trainer_informal_math).
+Both configs inherit verl's ``sft_trainer_engine`` through a Hydra search-path
+overlay. DPO selects its paired dataset and trainer with
+``alphaapollo.off_policy_algo=dpo``.
 
 Note: run_sft calls initialize_global_process_group() so real training must be launched
 under torchrun (the SFT launcher YAMLs already set launcher: torchrun).
@@ -27,6 +28,9 @@ under torchrun (the SFT launcher YAMLs already set launcher: torchrun).
 Usage:
     # GPU-free config resolve gate:
     python -m alphaapollo.learning.off_policy.main_off_policy --cfg job
+
+    python -m alphaapollo.learning.off_policy.main_off_policy \
+        --config-name dpo_trainer_informal_math --cfg job
 
     # Real SFT training launch (GPU required — via alphaapollo.workflows.sft):
     torchrun --standalone --nnodes=1 --nproc-per-node=2 \\
@@ -42,14 +46,13 @@ import hydra
 
 
 def main_entry(config):
-    """Hydra entry point for AlphaApollo SFT training.
+    """Hydra entry point for AlphaApollo off-policy training.
 
-    Pure passthrough: calls verl run_sft with the resolved config.
-    All heavy imports are inside this function so the module stays import-safe.
+    SFT remains a pure verl passthrough; DPO selects AlphaApollo's thin SFT-engine
+    adapter. All heavy imports are inside this function so the module stays import-safe.
 
     Args:
-        config: Hydra OmegaConf config loaded from
-            alphaapollo/learning/off_policy/configs/sft_trainer_informal_math.yaml.
+        config: Hydra OmegaConf config loaded from an off-policy config overlay.
     """
     try:
         from verl.trainer.sft_trainer import auto_set_device
@@ -58,8 +61,17 @@ def main_entry(config):
         # auto_set_device is NPU autodetect — harmless to skip on CUDA
         pass
 
-    from verl.trainer.sft_trainer import run_sft
-    run_sft(config)
+    algorithm = str(config.get("alphaapollo", {}).get("off_policy_algo", "sft"))
+    if algorithm == "sft":
+        from verl.trainer.sft_trainer import run_sft
+
+        run_sft(config)
+    elif algorithm == "dpo":
+        from alphaapollo.learning.off_policy.algorithms.dpo import run_dpo
+
+        run_dpo(config)
+    else:
+        raise ValueError(f"Unsupported off-policy algorithm: {algorithm!r}")
 
 
 @hydra.main(config_path="configs", config_name="sft_trainer_informal_math", version_base=None)

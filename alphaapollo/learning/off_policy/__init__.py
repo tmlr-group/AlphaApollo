@@ -15,10 +15,10 @@
 
 """Off-policy training: static data -> forward -> loss -> update (verl engine).
 
-No sampling loop. Entry: ``main_off_policy`` (hydra) -> verl-native
-``verl.trainer.sft_trainer.run_sft`` as a pure passthrough (no trainer subclass).
-Preference-optimization algorithms (DPO / SimPO / KTO) live one-file-each under
-``algorithms`` — their distinguishing feature is the loss, attached through verl's
-register-only seams (``register_distillation_loss`` / ``register_policy_loss``). The
-verl-native baseline (SFT) has no file (mirrors GRPO on the on-policy side).
+No sampling loop. Entry: ``main_off_policy`` dispatches the verl-native SFT
+passthrough or an AlphaApollo preference trainer selected by
+``alphaapollo.off_policy_algo``. Preference-optimization algorithms (DPO / SimPO /
+KTO) live one-file-each under ``algorithms`` and attach their loss through a thin
+``SFTTrainer`` subclass plus verl's public ``TrainingWorker.set_loss_fn`` seam. The
+verl-native baseline (SFT) has no algorithm file (mirrors GRPO on the on-policy side).
 """
