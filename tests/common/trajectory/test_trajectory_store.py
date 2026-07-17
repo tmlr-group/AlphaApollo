@@ -234,7 +234,10 @@ def test_reader_accepts_unknown_additive_field_but_rejects_new_major(
     raw["schema_version"] = "2.0"
     store.jsonl_path.write_text(json.dumps(raw) + "\n", encoding="utf-8")
     with pytest.raises(TrajectoryStoreError, match="unsupported trajectory schema"):
-        store.read_events()
+        TrajectoryStore(
+            jsonl_path=store.jsonl_path,
+            artifacts=ArtifactStore(tmp_path / "artifacts"),
+        )
 
 
 def test_query_filters_session_branch_and_event_type(tmp_path: Path) -> None:
