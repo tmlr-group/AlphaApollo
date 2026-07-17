@@ -153,6 +153,17 @@ def test_malformed_line_names_its_line_number(tmp_path: Path) -> None:
         store.read_events()
 
 
+def test_reattach_rejects_sequence_that_disagrees_with_file_order(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    event = _event("bad-sequence", TrajectoryEventType.PROBLEM_UNDERSTOOD).model_copy(
+        update={"sequence": 9}
+    )
+    store.jsonl_path.write_text(event.model_dump_json() + "\n", encoding="utf-8")
+
+    with pytest.raises(TrajectoryStoreError, match="expected 0"):
+        _store(tmp_path)
+
+
 def test_query_filters_session_branch_and_event_type(tmp_path: Path) -> None:
     store = _store(tmp_path)
     store.append(_event("s1", TrajectoryEventType.TOOL_CALLED, session_id="one"))

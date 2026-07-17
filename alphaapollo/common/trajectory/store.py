@@ -35,6 +35,12 @@ class TrajectoryStore:
         self._event_ids = {event.event_id for event in existing}
         if len(self._event_ids) != len(existing):
             raise TrajectoryStoreError("existing trajectory contains duplicate event_id")
+        for expected, event in enumerate(existing):
+            if event.sequence is not None and event.sequence != expected:
+                raise TrajectoryStoreError(
+                    "existing trajectory sequence does not match append order: "
+                    f"event {event.event_id!r} has {event.sequence}, expected {expected}"
+                )
         self._next_sequence = len(existing)
 
     @property
