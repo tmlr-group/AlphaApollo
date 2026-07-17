@@ -9,6 +9,7 @@ from typing import TypeAlias
 
 from pydantic import BaseModel
 
+from alphaapollo.schema.inference import InferenceCaptureRecord
 from alphaapollo.schema.models import (
     Artifact,
     CandidateSubmission,
@@ -22,6 +23,7 @@ from alphaapollo.schema.models import (
 ModelType: TypeAlias = type[BaseModel]
 MODELS: dict[str, ModelType] = {
     "artifact": Artifact,
+    "inference_capture_record": InferenceCaptureRecord,
     "candidate_submission": CandidateSubmission,
     "problem_spec": ProblemSpec,
     "solution_package": SolutionPackage,

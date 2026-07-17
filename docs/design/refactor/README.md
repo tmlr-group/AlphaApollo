@@ -30,6 +30,7 @@ memory/skill/evolution policy.
 ## Documents
 
 - [Canonical Architecture RFC](ARCHITECTURE-RFC.md)
+- [Inference capture and DataProto bridge](INFERENCE-CAPTURE.md)
 - [Baseline](BASELINE.md)
 - [Current implemented tree](CURRENT-TREE.md)
 - [Target tree](TARGET-TREE.md)
@@ -45,11 +46,13 @@ Group 0 implements the minimum merge foundation:
 
 1. `alphaapollo/common/environment`: the minimal v2-compatible environment
    contract;
-2. `alphaapollo/common/generation`: the shared OpenAI-compatible API transport;
-3. `alphaapollo/schema`: minimum compatible persistent contracts and snapshots;
+2. `alphaapollo/common/generation`: API transport and safe configurable
+   inference capture;
+3. `alphaapollo/schema`: minimum compatible persistent contracts, inference
+   manifests, and snapshots;
 4. `alphaapollo/common/execution`: content-addressed ArtifactStore only;
 5. `alphaapollo/common/trajectory`: JSONL persistence and neutral event export.
 
-Reasoning, Learning, Evolving, Tools, Sandbox/Workspace, and Workflows remain
-owner migration anchors. Their group submits a scoped branch with an adapter,
-tests, source evidence, and migration-map update.
+The initial Learning DataProto restore adapter is present; its GPU rollout,
+reward, advantage, and trainer remain owner migrations. Reasoning, Evolving,
+Tools, Sandbox/Workspace, and Workflows remain owner migration anchors.

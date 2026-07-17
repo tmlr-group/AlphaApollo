@@ -11,7 +11,7 @@ alphaapollo/
 │   │   ├── tools/
 │   │   ├── sandbox/
 │   │   └── workspace/
-│   ├── generation/           # Group 0 API; Learning owns GPU rollout
+│   ├── generation/           # Group 0 API/capture; Learning owns GPU rollout
 │   └── trajectory/           # Group 0 mechanism implemented; event semantics stay with emitters
 ├── reasoning/                # Solver, Verifier semantics, loop policy
 ├── schema/                   # minimum compatible records implemented; human freeze review pending
@@ -22,9 +22,9 @@ alphaapollo/
 third_party/                  # owner-reviewed external dependencies only
 ```
 
-Unimplemented owner areas contain README migration anchors only—no placeholder
-Python package or copied legacy implementation. Each owner adds real contracts,
-adapters, tests, and an approved migration-map row in its own PR.
+Unimplemented owner areas contain README migration anchors only—no copied legacy
+implementation. Learning has one bounded DataProto restore adapter; each owner
+adds remaining contracts, adapters, tests, and an approved migration-map row.
 
 ## Rules
 

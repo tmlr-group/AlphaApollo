@@ -10,13 +10,14 @@ alphaapollo/
 │   ├── enums.py
 │   ├── refs.py
 │   ├── models.py
+│   ├── inference.py                # persistent inference manifest contracts
 │   ├── export.py
-│   ├── json/                       # seven generated compatibility snapshots
+│   ├── json/                       # eight generated compatibility snapshots
 │   └── README.md
 ├── common/
 │   ├── README.md
 │   ├── environment/                # v2-compatible lifecycle
-│   ├── generation/                 # backend-neutral API transport
+│   ├── generation/                 # API transport + safe inference capture
 │   ├── execution/
 │   │   ├── __init__.py
 │   │   ├── artifact_store.py       # implemented large-object plane
@@ -29,12 +30,15 @@ alphaapollo/
 │       └── store.py                # implemented JSONL audit plane
 ├── reasoning/README.md
 ├── workflows/README.md
-├── learning/README.md
+├── learning/
+│   ├── README.md
+│   └── adapters/dataproto.py       # lazy restore into installed verl runtime
 └── evolving/README.md
 
 tests/
 ├── schema/                         # compatibility, round-trip, drift tests
 └── common/
+    ├── generation/                 # capture, policy, safe round-trip tests
     ├── execution/                  # ArtifactStore tests
     ├── trajectory/                 # append/replay/export tests
     ├── test_environment.py
@@ -46,7 +50,7 @@ third_party/README.md
 docs/design/refactor/                 # canonical RFC, ownership, migration, validation
 ```
 
-The branch still contains no legacy `core`, trainer, rollout, reasoning loop,
+The branch still contains no legacy `core`, trainer, GPU rollout, reasoning loop,
 tool registry, sandbox/workspace implementation, examples, datasets, or vendored
 verl. Product owners port those capabilities from pinned source revisions and
 consume the implemented contracts rather than introducing parallel formats.

@@ -49,14 +49,15 @@ More precisely:
 The clean branch currently implements the minimum Group 0 foundation:
 
 - `common/environment`: the minimal v2-compatible `init/step/close` contract;
-- `common/generation`: backend-neutral generation records and an
-  OpenAI-compatible API transport;
+- `common/generation`: backend-neutral generation records, an OpenAI-compatible
+  API transport, and safe configurable inference capture;
 - `schema`: the minimum compatible persistent/cross-line records;
 - `common/execution.ArtifactStore`: the large-object data plane;
 - `common/trajectory`: the append-only audit data plane and neutral export.
 
-Reasoning, Learning, Evolving, Tools, Sandbox/Workspace, and Workflows remain
-README-only ownership anchors.
+Reasoning, Evolving, Tools, Sandbox/Workspace, and Workflows remain README-only
+ownership anchors. Learning contains only the initial DataProto restore adapter;
+rollout, reward, advantage, and trainer implementations remain owner migrations.
 
 ---
 
@@ -114,7 +115,7 @@ third_party/                        # reviewed external code only
 | Common API Generation | Jinbo / Group 0 | Reasoning consumer | IMPLEMENTED |
 | Common ArtifactStore | Jinbo / Group 0 | Tool/Trajectory consumers | IMPLEMENTED; review pending |
 | Common Trajectory persistence | Jinbo / Group 0 | Reasoning + Learning consumers | IMPLEMENTED; review pending |
-| vLLM/SGLang rollout and `DataProto` | Learning / Xiao and algorithm owners, reconfirm at review | Architecture boundary | owner migration |
+| vLLM/SGLang rollout and `DataProto` runtime | Learning / Xiao and algorithm owners, reconfirm at review | Architecture boundary | restore adapter implemented; runtime migration pending |
 | Reasoning loop and Verifier policy | Reasoning | Architecture boundary | owner migration |
 | Evolving orchestration and memory | Tian/Yicheng and Jiang respectively, reconfirm at review | Architecture boundary | owner migration |
 | Tools and tool registry | OPEN (candidates from Issue #100: Weikai/Jiaxuan) | Execution + Reasoning consumers | blocked on D8 |
@@ -153,13 +154,13 @@ is not silently resolved by the draft owner.
 | prevent `common` becoming another `core/` | §4 admission rule | enforced for current Common code; future owner PR gate |
 | registry design | §8 and D7 | per-axis behavior proposed; no registry implemented |
 | incremental migration/merge strategy | §9 | documented; owner PRs not started here |
-| v2 tensor/non-tensor `DataProto` reference | §5.1 and D9 | Learning-owned; no verl dependency in foundation |
+| v2 tensor/non-tensor `DataProto` reference | §5.1 and D9 | safe capture + Learning restore adapter implemented; no eager verl dependency |
 | responsibility-oriented tree | §§3–4 | README anchors match; owner internal filenames remain flexible |
 | Reasoning owns workspace content/visibility; Common owns lifecycle | §3.1 and §§7.1–7.3 | semantic boundary proposed; execution code not migrated |
 | separate Solver/Verifier sandbox sessions | §3.1 | acceptance requirement; not implemented |
 | schema retains stable serialized contracts | §6 and D2 | minimum Phase-compatible set implemented; human freeze review pending |
 | backend-neutral Reasoning through `ModelSession` or `GenerationBackend` | §§5.1, 7.1 | `GenerationBackend` is the implemented seam; no separate `ModelSession` is proposed without a demonstrated consumer |
-| trajectory → Learning adapter → DataProto | §§5.1–5.4, 7.4 | neutral Trajectory export implemented; Learning adapter pending |
+| trajectory/artifact → Learning adapter → DataProto | §§5.1–5.4, 7.4 | inference manifest capture and initial restore adapter implemented; rollout hook pending |
 | single-branch propose/evaluate/revise/package slice | §§7.5 and 13 | deferred until boundary review and owner migration |
 
 The draft implementation resolves the earlier Schema divergence by choosing the
@@ -231,10 +232,10 @@ Calling `.to(device)` moves the tensor portion. It does not turn every prompt,
 ID, or trajectory field into a GPU tensor.
 
 `DataProto` remains Learning-owned. `schema`, `common`, and `reasoning` must
-not import verl. The current automated guard proves this for implemented Common
-code; future Schema and Reasoning owner PRs must extend the dependency gate as
-those packages become executable. A Learning adapter selects the fields needed
-by a training algorithm:
+not import verl. Common persists an `InferenceCaptureRecord` with safe array
+artifacts; the initial Learning adapter lazily restores it with
+`DataProto.from_dict`. The current automated guard proves the dependency
+boundary for implemented Common code; future owner PRs must extend it.
 
 ```text
 domain records / trajectory events
@@ -246,9 +247,12 @@ DataProto(batch, non_tensor_batch, meta_info)
 rollout → reward → advantage → trainer
 ```
 
-The adapter must document field name, dtype/shape for tensors, batch alignment,
-producer, consumer, and whether the value is required or optional. The RFC does
-not impose one universal DataProto field list on every algorithm.
+The seed adapter and each algorithm-specific extension must document field name,
+dtype/shape, batch alignment, producer, consumer, and required/optional state.
+TRAINING/FULL base capture requires the six v2 rollout fields (`prompts`,
+`responses`, `input_ids`, `rollout_log_probs`, `attention_mask`,
+`position_ids`). Later reward/advantage fields remain algorithm-owned. See
+[INFERENCE-CAPTURE.md](INFERENCE-CAPTURE.md).
 
 For online rollout, a Learning-owned backend may translate a neutral
 `GenerationRequest` into DataProto/tokenized runtime inputs and translate the
@@ -589,11 +593,12 @@ On the current clean foundation branch:
 | clean package tree | IMPLEMENTED; see `CURRENT-TREE.md` and the pinned foundation commit |
 | Common Environment | IMPLEMENTED and tested |
 | Common API Generation | IMPLEMENTED and tested |
-| minimum compatible Schema + seven snapshots | IMPLEMENTED and tested; human freeze review pending |
+| minimum compatible Schema + eight snapshots | IMPLEMENTED and tested; human freeze review pending |
 | Common ArtifactStore | IMPLEMENTED and tested |
 | Common Trajectory JSONL/query/export | IMPLEMENTED and tested |
 | dependency/import guard | IMPLEMENTED and tested |
-| Reasoning, Learning, Evolving, Workflows | README-only anchors |
+| inference capture + initial DataProto restore adapter | IMPLEMENTED draft; Learning review and concrete rollout hook pending |
+| Reasoning, Evolving, Workflows | README-only anchors |
 | Tool, Sandbox, Workspace | README-only anchors |
 | Registry implementations | none |
 | single-branch reasoning loop | not migrated |

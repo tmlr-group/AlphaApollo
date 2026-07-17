@@ -7,6 +7,16 @@ from alphaapollo.schema.enums import (
     VerifierComposition,
     VerifierLayer,
 )
+from alphaapollo.schema.inference import (
+    ArrayArtifact,
+    CaptureDisposition,
+    CapturePolicy,
+    CapturePreset,
+    CaptureStatus,
+    InferenceCaptureRecord,
+    InferenceCaptureRevision,
+    V2_ROLLOUT_TENSOR_FIELDS,
+)
 from alphaapollo.schema.models import (
     Artifact,
     Budget,
@@ -32,6 +42,14 @@ from alphaapollo.schema.refs import (
 )
 
 __all__ = [
+    "ArrayArtifact",
+    "CaptureDisposition",
+    "CapturePolicy",
+    "CapturePreset",
+    "CaptureStatus",
+    "InferenceCaptureRecord",
+    "InferenceCaptureRevision",
+    "V2_ROLLOUT_TENSOR_FIELDS",
     "Artifact",
     "ArtifactRef",
     "Budget",

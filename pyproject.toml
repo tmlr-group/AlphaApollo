@@ -10,12 +10,13 @@ license = {file = "LICENSE"}
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "AlphaApollo maintainers"}]
 requires-python = ">=3.10"
-dependencies = ["pydantic>=2.7,<3"]
+dependencies = ["numpy>=1.24", "pydantic>=2.7,<3"]
 
 [project.optional-dependencies]
 api = ["openai>=1.0"]
 test = ["pytest>=7.0"]
 dev = ["openai>=1.0", "pytest>=7.0", "ruff>=0.11"]
+learning = ["torch>=2.1", "tensordict>=0.5"]
 
 [project.urls]
 Homepage = "https://github.com/tmlr-group/AlphaApollo"

@@ -1,0 +1,296 @@
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from alphaapollo.common.execution import ArtifactStore
+from alphaapollo.common.generation.capture import (
+    CaptureCompletenessError,
+    InferenceCaptureInput,
+    InferenceRecorder,
+    RolloutAlignmentError,
+    RolloutExecutionError,
+)
+from alphaapollo.common.generation.types import (
+    GenerationCandidate,
+    GenerationRequest,
+    GenerationResponse,
+)
+from alphaapollo.learning.adapters import DataProtoAdapter
+from alphaapollo.schema import CapturePolicy, CapturePreset, CaptureStatus
+
+
+def _rollout_tensors(batch_size: int = 2) -> dict[str, np.ndarray]:
+    return {
+        "prompts": np.arange(batch_size * 3).reshape(batch_size, 3),
+        "responses": np.arange(batch_size * 2).reshape(batch_size, 2),
+        "input_ids": np.arange(batch_size * 5).reshape(batch_size, 5),
+        "rollout_log_probs": np.zeros((batch_size, 2), dtype=np.float32),
+        "attention_mask": np.ones((batch_size, 5), dtype=np.int64),
+        "position_ids": np.tile(np.arange(5), (batch_size, 1)),
+    }
+
+
+def test_training_capture_round_trips_v2_fields_and_object_arrays(tmp_path) -> None:
+    store = ArtifactStore(tmp_path / "artifacts")
+    recorder = InferenceRecorder(store)
+    raw_prompt = np.array(
+        [[{"role": "user", "content": "one"}], [{"role": "user", "content": "two"}]],
+        dtype=object,
+    )
+    record = recorder.capture(
+        InferenceCaptureInput(
+            model="test-model",
+            request={"messages": [{"role": "user", "content": "question"}]},
+            response={"candidates": [{"content": "answer"}]},
+            tensor_batch=_rollout_tensors(),
+            non_tensor_batch={"raw_prompt": raw_prompt, "uid": np.array(["a", "b"])},
+            meta_info={"eos_token_id": 2, "do_sample": True},
+        )
+    )
+
+    assert record.batch_size == 2
+    assert record.non_tensor_batch["raw_prompt"].encoding == "json-array"
+    assert set(record.tensor_batch) == set(_rollout_tensors())
+    assert all(item.status == CaptureStatus.CAPTURED for item in record.dispositions)
+
+    class FakeDataProto:
+        @classmethod
+        def from_dict(cls, *, tensors, non_tensors, meta_info):
+            return {"tensors": tensors, "non_tensors": non_tensors, "meta_info": meta_info}
+
+    restored = DataProtoAdapter(
+        store,
+        dataproto_class=FakeDataProto,
+        tensor_factory=lambda value: value,
+    ).restore(record)
+    np.testing.assert_array_equal(restored["tensors"]["input_ids"], _rollout_tensors()["input_ids"])
+    assert restored["non_tensors"]["raw_prompt"][0][0]["content"] == "one"
+    assert restored["meta_info"] == {"eos_token_id": 2, "do_sample": True}
+
+
+def test_list_valued_object_array_preserves_one_dimensional_shape(tmp_path) -> None:
+    store = ArtifactStore(tmp_path)
+    raw_prompt_ids = np.empty(2, dtype=object)
+    raw_prompt_ids[0] = [1, 2]
+    raw_prompt_ids[1] = [3, 4, 5]
+    record = InferenceRecorder(store).capture(
+        InferenceCaptureInput(
+            model="m",
+            tensor_batch=_rollout_tensors(),
+            non_tensor_batch={"raw_prompt_ids": raw_prompt_ids},
+        )
+    )
+
+    class FakeDataProto:
+        @classmethod
+        def from_dict(cls, *, tensors, non_tensors, meta_info):
+            return non_tensors
+
+    restored = DataProtoAdapter(
+        store,
+        dataproto_class=FakeDataProto,
+        tensor_factory=lambda value: value,
+    ).restore(record)
+    assert restored["raw_prompt_ids"].shape == (2,)
+    assert restored["raw_prompt_ids"].tolist() == [[1, 2], [3, 4, 5]]
+
+
+def test_capture_and_store_persists_a_validated_manifest(tmp_path) -> None:
+    store = ArtifactStore(tmp_path)
+    recorder = InferenceRecorder(store)
+    stored = recorder.capture_and_store(
+        InferenceCaptureInput(model="m", tensor_batch=_rollout_tensors())
+    )
+    assert recorder.load_record(stored.manifest_ref) == stored.record
+
+
+def test_run_rollout_captures_input_before_backend_pops_it(tmp_path) -> None:
+    class Proto:
+        def __init__(self, batch, non_tensor_batch=None, meta_info=None):
+            self.batch = batch
+            self.non_tensor_batch = non_tensor_batch or {}
+            self.meta_info = meta_info or {}
+
+    prompts = Proto(
+        {"input_ids": np.array([[1, 2]])},
+        {"raw_prompt_ids": np.array([[1, 2]], dtype=object)},
+        {"eos_token_id": 2},
+    )
+
+    def rollout(value):
+        value.non_tensor_batch.pop("raw_prompt_ids")
+        return Proto(_rollout_tensors(batch_size=2))
+
+    _, stored = InferenceRecorder(ArtifactStore(tmp_path)).run_rollout_and_capture(
+        rollout,
+        prompts,
+        model="m",
+        sample_mapping_factory=lambda _prompts, _outputs: [0, 0],
+    )
+    assert "raw_prompt_ids" not in prompts.non_tensor_batch
+    assert stored.record.input_batch_size == 1
+    assert stored.record.batch_size == 2
+    assert "raw_prompt_ids" in stored.record.input_non_tensor_batch
+    assert stored.record.output_to_input is not None
+
+
+def test_rollout_failure_preserves_input_manifest(tmp_path) -> None:
+    class Proto:
+        batch = {"input_ids": np.array([[1, 2]])}
+        non_tensor_batch = {"raw_prompt_ids": np.array([[1, 2]], dtype=object)}
+        meta_info = {}
+
+    def fail(prompts):
+        prompts.non_tensor_batch.pop("raw_prompt_ids")
+        raise RuntimeError("backend failed")
+
+    recorder = InferenceRecorder(ArtifactStore(tmp_path))
+    with pytest.raises(RolloutExecutionError) as caught:
+        recorder.run_rollout_and_capture(fail, Proto(), model="m")
+    stored = caught.value.input_capture
+    reloaded = recorder.load_record(stored.manifest_ref)
+    assert "raw_prompt_ids" in reloaded.input_non_tensor_batch
+
+
+def test_rollout_refuses_to_guess_different_batch_alignment(tmp_path) -> None:
+    class Proto:
+        def __init__(self, batch):
+            self.batch = batch
+            self.non_tensor_batch = {}
+            self.meta_info = {}
+
+    prompts = Proto({"input_ids": np.array([[1, 2]])})
+    with pytest.raises(RolloutAlignmentError, match="sample_mapping_factory") as caught:
+        InferenceRecorder(ArtifactStore(tmp_path)).run_rollout_and_capture(
+            lambda _: Proto(_rollout_tensors(batch_size=2)), prompts, model="m"
+        )
+    assert caught.value.input_capture.manifest_ref
+    assert caught.value.output_capture.manifest_ref
+
+
+def test_training_capture_fails_loudly_when_v2_field_is_missing(tmp_path) -> None:
+    tensors = _rollout_tensors()
+    del tensors["rollout_log_probs"]
+    with pytest.raises(CaptureCompletenessError, match="rollout_log_probs"):
+        InferenceRecorder(ArtifactStore(tmp_path)).capture(
+            InferenceCaptureInput(model="m", tensor_batch=tensors)
+        )
+
+
+def test_capture_policy_exclude_wins_and_raw_requires_allowlist(tmp_path) -> None:
+    policy = CapturePolicy(
+        preset=CapturePreset.FULL,
+        exclude_fields={"tensor.position_ids"},
+        capture_raw_backend=True,
+        raw_backend_allowlist={"request_output"},
+    )
+    policy = policy.model_copy(
+        update={
+            "required_tensor_fields": policy.required_tensor_fields.difference(
+                {"position_ids"}
+            )
+        }
+    )
+    record = InferenceRecorder(ArtifactStore(tmp_path), policy).capture(
+        InferenceCaptureInput(
+            model="m",
+            tensor_batch=_rollout_tensors(),
+            raw_backend={
+                "request_output": {"request_id": "r", "prompt_token_ids": np.array([1, 2])},
+                "headers": {"authorization": "secret"},
+            },
+        )
+    )
+    dispositions = {item.field: item for item in record.dispositions}
+    assert "position_ids" not in record.tensor_batch
+    assert dispositions["tensor.position_ids"].status == CaptureStatus.OMITTED
+    assert record.raw_backend == {
+        "request_output": {"request_id": "r", "prompt_token_ids": [1, 2]}
+    }
+    assert dispositions["raw.headers"].reason_code == "raw_field_not_allowlisted"
+
+
+def test_training_policy_cannot_exclude_a_required_tensor(tmp_path) -> None:
+    policy = CapturePolicy(exclude_fields={"tensor.position_ids"})
+    with pytest.raises(CaptureCompletenessError, match="position_ids"):
+        InferenceRecorder(ArtifactStore(tmp_path), policy).capture(
+            InferenceCaptureInput(model="m", tensor_batch=_rollout_tensors())
+        )
+
+
+def test_non_json_meta_is_explicitly_rejected(tmp_path) -> None:
+    record = InferenceRecorder(ArtifactStore(tmp_path)).capture(
+        InferenceCaptureInput(
+            model="m",
+            tensor_batch=_rollout_tensors(),
+            meta_info={"callable": lambda: None},
+        )
+    )
+    item = next(item for item in record.dispositions if item.field == "meta.callable")
+    assert item.status == CaptureStatus.REJECTED
+    assert item.reason_code == "unsafe_encoding"
+    assert "callable" not in record.meta_info
+
+
+def test_secret_is_rejected_even_when_policy_excludes_meta(tmp_path) -> None:
+    policy = CapturePolicy(exclude_fields={"meta.*"})
+    record = InferenceRecorder(ArtifactStore(tmp_path), policy).capture(
+        InferenceCaptureInput(
+            model="m",
+            tensor_batch=_rollout_tensors(),
+            meta_info={"api_key": "never-store"},
+        )
+    )
+    item = next(item for item in record.dispositions if item.field == "meta.api_key")
+    assert item.status == CaptureStatus.REJECTED
+    assert item.reason_code == "secret_field"
+
+
+def test_semantic_mode_does_not_require_rollout_tensors(tmp_path) -> None:
+    policy = CapturePolicy(preset=CapturePreset.SEMANTIC)
+    record = InferenceRecorder(ArtifactStore(tmp_path), policy).capture(
+        InferenceCaptureInput(model="api-model", request={"messages": []}, response={"text": "ok"})
+    )
+    assert record.batch_size is None
+    assert record.request == {"messages": []}
+    assert record.response == {"text": "ok"}
+
+
+def test_typed_generation_records_are_normalized(tmp_path) -> None:
+    policy = CapturePolicy(preset=CapturePreset.SEMANTIC)
+    record = InferenceRecorder(ArtifactStore(tmp_path), policy).capture(
+        InferenceCaptureInput(
+            model="m",
+            request=GenerationRequest(model="m", messages=[{"role": "user", "content": "q"}]),
+            response=GenerationResponse(candidates=(GenerationCandidate(content="a"),)),
+        )
+    )
+    assert record.request["messages"][0]["content"] == "q"
+    assert record.response["candidates"][0]["content"] == "a"
+
+
+def test_torch_raw_round_trip_preserves_bfloat16_when_available(tmp_path) -> None:
+    torch = pytest.importorskip("torch")
+    fields = {
+        "prompts": torch.tensor([[1, 2]], dtype=torch.int64),
+        "responses": torch.tensor([[3, 4]], dtype=torch.int64),
+        "input_ids": torch.tensor([[1, 2, 3, 4]], dtype=torch.int64),
+        "rollout_log_probs": torch.tensor([[-0.2, -0.3]], dtype=torch.bfloat16),
+        "attention_mask": torch.ones((1, 4), dtype=torch.int64),
+        "position_ids": torch.arange(4, dtype=torch.int64).reshape(1, 4),
+    }
+    store = ArtifactStore(tmp_path)
+    record = InferenceRecorder(store).capture(
+        InferenceCaptureInput(model="m", tensor_batch=fields)
+    )
+
+    class FakeDataProto:
+        @classmethod
+        def from_dict(cls, *, tensors, non_tensors, meta_info):
+            return tensors
+
+    restored = DataProtoAdapter(store, dataproto_class=FakeDataProto).restore(record)
+    for key, original in fields.items():
+        assert restored[key].dtype == original.dtype
+        assert torch.equal(restored[key], original)

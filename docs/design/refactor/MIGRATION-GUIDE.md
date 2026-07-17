@@ -39,6 +39,8 @@ remain separate commits/PRs so they can be reverted safely.
 |---|---|---|
 | persistent records | `alphaapollo.schema` | reuse models; propose additive fields with snapshot update |
 | model/API generation | `alphaapollo.common.generation.GenerationBackend` | inject backend; keep prompts/routing policy in owner package |
+| complete inference capture | `InferenceRecorder`, `CapturePolicy` | call at rollout input/output boundary, store manifest ref in trajectory, inspect all dispositions |
+| DataProto restore | `alphaapollo.learning.adapters.DataProtoAdapter` | extend field mapping if needed; keep verl/vLLM imports inside Learning |
 | environment lifecycle | `alphaapollo.common.environment.Env` | implement concrete environment without moving manager/reward policy into Common |
 | large payloads | `alphaapollo.common.execution.ArtifactStore` | call `put`, convert with `ref`, and persist the `ArtifactRef` |
 | event write | `alphaapollo.common.trajectory.TrajectorySink` | emit semantic events owned by the product line |
@@ -71,15 +73,16 @@ event meaning. It does not own JSONL mechanics or DataProto.
    policy. Common defaults do not silently exclude contaminated records.
 2. Resolve referenced retained content through an injected artifact reader when
    required; reject unresolved required references.
-3. Implement the Learning-owned event → DataProto adapter and document for each
-   field: source event, tensor/non-tensor/meta placement, dtype/shape, batching,
-   producer, and consumer.
+3. Reuse or extend the initial Learning-owned capture-record → DataProto adapter
+   and document each field's source, placement, dtype/shape, batching, producer,
+   and consumer.
 4. Keep verl, torch, vLLM/SGLang rollout, reward, advantage, and trainer imports
    inside `alphaapollo.learning` or its backend adapters.
 5. Add CPU adapter tests plus GPU/runtime evidence owned by Learning.
 
 Learning must not change TrajectoryEvent into a trainer-specific container or
-add DataProto to Common/Schema.
+add the DataProto runtime class to Common/Schema. The stable capture manifest
+may describe safe tensor artifacts without importing verl or torch.
 
 ### Tools and Execution
 
