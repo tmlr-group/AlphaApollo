@@ -31,8 +31,8 @@ python -m pip install -e ".[api]"
 python -m pip install -e ".[dev]"
 ```
 
-Pydantic v2 is the only mandatory non-stdlib dependency. The foundation has no
-torch, Ray, verl, vLLM, or SGLang dependency.
+Pydantic v2 and NumPy are the mandatory non-stdlib dependencies. The foundation
+has no eager torch, Ray, verl, vLLM, or SGLang dependency.
 
 ## Validate
 
@@ -41,6 +41,6 @@ python -m pytest -q
 python -c "import alphaapollo; import alphaapollo.common"
 ```
 
-Start with the [canonical Architecture RFC](docs/design/refactor/ARCHITECTURE-RFC.md)
-and [migration documentation](docs/design/refactor/README.md) before adding or
-moving code.
+Read the [architecture design](docs/design/refactor/ARCHITECTURE.md) and then the
+[group merge guide](docs/design/refactor/MERGE-GUIDE.md) before adding or moving
+code. These are the only canonical refactor documents.
