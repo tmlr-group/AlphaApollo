@@ -6,6 +6,8 @@ module owners must review the boundaries before large-scale migration.
 This is the single architecture document for the clean refactor branch. It
 combines the target tree, dependency rules, ownership, shared contracts, data
 design, registry boundary, current implementation, and deferred decisions.
+Concrete imports, composition examples, per-group tasks, PR shape, and merge
+order are defined in [MERGE-GUIDE.md](MERGE-GUIDE.md).
 
 ## 1. Goal
 
@@ -258,4 +260,3 @@ Reviewers should decide:
 4. ownership of Tools and Sandbox/Workspace;
 5. whether any proposed persistent field needs compatibility adjustment before
    Schema freeze.
-

@@ -55,6 +55,117 @@ Common merely to make imports pass.
 If an existing contract is insufficient, propose the smallest additive change
 and name every affected consumer. Do not create a parallel schema privately.
 
+### 3.1 Where to import from
+
+Use this rule consistently:
+
+```text
+data shape / serialized contract       → alphaapollo.schema
+policy-free operation / persistence    → alphaapollo.common.*
+verl/DataProto runtime conversion      → alphaapollo.learning.adapters
+concrete construction and wiring       → alphaapollo.workflows
+```
+
+Canonical imports:
+
+```python
+# Stable data contracts
+from alphaapollo.schema import (
+    ArtifactRef,
+    CapturePolicy,
+    CapturePreset,
+    ProblemSpec,
+    TrajectoryEvent,
+)
+
+# Shared mechanisms
+from alphaapollo.common.environment import Env
+from alphaapollo.common.execution import ArtifactStore
+from alphaapollo.common.generation import (
+    GenerationBackend,
+    InferenceRecorder,
+    OpenAICompatibleBackend,
+)
+from alphaapollo.common.trajectory import (
+    TrajectoryReader,
+    TrajectorySink,
+    TrajectoryStore,
+)
+
+# Learning-owned runtime bridge
+from alphaapollo.learning.adapters import DataProtoAdapter
+```
+
+Do not import private implementation files such as
+`alphaapollo.common.trajectory.store` from product code when the public package
+exports the symbol. Do not import a concrete store/backend when a product module
+only needs the corresponding protocol.
+
+### 3.2 Composition rule
+
+Concrete objects are constructed once in a Workflow or application entry point:
+
+```python
+from pathlib import Path
+
+from alphaapollo.common.execution import ArtifactStore
+from alphaapollo.common.generation import InferenceRecorder
+from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.schema import CapturePolicy, CapturePreset
+
+run_dir = Path("run")
+artifacts = ArtifactStore(run_dir / "artifacts")
+trajectory = TrajectoryStore(
+    jsonl_path=run_dir / "trajectory.jsonl",
+    artifacts=artifacts,
+)
+recorder = InferenceRecorder(
+    artifacts,
+    CapturePolicy(preset=CapturePreset.TRAINING),
+)
+```
+
+The Workflow injects these into product modules. Reasoning should normally type
+its dependency as `GenerationBackend` and `TrajectorySink`; Learning should
+normally type readers as `TrajectoryReader`. This lets storage/backends change
+without rewriting algorithms.
+
+### 3.3 Standard three-plane write path
+
+The normal sequence is:
+
+```text
+1. create Schema records for compact semantic facts
+2. put large/token/tensor content into ArtifactStore
+3. retain returned ArtifactRef in an InferenceCaptureRecord/TrajectoryEvent
+4. append the event through TrajectorySink
+5. Learning resolves the manifest and restores DataProto through its adapter
+```
+
+For API generation, the owner calls a `GenerationBackend`, captures the
+normalized request/response with `InferenceRecorder`, and links the returned
+manifest reference from a trajectory event. For vLLM, the Learning wrapper uses
+`run_rollout_and_capture` around the actual rollout call so pre-mutation input,
+output tensors, and B-to-B*n row mapping are retained.
+
+Do not embed long completions, tool output, files, or tensor lists directly in
+JSONL. Do not use DataProto pickle files as the only durable record.
+
+### 3.4 Changing a shared contract
+
+When a group needs a new persistent field:
+
+1. show its producer, every consumer, and why existing `payload` or
+   `ArtifactRef` is insufficient;
+2. make the change additive when possible;
+3. update the Pydantic model and generated JSON Schema snapshot together;
+4. add old-record and new-record round-trip tests;
+5. obtain Schema owner and affected-consumer review before merging;
+6. make every open owner branch rebase onto the canonical contract commit.
+
+Groups must not create their own incompatible `TrajectoryEvent`, ArtifactRef,
+or DataProto persistence format under a product directory.
+
 ## 4. Tasks by group
 
 ### Reasoning
@@ -217,4 +328,3 @@ Before merge, confirm:
 - [ ] GPU work, if any, followed server ownership and cleanup rules;
 - [ ] documentation changes are limited to these two canonical files;
 - [ ] human reviewers approved OPEN interface decisions.
-
