@@ -1,0 +1,69 @@
+# Validation and Review
+
+## Local automated evidence
+
+```text
+pytest -q tests/common tests/reasoning tests/trajectory tests/schema tests/session tests/verifiers
+
+467 passed, 7 skipped in 24.61s
+```
+
+Additional checks:
+
+```text
+python -m compileall -q <changed Python paths>
+git diff --check
+```
+
+Both completed successfully.
+
+## Full-suite limitation
+
+`pytest -q` stopped during collection with 26 missing-dependency errors. The
+missing environment contains `adalflow`, `fire`, `torch`, and initialized
+`verl`. This command did not reach test execution, so it is neither recorded as
+a product regression nor presented as a pass. Full-suite and Python 3.10
+evidence remain required in the maintained CI/project environment.
+
+## Claude Code advisory review
+
+The initial monolithic read-only review produced no output and was terminated.
+The review was then split into bounded Environment, Common Generation, and
+legacy-facade reviews.
+
+### Environment
+
+Verdict: `READY`.
+
+- TypedDict required-key semantics are preserved;
+- legacy names re-export the same types;
+- no Common↔legacy import cycle was found;
+- generic TypedDict parameterization remains a pre-existing follow-up, not a
+  regression introduced here.
+
+### Common Generation
+
+Verdict before adjudication: `READY AFTER FIXES`.
+
+Claude flagged empty content and `finish_reason="length"`. These are valid
+consumer-policy concerns but rejecting them in Common would change legacy
+behavior and put Reasoning policy in the transport. The candidate contract now
+documents both states and a test locks in preservation so each owner can decide.
+
+### APIAgent and SessionLLM facades
+
+Verdict before cross-file verification: `READY AFTER FIXES` because the diff
+alone could not see Common implementation details. Cross-file inspection and
+tests confirm:
+
+- OpenAI import remains lazy inside backend construction;
+- content and reasoning are stripped;
+- `reasoning_content` and `reasoning` aliases are supported;
+- `None` content fails loudly and SessionLLM wraps it as `SessionLLMError`;
+- retry=3 and timeout=300 seconds are preserved;
+- `extra_body` is passed verbatim and existing SessionLLM request-shape tests
+  pass;
+- `client`/`_client` compatibility attributes are retained.
+
+Claude review is advisory. Human Architecture and consumer-owner review still
+block remote publication and merge.
