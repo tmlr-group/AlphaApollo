@@ -39,12 +39,14 @@ from __future__ import annotations
 import logging
 from typing import Any, Protocol, runtime_checkable
 
-logger = logging.getLogger(__name__)
+from alphaapollo.common.generation import (
+    GenerationError,
+    GenerationRequest,
+    OpenAICompatibleBackend,
+    SamplingOptions,
+)
 
-# Mirrors api_generation.py's OpenAI client hardening (T-03-03-01): a slow or
-# hostile vLLM endpoint must fail, not hang the run.
-_MAX_RETRIES = 3
-_TIMEOUT_SECONDS = 300.0
+logger = logging.getLogger(__name__)
 
 
 class SessionLLMError(Exception):
@@ -100,19 +102,16 @@ class OpenAISessionLLM:
         enable_thinking: bool = False,
     ) -> None:
         try:
-            from openai import OpenAI  # lazy: keep the module import path openai-free (D-08)
-        except ImportError as exc:  # pragma: no cover - exercised only without openai
+            self._backend = OpenAICompatibleBackend(
+                api_key=api_key,
+                base_url=base_url,
+            )
+        except ImportError as exc:  # pragma: no cover - installation concern
             raise ImportError(
                 "openai package required for OpenAISessionLLM: pip install openai"
             ) from exc
-
-        # Reuse api_generation.py's hardened client construction (T-03-03-01).
-        self._client = OpenAI(
-            api_key=api_key,
-            base_url=base_url,
-            max_retries=_MAX_RETRIES,
-            timeout=_TIMEOUT_SECONDS,
-        )
+        # Preserve the existing private attribute for callers that inspected it.
+        self._client = self._backend.client
         self._model = model
         self._temperature = float(temperature)
         self._max_tokens = int(max_tokens)
@@ -130,22 +129,27 @@ class OpenAISessionLLM:
         Reuses the api_generation.py pattern PLUS the D-19a ``extra_body``
         thinking-off kwarg. Returns ``choices[0].message.content.strip()``.
         """
-        response = self._client.chat.completions.create(
+        request = GenerationRequest(
             model=self._model,
             messages=messages,
-            temperature=self._temperature,
-            max_tokens=self._max_tokens,
-            n=1,
-            # D-19a: render the Qwen3 chat template with thinking off by default
-            # so the completion is the bare answer (no <think>...</think>).
-            extra_body={"chat_template_kwargs": {"enable_thinking": self._enable_thinking}},
+            sampling=SamplingOptions(
+                temperature=self._temperature,
+                max_tokens=self._max_tokens,
+                n=1,
+            ),
+            provider_options={
+                # D-19a: render the Qwen3 chat template with thinking off by default.
+                "extra_body": {
+                    "chat_template_kwargs": {
+                        "enable_thinking": self._enable_thinking
+                    }
+                }
+            },
         )
-        content = response.choices[0].message.content
-        if content is None:  # defensive: a content-less choice is a hard error
-            raise SessionLLMError(
-                "OpenAISessionLLM: model returned a choice with no content"
-            )
-        return content.strip()
+        try:
+            return self._backend.generate(request).first.content
+        except GenerationError as exc:
+            raise SessionLLMError(f"OpenAISessionLLM: {exc}") from exc
 
 
 class RecordedSessionLLM:

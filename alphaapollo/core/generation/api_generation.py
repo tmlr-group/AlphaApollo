@@ -53,6 +53,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from alphaapollo.common.generation import (  # noqa: E402 - path bootstrap above
+    GenerationRequest,
+    OpenAICompatibleBackend,
+    SamplingOptions,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -73,16 +79,14 @@ class APIAgent:
         system_prompt: Optional[str] = None,
     ) -> None:
         try:
-            from openai import OpenAI
+            self._backend = OpenAICompatibleBackend(
+                api_key=api_key,
+                base_url=base_url,
+            )
         except ImportError as exc:
             raise ImportError("openai package required: pip install openai") from exc
-
-        self.client = OpenAI(
-            api_key=api_key,
-            base_url=base_url,
-            max_retries=3,
-            timeout=300.0,
-        )
+        # Preserve the public attribute used by legacy callers.
+        self.client = self._backend.client
         self.model_name = model_name
         self.temperature = temperature
         self.max_tokens = max_tokens
@@ -95,23 +99,25 @@ class APIAgent:
             messages.append({"role": "system", "content": self.system_prompt})
         messages.append({"role": "user", "content": observation})
 
-        response = self.client.chat.completions.create(
-            model=self.model_name,
-            messages=messages,
-            temperature=self.temperature,
-            max_tokens=self.max_tokens,
-            n=1,
+        response = self._backend.generate(
+            GenerationRequest(
+                model=self.model_name,
+                messages=messages,
+                sampling=SamplingOptions(
+                    temperature=self.temperature,
+                    max_tokens=self.max_tokens,
+                    n=1,
+                ),
+            )
         )
 
         # Handle reasoning models (e.g., o1, deepseek-r1)
         reasoning_text = ""
-        msg = response.choices[0].message
-        reasoning_payload = getattr(msg, "reasoning_content", None) or getattr(msg, "reasoning", None)
-        if isinstance(reasoning_payload, str) and reasoning_payload.strip():
-            reasoning_text = "<think>\n" + reasoning_payload.strip() + "\n</think>\n"
+        candidate = response.first
+        if candidate.reasoning_content:
+            reasoning_text = "<think>\n" + candidate.reasoning_content + "\n</think>\n"
 
-        action = msg.content.strip()
-        return reasoning_text + action
+        return reasoning_text + candidate.content
 
 
 def load_config(config_path: str, cli_overrides: Optional[Dict[str, Any]] = None) -> DictConfig:
