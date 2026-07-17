@@ -24,11 +24,15 @@ Homepage = "https://github.com/tmlr-group/AlphaApollo"
 [tool.setuptools]
 include-package-data = true
 
+[tool.setuptools.package-data]
+"alphaapollo.schema" = ["json/*.json"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["alphaapollo*"]
 
 [tool.pytest.ini_options]
+addopts = "--strict-markers"
 testpaths = ["tests"]
 
 [tool.ruff]

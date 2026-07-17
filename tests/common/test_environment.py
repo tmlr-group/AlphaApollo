@@ -6,6 +6,7 @@ import pytest
 
 from alphaapollo.common.environment import Env, EnvStepOutput
 
+
 class _StringEnv(Env[str, str]):
     def __init__(self) -> None:
         self.closed = False

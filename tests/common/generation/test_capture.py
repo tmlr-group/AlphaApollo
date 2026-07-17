@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import fields
+
 import numpy as np
 import pytest
 
@@ -187,9 +189,7 @@ def test_capture_policy_exclude_wins_and_raw_requires_allowlist(tmp_path) -> Non
     )
     policy = policy.model_copy(
         update={
-            "required_tensor_fields": policy.required_tensor_fields.difference(
-                {"position_ids"}
-            )
+            "required_tensor_fields": policy.required_tensor_fields.difference({"position_ids"})
         }
     )
     record = InferenceRecorder(ArtifactStore(tmp_path), policy).capture(
@@ -205,9 +205,7 @@ def test_capture_policy_exclude_wins_and_raw_requires_allowlist(tmp_path) -> Non
     dispositions = {item.field: item for item in record.dispositions}
     assert "position_ids" not in record.tensor_batch
     assert dispositions["tensor.position_ids"].status == CaptureStatus.OMITTED
-    assert record.raw_backend == {
-        "request_output": {"request_id": "r", "prompt_token_ids": [1, 2]}
-    }
+    assert record.raw_backend == {"request_output": {"request_id": "r", "prompt_token_ids": [1, 2]}}
     assert dispositions["raw.headers"].reason_code == "raw_field_not_allowlisted"
 
 
@@ -262,11 +260,17 @@ def test_typed_generation_records_are_normalized(tmp_path) -> None:
     record = InferenceRecorder(ArtifactStore(tmp_path), policy).capture(
         InferenceCaptureInput(
             model="m",
-            request=GenerationRequest(model="m", messages=[{"role": "user", "content": "q"}]),
+            request=GenerationRequest(
+                model="m",
+                messages=[{"role": "user", "content": "q"}],
+                provider_options={"chat_template_kwargs": {"enable_thinking": True}},
+            ),
             response=GenerationResponse(candidates=(GenerationCandidate(content="a"),)),
         )
     )
     assert record.request["messages"][0]["content"] == "q"
+    assert record.request["provider_options"] == {"chat_template_kwargs": {"enable_thinking": True}}
+    assert set(record.request) == {field.name for field in fields(GenerationRequest)}
     assert record.response["candidates"][0]["content"] == "a"
 
 
@@ -281,9 +285,7 @@ def test_torch_raw_round_trip_preserves_bfloat16_when_available(tmp_path) -> Non
         "position_ids": torch.arange(4, dtype=torch.int64).reshape(1, 4),
     }
     store = ArtifactStore(tmp_path)
-    record = InferenceRecorder(store).capture(
-        InferenceCaptureInput(model="m", tensor_batch=fields)
-    )
+    record = InferenceRecorder(store).capture(InferenceCaptureInput(model="m", tensor_batch=fields))
 
     class FakeDataProto:
         @classmethod

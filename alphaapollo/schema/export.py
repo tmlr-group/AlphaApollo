@@ -36,10 +36,7 @@ SNAPSHOT_DIR = Path(__file__).with_name("json")
 
 def rendered_schemas() -> dict[str, str]:
     return {
-        f"{name}.json": json.dumps(
-            model.model_json_schema(), indent=2, sort_keys=True
-        )
-        + "\n"
+        f"{name}.json": json.dumps(model.model_json_schema(), indent=2, sort_keys=True) + "\n"
         for name, model in MODELS.items()
     }
 
@@ -52,7 +49,6 @@ def write_snapshots() -> None:
 
 def check_snapshots() -> list[str]:
     mismatches: list[str] = []
-    rendered = rendered_schemas()
     for name, model in MODELS.items():
         filename = f"{name}.json"
         path = SNAPSHOT_DIR / filename

@@ -13,13 +13,20 @@ _SHA256_HEX_LENGTH = 64
 _HEX_CHARS = frozenset("0123456789abcdef")
 
 
+def _fsync_directory(directory: Path) -> None:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    descriptor = os.open(directory, flags)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def _validate_sha256_digest(digest: str | None) -> str:
     if not isinstance(digest, str):
         raise ValueError("ArtifactRef hash must be a sha256 hex string")
     if len(digest) != _SHA256_HEX_LENGTH or any(ch not in _HEX_CHARS for ch in digest):
-        raise ValueError(
-            "ArtifactRef hash must be a lowercase 64-character sha256 hex digest"
-        )
+        raise ValueError("ArtifactRef hash must be a lowercase 64-character sha256 hex digest")
     return digest
 
 
@@ -65,6 +72,7 @@ class ArtifactStore:
             try:
                 if not path.exists():
                     os.replace(temporary_path, path)
+                    _fsync_directory(path.parent)
             finally:
                 temporary_path.unlink(missing_ok=True)
 

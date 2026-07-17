@@ -40,9 +40,7 @@ def _response(
     message = SimpleNamespace(content=content, reasoning_content=reasoning)
     choice = SimpleNamespace(message=message, finish_reason=finish_reason)
     usage = SimpleNamespace(prompt_tokens=3, completion_tokens=2)
-    return SimpleNamespace(
-        id="response-1", model="model-a", choices=[choice], usage=usage
-    )
+    return SimpleNamespace(id="response-1", model="model-a", choices=[choice], usage=usage)
 
 
 def _backend(completions: _Completions) -> OpenAICompatibleBackend:

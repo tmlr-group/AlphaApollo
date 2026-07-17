@@ -7,9 +7,12 @@ import pytest
 from pydantic import ValidationError
 
 from alphaapollo.schema import (
+    SCHEMA_VERSION,
     ArtifactRef,
     CandidateSubmission,
     Domain,
+    InferenceCaptureRecord,
+    InferenceCaptureRevision,
     ProblemSpec,
     ProblemView,
     ProvenanceRef,
@@ -137,3 +140,27 @@ def test_trajectory_reader_accepts_additive_fields_and_missing_provenance() -> N
     assert event.provenance is None
     assert event.model_extra == {"future_optional_field": {"value": 1}}
     assert event.model_dump(mode="json")["future_optional_field"] == {"value": 1}
+
+
+def test_all_versioned_records_share_the_schema_version_constant() -> None:
+    now = datetime.now(timezone.utc)
+    event = TrajectoryEvent(
+        type=TrajectoryEventType.PROBLEM_UNDERSTOOD,
+        event_id="event",
+        session_id="session",
+        timestamp=now,
+    )
+    capture = InferenceCaptureRecord(
+        record_id="capture",
+        created_at=now,
+        model="model",
+    )
+    revision = InferenceCaptureRevision(
+        revision_id="revision",
+        base_record_id="capture",
+        created_at=now,
+    )
+
+    assert {event.schema_version, capture.schema_version, revision.schema_version} == {
+        SCHEMA_VERSION
+    }

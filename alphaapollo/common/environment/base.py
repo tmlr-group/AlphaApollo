@@ -24,7 +24,7 @@ memory, tensor, DataProto, or registry policy.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Generic, Optional, SupportsFloat, Tuple, TypeVar, TypedDict
+from typing import Any, Generic, SupportsFloat, TypedDict, TypeVar
 
 ObsType = TypeVar("ObsType")
 ActType = TypeVar("ActType")
@@ -40,7 +40,7 @@ class EnvStepOutput(TypedDict):
     observations: Any
     reward: SupportsFloat
     done: bool
-    metadata: Optional[Dict[str, Any]]
+    metadata: dict[str, Any] | None
 
 
 class Env(Generic[ObsType, ActType]):
@@ -55,7 +55,7 @@ class Env(Generic[ObsType, ActType]):
         """Execute ``action`` and return observation, reward, done, and metadata."""
         raise NotImplementedError
 
-    def init(self, *kwargs: Any) -> Tuple[ObsType, Dict[str, Any]]:
+    def init(self, *kwargs: Any) -> tuple[ObsType, dict[str, Any]]:
         """Initialize an episode and return its first observation and metadata."""
         raise NotImplementedError
 
@@ -65,7 +65,7 @@ class Env(Generic[ObsType, ActType]):
     def __str__(self) -> str:
         return f"Env({type(self).__name__})"
 
-    def __enter__(self) -> "Env[ObsType, ActType]":
+    def __enter__(self) -> Env[ObsType, ActType]:
         return self
 
     def __exit__(self, *args: Any) -> bool:

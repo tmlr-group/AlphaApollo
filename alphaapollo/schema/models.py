@@ -28,6 +28,7 @@ from alphaapollo.schema.enums import (
     VerifierLayer,
 )
 from alphaapollo.schema.refs import ArtifactRef, ProvenanceRef, TrajectoryRef
+from alphaapollo.schema.version import SCHEMA_VERSION
 
 _STRICT = ConfigDict(extra="forbid", validate_assignment=True)
 TrustLevel = Annotated[StrictInt, Field(ge=0, le=4)]
@@ -67,7 +68,7 @@ class CostProgressRecord(BaseModel):
             raise ValueError("float fields must be finite")
         return value
 
-    def __add__(self, other: "CostProgressRecord") -> "CostProgressRecord":
+    def __add__(self, other: CostProgressRecord) -> CostProgressRecord:
         return CostProgressRecord(
             tokens=self.tokens + other.tokens,
             reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,
@@ -79,12 +80,8 @@ class CostProgressRecord(BaseModel):
             sandbox_time_s=self.sandbox_time_s + other.sandbox_time_s,
             cache_hits=self.cache_hits + other.cache_hits,
             artifacts_produced=self.artifacts_produced + other.artifacts_produced,
-            trust_level_improvement=(
-                self.trust_level_improvement + other.trust_level_improvement
-            ),
-            branch_progress_score=(
-                self.branch_progress_score + other.branch_progress_score
-            ),
+            trust_level_improvement=(self.trust_level_improvement + other.trust_level_improvement),
+            branch_progress_score=(self.branch_progress_score + other.branch_progress_score),
             budget_consumed_fraction=(
                 self.budget_consumed_fraction + other.budget_consumed_fraction
             ),
@@ -212,7 +209,7 @@ class VoteSummary(BaseModel):
     n_inconclusive: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
-    def _counts_fit_total(self) -> "VoteSummary":
+    def _counts_fit_total(self) -> VoteSummary:
         if self.n_pass + self.n_fail + self.n_inconclusive > self.n:
             raise ValueError("vote counts cannot exceed n")
         return self
@@ -231,6 +228,7 @@ class VerificationReport(BaseModel):
     cost: CostProgressRecord = Field(default_factory=CostProgressRecord)
     details: dict[str, Any] = Field(default_factory=dict)
 
+
 class TrajectoryEvent(BaseModel):
     """Append-only audit envelope compatible with historical v3 records."""
 
@@ -244,7 +242,7 @@ class TrajectoryEvent(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
     cost_delta: CostProgressRecord = Field(default_factory=CostProgressRecord)
     provenance: ProvenanceRef | None = None
-    schema_version: str = "1.0"
+    schema_version: str = SCHEMA_VERSION
     sequence: int | None = Field(default=None, ge=0)
     artifact_refs: list[ArtifactRef] = Field(default_factory=list)
 

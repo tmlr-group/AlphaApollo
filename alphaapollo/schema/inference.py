@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from alphaapollo.schema.refs import ArtifactRef
+from alphaapollo.schema.version import SCHEMA_VERSION
 
 _STRICT = ConfigDict(extra="forbid", validate_assignment=True)
 _STRICT_FROZEN = ConfigDict(extra="forbid", validate_assignment=True, frozen=True)
@@ -53,9 +54,7 @@ class CapturePolicy(BaseModel):
     capture_raw_backend: bool = False
     raw_backend_allowlist: frozenset[str] = Field(default_factory=frozenset)
     max_raw_field_bytes: int = Field(default=1_000_000, ge=1)
-    required_tensor_fields: frozenset[str] = Field(
-        default_factory=lambda: V2_ROLLOUT_TENSOR_FIELDS
-    )
+    required_tensor_fields: frozenset[str] = Field(default_factory=lambda: V2_ROLLOUT_TENSOR_FIELDS)
 
 
 class CaptureDisposition(BaseModel):
@@ -77,6 +76,7 @@ class ArrayArtifact(BaseModel):
     dtype: str
     shape: list[int]
     device: str | None = None
+    byte_order: Literal["little", "big"] = "little"
 
 
 class InferenceCaptureRecord(BaseModel):
@@ -86,7 +86,7 @@ class InferenceCaptureRecord(BaseModel):
 
     record_id: str
     created_at: AwareDatetime
-    schema_version: str = "1.0"
+    schema_version: str = SCHEMA_VERSION
     hash_algorithm: Literal["sha256"] = "sha256"
     session_id: str | None = None
     request_id: str | None = None
@@ -109,7 +109,7 @@ class InferenceCaptureRecord(BaseModel):
     dispositions: list[CaptureDisposition] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _dispositions_are_unique(self) -> "InferenceCaptureRecord":
+    def _dispositions_are_unique(self) -> InferenceCaptureRecord:
         fields = [item.field for item in self.dispositions]
         if len(fields) != len(set(fields)):
             raise ValueError("capture dispositions must contain each field exactly once")
@@ -132,7 +132,7 @@ class InferenceCaptureRevision(BaseModel):
     base_record_id: str
     previous_revision_id: str | None = None
     created_at: AwareDatetime
-    schema_version: str = "1.0"
+    schema_version: str = SCHEMA_VERSION
     tensor_fields: dict[str, ArrayArtifact] = Field(default_factory=dict)
     non_tensor_fields: dict[str, ArrayArtifact] = Field(default_factory=dict)
     meta_info: dict[str, Any] = Field(default_factory=dict)

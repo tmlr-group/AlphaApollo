@@ -5,10 +5,12 @@ from __future__ import annotations
 import io
 import json
 import math
+import sys
 import uuid
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping
+from typing import Any
 
 import numpy as np
 
@@ -16,13 +18,13 @@ from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.generation.types import GenerationRequest, GenerationResponse
 from alphaapollo.schema import (
     ArrayArtifact,
+    ArtifactRef,
     CaptureDisposition,
     CapturePolicy,
     CapturePreset,
     CaptureStatus,
     InferenceCaptureRecord,
 )
-from alphaapollo.schema import ArtifactRef
 
 _SECRET_KEYS = frozenset(
     {
@@ -57,13 +59,15 @@ class UnsafeCaptureValue(CaptureError):
     """Raised when a value cannot be represented without executable serialization."""
 
 
+class SecretCaptureValue(UnsafeCaptureValue):
+    """Raised when a nested value looks like a credential or secret."""
+
+
 class RolloutExecutionError(CaptureError):
     """A rollout failed after its durable input manifest was safely stored."""
 
-    def __init__(self, input_capture: "StoredInferenceCapture") -> None:
-        super().__init__(
-            "rollout failed after input capture; inspect input_capture.manifest_ref"
-        )
+    def __init__(self, input_capture: StoredInferenceCapture) -> None:
+        super().__init__("rollout failed after input capture; inspect input_capture.manifest_ref")
         self.input_capture = input_capture
 
 
@@ -73,8 +77,8 @@ class RolloutAlignmentError(CaptureCompletenessError):
     def __init__(
         self,
         message: str,
-        input_capture: "StoredInferenceCapture",
-        output_capture: "StoredInferenceCapture",
+        input_capture: StoredInferenceCapture,
+        output_capture: StoredInferenceCapture,
     ) -> None:
         super().__init__(message)
         self.input_capture = input_capture
@@ -179,9 +183,7 @@ class InferenceRecorder:
                 )
 
         if self._policy.preset in {CapturePreset.TRAINING, CapturePreset.FULL}:
-            uncaptured = sorted(
-                self._policy.required_tensor_fields.difference(captured_tensors)
-            )
+            uncaptured = sorted(self._policy.required_tensor_fields.difference(captured_tensors))
             if uncaptured:
                 raise CaptureCompletenessError(
                     "training capture did not persist required tensor fields: "
@@ -324,9 +326,7 @@ class InferenceRecorder:
         """Run a rollout while preserving its input before backend mutation."""
 
         input_batch = getattr(prompts, "batch", None)
-        input_policy = self._policy.model_copy(
-            update={"required_tensor_fields": set()}
-        )
+        input_policy = self._policy.model_copy(update={"required_tensor_fields": set()})
         input_recorder = InferenceRecorder(self._artifacts, input_policy)
         input_record = input_recorder.capture(
             InferenceCaptureInput(
@@ -389,9 +389,7 @@ class InferenceRecorder:
             mapping = np.arange(output_record.batch_size, dtype=np.int64)
         else:
             try:
-                mapping = np.asarray(
-                    sample_mapping_factory(prompts, outputs), dtype=np.int64
-                )
+                mapping = np.asarray(sample_mapping_factory(prompts, outputs), dtype=np.int64)
             except Exception as exc:
                 raise RolloutAlignmentError(
                     "sample_mapping_factory failed",
@@ -410,9 +408,7 @@ class InferenceRecorder:
                 input_capture,
                 output_capture,
             )
-        mapping_spec = self._store_array(
-            mapping, "alignment.output_to_input", tensor=False
-        )
+        mapping_spec = self._store_array(mapping, "alignment.output_to_input", tensor=False)
         input_dispositions = [
             item
             for item in input_record.dispositions
@@ -451,12 +447,25 @@ class InferenceRecorder:
             CapturePreset.NONE: (),
             CapturePreset.SEMANTIC: ("semantic.", "backend."),
             CapturePreset.TRAINING: (
-                "semantic.", "input_tensor.", "input_non_tensor.", "input_meta.",
-                "tensor.", "non_tensor.", "meta.", "backend.",
+                "semantic.",
+                "input_tensor.",
+                "input_non_tensor.",
+                "input_meta.",
+                "tensor.",
+                "non_tensor.",
+                "meta.",
+                "backend.",
             ),
             CapturePreset.FULL: (
-                "semantic.", "input_tensor.", "input_non_tensor.", "input_meta.",
-                "tensor.", "non_tensor.", "meta.", "backend.", "raw.",
+                "semantic.",
+                "input_tensor.",
+                "input_non_tensor.",
+                "input_meta.",
+                "tensor.",
+                "non_tensor.",
+                "meta.",
+                "backend.",
+                "raw.",
             ),
         }[self._policy.preset]
         if path.startswith(base):
@@ -479,6 +488,11 @@ class InferenceRecorder:
             return None
         try:
             safe = _json_safe(value)
+        except SecretCaptureValue as exc:
+            dispositions.append(
+                _disposition(path, CaptureStatus.REJECTED, "secret_field", str(exc))
+            )
+            return None
         except UnsafeCaptureValue as exc:
             dispositions.append(
                 _disposition(path, CaptureStatus.REJECTED, "unsafe_encoding", str(exc))
@@ -497,9 +511,7 @@ class InferenceRecorder:
         for key, value in source.items():
             path = f"{namespace}.{key}"
             if _looks_secret(key):
-                dispositions.append(
-                    _disposition(path, CaptureStatus.REJECTED, "secret_field")
-                )
+                dispositions.append(_disposition(path, CaptureStatus.REJECTED, "secret_field"))
                 continue
             if not self._selected(path):
                 dispositions.append(_disposition(path, CaptureStatus.OMITTED, "policy_omitted"))
@@ -507,6 +519,10 @@ class InferenceRecorder:
             try:
                 destination[str(key)] = _json_safe(value)
                 dispositions.append(_disposition(path, CaptureStatus.CAPTURED, "inline_json"))
+            except SecretCaptureValue as exc:
+                dispositions.append(
+                    _disposition(path, CaptureStatus.REJECTED, "secret_field", str(exc))
+                )
             except UnsafeCaptureValue as exc:
                 dispositions.append(
                     _disposition(path, CaptureStatus.REJECTED, "unsafe_encoding", str(exc))
@@ -524,20 +540,14 @@ class InferenceRecorder:
         for key, value in source.items():
             path = f"{namespace}.{key}"
             if not self._selected(path):
-                dispositions.append(
-                    _disposition(path, CaptureStatus.OMITTED, "policy_omitted")
-                )
+                dispositions.append(_disposition(path, CaptureStatus.OMITTED, "policy_omitted"))
                 continue
             try:
                 destination[str(key)] = self._store_array(value, path, tensor=tensor)
-                dispositions.append(
-                    _disposition(path, CaptureStatus.CAPTURED, "artifact_written")
-                )
+                dispositions.append(_disposition(path, CaptureStatus.CAPTURED, "artifact_written"))
             except (TypeError, ValueError, UnsafeCaptureValue) as exc:
                 dispositions.append(
-                    _disposition(
-                        path, CaptureStatus.REJECTED, "unsafe_encoding", str(exc)
-                    )
+                    _disposition(path, CaptureStatus.REJECTED, "unsafe_encoding", str(exc))
                 )
 
     def _capture_raw(
@@ -549,9 +559,7 @@ class InferenceRecorder:
         for key, value in source.items():
             path = f"raw.{key}"
             if _looks_secret(key):
-                dispositions.append(
-                    _disposition(path, CaptureStatus.REJECTED, "secret_field")
-                )
+                dispositions.append(_disposition(path, CaptureStatus.REJECTED, "secret_field"))
                 continue
             if not self._policy.capture_raw_backend:
                 dispositions.append(
@@ -560,9 +568,7 @@ class InferenceRecorder:
                 continue
             if key not in self._policy.raw_backend_allowlist:
                 dispositions.append(
-                    _disposition(
-                        path, CaptureStatus.REJECTED, "raw_field_not_allowlisted"
-                    )
+                    _disposition(path, CaptureStatus.REJECTED, "raw_field_not_allowlisted")
                 )
                 continue
             if not self._selected(path):
@@ -575,6 +581,10 @@ class InferenceRecorder:
                     raise UnsafeCaptureValue("raw field exceeds configured byte limit")
                 destination[str(key)] = safe
                 dispositions.append(_disposition(path, CaptureStatus.CAPTURED, "inline_json"))
+            except SecretCaptureValue as exc:
+                dispositions.append(
+                    _disposition(path, CaptureStatus.REJECTED, "secret_field", str(exc))
+                )
             except UnsafeCaptureValue as exc:
                 dispositions.append(
                     _disposition(path, CaptureStatus.REJECTED, "unsafe_encoding", str(exc))
@@ -596,6 +606,7 @@ class InferenceRecorder:
                 dtype=str(cpu.dtype).removeprefix("torch."),
                 shape=list(cpu.shape),
                 device=str(torch_value.device),
+                byte_order=sys.byteorder,
             )
 
         array = np.asarray(value)
@@ -621,6 +632,7 @@ class InferenceRecorder:
             dtype=str(array.dtype),
             shape=list(array.shape),
             device=None,
+            byte_order=sys.byteorder,
         )
 
 
@@ -636,6 +648,7 @@ def _semantic_request(value: GenerationRequest | Mapping[str, Any] | None) -> di
                 "max_tokens": value.sampling.max_tokens,
                 "n": value.sampling.n,
             },
+            "provider_options": dict(value.provider_options),
         }
     return dict(value)
 
@@ -694,7 +707,7 @@ def _json_safe(value: Any, path: str = "$") -> Any:
             if not isinstance(key, str):
                 raise UnsafeCaptureValue(f"{path} contains a non-string mapping key")
             if _looks_secret(key):
-                raise UnsafeCaptureValue(f"{path}.{key} looks like a secret")
+                raise SecretCaptureValue(f"{path}.{key} looks like a secret")
             result[key] = _json_safe(child, f"{path}.{key}")
         return result
     if isinstance(value, (list, tuple)):
@@ -703,22 +716,19 @@ def _json_safe(value: Any, path: str = "$") -> Any:
 
 
 def _canonical_json(value: Any) -> bytes:
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    ).encode("utf-8")
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
+    )
 
 
 def _looks_secret(key: Any) -> bool:
     lowered = str(key).lower().replace("-", "_")
-    return lowered in _SECRET_KEYS or lowered.endswith("_api_key") or lowered.endswith(
-        "_password"
-    )
+    return lowered in _SECRET_KEYS or lowered.endswith("_api_key") or lowered.endswith("_password")
 
 
 def _matches(path: str, patterns: frozenset[str]) -> bool:
     return path in patterns or any(
-        pattern.endswith(".*") and path.startswith(pattern[:-1])
-        for pattern in patterns
+        pattern.endswith(".*") and path.startswith(pattern[:-1]) for pattern in patterns
     )
 
 

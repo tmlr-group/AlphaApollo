@@ -8,6 +8,7 @@ from alphaapollo.schema.enums import (
     VerifierLayer,
 )
 from alphaapollo.schema.inference import (
+    V2_ROLLOUT_TENSOR_FIELDS,
     ArrayArtifact,
     CaptureDisposition,
     CapturePolicy,
@@ -15,7 +16,6 @@ from alphaapollo.schema.inference import (
     CaptureStatus,
     InferenceCaptureRecord,
     InferenceCaptureRevision,
-    V2_ROLLOUT_TENSOR_FIELDS,
 )
 from alphaapollo.schema.models import (
     Artifact,
@@ -40,6 +40,12 @@ from alphaapollo.schema.refs import (
     Ref,
     TrajectoryRef,
 )
+from alphaapollo.schema.version import (
+    SCHEMA_VERSION,
+    SUPPORTED_SCHEMA_MAJOR,
+    require_supported_schema,
+    schema_major,
+)
 
 __all__ = [
     "ArrayArtifact",
@@ -62,7 +68,9 @@ __all__ = [
     "ProvenanceRef",
     "Ref",
     "RepairableFailure",
+    "SCHEMA_VERSION",
     "SolutionPackage",
+    "SUPPORTED_SCHEMA_MAJOR",
     "ToolCallRecord",
     "TrajectoryEvent",
     "TrajectoryEventType",
@@ -74,4 +82,6 @@ __all__ = [
     "VerifierLayer",
     "VerifierResult",
     "VoteSummary",
+    "require_supported_schema",
+    "schema_major",
 ]

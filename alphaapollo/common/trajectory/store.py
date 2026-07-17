@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-import json
+import fcntl
 import logging
 import os
 from pathlib import Path
@@ -16,10 +16,19 @@ from alphaapollo.schema import (
     ProvenanceRef,
     TrajectoryEvent,
     TrajectoryRef,
+    require_supported_schema,
 )
 
 logger = logging.getLogger(__name__)
-_SUPPORTED_SCHEMA_MAJOR = 1
+
+
+def _fsync_directory(directory: Path) -> None:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    descriptor = os.open(directory, flags)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 class TrajectoryStoreError(Exception):
@@ -33,10 +42,30 @@ class TrajectoryStore:
         self._jsonl_path = Path(jsonl_path)
         self._jsonl_path.parent.mkdir(parents=True, exist_ok=True)
         self._artifacts = artifacts
+        self._closed = False
+        self._lock_path = self._jsonl_path.with_suffix(self._jsonl_path.suffix + ".lock")
+        self._lock_handle = self._lock_path.open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(self._lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            self._lock_handle.seek(0)
+            owner = self._lock_handle.read().strip() or "unknown"
+            self._lock_handle.close()
+            raise TrajectoryStoreError(
+                f"trajectory store already has a writer (pid {owner})"
+            ) from exc
+        self._lock_handle.seek(0)
+        self._lock_handle.truncate()
+        self._lock_handle.write(str(os.getpid()))
+        self._lock_handle.flush()
         self._cache_key: tuple[int, int] | None = None
         self._cache_events: tuple[TrajectoryEvent, ...] = ()
-        existing = self._read_unfiltered(repair_trailing=True)
-        self._resync(existing)
+        try:
+            existing = self._read_unfiltered(repair_trailing=True)
+            self._resync(existing)
+        except Exception:
+            self.close()
+            raise
 
     @property
     def jsonl_path(self) -> Path:
@@ -56,6 +85,8 @@ class TrajectoryStore:
         self._next_sequence = len(events)
 
     def append(self, event: TrajectoryEvent) -> TrajectoryEvent:
+        if self._closed:
+            raise TrajectoryStoreError("trajectory store is closed")
         if not isinstance(event, TrajectoryEvent):
             raise TrajectoryStoreError(
                 f"append expects TrajectoryEvent, got {type(event).__name__}"
@@ -73,11 +104,14 @@ class TrajectoryStore:
 
         self._validate_schema_version(stored)
         line = stored.model_dump_json() + "\n"
+        file_existed = self._jsonl_path.exists()
         try:
             with self._jsonl_path.open("a", encoding="utf-8") as handle:
                 handle.write(line)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if not file_existed:
+                _fsync_directory(self._jsonl_path.parent)
         except OSError as exc:
             self._invalidate_cache()
             try:
@@ -97,6 +131,28 @@ class TrajectoryStore:
         self._invalidate_cache()
         return stored
 
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            fcntl.flock(self._lock_handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            self._lock_handle.close()
+
+    def __enter__(self) -> TrajectoryStore:
+        return self
+
+    def __exit__(self, *args: Any) -> bool:
+        self.close()
+        return False
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
     def _invalidate_cache(self) -> None:
         self._cache_key = None
         self._cache_events = ()
@@ -110,16 +166,11 @@ class TrajectoryStore:
     @staticmethod
     def _validate_schema_version(event: TrajectoryEvent) -> None:
         try:
-            major = int(event.schema_version.split(".", maxsplit=1)[0])
-        except (AttributeError, TypeError, ValueError) as exc:
+            require_supported_schema(event.schema_version)
+        except ValueError as exc:
             raise TrajectoryStoreError(
-                f"invalid trajectory schema_version {event.schema_version!r}"
+                f"unsupported trajectory schema_version {event.schema_version!r}: {exc}"
             ) from exc
-        if major != _SUPPORTED_SCHEMA_MAJOR:
-            raise TrajectoryStoreError(
-                f"unsupported trajectory schema major {major}; "
-                f"reader supports {_SUPPORTED_SCHEMA_MAJOR}"
-            )
 
     def _read_unfiltered(self, *, repair_trailing: bool = False) -> list[TrajectoryEvent]:
         key = self._file_key()
@@ -144,9 +195,7 @@ class TrajectoryStore:
             except Exception as exc:
                 incomplete_tail = is_last and not raw.endswith(b"\n")
                 if repair_trailing and incomplete_tail:
-                    logger.warning(
-                        "dropping incomplete trailing trajectory line %s", line_number
-                    )
+                    logger.warning("dropping incomplete trailing trajectory line %s", line_number)
                     with self._jsonl_path.open("r+b") as handle:
                         handle.truncate(valid_bytes)
                         handle.flush()

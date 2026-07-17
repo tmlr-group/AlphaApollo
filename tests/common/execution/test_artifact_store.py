@@ -46,9 +46,7 @@ def test_put_is_write_once_and_get_detects_tampering(tmp_path: Path) -> None:
     "bad_hash",
     [None, "../escape", "deadbeef", "g" * 64, "A" * 64],
 )
-def test_get_rejects_missing_or_malformed_hashes(
-    tmp_path: Path, bad_hash: str | None
-) -> None:
+def test_get_rejects_missing_or_malformed_hashes(tmp_path: Path, bad_hash: str | None) -> None:
     store = ArtifactStore(tmp_path)
     with pytest.raises(ValueError):
         store.get(ArtifactRef(id=bad_hash or "missing", hash=bad_hash))

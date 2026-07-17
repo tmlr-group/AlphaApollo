@@ -16,7 +16,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from alphaapollo.common.generation.types import (
     GenerationCandidate,
@@ -103,18 +104,14 @@ class OpenAICompatibleBackend:
                 message, "reasoning", None
             )
             reasoning_content = (
-                reasoning.strip()
-                if isinstance(reasoning, str) and reasoning.strip()
-                else None
+                reasoning.strip() if isinstance(reasoning, str) and reasoning.strip() else None
             )
             finish_reason = getattr(choice, "finish_reason", None)
             candidates.append(
                 GenerationCandidate(
                     content=content.strip(),
                     reasoning_content=reasoning_content,
-                    finish_reason=(
-                        str(finish_reason) if finish_reason is not None else None
-                    ),
+                    finish_reason=(str(finish_reason) if finish_reason is not None else None),
                 )
             )
 

@@ -58,10 +58,22 @@ def test_store_satisfies_protocols_and_assigns_replay_sequence(tmp_path: Path) -
     assert first.sequence == 0
     assert second.sequence == 1
     assert store.read_events() == [first, second]
-    assert TrajectoryStore(
+    store.close()
+    reopened = TrajectoryStore(
         jsonl_path=store.jsonl_path,
         artifacts=ArtifactStore(tmp_path / "artifacts"),
-    ).read_events() == [first, second]
+    )
+    assert reopened.read_events() == [first, second]
+    reopened.close()
+
+
+def test_second_writer_is_rejected_until_first_closes(tmp_path: Path) -> None:
+    first = _store(tmp_path)
+    with pytest.raises(TrajectoryStoreError, match="already has a writer"):
+        _store(tmp_path)
+    first.close()
+    reopened = _store(tmp_path)
+    reopened.close()
 
 
 def test_duplicate_id_and_out_of_order_sequence_fail_loudly(tmp_path: Path) -> None:
@@ -72,9 +84,7 @@ def test_duplicate_id_and_out_of_order_sequence_fail_loudly(tmp_path: Path) -> N
         store.append(_event("e1", TrajectoryEventType.EVIDENCE_ADDED))
     with pytest.raises(TrajectoryStoreError, match="sequence must be 1"):
         store.append(
-            _event("e2", TrajectoryEventType.EVIDENCE_ADDED).model_copy(
-                update={"sequence": 7}
-            )
+            _event("e2", TrajectoryEventType.EVIDENCE_ADDED).model_copy(update={"sequence": 7})
         )
 
 
@@ -97,9 +107,7 @@ def test_training_query_returns_clean_eligible_semantic_events(tmp_path: Path) -
         source_flags=["benchmark_seen"],
     )
     store.append(_event("clean", TrajectoryEventType.SOLUTION_PACKAGED, payload=eligible))
-    store.append(
-        _event("dirty", TrajectoryEventType.SOLUTION_PACKAGED, payload=contaminated)
-    )
+    store.append(_event("dirty", TrajectoryEventType.SOLUTION_PACKAGED, payload=contaminated))
     store.append(
         _event(
             "audit-only",
@@ -118,12 +126,15 @@ def test_training_query_returns_clean_eligible_semantic_events(tmp_path: Path) -
 
     assert [event.event_id for event in all_eligible] == ["clean", "dirty"]
     assert [event.event_id for event in exported] == ["clean"]
-    assert store.export_json(
-        TrajectoryQuery(
-            training_eligible_only=True,
-            exclude_contaminated=True,
-        )
-    )[0]["payload"]["response"] == "answer"
+    assert (
+        store.export_json(
+            TrajectoryQuery(
+                training_eligible_only=True,
+                exclude_contaminated=True,
+            )
+        )[0]["payload"]["response"]
+        == "answer"
+    )
 
 
 def test_stamp_payload_redacts_only_explicit_paths_and_records_them() -> None:
@@ -180,6 +191,7 @@ def test_reattach_rejects_sequence_that_disagrees_with_file_order(tmp_path: Path
         update={"sequence": 9}
     )
     store.jsonl_path.write_text(event.model_dump_json() + "\n", encoding="utf-8")
+    store.close()
 
     with pytest.raises(TrajectoryStoreError, match="expected 0"):
         _store(tmp_path)
@@ -191,6 +203,7 @@ def test_reattach_repairs_one_incomplete_trailing_line(tmp_path: Path) -> None:
     with store.jsonl_path.open("ab") as handle:
         handle.write(b'{"type":"Hypothesis')
 
+    store.close()
     recovered = _store(tmp_path)
     second = recovered.append(_event("e2", TrajectoryEventType.HYPOTHESIS_CREATED))
 
@@ -233,6 +246,7 @@ def test_reader_accepts_unknown_additive_field_but_rejects_new_major(
 
     raw["schema_version"] = "2.0"
     store.jsonl_path.write_text(json.dumps(raw) + "\n", encoding="utf-8")
+    store.close()
     with pytest.raises(TrajectoryStoreError, match="unsupported trajectory schema"):
         TrajectoryStore(
             jsonl_path=store.jsonl_path,

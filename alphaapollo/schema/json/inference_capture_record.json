@@ -7,6 +7,15 @@
         "artifact": {
           "$ref": "#/$defs/ArtifactRef"
         },
+        "byte_order": {
+          "default": "little",
+          "enum": [
+            "little",
+            "big"
+          ],
+          "title": "Byte Order",
+          "type": "string"
+        },
         "device": {
           "anyOf": [
             {
