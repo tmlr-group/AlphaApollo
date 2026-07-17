@@ -12,9 +12,9 @@ alphaapollo/
 │   │   ├── sandbox/
 │   │   └── workspace/
 │   ├── generation/           # Group 0 API; Learning owns GPU rollout
-│   └── trajectory/           # persistence only; owner review required
+│   └── trajectory/           # proposed persistence path; RFC D3/owner review required
 ├── reasoning/                # Solver, Verifier semantics, loop policy
-├── schema/                   # frozen serializable contracts
+├── schema/                   # reviewed persistent/cross-line records; RFC D2 OPEN, README-only now
 ├── workflows/                # composition roots and user entry points
 ├── learning/                 # DataProto, rollout, reward, trainer
 └── evolving/                 # evolution, memory, skills, agent policy

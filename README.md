@@ -35,5 +35,6 @@ python -m pytest -q
 python -c "import alphaapollo; import alphaapollo.common"
 ```
 
-Start with [the refactor documentation](docs/design/refactor/README.md) before
-adding or moving code.
+Start with the [canonical Architecture RFC](docs/design/refactor/ARCHITECTURE-RFC.md)
+and [migration documentation](docs/design/refactor/README.md) before adding or
+moving code.

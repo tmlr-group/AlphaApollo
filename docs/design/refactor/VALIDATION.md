@@ -74,6 +74,16 @@ A second retained-surface review found three medium issues. The branch now:
 Claude's final focused review reported no blocker or high finding and marked
 the retained contract `READY`.
 
+## Canonical RFC review
+
+Claude Code reviewed `ARCHITECTURE-RFC.md` against Issue #100's ownership,
+Common-boundary, registry, incremental-migration, v2 DataProto, workspace, and
+backend-neutral Reasoning feedback. The first pass found cross-document status
+drift around unconfirmed owners, Schema, and registries. After those rows were
+made explicitly OPEN/blocked and the Schema divergence was added to D2, the
+final review reported no blocker, high, or medium finding and marked the RFC
+`READY` for human review.
+
 ## Pending evidence
 
 - human Architecture and owner review.

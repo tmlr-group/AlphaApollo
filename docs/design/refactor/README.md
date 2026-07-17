@@ -29,6 +29,7 @@ memory/skill/evolution policy.
 
 ## Documents
 
+- [Canonical Architecture RFC](ARCHITECTURE-RFC.md)
 - [Baseline](BASELINE.md)
 - [Current implemented tree](CURRENT-TREE.md)
 - [Target tree](TARGET-TREE.md)

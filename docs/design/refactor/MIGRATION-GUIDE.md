@@ -17,6 +17,9 @@ refactor/architecture-vnext
 Owner branches start from a reviewed foundation commit and target
 `refactor/architecture-vnext`. Do not push directly to the integration branch.
 After migration and end-to-end gates, the integration branch can target main.
+The branch names above describe the intended flow, not authorization to start:
+`execution-tools`, `sandbox-workspace`, and `trajectory` remain blocked until
+their RFC ownership decisions close.
 
 ## Six-step migration
 
