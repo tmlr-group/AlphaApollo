@@ -1,0 +1,103 @@
+"""Small SHA-256 content-addressed store for large AlphaApollo payloads."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from alphaapollo.schema import Artifact, ArtifactRef, ProvenanceRef
+
+_SHA256_HEX_LENGTH = 64
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+
+
+def _validate_sha256_digest(digest: str | None) -> str:
+    if not isinstance(digest, str):
+        raise ValueError("ArtifactRef hash must be a sha256 hex string")
+    if len(digest) != _SHA256_HEX_LENGTH or any(ch not in _HEX_CHARS for ch in digest):
+        raise ValueError("ArtifactRef hash must be a 64-character sha256 hex digest")
+    return digest.lower()
+
+
+class ArtifactStore:
+    """Local write-once store at ``root/<digest[:2]>/<digest>``."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = Path(root)
+        self._root.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def root(self) -> Path:
+        return self._root
+
+    def _path_for(self, digest: str) -> Path:
+        return self._root / digest[:2] / digest
+
+    def put(
+        self,
+        content: bytes,
+        *,
+        type_: str,
+        created_by: str,
+        provenance: ProvenanceRef | None = None,
+        contamination_flags: list[str] | None = None,
+    ) -> Artifact:
+        if not isinstance(content, bytes):
+            raise TypeError("ArtifactStore.put expects bytes")
+        if not type_.strip():
+            raise ValueError("artifact type must be non-empty")
+        if not created_by.strip():
+            raise ValueError("created_by must be non-empty")
+
+        digest = hashlib.sha256(content).hexdigest()
+        path = self._path_for(digest)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                temporary_path = Path(tmp.name)
+                tmp.write(content)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            try:
+                if not path.exists():
+                    os.replace(temporary_path, path)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+
+        return Artifact(
+            id=digest,
+            type=type_,
+            content_ref=str(path),
+            hash=digest,
+            provenance=provenance,
+            contamination_flags=sorted(set(contamination_flags or [])),
+            created_by=created_by,
+        )
+
+    def ref(self, artifact: Artifact) -> ArtifactRef:
+        digest = _validate_sha256_digest(artifact.hash)
+        if artifact.id != digest:
+            raise ValueError("Artifact id and hash must match")
+        return ArtifactRef(
+            id=artifact.id,
+            location=artifact.content_ref,
+            hash=digest,
+        )
+
+    def get(self, ref: ArtifactRef) -> bytes:
+        digest = _validate_sha256_digest(ref.hash)
+        if ref.id != digest:
+            raise ValueError("ArtifactRef id and hash must match")
+        path = self._path_for(digest)
+        if not path.is_file():
+            raise ValueError(f"artifact content is missing for {digest}")
+        content = path.read_bytes()
+        actual = hashlib.sha256(content).hexdigest()
+        if actual != digest:
+            raise ValueError(f"artifact content hash mismatch for {digest}")
+        return content
+
+
+__all__ = ["ArtifactStore"]

@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from alphaapollo.common.execution import ArtifactStore
+from alphaapollo.schema import ArtifactRef, ProvenanceRef
+
+
+def test_put_ref_get_round_trip_is_content_addressed(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path / "artifacts")
+    artifact = store.put(
+        b"proof",
+        type_="witness",
+        created_by="verifier",
+        provenance=ProvenanceRef(id="run-1"),
+        contamination_flags=["b", "a", "a"],
+    )
+    digest = hashlib.sha256(b"proof").hexdigest()
+
+    assert artifact.id == digest
+    assert artifact.hash == digest
+    assert artifact.contamination_flags == ["a", "b"]
+    assert Path(artifact.content_ref or "") == store.root / digest[:2] / digest
+    assert store.get(store.ref(artifact)) == b"proof"
+
+
+def test_put_is_write_once_and_get_detects_tampering(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path)
+    artifact = store.put(b"original", type_="output", created_by="tool")
+    path = Path(artifact.content_ref or "")
+    path.write_bytes(b"tampered")
+
+    second = store.put(b"original", type_="output", created_by="tool")
+
+    assert second.id == artifact.id
+    assert path.read_bytes() == b"tampered"
+    with pytest.raises(ValueError, match="hash mismatch"):
+        store.get(store.ref(artifact))
+
+
+@pytest.mark.parametrize(
+    "bad_hash",
+    [None, "../escape", "deadbeef", "g" * 64],
+)
+def test_get_rejects_missing_or_malformed_hashes(
+    tmp_path: Path, bad_hash: str | None
+) -> None:
+    store = ArtifactStore(tmp_path)
+    with pytest.raises(ValueError):
+        store.get(ArtifactRef(id=bad_hash or "missing", hash=bad_hash))
+
+
+def test_get_ignores_untrusted_location_and_uses_digest_path(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path / "root")
+    artifact = store.put(b"safe", type_="file", created_by="tool")
+    real_ref = store.ref(artifact)
+    untrusted = ArtifactRef(
+        id=real_ref.id,
+        hash=real_ref.hash,
+        location="../../outside",
+    )
+
+    assert store.get(untrusted) == b"safe"
+
+
+def test_reference_resolves_across_store_instances(tmp_path: Path) -> None:
+    first = ArtifactStore(tmp_path)
+    ref = first.ref(first.put(b"shared", type_="blob", created_by="one"))
+    assert ArtifactStore(tmp_path).get(ref) == b"shared"
+
+
+def test_put_rejects_non_bytes_and_empty_metadata(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path)
+    with pytest.raises(TypeError):
+        store.put("text", type_="text", created_by="x")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        store.put(b"x", type_="", created_by="x")
+    with pytest.raises(ValueError):
+        store.put(b"x", type_="text", created_by="")
