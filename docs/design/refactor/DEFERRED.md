@@ -6,7 +6,6 @@ The Group 0 foundation does not implement:
 - verl worker, DataProto, tensor batches;
 - reward, advantage, actor/critic, trainer;
 - concrete Tool/Sandbox/Workspace migrations;
-- TrajectoryStore relocation;
 - Solver/Verifier/revise/stop policy;
 - evolving memory, skills, or multi-agent policy;
 - scheduler, branch, global budget, checkpoint, UI;

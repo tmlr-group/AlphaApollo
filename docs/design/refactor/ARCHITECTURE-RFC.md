@@ -46,13 +46,17 @@ More precisely:
 5. each product group migrates its own implementation into this foundation.
    Group 0 does not bulk-copy old packages on their behalf.
 
-The clean branch currently implements only:
+The clean branch currently implements the minimum Group 0 foundation:
 
 - `common/environment`: the minimal v2-compatible `init/step/close` contract;
 - `common/generation`: backend-neutral generation records and an
-  OpenAI-compatible API transport.
+  OpenAI-compatible API transport;
+- `schema`: the minimum compatible persistent/cross-line records;
+- `common/execution.ArtifactStore`: the large-object data plane;
+- `common/trajectory`: the append-only audit data plane and neutral export.
 
-Everything else in the target tree is a README-only ownership anchor.
+Reasoning, Learning, Evolving, Tools, Sandbox/Workspace, and Workflows remain
+README-only ownership anchors.
 
 ---
 
@@ -92,9 +96,9 @@ alphaapollo/
 │   ├── environment/               # Group 0; IMPLEMENTED
 │   ├── generation/                # API transport: Group 0; IMPLEMENTED
 │   │                              # GPU rollout: Learning; not here
-│   ├── execution/                 # tools/sandbox/workspace; OPEN owner(s)
-│   └── trajectory/                # persistence mechanism; OPEN owner
-├── schema/                         # reviewed persistent/cross-line records
+│   ├── execution/                 # ArtifactStore implemented; tools/sandbox/workspace owner-gated
+│   └── trajectory/                # Group 0 persistence mechanism implemented
+├── schema/                         # minimum compatible records implemented
 ├── reasoning/                      # Solver, Verifier policy, reasoning loop
 ├── learning/                       # DataProto, rollout, reward, trainer
 ├── evolving/                       # evolution, memory, skills, agent policy
@@ -108,13 +112,14 @@ third_party/                        # reviewed external code only
 | target tree, dependency rules, migration gate | Architecture Group 0 | Weikai, Chentao | PROPOSED |
 | Common Environment | Jinbo / Group 0 | Architecture reviewers | IMPLEMENTED |
 | Common API Generation | Jinbo / Group 0 | Reasoning consumer | IMPLEMENTED |
+| Common ArtifactStore | Jinbo / Group 0 | Tool/Trajectory consumers | IMPLEMENTED; review pending |
+| Common Trajectory persistence | Jinbo / Group 0 | Reasoning + Learning consumers | IMPLEMENTED; review pending |
 | vLLM/SGLang rollout and `DataProto` | Learning / Xiao and algorithm owners, reconfirm at review | Architecture boundary | owner migration |
 | Reasoning loop and Verifier policy | Reasoning | Architecture boundary | owner migration |
 | Evolving orchestration and memory | Tian/Yicheng and Jiang respectively, reconfirm at review | Architecture boundary | owner migration |
 | Tools and tool registry | OPEN (candidates from Issue #100: Weikai/Jiaxuan) | Execution + Reasoning consumers | blocked on D8 |
 | Sandbox and workspace | OPEN (candidates from Issue #100: Ruiqiu/Yiming) | Weikai + Reasoning consumer | blocked on D8 |
-| Trajectory persistence | OPEN | Reasoning + Learning consumers | OPEN |
-| persistent Schema contracts | contract-specific owner | all consumers of changed record | PROPOSED |
+| persistent Schema contracts | Jinbo / Group 0 draft; contract-specific semantic owners | all consumers of changed record | minimum IMPLEMENTED; freeze review pending |
 
 Ownership includes semantics, compatibility, tests, and review. An unowned
 capability cannot be placed in `common` merely because multiple groups might
@@ -152,23 +157,18 @@ is not silently resolved by the draft owner.
 | responsibility-oriented tree | §§3–4 | README anchors match; owner internal filenames remain flexible |
 | Reasoning owns workspace content/visibility; Common owns lifecycle | §3.1 and §§7.1–7.3 | semantic boundary proposed; execution code not migrated |
 | separate Solver/Verifier sandbox sessions | §3.1 | acceptance requirement; not implemented |
-| schema retains stable serialized contracts | §6 and D2 | **OPEN divergence:** clean branch has no schema implementation |
+| schema retains stable serialized contracts | §6 and D2 | minimum Phase-compatible set implemented; human freeze review pending |
 | backend-neutral Reasoning through `ModelSession` or `GenerationBackend` | §§5.1, 7.1 | `GenerationBackend` is the implemented seam; no separate `ModelSession` is proposed without a demonstrated consumer |
-| trajectory → Learning adapter → DataProto | §§5.1–5.4, 7.4 | proposed; both owner implementations pending |
+| trajectory → Learning adapter → DataProto | §§5.1–5.4, 7.4 | neutral Trajectory export implemented; Learning adapter pending |
 | single-branch propose/evaluate/revise/package slice | §§7.5 and 13 | deferred until boundary review and owner migration |
 
-The Schema divergence requires an explicit decision. Issue #100 review says
-`schema` should retain existing frozen serializable contracts, while the clean
-foundation intentionally removed the unreviewed prototype implementation. D2
-must choose one of these before M1/M3:
-
-1. port the minimum compatible records from the pinned Phase 03–05 source,
-   preserving their serialized names/semantics; or
-2. approve replacement minimum projections plus a documented compatibility
-   adapter for historical records.
-
-Until D2 closes, the README-only `schema/` directory is honest but is not a
-frozen contract layer that other groups may assume exists.
+The draft implementation resolves the earlier Schema divergence by choosing the
+minimum-compatible path: preserve Phase 03–05 field names for the retained
+Problem/Tool/Verifier/Artifact/Trajectory/Solution records, add the reviewed
+Solver↔Verifier Candidate/Report projections, and protect them with JSON Schema
+snapshots and historical round-trip tests. D2 remains a human freeze review:
+reviewers may require a compatibility correction before treating the models as
+frozen, but owner branches may review and integrate against this concrete seam.
 
 ---
 
@@ -212,8 +212,8 @@ formats and should not duplicate every payload.
 | Plane | Container | Owner | Lifetime | Purpose |
 |---|---|---|---|---|
 | runtime training | verl-style `DataProto` | Learning | in-memory/job | tensor batch, non-tensor batch, rollout/reward/advantage/trainer exchange |
-| audit persistence | `TrajectoryEvent` JSONL | storage owner OPEN; event semantics owned by emitter | durable append-only | replay, debugging, lineage, tool/verifier/solution history |
-| large object | `ArtifactStore` + `ArtifactRef` | Execution/Trajectory owner OPEN | configured durable store | files, code, long completions, tool output, workspace snapshots |
+| audit persistence | `TrajectoryEvent` JSONL | Group 0 store; event semantics owned by emitter | durable append-only | replay, debugging, lineage, tool/verifier/solution history |
+| large object | `ArtifactStore` + `ArtifactRef` | Group 0 mechanism | configured durable store | files, code, long completions, tool output, workspace snapshots |
 
 ### 5.1 Runtime training: `DataProto`
 
@@ -356,8 +356,8 @@ compatibility/versioning. Runtime-only command/context objects remain local.
 | `ProblemSpec` | `schema` | PROPOSED migration candidate | Reasoning + dataset consumers |
 | `CandidateSubmission` | `schema` only if persisted/cross-line | PROPOSED | Reasoning + Verifier |
 | `ToolCallRecord` | stable serialized projection in `schema`; execution command stays local | PROPOSED | Tool + Trajectory |
-| `VerifierReport` | stable serialized projection in `schema` | PROPOSED | Reasoning + Learning consumers |
-| `TrajectoryEvent` | `schema` envelope or `common/trajectory` public model | OPEN placement | Trajectory + Architecture |
+| `VerificationReport` | stable serialized projection in `schema` | IMPLEMENTED draft; freeze review pending | Reasoning + Learning consumers |
+| `TrajectoryEvent` | envelope in `schema`; store/query in `common/trajectory` | IMPLEMENTED draft; freeze review pending | Trajectory + Architecture |
 | `ArtifactRef` | stable serialized record | PROPOSED | Execution + Trajectory |
 | `SolutionPackage` | stable session output | PROPOSED | Reasoning + downstream consumers |
 
@@ -582,25 +582,26 @@ private local record is sufficient.
 
 ## 10. Current implementation truth
 
-At clean commit `bf31a41`:
+On the current clean foundation branch:
 
 | Capability | Truth |
 |---|---|
 | clean package tree | IMPLEMENTED; see `CURRENT-TREE.md` and the pinned foundation commit |
 | Common Environment | IMPLEMENTED and tested |
 | Common API Generation | IMPLEMENTED and tested |
+| minimum compatible Schema + seven snapshots | IMPLEMENTED and tested; human freeze review pending |
+| Common ArtifactStore | IMPLEMENTED and tested |
+| Common Trajectory JSONL/query/export | IMPLEMENTED and tested |
 | dependency/import guard | IMPLEMENTED and tested |
 | Reasoning, Learning, Evolving, Workflows | README-only anchors |
-| Schema | README-only anchor; no frozen models |
-| Execution, Tool, Sandbox, Workspace | README-only anchors |
-| Trajectory and ArtifactStore | README-only anchor; no implementation |
+| Tool, Sandbox, Workspace | README-only anchors |
 | Registry implementations | none |
 | single-branch reasoning loop | not migrated |
 
-Local Python 3.13 and A800 CPU Python 3.10 both pass 16 Common tests; the
-minimal wheel contains only the intended Common Python implementation. This is
-foundation evidence, not proof that the proposed cross-module contracts are
-accepted.
+Local validation covers compatibility, schema drift, artifact integrity,
+trajectory replay/filtering, generation, environment, and import boundaries.
+A800 Python 3.10 evidence is refreshed for each implementation series before
+publication. Passing tests are foundation evidence, not human contract freeze.
 
 ---
 
@@ -623,18 +624,18 @@ accepted.
 | ID | Decision | Recommendation | Blocks |
 |---|---|---|---|
 | D1 | Is the target tree and dependency direction acceptable? | approve with owner-specific refinements | all migration |
-| D2 | Which minimum records enter stable Schema first? | only persisted/cross-line records in §6 | M1/M3 |
-| D3 | Where does `TrajectoryEvent` live and who owns storage? | Common mechanism; emitter owns semantics | M1 |
+| D2 | Accept/correct the implemented minimum compatible Schema set? | preserve retained historical fields; additive Candidate/Report | freeze review |
+| D3 | Accept Common TrajectoryStore with emitter-owned semantics? | implemented proposal matches recommendation | freeze review |
 | D4 | Is Execution request local while normalized result is persistent? | yes unless exact replay proves otherwise | M2 |
 | D5 | Verifier split? | deterministic mechanism may be Common; autonomous policy Reasoning | M3 |
 | D6 | Sync or async public Execution/Verifier seams? | one shape following real backend requirements | M2/M3 |
 | D7 | Registry strategy? | per-extension registries; no generic primitive yet | M2/M3 |
-| D8 | Who owns Tools, Sandbox/Workspace, and Trajectory persistence? | name owners before those migrations | M1/M2 |
+| D8 | Who owns Tools and Sandbox/Workspace? | confirm Issue #100 candidates before migrations | M2 |
 | D9 | Learning DataProto adapter boundary? | verl only inside Learning | M4 |
 
-D2 must also record whether the decision preserves the exact Phase 03–05 wire
-format or introduces versioned compatibility projections; “delete and forget”
-is not an accepted outcome for historical durable records.
+D2 review must verify historical wire compatibility and approve the additive
+Candidate/Report/event-envelope fields; “delete and forget” is not an accepted
+outcome for durable records.
 
 Reviewers should focus on these decisions rather than line-editing speculative
 fields. Accepted outcomes must be recorded below before this RFC changes to
@@ -644,7 +645,9 @@ fields. Accepted outcomes must be recorded below before this RFC changes to
 
 | Date | ID | Outcome | Rationale | Owner/reviewers | Follow-up |
 |---|---|---|---|---|---|
-| OPEN | D1–D9 | — | — | — | — |
+| 2026-07-17 | D2 draft implementation | minimum compatible set implemented; freeze pending | give owner branches a concrete reviewed diff without restoring 40+ models | Jinbo; Weikai/Chentao and consumers pending | inspect snapshots and compatibility tests |
+| 2026-07-17 | D3 draft implementation | Common store implemented; acceptance pending | shared policy-free persistence, emitter-owned semantics | Jinbo; Reasoning/Learning review pending | integrate first consumers |
+| OPEN | D1, D4–D9 | — | — | — | — |
 
 ---
 

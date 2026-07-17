@@ -1,92 +1,95 @@
-# Clean Foundation Validation
+# Architecture Foundation Validation
 
-## Local evidence
+## Current implementation evidence
+
+The minimum data foundation was validated at implementation head `98627b9`.
+
+### Local CPU
 
 ```text
 Python 3.13.13
 
 python -m pytest -q
-16 passed in 0.04s
+46 passed in 0.32s
 
-python -m compileall -q alphaapollo tests/common
+python -m alphaapollo.schema.export
+python -m compileall -q alphaapollo tests
 git diff --check
 ```
 
-The foundation wheel also builds without downloading or installing Learning
-dependencies:
+Coverage includes:
 
-```text
-python -m pip wheel --no-deps --no-build-isolation . \
-  --wheel-dir /tmp/alphaapollo-clean-wheel
+- historical Schema JSON compatibility and additive event fields;
+- seven semantic JSON Schema drift snapshots;
+- ArtifactStore hashing, relative references, tamper/missing/path checks;
+- JSONL append, replay order, duplicate/sequence/version checks;
+- incomplete-tail repair and append-error resynchronization;
+- neutral trajectory filtering and explicit auditable redaction;
+- blob reference round trips;
+- Environment and Generation contracts;
+- Schema/Common dependency and optional-runtime import guards.
 
-alphaapollo-3.1.0.dev0-py3-none-any.whl
-```
+### A800 CPU / Python 3.10
 
-The wheel contains only `alphaapollo/__init__.py` and the implemented
-`alphaapollo/common` Python modules. README-only migration anchors are not
-packaged as accidental implementations.
-
-## A800 CPU evidence
-
-The identical commit was validated on A800 without reserving or touching a
+The identical implementation was validated without reserving or touching a
 GPU:
 
 ```text
 Python 3.10.20
-
-import alphaapollo
-import alphaapollo.common.environment
-import alphaapollo.common.generation
-3.1.0.dev0
+Pydantic 2.13.4
 
 python -m pytest -q
-16 passed in 0.08s
+46 passed in 0.46s
 
-python -m compileall -q alphaapollo tests/common
+python -m alphaapollo.schema.export
+python -m compileall -q alphaapollo tests
 python -m pip wheel --no-deps --no-build-isolation .
-alphaapollo-3.1.0.dev0-py3-none-any.whl
+
+alphaapollo-3.1.0.dev0-py3-none-any.whl (23 entries)
 ```
 
-The test process exited, its temporary wheel directory was removed, and the
-server worktree remained clean.
+The wheel check confirmed the Schema, ArtifactStore, and TrajectoryStore are
+packaged and no Reasoning, Learning, or Evolving implementation is accidentally
+included. Temporary files/caches were removed and the server worktree remained
+clean. The A800 run initially exposed a filesystem timestamp assumption in one
+test; the test now reattaches a store for external-file changes, matching the
+documented single-writer contract, and passed on both systems.
 
-## Claude pruning review
+## Claude Code reviews
 
-Claude Code reviewed the tracked file inventory and identified three blocking
-cleanup requirements, all addressed in the working tree:
+### Clean-branch pruning and RFC
 
-1. remove the root import of deleted `workflows.api`;
-2. remove stale console entry points and heavyweight ML dependencies from
-   `pyproject.toml`;
-3. remove the verl submodule and `.gitmodules` together.
+Claude reviewed the retained tree, packaging, Issue #100 traceability,
+ownership/Common/registry boundaries, v2 DataProto separation, and migration
+workflow. The final pruning/RFC reviews reported no blocker, high, or medium
+finding and marked the branch `READY` for human review.
 
-It also recommended README-only owner anchors rather than empty Python packages,
-and removal of tests/docs tied to deleted implementations.
+### Schema and three-plane data foundation
 
-A second retained-surface review found three medium issues. The branch now:
+The first implementation review found durability/compatibility issues:
 
-1. keeps the Python 3.10-compatible non-generic `EnvStepOutput` rather than
-   using a generic `TypedDict` that only works in newer Python versions;
-2. preserves the NTU/verl-agent attribution for the Environment contract;
-3. tests that API client construction receives `max_retries=3` and
-   `timeout=300.0`.
+- append-error and incomplete-tail recovery;
+- absolute artifact locations;
+- additive TrajectoryEvent compatibility and schema-major handling;
+- historical events without provenance;
+- over-broad silent ground-truth stripping;
+- Common deriving Learning eligibility/contamination policy;
+- verifier semantic policy in Schema;
+- raw-text snapshot drift and digest canonicalization;
+- repeated JSONL parsing and current-tree drift.
 
-Claude's final focused review reported no blocker or high finding and marked
-the retained contract `READY`.
+All findings were addressed. The focused re-review verified the fixes and
+reported no blocker or high finding, then marked the implementation `READY`.
+The remaining concurrency note is explicit: the local JSONL store is
+single-writer. Multi-process locking or a database backend requires a separate
+owner-reviewed implementation.
 
-## Canonical RFC review
+## Pending human evidence
 
-Claude Code reviewed `ARCHITECTURE-RFC.md` against Issue #100's ownership,
-Common-boundary, registry, incremental-migration, v2 DataProto, workspace, and
-backend-neutral Reasoning feedback. The first pass found cross-document status
-drift around unconfirmed owners, Schema, and registries. After those rows were
-made explicitly OPEN/blocked and the Schema divergence was added to D2, the
-final review reported no blocker, high, or medium finding and marked the RFC
-`READY` for human review.
-
-## Pending evidence
-
-- human Architecture and owner review.
+- Weikai and Chentao Architecture review;
+- Reasoning review of Candidate/Verification/Solution records and event use;
+- Learning review of neutral export and the event-to-DataProto adapter boundary;
+- Tool/Sandbox owners' review of ArtifactRef and future execution integration.
 
 No GPU validation is required for this foundation because it contains no GPU
-runtime. A Learning owner will add GPU evidence when Learning is ported.
+runtime. Learning owners add GPU evidence with rollout/trainer migrations.

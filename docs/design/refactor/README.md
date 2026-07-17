@@ -41,11 +41,15 @@ memory/skill/evolution policy.
 
 ## Current foundation scope
 
-Group 0 implements only:
+Group 0 implements the minimum merge foundation:
 
 1. `alphaapollo/common/environment`: the minimal v2-compatible environment
    contract;
-2. `alphaapollo/common/generation`: the shared OpenAI-compatible API transport.
+2. `alphaapollo/common/generation`: the shared OpenAI-compatible API transport;
+3. `alphaapollo/schema`: minimum compatible persistent contracts and snapshots;
+4. `alphaapollo/common/execution`: content-addressed ArtifactStore only;
+5. `alphaapollo/common/trajectory`: JSONL persistence and neutral event export.
 
-All other directories are README-only migration anchors. Their owning group
-submits a scoped branch with implementation, adapter, tests, and source evidence.
+Reasoning, Learning, Evolving, Tools, Sandbox/Workspace, and Workflows remain
+owner migration anchors. Their group submits a scoped branch with an adapter,
+tests, source evidence, and migration-map update.

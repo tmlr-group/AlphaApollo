@@ -8,11 +8,16 @@ Implemented by Architecture Group 0:
 - `alphaapollo.common.environment`: minimal `init/step/close` environment
   contract derived from the v2 behavior;
 - `alphaapollo.common.generation`: backend-neutral generation records and a
-  lazy OpenAI-compatible API transport.
+  lazy OpenAI-compatible API transport;
+- `alphaapollo.schema`: minimum Phase-compatible persistent contracts and JSON
+  Schema drift snapshots;
+- `alphaapollo.common.execution.ArtifactStore`: SHA-256 large-object storage;
+- `alphaapollo.common.trajectory`: append-only JSONL audit persistence and
+  neutral event export for owner adapters.
 
-Reasoning, Learning, Evolving, Execution, Trajectory, Schema, and Workflows are
-migrated later by their owning groups from main, v2, or Phase branches. Their
-README-only directories are ownership anchors, not implementations.
+Reasoning, Learning, Evolving, Tool/Sandbox/Workspace, and Workflows are migrated
+later by their owning groups from main, v2, or Phase branches. Their README-only
+directories are ownership anchors, not implementations.
 
 ## Install
 
@@ -26,7 +31,8 @@ python -m pip install -e ".[api]"
 python -m pip install -e ".[dev]"
 ```
 
-The foundation has no torch, Ray, verl, vLLM, or SGLang dependency.
+Pydantic v2 is the only mandatory non-stdlib dependency. The foundation has no
+torch, Ray, verl, vLLM, or SGLang dependency.
 
 ## Validate
 

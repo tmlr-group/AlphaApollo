@@ -1,56 +1,52 @@
-# Current Clean Foundation Tree
+# Current Implemented Foundation Tree
 
 This is the implemented branch tree, not a future-state illustration.
 
 ```text
 alphaapollo/
 ├── __init__.py
+├── schema/
+│   ├── __init__.py
+│   ├── enums.py
+│   ├── refs.py
+│   ├── models.py
+│   ├── export.py
+│   ├── json/                       # seven generated compatibility snapshots
+│   └── README.md
 ├── common/
 │   ├── README.md
-│   ├── __init__.py
-│   ├── environment/
+│   ├── environment/                # v2-compatible lifecycle
+│   ├── generation/                 # backend-neutral API transport
+│   ├── execution/
 │   │   ├── __init__.py
-│   │   └── base.py
-│   ├── generation/
-│   │   ├── __init__.py
-│   │   ├── api.py
-│   │   ├── protocol.py
-│   │   └── types.py
-│   ├── execution/             # README-only migration anchors
-│   │   ├── README.md
-│   │   ├── tools/README.md
-│   │   ├── sandbox/README.md
-│   │   └── workspace/README.md
-│   └── trajectory/README.md   # README-only migration anchor
+│   │   ├── artifact_store.py       # implemented large-object plane
+│   │   ├── tools/README.md         # owner migration anchor
+│   │   ├── sandbox/README.md       # owner migration anchor
+│   │   └── workspace/README.md     # owner migration anchor
+│   └── trajectory/
+│       ├── __init__.py
+│       ├── protocol.py             # sink/reader/query interfaces
+│       └── store.py                # implemented JSONL audit plane
 ├── reasoning/README.md
 ├── workflows/README.md
 ├── learning/README.md
-├── evolving/README.md
-└── schema/README.md
-
-docs/design/refactor/
-├── BASELINE.md
-├── CURRENT-TREE.md
-├── DEFERRED.md
-├── MIGRATION-GUIDE.md
-├── MIGRATION-MAP.md
-├── OWNERSHIP.md
-├── README.md
-├── TARGET-TREE.md
-└── VALIDATION.md
+└── evolving/README.md
 
 tests/
-├── __init__.py
+├── schema/                         # compatibility, round-trip, drift tests
 └── common/
-    ├── __init__.py
+    ├── execution/                  # ArtifactStore tests
+    ├── trajectory/                 # append/replay/export tests
     ├── test_environment.py
     ├── test_generation.py
     └── test_import_boundaries.py
 
 third_party/README.md
+
+docs/design/refactor/                 # canonical RFC, ownership, migration, validation
 ```
 
-The branch does not contain legacy `core`, trainer, rollout, reasoning,
-execution, trajectory, verifier, schema implementation, examples, datasets, or
-vendored verl. Those remain recoverable from their source refs and are ported by
-owners rather than inherited silently.
+The branch still contains no legacy `core`, trainer, rollout, reasoning loop,
+tool registry, sandbox/workspace implementation, examples, datasets, or vendored
+verl. Product owners port those capabilities from pinned source revisions and
+consume the implemented contracts rather than introducing parallel formats.

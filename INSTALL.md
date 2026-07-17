@@ -1,7 +1,7 @@
 # Installation
 
-The clean foundation is CPU-installable and has no mandatory runtime
-dependencies beyond Python 3.10+.
+The clean foundation is CPU-installable on Python 3.10+. Its only mandatory
+non-stdlib dependency is Pydantic v2 for compatible serialized contracts.
 
 ```bash
 python -m pip install -e .
@@ -11,7 +11,7 @@ Install only the capability you are working on:
 
 ```bash
 python -m pip install -e ".[api]"   # OpenAI-compatible API transport
-python -m pip install -e ".[test]"  # Common test suite
+python -m pip install -e ".[test]"  # Contract/Common test suite
 python -m pip install -e ".[dev]"   # API + tests + Ruff
 ```
 

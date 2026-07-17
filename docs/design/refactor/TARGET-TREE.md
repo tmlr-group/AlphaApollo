@@ -7,14 +7,14 @@ owner reviews the path and contract.
 alphaapollo/
 ├── common/                    # policy-free shared infrastructure
 │   ├── environment/          # Group 0: minimal Env contract
-│   ├── execution/            # owner review required
+│   ├── execution/            # ArtifactStore implemented; remaining areas owner review required
 │   │   ├── tools/
 │   │   ├── sandbox/
 │   │   └── workspace/
 │   ├── generation/           # Group 0 API; Learning owns GPU rollout
-│   └── trajectory/           # proposed persistence path; RFC D3/owner review required
+│   └── trajectory/           # Group 0 mechanism implemented; event semantics stay with emitters
 ├── reasoning/                # Solver, Verifier semantics, loop policy
-├── schema/                   # reviewed persistent/cross-line records; RFC D2 OPEN, README-only now
+├── schema/                   # minimum compatible records implemented; human freeze review pending
 ├── workflows/                # composition roots and user entry points
 ├── learning/                 # DataProto, rollout, reward, trainer
 └── evolving/                 # evolution, memory, skills, agent policy
