@@ -67,3 +67,34 @@ tests confirm:
 
 Claude review is advisory. Human Architecture and consumer-owner review still
 block remote publication and merge.
+
+## A800 CPU/API-fake validation
+
+Validated on 2026-07-17 in an isolated server checkout:
+
+```text
+host path: /home/jinbohu/project/AlphaApollo-v3-architecture-vnext
+commit:    47783344737da6f4ba3f19148b9296c64c275d22
+Python:    3.10.20
+
+python -m pytest -q \
+  tests/common tests/reasoning tests/trajectory \
+  tests/schema tests/session tests/verifiers
+
+466 passed, 8 skipped in 89.18s
+
+python -m pytest -q tests/common -rs
+17 passed in 0.76s
+```
+
+The test environment has `openai` but not `torch`, `verl`, `fire`, or
+`adalflow`. Tests used the in-process/fake OpenAI-compatible request path; no
+model server, Ray runtime, vLLM, SGLang, or GPU process was started. A process
+check after testing found no remaining pytest/model process owned by Jinbo.
+
+All eight A800s were already occupied by other workloads, so live model/GPU
+testing was deliberately not attempted. It requires a separate explicit GPU
+allocation approval.
+
+Claude Code was not installed or discoverable on the A800 login environment;
+the advisory review was therefore run locally against the identical commit.
