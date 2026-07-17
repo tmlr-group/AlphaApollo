@@ -26,6 +26,30 @@ The wheel contains only `alphaapollo/__init__.py` and the implemented
 `alphaapollo/common` Python modules. README-only migration anchors are not
 packaged as accidental implementations.
 
+## A800 CPU evidence
+
+The identical commit was validated on A800 without reserving or touching a
+GPU:
+
+```text
+Python 3.10.20
+
+import alphaapollo
+import alphaapollo.common.environment
+import alphaapollo.common.generation
+3.1.0.dev0
+
+python -m pytest -q
+16 passed in 0.08s
+
+python -m compileall -q alphaapollo tests/common
+python -m pip wheel --no-deps --no-build-isolation .
+alphaapollo-3.1.0.dev0-py3-none-any.whl
+```
+
+The test process exited, its temporary wheel directory was removed, and the
+server worktree remained clean.
+
 ## Claude pruning review
 
 Claude Code reviewed the tracked file inventory and identified three blocking
@@ -50,9 +74,8 @@ A second retained-surface review found three medium issues. The branch now:
 Claude's final focused review reported no blocker or high finding and marked
 the retained contract `READY`.
 
-## Pending final evidence
+## Pending evidence
 
-- Python 3.10 clean-foundation tests and wheel build on A800 CPU;
 - human Architecture and owner review.
 
 No GPU validation is required for this foundation because it contains no GPU
