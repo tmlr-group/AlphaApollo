@@ -1,0 +1,133 @@
+# Copyright 2025 Nanyang Technological University (NTU), Singapore
+# and the verl-agent (GiGPO) team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""F2 TextGrad adapter (fake SessionLLM): keep-best/rollback, budget stop, and
+that fitness feedback actually reaches the reflection prompt (Xiao review #111.6
+Stage-1 acceptance). No network, no GPU, no API key."""
+
+from __future__ import annotations
+
+import pytest
+
+from alphaapollo.learning.text_opt.budget import Budget
+from alphaapollo.learning.text_opt.fitness import DataInst, aime_score_fn
+
+TRAINSET: list[DataInst] = [
+    {"problem": "Compute 7 * 8 + 4.", "gold": 60},
+    {"problem": "What is 15^2 - 25?", "gold": 200},
+]
+VALSET: list[DataInst] = [
+    {"problem": "Compute 31 * 4.", "gold": 124},
+    {"problem": "What is 2^9?", "gold": 512},
+]
+_GOLD = {d["problem"]: d["gold"] for d in TRAINSET + VALSET}
+_SEED = "You are a helpful math assistant."
+_IMPROVED = (
+    "Solve the problem, then end your reply with the final integer answer as "
+    "\\boxed{N}, N in [0, 999], with nothing after the box."
+)
+
+
+class ScriptedTaskLLM:
+    """Format discipline tracks the prompt: only boxes when told to."""
+
+    def propose(self, messages: list[dict[str, str]]) -> str:
+        system = next((m["content"] for m in messages if m["role"] == "system"), "")
+        problem = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+        answer = _GOLD[problem]
+        if "boxed" in system.lower():
+            return f"The answer is \\boxed{{{answer}}}."
+        return f"I think it is around {answer}, roughly."
+
+
+class RecordingReflectionLLM:
+    """Always emits the improved prompt; records every prompt it is shown."""
+
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def propose(self, messages: list[dict[str, str]]) -> str:
+        self.seen.append(" ".join(m["content"] for m in messages))
+        return f"<IMPROVED_VARIABLE>{_IMPROVED}</IMPROVED_VARIABLE>"
+
+
+def _val_sum(prompt: str) -> float:
+    llm = ScriptedTaskLLM()
+    return sum(
+        aime_score_fn(
+            inst,
+            llm.propose(
+                [
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": str(inst["problem"])},
+                ]
+            ),
+        )[0]
+        for inst in VALSET
+    )
+
+
+def test_keep_best_lifts_a_failing_seed() -> None:
+    pytest.importorskip("textgrad")
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    assert _val_sum(_SEED) == 0.0, "seed must fail before optimization"
+    best_text, extras = optimize_text(
+        seed_text=_SEED,
+        trainset=TRAINSET,
+        valset=VALSET,
+        task_llm=ScriptedTaskLLM(),
+        reflection_llm=RecordingReflectionLLM(),
+        score_fn=aime_score_fn,
+        steps=3,
+    )
+    assert extras["val_history"][0] == 0.0
+    assert _val_sum(best_text) == float(len(VALSET)), "optimized prompt must pass val"
+    assert extras["calls"]["task"] > 0
+
+
+def test_feedback_reaches_the_reflection_prompt() -> None:
+    pytest.importorskip("textgrad")
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    reflection = RecordingReflectionLLM()
+    optimize_text(
+        seed_text=_SEED,
+        trainset=TRAINSET,
+        valset=VALSET,
+        task_llm=ScriptedTaskLLM(),
+        reflection_llm=reflection,
+        score_fn=aime_score_fn,
+        steps=1,
+    )
+    blob = "\n".join(reflection.seen)
+    assert "score=" in blob, "the fitness signal must reach the reflection model"
+
+
+def test_budget_stops_the_run() -> None:
+    pytest.importorskip("textgrad")
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    _, extras = optimize_text(
+        seed_text=_SEED,
+        trainset=TRAINSET,
+        valset=VALSET,
+        task_llm=ScriptedTaskLLM(),
+        reflection_llm=RecordingReflectionLLM(),
+        score_fn=aime_score_fn,
+        budget=Budget(reflection_calls=1, wall_time_s=1e9),
+        steps=5,
+    )
+    assert extras["stop_reason"].startswith("budget_exceeded")

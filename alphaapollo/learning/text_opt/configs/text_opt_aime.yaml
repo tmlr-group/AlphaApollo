@@ -1,0 +1,30 @@
+# text_opt Stage-1 config (F3). All AA-custom knobs under
+# alphaapollo.learning.text_opt.* (the package runs outside verl, so the config
+# namespace follows the package path). Run:
+#   python -m alphaapollo.learning.text_opt.main_text_opt --config <this file> --out results.json
+alphaapollo:
+  learning:
+    text_opt:
+      optimizer: textgrad            # Stage 1: textgrad only (gepa/skillopt = Stage 2)
+      steps: 4                       # outer keep-best steps
+      seed_text: "You are a helpful math assistant."   # deliberately weak seed
+
+      endpoint:                      # task model (SessionLLM.propose target)
+        base_url: http://127.0.0.1:10088/v1
+        model: Qwen3.5-27B-local
+        api_key: EMPTY
+        temperature: 0.7
+        enable_thinking: false       # D-19a: bare answer within the token budget
+      reflection_endpoint: null      # null => reuse `endpoint` for reflection too
+
+      budget:                        # enforced, matched vs the seed baseline
+        task_calls: 300
+        reflection_calls: 60
+        verify_calls: 600
+        max_tokens: 2048
+        wall_time_s: 2400
+        seed: 0
+
+      data:                          # jsonl paths ({problem, gold}) or inline lists
+        train: train.jsonl
+        val: val.jsonl
