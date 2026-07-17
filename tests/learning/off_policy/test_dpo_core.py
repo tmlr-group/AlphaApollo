@@ -164,7 +164,7 @@ def test_sequence_logps_matches_independent_padded_forward_under_verl_convention
     torch.testing.assert_close(actual, expected)
 
 
-def test_dpo_loss_hook_uses_global_pair_normalization_and_emits_pair_metrics():
+def test_dpo_loss_hook_emits_pair_metrics():
     model_output = {
         "log_probs": _nested(
             [
@@ -175,13 +175,16 @@ def test_dpo_loss_hook_uses_global_pair_normalization_and_emits_pair_metrics():
             ]
         )
     }
+    # global_batch_size counts PAIRS, not the collator's 2N flattened rows: DPOTrainer sets it
+    # from data.train_batch_size (dpo.py:344) before collation, and PairedPreferenceDataset's
+    # unit is one pair. 4 rows here = 2 pairs on 1 rank => global_batch_size=2.
     data = {
         "loss_mask": _nested([[0, 1, 1]] * 4, dtype=torch.long),
         "reference_logp": torch.tensor([-3.2, -4.8, -4.1, -2.7]),
         "pair_id": torch.tensor([7, 7, 9, 9]),
         "is_chosen": torch.tensor([True, False, True, False]),
-        "global_batch_size": 4,
-        "dp_size": 2,
+        "global_batch_size": 2,
+        "dp_size": 1,
     }
 
     loss, metrics = make_dpo_loss_fn(beta=0.1)(model_output=model_output, data=data)
@@ -190,9 +193,49 @@ def test_dpo_loss_hook_uses_global_pair_normalization_and_emits_pair_metrics():
     pair_losses, _, _ = sigmoid_dpo_losses(
         policy[0::2], policy[1::2], data["reference_logp"][0::2], data["reference_logp"][1::2], beta=0.1
     )
-    torch.testing.assert_close(loss, pair_losses.sum() / 4 * 2)
+    torch.testing.assert_close(loss, pair_losses.mean())  # 1 rank, 2 pairs => plain pair mean
     assert set(metrics) >= {"dpo/loss", "dpo/reward_accuracy", "dpo/reward_margin"}
     assert 0.0 <= metrics["dpo/reward_accuracy"] <= 1.0
+
+
+def test_global_pair_normalization_aggregates_to_the_global_pair_mean_under_dp():
+    """`sum / global_pair_batch_size * dp_size` must average to the global PAIR mean.
+
+    FSDP/DDP average gradients across ranks, so each rank scales by dp_size to compensate —
+    the same trick `sft_loss` plays with `/ batch_num_tokens * dp_size` (losses.py:49), except
+    our unit is a pair, not a token. This shards 4 pairs over 2 ranks and checks the
+    post-aggregation value, which is what a wrong denominator (e.g. reading global_batch_size
+    as the 2N flattened row count) would silently halve.
+    """
+    torch.manual_seed(0)
+    logps = torch.tensor([-1.0, -2.0, -1.5, -1.0, -0.5, -1.2, -2.0, -0.8])
+    reference_logp = torch.tensor([-3.2, -4.8, -4.1, -2.7, -1.0, -2.0, -3.0, -1.5])
+    pair_ids = torch.tensor([0, 0, 1, 1, 2, 2, 3, 3])
+    is_chosen = torch.tensor([True, False] * 4)
+    global_pairs, dp_size = 4, 2
+
+    def rank_loss(rank: int) -> torch.Tensor:
+        rows = slice(rank * 4, rank * 4 + 4)  # 2 pairs = 4 flattened rows per rank
+        # loss_mask [0, 1] shifts to [1, 0], so token_logps[0] — which scores the completion
+        # token input_ids[1] — is the sequence logp; index 1 is the masked-away tail.
+        model_output = {"log_probs": _nested([[value.item(), 0.0] for value in logps[rows]])}
+        data = {
+            "loss_mask": _nested([[0, 1]] * 4, dtype=torch.long),
+            "reference_logp": reference_logp[rows],
+            "pair_id": pair_ids[rows],
+            "is_chosen": is_chosen[rows],
+            "global_batch_size": global_pairs,
+            "dp_size": dp_size,
+        }
+        loss, _ = make_dpo_loss_fn(beta=0.1)(model_output=model_output, data=data)
+        return loss
+
+    aggregated = torch.stack([rank_loss(0), rank_loss(1)]).mean()  # what FSDP does
+
+    all_pairs, _, _ = sigmoid_dpo_losses(
+        logps[0::2], logps[1::2], reference_logp[0::2], reference_logp[1::2], beta=0.1
+    )
+    torch.testing.assert_close(aggregated, all_pairs.mean())
 
 
 def test_dpo_loss_hook_rejects_reordered_pairs():
