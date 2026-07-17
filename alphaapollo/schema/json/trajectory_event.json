@@ -207,7 +207,7 @@
       "type": "string"
     }
   },
-  "additionalProperties": false,
+  "additionalProperties": true,
   "description": "Append-only audit envelope compatible with historical v3 records.",
   "properties": {
     "artifact_refs": {
@@ -242,7 +242,15 @@
       "type": "object"
     },
     "provenance": {
-      "$ref": "#/$defs/ProvenanceRef"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProvenanceRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "schema_version": {
       "default": "1.0",
@@ -279,8 +287,7 @@
     "type",
     "event_id",
     "session_id",
-    "timestamp",
-    "provenance"
+    "timestamp"
   ],
   "title": "TrajectoryEvent",
   "type": "object"

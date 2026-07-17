@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,8 @@ from alphaapollo.schema import (
     TrajectoryRef,
 )
 
-_GROUND_TRUTH_KEYS = frozenset({"gold", "ground_truth", "expected"})
+logger = logging.getLogger(__name__)
+_SUPPORTED_SCHEMA_MAJOR = 1
 
 
 class TrajectoryStoreError(Exception):
@@ -31,21 +33,27 @@ class TrajectoryStore:
         self._jsonl_path = Path(jsonl_path)
         self._jsonl_path.parent.mkdir(parents=True, exist_ok=True)
         self._artifacts = artifacts
-        existing = self._read_unfiltered()
-        self._event_ids = {event.event_id for event in existing}
-        if len(self._event_ids) != len(existing):
-            raise TrajectoryStoreError("existing trajectory contains duplicate event_id")
-        for expected, event in enumerate(existing):
-            if event.sequence is not None and event.sequence != expected:
-                raise TrajectoryStoreError(
-                    "existing trajectory sequence does not match append order: "
-                    f"event {event.event_id!r} has {event.sequence}, expected {expected}"
-                )
-        self._next_sequence = len(existing)
+        self._cache_key: tuple[int, int] | None = None
+        self._cache_events: tuple[TrajectoryEvent, ...] = ()
+        existing = self._read_unfiltered(repair_trailing=True)
+        self._resync(existing)
 
     @property
     def jsonl_path(self) -> Path:
         return self._jsonl_path
+
+    def _resync(self, events: list[TrajectoryEvent]) -> None:
+        event_ids = {event.event_id for event in events}
+        if len(event_ids) != len(events):
+            raise TrajectoryStoreError("trajectory contains duplicate event_id")
+        for expected, event in enumerate(events):
+            if event.sequence is not None and event.sequence != expected:
+                raise TrajectoryStoreError(
+                    "trajectory sequence does not match append order: "
+                    f"event {event.event_id!r} has {event.sequence}, expected {expected}"
+                )
+        self._event_ids = event_ids
+        self._next_sequence = len(events)
 
     def append(self, event: TrajectoryEvent) -> TrajectoryEvent:
         if not isinstance(event, TrajectoryEvent):
@@ -63,34 +71,98 @@ class TrajectoryStore:
         else:
             stored = event
 
-        line = stored.model_dump_json()
+        self._validate_schema_version(stored)
+        line = stored.model_dump_json() + "\n"
         try:
             with self._jsonl_path.open("a", encoding="utf-8") as handle:
-                handle.write(line + "\n")
+                handle.write(line)
                 handle.flush()
                 os.fsync(handle.fileno())
         except OSError as exc:
-            raise TrajectoryStoreError(f"failed to append trajectory event: {exc}") from exc
+            self._invalidate_cache()
+            try:
+                self._resync(self._read_unfiltered(repair_trailing=True))
+            except Exception as recovery_error:
+                raise TrajectoryStoreError(
+                    "append failed and trajectory recovery also failed: "
+                    f"append={exc}; recovery={recovery_error}"
+                ) from exc
+            raise TrajectoryStoreError(
+                "append durability was not confirmed; the store was resynchronized "
+                f"from disk: {exc}"
+            ) from exc
 
         self._event_ids.add(stored.event_id)
         self._next_sequence += 1
+        self._invalidate_cache()
         return stored
 
-    def _read_unfiltered(self) -> list[TrajectoryEvent]:
+    def _invalidate_cache(self) -> None:
+        self._cache_key = None
+        self._cache_events = ()
+
+    def _file_key(self) -> tuple[int, int] | None:
         if not self._jsonl_path.exists():
+            return None
+        stat = self._jsonl_path.stat()
+        return stat.st_mtime_ns, stat.st_size
+
+    @staticmethod
+    def _validate_schema_version(event: TrajectoryEvent) -> None:
+        try:
+            major = int(event.schema_version.split(".", maxsplit=1)[0])
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise TrajectoryStoreError(
+                f"invalid trajectory schema_version {event.schema_version!r}"
+            ) from exc
+        if major != _SUPPORTED_SCHEMA_MAJOR:
+            raise TrajectoryStoreError(
+                f"unsupported trajectory schema major {major}; "
+                f"reader supports {_SUPPORTED_SCHEMA_MAJOR}"
+            )
+
+    def _read_unfiltered(self, *, repair_trailing: bool = False) -> list[TrajectoryEvent]:
+        key = self._file_key()
+        if key is None:
             return []
+        if not repair_trailing and key == self._cache_key:
+            return [event.model_copy(deep=True) for event in self._cache_events]
+
+        content = self._jsonl_path.read_bytes()
+        lines = content.splitlines(keepends=True)
         events: list[TrajectoryEvent] = []
-        with self._jsonl_path.open("r", encoding="utf-8") as handle:
-            for line_number, raw in enumerate(handle, start=1):
-                if not raw.strip():
-                    continue
-                try:
-                    events.append(TrajectoryEvent.model_validate_json(raw))
-                except Exception as exc:
-                    raise TrajectoryStoreError(
-                        f"malformed trajectory JSONL at line {line_number}: {exc}"
-                    ) from exc
-        return events
+        valid_bytes = 0
+        for index, raw in enumerate(lines):
+            line_number = index + 1
+            is_last = index == len(lines) - 1
+            if not raw.strip():
+                valid_bytes += len(raw)
+                continue
+            try:
+                event = TrajectoryEvent.model_validate_json(raw)
+                self._validate_schema_version(event)
+            except Exception as exc:
+                incomplete_tail = is_last and not raw.endswith(b"\n")
+                if repair_trailing and incomplete_tail:
+                    logger.warning(
+                        "dropping incomplete trailing trajectory line %s", line_number
+                    )
+                    with self._jsonl_path.open("r+b") as handle:
+                        handle.truncate(valid_bytes)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    self._invalidate_cache()
+                    break
+                raise TrajectoryStoreError(
+                    f"malformed trajectory JSONL at line {line_number}: {exc}"
+                ) from exc
+            events.append(event)
+            valid_bytes += len(raw)
+
+        repaired_key = self._file_key()
+        self._cache_key = repaired_key
+        self._cache_events = tuple(events)
+        return [event.model_copy(deep=True) for event in events]
 
     def read_events(self, query: TrajectoryQuery | None = None) -> list[TrajectoryEvent]:
         events = self._read_unfiltered()
@@ -147,7 +219,7 @@ class TrajectoryStore:
     def trajectory_ref(self) -> TrajectoryRef:
         return TrajectoryRef(
             id=self._jsonl_path.stem,
-            location=str(self._jsonl_path),
+            location=self._jsonl_path.name,
             version="1.0",
         )
 
@@ -156,28 +228,33 @@ class TrajectoryStore:
         payload: dict[str, Any],
         *,
         source_flags: list[str],
-        training_eligible: bool,
+        redact_paths: tuple[tuple[str, ...], ...] = (),
     ) -> dict[str, Any]:
-        """Copy, label, and recursively remove evaluation ground truth."""
+        """Copy provenance labels and perform explicit, auditable redactions.
+
+        Common records contamination facts but does not decide training
+        eligibility. Every removed field must be named by the emitter as a key
+        path, for example ``(("evaluation", "ground_truth"),)``.
+        """
 
         stamped = copy.deepcopy(payload)
-        flags = sorted(set(source_flags))
-        stamped["contamination_flags"] = flags
-        stamped["training_eligibility"] = bool(training_eligible) and not flags
-        TrajectoryStore._strip_ground_truth(stamped)
+        stamped["contamination_flags"] = sorted(set(source_flags))
+        redacted: list[str] = []
+        for path in redact_paths:
+            if not path or any(not part for part in path):
+                raise ValueError("redact paths must contain non-empty key names")
+            target: Any = stamped
+            for part in path[:-1]:
+                if not isinstance(target, dict) or part not in target:
+                    target = None
+                    break
+                target = target[part]
+            if isinstance(target, dict) and path[-1] in target:
+                del target[path[-1]]
+                redacted.append(".".join(path))
+        if redacted:
+            stamped["_redactions"] = sorted(redacted)
         return stamped
-
-    @staticmethod
-    def _strip_ground_truth(value: Any) -> None:
-        if isinstance(value, dict):
-            for key in list(value):
-                if key in _GROUND_TRUTH_KEYS:
-                    del value[key]
-            for nested in value.values():
-                TrajectoryStore._strip_ground_truth(nested)
-        elif isinstance(value, list):
-            for nested in value:
-                TrajectoryStore._strip_ground_truth(nested)
 
     def audit_summary(self) -> dict[str, Any]:
         """Small store-level summary; never substitutes for the event log."""

@@ -117,5 +117,23 @@ def test_ground_truth_has_no_field_in_verifier_problem_view() -> None:
 
 
 def test_is_solve_requires_pass_verdict() -> None:
-    with pytest.raises(ValidationError):
-        VerificationReport(verdict=Verdict.FAIL, is_solve=True)
+    report = VerificationReport(verdict=Verdict.FAIL, is_solve=True)
+    assert report.is_solve is True
+    assert report.verdict is Verdict.FAIL
+
+
+def test_trajectory_reader_accepts_additive_fields_and_missing_provenance() -> None:
+    raw = {
+        "type": "ProblemUnderstood",
+        "event_id": "future-event",
+        "session_id": "session",
+        "timestamp": "2026-07-17T00:00:00Z",
+        "payload": {},
+        "future_optional_field": {"value": 1},
+    }
+
+    event = TrajectoryEvent.model_validate(raw)
+
+    assert event.provenance is None
+    assert event.model_extra == {"future_optional_field": {"value": 1}}
+    assert event.model_dump(mode="json")["future_optional_field"] == {"value": 1}

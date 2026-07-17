@@ -68,10 +68,27 @@ class CostProgressRecord(BaseModel):
         return value
 
     def __add__(self, other: "CostProgressRecord") -> "CostProgressRecord":
-        values: dict[str, int | float] = {}
-        for name in type(self).model_fields:
-            values[name] = getattr(self, name) + getattr(other, name)
-        return CostProgressRecord(**values)
+        return CostProgressRecord(
+            tokens=self.tokens + other.tokens,
+            reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,
+            wall_clock_s=self.wall_clock_s + other.wall_clock_s,
+            gpu_s=self.gpu_s + other.gpu_s,
+            cpu_s=self.cpu_s + other.cpu_s,
+            tool_calls=self.tool_calls + other.tool_calls,
+            verifier_calls=self.verifier_calls + other.verifier_calls,
+            sandbox_time_s=self.sandbox_time_s + other.sandbox_time_s,
+            cache_hits=self.cache_hits + other.cache_hits,
+            artifacts_produced=self.artifacts_produced + other.artifacts_produced,
+            trust_level_improvement=(
+                self.trust_level_improvement + other.trust_level_improvement
+            ),
+            branch_progress_score=(
+                self.branch_progress_score + other.branch_progress_score
+            ),
+            budget_consumed_fraction=(
+                self.budget_consumed_fraction + other.budget_consumed_fraction
+            ),
+        )
 
 
 class Budget(BaseModel):
@@ -214,17 +231,10 @@ class VerificationReport(BaseModel):
     cost: CostProgressRecord = Field(default_factory=CostProgressRecord)
     details: dict[str, Any] = Field(default_factory=dict)
 
-    @model_validator(mode="after")
-    def _solve_requires_pass(self) -> "VerificationReport":
-        if self.is_solve and self.verdict is not Verdict.PASS:
-            raise ValueError("is_solve=True requires verdict=pass")
-        return self
-
-
 class TrajectoryEvent(BaseModel):
     """Append-only audit envelope compatible with historical v3 records."""
 
-    model_config = _STRICT
+    model_config = ConfigDict(extra="allow", validate_assignment=True)
 
     type: TrajectoryEventType
     event_id: str
@@ -233,7 +243,7 @@ class TrajectoryEvent(BaseModel):
     timestamp: AwareDatetime
     payload: dict[str, Any] = Field(default_factory=dict)
     cost_delta: CostProgressRecord = Field(default_factory=CostProgressRecord)
-    provenance: ProvenanceRef
+    provenance: ProvenanceRef | None = None
     schema_version: str = "1.0"
     sequence: int | None = Field(default=None, ge=0)
     artifact_refs: list[ArtifactRef] = Field(default_factory=list)

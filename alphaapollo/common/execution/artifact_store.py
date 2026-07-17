@@ -10,15 +10,17 @@ from tempfile import NamedTemporaryFile
 from alphaapollo.schema import Artifact, ArtifactRef, ProvenanceRef
 
 _SHA256_HEX_LENGTH = 64
-_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+_HEX_CHARS = frozenset("0123456789abcdef")
 
 
 def _validate_sha256_digest(digest: str | None) -> str:
     if not isinstance(digest, str):
         raise ValueError("ArtifactRef hash must be a sha256 hex string")
     if len(digest) != _SHA256_HEX_LENGTH or any(ch not in _HEX_CHARS for ch in digest):
-        raise ValueError("ArtifactRef hash must be a 64-character sha256 hex digest")
-    return digest.lower()
+        raise ValueError(
+            "ArtifactRef hash must be a lowercase 64-character sha256 hex digest"
+        )
+    return digest
 
 
 class ArtifactStore:
@@ -69,7 +71,7 @@ class ArtifactStore:
         return Artifact(
             id=digest,
             type=type_,
-            content_ref=str(path),
+            content_ref=f"{digest[:2]}/{digest}",
             hash=digest,
             provenance=provenance,
             contamination_flags=sorted(set(contamination_flags or [])),

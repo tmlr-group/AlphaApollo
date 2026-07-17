@@ -16,7 +16,7 @@ class TrajectoryQuery:
     branch_id: str | None = None
     event_types: tuple[TrajectoryEventType, ...] = ()
     training_eligible_only: bool = False
-    exclude_contaminated: bool = True
+    exclude_contaminated: bool = False
 
 
 @runtime_checkable

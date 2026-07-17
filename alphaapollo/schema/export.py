@@ -50,9 +50,19 @@ def write_snapshots() -> None:
 
 def check_snapshots() -> list[str]:
     mismatches: list[str] = []
-    for filename, expected in rendered_schemas().items():
+    rendered = rendered_schemas()
+    for name, model in MODELS.items():
+        filename = f"{name}.json"
         path = SNAPSHOT_DIR / filename
-        if not path.exists() or path.read_text(encoding="utf-8") != expected:
+        if not path.exists():
+            mismatches.append(filename)
+            continue
+        try:
+            actual = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            mismatches.append(filename)
+            continue
+        if actual != model.model_json_schema():
             mismatches.append(filename)
     return mismatches
 

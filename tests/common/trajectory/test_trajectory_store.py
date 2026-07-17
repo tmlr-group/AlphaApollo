@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -79,14 +81,20 @@ def test_duplicate_id_and_out_of_order_sequence_fail_loudly(tmp_path: Path) -> N
 def test_training_query_returns_clean_eligible_semantic_events(tmp_path: Path) -> None:
     store = _store(tmp_path)
     eligible = TrajectoryStore.stamp_payload(
-        {"prompt": "question", "response": "answer"},
+        {
+            "prompt": "question",
+            "response": "answer",
+            "training_eligibility": True,
+        },
         source_flags=[],
-        training_eligible=True,
     )
     contaminated = TrajectoryStore.stamp_payload(
-        {"prompt": "seen", "response": "bad"},
+        {
+            "prompt": "seen",
+            "response": "bad",
+            "training_eligibility": True,
+        },
         source_flags=["benchmark_seen"],
-        training_eligible=True,
     )
     store.append(_event("clean", TrajectoryEventType.SOLUTION_PACKAGED, payload=eligible))
     store.append(
@@ -100,29 +108,42 @@ def test_training_query_returns_clean_eligible_semantic_events(tmp_path: Path) -
         )
     )
 
-    exported = store.export(TrajectoryQuery(training_eligible_only=True))
+    all_eligible = store.export(TrajectoryQuery(training_eligible_only=True))
+    exported = store.export(
+        TrajectoryQuery(
+            training_eligible_only=True,
+            exclude_contaminated=True,
+        )
+    )
 
+    assert [event.event_id for event in all_eligible] == ["clean", "dirty"]
     assert [event.event_id for event in exported] == ["clean"]
-    assert store.export_json(TrajectoryQuery(training_eligible_only=True))[0][
-        "payload"
-    ]["response"] == "answer"
+    assert store.export_json(
+        TrajectoryQuery(
+            training_eligible_only=True,
+            exclude_contaminated=True,
+        )
+    )[0]["payload"]["response"] == "answer"
 
 
-def test_stamp_payload_strips_nested_ground_truth_without_mutating_input() -> None:
+def test_stamp_payload_redacts_only_explicit_paths_and_records_them() -> None:
     source = {
         "response": "model answer",
-        "details": {"gold": "secret", "ground_truth": "secret", "kept": 1},
-        "items": [{"expected": "secret", "extracted": "model answer"}],
+        "tool_args": {"expected": "legitimate tool argument"},
+        "evaluation": {"ground_truth": "secret", "kept": 1},
     }
 
     stamped = TrajectoryStore.stamp_payload(
-        source, source_flags=[], training_eligible=True
+        source,
+        source_flags=[],
+        redact_paths=(("evaluation", "ground_truth"),),
     )
 
-    assert "secret" not in str(stamped)
-    assert stamped["details"]["kept"] == 1
-    assert stamped["items"][0]["extracted"] == "model answer"
-    assert source["details"]["gold"] == "secret"
+    assert stamped["evaluation"] == {"kept": 1}
+    assert stamped["tool_args"]["expected"] == "legitimate tool argument"
+    assert stamped["_redactions"] == ["evaluation.ground_truth"]
+    assert source["evaluation"]["ground_truth"] == "secret"
+    assert "training_eligibility" not in stamped
 
 
 def test_blob_reference_recovers_exact_large_payload(tmp_path: Path) -> None:
@@ -162,6 +183,58 @@ def test_reattach_rejects_sequence_that_disagrees_with_file_order(tmp_path: Path
 
     with pytest.raises(TrajectoryStoreError, match="expected 0"):
         _store(tmp_path)
+
+
+def test_reattach_repairs_one_incomplete_trailing_line(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    first = store.append(_event("e1", TrajectoryEventType.PROBLEM_UNDERSTOOD))
+    with store.jsonl_path.open("ab") as handle:
+        handle.write(b'{"type":"Hypothesis')
+
+    recovered = _store(tmp_path)
+    second = recovered.append(_event("e2", TrajectoryEventType.HYPOTHESIS_CREATED))
+
+    assert recovered.read_events() == [first, second]
+    assert second.sequence == 1
+
+
+def test_append_oserror_resynchronizes_when_line_reached_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _store(tmp_path)
+
+    def fail_fsync(_fd: int) -> None:
+        raise OSError("simulated fsync failure")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "fsync", fail_fsync)
+        with pytest.raises(TrajectoryStoreError, match="resynchronized"):
+            store.append(_event("uncertain", TrajectoryEventType.PROBLEM_UNDERSTOOD))
+
+    second = store.append(_event("confirmed", TrajectoryEventType.EVIDENCE_ADDED))
+    assert second.sequence == 1
+    assert [event.event_id for event in store.read_events()] == [
+        "uncertain",
+        "confirmed",
+    ]
+
+
+def test_reader_accepts_unknown_additive_field_but_rejects_new_major(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+    additive = _event("future", TrajectoryEventType.PROBLEM_UNDERSTOOD)
+    raw = additive.model_dump(mode="json")
+    raw["future_field"] = "preserved"
+    store.jsonl_path.write_text(json.dumps(raw) + "\n", encoding="utf-8")
+
+    restored = store.read_events()[0]
+    assert restored.model_extra == {"future_field": "preserved"}
+
+    raw["schema_version"] = "2.0"
+    store.jsonl_path.write_text(json.dumps(raw) + "\n", encoding="utf-8")
+    with pytest.raises(TrajectoryStoreError, match="unsupported trajectory schema"):
+        store.read_events()
 
 
 def test_query_filters_session_branch_and_event_type(tmp_path: Path) -> None:

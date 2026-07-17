@@ -23,14 +23,15 @@ def test_put_ref_get_round_trip_is_content_addressed(tmp_path: Path) -> None:
     assert artifact.id == digest
     assert artifact.hash == digest
     assert artifact.contamination_flags == ["a", "b"]
-    assert Path(artifact.content_ref or "") == store.root / digest[:2] / digest
+    assert artifact.content_ref == f"{digest[:2]}/{digest}"
+    assert (store.root / artifact.content_ref).is_file()
     assert store.get(store.ref(artifact)) == b"proof"
 
 
 def test_put_is_write_once_and_get_detects_tampering(tmp_path: Path) -> None:
     store = ArtifactStore(tmp_path)
     artifact = store.put(b"original", type_="output", created_by="tool")
-    path = Path(artifact.content_ref or "")
+    path = store.root / (artifact.content_ref or "")
     path.write_bytes(b"tampered")
 
     second = store.put(b"original", type_="output", created_by="tool")
@@ -43,7 +44,7 @@ def test_put_is_write_once_and_get_detects_tampering(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "bad_hash",
-    [None, "../escape", "deadbeef", "g" * 64],
+    [None, "../escape", "deadbeef", "g" * 64, "A" * 64],
 )
 def test_get_rejects_missing_or_malformed_hashes(
     tmp_path: Path, bad_hash: str | None
