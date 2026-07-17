@@ -3,37 +3,61 @@
 Read [ARCHITECTURE.md](ARCHITECTURE.md) first. This document is the only guide
 for moving owner code into the clean architecture branch.
 
-## 1. Branch flow
+## 1. What Group 0 provides
 
-After Architecture reviewers approve the foundation commit, each group creates
-one bounded branch from `refactor/architecture-vnext`:
+Group 0 provides:
 
-```text
-refactor/architecture-vnext
-  ├── integrate/reasoning
-  ├── migrate/learning
-  └── migrate/evolving
-```
+- the clean target tree and dependency direction;
+- the minimum Schema and Common contracts already implemented on
+  `refactor/architecture-vnext`;
+- the source-capability → target-directory map below;
+- shared-contract review rules and PR acceptance gates.
 
-These are the only owner branches invited in the current publish cycle. Do not
-create Tools or Sandbox/Workspace migration branches until ownership and scope
-are approved in a later decision.
+Group 0 does **not** rebase, cherry-pick, split, or port another group's branch.
+Each roadmap owner chooses how to move its implementation and remains
+responsible for behavior, compatibility, tests, and review evidence.
 
-| Branch/area | Responsible people | Review/coordination |
-|---|---|---|
-| `integrate/reasoning` | Chentao is Part I line lead; Jinbo and Shiyang implement; Jinbo owns the PR | Chentao reviews the logic; Weikai and Chentao give final review |
-| `migrate/learning` | Xiao coordinates; Xiangyu and Jiang own post-training, Tangyu pre-training, Zongze text optimization | Xiao co-signs shared Learning interfaces; Schema changes also require Jinbo and affected-consumer review |
-| `migrate/evolving` | Xuan coordinates; Tian and Yicheng own multi-agent orchestration, Jiang memory | Xuan co-signs the Evolving boundary; Schema changes also require Jinbo and affected-consumer review |
-| Tools, future cycle | Weikai and Jiaxuan; Jiaxuan owns the PR | Weikai leads the lower layer and reviews security; Weikai and Chentao give final review |
-| Sandbox/Workspace, future cycle | Ruiqiu and Yiming; Yiming owns the PR | Ruiqiu and Chentao review; Weikai reviews the tool↔sandbox/security seam |
+The clean branch is not a usable PR base until Group 0 publishes it, links the
+published branch and foundation commit from #100, and confirms its CI. Until
+then, owners continue their existing roadmap work; this guide does not ask them
+to change branches early.
 
-These names are copied from `hjb_docs/initial_plan.md`. Learning and Evolving
-do not yet have a per-branch PR author/reviewer sequence as specific as Groups
-0–2; Xiao and Xuan must confirm that detail before those branches open.
+There are no prescribed branch names such as `integrate/reasoning` or
+`migrate/learning`. The roadmap issue is the source of truth for owner, source
+branch, milestones, and review flow. An owner may retain its existing
+development and group-integration branches. The PR presented to the clean
+target must nevertheless contain only the capability migrated into the target
+tree; it must not restore unrelated legacy directories.
 
-Owner branches target `refactor/architecture-vnext`; nobody pushes directly to
-the integration branch. After owner migrations and end-to-end gates, the
-integration branch can target main.
+### 1.1 Roadmap and source-branch snapshot
+
+This table is a navigation aid as of 2026-07-17, not a new branch plan. If it
+differs from an issue, the issue wins and the owner updates this table in the
+same migration PR.
+
+| Roadmap | Current source branch or PR base | Clean target | Responsible people |
+|---|---|---|---|
+| #100 Architecture | `w0/arch-gate-and-verifier-protocol`; clean foundation is `refactor/architecture-vnext` | `schema/`, policy-free `common/`, package skeleton and gates | Jinbo → Weikai → Chentao |
+| #109 Reasoning control core | `w0/arch-gate-and-verifier-protocol`, `w1/reasoning-group1-loop` | `alphaapollo/reasoning/`; minimum composition in `alphaapollo/workflows/` | Chentao lead; Jinbo and Shiyang implement |
+| #108 Tools | roadmap defines the capability; owner branch remains issue-owned | `alphaapollo/common/execution/tools/` | Weikai and Jiaxuan |
+| #102 Sandbox/Workspace | `feat/podman-sandbox` currently targets the Phase 03–05 line | `alphaapollo/common/execution/sandbox/` and `workspace/` | Ruiqiu and Yiming; Weikai reviews the execution seam |
+| #107, #110–#113 Learning work | shared base `branch/learning/file_example`; active children include `learning/rewardflow/environments`, `learning/text-opt`, `learning/codapo`, and `learning/dpo` | `alphaapollo/learning/` plus feature-owned entry points in `workflows/` | Xiao coordinates; subarea owners follow their issues |
+| #115, #116, #119 Learning proposals | branch is not yet fixed in the issue snapshot | `alphaapollo/learning/`; request shared Schema changes separately | roadmap owner named in each issue |
+| #106 Evolving framework | `feat/multi-agent-m0-m2` and issue-defined milestone branches | `alphaapollo/evolving/orchestrator/` and related Evolving-owned modules | Xuan; Tian and Yicheng implement orchestration |
+| #121 Evolving memory | `feat/shared-working-memory` | `alphaapollo/evolving/memory/` | Jiang, coordinated by Xuan |
+| #123 Evolving plan modes | based on the #106 framework branch in its roadmap | `alphaapollo/evolving/orchestrator/` | Tian; Xuan reviews |
+
+Open review/finding issues such as #82 and #96–#98 remain evidence for their
+own legacy phase; they do not define new target packages.
+
+### 1.2 Can an existing branch directly target the clean branch?
+
+Only when its PR diff is already limited to the clean target paths and does not
+reintroduce files deliberately absent from the skeleton. The current roadmap
+branches were created before the clean skeleton and often contain legacy trees,
+so changing only the GitHub PR base is generally insufficient. The owner decides
+the Git operation used to prepare a clean PR; Group 0 reviews the resulting diff,
+not the owner's branch-rewrite procedure.
 
 ## 2. Migration rule
 
@@ -42,16 +66,44 @@ Migrate one capability, not an old directory:
 1. confirm the target path and owner;
 2. identify the exact v2/v3/Phase source commit and files;
 3. reuse the smallest existing Schema/Common contract;
-4. adapt the legacy implementation behind that seam;
-5. move one consumer and test old/new behavior;
-6. move remaining consumers in small commits;
-7. delete the legacy path only in a later PR.
+4. let the capability owner adapt the implementation behind that seam;
+5. include only the migrated capability and its tests in the clean-target PR;
+6. demonstrate that public behavior and dependency rules still pass.
 
-Compatibility shim introduction, consumer migration, and old-code deletion
-must be separate commits so each can be reviewed or reverted.
+Compatibility shims, capability migration, and cleanup remain separate commits
+or PRs so each can be reviewed or reverted. Legacy cleanup on an old development
+branch is the owner's concern; the clean target already excludes those trees.
 
 Do not copy v2 `core/`, cherry-pick Phase 03–05 wholesale, or move policy into
 Common merely to make imports pass.
+
+### 2.1 Capability placement reference
+
+Owners may choose internal filenames, but these package boundaries are fixed
+until Architecture review changes them:
+
+| Capability being migrated | Destination | Boundary rule |
+|---|---|---|
+| propose/evaluate/revise orchestration, Solver, Verifier policy, sessions and termination | `alphaapollo/reasoning/` | Reasoning decides what/when; it imports Common protocols rather than Podman, provider, or storage internals |
+| minimum runnable composition and user/batch entry functions | `alphaapollo/workflows/` | constructs and injects implementations; product and Common packages never import Workflows |
+| Tool parsing, catalog, adapters and policy-free execution mechanics | `alphaapollo/common/execution/tools/` | prompts, solve policy and verifier decisions stay in Reasoning |
+| Sandbox lifecycle and isolation | `alphaapollo/common/execution/sandbox/` | no benchmark, reward, or solve policy |
+| workspace materialization, snapshot/fork/restore mechanics | `alphaapollo/common/execution/workspace/` | content and visibility policy are selected by Reasoning/Evolving |
+| content-addressed large-object storage | existing `alphaapollo/common/execution/artifact_store.py` | extend the existing public seam; do not introduce a second artifact store |
+| backend-neutral API text generation | existing `alphaapollo/common/generation/` | routing/prompt/retry policy remains with the owning product; vLLM rollout runtime remains Learning-owned |
+| append/replay/filter trajectory persistence | existing `alphaapollo/common/trajectory/` | event meaning belongs to producers; storage stays policy-free |
+| DataProto, verl, vLLM/SGLang rollout, rewards, trainer and Learning algorithms | `alphaapollo/learning/` | heavy imports and training semantics remain inside Learning |
+| Learning-owned environments and data preparation | an owner-reviewed subtree under `alphaapollo/learning/` | reuse `common.environment.Env`; do not restore top-level legacy `core/` |
+| multi-agent orchestration, plan modes and agent policy | `alphaapollo/evolving/orchestrator/` | reuse Reasoning/Common interfaces; do not restore a second top-level framework core |
+| working/persistent memory and blackboard policy | `alphaapollo/evolving/memory/` | new persistent cross-line records require Schema review |
+| L2E evolving-round production | owner-chosen harness subtree under `alphaapollo/evolving/` | emit backend-neutral Schema/Trajectory records; never import Learning |
+| L2E harvest, Triplet conversion, datasets and training | owner-chosen subtree under `alphaapollo/learning/` | read Evolving records through shared contracts; never import Evolving implementation |
+| serialized cross-module records | existing `alphaapollo/schema/` | additive change only, reviewed by contract owner and every affected consumer |
+| pinned external dependency or vendored upstream code | `third_party/` only | separate dependency PR; Architecture plus affected product owner review; `third_party/verl` remains read-only unless an explicit project-level decision changes that invariant |
+
+If a roadmap capability does not fit one destination, the owner raises one
+small Architecture question before moving code. Group 0 answers the boundary;
+the owner still performs the migration.
 
 ## 3. Contracts every group should reuse
 
@@ -179,12 +231,17 @@ When a group needs a new persistent field:
 3. update the Pydantic model and generated JSON Schema snapshot together;
 4. add old-record and new-record round-trip tests;
 5. obtain Schema owner and affected-consumer review before merging;
-6. make every open owner branch rebase onto the canonical contract commit.
+6. require every affected owner PR to contain the canonical contract commit,
+   without prescribing how the owner updates its branch.
 
 Groups must not create their own incompatible `TrajectoryEvent`, ArtifactRef,
 or DataProto persistence format under a product directory.
 
-## 4. Tasks by group
+## 4. Boundary constraints by group
+
+Roadmap issues define milestones and implementation tasks. This section only
+states where code may land and what it must not depend on; it is not a second
+work plan.
 
 ### Reasoning
 
@@ -196,18 +253,12 @@ review. Verifier package placement remains an Architecture OPEN decision: this
 draft keeps policy in Reasoning, while reusable mechanisms may enter Common
 only if the three lines agree they are genuinely shared and policy-free.
 
-1. Use `ProblemSpec`, `CandidateSubmission`, `VerificationReport`, and
-   `SolutionPackage`.
-2. Inject Generation, Trajectory, Artifact, and future Tool/Sandbox seams.
-3. Keep prompts, revise/stop policy, workspace visibility, and verifier
-   composition inside Reasoning.
-4. Use separate Solver and Verifier execution sessions.
-5. Emit Problem, Proposal, Verification, Revision, and Solution events.
-6. A revision sets `parent_candidate_id`.
-7. Deliver Branch=1 propose → fail → revise → pass → package E2E coverage.
-
-Reasoning must not construct provider clients/storage paths internally or make
-DataProto part of the reasoning interface.
+Reasoning owns prompts, propose/revise/stop policy, workspace visibility,
+Verifier composition, and semantic lifecycle events. It uses the shared
+`ProblemSpec`, candidate, verification, solution, Generation, Trajectory,
+Artifact, and execution seams. It must not expose DataProto in its interface,
+construct provider/storage internals, or place policy in Common. Solver and
+Verifier execution remain isolated.
 
 ### Learning
 
@@ -218,19 +269,12 @@ post-training, Tangyu for pre-training/new architectures, and Zongze for
 text-based optimization. Xiao coordinates the shared DataProto/rollout boundary
 and co-signs changes to the Group 0 capture contract.
 
-1. Port the selected verl DataProto/runtime, vLLM/SGLang rollout, reward,
-   advantage, and trainer code from an approved source revision.
-2. Keep torch, verl, Ray, vLLM, and SGLang imports within Learning adapters and
-   workers.
-3. Wrap generation with `InferenceRecorder.run_rollout_and_capture` so inputs
-   are saved before vLLM mutates them.
-4. Supply the concrete output-to-input mapping for `n > 1`.
-5. Normalize only reviewed raw vLLM fields; never pickle RequestOutput objects.
-6. Reuse or extend `DataProtoAdapter`; document every tensor/non-tensor/meta
-   field, dtype, shape, producer, consumer, and required state.
-7. Define the later revision writer for rewards/advantages if retained data must
-   be replayable.
-8. Add CPU adapter tests and owner-controlled GPU/runtime evidence.
+Torch, verl, Ray, vLLM, and SGLang imports stay inside Learning adapters and
+workers. Learning owns DataProto/runtime semantics, output-to-input mapping,
+post-rollout rewards/advantages, and runtime evidence. It reuses the durable
+capture format, never treats pickle or provider RequestOutput objects as the
+only record, and proposes reviewed additive contracts when retained training
+data exceeds the current manifest.
 
 The pinned compatibility baseline is AlphaApollo v2 commit
 `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d`. Preserve these meanings unless an
@@ -251,39 +295,35 @@ Target: `alphaapollo/evolving/`.
 Line lead: Xuan. Tian and Yicheng own the multi-agent orchestrator; Jiang owns
 the memory interface and implementation.
 
-1. Reuse GenerationBackend, Env, TrajectorySink, ArtifactStore, and stable
-   Schema records.
-2. Keep skill selection, mutation/evolution operators, memory, and multi-agent
-   policy inside Evolving.
-3. Add Schema fields only for demonstrated cross-module or durable use cases.
+Evolving reuses Generation, Environment, Trajectory, Artifact, and Schema seams.
+Skill selection, mutation/evolution operators, multi-agent coordination, and
+memory policy stay inside Evolving. Cross-line exchange occurs through shared
+records, not imports of Learning or Reasoning implementations.
 
-### Tools and execution (future, not an invited branch)
+### Tools and execution
 
 Target: `alphaapollo/common/execution/tools/`. Owners are Weikai and Jiaxuan;
 Weikai leads the lower layer and reviews the security boundary, Jiaxuan owns the
-PR, and Weikai and Chentao perform final review. Implementation remains outside
-this publish cycle even though the owner is now known.
+PR, and Weikai and Chentao perform final review. Migration is tracked by #108
+and performed by its owners.
 
-1. Separate ToolSpec/registration, parsing, execution, and persistence.
-2. Reuse `ToolCallRecord`, ArtifactStore, and ArtifactRef.
-3. Store large stdout/stderr/files as artifacts and compact normalized facts in
-   trajectory.
-4. Keep prompts, verifier policy, environment policy, and benchmark behavior
-   outside Common.
-5. Use a typed ToolRegistry, not a universal component registry.
+Common may contain typed Tool specification/registration, parsing, policy-free
+execution, and persistence mechanisms. It reuses ToolCallRecord and the existing
+ArtifactStore. Prompts, Verifier/environment policy, and benchmark behavior stay
+outside Common; a ToolRegistry must not become a universal component registry.
 
-### Sandbox and workspace (future, not an invited branch)
+### Sandbox and workspace
 
 Target: `alphaapollo/common/execution/{sandbox,workspace}/`. Owners are Ruiqiu
 and Yiming, including security-boundary implementation; Yiming owns the PR,
 Ruiqiu and Chentao perform final review, and Weikai reviews the tool↔sandbox
-seam and security boundary. Implementation remains outside this publish cycle.
+seam and security boundary. Migration is tracked by #102/#108 and performed by
+its owners.
 
-1. Implement lifecycle, isolation, materialization, snapshot, fork/restore, and
-   cleanup behind a reviewed interface.
-2. Common enforces requested isolation; Reasoning chooses content/visibility.
-3. Solver and Verifier use separate sessions.
-4. Store snapshots/evidence through ArtifactStore.
+Common owns lifecycle, isolation, materialization, snapshot/fork/restore, and
+cleanup mechanisms. Reasoning/Evolving select content and visibility. Solver and
+Verifier use separate sessions, and durable snapshots/evidence reuse the
+existing ArtifactStore.
 
 ### Workflows
 
@@ -295,9 +335,9 @@ not import Workflows.
 
 For this publish cycle there is no separate Workflows branch. The minimum
 Branch=1 composition needed by propose → evaluate → revise lands in
-`integrate/reasoning`. Assigning it to Jinbo and Shiyang is a current RFC
-inference from Group 1's `eval/solve.py` integration responsibility, not a
-verbatim `initial_plan.md` assignment, and requires Architecture review.
+the owner-prepared #109 Reasoning PR. Assigning it to Jinbo and Shiyang is a
+current RFC inference from Group 1's `eval/solve.py` integration responsibility,
+not a verbatim `initial_plan.md` assignment, and requires Architecture review.
 Learning-specific entry points land with their owning Learning subteam under
 Xiao's coordination. Terminal UI remains HOLD; the plan lists Yiming for
 trajectory HTML/TUI exploration but does not assign an active Group 3 owner.
@@ -308,7 +348,8 @@ Use exact commit/path evidence in the PR. Current reference points are:
 
 | Capability | Historical source | Target |
 |---|---|---|
-| Environment | v2 `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d` `alphaapollo/core/environments/.../core.py` | `common/environment` |
+| Environment lifecycle contract | v2 `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d` `alphaapollo/core/environments/.../core.py` | existing `common/environment` |
+| Concrete task/training environment | owner roadmap source | owning product package; reuse `common.environment.Env` |
 | Text-generation transport | v3 `core/generation/api_generation.py`, Reasoning session LLM | `common/generation` |
 | DataProto/vLLM | v2 `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d` `core/generation/verl/protocol.py` and rollout workers | `learning` + existing capture seam |
 | Artifact/Trajectory | Phase 03–05 execution/trajectory code | implemented Common stores |
@@ -330,11 +371,13 @@ A migration PR should normally contain these reviewable commits:
 4. tests and documentation/map update
 ```
 
-Legacy deletion belongs in a later PR after every consumer has moved.
+The owner chooses its branch and commit mechanics. Group 0 evaluates only the
+submitted migration diff and the evidence below.
 
 Every PR description must state:
 
 - source commit and exact source paths;
+- roadmap issue and existing development/integration branch used as source;
 - target paths and owner;
 - behavior moved and deliberately left behind;
 - reused contracts and any additive Schema change;
@@ -343,6 +386,11 @@ Every PR description must state:
 - unit, regression, E2E, and applicable GPU commands/results;
 - unresolved OPEN/deferred decisions.
 
+The PR base is the published clean integration branch. Before opening it, the
+owner must inspect the complete base-to-head diff and remove unrelated legacy
+paths. A direct PR from an old roadmap branch is acceptable only if it already
+passes these same gates; changing the PR base alone does not waive them.
+
 ## 7. Merge order
 
 Recommended order:
@@ -350,7 +398,7 @@ Recommended order:
 ```text
 review/freeze foundation boundaries
         ↓
-merge small owner adapters independently
+owners submit bounded capability PRs independently
         ↓
 merge Reasoning + execution dependencies needed by Branch=1
         ↓
@@ -363,25 +411,42 @@ merge Evolving and broader runtime capabilities
 remove legacy paths in separate cleanup PRs
 ```
 
-Independent owner PRs may run in parallel, but shared Schema changes must land
-first and be rebased by every affected PR. If two PRs change the same contract,
-the Schema owner coordinates one canonical change rather than resolving two
-different meanings during a Git conflict.
+Independent owner PRs may run in parallel, but shared Schema/Common contract
+changes land first and every affected owner updates its PR onto that canonical
+commit. If two PRs propose the same contract, the Schema/Common owner
+coordinates one meaning rather than resolving incompatible definitions during
+a Git conflict. Group 0 reviews and merges the shared contract; each product
+owner updates its own migration.
 
 ## 8. Acceptance checklist
 
 Before merge, confirm:
 
 - [ ] target path and semantic owner are approved;
+- [ ] PR links its roadmap issue with `Refs #NNN` or the issue's approved close
+      wording and names the pinned source branch/commit;
+- [ ] PR is based on the published clean integration target;
+- [ ] the complete base-to-head diff contains only the declared capability,
+      target paths, tests, and relevant owner design/evidence documents;
+- [ ] no intentionally absent legacy path such as `alphaapollo/core/`,
+      top-level `trainer/`, `session/`, `eval/`, `verifiers/`, or
+      `multi_agent/` is restored; capabilities move under the target packages;
+- [ ] product PRs do not add parallel files under `schema/` or `common/`; any
+      required shared-contract change landed separately with affected-consumer
+      review;
 - [ ] Common/product dependency direction still passes;
 - [ ] no entire legacy package was copied;
 - [ ] no new universal registry or `common/core` appeared;
 - [ ] persistent data uses existing Schema/Artifact/Trajectory contracts;
 - [ ] large or tensor payloads are retained by reference, not embedded in JSONL;
 - [ ] optional runtime imports remain lazy and owner-local;
+- [ ] `third_party/verl` is unchanged; any other `third_party/` change is a
+      separate pinned-dependency PR with Architecture and affected-owner review;
 - [ ] compatibility, failure paths, and cleanup are tested;
 - [ ] GPU work, if any, followed server ownership and cleanup rules;
-- [ ] documentation changes are limited to these two canonical files;
+- [ ] owner-specific design/evidence docs do not redefine the package tree,
+      shared contracts, or merge policy; changes to those decisions update
+      these two canonical documents with Architecture review;
 - [ ] Ruff, Python 3.10/3.13 tests, schema snapshots, compile, and wheel-resource
       CI checks pass; after first publication an administrator has configured
       them as required branch checks;

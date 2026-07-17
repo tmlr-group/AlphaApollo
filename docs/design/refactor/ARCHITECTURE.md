@@ -50,9 +50,10 @@ third_party/                        # reviewed external code only
 
 The current branch intentionally contains no copied legacy `core/`, concrete
 GPU rollout, trainer, reasoning loop, tool registry, or sandbox implementation.
-The three active owner migrations are Reasoning, Learning, and Evolving. Tools
-and Sandbox/Workspace are placeholders outside the current publish scope until
-the team assigns semantic owners.
+It supplies the reviewed package skeleton and shared foundation. Reasoning,
+Learning, Evolving, Tools, and Sandbox/Workspace owners migrate their own
+capabilities through their existing roadmap issues; Group 0 does not port those
+implementations for them.
 
 ## 3. Dependency direction
 
@@ -102,9 +103,9 @@ area.
 | Reasoning/Solver/Verifier loop policy | Chentao is Part I line lead; Jinbo and Shiyang implement; Chentao reviews; PR owner Jinbo; final review Weikai and Chentao | owner migration; Verifier package placement OPEN |
 | Learning/DataProto, rollout, reward and trainer | Xiao is line lead; Xiangyu and Jiang own post-training; Tangyu owns pre-training; Zongze owns text optimization | adapter seeded; runtime migration |
 | Evolving orchestration and memory | Xuan is line lead; Tian and Yicheng own multi-agent orchestration; Jiang owns memory | owner migration |
-| tools registry/execution | Weikai and Jiaxuan; Weikai leads the lower layer and reviews security; PR owner Jiaxuan; final review Weikai and Chentao | owner identified; migration deferred this publish cycle |
-| sandbox/workspace | Ruiqiu and Yiming own security-boundary implementation; Weikai reviews the tool↔sandbox/security seam; PR owner Yiming; final review Ruiqiu and Chentao | owner identified; migration deferred this publish cycle |
-| minimum Branch=1 Workflow composition | **current assignment:** inferred from Group 1's `eval/solve.py`; Jinbo and Shiyang implement, Architecture reviews | lands in `integrate/reasoning` |
+| tools registry/execution | Weikai and Jiaxuan; Weikai leads the lower layer and reviews security; PR owner Jiaxuan; final review Weikai and Chentao | owner migration tracked by #108 |
+| sandbox/workspace | Ruiqiu and Yiming own security-boundary implementation; Weikai reviews the tool↔sandbox/security seam; PR owner Yiming; final review Ruiqiu and Chentao | owner migration tracked by #102/#108 |
+| minimum Branch=1 Workflow composition | **current assignment:** inferred from Group 1's `eval/solve.py`; Jinbo and Shiyang implement, Architecture reviews | lands with the #109 Reasoning migration |
 | Learning-specific Workflow entries | owning Learning subteam, coordinated by Xiao | lands with the corresponding Learning capability |
 | Terminal UI | Group 3 is HOLD/TBD in the plan; Yiming is listed for the trajectory HTML/TUI exploration | deferred |
 
@@ -298,8 +299,6 @@ Deferred until owner migration/review:
 
 - concrete vLLM/SGLang lifecycle and GPU workers;
 - reward, reference/old log probabilities, advantage, actor/critic and trainer;
-- concrete tools, sandbox and workspace (owners identified, implementation
-  outside current publish scope);
 - Solver/Verifier/revise/stop implementation;
 - Evolving memory/skills/multi-agent policy;
 - scheduler, branch search, global budget, checkpoint and UI;
@@ -313,7 +312,8 @@ Reviewers should decide before Schema/interface freeze:
 3. whether Learning accepts responsibility for masking the inherited `-1`
    `rollout_log_probs` padding sentinel;
 4. retention/privacy/encryption for prompts, ground truth and tool/verifier data;
-5. when Tools and Sandbox/Workspace enter the active migration scope;
+5. the minimum policy-free interfaces needed for #108 and #102 to migrate Tools
+   and Sandbox/Workspace without importing Reasoning policy into Common;
 6. whether any persistent field needs compatibility adjustment before Schema
    freeze;
 7. whether Learning needs durable post-rollout rewards/advantages, and therefore
