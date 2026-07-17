@@ -40,7 +40,7 @@ alphaapollo/
 │   │   ├── sandbox/               # owner migration target
 │   │   └── workspace/             # owner migration target
 │   └── trajectory/                # append-only JSONL persistence
-├── reasoning/                      # Solver, Verifier, loop policy
+├── reasoning/                      # Solver/loop policy; Verifier policy in this draft
 ├── learning/                       # DataProto adapter, rollout, reward, trainer
 ├── evolving/                       # evolution, memory, skills, agent policy
 └── workflows/                      # composition root and user entry points
@@ -84,23 +84,34 @@ Reasoning decides **what and when**. Common supplies **how**:
 
 ## 4. Ownership
 
-| Area | Owner | Current state |
+The named line/group assignments below come from `hjb_docs/initial_plan.md`.
+Rows marked **current assignment** are responsibilities inferred by this RFC
+from the implemented foundation or the Branch=1 integration target; they are
+not stated verbatim in that plan. “Owner” means responsibility for semantics,
+compatibility, tests, and migration; it does not mean Group 0 implements every
+area.
+
+| Area | Responsible people and review path | Current state |
 |---|---|---|
-| target tree, dependency and merge gate | Architecture Group 0 | implemented draft |
-| Common Environment/text-generation transport | Jinbo / Group 0 | implemented; review pending |
-| inference capture manifest/mechanism | Jinbo / Group 0 draft | implemented; Learning review pending |
-| ArtifactStore and TrajectoryStore | Jinbo / Group 0 | implemented; review pending |
-| persistent Schema contracts | Group 0 draft + affected semantic owners | implemented; freeze pending |
-| Reasoning/Solver/Verifier loop policy | Reasoning group | owner migration |
-| DataProto runtime, vLLM/SGLang, reward/trainer | Learning group | adapter seeded; runtime migration |
-| Evolving algorithms and memory | Evolving group | owner migration |
-| tools registry/execution | owner must be confirmed | blocked until claimed |
-| sandbox/workspace | owner must be confirmed | blocked until claimed |
-| minimal Branch=1 composition | Reasoning integration + Architecture review | lands in `integrate/reasoning` |
-| broader workflows and entry points | long-term owner OPEN | deferred until claimed |
+| target tree, dependency and merge gate | Jinbo drafts → Weikai reviews → Chentao signs off; Learning and Evolving leads co-sign their boundaries | implemented draft |
+| Common Environment/text-generation transport | **current assignment:** Jinbo; Architecture review by Weikai and Chentao | implemented; review pending |
+| inference capture manifest/mechanism | **current assignment:** Jinbo drafts; Xiao/Learning co-signs training semantics; Weikai and Chentao review the shared boundary | implemented; Learning review pending |
+| ArtifactStore | Weikai and Jiaxuan own the Pair A capability; Weikai reviews the security boundary; current base implementation by Jinbo | implemented; owner review pending |
+| TrajectoryStore and replay semantics | Jinbo and Shiyang; Chentao reviews loop semantics; Weikai and Chentao review the shared contract | implemented base; Reasoning integration pending |
+| persistent Schema contracts | Jinbo is contract owner; Weikai and Chentao review; Xiao and Xuan co-sign Learning/Evolving fields | implemented; freeze pending |
+| Reasoning/Solver/Verifier loop policy | Chentao is Part I line lead; Jinbo and Shiyang implement; Chentao reviews; PR owner Jinbo; final review Weikai and Chentao | owner migration; Verifier package placement OPEN |
+| Learning/DataProto, rollout, reward and trainer | Xiao is line lead; Xiangyu and Jiang own post-training; Tangyu owns pre-training; Zongze owns text optimization | adapter seeded; runtime migration |
+| Evolving orchestration and memory | Xuan is line lead; Tian and Yicheng own multi-agent orchestration; Jiang owns memory | owner migration |
+| tools registry/execution | Weikai and Jiaxuan; Weikai leads the lower layer and reviews security; PR owner Jiaxuan; final review Weikai and Chentao | owner identified; migration deferred this publish cycle |
+| sandbox/workspace | Ruiqiu and Yiming own security-boundary implementation; Weikai reviews the tool↔sandbox/security seam; PR owner Yiming; final review Ruiqiu and Chentao | owner identified; migration deferred this publish cycle |
+| minimum Branch=1 Workflow composition | **current assignment:** inferred from Group 1's `eval/solve.py`; Jinbo and Shiyang implement, Architecture reviews | lands in `integrate/reasoning` |
+| Learning-specific Workflow entries | owning Learning subteam, coordinated by Xiao | lands with the corresponding Learning capability |
+| Terminal UI | Group 3 is HOLD/TBD in the plan; Yiming is listed for the trajectory HTML/TUI exploration | deferred |
 
 Ownership includes semantics, compatibility, tests, documentation, and review.
-Directory placement alone does not transfer ownership to Group 0.
+Directory placement alone does not transfer ownership to Group 0. Names above
+record the current plan; any reassignment must update both this table and the
+merge guide in the same reviewed change.
 
 ## 5. Shared contracts
 
@@ -287,8 +298,8 @@ Deferred until owner migration/review:
 
 - concrete vLLM/SGLang lifecycle and GPU workers;
 - reward, reference/old log probabilities, advantage, actor/critic and trainer;
-- concrete tools, sandbox and workspace (unowned and outside current publish
-  scope);
+- concrete tools, sandbox and workspace (owners identified, implementation
+  outside current publish scope);
 - Solver/Verifier/revise/stop implementation;
 - Evolving memory/skills/multi-agent policy;
 - scheduler, branch search, global budget, checkpoint and UI;
@@ -302,8 +313,12 @@ Reviewers should decide before Schema/interface freeze:
 3. whether Learning accepts responsibility for masking the inherited `-1`
    `rollout_log_probs` padding sentinel;
 4. retention/privacy/encryption for prompts, ground truth and tool/verifier data;
-5. whether and when Tools and Sandbox/Workspace receive owners and enter scope;
+5. when Tools and Sandbox/Workspace enter the active migration scope;
 6. whether any persistent field needs compatibility adjustment before Schema
    freeze;
 7. whether Learning needs durable post-rollout rewards/advantages, and therefore
-   must own the `InferenceCaptureRevision` writer and revision-chain validator.
+   must own the `InferenceCaptureRevision` writer and revision-chain validator;
+8. whether reusable Verifier mechanisms live in `common/` or all Verifier code
+   stays in `reasoning/`. The current draft keeps Verifier policy in Reasoning,
+   but the plan requires Reasoning, Learning, and Evolving to align on placement
+   if Evolving reuses the same verifier stack.

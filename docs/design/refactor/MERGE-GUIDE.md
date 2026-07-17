@@ -19,6 +19,18 @@ These are the only owner branches invited in the current publish cycle. Do not
 create Tools or Sandbox/Workspace migration branches until ownership and scope
 are approved in a later decision.
 
+| Branch/area | Responsible people | Review/coordination |
+|---|---|---|
+| `integrate/reasoning` | Chentao is Part I line lead; Jinbo and Shiyang implement; Jinbo owns the PR | Chentao reviews the logic; Weikai and Chentao give final review |
+| `migrate/learning` | Xiao coordinates; Xiangyu and Jiang own post-training, Tangyu pre-training, Zongze text optimization | Xiao co-signs shared Learning interfaces; Schema changes also require Jinbo and affected-consumer review |
+| `migrate/evolving` | Xuan coordinates; Tian and Yicheng own multi-agent orchestration, Jiang memory | Xuan co-signs the Evolving boundary; Schema changes also require Jinbo and affected-consumer review |
+| Tools, future cycle | Weikai and Jiaxuan; Jiaxuan owns the PR | Weikai leads the lower layer and reviews security; Weikai and Chentao give final review |
+| Sandbox/Workspace, future cycle | Ruiqiu and Yiming; Yiming owns the PR | Ruiqiu and Chentao review; Weikai reviews the tool↔sandbox/security seam |
+
+These names are copied from `hjb_docs/initial_plan.md`. Learning and Evolving
+do not yet have a per-branch PR author/reviewer sequence as specific as Groups
+0–2; Xiao and Xuan must confirm that detail before those branches open.
+
 Owner branches target `refactor/architecture-vnext`; nobody pushes directly to
 the integration branch. After owner migrations and end-to-end gates, the
 integration branch can target main.
@@ -178,6 +190,12 @@ or DataProto persistence format under a product directory.
 
 Target: `alphaapollo/reasoning/`.
 
+Line lead: Chentao. Jinbo and Shiyang implement the loop and verifier logic;
+Jinbo owns the PR; Chentao reviews the logic; Weikai and Chentao perform final
+review. Verifier package placement remains an Architecture OPEN decision: this
+draft keeps policy in Reasoning, while reusable mechanisms may enter Common
+only if the three lines agree they are genuinely shared and policy-free.
+
 1. Use `ProblemSpec`, `CandidateSubmission`, `VerificationReport`, and
    `SolutionPackage`.
 2. Inject Generation, Trajectory, Artifact, and future Tool/Sandbox seams.
@@ -194,6 +212,11 @@ DataProto part of the reasoning interface.
 ### Learning
 
 Target: `alphaapollo/learning/`.
+
+Line lead: Xiao. Subarea owners from the plan are Xiangyu and Jiang for
+post-training, Tangyu for pre-training/new architectures, and Zongze for
+text-based optimization. Xiao coordinates the shared DataProto/rollout boundary
+and co-signs changes to the Group 0 capture contract.
 
 1. Port the selected verl DataProto/runtime, vLLM/SGLang rollout, reward,
    advantage, and trainer code from an approved source revision.
@@ -225,6 +248,9 @@ durable inference manifest or provide a versioned migration.
 
 Target: `alphaapollo/evolving/`.
 
+Line lead: Xuan. Tian and Yicheng own the multi-agent orchestrator; Jiang owns
+the memory interface and implementation.
+
 1. Reuse GenerationBackend, Env, TrajectorySink, ArtifactStore, and stable
    Schema records.
 2. Keep skill selection, mutation/evolution operators, memory, and multi-agent
@@ -233,7 +259,10 @@ Target: `alphaapollo/evolving/`.
 
 ### Tools and execution (future, not an invited branch)
 
-Target: `alphaapollo/common/execution/tools/` only after ownership is confirmed.
+Target: `alphaapollo/common/execution/tools/`. Owners are Weikai and Jiaxuan;
+Weikai leads the lower layer and reviews the security boundary, Jiaxuan owns the
+PR, and Weikai and Chentao perform final review. Implementation remains outside
+this publish cycle even though the owner is now known.
 
 1. Separate ToolSpec/registration, parsing, execution, and persistence.
 2. Reuse `ToolCallRecord`, ArtifactStore, and ArtifactRef.
@@ -245,8 +274,10 @@ Target: `alphaapollo/common/execution/tools/` only after ownership is confirmed.
 
 ### Sandbox and workspace (future, not an invited branch)
 
-Target: `alphaapollo/common/execution/{sandbox,workspace}/` after ownership is
-confirmed.
+Target: `alphaapollo/common/execution/{sandbox,workspace}/`. Owners are Ruiqiu
+and Yiming, including security-boundary implementation; Yiming owns the PR,
+Ruiqiu and Chentao perform final review, and Weikai reviews the tool↔sandbox
+seam and security boundary. Implementation remains outside this publish cycle.
 
 1. Implement lifecycle, isolation, materialization, snapshot, fork/restore, and
    cleanup behind a reviewed interface.
@@ -264,8 +295,12 @@ not import Workflows.
 
 For this publish cycle there is no separate Workflows branch. The minimum
 Branch=1 composition needed by propose → evaluate → revise lands in
-`integrate/reasoning` and requires Architecture review. Broader batch/user entry
-points remain deferred until the team names a long-term Workflows owner.
+`integrate/reasoning`. Assigning it to Jinbo and Shiyang is a current RFC
+inference from Group 1's `eval/solve.py` integration responsibility, not a
+verbatim `initial_plan.md` assignment, and requires Architecture review.
+Learning-specific entry points land with their owning Learning subteam under
+Xiao's coordination. Terminal UI remains HOLD; the plan lists Yiming for
+trajectory HTML/TUI exploration but does not assign an active Group 3 owner.
 
 ## 5. Source reference map
 
