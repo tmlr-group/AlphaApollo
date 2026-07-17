@@ -1,0 +1,170 @@
+{
+  "$defs": {
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_dollars": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Dollars"
+        },
+        "max_gpu_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Gpu S"
+        },
+        "max_tool_calls": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Tool Calls"
+        },
+        "max_wall_clock": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Wall Clock"
+        },
+        "per_branch_caps": {
+          "additionalProperties": true,
+          "title": "Per Branch Caps",
+          "type": "object"
+        }
+      },
+      "title": "Budget",
+      "type": "object"
+    },
+    "Domain": {
+      "enum": [
+        "math",
+        "physics",
+        "bio",
+        "code",
+        "formal",
+        "science",
+        "other"
+      ],
+      "title": "Domain",
+      "type": "string"
+    },
+    "VerifierComposition": {
+      "enum": [
+        "and",
+        "or",
+        "weighted"
+      ],
+      "title": "VerifierComposition",
+      "type": "string"
+    },
+    "VerifierGraphConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "composition": {
+          "$ref": "#/$defs/VerifierComposition",
+          "default": "and"
+        },
+        "weights": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Weights",
+          "type": "object"
+        }
+      },
+      "title": "VerifierGraphConfig",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "allowed_tools": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Allowed Tools",
+      "type": "array"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "budget": {
+      "$ref": "#/$defs/Budget"
+    },
+    "constraints": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Constraints",
+      "type": "array"
+    },
+    "domain": {
+      "$ref": "#/$defs/Domain"
+    },
+    "problem_statement": {
+      "title": "Problem Statement",
+      "type": "string"
+    },
+    "source_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Id"
+    },
+    "success_criteria": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Success Criteria",
+      "type": "array"
+    },
+    "verifier_config": {
+      "$ref": "#/$defs/VerifierGraphConfig"
+    }
+  },
+  "required": [
+    "problem_statement",
+    "domain"
+  ],
+  "title": "ProblemSpec",
+  "type": "object"
+}

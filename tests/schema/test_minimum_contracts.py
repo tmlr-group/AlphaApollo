@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+from pydantic import ValidationError
+
+from alphaapollo.schema import (
+    ArtifactRef,
+    CandidateSubmission,
+    Domain,
+    ProblemSpec,
+    ProblemView,
+    ProvenanceRef,
+    SolutionPackage,
+    TrajectoryEvent,
+    TrajectoryEventType,
+    TrajectoryRef,
+    Verdict,
+    VerificationReport,
+)
+
+
+def test_historical_trajectory_json_remains_readable() -> None:
+    historical = {
+        "type": "HypothesisCreated",
+        "event_id": "event-1",
+        "session_id": "session-1",
+        "branch_id": "main",
+        "timestamp": "2026-07-17T00:00:00Z",
+        "payload": {"candidate_id": "candidate-1", "answer": "42"},
+        "cost_delta": {"tokens": 7},
+        "provenance": {"id": "model-a"},
+    }
+
+    event = TrajectoryEvent.model_validate(historical)
+
+    assert event.type is TrajectoryEventType.HYPOTHESIS_CREATED
+    assert event.schema_version == "1.0"
+    assert event.sequence is None
+    assert event.artifact_refs == []
+    assert event.model_dump(mode="json", exclude_defaults=True) == historical
+
+
+def test_schema_round_trip_preserves_candidate_lineage_and_artifacts() -> None:
+    artifact = ArtifactRef(id="artifact-1", hash="a" * 64)
+    candidate = CandidateSubmission(
+        candidate_id="candidate-2",
+        parent_candidate_id="candidate-1",
+        session_id="session-1",
+        round=1,
+        answer_text="revised",
+        artifacts=[artifact],
+        problem_view=ProblemView(statement="question", domain=Domain.MATH),
+    )
+    event = TrajectoryEvent(
+        type=TrajectoryEventType.HYPOTHESIS_CREATED,
+        event_id="event-2",
+        session_id="session-1",
+        branch_id="main",
+        timestamp=datetime.now(timezone.utc),
+        payload={"candidate": candidate.model_dump(mode="json")},
+        artifact_refs=[artifact],
+        provenance=ProvenanceRef(id="solver", version="1"),
+        sequence=2,
+    )
+
+    restored = TrajectoryEvent.model_validate_json(event.model_dump_json())
+
+    assert restored == event
+    restored_candidate = CandidateSubmission.model_validate(restored.payload["candidate"])
+    assert restored_candidate.parent_candidate_id == "candidate-1"
+
+
+def test_problem_verification_and_solution_contracts_connect() -> None:
+    problem = ProblemSpec(problem_statement="1 + 1 = ?", domain=Domain.MATH)
+    report = VerificationReport(verdict=Verdict.PASS, trust_level=2, is_solve=True)
+    solution = SolutionPackage(
+        final_answer="2",
+        reasoning_summary="addition",
+        trust_level=report.trust_level,
+        trajectory_summary=TrajectoryRef(id="trajectory-1", location="trajectory.jsonl"),
+        confidence=1.0,
+    )
+
+    assert problem.model_dump(mode="json")["domain"] == "math"
+    assert json.loads(report.model_dump_json())["verdict"] == "pass"
+    assert SolutionPackage.model_validate_json(solution.model_dump_json()) == solution
+
+
+def test_schema_rejects_unknown_fields_and_naive_timestamps() -> None:
+    with pytest.raises(ValidationError):
+        ProblemSpec(
+            problem_statement="x",
+            domain=Domain.OTHER,
+            unexpected="not allowed",  # type: ignore[call-arg]
+        )
+
+    with pytest.raises(ValidationError):
+        TrajectoryEvent(
+            type=TrajectoryEventType.PROBLEM_UNDERSTOOD,
+            event_id="e",
+            session_id="s",
+            timestamp=datetime.now(),
+            provenance=ProvenanceRef(id="test"),
+        )
+
+
+def test_ground_truth_has_no_field_in_verifier_problem_view() -> None:
+    with pytest.raises(ValidationError):
+        ProblemView(
+            statement="question",
+            domain=Domain.MATH,
+            gold="secret",  # type: ignore[call-arg]
+        )
+
+
+def test_is_solve_requires_pass_verdict() -> None:
+    with pytest.raises(ValidationError):
+        VerificationReport(verdict=Verdict.FAIL, is_solve=True)

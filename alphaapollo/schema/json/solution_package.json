@@ -1,0 +1,387 @@
+{
+  "$defs": {
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "properties": {
+        "hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hash"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ArtifactRef",
+      "type": "object"
+    },
+    "CostProgressRecord": {
+      "additionalProperties": false,
+      "description": "Phase-compatible per-step cost delta or accumulated total.",
+      "properties": {
+        "artifacts_produced": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Artifacts Produced",
+          "type": "integer"
+        },
+        "branch_progress_score": {
+          "default": 0.0,
+          "title": "Branch Progress Score",
+          "type": "number"
+        },
+        "budget_consumed_fraction": {
+          "default": 0.0,
+          "title": "Budget Consumed Fraction",
+          "type": "number"
+        },
+        "cache_hits": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Cache Hits",
+          "type": "integer"
+        },
+        "cpu_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Cpu S",
+          "type": "number"
+        },
+        "gpu_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Gpu S",
+          "type": "number"
+        },
+        "reasoning_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Reasoning Tokens",
+          "type": "integer"
+        },
+        "sandbox_time_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Sandbox Time S",
+          "type": "number"
+        },
+        "tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tokens",
+          "type": "integer"
+        },
+        "tool_calls": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tool Calls",
+          "type": "integer"
+        },
+        "trust_level_improvement": {
+          "default": 0,
+          "title": "Trust Level Improvement",
+          "type": "integer"
+        },
+        "verifier_calls": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Verifier Calls",
+          "type": "integer"
+        },
+        "wall_clock_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Wall Clock S",
+          "type": "number"
+        }
+      },
+      "title": "CostProgressRecord",
+      "type": "object"
+    },
+    "TrajectoryRef": {
+      "additionalProperties": false,
+      "properties": {
+        "hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hash"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "TrajectoryRef",
+      "type": "object"
+    },
+    "Verdict": {
+      "enum": [
+        "pass",
+        "fail",
+        "inconclusive"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    },
+    "VerifierLayer": {
+      "enum": [
+        "weak",
+        "executable",
+        "scientific",
+        "formal",
+        "meta"
+      ],
+      "title": "VerifierLayer",
+      "type": "string"
+    },
+    "VerifierResult": {
+      "additionalProperties": false,
+      "properties": {
+        "cost": {
+          "$ref": "#/$defs/CostProgressRecord"
+        },
+        "details": {
+          "additionalProperties": true,
+          "title": "Details",
+          "type": "object"
+        },
+        "false_positive_risk": {
+          "default": 0.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "False Positive Risk",
+          "type": "number"
+        },
+        "layer": {
+          "$ref": "#/$defs/VerifierLayer"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        },
+        "trust_level": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Trust Level",
+          "type": "integer"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        },
+        "verifier_id": {
+          "title": "Verifier Id",
+          "type": "string"
+        },
+        "witness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "verifier_id",
+        "layer",
+        "trust_level",
+        "verdict",
+        "score"
+      ],
+      "title": "VerifierResult",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "artifacts": {
+      "items": {
+        "$ref": "#/$defs/ArtifactRef"
+      },
+      "title": "Artifacts",
+      "type": "array"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "confidence": {
+      "default": 0.0,
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "executable_evidence": {
+      "items": {
+        "$ref": "#/$defs/ArtifactRef"
+      },
+      "title": "Executable Evidence",
+      "type": "array"
+    },
+    "experiment": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "final_answer": {
+      "title": "Final Answer",
+      "type": "string"
+    },
+    "formal_proof": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtifactRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Limitations",
+      "type": "array"
+    },
+    "proof_or_derivation": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Proof Or Derivation"
+    },
+    "reasoning_summary": {
+      "title": "Reasoning Summary",
+      "type": "string"
+    },
+    "reproducibility_instructions": {
+      "default": "",
+      "title": "Reproducibility Instructions",
+      "type": "string"
+    },
+    "trajectory_summary": {
+      "$ref": "#/$defs/TrajectoryRef"
+    },
+    "trust_level": {
+      "default": 0,
+      "maximum": 4,
+      "minimum": 0,
+      "title": "Trust Level",
+      "type": "integer"
+    },
+    "verifier_results": {
+      "items": {
+        "$ref": "#/$defs/VerifierResult"
+      },
+      "title": "Verifier Results",
+      "type": "array"
+    }
+  },
+  "required": [
+    "final_answer",
+    "reasoning_summary",
+    "trajectory_summary"
+  ],
+  "title": "SolutionPackage",
+  "type": "object"
+}

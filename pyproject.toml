@@ -10,7 +10,7 @@ license = {file = "LICENSE"}
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "AlphaApollo maintainers"}]
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["pydantic>=2.7,<3"]
 
 [project.optional-dependencies]
 api = ["openai>=1.0"]
@@ -28,7 +28,7 @@ where = ["."]
 include = ["alphaapollo*"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests/common"]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
