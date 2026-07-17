@@ -1,125 +1,26 @@
-# -------------------------------
-# build-system
-# -------------------------------
 [build-system]
-requires = [
-    "setuptools>=61.0",
-    "wheel"
-]
+requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
-# -------------------------------
-# project (PEP 621 metadata)
-# -------------------------------
 [project]
 name = "alphaapollo"
-version = "3.0.0"
-description = "AlphaApollo: multi-turn environment-driven RL training framework"
+version = "3.1.0.dev0"
+description = "Clean architecture foundation for AlphaApollo"
 license = {file = "LICENSE"}
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "AlphaApollo maintainers"}]
 requires-python = ">=3.10"
-# NOTE: verl is intentionally NOT a PyPI dependency here.
-# verl is installed editable from the pinned submodule BEFORE this package:
-#   pip install -e third_party/verl --no-deps
-# Listing a bare "verl" here would let `pip install -e .` silently pull the
-# unrelated public verl package from PyPI (the fork-vs-submodule confusion this
-# migration exists to eliminate). See INSTALL.md for the required install order.
-#
-# This [project] table is authoritative under PEP 621/PEP 517. The dependency
-# set and extras below are the real install requirements; setup.py no longer
-# declares them (its install_requires/extras_require would be silently ignored).
-dependencies = [
-    "accelerate",
-    "codetiming",
-    "colorlog",
-    "datasets",
-    "dill",
-    "fire",
-    "gym",
-    "gymnasium",
-    "hydra-core",
-    "multiprocess>=0.70.16",
-    "numpy<2.0.0",
-    "orjson",
-    "packaging>=20.0",
-    "pandas",
-    "peft==0.19.1",
-    "psutil",
-    "pyarrow>=19.0.0",
-    "pybind11",
-    "pylatexenc",
-    "qwen-vl-utils[decord]",
-    "ray[default]==2.55.1",
-    "rdkit",
-    # Aligned with requirements-verl.txt (verl 0.9 matrix).
-    "tensordict>=0.10",
-    "tensorboard",
-    "torchdata",
-    "transformers",
-    "wandb",
-]
+dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest", "pre-commit", "py-spy"]
-prime = ["pyext"]
-geo = ["mathruler"]
-gpu = ["liger-kernel", "flash-attn"]
-math = ["math-verify"]
-vllm = ["tensordict>=0.10", "vllm>=0.8.5,<=0.12.0"]
-sglang = ["tensordict>=0.10", "sglang[srt,openai]==0.4.6.post5", "torch-memory-saver>=0.0.5"]
-research = ["swebench", "terminal-bench", "docker>=7.0.0", "pyyaml>=6.0"]
+api = ["openai>=1.0"]
+test = ["pytest>=7.0"]
+dev = ["openai>=1.0", "pytest>=7.0", "ruff>=0.11"]
 
 [project.urls]
 Homepage = "https://github.com/tmlr-group/AlphaApollo"
 
-[project.scripts]
-alphaapollo-context = "alphaapollo.core.tools.context.cli:main"
-
-# -------------------------------
-# tool.ruff - Linting configuration
-# -------------------------------
-[tool.ruff]
-# Note: While the formatter will attempt to format lines such that they remain within the line-length,
-# it isn't a hard upper bound, and formatted lines may exceed the line-length.
-line-length = 300 # TODO: Reduce this to a more reasonable value
-
-[tool.ruff.lint]
-isort = {known-first-party = ["verl"]}
-# c.f. https://github.com/vllm-project/vllm/blob/ce8d6b75fc0586045df75ee1568a5b5f9957251b/pyproject.toml
-select = [
-    # pycodestyle
-    "E",
-    # Pyflakes
-    "F",
-    # pyupgrade
-    "UP",
-    # flake8-bugbear
-    "B",
-    # isort
-    "I",
-    "G",
-]
-ignore = [
-    # star imports
-    "F405", "F403",
-    # lambda expression assignment
-    "E731",
-    # Loop control variable not used within loop body
-    "B007",
-    # f-string format
-    "UP032",
-    "UP007",
-    # `.log()` statement uses f-string
-    "G004",
-]
-
-# -------------------------------
-# tool.setuptools - Additional config
-# -------------------------------
 [tool.setuptools]
-# True means `setuptools` will attempt to include all relevant files in package_data automatically.
-# This corresponds to `include_package_data=True` in setup.py.
 include-package-data = true
 
 [tool.setuptools.packages.find]
@@ -127,9 +28,11 @@ where = ["."]
 include = ["alphaapollo*"]
 
 [tool.pytest.ini_options]
-markers = [
-    "lean: integration test requiring the pinned alphaapollo-lean Docker image",
-    "docker: integration test requiring a Docker daemon",
-    "network: marks tests that require network access",
-    "real_model: integration test requiring a real Qwen3-8B vLLM endpoint (TRACK-01); skips cleanly when absent/unhealthy"
-]
+testpaths = ["tests/common"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+isort = {known-first-party = ["alphaapollo"]}
+select = ["E", "F", "B", "I", "UP"]

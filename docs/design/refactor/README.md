@@ -9,8 +9,9 @@ This directory is the review entry point for the clean architecture branch.
 - AlphaApollo v2 reference: `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d`;
 - Phase 03–05 reference: `5fe306d062fbeb00ec9bb928710244fe4c4b97f2`.
 
-The branch is rebuilt from main. v2 and Phase 03–05 are source references,
-not branches to copy or cherry-pick wholesale.
+The branch is rebuilt from main and then pruned to the Architecture foundation.
+v2, main, and Phase 03–05 are source references, not implementations retained
+or cherry-picked wholesale.
 
 ## Dependency rule
 
@@ -45,5 +46,5 @@ Group 0 implements only:
    contract;
 2. `alphaapollo/common/generation`: the shared OpenAI-compatible API transport.
 
-All other migrations require their owning group to submit a scoped branch and
-reviewable change.
+All other directories are README-only migration anchors. Their owning group
+submits a scoped branch with implementation, adapter, tests, and source evidence.

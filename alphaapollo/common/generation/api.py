@@ -65,7 +65,7 @@ class OpenAICompatibleBackend:
 
     @property
     def client(self) -> Any:
-        """Expose the underlying client for legacy facade compatibility."""
+        """Expose the client for owner adapters that need provider-specific APIs."""
         return self._client
 
     def generate(self, request: GenerationRequest) -> GenerationResponse:
@@ -83,9 +83,9 @@ class OpenAICompatibleBackend:
         }
         kwargs.update(request.provider_options)
 
-        # Preserve provider exception types for the existing APIAgent and
-        # SessionLLM facades. Common validates response shape but does not turn
-        # provider/network failures into a lossy universal exception.
+        # Preserve provider exception types for owner adapters. Common validates
+        # response shape but does not turn provider/network failures into a
+        # lossy universal exception.
         raw_response = self._client.chat.completions.create(**kwargs)
 
         raw_choices = getattr(raw_response, "choices", None)

@@ -37,7 +37,7 @@ class EnvStepOutput(TypedDict):
     ``metadata`` may contain ``None`` but remains a required TypedDict key.
     """
 
-    observations: ObsType
+    observations: Any
     reward: SupportsFloat
     done: bool
     metadata: Optional[Dict[str, Any]]

@@ -53,6 +53,27 @@ def _backend(completions: _Completions) -> OpenAICompatibleBackend:
     )
 
 
+def test_backend_passes_transport_defaults_to_client_factory() -> None:
+    captured: dict = {}
+
+    def client_factory(**kwargs):
+        captured.update(kwargs)
+        return _Client(_Completions(_response()))
+
+    OpenAICompatibleBackend(
+        base_url="http://localhost:8000/v1",
+        api_key="secret-not-logged",
+        client_factory=client_factory,
+    )
+
+    assert captured == {
+        "base_url": "http://localhost:8000/v1",
+        "api_key": "secret-not-logged",
+        "max_retries": 3,
+        "timeout": 300.0,
+    }
+
+
 def test_backend_satisfies_protocol_and_preserves_request_shape() -> None:
     completions = _Completions(_response(reasoning="  scratch  "))
     backend = _backend(completions)

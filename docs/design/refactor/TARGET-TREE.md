@@ -19,12 +19,12 @@ alphaapollo/
 ├── learning/                 # DataProto, rollout, reward, trainer
 └── evolving/                 # evolution, memory, skills, agent policy
 
-third_party/verl              # already present on main
+third_party/                  # owner-reviewed external dependencies only
 ```
 
-Empty packages are not created merely to make `tree` resemble this proposal.
-Each owning group creates its target package together with real contracts,
-adapters, tests, and an approved migration-map row.
+Unimplemented owner areas contain README migration anchors only—no placeholder
+Python package or copied legacy implementation. Each owner adds real contracts,
+adapters, tests, and an approved migration-map row in its own PR.
 
 ## Rules
 
