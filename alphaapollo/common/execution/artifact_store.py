@@ -62,7 +62,10 @@ class ArtifactStore:
 
         digest = hashlib.sha256(content).hexdigest()
         path = self._path_for(digest)
+        shard_existed = path.parent.exists()
         path.parent.mkdir(parents=True, exist_ok=True)
+        if not shard_existed:
+            _fsync_directory(self._root)
         if not path.exists():
             with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
                 temporary_path = Path(tmp.name)

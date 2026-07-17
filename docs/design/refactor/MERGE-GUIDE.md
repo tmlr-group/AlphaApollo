@@ -12,10 +12,12 @@ one bounded branch from `refactor/architecture-vnext`:
 refactor/architecture-vnext
   ├── integrate/reasoning
   ├── migrate/learning
-  ├── migrate/evolving
-  ├── migrate/execution-tools       # after owner confirmation
-  └── migrate/sandbox-workspace     # after owner confirmation
+  └── migrate/evolving
 ```
+
+These are the only owner branches invited in the current publish cycle. Do not
+create Tools or Sandbox/Workspace migration branches until ownership and scope
+are approved in a later decision.
 
 Owner branches target `refactor/architecture-vnext`; nobody pushes directly to
 the integration branch. After owner migrations and end-to-end gates, the
@@ -44,7 +46,7 @@ Common merely to make imports pass.
 | Need | Reuse | Owner responsibility |
 |---|---|---|
 | persistent records | `alphaapollo.schema` | request additive fields with affected-consumer review |
-| model/API generation | `GenerationBackend` | keep prompts/routing/retry policy in owner package |
+| text generation | `GenerationBackend` | keep prompts/routing/retry policy in owner package |
 | inference capture | `InferenceRecorder`, `CapturePolicy` | wrap rollout boundary and inspect dispositions |
 | DataProto restore | `learning.adapters.DataProtoAdapter` | extend algorithm-specific field mapping inside Learning |
 | environment lifecycle | `Env` | keep manager/reward policy outside Common |
@@ -115,14 +117,15 @@ from alphaapollo.schema import CapturePolicy, CapturePreset
 
 run_dir = Path("run")
 artifacts = ArtifactStore(run_dir / "artifacts")
-trajectory = TrajectoryStore(
+with TrajectoryStore(
     jsonl_path=run_dir / "trajectory.jsonl",
     artifacts=artifacts,
-)
-recorder = InferenceRecorder(
-    artifacts,
-    CapturePolicy(preset=CapturePreset.TRAINING),
-)
+) as trajectory:
+    recorder = InferenceRecorder(
+        artifacts,
+        CapturePolicy(preset=CapturePreset.TRAINING),
+    )
+    # Workflows inject trajectory and recorder into product code here.
 ```
 
 The Workflow injects these into product modules. Reasoning should normally type
@@ -142,11 +145,14 @@ The normal sequence is:
 5. Learning resolves the manifest and restores DataProto through its adapter
 ```
 
-For API generation, the owner calls a `GenerationBackend`, captures the
+For text generation, the owner calls a `GenerationBackend`, captures the
 normalized request/response with `InferenceRecorder`, and links the returned
 manifest reference from a trajectory event. For vLLM, the Learning wrapper uses
-`run_rollout_and_capture` around the actual rollout call so pre-mutation input,
-output tensors, and B-to-B*n row mapping are retained.
+`InferenceRecorder.run_rollout_and_capture` around the actual rollout call so
+pre-mutation input, output tensors, and B-to-B*n row mapping are retained.
+Provider-specific response metadata belongs in
+`InferenceCaptureInput.backend_metadata`, where each key receives its own
+capture disposition; it is not nested under the normalized semantic response.
 
 Do not embed long completions, tool output, files, or tensor lists directly in
 JSONL. Do not use DataProto pickle files as the only durable record.
@@ -193,8 +199,8 @@ Target: `alphaapollo/learning/`.
    advantage, and trainer code from an approved source revision.
 2. Keep torch, verl, Ray, vLLM, and SGLang imports within Learning adapters and
    workers.
-3. Wrap generation with `run_rollout_and_capture` so inputs are saved before
-   vLLM mutates them.
+3. Wrap generation with `InferenceRecorder.run_rollout_and_capture` so inputs
+   are saved before vLLM mutates them.
 4. Supply the concrete output-to-input mapping for `n > 1`.
 5. Normalize only reviewed raw vLLM fields; never pickle RequestOutput objects.
 6. Reuse or extend `DataProtoAdapter`; document every tensor/non-tensor/meta
@@ -202,6 +208,15 @@ Target: `alphaapollo/learning/`.
 7. Define the later revision writer for rewards/advantages if retained data must
    be replayable.
 8. Add CPU adapter tests and owner-controlled GPU/runtime evidence.
+
+The pinned compatibility baseline is AlphaApollo v2 commit
+`cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d`. Preserve these meanings unless an
+explicit reviewed migration changes them:
+
+- input `input_ids` is prompt-only;
+- output `input_ids` is the full prompt-plus-response sequence;
+- `rollout_log_probs == -1` marks padding and must be masked by Learning using
+  the response/attention masks.
 
 Learning may change its runtime adapter but must retain compatibility with the
 durable inference manifest or provide a versioned migration.
@@ -216,7 +231,7 @@ Target: `alphaapollo/evolving/`.
    policy inside Evolving.
 3. Add Schema fields only for demonstrated cross-module or durable use cases.
 
-### Tools and execution
+### Tools and execution (future, not an invited branch)
 
 Target: `alphaapollo/common/execution/tools/` only after ownership is confirmed.
 
@@ -228,7 +243,7 @@ Target: `alphaapollo/common/execution/tools/` only after ownership is confirmed.
    outside Common.
 5. Use a typed ToolRegistry, not a universal component registry.
 
-### Sandbox and workspace
+### Sandbox and workspace (future, not an invited branch)
 
 Target: `alphaapollo/common/execution/{sandbox,workspace}/` after ownership is
 confirmed.
@@ -247,15 +262,20 @@ Workflows constructs stores and backends, registers concrete components, injects
 them into product lines, and exposes user/batch entry points. Lower packages do
 not import Workflows.
 
+For this publish cycle there is no separate Workflows branch. The minimum
+Branch=1 composition needed by propose → evaluate → revise lands in
+`integrate/reasoning` and requires Architecture review. Broader batch/user entry
+points remain deferred until the team names a long-term Workflows owner.
+
 ## 5. Source reference map
 
 Use exact commit/path evidence in the PR. Current reference points are:
 
 | Capability | Historical source | Target |
 |---|---|---|
-| Environment | v2 `alphaapollo/core/environments/.../core.py` | `common/environment` |
-| API generation | v3 `core/generation/api_generation.py`, Reasoning session LLM | `common/generation` |
-| DataProto/vLLM | v2 `core/generation/verl/protocol.py` and rollout workers | `learning` + existing capture seam |
+| Environment | v2 `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d` `alphaapollo/core/environments/.../core.py` | `common/environment` |
+| Text-generation transport | v3 `core/generation/api_generation.py`, Reasoning session LLM | `common/generation` |
+| DataProto/vLLM | v2 `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d` `core/generation/verl/protocol.py` and rollout workers | `learning` + existing capture seam |
 | Artifact/Trajectory | Phase 03–05 execution/trajectory code | implemented Common stores |
 | Reasoning/Verifier | v3/Phase reasoning, verifiers and sessions | `reasoning` |
 | Tools | v3/Phase tool and execution registries | owner-reviewed `common/execution/tools` |
@@ -327,4 +347,7 @@ Before merge, confirm:
 - [ ] compatibility, failure paths, and cleanup are tested;
 - [ ] GPU work, if any, followed server ownership and cleanup rules;
 - [ ] documentation changes are limited to these two canonical files;
+- [ ] Ruff, Python 3.10/3.13 tests, schema snapshots, compile, and wheel-resource
+      CI checks pass; after first publication an administrator has configured
+      them as required branch checks;
 - [ ] human reviewers approved OPEN interface decisions.
