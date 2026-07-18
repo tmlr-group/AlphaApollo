@@ -17,6 +17,7 @@ from alphaapollo.reasoning.telemetry import (
     TelemetrySink,
     to_cost_delta,
 )
+from alphaapollo.reasoning.verifier import SingleAgentVerifier
 from alphaapollo.reasoning.workflow import ReasoningWorkflow
 
 __all__ = [
@@ -28,6 +29,7 @@ __all__ = [
     "ProblemSession",
     "ReasoningWorkflow",
     "RunDirLayout",
+    "SingleAgentVerifier",
     "SingleBranchLoop",
     "SolveOutcome",
     "Solver",
