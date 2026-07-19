@@ -12,6 +12,6 @@ def get_forward_step(name: str) -> BaseForwardStep:
 
 
 # Side-effect registration — MUST follow the FORWARD definition above.
-from alphaapollo.learning.off_policy.pretrain.forward import causal_lm  # noqa: E402,F401
+from alphaapollo.learning.off_policy.pretrain.forward import causal_lm, masked_diffusion  # noqa: E402,F401
 
 __all__ = ["FORWARD", "get_forward_step"]

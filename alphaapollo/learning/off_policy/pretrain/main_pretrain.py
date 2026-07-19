@@ -58,6 +58,19 @@ def _extra_args(parser):
              "'custom:<module>:<Class>'. Resolved lazily by the export tooling, not at train time.",
     )
     group.add_argument(
+        "--diff-mask-id", type=int, default=None,
+        help="[masked_diffusion only] token id used as [MASK] for corruption. "
+             "Required when --forward masked_diffusion.",
+    )
+    group.add_argument(
+        "--diff-t-min", type=float, default=1e-3,
+        help="[masked_diffusion] lower bound of the diffusion timestep t~U(t_min, t_max).",
+    )
+    group.add_argument(
+        "--diff-t-max", type=float, default=0.999,
+        help="[masked_diffusion] upper bound of the timestep (keep <1 to bound the 1/(1-t) weight).",
+    )
+    group.add_argument(
         "--load-hf", type=str, default=None,
         help="HuggingFace model dir to load weights from (continued-pretrain; arch args MUST "
              "match this HF model). Currently blocked by a bridge<->mcore0.18 API drift.",

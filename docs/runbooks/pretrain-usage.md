@@ -123,7 +123,89 @@ CUDA_VISIBLE_DEVICES=1 bash examples/pretrain/run_pretrain_qwen_smoke.sh   # moc
 
    (其余参数同场景 A 第 3 步)。多卡 from-scratch 无需改其他代码。
 
-⚠️ 自定义架构目前只能**预训练**。要进 RL env 还需为它写专属的 mcore→HF 转换器(`checkpoint_bridge` 目前是 Qwen2 专用的)。
+⚠️ 自定义架构导出 HF:decoder-only 架构(Llama/Qwen2/Mistral 风格)可直接用通用转换器——
+```bash
+python -c "from alphaapollo.learning.off_policy.pretrain.converters import get_converter as g; \
+  g('decoder').export('<mcore_ckpt>','<hf_out>', hf_model_type='llama', \
+  num_layers=..,hidden_size=..,num_attention_heads=..,num_query_groups=..,ffn_hidden_size=..)"
+```
+(vocab / 是否有 qkv-bias / 是否 tied 均**自动从 ckpt 推断**;`hf_model_type` 可选 `llama`/`qwen2`/`mistral`)。**任意其他架构**(bert 扩散、MoE、双塔、真正自定义结构)用**映射驱动转换器**——给一份 mcore→HF 映射 JSON + HF config 即可,无需写 Python:
+```bash
+python -m alphaapollo.learning.off_policy.pretrain.converters.mapping \
+  --mcore <mcore_ckpt> --out <hf_out> \
+  --mapping <map.json> --config <hf_config.json>   # 模板见 converters/examples/
+```
+映射格式:`{num_layers, rules:[{from,to,layers?,split_dim?,split_sizes?,optional?,fill_zeros?}]}`——支持重命名 / 逐层 `{i}` 展开 / 按 sizes 拆分(QKV、gate-up)/ 可选跳过 / 零填充。详见 `converters/mapping.py` 顶部文档与 `converters/examples/qwen2_mapping.json`。
+
+---
+
+## 场景 D:扩散式语言模型(MDLM/LLaDA)
+
+从零训练一个**扩散式**语言模型(双向 encoder;按扩散时间步把随机位置打成 `[MASK]`,模型预测原 token,损失 = masked 位置的加权交叉熵,吸收扩散权重 `1/(1-t)`)。底座用 Megatron `BertModel`(双向;`lm_labels` 传入时内部算 per-token CE)。
+
+```bash
+CUDA_VISIBLE_DEVICES=5 torchrun --nproc_per_node 1 --master_port 29595 \
+  -m alphaapollo.learning.off_policy.pretrain.main_pretrain \
+  --arch bert --forward masked_diffusion \
+  --tokenizer-type HuggingFaceTokenizer --tokenizer-model "$QDIR" --diff-mask-id <mask-id> \
+  --num-layers 12 --hidden-size 768 --num-attention-heads 12 --ffn-hidden-size 3072 \
+  --seq-length 512 --max-position-embeddings 512 \
+  --tensor-model-parallel-size 1 --pipeline-model-parallel-size 1 \
+  --micro-batch-size 4 --global-batch-size 16 \
+  --train-iters 2000 --eval-iters 5 --eval-interval 200 \
+  --data-path <mmap> --vocab-size <vocab> \
+  --position-embedding-type rope \
+  --transformer-impl transformer_engine --attention-backend flash --bf16 --distributed-backend nccl \
+  --no-persist-layer-norm --no-gradient-accumulation-fusion \
+  --lr 3.0e-4 --lr-decay-style constant --weight-decay 0.1 --clip-grad 1.0 --initial-loss-scale 65536 \
+  --log-interval 20 --exit-interval 2000 --save-interval 1000 --save /tmp/diff_pretrain_ckpt
+```
+
+**关键说明:**
+- **架构** `--arch bert`:双向 encoder,**不要**加 `--group-query-attention`/`--add-qkv-bias`(BERT 是 MHA)。RoPE/SwiGLU 经 config 可开(RMSNorm 仅 TE spec 生效)。
+- **forward** `--forward masked_diffusion`:每步 `t~U(--diff-t-min, --diff-t-max)`,按概率 `t` 把 token 打成 mask id,吸收扩散权重 `1/(1-t)`。
+- **mask token** `--diff-mask-id <id>`:corruption 用的 `[MASK]` token id(必须在词表内)。mock 可随便给一个(如 `vocab-2`);真 HF 模型需确保有 mask token(Qwen 默认没有,需自行加一个并 resize embedding)。
+- **范围**:本场景只做**预训练**。采样/推理(从全 `[MASK]` 迭代去噪)、`BertModel→HF` 转换器是后续工作。
+
+---
+
+## 场景 E:任意自定义架构 → verl 强化学习(含非-transformer,如 conv/MLP-Mixer)
+
+适用:vLLM 不认的架构(非标准 transformer 家族)。verl 0.9 的 rollout 是 server-based,本框架提供一个**模型无关**的 HF-generate server 适配(`alphaapollo/learning/on_policy/{hf_rollout_worker,hf_task_runner,main_on_policy_hf}.py`),让任意能 HF 加载的架构做 GRPO。已用无 attention 的 conv 架构(CausalMLP)端到端验证通过(2 步 GRPO,exit 0)。
+
+**前置**:模型已 pretrain + 转 HF(trust_remote_code,`modeling_xxx.py` + config `auto_map`)。
+
+**RL 命令**(alphaapollo-v3 env,Ray 管 GPU):
+```bash
+SMOKE_MODEL_PATH=<hf_dir> SMOKE_TRAIN_FILES=<prompts.parquet> SMOKE_VAL_FILES=<同> \
+CUDA_VISIBLE_DEVICES=6,7 HF_HUB_OFFLINE=1 NCCL_P2P_DISABLE=1 \
+python -m alphaapollo.learning.on_policy.main_on_policy_hf \
+  actor_rollout_ref.rollout.name=hf actor_rollout_ref.rollout.n=8 \
+  actor_rollout_ref.rollout.checkpoint_engine.backend=naive \
+  actor_rollout_ref.model.trust_remote_code=true \
+  actor_rollout_ref.model.use_remove_padding=false \
+  actor_rollout_ref.model.enable_gradient_checkpointing=false \
+  +actor_rollout_ref.model.override_config.attn_implementation=eager \
+  reward.custom_reward_function.path=<reward.py> \
+  trainer.total_training_steps=2
+```
+
+**关键 flag**:
+- `rollout.name=hf`:用 HF `model.generate`(独立 `HFServerActor` server),**绕过 vLLM**(vLLM 不认非-transformer 架构)。
+- `use_remove_padding=false`:engine 把序列还原成 padded `[bs,seq]+attention_mask` 再喂模型(verl 默认的 nested/jagged packed 路径对非-attention 架构会跨样本混)。
+- `enable_gradient_checkpointing=false`:自定义模型通常不支持 grad checkpoint(小模型不需要)。
+- `attn_implementation=eager`:无 attention 的架构用 eager(sdpa/flash 要求模型有 attention 实现)。
+- `checkpoint_engine.backend=naive`:weight 同步走 in-process 路径(`HFServerAdapter` 用 Ray RPC 把 actor 权重推到 `HFServerActor`)。
+- **多卡(≥2 GPU)必加 `NCCL_P2P_DISABLE=1`**(env 变量,非 hydra flag):verl 全局 PG init(`engine_workers.py:88`,且 `timeout_second=None` 永不超时)在 NCCL 2.27 的 P2P transport probe 上会卡死(一个 rank 卡在 transport 协商)。关掉 P2P 改走 SHM 即可绕过。单卡无需。2-GPU 已端到端验证(CausalMLP GRPO,exit 0,2 步)。
+
+**加新自定义架构**(只需 HF 端,适配层不动):
+1. 写 `modeling_xxx.py`:`forward(input_ids, attention_mask, position_ids, labels=None, use_cache=False) → CausalLMOutputWithPast(logits)`,**用 `attention_mask` 屏蔽 padding**(非-attention 架构如 conv 否则把 pad token 卷进真实 token)。config 加占位 `num_attention_heads`/`num_key_value_heads` + `text_config` property 返回 self(verl 的 MFU/flops 探测会读)。
+2. `config.json` 的 `auto_map` 指向 `modeling_xxx.{Config,ForCausalLM}`。
+3. 用上面命令(`SMOKE_MODEL_PATH` 指向你的 HF 目录)。
+
+**机制简述**:verl 0.9 `RayPPOTrainer` → `LLMServerClient` → `server.generate.remote()`(Ray actor)。`HFReplica` 起一个独立 `HFServerActor`(普通 `ray.remote`,`generate` Ray 可见),用确定性 named-actor 名字;`HFServerAdapter`(= worker.self.rollout)用 `ray.get_actor(name)` 找到它,每 step 把 actor 权重 Ray-RPC 推过去(`load_weights`)。生成各样本带 padding 独立(不混样本);log-prob/actor 走 padded(`use_remove_padding=false`)。
+
+**限制**:HF generate 慢(无 KV cache,每步重算)——适合小模型/smoke;weight 每步 Ray push(小模型 OK)。生产规模 RL 建议用 vLLM 支持的标准 transformer 架构(见场景 A/myarch)。
 
 ---
 
@@ -141,6 +223,7 @@ CUDA_VISIBLE_DEVICES=1 bash examples/pretrain/run_pretrain_qwen_smoke.sh   # moc
 | 用途 | flag |
 |---|---|
 | 架构(默认/自定义) | `--arch gpt` / `--arch custom:<module>:<Class>` 或 `--arch <注册名>` |
+| 扩散式语言模型(MDLM) | `--arch bert --forward masked_diffusion --diff-mask-id <id>` |
 | 加速 | `--transformer-impl transformer_engine --attention-backend flash` |
 | 并行 | `--tensor-model-parallel-size` / `--pipeline-model-parallel-size`(余为 DP) |
 | 真/mock 数据 | `--data-path <mmap>` / `--mock-data` |

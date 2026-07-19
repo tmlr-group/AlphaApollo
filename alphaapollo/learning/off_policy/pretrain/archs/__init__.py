@@ -8,6 +8,9 @@ Select the model architecture with ``--arch`` (an AlphaApollo arg added in
 * ``--arch example_custom``: the runnable skeleton
   :class:`alphaapollo.learning.off_policy.pretrain.archs.example_custom.ExampleCustomArch`
   (dense-GPT placeholder).
+* ``--arch myarch``: pipeline-demo custom decoder
+  :class:`alphaapollo.learning.off_policy.pretrain.archs.myarch.MyArch` (decoder-only; topology
+  via launch args; flows through the generic ``decoder`` converter to HF/RL).
 * ``--arch custom:<module>:<Class>``: import ``<module>.<Class>``, instantiate it, and use it
   as the model builder. The class MUST subclass
   :class:`alphaapollo.learning.off_policy.pretrain.base.BaseModelBuilder`. See
@@ -32,7 +35,7 @@ def get_model_builder(name: str) -> BaseModelBuilder:
 
 
 # Side-effect registration — MUST follow the ARCHS definition above.
-from alphaapollo.learning.off_policy.pretrain.archs import example_custom, gpt  # noqa: E402,F401
+from alphaapollo.learning.off_policy.pretrain.archs import bert, causal_mlp, example_custom, gpt, myarch  # noqa: E402,F401
 
 # Backward-compat alias for the old module-global name (now a ``Registry``, not a dict).
 ARCH_REGISTRY = ARCHS
