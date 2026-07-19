@@ -10,14 +10,25 @@ actor** (own model copy) + **Ray-RPC weight transfer** (no ZMQ — HF scale is f
 Pieces (all model-agnostic; new arches only need an HF modeling file):
 
 - ``HFServerActor`` — plain ``ray.remote`` class (so ``generate`` is Ray-visible). Loads the HF
-  model itself; ``generate → TokenOutput``; ``load_weights(state_dict)``.
+  model itself; ``generate → TokenOutput``; ``load_weights[_from_ipc]``.
+  * Stage 2: continuous batching (asyncio.Queue + scheduler + run_in_executor) — collapses the N
+    concurrent ``generate.remote()`` verl fires into ONE padded ``model.generate(batch)`` per tick.
+    For conv LMs (no KV cache) this cuts forward count N×T → ~T.
+  * Stage 3: optional ``device_map`` model parallel (HF native) so models too big for one GPU load
+    across GPUs; weight-push remaps each IPC handle to its param's actual device.
 - ``HFReplica(RolloutReplica)`` — ``launch_servers`` creates the HF server actor under a
-  deterministic Ray **named actor** name (vLLM does the same for its control plane).
+  deterministic Ray **named actor** name (vLLM does the same for its control plane), with
+  ``max_concurrency`` so verl's concurrent RPCs land as coroutines (Stage 2 prerequisite).
 - ``HFServerAdapter(BaseRollout)`` — bound to ``worker.self.rollout``; ``update_weights`` resolves
   the server by name via ``ray.get_actor`` and pushes the actor's per-tensor params over Ray RPC.
 
 Address handoff = deterministic Ray named actor (``ray.get_actor("{name}_server_{replica}_{node}")``),
 identical to how vLLM/SGLang couple their ServerAdapter to their server — no new verl machinery.
+
+Stage 2/3 config knobs live in the mutable ``actor_rollout_ref.rollout.engine_kwargs`` dict:
+    engine_kwargs.max_batch_size=16     # Stage 2 batch cap per scheduler tick
+    engine_kwargs.max_wait_ms=5.0       # Stage 2 wait window to fill a batch
+    engine_kwargs.device_map=null       # Stage 3: null=single .cuda(); "auto"/"0,1"=model parallel
 
 Launch flags:
     actor_rollout_ref.rollout.name=hf
@@ -27,8 +38,12 @@ Launch flags:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
 
 import ray
 from verl.single_controller.base.decorator import Dispatch, register
@@ -53,32 +68,70 @@ except Exception as _e:  # pragma: no cover
     logger.debug("faulthandler SIGUSR1 hook not installed: %s", _e)
 
 
+@dataclass
+class _Req:
+    """One in-flight generation request in the Stage 2 batching queue."""
+    request_id: str
+    prompt_ids: list
+    sp: dict          # normalized sampling params (temperature/top_p/top_k/max_tokens/do_sample/eos/pad)
+    prompt_len: int
+    future: Any       # asyncio.Future resolving to TokenOutput
+
+
 # --------------------------------------------------------------------------- #
 # Standalone HF server actor (vLLM-HttpServer-shaped). Plain class → ray.remote().
 # --------------------------------------------------------------------------- #
 class HFServerActor:
-    """Loads the HF model in its own Ray actor process; serves generate + weight load."""
+    """Loads the HF model in its own Ray actor process; serves generate + weight load.
+
+    Stage 2: ``generate`` enqueues the request and awaits a future; a background scheduler drains
+    the queue, pads up to ``max_batch_size`` requests (or within ``max_wait_ms``) into ONE
+    ``model.generate(batch)`` run in a dedicated worker thread (so the event loop isn't blocked),
+    and resolves each future. For conv LMs (no KV cache) this collapses N×T forwards → ~T.
+    Stage 3: if ``device_map`` is set, the model is sharded across GPUs via HF native device_map
+    (pipeline model parallel); weight-push remaps each IPC handle to its param's actual device.
+    """
 
     def __init__(self, model_path, trust_remote_code=True, dtype="bfloat16",
-                 attn_implementation="eager", response_length=256):
+                 attn_implementation="eager", response_length=256,
+                 max_batch_size=16, max_wait_ms=5.0, device_map=None):
         import torch
         from transformers import AutoModelForCausalLM
 
         torch_dtype = {"bfloat16": torch.bfloat16, "float16": torch.float16}.get(dtype, torch.bfloat16)
-        self.model = AutoModelForCausalLM.from_pretrained(
-            model_path, trust_remote_code=trust_remote_code, dtype=torch_dtype,
-            attn_implementation=attn_implementation,
-        ).cuda().eval()
+        if device_map in (None, False):
+            # Fast path: single GPU, no pipeline bubble (default for small models).
+            self.model = AutoModelForCausalLM.from_pretrained(
+                model_path, trust_remote_code=trust_remote_code, dtype=torch_dtype,
+                attn_implementation=attn_implementation,
+            ).cuda().eval()
+        else:
+            # Stage 3: HF native device_map (pipeline model parallel) across visible GPUs.
+            dm = "auto" if device_map is True else device_map
+            self.model = AutoModelForCausalLM.from_pretrained(
+                model_path, trust_remote_code=trust_remote_code, dtype=torch_dtype,
+                attn_implementation=attn_implementation, device_map=dm,
+            ).eval()
+        # name -> cuda device index, fixed at load. Stage 3 per-param weight-push remap (a[6]).
+        self._param_device = {n: p.device.index for n, p in self.model.named_parameters()}
+
         self.response_length = int(response_length)
         self.global_steps = 0
-        logger.info("HFServerActor loaded model from %s (response_length=%d)", model_path, self.response_length)
+        # Stage 2 batching state
+        self.max_batch_size = int(max_batch_size)
+        self.max_wait_ms = float(max_wait_ms)
+        self._queue: asyncio.Queue = asyncio.Queue()
+        self._gen_lock = asyncio.Lock()       # serialize model.generate vs load_state_dict
+        self._aborted: set = set()
+        self._exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hf-gen")
+        self._scheduler_task = None
+        logger.info(
+            "HFServerActor loaded %s (resp_len=%d, max_batch=%d, max_wait_ms=%.1f, device_map=%s)",
+            model_path, self.response_length, self.max_batch_size, self.max_wait_ms, device_map,
+        )
 
-    async def generate(self, request_id, *, prompt_ids, sampling_params, image_data=None,
-                       video_data=None, audio_data=None, mm_processor_kwargs=None, priority=0,
-                       **kwargs):
-        import torch
-        from transformers import GenerationConfig
-
+    # ---- sampling-param normalization (shared by generate + scheduler) ----
+    def _normalize_sp(self, sampling_params, kwargs):
         sp = sampling_params or {}
         temperature = float(sp.get("temperature", 1.0))
         top_p = float(sp.get("top_p", 1.0))
@@ -89,49 +142,141 @@ class HFServerActor:
         eos = (sp.get("eos_token_id") or kwargs.get("eos_token_id")
                or getattr(self.model.config, "eos_token_id", None))
         pad = sp.get("pad_token_id") or kwargs.get("pad_token_id") or eos
+        return {
+            "temperature": temperature, "top_p": top_p, "top_k": top_k,
+            "max_tokens": int(max_tokens), "do_sample": do_sample, "eos": eos, "pad": pad,
+        }
 
-        device = next(self.model.parameters()).device
-        ids = torch.tensor([list(prompt_ids)], dtype=torch.long, device=device)
-        attn = torch.ones_like(ids)
+    def _ensure_scheduler(self):
+        # Lazy start: the Ray actor's event loop is running by the first generate() call but may
+        # not be the current loop at __init__ time.
+        if self._scheduler_task is None:
+            loop = asyncio.get_event_loop()
+            self._scheduler_task = loop.create_task(self._scheduler_loop())
+
+    async def generate(self, request_id, *, prompt_ids, sampling_params, image_data=None,
+                       video_data=None, audio_data=None, mm_processor_kwargs=None, priority=0,
+                       **kwargs):
+        self._ensure_scheduler()
+        loop = asyncio.get_event_loop()
+        fut = loop.create_future()
+        sp = self._normalize_sp(sampling_params, kwargs)
+        req = _Req(request_id=str(request_id), prompt_ids=list(prompt_ids), sp=sp,
+                   prompt_len=len(prompt_ids), future=fut)
+        await self._queue.put(req)
+        try:
+            return await fut
+        except asyncio.CancelledError:
+            self._aborted.add(str(request_id))
+            return TokenOutput(token_ids=[], stop_reason="aborted")
+
+    async def _scheduler_loop(self):
+        loop = asyncio.get_event_loop()
+        while True:
+            try:
+                first = await self._queue.get()
+                batch = [first]
+                deadline = loop.time() + self.max_wait_ms
+                # Greedily collect more up to max_batch_size OR max_wait_ms.
+                while len(batch) < self.max_batch_size:
+                    timeout = max(0.0, deadline - loop.time())
+                    if timeout <= 0:
+                        break
+                    try:
+                        batch.append(await asyncio.wait_for(self._queue.get(), timeout=timeout))
+                    except asyncio.TimeoutError:
+                        break
+                # Drop anything aborted while queued.
+                batch = [r for r in batch if r.request_id not in self._aborted]
+                if not batch:
+                    continue
+                # Bucket by do_sample so a bucket shares ONE GenerationConfig.
+                buckets = {}
+                for r in batch:
+                    buckets.setdefault(r.sp["do_sample"], []).append(r)
+                for bucket in buckets.values():
+                    await self._run_batch(bucket, loop)
+            except Exception:
+                logger.exception("HFServerActor scheduler tick failed; continuing")
+                continue
+
+    async def _run_batch(self, batch, loop):
+        try:
+            async with self._gen_lock:
+                outs = await loop.run_in_executor(self._exec, self._generate_sync, batch)
+        except Exception as e:
+            logger.exception("HFServerActor batch generate failed")
+            for r in batch:
+                if not r.future.done():
+                    r.future.set_exception(e)
+            return
+        for req, out in zip(batch, outs):
+            if req.request_id in self._aborted:
+                if not req.future.done():
+                    req.future.set_result(TokenOutput(token_ids=[], stop_reason="aborted"))
+            elif not req.future.done():
+                req.future.set_result(out)
+
+    def _generate_sync(self, batch):
+        """Runs in self._exec (single worker thread). One padded batch generate."""
+        import torch
+        from transformers import GenerationConfig
+
+        device = self.model.get_input_embeddings().weight.device  # device_map-aware input placement
+        max_p = max(r.prompt_len for r in batch)
+        sp = batch[0].sp  # bucketed -> identical do_sample/eos/pad
+        pad_id = sp["pad"] if sp["pad"] is not None else 0
+        input_ids = torch.full((len(batch), max_p), pad_id, dtype=torch.long, device=device)
+        attn = torch.zeros((len(batch), max_p), dtype=torch.long, device=device)
+        for i, r in enumerate(batch):
+            input_ids[i, : r.prompt_len] = torch.tensor(r.prompt_ids, dtype=torch.long, device=device)
+            attn[i, : r.prompt_len] = 1
+        max_tokens = max(r.sp["max_tokens"] for r in batch)
         gen_cfg = GenerationConfig(
-            do_sample=do_sample, num_beams=1,
-            temperature=max(temperature, 1e-6) if do_sample else 1.0,
-            top_p=top_p, top_k=max(0, top_k), max_new_tokens=int(max_tokens),
-            eos_token_id=eos, pad_token_id=pad,
+            do_sample=sp["do_sample"], num_beams=1,
+            temperature=max(sp["temperature"], 1e-6) if sp["do_sample"] else 1.0,
+            top_p=sp["top_p"], top_k=max(0, sp["top_k"]), max_new_tokens=int(max_tokens),
+            eos_token_id=sp["eos"], pad_token_id=sp["pad"],
         )
         with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
             out = self.model.generate(
-                input_ids=ids, attention_mask=attn, generation_config=gen_cfg,
+                input_ids=input_ids, attention_mask=attn, generation_config=gen_cfg,
                 return_dict_in_generate=True, use_cache=True,
             )
-        seq = out.sequences[0].tolist()
-        resp = seq[len(prompt_ids):]
-        return TokenOutput(token_ids=resp, stop_reason="completed")
+        seqs = out.sequences  # [B, max_p + gen]
+        results = []
+        for i, r in enumerate(batch):
+            row = seqs[i].tolist()
+            resp = row[r.prompt_len: r.prompt_len + max_tokens]
+            results.append(TokenOutput(token_ids=resp, stop_reason="completed"))
+        return results
 
     async def load_weights(self, state_dict, global_steps=None):
-        self.model.load_state_dict(state_dict, strict=False)
+        async with self._gen_lock:
+            self.model.load_state_dict(state_dict, strict=False)
         if global_steps is not None:
             self.global_steps = global_steps
         return True
 
     async def load_weights_from_ipc(self, handles, global_steps=None):
-        """Receive CUDA-IPC handles (TRT-LLM style) and load_state_dict. Each handle is the
-        ``(func, args)`` tuple from ``torch.multiprocessing.reductions.reduce_tensor``; remap
-        ``args[6]`` to this actor's device (verl ``rebuild_ipc``, bucketed_weight_transfer.py:45-53)
-        so the tensor is opened on our GPU. Same-GPU sender → zero copy."""
-        device_id = next(self.model.parameters()).device.index
-        state_dict = {}
-        for name, handle in handles:
-            func, args = handle
-            a = list(args)
-            a[6] = device_id
-            state_dict[name] = func(*a)
-        self.model.load_state_dict(state_dict, strict=False)
+        """Receive CUDA-IPC handles and load_state_dict. Each handle is the ``(func, args)`` tuple
+        from ``torch.multiprocessing.reductions.reduce_tensor``. Stage 3: remap ``args[6]`` to each
+        param's ACTUAL device (device_map-aware) so the IPC tensor opens on the right GPU; falls back
+        to the first param's device for buffers/unknown names (load_state_dict fixes placement)."""
+        async with self._gen_lock:
+            default_dev = next(self.model.parameters()).device.index
+            state_dict = {}
+            for name, handle in handles:
+                func, args = handle
+                a = list(args)
+                a[6] = self._param_device.get(name, default_dev)
+                state_dict[name] = func(*a)
+            self.model.load_state_dict(state_dict, strict=False)
         if global_steps is not None:
             self.global_steps = global_steps
         return True
 
-    # ---- control RPCs RolloutReplica fans out (replica.py:265-299); no-ops for HF ----
+    # ---- control RPCs RolloutReplica fans out (replica.py:265-299) ----
     async def wake_up(self, *args, **kwargs):
         return {}
 
@@ -146,6 +291,16 @@ class HFServerActor:
         return {}
 
     async def abort_all_requests(self, *args, **kwargs):
+        # Drain queued requests as aborted; in-flight batches resolve aborted after they finish
+        # (HF generate has no mid-step cancellation hook).
+        while True:
+            try:
+                r = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            self._aborted.add(r.request_id)
+            if not r.future.done():
+                r.future.set_result(TokenOutput(token_ids=[], stop_reason="aborted"))
         return {}
 
     async def resume_generation(self, *args, **kwargs):
@@ -153,6 +308,11 @@ class HFServerActor:
 
     def get_server_address(self):
         return "hf-server"
+
+    def get_device_distribution(self):
+        """Debug aid: {cuda_device_index: num_params} — verifies Stage 3 device_map spread."""
+        from collections import Counter
+        return dict(Counter(self._param_device.values()))
 
     def get_master_address(self):
         return "hf-server"
@@ -176,18 +336,38 @@ class HFReplica(RolloutReplica):
                       if hasattr(self.model_config, "get") else None)
         trust = bool(self.model_config.get("trust_remote_code", False)) if hasattr(self.model_config, "get") else True
         resp_len = self.config.response_length
+        # Stage 2/3 knobs live in the mutable engine_kwargs dict (no verl dataclass edit needed).
+        ek = dict(getattr(self.config, "engine_kwargs", None) or {})
+        device_map = self._resolve_device_map(ek)
+        max_batch = int(ek.get("max_batch_size", 16))
+        max_wait = float(ek.get("max_wait_ms", 5.0))
         server = ray.remote(HFServerActor).options(
             name=name,
             # Inherit the parent's CUDA_VISIBLE_DEVICES (like vLLMHttpServer) so the server shares
             # the actor worker's GPUs instead of being GPU-isolated by Ray.
             runtime_env={"env_vars": {"RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": "1"}},
+            # Stage 2 prerequisite: let verl's N concurrent generate.remote() land as coroutines
+            # (Ray default max_concurrency=1 would serialize them at the dispatch layer). RolloutReplica
+            # defines max_concurrency = max(1000, max_num_seqs+16) (replica.py:256-260).
+            max_concurrency=self.max_concurrency,
         ).remote(
             model_path=model_path, trust_remote_code=trust, response_length=resp_len,
+            max_batch_size=max_batch, max_wait_ms=max_wait, device_map=device_map,
         )
         self.servers = [server]
         self._server_handle = server
         self._server_address = name
-        logger.info("HFReplica launched standalone HFServerActor: %s", name)
+        logger.info("HFReplica launched HFServerActor: %s (max_batch=%d, max_wait_ms=%.1f, device_map=%s)",
+                    name, max_batch, max_wait, device_map)
+
+    def _resolve_device_map(self, engine_kwargs):
+        """Stage 3: None = single-GPU fast path; otherwise HF device_map ('auto' / explicit)."""
+        dm = engine_kwargs.get("device_map", None)
+        if dm in (None, "null", "", "none"):
+            return None
+        if dm is True or dm == "auto":
+            return "auto"
+        return dm  # e.g. "0,1" / list / dict — passthrough to HF
 
     def _get_server_name_prefix(self):
         return f"{self.config.name}_"
