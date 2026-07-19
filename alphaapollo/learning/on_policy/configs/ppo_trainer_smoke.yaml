@@ -11,6 +11,14 @@
 #
 # D-06: adv_estimator=grpo, rollout.n=1, total_training_steps=2
 
+# Put verl's installed config package on Hydra's search path so `- ppo_trainer` below
+# resolves to third_party/verl/verl/trainer/config/ppo_trainer.yaml (mirrors
+# ppo_trainer_informal_math.yaml; the smoke config was missing this, so Hydra could not
+# load the `ppo_trainer` base).
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
 defaults:
   - ppo_trainer
   - _self_
