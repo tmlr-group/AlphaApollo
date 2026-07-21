@@ -1,8 +1,9 @@
 """Durable inference capture contracts.
 
-These models describe immutable, backend-neutral records.  A verl DataProto is
-an optional runtime view reconstructed from a record; it is not the durable
-source of truth.
+These models describe validated, backend-neutral records. A stored manifest is
+the immutable, content-addressed source of truth; the in-memory Pydantic model
+is a mutable working representation. A verl DataProto is an optional runtime
+view reconstructed from that manifest.
 """
 
 from __future__ import annotations
@@ -82,7 +83,7 @@ class ArrayArtifact(BaseModel):
 
 
 class InferenceCaptureRecord(BaseModel):
-    """Immutable base inference record used for audit and later training."""
+    """Validated base inference record used for audit and later training."""
 
     model_config = _STRICT_FROZEN
 
@@ -125,21 +126,6 @@ class InferenceCaptureRecord(BaseModel):
         return self
 
 
-class InferenceCaptureRevision(BaseModel):
-    """Append-only post-inference fields such as rewards or advantages."""
-
-    model_config = _STRICT_FROZEN
-
-    revision_id: str
-    base_record_id: str
-    previous_revision_id: str | None = None
-    created_at: AwareDatetime
-    schema_version: str = SCHEMA_VERSION
-    tensor_fields: dict[str, ArrayArtifact] = Field(default_factory=dict)
-    non_tensor_fields: dict[str, ArrayArtifact] = Field(default_factory=dict)
-    meta_info: dict[str, Any] = Field(default_factory=dict)
-
-
 __all__ = [
     "ArrayArtifact",
     "CaptureDisposition",
@@ -147,6 +133,5 @@ __all__ = [
     "CapturePreset",
     "CaptureStatus",
     "InferenceCaptureRecord",
-    "InferenceCaptureRevision",
     "V2_ROLLOUT_TENSOR_FIELDS",
 ]

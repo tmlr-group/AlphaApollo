@@ -13,7 +13,6 @@ from alphaapollo.schema import (
     CandidateSubmission,
     Domain,
     InferenceCaptureRecord,
-    InferenceCaptureRevision,
     ProblemSpec,
     ProblemView,
     ProvenanceRef,
@@ -164,12 +163,4 @@ def test_all_versioned_records_share_the_schema_version_constant() -> None:
         created_at=now,
         model="model",
     )
-    revision = InferenceCaptureRevision(
-        revision_id="revision",
-        base_record_id="capture",
-        created_at=now,
-    )
-
-    assert {event.schema_version, capture.schema_version, revision.schema_version} == {
-        SCHEMA_VERSION
-    }
+    assert {event.schema_version, capture.schema_version} == {SCHEMA_VERSION}

@@ -248,7 +248,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Immutable base inference record used for audit and later training.",
+  "description": "Validated base inference record used for audit and later training.",
   "properties": {
     "backend_metadata": {
       "additionalProperties": true,

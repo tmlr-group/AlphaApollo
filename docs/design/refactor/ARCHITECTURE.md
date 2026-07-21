@@ -211,8 +211,9 @@ Learning adapter must supply an explicit output-row-to-input-row mapping; the
 recorder refuses to guess repeat order.
 
 Rewards, old/reference log probabilities, advantages, and returns are normally
-produced after inference. `InferenceCaptureRevision` reserves their sidecar
-schema, but its writer and chain validation remain a Learning-owned follow-up.
+produced after inference. Their revision contract is deferred to a
+Learning-owned PR; no incomplete revision model is part of the frozen public
+Schema in this foundation.
 
 ## 7. Trajectory semantics
 
@@ -323,7 +324,7 @@ Reviewers should decide before Schema/interface freeze:
 6. whether any persistent field needs compatibility adjustment before Schema
    freeze;
 7. whether Learning needs durable post-rollout rewards/advantages, and therefore
-   must own the `InferenceCaptureRevision` writer and revision-chain validator;
+   must propose the revision writer, schema snapshot and chain validator;
 8. whether reusable Verifier mechanisms live in `common/` or all Verifier code
    stays in `reasoning/`. The current draft keeps Verifier policy in Reasoning,
    but the plan requires Reasoning, Learning, and Evolving to align on placement

@@ -15,7 +15,6 @@ from alphaapollo.schema.inference import (
     CapturePreset,
     CaptureStatus,
     InferenceCaptureRecord,
-    InferenceCaptureRevision,
 )
 from alphaapollo.schema.models import (
     Artifact,
@@ -54,7 +53,6 @@ __all__ = [
     "CapturePreset",
     "CaptureStatus",
     "InferenceCaptureRecord",
-    "InferenceCaptureRevision",
     "V2_ROLLOUT_TENSOR_FIELDS",
     "Artifact",
     "ArtifactRef",

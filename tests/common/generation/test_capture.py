@@ -8,6 +8,7 @@ import pytest
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.generation.capture import (
     CaptureCompletenessError,
+    CaptureError,
     InferenceCaptureInput,
     InferenceRecorder,
     RolloutAlignmentError,
@@ -105,6 +106,24 @@ def test_capture_and_store_persists_a_validated_manifest(tmp_path) -> None:
         InferenceCaptureInput(model="m", tensor_batch=_rollout_tensors())
     )
     assert recorder.load_record(stored.manifest_ref) == stored.record
+
+
+def test_stored_capture_is_hash_bound_and_returns_fresh_deep_snapshots(tmp_path) -> None:
+    recorder = InferenceRecorder(ArtifactStore(tmp_path))
+    stored = recorder.capture_and_store(
+        InferenceCaptureInput(model="m", tensor_batch=_rollout_tensors())
+    )
+
+    first = stored.record
+    first.tensor_batch["input_ids"].shape[0] = 999
+
+    second = stored.record
+    assert second.tensor_batch["input_ids"].shape[0] == 2
+    assert recorder.load_record(stored.manifest_ref) == second
+
+    wrong_ref = stored.manifest_ref.model_copy(update={"hash": "0" * 64})
+    with pytest.raises(CaptureError, match="manifest hash"):
+        type(stored)(second, wrong_ref)
 
 
 def test_run_rollout_captures_input_before_backend_pops_it(tmp_path) -> None:

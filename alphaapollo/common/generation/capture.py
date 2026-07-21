@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
@@ -106,12 +107,28 @@ class InferenceCaptureInput:
     request_id: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class StoredInferenceCapture:
-    """A validated record and the durable artifact containing its manifest."""
+    """A hash-bound snapshot and the durable artifact containing its manifest.
 
-    record: InferenceCaptureRecord
+    ``record`` returns a fresh deep model on every access. Mutating a returned
+    model therefore cannot make this stored capture disagree with its manifest.
+    """
+
+    _record_json: bytes
     manifest_ref: ArtifactRef
+
+    def __init__(self, record: InferenceCaptureRecord, manifest_ref: ArtifactRef) -> None:
+        content = _canonical_json(record.model_dump(mode="json"))
+        digest = hashlib.sha256(content).hexdigest()
+        if manifest_ref.hash != digest:
+            raise CaptureError("stored capture record does not match its manifest hash")
+        object.__setattr__(self, "_record_json", content)
+        object.__setattr__(self, "manifest_ref", manifest_ref.model_copy(deep=True))
+
+    @property
+    def record(self) -> InferenceCaptureRecord:
+        return InferenceCaptureRecord.model_validate_json(self._record_json)
 
 
 class InferenceRecorder:
