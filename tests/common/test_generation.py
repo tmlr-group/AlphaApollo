@@ -134,6 +134,16 @@ def test_empty_or_length_limited_content_is_preserved_for_owner_policy() -> None
     assert candidate.finish_reason == "length"
 
 
+def test_reasoning_only_response_normalizes_missing_content_to_empty_text() -> None:
+    backend = _backend(_Completions(_response(content=None, reasoning="  internal proof  ")))
+    request = GenerationRequest(model="m", messages=[{"role": "user", "content": "x"}])
+
+    candidate = backend.generate(request).first
+
+    assert candidate.content == ""
+    assert candidate.reasoning_content == "internal proof"
+
+
 def test_backend_preserves_provider_errors() -> None:
     backend = _backend(_Completions(error=RuntimeError("contains-secret")))
     request = GenerationRequest(model="m", messages=[{"role": "user", "content": "x"}])

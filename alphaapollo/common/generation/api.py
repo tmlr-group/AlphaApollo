@@ -97,15 +97,16 @@ class OpenAICompatibleBackend:
         for index, choice in enumerate(raw_choices):
             message = getattr(choice, "message", None)
             content = getattr(message, "content", None)
-            if not isinstance(content, str):
-                raise GenerationError(f"choice {index} contained no text content")
-
             reasoning = getattr(message, "reasoning_content", None) or getattr(
                 message, "reasoning", None
             )
             reasoning_content = (
                 reasoning.strip() if isinstance(reasoning, str) and reasoning.strip() else None
             )
+            if content is None and reasoning_content is not None:
+                content = ""
+            if not isinstance(content, str):
+                raise GenerationError(f"choice {index} contained no text content")
             finish_reason = getattr(choice, "finish_reason", None)
             candidates.append(
                 GenerationCandidate(
