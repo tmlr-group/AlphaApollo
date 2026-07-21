@@ -28,18 +28,18 @@
 | A-07 verl boundary contradiction | **FIXED** | `.gitmodules` and pinned `third_party/verl@74cebc5...` restored | future changes require separate owner-approved dependency PR |
 | A-08.1 contradictory solve | **FIXED** | `is_solve=True` requires `verdict=PASS`; regression test corrected | none |
 | A-08.2 GT-bearing ProblemView | **FIXED** | `ProblemView.success_criteria` removed; Solver/Verifier consume only `ProblemView`; Workflow projects from `ProblemSpec` | owner implementations must not create private GT channels |
-| A-08.3 JSON truth mutation | **FIXED** | persistent budget/weights reject non-finite values; capture rejects non-finite JSON values | additive persistent floats require the same validator |
+| A-08.3 JSON truth mutation | **FIXED** | persistent `Any` fields recursively accept only exact JSON values; NaN/Inf, tuples, sets, objects and non-string keys fail before persistence | every additive persistent `Any`/float field must reuse the same validator |
 | A-08.4 crash-tail recovery | **FIXED** | complete unterminated JSON is newline-terminated; incomplete JSON alone is truncated; complete unsupported records fail loudly | none |
 | A-08.5 artifact occurrence metadata | **FIXED** | `ArtifactRef` carries type/creator/provenance/contamination; clean query checks referenced artifacts | affected consumers review additive snapshot fields |
 | A-08.6 corrupt artifact false success | **FIXED** | repeated `put` re-hashes existing content and fails on mismatch | none |
-| A-08.7 inference identity/mapping | **FIXED** | strict integer mapping, range revalidation, distinct input/output/final IDs, hash-bound snapshots, post-input failure references, object-tensor rejection, normalized secret keys | real `n>1` rollout order remains I-04 |
+| A-08.7 inference identity/mapping | **FIXED** | strict integer mapping, range revalidation, distinct input/output/final IDs, deeply isolated hash-bound record/ref snapshots, all post-input failure references, object-tensor rejection, normalized secret keys | real `n>1` rollout order remains I-04 |
 
 ## Owner-migration findings
 
 | ID | Status | Disposition / evidence | Gate before use |
 |---|---|---|---|
 | I-01 trajectory concurrency | **FIXED** | in-process mutex serializes append; inherited post-fork writer fails loudly | async writer actor remains optional scaling work |
-| I-02 privacy/retention/encryption | **FIXED / PROPOSED** | new JSONL files use `0600`; deployment operator must record encryption/retention before real sensitive data | deployment/security owner approval |
+| I-02 privacy/retention/encryption | **FIXED / PROPOSED** | new and reopened JSONL files are forced to `0600`; deployment operator must record encryption/retention before real sensitive data | deployment/security owner approval |
 | I-03 multiple readers/ref/query semantics | **DEFERRED** | first thin slice uses one synchronous store; strict `training_eligibility is True` fixed | define read-only reader and cross-run namespace before concurrent/multi-process readers |
 | I-04 Learning capture validation | **OWNER PR** | CPU profile/mapping/round-trip tests exist | Learning owner runs pinned verl + real vLLM/SGLang multi-turn `n>1` test and signs dtype/shape/masking |
 | I-05 tools/sandbox/workspace implementation | **OWNER PR** | Group 0 supplies runtime Protocol only | #102/#108 owners define lifecycle, isolation, registry and security implementation |
@@ -76,4 +76,3 @@ external actions remain mandatory:
 - [ ] Repository administrator enables required branch checks.
 - [ ] PR #125 is split/rebased and receives human approval.
 - [ ] Thin-slice trajectory evidence is reviewed before broad migration is announced.
-
