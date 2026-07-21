@@ -115,6 +115,13 @@ def test_training_query_returns_clean_eligible_semantic_events(tmp_path: Path) -
             payload={"training_eligibility": False},
         )
     )
+    store.append(
+        _event(
+            "string-false",
+            TrajectoryEventType.SOLUTION_PACKAGED,
+            payload={"training_eligibility": "false"},
+        )
+    )
 
     all_eligible = store.export(TrajectoryQuery(training_eligible_only=True))
     exported = store.export(
@@ -209,6 +216,34 @@ def test_reattach_repairs_one_incomplete_trailing_line(tmp_path: Path) -> None:
 
     assert recovered.read_events() == [first, second]
     assert second.sequence == 1
+
+
+def test_reattach_terminates_complete_json_without_newline_before_append(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    first = _event("e1", TrajectoryEventType.PROBLEM_UNDERSTOOD).model_copy(update={"sequence": 0})
+    store.jsonl_path.write_text(first.model_dump_json(), encoding="utf-8")
+    store.close()
+
+    recovered = _store(tmp_path)
+    second = recovered.append(_event("e2", TrajectoryEventType.EVIDENCE_ADDED))
+
+    assert recovered.jsonl_path.read_bytes().count(b"\n") == 2
+    assert recovered.read_events() == [first, second]
+
+
+def test_reattach_does_not_truncate_complete_unsupported_tail(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    event = _event("future", TrajectoryEventType.PROBLEM_UNDERSTOOD).model_copy(
+        update={"schema_version": "2.0", "sequence": 0}
+    )
+    raw = event.model_dump_json().encode("utf-8")
+    store.jsonl_path.write_bytes(raw)
+    store.close()
+
+    with pytest.raises(TrajectoryStoreError, match="unsupported trajectory schema"):
+        _store(tmp_path)
+
+    assert store.jsonl_path.read_bytes() == raw
 
 
 def test_append_oserror_resynchronizes_when_line_reached_disk(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import fcntl
+import json
 import logging
 import os
 from pathlib import Path
@@ -190,9 +191,8 @@ class TrajectoryStore:
                 valid_bytes += len(raw)
                 continue
             try:
-                event = TrajectoryEvent.model_validate_json(raw)
-                self._validate_schema_version(event)
-            except Exception as exc:
+                decoded = json.loads(raw)
+            except json.JSONDecodeError as exc:
                 incomplete_tail = is_last and not raw.endswith(b"\n")
                 if repair_trailing and incomplete_tail:
                     logger.warning("dropping incomplete trailing trajectory line %s", line_number)
@@ -205,8 +205,28 @@ class TrajectoryStore:
                 raise TrajectoryStoreError(
                     f"malformed trajectory JSONL at line {line_number}: {exc}"
                 ) from exc
+            try:
+                event = TrajectoryEvent.model_validate(decoded)
+                self._validate_schema_version(event)
+            except Exception as exc:
+                raise TrajectoryStoreError(
+                    f"malformed trajectory JSONL at line {line_number}: {exc}"
+                ) from exc
             events.append(event)
             valid_bytes += len(raw)
+
+        complete_unterminated_tail = (
+            repair_trailing
+            and content
+            and not content.endswith(b"\n")
+            and valid_bytes == len(content)
+        )
+        if complete_unterminated_tail:
+            with self._jsonl_path.open("ab") as handle:
+                handle.write(b"\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            self._invalidate_cache()
 
         repaired_key = self._file_key()
         self._cache_key = repaired_key
@@ -229,8 +249,9 @@ class TrajectoryStore:
             flags = event.payload.get("contamination_flags", [])
             if query.exclude_contaminated and flags:
                 continue
-            if query.training_eligible_only and not bool(
-                event.payload.get("training_eligibility", False)
+            if (
+                query.training_eligible_only
+                and event.payload.get("training_eligibility", False) is not True
             ):
                 continue
             selected.append(event)
