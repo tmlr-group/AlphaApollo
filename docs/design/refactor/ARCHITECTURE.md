@@ -85,12 +85,13 @@ Reasoning decides **what and when**. Common supplies **how**:
 
 ## 4. Ownership
 
-The named line/group assignments below come from `hjb_docs/initial_plan.md`.
-Rows marked **current assignment** are responsibilities inferred by this RFC
-from the implemented foundation or the Branch=1 integration target; they are
-not stated verbatim in that plan. “Owner” means responsibility for semantics,
-compatibility, tests, and migration; it does not mean Group 0 implements every
-area.
+The named line/group assignments below are tracked in
+[Issue #100](https://github.com/tmlr-group/AlphaApollo/issues/100)
+and the owner roadmap issues linked by `MERGE-GUIDE.md`. Rows marked **current
+assignment** are Architecture proposals that still require the named reviewers'
+approval. “Owner” means responsibility for semantics, compatibility, tests, and
+migration; it does not mean Group 0 implements every area. A private or
+untracked planning file is not required to reproduce these assignments.
 
 | Area | Responsible people and review path | Current state |
 |---|---|---|

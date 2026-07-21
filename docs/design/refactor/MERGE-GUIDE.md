@@ -336,13 +336,24 @@ not import Workflows.
 For this publish cycle there is no separate Workflows branch. The minimum
 Branch=1 composition needed by propose → evaluate → revise lands in
 the owner-prepared #109 Reasoning PR. Assigning it to Jinbo and Shiyang is a
-current RFC inference from Group 1's `eval/solve.py` integration responsibility,
-not a verbatim `initial_plan.md` assignment, and requires Architecture review.
+current Architecture proposal from Group 1's `eval/solve.py` integration
+responsibility and requires the reviewers named in Issues #100/#109 to approve it.
 Learning-specific entry points land with their owning Learning subteam under
 Xiao's coordination. Terminal UI remains HOLD; the plan lists Yiming for
 trajectory HTML/TUI exploration but does not assign an active Group 3 owner.
 
 ## 5. Source reference map
+
+The following sources are the only pinned historical inputs used by this
+foundation. A migration PR must name the repository, full commit, and exact
+source paths; phrases such as "from Phase 03–05" are insufficient.
+
+| Source | Repository | Full commit | Use |
+|---|---|---|---|
+| v3 Phase 03–05 | `https://github.com/tmlr-group/AlphaApollo` | `5fe306d062fbeb00ec9bb928710244fe4c4b97f2` | capability behavior and old package/schema inventory |
+| clean architecture base | `https://github.com/tmlr-group/AlphaApollo` | `a3567d83fbd74c7cd994babf745552a1e361229c` | Git parent of the clean integration branch |
+| v2 runtime/environment reference | `https://github.com/tmlr-group/AlphaApollo-v2-dev` | `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d` | DataProto and environment contracts |
+| pinned upstream verl | `https://github.com/verl-project/verl` | `74cebc50d424d91a0de967291cf070907c05a47b` | read-only `third_party/verl` gitlink |
 
 Use exact commit/path evidence in the PR. Current reference points are:
 
@@ -350,15 +361,43 @@ Use exact commit/path evidence in the PR. Current reference points are:
 |---|---|---|
 | Environment lifecycle contract | v2 `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d` `alphaapollo/core/environments/.../core.py` | existing `common/environment` |
 | Concrete task/training environment | owner roadmap source | owning product package; reuse `common.environment.Env` |
-| Text-generation transport | v3 `core/generation/api_generation.py`, Reasoning session LLM | `common/generation` |
+| Text-generation transport | v3 `5fe306d...` `alphaapollo/core/generation/api_generation.py`, `alphaapollo/reasoning/session_llm.py` | `common/generation` |
 | DataProto/vLLM | v2 `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d` `core/generation/verl/protocol.py` and rollout workers | `learning` + existing capture seam |
-| Artifact/Trajectory | Phase 03–05 execution/trajectory code | implemented Common stores |
-| Reasoning/Verifier | v3/Phase reasoning, verifiers and sessions | `reasoning` |
-| Tools | v3/Phase tool and execution registries | owner-reviewed `common/execution/tools` |
-| Sandbox/workspace | v3/Phase execution and benchmark environments | owner-reviewed Common targets |
+| Artifact/Trajectory | v3 `5fe306d...` `alphaapollo/execution/artifact_store.py`, `alphaapollo/trajectory/store.py` | implemented Common stores |
+| Reasoning/Verifier | v3 `5fe306d...` `alphaapollo/reasoning/loop.py`, `alphaapollo/reasoning/session_llm.py` | `reasoning` |
+| Tools | v3 `5fe306d...` `alphaapollo/execution/tool_registry.py` | owner-reviewed `common/execution/tools` |
+| Sandbox/workspace | v3 `5fe306d...` `alphaapollo/execution/sandbox_manager.py`, `alphaapollo/execution/verifier_workspace.py` | owner-reviewed Common targets |
 
 Pin the full commit in the PR; branch names such as `main` or `phase3-5` alone
 are not reproducible evidence.
+
+### 5.1 Phase 03–05 Schema disposition
+
+The clean branch is a deliberate Schema reduction and replacement, not a
+directory-only refactor. This table records the disposition of the public
+families exported at v3 commit `5fe306d...`.
+
+| Historical family | Disposition | Canonical destination / compatibility rule |
+|---|---|---|
+| `Domain`, `TrajectoryEventType`, `Verdict`, `VerifierComposition`, `VerifierLayer` | retained, values audited | `alphaapollo.schema.enums`; changes require schema snapshot review |
+| `ProblemSpec`, `Budget`, `VerifierGraphConfig` | retained but narrowed | `alphaapollo.schema.models`; persistent numeric values must be finite |
+| `SolutionPackage`, `VerifierResult`, `CostProgressRecord`, `ToolCallRecord`, `Artifact` | retained but revised | `alphaapollo.schema.models`; old JSON is not assumed compatible without a migration fixture |
+| `Ref`, `ArtifactRef`, `ProblemRef`, `ProvenanceRef`, `TrajectoryRef` | retained but revised | typed ID aliases were removed; artifact occurrence metadata is carried on `ArtifactRef` |
+| `CandidateSubmission`, `ProblemView`, `VerificationReport` | replacement/additive minimum bus | canonical Solver→Verifier seam; `ProblemView` contains no success criteria/gold |
+| `InferenceCaptureRecord`, `CapturePolicy`, array/disposition records | new, experimental until Learning co-sign | backend-neutral capture; Learning owns required-field profiles and DataProto restore |
+| `ProblemSession`, `Workspace` | deferred from shared Schema | Reasoning-owned runtime state; only proven cross-line persistent projections may return to Schema |
+| `ProgramNode`, `Edge`, `ProgramGraph`, `BranchState` | deferred | multi-branch/scheduler policy is outside the first single-branch slice |
+| `Checkpoint` | deferred | checkpoint/global resume is outside this phase |
+| `ComponentSpec`, `ToolSpec`, `VerifierSpec`, `AgentSpec`, `RouterSpec` | retired from universal bus | use small owner-specific Protocol/registry seams; do not restore a universal component registry |
+| `MemoryContext`, `MemorySpec`, `Skill`, `SkillSpec` | moved to owner design | Evolving owns memory/skill policy and proposes additive records when a real consumer exists |
+| `BenchmarkAdapterSpec`, `EnvironmentSpec` | moved to owner design | adapters live with their product line; Common owns only policy-free mechanisms |
+| `LifecycleEvent`, `EventRegistry`, `Veto`, `Patch`, `Override`, `LIFECYCLE_EMITS_TRAJECTORY` | retired/deferred | no generic lifecycle registry in the first slice; product lines emit shared `TrajectoryEvent` records |
+| Phase snapshot datasets under `schema/snapshots/` | relocated/deferred | dataset/eval owners provide versioned fixtures outside the shared contract package |
+
+An owner that still consumes a retired symbol must add a compatibility adapter
+in its bounded migration PR or propose an additive shared contract with a real
+producer, consumer, owner and contract test. Silent restoration to `common` is
+not allowed.
 
 ## 6. Commit and PR shape
 
