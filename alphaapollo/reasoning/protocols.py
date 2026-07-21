@@ -11,7 +11,7 @@ from typing import Protocol, runtime_checkable
 
 from alphaapollo.schema import (
     CandidateSubmission,
-    ProblemSpec,
+    ProblemView,
     VerificationReport,
 )
 
@@ -20,11 +20,11 @@ from alphaapollo.schema import (
 class Solver(Protocol):
     """Propose a candidate and revise it from structured verifier failures."""
 
-    def propose(self, problem: ProblemSpec) -> CandidateSubmission: ...
+    def propose(self, problem: ProblemView) -> CandidateSubmission: ...
 
     def revise(
         self,
-        problem: ProblemSpec,
+        problem: ProblemView,
         candidate: CandidateSubmission,
         report: VerificationReport,
     ) -> CandidateSubmission: ...

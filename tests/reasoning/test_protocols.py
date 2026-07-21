@@ -4,7 +4,6 @@ from alphaapollo.reasoning import Solver, Verifier, repair_feedback
 from alphaapollo.schema import (
     CandidateSubmission,
     Domain,
-    ProblemSpec,
     ProblemView,
     RepairableFailure,
     Verdict,
@@ -22,12 +21,12 @@ def _candidate() -> CandidateSubmission:
 
 
 class FixedSolver:
-    def propose(self, problem: ProblemSpec) -> CandidateSubmission:
+    def propose(self, problem: ProblemView) -> CandidateSubmission:
         return _candidate()
 
     def revise(
         self,
-        problem: ProblemSpec,
+        problem: ProblemView,
         candidate: CandidateSubmission,
         report: VerificationReport,
     ) -> CandidateSubmission:

@@ -150,8 +150,9 @@ providers or storage paths internally.
 The first slice freezes synchronous structural protocols only:
 
 ```text
-Solver.propose(ProblemSpec) -> CandidateSubmission
-Solver.revise(ProblemSpec, CandidateSubmission, VerificationReport) -> CandidateSubmission
+Workflow projects ProblemSpec -> GT-free ProblemView
+Solver.propose(ProblemView) -> CandidateSubmission
+Solver.revise(ProblemView, CandidateSubmission, VerificationReport) -> CandidateSubmission
 Verifier.verify(CandidateSubmission) -> VerificationReport
 ToolExecutor.execute(ToolRequest, ExecutionContext) -> ToolResponse
 ```
