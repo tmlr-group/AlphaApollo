@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Ref(BaseModel):
@@ -18,15 +18,25 @@ class ProblemRef(Ref):
     pass
 
 
-class ArtifactRef(Ref):
+class ProvenanceRef(Ref):
     pass
+
+
+class ArtifactRef(Ref):
+    """One durable occurrence of content-addressed artifact data.
+
+    The hash identifies the immutable bytes. The remaining fields describe this
+    occurrence so provenance and contamination labels are not lost when an
+    ``Artifact`` is reduced to a reference inside a trajectory event.
+    """
+
+    type: str | None = None
+    created_by: str | None = None
+    provenance: ProvenanceRef | None = None
+    contamination_flags: list[str] = Field(default_factory=list)
 
 
 class TrajectoryRef(Ref):
-    pass
-
-
-class ProvenanceRef(Ref):
     pass
 
 

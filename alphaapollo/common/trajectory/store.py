@@ -247,7 +247,8 @@ class TrajectoryStore:
             if allowed_types and event.type not in allowed_types:
                 continue
             flags = event.payload.get("contamination_flags", [])
-            if query.exclude_contaminated and flags:
+            artifact_is_contaminated = any(ref.contamination_flags for ref in event.artifact_refs)
+            if query.exclude_contaminated and (flags or artifact_is_contaminated):
                 continue
             if (
                 query.training_eligible_only

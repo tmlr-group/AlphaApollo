@@ -79,6 +79,13 @@ class ArtifactStore:
             finally:
                 temporary_path.unlink(missing_ok=True)
 
+        stored = path.read_bytes()
+        actual = hashlib.sha256(stored).hexdigest()
+        if actual != digest:
+            raise ValueError(
+                f"artifact content hash mismatch for {digest}; refusing false-success put"
+            )
+
         return Artifact(
             id=digest,
             type=type_,
@@ -97,6 +104,10 @@ class ArtifactStore:
             id=artifact.id,
             location=artifact.content_ref,
             hash=digest,
+            type=artifact.type,
+            created_by=artifact.created_by,
+            provenance=artifact.provenance,
+            contamination_flags=list(artifact.contamination_flags),
         )
 
     def get(self, ref: ArtifactRef) -> bytes:

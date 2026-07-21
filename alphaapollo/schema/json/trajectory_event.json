@@ -2,7 +2,27 @@
   "$defs": {
     "ArtifactRef": {
       "additionalProperties": false,
+      "description": "One durable occurrence of content-addressed artifact data.\n\nThe hash identifies the immutable bytes. The remaining fields describe this\noccurrence so provenance and contamination labels are not lost when an\n``Artifact`` is reduced to a reference inside a trajectory event.",
       "properties": {
+        "contamination_flags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Contamination Flags",
+          "type": "array"
+        },
+        "created_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created By"
+        },
         "hash": {
           "anyOf": [
             {
@@ -30,6 +50,29 @@
           ],
           "default": null,
           "title": "Location"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProvenanceRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Type"
         },
         "version": {
           "anyOf": [

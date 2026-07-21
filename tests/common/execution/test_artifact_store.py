@@ -25,7 +25,12 @@ def test_put_ref_get_round_trip_is_content_addressed(tmp_path: Path) -> None:
     assert artifact.contamination_flags == ["a", "b"]
     assert artifact.content_ref == f"{digest[:2]}/{digest}"
     assert (store.root / artifact.content_ref).is_file()
-    assert store.get(store.ref(artifact)) == b"proof"
+    ref = store.ref(artifact)
+    assert ref.type == "witness"
+    assert ref.created_by == "verifier"
+    assert ref.provenance == ProvenanceRef(id="run-1")
+    assert ref.contamination_flags == ["a", "b"]
+    assert store.get(ref) == b"proof"
 
 
 def test_put_is_write_once_and_get_detects_tampering(tmp_path: Path) -> None:
@@ -34,10 +39,9 @@ def test_put_is_write_once_and_get_detects_tampering(tmp_path: Path) -> None:
     path = store.root / (artifact.content_ref or "")
     path.write_bytes(b"tampered")
 
-    second = store.put(b"original", type_="output", created_by="tool")
+    with pytest.raises(ValueError, match="refusing false-success put"):
+        store.put(b"original", type_="output", created_by="tool")
 
-    assert second.id == artifact.id
-    assert path.read_bytes() == b"tampered"
     with pytest.raises(ValueError, match="hash mismatch"):
         store.get(store.ref(artifact))
 

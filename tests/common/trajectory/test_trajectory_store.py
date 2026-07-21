@@ -182,6 +182,26 @@ def test_blob_reference_recovers_exact_large_payload(tmp_path: Path) -> None:
     assert store.get_blob(stored.artifact_refs[0]) == b"long completion"
 
 
+def test_contaminated_artifact_reference_is_excluded_from_clean_query(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    ref = store.put_blob(
+        b"seen benchmark output",
+        type_="model-response",
+        created_by="generation",
+        contamination_flags=["benchmark_seen"],
+    )
+    store.append(
+        _event(
+            "contaminated-ref",
+            TrajectoryEventType.HYPOTHESIS_CREATED,
+            payload={"training_eligibility": True},
+        ).model_copy(update={"artifact_refs": [ref]})
+    )
+
+    assert ref.contamination_flags == ["benchmark_seen"]
+    assert store.export(TrajectoryQuery(exclude_contaminated=True)) == []
+
+
 def test_malformed_line_names_its_line_number(tmp_path: Path) -> None:
     store = _store(tmp_path)
     store.append(_event("ok", TrajectoryEventType.PROBLEM_UNDERSTOOD))
