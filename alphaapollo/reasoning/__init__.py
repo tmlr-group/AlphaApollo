@@ -17,15 +17,27 @@ from alphaapollo.reasoning.telemetry import (
     TelemetrySink,
     to_cost_delta,
 )
-from alphaapollo.reasoning.verifier import SingleAgentVerifier
+from alphaapollo.reasoning.verifier import (
+    AgentVerifier,
+    DeterministicCheck,
+    DeterministicVerifier,
+    MajorityVerifier,
+    SingleAgentVerifier,
+    VerifierRunOutcome,
+    aggregate_verifier_judgments,
+)
 from alphaapollo.reasoning.workflow import ReasoningWorkflow
 
 __all__ = [
+    "AgentVerifier",
+    "DeterministicCheck",
+    "DeterministicVerifier",
     "GenerationSolver",
     "GenerationTelemetry",
     "InMemoryTelemetrySink",
     "LoopContractError",
     "LoopResult",
+    "MajorityVerifier",
     "ProblemSession",
     "ReasoningWorkflow",
     "RunDirLayout",
@@ -35,6 +47,8 @@ __all__ = [
     "Solver",
     "TelemetrySink",
     "Verifier",
+    "VerifierRunOutcome",
+    "aggregate_verifier_judgments",
     "build_store",
     "extract_boxed_answer",
     "repair_feedback",
