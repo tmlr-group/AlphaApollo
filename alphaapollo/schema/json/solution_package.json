@@ -308,7 +308,7 @@
           "type": "object"
         },
         "false_positive_risk": {
-          "default": 0.0,
+          "default": 1.0,
           "maximum": 1.0,
           "minimum": 0.0,
           "title": "False Positive Risk",

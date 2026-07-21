@@ -23,6 +23,9 @@ from alphaapollo.schema import (
     Verdict,
     VerificationReport,
     VerifierGraphConfig,
+    VerifierLayer,
+    VerifierResult,
+    VoteSummary,
 )
 
 
@@ -123,6 +126,23 @@ def test_ground_truth_has_no_field_in_verifier_problem_view() -> None:
 def test_is_solve_requires_pass_verdict() -> None:
     with pytest.raises(ValidationError, match="is_solve=True requires verdict=PASS"):
         VerificationReport(verdict=Verdict.FAIL, is_solve=True)
+
+
+def test_verifier_result_omitted_risk_is_conservatively_nonzero() -> None:
+    result = VerifierResult(
+        verifier_id="weak",
+        layer=VerifierLayer.WEAK,
+        trust_level=1,
+        verdict=Verdict.PASS,
+        score=1.0,
+    )
+
+    assert result.false_positive_risk == 1.0
+
+
+def test_vote_summary_requires_a_complete_partition() -> None:
+    with pytest.raises(ValidationError, match="must equal"):
+        VoteSummary(n=3, n_pass=1, n_fail=1, n_inconclusive=0)
 
 
 @pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])

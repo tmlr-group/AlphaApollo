@@ -108,7 +108,7 @@
     },
     "ProblemView": {
       "additionalProperties": false,
-      "description": "Ground-truth-free problem projection visible to a verifier.",
+      "description": "Ground-truth-free problem projection visible to Solver and Verifier.",
       "properties": {
         "constraints": {
           "items": {

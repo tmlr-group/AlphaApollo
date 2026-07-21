@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -57,7 +58,17 @@ def _imports(path: Path, *, package_root: Path = _PACKAGE_ROOT) -> list[str]:
                 and isinstance(node.args[0], ast.Constant)
                 and isinstance(node.args[0].value, str)
             ):
-                names.append(node.args[0].value)
+                dynamic_name = node.args[0].value
+                if dynamic_name.startswith("."):
+                    package_name = None
+                    if len(node.args) > 1 and isinstance(node.args[1], ast.Constant):
+                        package_name = node.args[1].value
+                    for keyword in node.keywords:
+                        if keyword.arg == "package" and isinstance(keyword.value, ast.Constant):
+                            package_name = keyword.value.value
+                    if isinstance(package_name, str):
+                        dynamic_name = importlib.util.resolve_name(dynamic_name, package_name)
+                names.append(dynamic_name)
     return names
 
 
@@ -101,6 +112,7 @@ def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Pa
                 "from ..reasoning import verifier",
                 "import importlib",
                 'importlib.import_module("alphaapollo.learning.adapters")',
+                'importlib.import_module(".adapters", package="alphaapollo.learning")',
                 '__import__("alphaapollo.evolving.memory")',
             ]
         ),

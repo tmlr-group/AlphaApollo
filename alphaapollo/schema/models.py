@@ -140,7 +140,7 @@ class ProblemSpec(BaseModel):
 
 
 class ProblemView(BaseModel):
-    """Ground-truth-free problem projection visible to a verifier."""
+    """Ground-truth-free problem projection visible to Solver and Verifier."""
 
     model_config = _STRICT
 
@@ -205,7 +205,8 @@ class VerifierResult(BaseModel):
     score: float
     witness: ArtifactRef | None = None
     cost: CostProgressRecord = Field(default_factory=CostProgressRecord)
-    false_positive_risk: ProbabilityFloat = 0.0
+    # Omission must never be interpreted as a zero-risk certification claim.
+    false_positive_risk: ProbabilityFloat = 1.0
     details: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("score")
@@ -239,8 +240,8 @@ class VoteSummary(BaseModel):
 
     @model_validator(mode="after")
     def _counts_fit_total(self) -> VoteSummary:
-        if self.n_pass + self.n_fail + self.n_inconclusive > self.n:
-            raise ValueError("vote counts cannot exceed n")
+        if self.n_pass + self.n_fail + self.n_inconclusive != self.n:
+            raise ValueError("vote counts must equal n")
         return self
 
 

@@ -26,7 +26,7 @@
 | A-05 import gate bypass | **FIXED** | parser covers absolute, alias, relative and literal dynamic imports; CI covers `main` and integration base | branch protection is I-06 |
 | A-06 provenance not reproducible | **FIXED** | repository URLs, full commits and exact source paths are pinned | each owner PR must repeat its exact source files |
 | A-07 verl boundary contradiction | **FIXED** | `.gitmodules` and pinned `third_party/verl@74cebc5...` restored | future changes require separate owner-approved dependency PR |
-| A-08.1 contradictory solve | **FIXED** | `is_solve=True` requires `verdict=PASS`; regression test corrected | none |
+| A-08.1 contradictory solve | **FIXED** | `is_solve=True` requires `verdict=PASS`; omitted verifier FP risk defaults conservatively to `1.0`; vote counts must fully partition `n` | none |
 | A-08.2 GT-bearing ProblemView | **FIXED** | `ProblemView.success_criteria` removed; Solver/Verifier consume only `ProblemView`; Workflow projects from `ProblemSpec` | owner implementations must not create private GT channels |
 | A-08.3 JSON truth mutation | **FIXED** | persistent `Any` fields recursively accept only exact JSON values; NaN/Inf, tuples, sets, objects and non-string keys fail before persistence | every additive persistent `Any`/float field must reuse the same validator |
 | A-08.4 crash-tail recovery | **FIXED** | complete unterminated JSON is newline-terminated; incomplete JSON alone is truncated; complete unsupported records fail loudly | none |
