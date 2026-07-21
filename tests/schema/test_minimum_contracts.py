@@ -133,6 +133,32 @@ def test_persistent_float_contracts_reject_non_finite_values(value: float) -> No
         VerifierGraphConfig(weights={"judge": value})
 
 
+@pytest.mark.parametrize(
+    "unsafe",
+    [float("nan"), float("inf"), ("tuple",), {"not-json"}, object()],
+)
+def test_persistent_any_fields_reject_values_json_would_mutate(unsafe: object) -> None:
+    with pytest.raises(ValidationError, match="JSON|finite"):
+        VerificationReport(verdict=Verdict.FAIL, details={"unsafe": unsafe})
+    with pytest.raises(ValidationError, match="JSON|finite"):
+        TrajectoryEvent(
+            type=TrajectoryEventType.EVIDENCE_ADDED,
+            event_id="unsafe",
+            session_id="session",
+            timestamp=datetime.now(timezone.utc),
+            payload={"unsafe": unsafe},
+        )
+
+
+def test_persistent_any_fields_round_trip_without_truth_changes() -> None:
+    report = VerificationReport(
+        verdict=Verdict.FAIL,
+        details={"nested": [None, True, "x", 7, 0.5, {"key": "value"}]},
+    )
+
+    assert VerificationReport.model_validate_json(report.model_dump_json()) == report
+
+
 def test_trajectory_reader_accepts_additive_fields_and_missing_provenance() -> None:
     raw = {
         "type": "ProblemUnderstood",

@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from alphaapollo.schema.json_value import require_json_value
 from alphaapollo.schema.refs import ArtifactRef
 from alphaapollo.schema.version import SCHEMA_VERSION
 
@@ -113,6 +114,15 @@ class InferenceCaptureRecord(BaseModel):
 
     @model_validator(mode="after")
     def _dispositions_are_unique(self) -> InferenceCaptureRecord:
+        for field_name in (
+            "request",
+            "response",
+            "input_meta_info",
+            "meta_info",
+            "backend_metadata",
+            "raw_backend",
+        ):
+            require_json_value(getattr(self, field_name), path=f"$.{field_name}")
         fields = [item.field for item in self.dispositions]
         if len(fields) != len(set(fields)):
             raise ValueError("capture dispositions must contain each field exactly once")

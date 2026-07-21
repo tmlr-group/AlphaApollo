@@ -27,6 +27,7 @@ from alphaapollo.schema.enums import (
     VerifierComposition,
     VerifierLayer,
 )
+from alphaapollo.schema.json_value import require_json_value
 from alphaapollo.schema.refs import ArtifactRef, ProvenanceRef, TrajectoryRef
 from alphaapollo.schema.version import SCHEMA_VERSION
 
@@ -104,6 +105,11 @@ class Budget(BaseModel):
             raise ValueError("budget caps must be finite")
         return value
 
+    @field_validator("per_branch_caps")
+    @classmethod
+    def _json_caps(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return require_json_value(value, path="$.per_branch_caps")
+
 
 class VerifierGraphConfig(BaseModel):
     model_config = _STRICT
@@ -171,6 +177,11 @@ class ToolCallRecord(BaseModel):
     artifacts: list[ArtifactRef] = Field(default_factory=list)
     cost: CostProgressRecord = Field(default_factory=CostProgressRecord)
 
+    @field_validator("args", "sandbox", "fs_diff")
+    @classmethod
+    def _json_execution_fields(cls, value: Any) -> Any:
+        return require_json_value(value)
+
 
 class Artifact(BaseModel):
     model_config = _STRICT
@@ -203,6 +214,11 @@ class VerifierResult(BaseModel):
         if not math.isfinite(value):
             raise ValueError("score must be finite")
         return value
+
+    @field_validator("details")
+    @classmethod
+    def _json_details(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return require_json_value(value, path="$.details")
 
 
 class RepairableFailure(BaseModel):
@@ -243,6 +259,7 @@ class VerificationReport(BaseModel):
 
     @model_validator(mode="after")
     def _solve_requires_pass(self) -> VerificationReport:
+        require_json_value(self.details, path="$.details")
         if self.is_solve and self.verdict is not Verdict.PASS:
             raise ValueError("is_solve=True requires verdict=PASS")
         return self
@@ -264,6 +281,12 @@ class TrajectoryEvent(BaseModel):
     schema_version: str = SCHEMA_VERSION
     sequence: int | None = Field(default=None, ge=0)
     artifact_refs: list[ArtifactRef] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _persistent_values_are_json_exact(self) -> TrajectoryEvent:
+        require_json_value(self.payload, path="$.payload")
+        require_json_value(self.model_extra or {}, path="$.extra")
+        return self
 
 
 class SolutionPackage(BaseModel):
