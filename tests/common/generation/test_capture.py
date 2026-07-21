@@ -18,6 +18,7 @@ from alphaapollo.common.generation.types import (
     GenerationCandidate,
     GenerationRequest,
     GenerationResponse,
+    SamplingOptions,
 )
 from alphaapollo.learning.adapters import DataProtoAdapter, DataProtoRestoreError
 from alphaapollo.schema import CapturePolicy, CapturePreset, CaptureStatus
@@ -418,6 +419,7 @@ def test_typed_generation_records_are_normalized(tmp_path) -> None:
             request=GenerationRequest(
                 model="m",
                 messages=[{"role": "user", "content": "q"}],
+                sampling=SamplingOptions(temperature=0.0, max_tokens=16),
                 provider_options={"chat_template_kwargs": {"enable_thinking": True}},
             ),
             response=GenerationResponse(candidates=(GenerationCandidate(content="a"),)),

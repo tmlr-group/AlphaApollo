@@ -64,11 +64,6 @@ class OpenAICompatibleBackend:
             timeout=timeout,
         )
 
-    @property
-    def client(self) -> Any:
-        """Expose the client for owner adapters that need provider-specific APIs."""
-        return self._client
-
     def generate(self, request: GenerationRequest) -> GenerationResponse:
         conflicts = _STANDARD_REQUEST_KEYS.intersection(request.provider_options)
         if conflicts:

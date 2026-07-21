@@ -51,6 +51,15 @@ def _backend(completions: _Completions) -> OpenAICompatibleBackend:
     )
 
 
+def _request(**kwargs) -> GenerationRequest:
+    return GenerationRequest(
+        model="m",
+        messages=[{"role": "user", "content": "x"}],
+        sampling=SamplingOptions(temperature=0.0, max_tokens=16),
+        **kwargs,
+    )
+
+
 def test_backend_passes_transport_defaults_to_client_factory() -> None:
     captured: dict = {}
 
@@ -110,25 +119,21 @@ def test_backend_satisfies_protocol_and_preserves_request_shape() -> None:
 )
 def test_malformed_responses_fail_loud(response: object, message: str) -> None:
     backend = _backend(_Completions(response))
-    request = GenerationRequest(model="m", messages=[{"role": "user", "content": "x"}])
+    request = _request()
     with pytest.raises(GenerationError, match=message):
         backend.generate(request)
 
 
 def test_provider_options_cannot_override_standard_fields() -> None:
     backend = _backend(_Completions(_response()))
-    request = GenerationRequest(
-        model="m",
-        messages=[{"role": "user", "content": "x"}],
-        provider_options={"model": "different"},
-    )
+    request = _request(provider_options={"model": "different"})
     with pytest.raises(GenerationError, match="cannot override"):
         backend.generate(request)
 
 
 def test_empty_or_length_limited_content_is_preserved_for_owner_policy() -> None:
     backend = _backend(_Completions(_response(content="  ", finish_reason="length")))
-    request = GenerationRequest(model="m", messages=[{"role": "user", "content": "x"}])
+    request = _request()
     candidate = backend.generate(request).first
     assert candidate.content == ""
     assert candidate.finish_reason == "length"
@@ -136,7 +141,7 @@ def test_empty_or_length_limited_content_is_preserved_for_owner_policy() -> None
 
 def test_reasoning_only_response_normalizes_missing_content_to_empty_text() -> None:
     backend = _backend(_Completions(_response(content=None, reasoning="  internal proof  ")))
-    request = GenerationRequest(model="m", messages=[{"role": "user", "content": "x"}])
+    request = _request()
 
     candidate = backend.generate(request).first
 
@@ -146,14 +151,14 @@ def test_reasoning_only_response_normalizes_missing_content_to_empty_text() -> N
 
 def test_backend_preserves_provider_errors() -> None:
     backend = _backend(_Completions(error=RuntimeError("contains-secret")))
-    request = GenerationRequest(model="m", messages=[{"role": "user", "content": "x"}])
+    request = _request()
     with pytest.raises(RuntimeError, match="contains-secret"):
         backend.generate(request)
 
 
 @pytest.mark.parametrize(
     "options",
-    [SamplingOptions(max_tokens=1, n=1)],
+    [SamplingOptions(temperature=0.0, max_tokens=1, n=1)],
 )
 def test_sampling_options_accept_positive_limits(options: SamplingOptions) -> None:
     assert options.max_tokens == 1
@@ -161,8 +166,19 @@ def test_sampling_options_accept_positive_limits(options: SamplingOptions) -> No
 
 @pytest.mark.parametrize(
     "kwargs",
-    [{"max_tokens": 0}, {"n": 0}],
+    [
+        {"temperature": 0.0, "max_tokens": 0},
+        {"temperature": 0.0, "max_tokens": 1, "n": 0},
+    ],
 )
 def test_sampling_options_reject_non_positive_limits(kwargs: dict) -> None:
     with pytest.raises(ValueError):
         SamplingOptions(**kwargs)
+
+
+def test_generation_request_requires_owner_selected_sampling_policy() -> None:
+    with pytest.raises(TypeError, match="sampling"):
+        GenerationRequest(  # type: ignore[call-arg]
+            model="m",
+            messages=[{"role": "user", "content": "x"}],
+        )

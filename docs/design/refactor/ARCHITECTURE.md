@@ -147,6 +147,12 @@ ArtifactStore.put/get/ref(...)
 Reasoning should consume these seams through injection rather than instantiate
 providers or storage paths internally.
 
+Generation retry count and network timeout are overrideable transport defaults
+on `OpenAICompatibleBackend`. Sampling temperature, token limit and sample count
+are owner policy and must be supplied explicitly in every `GenerationRequest`;
+Common has no public provider-client escape hatch that bypasses
+`GenerationBackend.generate`.
+
 The first slice freezes synchronous structural protocols only:
 
 ```text

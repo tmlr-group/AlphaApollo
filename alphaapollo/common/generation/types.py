@@ -20,6 +20,7 @@ them to persistent cross-version contracts requires schema-owner review.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,15 +28,21 @@ from typing import Any
 
 @dataclass(frozen=True)
 class SamplingOptions:
-    """Small provider-neutral sampling surface used by current callers."""
+    """Small provider-neutral sampling surface selected by the owning caller."""
 
-    temperature: float = 0.0
-    max_tokens: int = 4096
+    temperature: float
+    max_tokens: int
     n: int = 1
 
     def __post_init__(self) -> None:
+        if not isinstance(self.temperature, (int, float)) or not math.isfinite(self.temperature):
+            raise ValueError("temperature must be finite")
+        if isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int):
+            raise TypeError("max_tokens must be an int")
         if self.max_tokens <= 0:
             raise ValueError("max_tokens must be positive")
+        if isinstance(self.n, bool) or not isinstance(self.n, int):
+            raise TypeError("n must be an int")
         if self.n <= 0:
             raise ValueError("n must be positive")
 
@@ -50,7 +57,7 @@ class GenerationRequest:
 
     model: str
     messages: Sequence[Mapping[str, Any]]
-    sampling: SamplingOptions = field(default_factory=SamplingOptions)
+    sampling: SamplingOptions
     provider_options: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
