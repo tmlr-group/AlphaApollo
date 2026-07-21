@@ -6,6 +6,9 @@
 >
 > This file distinguishes implemented fixes from decisions that require named
 > owner/reviewer approval. A proposed decision is not described as frozen.
+>
+> Scope: Group 0 / PR #134 only. Group 1 implementation and PR #125 are owned
+> and reviewed separately.
 
 ## Status vocabulary
 
@@ -19,7 +22,7 @@
 
 | ID | Status | Disposition / evidence | Remaining approval or gate |
 |---|---|---|---|
-| A-01 boundary decisions | **PROPOSED** | sync `Solver`/`Verifier` seam, structured feedback channel, no universal registry, policy-free Common rule documented | Weikai review; Chentao sign-off; affected Tool/Sandbox/Learning/Evolving owners co-sign their rows |
+| A-01 boundary decisions | **PROPOSED** | sync `Solver`/`Verifier` seam, structured feedback channel, no universal registry, policy-free Common rule documented | Weikai review; affected Tool/Sandbox/Learning/Evolving owners co-sign their rows |
 | A-02 minimum protocols missing | **FIXED** | `reasoning/protocols.py`, `common/execution/protocols.py`, structural contract tests | concrete implementations stay in owner PRs |
 | A-03 Common captured Learning policy | **FIXED / PROPOSED** | Schema/Common no longer exports a v2 rollout field profile; `DataProtoAdapter` owns required fields and keeps `rollout_log_probs` optional in its core profile | Xiao/Learning owner co-sign and real consumer test |
 | A-04 Schema replacement called refactor | **FIXED** | `MERGE-GUIDE.md` now contains Phase 03–05 disposition matrix and states this is reduction/replacement | owners provide adapters for any retired symbol still consumed |
@@ -41,32 +44,25 @@
 | I-01 trajectory concurrency | **FIXED** | in-process mutex serializes append; inherited post-fork writer fails loudly | async writer actor remains optional scaling work |
 | I-02 privacy/retention/encryption | **FIXED / PROPOSED** | new/reopened JSONL and artifact blobs are forced to `0600`; artifact directories use `0700`; deployment operator must record encryption/retention before real sensitive data | deployment/security owner approval |
 | I-03 multiple readers/ref/query semantics | **DEFERRED** | first thin slice uses one synchronous store; strict `training_eligibility is True` fixed | define read-only reader and cross-run namespace before concurrent/multi-process readers |
-| I-04 Learning capture validation | **PARTIAL / OWNER PR** | unit tests plus an actual pinned `verl.protocol.DataProto` CPU B=2→B×n=4 round-trip pass with `[0,0,1,1]` mapping; see `PR-STACK-HANDOFF.md` | Learning owner runs real vLLM/SGLang multi-turn `n>1` and signs token semantics/dtype/shape/masking/backend row order |
+| I-04 Learning capture validation | **PARTIAL / OWNER PR** | unit tests plus an actual pinned `verl.protocol.DataProto` CPU B=2→B×n=4 round-trip pass with `[0,0,1,1]` mapping | Learning owner runs real vLLM/SGLang multi-turn `n>1` and signs token semantics/dtype/shape/masking/backend row order before declaring that profile final |
 | I-05 tools/sandbox/workspace implementation | **OWNER PR** | Group 0 supplies runtime Protocol only | #102/#108 owners define lifecycle, isolation, registry and security implementation |
 | I-06 required checks/protection | **ADMIN** | workflow filters cover `main` and `refactor/architecture-vnext`; source checks pass | repo admin configures Python 3.10/3.13, wheel, schema and boundary checks as required |
 | I-07 Generation defaults | **FIXED** | retry/timeout documented as overrideable transport defaults; sampling is mandatory owner input; public provider-client bypass removed | first real consumer confirms provider options |
-| I-08 thin slice | **FIXED locally, review pending** | `ready/reasoning-single-branch-loop` contains CPU propose→fail→revise→certified PASS→SolutionPackage with ordered GT-free trajectory/artifacts | Jinbo/Shiyang/Chentao review; optional live model evidence after CPU merge |
+| I-08 Reasoning thin slice | **OWNER PR / NOT A #134 GATE** | Group 1 owns the propose→evaluate→revise implementation and evidence | review in the Group 1 branch/PR; do not mix its implementation into Group 0 |
 
-## PR #125 / Group 1 findings
+## Accepted cutover decision (2026-07-21)
 
-| Finding | Status | Disposition |
-|---|---|---|
-| Basic verifier mixed with aggregation | **FIXED locally** | `ready/reasoning-basic-verifier` retains the bounded SingleAgent seam; aggregation and loop are two successive branches |
-| ambiguous output prompt | **FIXED** | prompt requires exactly one selected verdict tag and one feedback tag |
-| duplicate Verifier contract | **FIXED** | implementation imports canonical `reasoning.protocols.Verifier` |
-| GT visible on submission object | **FIXED** | shared `ProblemView` contains no success criteria |
-| feedback has multiple interpretations | **FIXED** | revise reads only deduplicated `failures[].message` through `repair_feedback` |
-| early stop can choose wrong winner | **FIXED** | early stop waits for an irreversible configured majority |
-| per-call context mutates verifier | **FIXED** | override is local to one `verify` call |
-| losing evidence can certify winning PASS | **FIXED** | trust/witness/risk are selected only from outcomes supporting the winning verdict |
-| unspecified FP risk certifies | **FIXED** | certification requires witnessed PASS evidence with explicit `false_positive_risk == 0.0` |
-| verifier calls double counted | **FIXED** | outcome costs are summed once and minimum executed-call count is enforced |
-| empty cache allowlist enables defaults | **FIXED** | empty `frozenset()` now disables all caching |
-| stateful tool result cached without snapshot | **FIXED** | missing snapshot disables caching; keys reject non-exact JSON; cached values are deep-copy isolated |
-| permissive mapping coercion changes truth | **FIXED** | `passed`, trust, risk, witness and cost mappings use strict validated types |
-| custom details overwrite audit facts | **FIXED** | canonical feedback/risk/witness fields win over implementation details |
-| witness ref exists but bytes are missing/corrupt | **FIXED** | thin-slice composition resolves and hashes certifying witnesses before packaging |
-| clean max-round termination resembles a crash | **FIXED** | final non-solve verifier event carries `terminal=true` and `termination_reason=max_rounds` |
+Chentao recorded that the proposed Schema is acceptable as an initial baseline
+and may be refined when concrete requirements emerge. He also confirmed that no
+downstream consumer currently depends on `main`, so `main` need not remain
+continuously runnable during this stage. Therefore PR #134 is a coordinated
+clean-foundation cutover, not an integration branch that must wait for the
+Group 1 thin slice. It may merge after the PR #134 reviewer comments are
+addressed and the updated commit receives review.
+
+This decision resolves the earlier cutover-order objection. It does not turn
+the initial Schema into a final frozen training profile: live backend semantics
+remain owned by Learning and should be refined additively through review.
 
 ## Formal freeze checklist
 
@@ -74,10 +70,9 @@ Source-code remediation is not equivalent to formal freeze. The following
 external actions remain mandatory:
 
 - [ ] Weikai reviews Common/registry/tool↔sandbox boundaries.
-- [ ] Chentao signs M0 decisions and canonical sync seam.
+- [x] Chentao accepts the initial Schema baseline and clean-foundation cutover.
 - [ ] Learning owner co-signs capture/DataProto profile and supplies real consumer evidence.
 - [ ] Tool/Sandbox owners co-sign ExecutionContext/ToolRequest/ToolResponse seam.
 - [ ] Evolving owner co-signs environment/memory placement.
 - [ ] Repository administrator enables required branch checks.
-- [ ] PR #125 is split/rebased and receives human approval.
-- [ ] Thin-slice trajectory evidence is reviewed before broad migration is announced.
+- [ ] PR #134 receives review on the updated remediation commit.

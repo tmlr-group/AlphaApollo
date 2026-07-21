@@ -17,10 +17,12 @@ Group 0 does **not** rebase, cherry-pick, split, or port another group's branch.
 Each roadmap owner chooses how to move its implementation and remains
 responsible for behavior, compatibility, tests, and review evidence.
 
-The clean branch is not a usable PR base until Group 0 publishes it, links the
-published branch and foundation commit from #100, and confirms its CI. Until
-then, owners continue their existing roadmap work; this guide does not ask them
-to change branches early.
+PR #134 is the clean-foundation cutover selected on 2026-07-21. No downstream
+consumer currently depends on `main`, and `main` need not remain continuously
+runnable during this stage. After Group 0 publishes the reviewed remediation
+commit, links it from #100/#134, and confirms CI, the foundation may merge to
+`main`; owners then target that canonical commit. Until then, owners continue
+their existing roadmap work and should not change bases early.
 
 There are no prescribed branch names such as `integrate/reasoning` or
 `migrate/learning`. The roadmap issue is the source of truth for owner, source
@@ -351,7 +353,7 @@ source paths; phrases such as "from Phase 03–05" are insufficient.
 | Source | Repository | Full commit | Use |
 |---|---|---|---|
 | v3 Phase 03–05 | `https://github.com/tmlr-group/AlphaApollo` | `5fe306d062fbeb00ec9bb928710244fe4c4b97f2` | capability behavior and old package/schema inventory |
-| clean architecture base | `https://github.com/tmlr-group/AlphaApollo` | `a3567d83fbd74c7cd994babf745552a1e361229c` | Git parent of the clean integration branch |
+| clean architecture base | `https://github.com/tmlr-group/AlphaApollo` | `a3567d83fbd74c7cd994babf745552a1e361229c` | Git parent of the clean-foundation branch |
 | v2 runtime/environment reference | `https://github.com/tmlr-group/AlphaApollo-v2-dev` | `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d` | DataProto and environment contracts |
 | pinned upstream verl | `https://github.com/verl-project/verl` | `74cebc50d424d91a0de967291cf070907c05a47b` | read-only `third_party/verl` gitlink |
 
@@ -425,7 +427,8 @@ Every PR description must state:
 - unit, regression, E2E, and applicable GPU commands/results;
 - unresolved OPEN/deferred decisions.
 
-The PR base is the published clean integration branch. Before opening it, the
+The PR base is the published clean foundation (`main` after PR #134 merges).
+Before opening it, the
 owner must inspect the complete base-to-head diff and remove unrelated legacy
 paths. A direct PR from an old roadmap branch is acceptable only if it already
 passes these same gates; changing the PR base alone does not waive them.
@@ -435,7 +438,7 @@ passes these same gates; changing the PR base alone does not waive them.
 Recommended order:
 
 ```text
-review/freeze foundation boundaries
+review and merge the initial foundation baseline
         ↓
 owners submit bounded capability PRs independently
         ↓
@@ -464,7 +467,7 @@ Before merge, confirm:
 - [ ] target path and semantic owner are approved;
 - [ ] PR links its roadmap issue with `Refs #NNN` or the issue's approved close
       wording and names the pinned source branch/commit;
-- [ ] PR is based on the published clean integration target;
+- [ ] PR is based on the published clean foundation target;
 - [ ] the complete base-to-head diff contains only the declared capability,
       target paths, tests, and relevant owner design/evidence documents;
 - [ ] no intentionally absent legacy path such as `alphaapollo/core/`,
