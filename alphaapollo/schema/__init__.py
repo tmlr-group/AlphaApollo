@@ -8,7 +8,6 @@ from alphaapollo.schema.enums import (
     VerifierLayer,
 )
 from alphaapollo.schema.inference import (
-    V2_ROLLOUT_TENSOR_FIELDS,
     ArrayArtifact,
     CaptureDisposition,
     CapturePolicy,
@@ -53,7 +52,6 @@ __all__ = [
     "CapturePreset",
     "CaptureStatus",
     "InferenceCaptureRecord",
-    "V2_ROLLOUT_TENSOR_FIELDS",
     "Artifact",
     "ArtifactRef",
     "Budget",

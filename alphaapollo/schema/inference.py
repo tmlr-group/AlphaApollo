@@ -19,16 +19,6 @@ from alphaapollo.schema.version import SCHEMA_VERSION
 
 _STRICT = ConfigDict(extra="forbid", validate_assignment=True)
 _STRICT_FROZEN = ConfigDict(extra="forbid", validate_assignment=True, frozen=True)
-V2_ROLLOUT_TENSOR_FIELDS = frozenset(
-    {
-        "prompts",
-        "responses",
-        "input_ids",
-        "rollout_log_probs",
-        "attention_mask",
-        "position_ids",
-    }
-)
 
 
 class CapturePreset(str, Enum):
@@ -143,5 +133,4 @@ __all__ = [
     "CapturePreset",
     "CaptureStatus",
     "InferenceCaptureRecord",
-    "V2_ROLLOUT_TENSOR_FIELDS",
 ]

@@ -169,6 +169,7 @@ def test_sampling_options_accept_positive_limits(options: SamplingOptions) -> No
     [
         {"temperature": 0.0, "max_tokens": 0},
         {"temperature": 0.0, "max_tokens": 1, "n": 0},
+        {"temperature": True, "max_tokens": 1},
     ],
 )
 def test_sampling_options_reject_non_positive_limits(kwargs: dict) -> None:

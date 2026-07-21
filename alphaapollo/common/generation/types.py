@@ -35,7 +35,11 @@ class SamplingOptions:
     n: int = 1
 
     def __post_init__(self) -> None:
-        if not isinstance(self.temperature, (int, float)) or not math.isfinite(self.temperature):
+        if (
+            isinstance(self.temperature, bool)
+            or not isinstance(self.temperature, (int, float))
+            or not math.isfinite(self.temperature)
+        ):
             raise ValueError("temperature must be finite")
         if isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int):
             raise TypeError("max_tokens must be an int")

@@ -21,7 +21,7 @@
 |---|---|---|---|
 | A-01 boundary decisions | **PROPOSED** | sync `Solver`/`Verifier` seam, structured feedback channel, no universal registry, policy-free Common rule documented | Weikai review; Chentao sign-off; affected Tool/Sandbox/Learning/Evolving owners co-sign their rows |
 | A-02 minimum protocols missing | **FIXED** | `reasoning/protocols.py`, `common/execution/protocols.py`, structural contract tests | concrete implementations stay in owner PRs |
-| A-03 Common captured Learning policy | **FIXED / PROPOSED** | durable record no longer globally requires rollout fields; `DataProtoAdapter` owns required-field profile; `rollout_log_probs` optional in core profile | Xiao/Learning owner co-sign and real consumer test |
+| A-03 Common captured Learning policy | **FIXED / PROPOSED** | Schema/Common no longer exports a v2 rollout field profile; `DataProtoAdapter` owns required fields and keeps `rollout_log_probs` optional in its core profile | Xiao/Learning owner co-sign and real consumer test |
 | A-04 Schema replacement called refactor | **FIXED** | `MERGE-GUIDE.md` now contains Phase 03–05 disposition matrix and states this is reduction/replacement | owners provide adapters for any retired symbol still consumed |
 | A-05 import gate bypass | **FIXED** | parser covers absolute, alias, relative and literal dynamic imports; CI covers `main` and integration base | branch protection is I-06 |
 | A-06 provenance not reproducible | **FIXED** | repository URLs, full commits and exact source paths are pinned | each owner PR must repeat its exact source files |
