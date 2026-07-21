@@ -14,14 +14,50 @@ _PRODUCTS = ("reasoning", "learning", "evolving")
 _PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
 
 
-def _imports(path: Path) -> list[str]:
+def _module_package(path: Path, package_root: Path) -> str:
+    relative = path.relative_to(package_root).with_suffix("")
+    parts = [package_root.name, *relative.parts]
+    if parts[-1] == "__init__":
+        parts.pop()
+    else:
+        parts.pop()
+    return ".".join(parts)
+
+
+def _imports(path: Path, *, package_root: Path = _PACKAGE_ROOT) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.extend(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            names.append(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                package = _module_package(path, package_root).split(".")
+                keep = len(package) - (node.level - 1)
+                base_parts = package[:keep]
+                if node.module:
+                    base_parts.extend(node.module.split("."))
+                base = ".".join(base_parts)
+            else:
+                base = node.module or ""
+            if base:
+                names.append(base)
+                names.extend(f"{base}.{alias.name}" for alias in node.names if alias.name != "*")
+        elif isinstance(node, ast.Call):
+            function = node.func
+            is_dynamic_import = (
+                isinstance(function, ast.Name)
+                and function.id == "__import__"
+                or isinstance(function, ast.Attribute)
+                and function.attr == "import_module"
+            )
+            if (
+                is_dynamic_import
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                names.append(node.args[0].value)
     return names
 
 
@@ -51,6 +87,34 @@ def test_target_packages_are_real_and_importable() -> None:
 
 def test_common_has_no_product_line_imports() -> None:
     assert _find_violations(_COMMON_ROOT, _PRODUCT_PREFIXES) == []
+
+
+def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Path) -> None:
+    root = tmp_path / "alphaapollo"
+    source = root / "common" / "probe.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "\n".join(
+            [
+                "from alphaapollo import learning as le",
+                "from .. import evolving",
+                "from ..reasoning import verifier",
+                "import importlib",
+                'importlib.import_module("alphaapollo.learning.adapters")',
+                '__import__("alphaapollo.evolving.memory")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    imports = set(_imports(source, package_root=root))
+
+    assert "alphaapollo.learning" in imports
+    assert "alphaapollo.evolving" in imports
+    assert "alphaapollo.reasoning" in imports
+    assert "alphaapollo.reasoning.verifier" in imports
+    assert "alphaapollo.learning.adapters" in imports
+    assert "alphaapollo.evolving.memory" in imports
 
 
 def test_schema_has_no_common_product_or_runtime_imports() -> None:

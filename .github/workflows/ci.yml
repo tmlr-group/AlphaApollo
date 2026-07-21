@@ -2,9 +2,9 @@ name: Architecture foundation
 
 on:
   push:
-    branches: [refactor/architecture-vnext]
+    branches: [main, refactor/architecture-vnext]
   pull_request:
-    branches: [refactor/architecture-vnext]
+    branches: [main, refactor/architecture-vnext]
 
 permissions:
   contents: read
