@@ -66,6 +66,8 @@ class TrajectoryStore:
         self._cache_events: tuple[TrajectoryEvent, ...] = ()
         try:
             existing = self._read_unfiltered(repair_trailing=True)
+            if self._jsonl_path.exists():
+                self._jsonl_path.chmod(0o600)
             self._resync(existing)
         except Exception:
             self.close()
@@ -350,7 +352,9 @@ class TrajectoryStore:
     def audit_summary(self) -> dict[str, Any]:
         """Small store-level summary; never substitutes for the event log."""
 
-        events = self._read_unfiltered()
+        with self._mutex:
+            self._ensure_owner_process()
+            events = self._read_unfiltered()
         return {
             "trajectory": self.trajectory_ref().model_dump(mode="json"),
             "event_count": len(events),

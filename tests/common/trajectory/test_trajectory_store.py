@@ -76,6 +76,20 @@ def test_new_trajectory_uses_owner_only_file_permissions(tmp_path: Path) -> None
     assert store.jsonl_path.stat().st_mode & 0o777 == 0o600
 
 
+def test_existing_trajectory_permissions_are_tightened_on_open(tmp_path: Path) -> None:
+    path = tmp_path / "trajectory.jsonl"
+    first = TrajectoryStore(jsonl_path=path, artifacts=ArtifactStore(tmp_path / "artifacts"))
+    first.append(_event("one", TrajectoryEventType.PROBLEM_UNDERSTOOD))
+    first.close()
+    path.chmod(0o644)
+
+    reopened = TrajectoryStore(jsonl_path=path, artifacts=ArtifactStore(tmp_path / "artifacts"))
+    try:
+        assert path.stat().st_mode & 0o777 == 0o600
+    finally:
+        reopened.close()
+
+
 def test_second_writer_is_rejected_until_first_closes(tmp_path: Path) -> None:
     first = _store(tmp_path)
     with pytest.raises(TrajectoryStoreError, match="already has a writer"):
