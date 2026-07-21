@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -74,6 +76,45 @@ def test_second_writer_is_rejected_until_first_closes(tmp_path: Path) -> None:
     first.close()
     reopened = _store(tmp_path)
     reopened.close()
+
+
+def test_single_store_serializes_threaded_appends(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+
+    def append(index: int) -> int:
+        return store.append(_event(f"thread-{index}", TrajectoryEventType.EVIDENCE_ADDED)).sequence
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        sequences = list(pool.map(append, range(40)))
+
+    assert sorted(sequences) == list(range(40))
+    assert [event.sequence for event in store.read_events()] == list(range(40))
+
+
+def test_forked_child_cannot_reuse_inherited_writer(tmp_path: Path) -> None:
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("fork start method unavailable")
+    store = _store(tmp_path)
+    parent, child = multiprocessing.get_context("fork").Pipe(duplex=False)
+
+    def attempt_append() -> None:
+        try:
+            store.append(_event("child", TrajectoryEventType.EVIDENCE_ADDED))
+        except Exception as exc:
+            child.send((type(exc).__name__, str(exc)))
+        finally:
+            child.close()
+
+    process = multiprocessing.get_context("fork").Process(target=attempt_append)
+    process.start()
+    process.join(timeout=5)
+
+    assert process.exitcode == 0
+    assert parent.recv() == (
+        "TrajectoryStoreError",
+        "trajectory writer cannot be used after fork; create a new store in the child",
+    )
+    assert store.read_events() == []
 
 
 def test_duplicate_id_and_out_of_order_sequence_fail_loudly(tmp_path: Path) -> None:

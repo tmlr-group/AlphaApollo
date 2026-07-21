@@ -7,6 +7,7 @@ import fcntl
 import json
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,8 @@ class TrajectoryStore:
         self._jsonl_path.parent.mkdir(parents=True, exist_ok=True)
         self._artifacts = artifacts
         self._closed = False
+        self._writer_pid = os.getpid()
+        self._mutex = threading.RLock()
         self._lock_path = self._jsonl_path.with_suffix(self._jsonl_path.suffix + ".lock")
         self._lock_handle = self._lock_path.open("a+", encoding="utf-8")
         try:
@@ -86,6 +89,11 @@ class TrajectoryStore:
         self._next_sequence = len(events)
 
     def append(self, event: TrajectoryEvent) -> TrajectoryEvent:
+        with self._mutex:
+            self._ensure_owner_process()
+            return self._append_unlocked(event)
+
+    def _append_unlocked(self, event: TrajectoryEvent) -> TrajectoryEvent:
         if self._closed:
             raise TrajectoryStoreError("trajectory store is closed")
         if not isinstance(event, TrajectoryEvent):
@@ -133,13 +141,15 @@ class TrajectoryStore:
         return stored
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        try:
-            fcntl.flock(self._lock_handle.fileno(), fcntl.LOCK_UN)
-        finally:
-            self._lock_handle.close()
+        with self._mutex:
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                if os.getpid() == self._writer_pid:
+                    fcntl.flock(self._lock_handle.fileno(), fcntl.LOCK_UN)
+            finally:
+                self._lock_handle.close()
 
     def __enter__(self) -> TrajectoryStore:
         return self
@@ -157,6 +167,12 @@ class TrajectoryStore:
     def _invalidate_cache(self) -> None:
         self._cache_key = None
         self._cache_events = ()
+
+    def _ensure_owner_process(self) -> None:
+        if os.getpid() != self._writer_pid:
+            raise TrajectoryStoreError(
+                "trajectory writer cannot be used after fork; create a new store in the child"
+            )
 
     def _file_key(self) -> tuple[int, int] | None:
         if not self._jsonl_path.exists():
@@ -234,7 +250,9 @@ class TrajectoryStore:
         return [event.model_copy(deep=True) for event in events]
 
     def read_events(self, query: TrajectoryQuery | None = None) -> list[TrajectoryEvent]:
-        events = self._read_unfiltered()
+        with self._mutex:
+            self._ensure_owner_process()
+            events = self._read_unfiltered()
         if query is None:
             return events
         allowed_types = set(query.event_types)
