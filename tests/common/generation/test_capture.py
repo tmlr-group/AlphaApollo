@@ -122,6 +122,10 @@ def test_stored_capture_is_hash_bound_and_returns_fresh_deep_snapshots(tmp_path)
     assert second.tensor_batch["input_ids"].shape[0] == 2
     assert recorder.load_record(stored.manifest_ref) == second
 
+    first_ref = stored.manifest_ref
+    first_ref.contamination_flags.append("mutated")
+    assert stored.manifest_ref.contamination_flags == []
+
     wrong_ref = stored.manifest_ref.model_copy(update={"hash": "0" * 64})
     with pytest.raises(CaptureError, match="manifest hash"):
         type(stored)(second, wrong_ref)
@@ -210,6 +214,36 @@ def test_post_rollout_capture_failure_preserves_input_manifest(tmp_path) -> None
 
     assert caught.value.stage == "output_capture"
     assert recorder.load_record(caught.value.input_capture.manifest_ref).request_id == "request-2"
+
+
+def test_final_manifest_failure_preserves_both_stage_manifests(tmp_path, monkeypatch) -> None:
+    class Proto:
+        def __init__(self, batch):
+            self.batch = batch
+            self.non_tensor_batch = {}
+            self.meta_info = {}
+
+    recorder = InferenceRecorder(ArtifactStore(tmp_path))
+    original = recorder.store_record
+    calls = 0
+
+    def fail_final(record):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise OSError("disk full")
+        return original(record)
+
+    monkeypatch.setattr(recorder, "store_record", fail_final)
+    with pytest.raises(RolloutAlignmentError, match="final aligned capture") as caught:
+        recorder.run_rollout_and_capture(
+            lambda _prompts: Proto(_rollout_tensors(batch_size=1)),
+            Proto({"input_ids": np.array([[1, 2]])}),
+            model="m",
+        )
+
+    assert recorder.load_record(caught.value.input_capture.manifest_ref)
+    assert recorder.load_record(caught.value.output_capture.manifest_ref)
 
 
 def test_rollout_mapping_rejects_values_that_are_not_strict_integers(tmp_path) -> None:

@@ -116,7 +116,7 @@ class StoredInferenceCapture:
     """
 
     _record_json: bytes
-    manifest_ref: ArtifactRef
+    _manifest_ref_json: bytes
 
     def __init__(self, record: InferenceCaptureRecord, manifest_ref: ArtifactRef) -> None:
         content = _canonical_json(record.model_dump(mode="json"))
@@ -124,11 +124,19 @@ class StoredInferenceCapture:
         if manifest_ref.hash != digest:
             raise CaptureError("stored capture record does not match its manifest hash")
         object.__setattr__(self, "_record_json", content)
-        object.__setattr__(self, "manifest_ref", manifest_ref.model_copy(deep=True))
+        object.__setattr__(
+            self,
+            "_manifest_ref_json",
+            _canonical_json(manifest_ref.model_dump(mode="json")),
+        )
 
     @property
     def record(self) -> InferenceCaptureRecord:
         return InferenceCaptureRecord.model_validate_json(self._record_json)
+
+    @property
+    def manifest_ref(self) -> ArtifactRef:
+        return ArtifactRef.model_validate_json(self._manifest_ref_json)
 
 
 class InferenceRecorder:
@@ -470,10 +478,18 @@ class InferenceRecorder:
             }
         )
         record = InferenceCaptureRecord.model_validate(record.model_dump())
-        return outputs, StoredInferenceCapture(
-            record=record,
-            manifest_ref=self.store_record(record),
-        )
+        try:
+            final_capture = StoredInferenceCapture(
+                record=record,
+                manifest_ref=self.store_record(record),
+            )
+        except Exception as exc:
+            raise RolloutAlignmentError(
+                "final aligned capture could not be stored",
+                input_capture,
+                output_capture,
+            ) from exc
+        return outputs, final_capture
 
     def _selected(self, path: str) -> bool:
         if _matches(path, self._policy.exclude_fields):
