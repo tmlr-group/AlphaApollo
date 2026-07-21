@@ -81,13 +81,6 @@
         "statement": {
           "title": "Statement",
           "type": "string"
-        },
-        "success_criteria": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Success Criteria",
-          "type": "array"
         }
       },
       "required": [

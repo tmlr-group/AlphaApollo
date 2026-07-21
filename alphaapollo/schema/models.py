@@ -97,12 +97,26 @@ class Budget(BaseModel):
     max_tool_calls: int | None = Field(default=None, ge=0)
     per_branch_caps: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("max_dollars", "max_wall_clock", "max_gpu_s")
+    @classmethod
+    def _finite_caps(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("budget caps must be finite")
+        return value
+
 
 class VerifierGraphConfig(BaseModel):
     model_config = _STRICT
 
     composition: VerifierComposition = VerifierComposition.AND
     weights: dict[str, float] = Field(default_factory=dict)
+
+    @field_validator("weights")
+    @classmethod
+    def _finite_weights(cls, value: dict[str, float]) -> dict[str, float]:
+        if any(not math.isfinite(weight) for weight in value.values()):
+            raise ValueError("verifier weights must be finite")
+        return value
 
 
 class ProblemSpec(BaseModel):
@@ -126,7 +140,6 @@ class ProblemView(BaseModel):
 
     statement: str
     constraints: list[str] = Field(default_factory=list)
-    success_criteria: list[str] = Field(default_factory=list)
     domain: Domain = Domain.MATH
 
 
@@ -227,6 +240,12 @@ class VerificationReport(BaseModel):
     results: list[VerifierResult] = Field(default_factory=list)
     cost: CostProgressRecord = Field(default_factory=CostProgressRecord)
     details: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _solve_requires_pass(self) -> VerificationReport:
+        if self.is_solve and self.verdict is not Verdict.PASS:
+            raise ValueError("is_solve=True requires verdict=PASS")
+        return self
 
 
 class TrajectoryEvent(BaseModel):

@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from alphaapollo.schema import (
     SCHEMA_VERSION,
     ArtifactRef,
+    Budget,
     CandidateSubmission,
     Domain,
     InferenceCaptureRecord,
@@ -22,6 +23,7 @@ from alphaapollo.schema import (
     TrajectoryRef,
     Verdict,
     VerificationReport,
+    VerifierGraphConfig,
 )
 
 
@@ -120,9 +122,16 @@ def test_ground_truth_has_no_field_in_verifier_problem_view() -> None:
 
 
 def test_is_solve_requires_pass_verdict() -> None:
-    report = VerificationReport(verdict=Verdict.FAIL, is_solve=True)
-    assert report.is_solve is True
-    assert report.verdict is Verdict.FAIL
+    with pytest.raises(ValidationError, match="is_solve=True requires verdict=PASS"):
+        VerificationReport(verdict=Verdict.FAIL, is_solve=True)
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_persistent_float_contracts_reject_non_finite_values(value: float) -> None:
+    with pytest.raises(ValidationError):
+        Budget(max_dollars=value)
+    with pytest.raises(ValidationError, match="finite"):
+        VerifierGraphConfig(weights={"judge": value})
 
 
 def test_trajectory_reader_accepts_additive_fields_and_missing_provenance() -> None:
