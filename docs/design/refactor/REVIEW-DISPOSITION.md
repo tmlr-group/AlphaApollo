@@ -45,13 +45,13 @@
 | I-05 tools/sandbox/workspace implementation | **OWNER PR** | Group 0 supplies runtime Protocol only | #102/#108 owners define lifecycle, isolation, registry and security implementation |
 | I-06 required checks/protection | **ADMIN** | workflow filters cover `main` and `refactor/architecture-vnext`; source checks pass | repo admin configures Python 3.10/3.13, wheel, schema and boundary checks as required |
 | I-07 Generation defaults | **FIXED** | retry/timeout documented as overrideable transport defaults; sampling is mandatory owner input; public provider-client bypass removed | first real consumer confirms provider options |
-| I-08 thin slice | **FIXED locally, review pending** | `fix/reasoning-verifier-aggregation` contains CPU propose→fail→revise→certified PASS→SolutionPackage with ordered GT-free trajectory/artifacts | Jinbo/Shiyang/Chentao review; optional live model evidence after CPU merge |
+| I-08 thin slice | **FIXED locally, review pending** | `ready/reasoning-single-branch-loop` contains CPU propose→fail→revise→certified PASS→SolutionPackage with ordered GT-free trajectory/artifacts | Jinbo/Shiyang/Chentao review; optional live model evidence after CPU merge |
 
 ## PR #125 / Group 1 findings
 
 | Finding | Status | Disposition |
 |---|---|---|
-| Basic verifier mixed with aggregation | **FIXED locally** | `fix/reasoning-basic-verifier` retains the bounded SingleAgent seam; aggregation is a separate branch |
+| Basic verifier mixed with aggregation | **FIXED locally** | `ready/reasoning-basic-verifier` retains the bounded SingleAgent seam; aggregation and loop are two successive branches |
 | ambiguous output prompt | **FIXED** | prompt requires exactly one selected verdict tag and one feedback tag |
 | duplicate Verifier contract | **FIXED** | implementation imports canonical `reasoning.protocols.Verifier` |
 | GT visible on submission object | **FIXED** | shared `ProblemView` contains no success criteria |
@@ -62,6 +62,11 @@
 | unspecified FP risk certifies | **FIXED** | certification requires witnessed PASS evidence with explicit `false_positive_risk == 0.0` |
 | verifier calls double counted | **FIXED** | outcome costs are summed once and minimum executed-call count is enforced |
 | empty cache allowlist enables defaults | **FIXED** | empty `frozenset()` now disables all caching |
+| stateful tool result cached without snapshot | **FIXED** | missing snapshot disables caching; keys reject non-exact JSON; cached values are deep-copy isolated |
+| permissive mapping coercion changes truth | **FIXED** | `passed`, trust, risk, witness and cost mappings use strict validated types |
+| custom details overwrite audit facts | **FIXED** | canonical feedback/risk/witness fields win over implementation details |
+| witness ref exists but bytes are missing/corrupt | **FIXED** | thin-slice composition resolves and hashes certifying witnesses before packaging |
+| clean max-round termination resembles a crash | **FIXED** | final non-solve verifier event carries `terminal=true` and `termination_reason=max_rounds` |
 
 ## Formal freeze checklist
 
