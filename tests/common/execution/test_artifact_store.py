@@ -83,3 +83,21 @@ def test_put_rejects_non_bytes_and_empty_metadata(tmp_path: Path) -> None:
         store.put(b"x", type_="", created_by="x")
     with pytest.raises(ValueError):
         store.put(b"x", type_="text", created_by="")
+
+
+def test_artifact_store_uses_owner_only_permissions_and_tightens_existing_blob(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "artifacts"
+    store = ArtifactStore(root)
+    artifact = store.put(b"private prompt", type_="text/plain", created_by="test")
+    ref = store.ref(artifact)
+    blob = root / artifact.content_ref
+
+    assert root.stat().st_mode & 0o777 == 0o700
+    assert blob.parent.stat().st_mode & 0o777 == 0o700
+    assert blob.stat().st_mode & 0o777 == 0o600
+
+    blob.chmod(0o644)
+    assert store.get(ref) == b"private prompt"
+    assert blob.stat().st_mode & 0o777 == 0o600

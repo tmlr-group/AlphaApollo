@@ -261,12 +261,15 @@ contamination policy. Common does not decide training eligibility.
 
 `TrajectoryStore` allows one writer per JSONL file and enforces this with a
 non-blocking process lock. Workflows must close it explicitly or use it as a
-context manager. Multiple readers remain supported.
+context manager. Repeated reads through the owning store are supported; a
+separate multi-process read-only handle and cross-run namespace remain deferred.
 
-New trajectory files default to owner-only mode `0600`. Encryption at rest,
-retention duration and deletion policy remain deployment decisions owned by the
-workflow/deployment operator; a production workflow must record those settings
-before it persists real prompts, verifier data or hidden evaluation material.
+New and reopened trajectory files default to owner-only mode `0600`.
+ArtifactStore roots/shards use `0700` and blobs use `0600`, including existing
+blobs when accessed. Encryption at rest, retention duration and deletion policy
+remain deployment decisions owned by the workflow/deployment operator; a
+production workflow must record those settings before it persists real prompts,
+verifier data or hidden evaluation material.
 
 ## 8. Registries
 

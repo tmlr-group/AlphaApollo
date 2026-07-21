@@ -65,9 +65,9 @@ class TrajectoryStore:
         self._cache_key: tuple[int, int] | None = None
         self._cache_events: tuple[TrajectoryEvent, ...] = ()
         try:
-            existing = self._read_unfiltered(repair_trailing=True)
             if self._jsonl_path.exists():
                 self._jsonl_path.chmod(0o600)
+            existing = self._read_unfiltered(repair_trailing=True)
             self._resync(existing)
         except Exception:
             self.close()

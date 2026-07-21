@@ -36,6 +36,7 @@ class ArtifactStore:
     def __init__(self, root: Path) -> None:
         self._root = Path(root)
         self._root.mkdir(parents=True, exist_ok=True)
+        self._root.chmod(0o700)
 
     @property
     def root(self) -> Path:
@@ -64,6 +65,7 @@ class ArtifactStore:
         path = self._path_for(digest)
         shard_existed = path.parent.exists()
         path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.chmod(0o700)
         if not shard_existed:
             _fsync_directory(self._root)
         if not path.exists():
@@ -79,6 +81,7 @@ class ArtifactStore:
             finally:
                 temporary_path.unlink(missing_ok=True)
 
+        path.chmod(0o600)
         stored = path.read_bytes()
         actual = hashlib.sha256(stored).hexdigest()
         if actual != digest:
@@ -117,6 +120,7 @@ class ArtifactStore:
         path = self._path_for(digest)
         if not path.is_file():
             raise ValueError(f"artifact content is missing for {digest}")
+        path.chmod(0o600)
         content = path.read_bytes()
         actual = hashlib.sha256(content).hexdigest()
         if actual != digest:

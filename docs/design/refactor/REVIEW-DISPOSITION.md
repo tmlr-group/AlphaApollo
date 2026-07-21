@@ -39,7 +39,7 @@
 | ID | Status | Disposition / evidence | Gate before use |
 |---|---|---|---|
 | I-01 trajectory concurrency | **FIXED** | in-process mutex serializes append; inherited post-fork writer fails loudly | async writer actor remains optional scaling work |
-| I-02 privacy/retention/encryption | **FIXED / PROPOSED** | new and reopened JSONL files are forced to `0600`; deployment operator must record encryption/retention before real sensitive data | deployment/security owner approval |
+| I-02 privacy/retention/encryption | **FIXED / PROPOSED** | new/reopened JSONL and artifact blobs are forced to `0600`; artifact directories use `0700`; deployment operator must record encryption/retention before real sensitive data | deployment/security owner approval |
 | I-03 multiple readers/ref/query semantics | **DEFERRED** | first thin slice uses one synchronous store; strict `training_eligibility is True` fixed | define read-only reader and cross-run namespace before concurrent/multi-process readers |
 | I-04 Learning capture validation | **OWNER PR** | CPU profile/mapping/round-trip tests exist | Learning owner runs pinned verl + real vLLM/SGLang multi-turn `n>1` test and signs dtype/shape/masking |
 | I-05 tools/sandbox/workspace implementation | **OWNER PR** | Group 0 supplies runtime Protocol only | #102/#108 owners define lifecycle, isolation, registry and security implementation |
