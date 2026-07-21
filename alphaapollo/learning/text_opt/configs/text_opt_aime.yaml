@@ -1,30 +1,39 @@
 # text_opt Stage-1 config (F3). All AA-custom knobs under
 # alphaapollo.learning.text_opt.* (the package runs outside verl, so the config
 # namespace follows the package path). Run:
+#   pip install -e '.[text-opt]'
 #   python -m alphaapollo.learning.text_opt.main_text_opt --config <this file> --out results.json
 alphaapollo:
   learning:
     text_opt:
       optimizer: textgrad            # Stage 1: textgrad only (gepa/skillopt = Stage 2)
-      steps: 4                       # outer keep-best steps
-      seed_text: "You are a helpful math assistant."   # deliberately weak seed
+      steps: 1                       # reproduced AIME Stage-1 keep-best step
+      seed_preset: alphaapollo_solver # production AGENTS.md + SOUL.md scaffold
 
       endpoint:                      # task model (SessionLLM.propose target)
         base_url: http://127.0.0.1:10088/v1
-        model: Qwen3.5-27B-local
+        model: Qwen3.6-27B-local
+        model_source: Qwen/Qwen3.6-27B
+        server_implementation: vllm==0.23.0 # external OpenAI-compatible server
         api_key: EMPTY
-        temperature: 0.7
+        temperature: 0.0             # greedy requests; budget.seed is client-side only
         enable_thinking: false       # D-19a: bare answer within the token budget
       reflection_endpoint: null      # null => reuse `endpoint` for reflection too
 
       budget:                        # enforced, matched vs the seed baseline
-        task_calls: 300
-        reflection_calls: 60
-        verify_calls: 600
-        max_tokens: 2048
-        wall_time_s: 2400
+        task_calls: 100
+        reflection_calls: 10
+        verify_calls: 100
+        max_tokens: 32768
+        wall_time_s: 3600
         seed: 0
 
-      data:                          # jsonl paths ({problem, gold}) or inline lists
-        train: train.jsonl
-        val: val.jsonl
+      data:                          # paths resolve relative to this config file
+        train:
+          path: ../../../schema/snapshots/aime2024_30.jsonl
+          start: 0
+          stop: 20
+        val:
+          path: ../../../schema/snapshots/aime2024_30.jsonl
+          start: 20
+          stop: 30

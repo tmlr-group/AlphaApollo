@@ -19,8 +19,6 @@ Stage-1 acceptance). No network, no GPU, no API key."""
 
 from __future__ import annotations
 
-import pytest
-
 from alphaapollo.learning.text_opt.budget import Budget
 from alphaapollo.learning.text_opt.fitness import DataInst, aime_score_fn
 
@@ -34,10 +32,7 @@ VALSET: list[DataInst] = [
 ]
 _GOLD = {d["problem"]: d["gold"] for d in TRAINSET + VALSET}
 _SEED = "You are a helpful math assistant."
-_IMPROVED = (
-    "Solve the problem, then end your reply with the final integer answer as "
-    "\\boxed{N}, N in [0, 999], with nothing after the box."
-)
+_IMPROVED = "Solve the problem, then end your reply with the final integer answer as \\boxed{N}, N in [0, 999], with nothing after the box."
 
 
 class ScriptedTaskLLM:
@@ -50,6 +45,15 @@ class ScriptedTaskLLM:
         if "boxed" in system.lower():
             return f"The answer is \\boxed{{{answer}}}."
         return f"I think it is around {answer}, roughly."
+
+
+class CountingTaskLLM(ScriptedTaskLLM):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def propose(self, messages: list[dict[str, str]]) -> str:
+        self.calls += 1
+        return super().propose(messages)
 
 
 class RecordingReflectionLLM:
@@ -80,7 +84,6 @@ def _val_sum(prompt: str) -> float:
 
 
 def test_keep_best_lifts_a_failing_seed() -> None:
-    pytest.importorskip("textgrad")
     from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
 
     assert _val_sum(_SEED) == 0.0, "seed must fail before optimization"
@@ -99,7 +102,6 @@ def test_keep_best_lifts_a_failing_seed() -> None:
 
 
 def test_feedback_reaches_the_reflection_prompt() -> None:
-    pytest.importorskip("textgrad")
     from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
 
     reflection = RecordingReflectionLLM()
@@ -117,7 +119,6 @@ def test_feedback_reaches_the_reflection_prompt() -> None:
 
 
 def test_budget_stops_the_run() -> None:
-    pytest.importorskip("textgrad")
     from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
 
     _, extras = optimize_text(
@@ -131,3 +132,41 @@ def test_budget_stops_the_run() -> None:
         steps=5,
     )
     assert extras["stop_reason"].startswith("budget_exceeded")
+
+
+def test_initial_validation_budget_exhaustion_returns_stop_reason() -> None:
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    _, extras = optimize_text(
+        seed_text=_SEED,
+        trainset=TRAINSET,
+        valset=VALSET,
+        task_llm=ScriptedTaskLLM(),
+        reflection_llm=RecordingReflectionLLM(),
+        score_fn=aime_score_fn,
+        budget=Budget(task_calls=0, wall_time_s=1e9),
+        steps=1,
+    )
+
+    assert extras["stop_reason"].startswith("budget_exceeded")
+    assert extras["calls"]["task"] == 0
+    assert extras["val_history"] == []
+
+
+def test_exhausted_verify_budget_does_not_spend_task_call() -> None:
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    task = CountingTaskLLM()
+    _, extras = optimize_text(
+        seed_text=_SEED,
+        trainset=TRAINSET,
+        valset=VALSET,
+        task_llm=task,
+        reflection_llm=RecordingReflectionLLM(),
+        score_fn=aime_score_fn,
+        budget=Budget(verify_calls=0, wall_time_s=1e9),
+        steps=1,
+    )
+
+    assert task.calls == 0
+    assert extras["calls"]["verify"] == 0

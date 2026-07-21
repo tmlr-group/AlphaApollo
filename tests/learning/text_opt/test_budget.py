@@ -44,6 +44,14 @@ def test_meter_raises_when_task_cap_crossed() -> None:
     meter.charge("task")
     with pytest.raises(BudgetExceeded, match="task"):
         meter.charge("task")
+    assert meter.counts["task"] == 2
+
+
+def test_check_rejects_exhausted_budget_without_charging() -> None:
+    meter = Meter(Budget(verify_calls=0, wall_time_s=1e9))
+    with pytest.raises(BudgetExceeded, match="verify"):
+        meter.check("verify")
+    assert meter.counts["verify"] == 0
 
 
 def test_metered_llm_counts_each_propose() -> None:

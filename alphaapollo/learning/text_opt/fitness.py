@@ -37,7 +37,8 @@ learning-tree owner before F4 lands.
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from alphaapollo.eval.headline import score_aime
 from alphaapollo.reasoning.loop import AimeBoxedStrategy
@@ -71,9 +72,7 @@ def assert_no_ground_truth(text: str, inst: DataInst) -> None:
     """
     gold = str(inst.get("gold", "")).strip()
     if gold and gold in text:
-        raise GroundTruthLeak(
-            f"ground-truth answer leaked into reflection-bound text: {text!r}"
-        )
+        raise GroundTruthLeak(f"ground-truth answer leaked into reflection-bound text: {text!r}")
 
 
 _AIME_EXTRACT = AimeBoxedStrategy()
@@ -89,17 +88,10 @@ def aime_score_fn(inst: DataInst, completion: str) -> tuple[float, str]:
     """
     extracted, format_ok = _AIME_EXTRACT.extract_and_validate(completion)
     if not format_ok:
-        feedback = (
-            "FORMAT-INVALID: no \\boxed{N} with integer N in [0, 999] was found "
-            "after the thinking region. The prompt must instruct the model to end "
-            "its reply with \\boxed{N} and nothing after it."
-        )
+        feedback = "FORMAT-INVALID: no \\boxed{N} with integer N in [0, 999] was found after the thinking region. The prompt must instruct the model to end its reply with \\boxed{N} and nothing after it."
         return 0.0, redact(feedback, inst)
     if score_aime(extracted=extracted, gold=int(inst["gold"])):
         feedback = "CORRECT: the boxed answer matches the reference."
         return 1.0, redact(feedback, inst)
-    feedback = (
-        "WRONG: a well-formed boxed answer was produced but it does not match the "
-        "reference. The reasoning likely erred; the format is fine."
-    )
+    feedback = "WRONG: a well-formed boxed answer was produced but it does not match the reference. The reasoning likely erred; the format is fine."
     return 0.0, redact(feedback, inst)

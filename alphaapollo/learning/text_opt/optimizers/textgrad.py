@@ -71,10 +71,11 @@ class _SessionLLMEngine(EngineLM):
         return self.generate(prompt, **kwargs)
 
 
-def _score_one(
-    llm: SessionLLM, score_fn: ScoreFn, meter: Meter, prompt_text: str, inst: DataInst
-) -> tuple[float, str]:
+def _score_one(llm: SessionLLM, score_fn: ScoreFn, meter: Meter, prompt_text: str, inst: DataInst) -> tuple[float, str]:
     """One (completion, score) with per-example isolation; charges verify."""
+    # Preflight the verify budget before spending a task-model completion. The
+    # actual charge remains adjacent to score_fn so counts reflect evaluations.
+    meter.check("verify")
     completion = llm.propose(
         [
             {"role": "system", "content": prompt_text},
@@ -90,9 +91,7 @@ def _score_one(
     return score, feedback
 
 
-def _mean_val(
-    llm: SessionLLM, score_fn: ScoreFn, meter: Meter, prompt_text: str, valset: list[DataInst]
-) -> float:
+def _mean_val(llm: SessionLLM, score_fn: ScoreFn, meter: Meter, prompt_text: str, valset: list[DataInst]) -> float:
     scores = [_score_one(llm, score_fn, meter, prompt_text, inst)[0] for inst in valset]
     return statistics.fmean(scores) if scores else 0.0
 
@@ -139,10 +138,12 @@ def optimize_text(
     optimizer = TextualGradientDescent(parameters=[harness], engine=reflect_engine)
 
     best_text = seed_text
-    best_val = _mean_val(task, score_fn, meter, seed_text, valset)
-    history = [best_val]
+    best_val = 0.0
+    history: list[float] = []
     stop = "steps_exhausted"
     try:
+        best_val = _mean_val(task, score_fn, meter, seed_text, valset)
+        history.append(best_val)
         for _ in range(steps):
             loss = loss_fn(inputs={"harness_text": harness})
             loss.backward()

@@ -43,14 +43,70 @@ def _cfg(root: dict[str, Any]) -> dict[str, Any]:
     return node
 
 
-def _load_split(spec: Any) -> list[dict[str, Any]]:
-    """A split is either a jsonl path or an inline list of {problem, gold}."""
+def _normalize_row(row: Any, index: int) -> dict[str, Any]:
+    if not isinstance(row, dict):
+        raise ValueError(f"data row {index} must be an object, got {type(row)}")
+    normalized = dict(row)
+    if "gold" not in normalized and "answer" in normalized:
+        normalized["gold"] = normalized["answer"]
+    for field in ("problem", "gold"):
+        if field not in normalized:
+            raise ValueError(f"data row {index} is missing required field '{field}'")
+    return normalized
+
+
+def _load_split(spec: Any, *, base_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Load jsonl/inline rows, optionally slice, and normalize AIME fields."""
+    slice_start: int | None = None
+    slice_stop: int | None = None
+    if isinstance(spec, dict):
+        if "path" not in spec:
+            raise ValueError("data split object is missing required field 'path'")
+        unknown = set(spec) - {"path", "start", "stop"}
+        if unknown:
+            raise ValueError(f"unknown data split fields: {sorted(unknown)}")
+        slice_start = spec.get("start")
+        slice_stop = spec.get("stop")
+        spec = spec["path"]
+
     if isinstance(spec, str):
-        with open(spec, encoding="utf-8") as fh:
-            return [json.loads(line) for line in fh if line.strip()]
-    if isinstance(spec, list):
-        return list(spec)
-    raise ValueError(f"data split must be a jsonl path or a list, got {type(spec)}")
+        path = Path(spec)
+        if not path.is_absolute() and base_dir is not None:
+            path = base_dir / path
+        with path.open(encoding="utf-8") as fh:
+            rows = [json.loads(line) for line in fh if line.strip()]
+    elif isinstance(spec, list):
+        rows = spec
+    else:
+        raise ValueError(f"data split must be a jsonl path, path/slice object, or list, got {type(spec)}")
+
+    if slice_start is not None or slice_stop is not None:
+        start = 0 if slice_start is None else slice_start
+        stop = len(rows) if slice_stop is None else slice_stop
+        if not isinstance(start, int) or not isinstance(stop, int):
+            raise ValueError("data split start/stop must be integers")
+        if start < 0 or stop < start or stop > len(rows):
+            raise ValueError(f"invalid data split range [{start}, {stop}) for {len(rows)} rows")
+        rows = rows[start:stop]
+    return [_normalize_row(row, index) for index, row in enumerate(rows)]
+
+
+def _resolve_seed_text(cfg: dict[str, Any]) -> tuple[str, str]:
+    seed_text = cfg.get("seed_text")
+    seed_preset = cfg.get("seed_preset")
+    if seed_text is not None and seed_preset is not None:
+        raise ValueError("configure only one of seed_text or seed_preset")
+    if seed_text is not None:
+        if not isinstance(seed_text, str) or not seed_text.strip():
+            raise ValueError("seed_text must be a non-empty string")
+        return seed_text, "inline"
+    if seed_preset == "alphaapollo_solver":
+        from alphaapollo.session.workspace import default_solver_system_prompt
+
+        return default_solver_system_prompt(), "alphaapollo_solver"
+    if seed_preset is None:
+        raise ValueError("config requires seed_text or seed_preset")
+    raise ValueError(f"unknown seed_preset '{seed_preset}'")
 
 
 def main_entry(config_path: str) -> dict[str, Any]:
@@ -62,12 +118,32 @@ def main_entry(config_path: str) -> dict[str, Any]:
     from alphaapollo.learning.text_opt.fitness import aime_score_fn
     from alphaapollo.reasoning.session_llm import OpenAISessionLLM
 
-    with open(config_path, encoding="utf-8") as fh:
+    config_file = Path(config_path).resolve()
+    with config_file.open(encoding="utf-8") as fh:
         root = yaml.safe_load(fh)
+    if not isinstance(root, dict):
+        raise ValueError("config root must be a mapping")
     cfg = _cfg(root)
 
     optimizer_name = cfg.get("optimizer", "textgrad")
     budget = Budget.from_config(cfg.get("budget"))
+    seed_text, seed_source = _resolve_seed_text(cfg)
+
+    data = cfg["data"]
+    trainset = _load_split(data["train"], base_dir=config_file.parent)
+    valset = _load_split(data["val"], base_dir=config_file.parent)
+
+    if optimizer_name == "textgrad":
+        try:
+            from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+        except ModuleNotFoundError as exc:
+            if exc.name != "textgrad":
+                raise
+            raise ImportError("TextGrad optimizer requires the text-opt extra: pip install -e '.[text-opt]'") from exc
+    elif optimizer_name in ("gepa", "skillopt"):
+        raise NotImplementedError(f"optimizer '{optimizer_name}' is Stage 2 (deferred)")
+    else:
+        raise ValueError(f"unknown optimizer '{optimizer_name}'")
 
     ep = cfg["endpoint"]
 
@@ -76,7 +152,7 @@ def main_entry(config_path: str) -> dict[str, Any]:
             model=spec["model"],
             base_url=spec["base_url"],
             api_key=spec.get("api_key", "EMPTY"),
-            temperature=spec.get("temperature", 0.7),
+            temperature=spec.get("temperature", 0.0),
             max_tokens=budget.max_tokens,
             enable_thinking=spec.get("enable_thinking", False),
         )
@@ -84,20 +160,9 @@ def main_entry(config_path: str) -> dict[str, Any]:
     task_llm = _build_llm(ep)
     reflection_llm = _build_llm(cfg.get("reflection_endpoint") or ep)
 
-    data = cfg["data"]
-    trainset = _load_split(data["train"])
-    valset = _load_split(data["val"])
-
-    if optimizer_name == "textgrad":
-        from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
-    elif optimizer_name in ("gepa", "skillopt"):
-        raise NotImplementedError(f"optimizer '{optimizer_name}' is Stage 2 (deferred)")
-    else:
-        raise ValueError(f"unknown optimizer '{optimizer_name}'")
-
     started = time.time()
     best_text, extras = optimize_text(
-        seed_text=cfg["seed_text"],
+        seed_text=seed_text,
         trainset=trainset,
         valset=valset,
         task_llm=task_llm,
@@ -109,7 +174,12 @@ def main_entry(config_path: str) -> dict[str, Any]:
     return {
         "optimizer": optimizer_name,
         "model": ep["model"],
-        "seed_text": cfg["seed_text"],
+        "model_source": ep.get("model_source"),
+        "server_implementation": ep.get("server_implementation"),
+        "temperature": ep.get("temperature", 0.0),
+        "enable_thinking": ep.get("enable_thinking", False),
+        "seed_source": seed_source,
+        "seed_text": seed_text,
         "best_text": best_text,
         "n_train": len(trainset),
         "n_val": len(valset),

@@ -24,7 +24,7 @@ seed-vs-optimized comparison is genuinely matched. The knobs live under
   - ``verify_calls``     fitness evaluations
   - ``max_tokens``       per-completion token cap (passed to the endpoint)
   - ``wall_time_s``      wall-clock deadline for the whole run
-  - ``seed``             RNG seed for reproducibility
+  - ``seed``             client-side optimizer RNG seed (not a provider seed)
 
 The meter charges each unit and raises ``BudgetExceeded`` the moment a cap is
 crossed, so a run cannot silently exceed its budget. Wrap the two ``SessionLLM``
@@ -56,7 +56,7 @@ class Budget:
     seed: int = 0
 
     @classmethod
-    def from_config(cls, cfg: dict[str, Any] | None) -> "Budget":
+    def from_config(cls, cfg: dict[str, Any] | None) -> Budget:
         cfg = dict(cfg or {})
         fields = {f: cfg[f] for f in cls.__dataclass_fields__ if f in cfg}
         return cls(**fields)
@@ -77,15 +77,17 @@ class Meter:
         "verify": "verify_calls",
     }
 
-    def charge(self, kind: str, n: int = 1) -> None:
+    def check(self, kind: str, n: int = 1) -> None:
+        """Raise before work starts when charging ``n`` would exceed a cap."""
         if self._now() > self._deadline:
-            raise BudgetExceeded(
-                f"wall-time budget exceeded ({self._budget.wall_time_s}s)"
-            )
-        self.counts[kind] += n
+            raise BudgetExceeded(f"wall-time budget exceeded ({self._budget.wall_time_s}s)")
         cap = getattr(self._budget, self._CAP[kind])
-        if self.counts[kind] > cap:
+        if self.counts[kind] + n > cap:
             raise BudgetExceeded(f"{kind} budget exceeded ({cap})")
+
+    def charge(self, kind: str, n: int = 1) -> None:
+        self.check(kind, n)
+        self.counts[kind] += n
 
 
 class MeteredLLM:
