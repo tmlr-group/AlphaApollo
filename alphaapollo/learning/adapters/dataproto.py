@@ -68,6 +68,12 @@ class DataProtoAdapter:
         tensors = {key: self._load_tensor(spec) for key, spec in record.tensor_batch.items()}
         if record.output_to_input is not None:
             mapping = self._load_non_tensor(record.output_to_input)
+            if mapping.dtype != np.dtype("int64"):
+                raise DataProtoRestoreError("input row mapping must use int64 indices")
+            if record.input_batch_size is None:
+                raise DataProtoRestoreError("input row mapping requires input_batch_size")
+            if np.any(mapping < 0) or np.any(mapping >= record.input_batch_size):
+                raise DataProtoRestoreError("input row mapping contains an invalid input row")
             if self._tensor_factory is not None:
                 tensors["input_row_index"] = self._tensor_factory(mapping)
             else:

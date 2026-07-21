@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import re
 import sys
 import uuid
 from collections.abc import Callable, Mapping
@@ -64,11 +65,12 @@ class SecretCaptureValue(UnsafeCaptureValue):
 
 
 class RolloutExecutionError(CaptureError):
-    """A rollout failed after its durable input manifest was safely stored."""
+    """A rollout stage failed after its durable input manifest was stored."""
 
-    def __init__(self, input_capture: StoredInferenceCapture) -> None:
-        super().__init__("rollout failed after input capture; inspect input_capture.manifest_ref")
+    def __init__(self, input_capture: StoredInferenceCapture, *, stage: str = "rollout") -> None:
+        super().__init__(f"{stage} failed after input capture; inspect input_capture.manifest_ref")
         self.input_capture = input_capture
+        self.stage = stage
 
 
 class RolloutAlignmentError(CaptureCompletenessError):
@@ -331,6 +333,7 @@ class InferenceRecorder:
         input_record = input_recorder.capture(
             InferenceCaptureInput(
                 model=model,
+                request=request,
                 input_tensor_batch=(
                     {}
                     if input_batch is None
@@ -338,6 +341,8 @@ class InferenceRecorder:
                 ),
                 input_non_tensor_batch=getattr(prompts, "non_tensor_batch", {}) or {},
                 input_meta_info=getattr(prompts, "meta_info", {}) or {},
+                session_id=session_id,
+                request_id=request_id,
             )
         )
 
@@ -348,31 +353,34 @@ class InferenceRecorder:
         try:
             outputs = rollout(prompts)
         except Exception as exc:
-            raise RolloutExecutionError(input_capture) from exc
+            raise RolloutExecutionError(input_capture, stage="rollout") from exc
         output_batch = getattr(outputs, "batch", None)
-        response = response_factory(outputs) if response_factory else None
-        raw_backend = raw_factory(outputs) if raw_factory else {}
-        output_record = self.capture(
-            InferenceCaptureInput(
-                model=model,
-                request=request,
-                response=response,
-                tensor_batch=(
-                    {}
-                    if output_batch is None
-                    else {str(key): value for key, value in output_batch.items()}
-                ),
-                non_tensor_batch=getattr(outputs, "non_tensor_batch", {}) or {},
-                meta_info=getattr(outputs, "meta_info", {}) or {},
-                raw_backend=raw_backend,
-                session_id=session_id,
-                request_id=request_id,
+        try:
+            response = response_factory(outputs) if response_factory else None
+            raw_backend = raw_factory(outputs) if raw_factory else {}
+            output_record = self.capture(
+                InferenceCaptureInput(
+                    model=model,
+                    request=request,
+                    response=response,
+                    tensor_batch=(
+                        {}
+                        if output_batch is None
+                        else {str(key): value for key, value in output_batch.items()}
+                    ),
+                    non_tensor_batch=getattr(outputs, "non_tensor_batch", {}) or {},
+                    meta_info=getattr(outputs, "meta_info", {}) or {},
+                    raw_backend=raw_backend,
+                    session_id=session_id,
+                    request_id=request_id,
+                )
             )
-        )
-        output_capture = StoredInferenceCapture(
-            record=output_record,
-            manifest_ref=self.store_record(output_record),
-        )
+            output_capture = StoredInferenceCapture(
+                record=output_record,
+                manifest_ref=self.store_record(output_record),
+            )
+        except Exception as exc:
+            raise RolloutExecutionError(input_capture, stage="output_capture") from exc
         if output_record.batch_size is None or input_record.input_batch_size is None:
             raise RolloutAlignmentError(
                 "rollout capture requires both input and output batch dimensions",
@@ -389,13 +397,22 @@ class InferenceRecorder:
             mapping = np.arange(output_record.batch_size, dtype=np.int64)
         else:
             try:
-                mapping = np.asarray(sample_mapping_factory(prompts, outputs), dtype=np.int64)
+                raw_mapping = np.asarray(sample_mapping_factory(prompts, outputs))
             except Exception as exc:
                 raise RolloutAlignmentError(
                     "sample_mapping_factory failed",
                     input_capture,
                     output_capture,
                 ) from exc
+            if not np.issubdtype(raw_mapping.dtype, np.integer) or np.issubdtype(
+                raw_mapping.dtype, np.bool_
+            ):
+                raise RolloutAlignmentError(
+                    "sample mapping values must be strict integers",
+                    input_capture,
+                    output_capture,
+                )
+            mapping = raw_mapping.astype(np.int64, copy=False)
         if mapping.shape != (output_record.batch_size,):
             raise RolloutAlignmentError(
                 "sample mapping must contain exactly one input index per output row",
@@ -416,6 +433,7 @@ class InferenceRecorder:
         ]
         record = output_record.model_copy(
             update={
+                "record_id": str(uuid.uuid4()),
                 "input_batch_size": input_record.input_batch_size,
                 "input_tensor_batch": input_record.input_tensor_batch,
                 "input_non_tensor_batch": input_record.input_non_tensor_batch,
@@ -612,6 +630,8 @@ class InferenceRecorder:
         array = np.asarray(value)
         if array.ndim == 0:
             raise ValueError(f"{path} must have a batch dimension")
+        if tensor and array.dtype.hasobject:
+            raise UnsafeCaptureValue(f"{path} object arrays cannot be tensor fields")
         if array.dtype.hasobject:
             safe = _json_safe(array.tolist())
             content = _canonical_json(safe)
@@ -722,8 +742,15 @@ def _canonical_json(value: Any) -> bytes:
 
 
 def _looks_secret(key: Any) -> bool:
-    lowered = str(key).lower().replace("-", "_")
-    return lowered in _SECRET_KEYS or lowered.endswith("_api_key") or lowered.endswith("_password")
+    lowered = re.sub(r"[^a-z0-9]+", "_", str(key).casefold()).strip("_")
+    compact = lowered.replace("_", "")
+    compact_secrets = {item.replace("_", "") for item in _SECRET_KEYS}
+    return (
+        lowered in _SECRET_KEYS
+        or compact in compact_secrets
+        or lowered.endswith("_api_key")
+        or lowered.endswith("_password")
+    )
 
 
 def _matches(path: str, patterns: frozenset[str]) -> bool:

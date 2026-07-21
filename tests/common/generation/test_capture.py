@@ -18,7 +18,7 @@ from alphaapollo.common.generation.types import (
     GenerationRequest,
     GenerationResponse,
 )
-from alphaapollo.learning.adapters import DataProtoAdapter
+from alphaapollo.learning.adapters import DataProtoAdapter, DataProtoRestoreError
 from alphaapollo.schema import CapturePolicy, CapturePreset, CaptureStatus
 
 
@@ -135,6 +135,13 @@ def test_run_rollout_captures_input_before_backend_pops_it(tmp_path) -> None:
     assert stored.record.batch_size == 2
     assert "raw_prompt_ids" in stored.record.input_non_tensor_batch
     assert stored.record.output_to_input is not None
+    input_record = InferenceRecorder(ArtifactStore(tmp_path)).load_record(
+        stored.record.input_manifest_ref
+    )
+    output_record = InferenceRecorder(ArtifactStore(tmp_path)).load_record(
+        stored.record.output_manifest_ref
+    )
+    assert len({input_record.record_id, output_record.record_id, stored.record.record_id}) == 3
 
 
 def test_rollout_failure_preserves_input_manifest(tmp_path) -> None:
@@ -149,10 +156,91 @@ def test_rollout_failure_preserves_input_manifest(tmp_path) -> None:
 
     recorder = InferenceRecorder(ArtifactStore(tmp_path))
     with pytest.raises(RolloutExecutionError) as caught:
-        recorder.run_rollout_and_capture(fail, Proto(), model="m")
+        recorder.run_rollout_and_capture(
+            fail,
+            Proto(),
+            model="m",
+            request={"messages": [{"role": "user", "content": "q"}]},
+            session_id="session-1",
+            request_id="request-1",
+        )
     stored = caught.value.input_capture
     reloaded = recorder.load_record(stored.manifest_ref)
     assert "raw_prompt_ids" in reloaded.input_non_tensor_batch
+    assert reloaded.request == {"messages": [{"role": "user", "content": "q"}]}
+    assert reloaded.session_id == "session-1"
+    assert reloaded.request_id == "request-1"
+
+
+def test_post_rollout_capture_failure_preserves_input_manifest(tmp_path) -> None:
+    class Proto:
+        batch = {"input_ids": np.array([[1, 2]])}
+        non_tensor_batch = {}
+        meta_info = {}
+
+    recorder = InferenceRecorder(ArtifactStore(tmp_path))
+    with pytest.raises(RolloutExecutionError, match="output_capture") as caught:
+        recorder.run_rollout_and_capture(
+            lambda _prompts: Proto(),
+            Proto(),
+            model="m",
+            response_factory=lambda _outputs: (_ for _ in ()).throw(RuntimeError("bad")),
+            request_id="request-2",
+        )
+
+    assert caught.value.stage == "output_capture"
+    assert recorder.load_record(caught.value.input_capture.manifest_ref).request_id == "request-2"
+
+
+def test_rollout_mapping_rejects_values_that_are_not_strict_integers(tmp_path) -> None:
+    class Proto:
+        def __init__(self, batch):
+            self.batch = batch
+            self.non_tensor_batch = {}
+            self.meta_info = {}
+
+    prompts = Proto({"input_ids": np.array([[1, 2]])})
+    with pytest.raises(RolloutAlignmentError, match="strict integers"):
+        InferenceRecorder(ArtifactStore(tmp_path)).run_rollout_and_capture(
+            lambda _prompts: Proto(_rollout_tensors(batch_size=2)),
+            prompts,
+            model="m",
+            sample_mapping_factory=lambda _prompts, _outputs: [0.9, 0.1],
+        )
+
+
+def test_dataproto_restore_revalidates_mapping_range(tmp_path) -> None:
+    class Proto:
+        def __init__(self, batch):
+            self.batch = batch
+            self.non_tensor_batch = {}
+            self.meta_info = {}
+
+    recorder = InferenceRecorder(ArtifactStore(tmp_path))
+    _, stored = recorder.run_rollout_and_capture(
+        lambda _prompts: Proto(_rollout_tensors(batch_size=2)),
+        Proto({"input_ids": np.array([[1, 2]])}),
+        model="m",
+        sample_mapping_factory=lambda _prompts, _outputs: [0, 0],
+    )
+    invalid_mapping = recorder._store_array(  # noqa: SLF001 - corruption regression fixture
+        np.array([0, 1], dtype=np.int64),
+        "alignment.output_to_input",
+        tensor=False,
+    )
+    corrupted = stored.record.model_copy(update={"output_to_input": invalid_mapping})
+
+    class FakeDataProto:
+        @classmethod
+        def from_dict(cls, *, tensors, non_tensors, meta_info):
+            return tensors, non_tensors, meta_info
+
+    with pytest.raises(DataProtoRestoreError, match="invalid input row"):
+        DataProtoAdapter(
+            recorder._artifacts,  # noqa: SLF001 - uses the fixture's content store
+            dataproto_class=FakeDataProto,
+            tensor_factory=lambda value: value,
+        ).restore(corrupted)
 
 
 def test_rollout_refuses_to_guess_different_batch_alignment(tmp_path) -> None:
@@ -229,6 +317,37 @@ def test_non_json_meta_is_explicitly_rejected(tmp_path) -> None:
     assert item.status == CaptureStatus.REJECTED
     assert item.reason_code == "unsafe_encoding"
     assert "callable" not in record.meta_info
+
+
+def test_object_array_tensor_is_rejected_instead_of_writing_unreadable_artifact(
+    tmp_path,
+) -> None:
+    policy = CapturePolicy(preset=CapturePreset.SEMANTIC, include_fields={"tensor.optional"})
+    record = InferenceRecorder(ArtifactStore(tmp_path), policy).capture(
+        InferenceCaptureInput(
+            model="m",
+            tensor_batch={"optional": np.array([{"x": 1}], dtype=object)},
+        )
+    )
+
+    assert "optional" not in record.tensor_batch
+    disposition = next(item for item in record.dispositions if item.field == "tensor.optional")
+    assert disposition.status is CaptureStatus.REJECTED
+
+
+@pytest.mark.parametrize("secret_key", ["API.Key", "authToken", "x-api-key"])
+def test_secret_key_normalization_cannot_bypass_capture_filter(tmp_path, secret_key: str) -> None:
+    record = InferenceRecorder(ArtifactStore(tmp_path)).capture(
+        InferenceCaptureInput(
+            model="m",
+            tensor_batch=_rollout_tensors(),
+            meta_info={secret_key: "never-store"},
+        )
+    )
+
+    disposition = next(item for item in record.dispositions if item.field == f"meta.{secret_key}")
+    assert disposition.status is CaptureStatus.REJECTED
+    assert secret_key not in record.meta_info
 
 
 def test_secret_is_rejected_even_when_policy_excludes_meta(tmp_path) -> None:
