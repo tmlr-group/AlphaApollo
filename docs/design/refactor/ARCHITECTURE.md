@@ -147,6 +147,21 @@ ArtifactStore.put/get/ref(...)
 Reasoning should consume these seams through injection rather than instantiate
 providers or storage paths internally.
 
+The first slice freezes synchronous structural protocols only:
+
+```text
+Solver.propose(ProblemSpec) -> CandidateSubmission
+Solver.revise(ProblemSpec, CandidateSubmission, VerificationReport) -> CandidateSubmission
+Verifier.verify(CandidateSubmission) -> VerificationReport
+ToolExecutor.execute(ToolRequest, ExecutionContext) -> ToolResponse
+```
+
+`VerificationReport.failures[].message` is the sole feedback channel consumed
+by revise. `report_text`, `details` and individual results remain audit/debug
+information. Async adapters may be added later without changing these durable
+records. Concrete registry, sandbox, workspace and verifier policies remain in
+their owner PRs.
+
 ## 6. Three data planes
 
 The containers solve different problems and must not be collapsed into one
