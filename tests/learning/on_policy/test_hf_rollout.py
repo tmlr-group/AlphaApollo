@@ -85,10 +85,8 @@ def test_normalize_sp_max_tokens_and_eos_pad_override():
     assert sp["max_tokens"] == 10 and sp["eos"] == 5 and sp["pad"] == 7
 
 
-@pytest.mark.xfail(reason="pad_token_id=0 is falsy in `sp.get('pad_token_id') or ...` and falls "
-                          "through to eos — a real minor bug, flagged for a follow-up fix")
-def test_normalize_sp_pad_token_id_zero_should_be_preserved():
-    # 0 is a legitimate pad id but the `or` chain treats it as "unset".
+def test_normalize_sp_pad_token_id_zero_is_preserved():
+    # 0 is a legitimate pad id; the `is not None` chain (not `or`) must keep it.
     sp = HFServerActor._normalize_sp(_mock_actor(), {"pad_token_id": 0, "eos_token_id": 5}, {})
     assert sp["pad"] == 0
 

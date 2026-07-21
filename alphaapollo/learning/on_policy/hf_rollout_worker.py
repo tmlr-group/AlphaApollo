@@ -141,7 +141,13 @@ class HFServerActor:
         do_sample = temperature > 0
         eos = (sp.get("eos_token_id") or kwargs.get("eos_token_id")
                or getattr(self.model.config, "eos_token_id", None))
-        pad = sp.get("pad_token_id") or kwargs.get("pad_token_id") or eos
+        # `is not None` (not `or`): an explicit pad_token_id of 0 must be preserved — `0 or eos`
+        # would wrongly fall through to eos. (regression-pinned by test_normalize_sp_pad_token_id_zero_is_preserved)
+        pad = sp.get("pad_token_id")
+        if pad is None:
+            pad = kwargs.get("pad_token_id")
+        if pad is None:
+            pad = eos
         return {
             "temperature": temperature, "top_p": top_p, "top_k": top_k,
             "max_tokens": int(max_tokens), "do_sample": do_sample, "eos": eos, "pad": pad,
