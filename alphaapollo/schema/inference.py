@@ -54,7 +54,9 @@ class CapturePolicy(BaseModel):
     capture_raw_backend: bool = False
     raw_backend_allowlist: frozenset[str] = Field(default_factory=frozenset)
     max_raw_field_bytes: int = Field(default=1_000_000, ge=1)
-    required_tensor_fields: frozenset[str] = Field(default_factory=lambda: V2_ROLLOUT_TENSOR_FIELDS)
+    # Required training fields are selected by a Learning-owned profile. The
+    # durable Common record itself accepts any safely encoded tensor set.
+    required_tensor_fields: frozenset[str] = Field(default_factory=frozenset)
 
 
 class CaptureDisposition(BaseModel):

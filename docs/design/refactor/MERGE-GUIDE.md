@@ -282,8 +282,8 @@ explicit reviewed migration changes them:
 
 - input `input_ids` is prompt-only;
 - output `input_ids` is the full prompt-plus-response sequence;
-- `rollout_log_probs == -1` marks padding and must be masked by Learning using
-  the response/attention masks.
+- when a Learning-owned profile captures `rollout_log_probs`, `-1` marks
+  padding and must be masked by Learning using the response/attention masks.
 
 Learning may change its runtime adapter but must retain compatibility with the
 durable inference manifest or provide a versioned migration.

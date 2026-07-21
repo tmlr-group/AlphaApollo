@@ -68,6 +68,31 @@ def test_restore_round_trips_tensor_object_and_meta_fields(tmp_path) -> None:
     assert restored["meta_info"] == {"eos_token_id": 2}
 
 
+def test_restore_core_profile_allows_missing_optional_rollout_log_probs(tmp_path) -> None:
+    store, record = _record(tmp_path)
+    tensors = dict(record.tensor_batch)
+    tensors.pop("rollout_log_probs")
+
+    restored = _adapter(store).restore(record.model_copy(update={"tensor_batch": tensors}))
+
+    assert "rollout_log_probs" not in restored["tensors"]
+
+
+def test_learning_profile_can_require_rollout_log_probs(tmp_path) -> None:
+    store, record = _record(tmp_path)
+    tensors = dict(record.tensor_batch)
+    tensors.pop("rollout_log_probs")
+    adapter = DataProtoAdapter(
+        store,
+        dataproto_class=FakeDataProto,
+        tensor_factory=lambda array: array,
+        required_tensor_fields=frozenset({"rollout_log_probs"}),
+    )
+
+    with pytest.raises(DataProtoRestoreError, match="rollout_log_probs"):
+        adapter.restore(record.model_copy(update={"tensor_batch": tensors}))
+
+
 def test_restore_rejects_unsupported_schema_and_missing_required_field(tmp_path) -> None:
     store, record = _record(tmp_path)
     with pytest.raises(DataProtoRestoreError, match="unsupported inference"):

@@ -12,10 +12,13 @@ import numpy as np
 
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.schema import (
-    V2_ROLLOUT_TENSOR_FIELDS,
     ArrayArtifact,
     InferenceCaptureRecord,
     require_supported_schema,
+)
+
+CORE_ROLLOUT_TENSOR_FIELDS = frozenset(
+    {"prompts", "responses", "input_ids", "attention_mask", "position_ids"}
 )
 
 _TORCH_DTYPES = frozenset(
@@ -47,10 +50,12 @@ class DataProtoAdapter:
         *,
         dataproto_class: type[Any] | None = None,
         tensor_factory: Callable[[np.ndarray], Any] | None = None,
+        required_tensor_fields: frozenset[str] = CORE_ROLLOUT_TENSOR_FIELDS,
     ) -> None:
         self._artifacts = artifact_store
         self._dataproto_class = dataproto_class
         self._tensor_factory = tensor_factory
+        self._required_tensor_fields = required_tensor_fields
 
     def restore(self, record: InferenceCaptureRecord) -> Any:
         try:
@@ -59,7 +64,7 @@ class DataProtoAdapter:
             raise DataProtoRestoreError(
                 f"unsupported inference record schema {record.schema_version}"
             ) from exc
-        missing = sorted(V2_ROLLOUT_TENSOR_FIELDS.difference(record.tensor_batch))
+        missing = sorted(self._required_tensor_fields.difference(record.tensor_batch))
         if missing:
             raise DataProtoRestoreError(
                 "record is not a complete v2 rollout: " + ", ".join(missing)

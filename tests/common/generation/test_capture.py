@@ -259,11 +259,25 @@ def test_rollout_refuses_to_guess_different_batch_alignment(tmp_path) -> None:
     assert caught.value.output_capture.manifest_ref
 
 
-def test_training_capture_fails_loudly_when_v2_field_is_missing(tmp_path) -> None:
+def test_training_capture_does_not_globally_require_optional_rollout_log_probs(
+    tmp_path,
+) -> None:
     tensors = _rollout_tensors()
     del tensors["rollout_log_probs"]
+    record = InferenceRecorder(ArtifactStore(tmp_path)).capture(
+        InferenceCaptureInput(model="m", tensor_batch=tensors)
+    )
+
+    assert set(record.tensor_batch) == set(tensors)
+
+
+def test_learning_selected_capture_profile_can_require_rollout_log_probs(tmp_path) -> None:
+    tensors = _rollout_tensors()
+    del tensors["rollout_log_probs"]
+    policy = CapturePolicy(required_tensor_fields={"rollout_log_probs"})
+
     with pytest.raises(CaptureCompletenessError, match="rollout_log_probs"):
-        InferenceRecorder(ArtifactStore(tmp_path)).capture(
+        InferenceRecorder(ArtifactStore(tmp_path), policy).capture(
             InferenceCaptureInput(model="m", tensor_batch=tensors)
         )
 
@@ -298,7 +312,10 @@ def test_capture_policy_exclude_wins_and_raw_requires_allowlist(tmp_path) -> Non
 
 
 def test_training_policy_cannot_exclude_a_required_tensor(tmp_path) -> None:
-    policy = CapturePolicy(exclude_fields={"tensor.position_ids"})
+    policy = CapturePolicy(
+        exclude_fields={"tensor.position_ids"},
+        required_tensor_fields={"position_ids"},
+    )
     with pytest.raises(CaptureCompletenessError, match="position_ids"):
         InferenceRecorder(ArtifactStore(tmp_path), policy).capture(
             InferenceCaptureInput(model="m", tensor_batch=_rollout_tensors())

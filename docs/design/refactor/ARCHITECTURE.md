@@ -176,17 +176,22 @@ truth. Group 0 stores a backend-neutral manifest using JSON, safe NumPy, raw
 tensor bytes, explicit dtype/shape/device/byte order, and content hashes. The
 Learning adapter reconstructs an installed verl `DataProto` with `from_dict`.
 
-TRAINING/FULL capture requires the six v2 rollout tensors:
+The durable record does not globally require one fixed training profile.
+Learning's default DataProto adapter currently requires these five core rollout
+tensors:
 
 ```text
-prompts, responses, input_ids, rollout_log_probs,
-attention_mask, position_ids
+prompts, responses, input_ids, attention_mask, position_ids
 ```
+
+`rollout_log_probs` is optional in the core profile. A Learning-owned capture or
+restore profile may require it for algorithms that consume behavior-policy log
+probabilities. That requirement is not frozen into every durable Common record.
 
 At the input boundary, `input_tensor_batch["input_ids"]` means prompt-only
 tokens and does not need all six output fields. At the output boundary,
-`tensor_batch["input_ids"]` means the full prompt-plus-response sequence and
-all six fields above are required. In inherited v2 data,
+`tensor_batch["input_ids"]` means the full prompt-plus-response sequence. In
+inherited v2 data,
 `rollout_log_probs == -1` is a padding sentinel: capture preserves it for audit,
 while Learning must mask padded positions with the response/attention masks
 before computing training objectives.
@@ -306,8 +311,9 @@ Deferred until owner migration/review:
 
 Reviewers should decide before Schema/interface freeze:
 
-1. whether the pinned v2 six-field contract and input/output `input_ids`
-   semantics are the intended Learning baseline;
+1. which Learning-owned capture profiles require optional fields such as
+   `rollout_log_probs`, and whether the input/output `input_ids` semantics are
+   the intended Learning baseline;
 2. concrete vLLM raw-field normalization and `n > 1` row mapping;
 3. whether Learning accepts responsibility for masking the inherited `-1`
    `rollout_log_probs` padding sentinel;
