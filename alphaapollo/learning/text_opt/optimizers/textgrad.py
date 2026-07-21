@@ -21,12 +21,17 @@ pieces textgrad leaves open, wired to AlphaApollo seams, plus the outer loop and
 budget enforcement that TextGrad does not provide.
 
 Locked adapter contract (Xiao review #111.5):
-  - prompt/messages : (harness system prompt, problem) folded into SessionLLM
-                      chat messages; completion is the raw ``.propose`` string.
+  - prompt/messages : each problem is a non-trainable TextGrad variable and the
+                      harness is the trainable system-prompt variable of a
+                      ``BlackboxLLM``. The raw completion therefore retains the
+                      upstream prompt -> question -> response graph.
   - fitness feedback: ``ScoreFn -> (score, feedback)``; ``feedback`` is already
                       gold-free (fitness.redact) and re-checked with
                       ``assert_no_ground_truth`` before it enters the loss text a
                       reflection prompt reads.
+  - batch/backward  : build one loss per QA example, aggregate with ``tg.sum``,
+                      then backpropagate through response to the shared harness,
+                      matching TextGrad's prompt-optimization implementation.
   - per-example fail: a scoring error marks that item 0.0 and continues; one
                       item never aborts the batch.
   - keep-best/roll  : TGD is greedy with no validation gate, so ``optimize_text``
@@ -41,6 +46,7 @@ from __future__ import annotations
 
 import random
 import statistics
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import textgrad as tg
@@ -56,11 +62,14 @@ from alphaapollo.reasoning.session_llm import SessionLLM
 class _SessionLLMEngine(EngineLM):
     """EngineLM shim over ``SessionLLM.propose`` (messages-folding, no litellm)."""
 
-    def __init__(self, llm: SessionLLM) -> None:
+    def __init__(self, llm: SessionLLM, *, before_generate: Callable[[], None] | None = None) -> None:
         self._llm = llm
+        self._before_generate = before_generate
         self.model_string = "alphaapollo-session-llm"
 
     def generate(self, prompt: str, system_prompt: str | None = None, **kwargs: Any) -> str:
+        if self._before_generate is not None:
+            self._before_generate()
         messages: list[dict[str, str]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
@@ -69,6 +78,17 @@ class _SessionLLMEngine(EngineLM):
 
     def __call__(self, prompt: str, **kwargs: Any) -> str:
         return self.generate(prompt, **kwargs)
+
+
+def _score_completion(score_fn: ScoreFn, meter: Meter, inst: DataInst, completion: str) -> tuple[float, str]:
+    """Score an existing completion with isolation and gold-free feedback."""
+    meter.charge("verify")
+    try:
+        score, feedback = score_fn(inst, completion)
+    except Exception as exc:  # noqa: BLE001 - per-example isolation by design
+        return 0.0, f"SCORING-ERROR: {type(exc).__name__} (item skipped)"
+    assert_no_ground_truth(feedback, inst)
+    return score, feedback
 
 
 def _score_one(llm: SessionLLM, score_fn: ScoreFn, meter: Meter, prompt_text: str, inst: DataInst) -> tuple[float, str]:
@@ -82,18 +102,21 @@ def _score_one(llm: SessionLLM, score_fn: ScoreFn, meter: Meter, prompt_text: st
             {"role": "user", "content": str(inst["problem"])},
         ]
     )
-    meter.charge("verify")
-    try:
-        score, feedback = score_fn(inst, completion)
-    except Exception as exc:  # noqa: BLE001 - per-example isolation by design
-        return 0.0, f"SCORING-ERROR: {type(exc).__name__} (item skipped)"
-    assert_no_ground_truth(feedback, inst)  # nothing gold-bearing reaches reflection
-    return score, feedback
+    return _score_completion(score_fn, meter, inst, completion)
 
 
 def _mean_val(llm: SessionLLM, score_fn: ScoreFn, meter: Meter, prompt_text: str, valset: list[DataInst]) -> float:
     scores = [_score_one(llm, score_fn, meter, prompt_text, inst)[0] for inst in valset]
     return statistics.fmean(scores) if scores else 0.0
+
+
+def _iter_minibatches(trainset: list[DataInst], batch_size: int, rng: random.Random) -> Iterator[list[DataInst]]:
+    """Yield shuffled TextGrad minibatches, reshuffling at each epoch."""
+    order = list(range(len(trainset)))
+    while True:
+        rng.shuffle(order)
+        for start in range(0, len(order), batch_size):
+            yield [trainset[index] for index in order[start : start + batch_size]]
 
 
 def optimize_text(
@@ -106,6 +129,7 @@ def optimize_text(
     score_fn: ScoreFn,
     budget: Budget | None = None,
     steps: int = 4,
+    batch_size: int = 3,
     role_description: str = "agent harness system prompt",
 ) -> tuple[str, dict[str, Any]]:
     """Greedy TGD with our keep-best outer loop under an enforced budget.
@@ -113,29 +137,28 @@ def optimize_text(
     Returns ``(best_text, extras)`` where ``extras`` carries the val history, the
     stop reason, and the metered call counts.
     """
+    if steps < 0:
+        raise ValueError("steps must be non-negative")
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+    if steps and not trainset:
+        raise ValueError("trainset must not be empty when steps are requested")
+
     budget = budget or Budget()
-    random.seed(budget.seed)
+    rng = random.Random(budget.seed)
     meter = Meter(budget)
     task = MeteredLLM(task_llm, meter, "task")
     reflect = MeteredLLM(reflection_llm, meter, "reflection")
 
     reflect_engine = _SessionLLMEngine(reflect)
+    # Preserve the existing guarantee that an exhausted verify budget prevents
+    # spending the corresponding task-model call.
+    task_engine = _SessionLLMEngine(task, before_generate=lambda: meter.check("verify"))
     tg.set_backward_engine(reflect_engine, override=True)
     harness = tg.Variable(seed_text, requires_grad=True, role_description=role_description)
-
-    def run_and_score(harness_text: Any) -> str:
-        prompt_text = harness_text.value if hasattr(harness_text, "value") else str(harness_text)
-        lines = []
-        for inst in trainset:
-            score, feedback = _score_one(task, score_fn, meter, prompt_text, inst)
-            lines.append(f"score={score}: {feedback}")
-        return "Per-example results for this harness prompt:\n" + "\n".join(lines)
-
-    loss_fn = StringBasedFunction(
-        fn=run_and_score,
-        function_purpose="run the harness prompt over training problems and report scores",
-    )
+    model = tg.BlackboxLLM(engine=task_engine, system_prompt=harness)
     optimizer = TextualGradientDescent(parameters=[harness], engine=reflect_engine)
+    batches = _iter_minibatches(trainset, batch_size, rng) if steps else None
 
     best_text = seed_text
     best_val = 0.0
@@ -145,25 +168,49 @@ def optimize_text(
         best_val = _mean_val(task, score_fn, meter, seed_text, valset)
         history.append(best_val)
         for _ in range(steps):
-            loss = loss_fn(inputs={"harness_text": harness})
-            loss.backward()
-            optimizer.step()
             optimizer.zero_grad()
+            losses = []
+            assert batches is not None
+            for inst in next(batches):
+                question = tg.Variable(
+                    str(inst["problem"]),
+                    requires_grad=False,
+                    role_description="question to the task language model",
+                )
+                response = model(question)
+
+                def run_and_score(question: Any, prediction: Any, *, _inst: DataInst = inst) -> str:
+                    # ``question`` is intentionally an input even though the
+                    # scorer already has ``_inst``: StringBasedFunction includes
+                    # every input in its backward context, so the critic sees the
+                    # same question and response pair that the task model saw.
+                    del question
+                    completion = prediction.value if hasattr(prediction, "value") else str(prediction)
+                    score, feedback = _score_completion(score_fn, meter, _inst, completion)
+                    return f"score={score}: {feedback}"
+
+                loss_fn = StringBasedFunction(
+                    fn=run_and_score,
+                    function_purpose=("evaluate one QA response and report a higher-is-better score with gold-free feedback"),
+                )
+                losses.append(loss_fn(inputs={"question": question, "prediction": response}))
+
+            total_loss = tg.sum(losses)
+            total_loss.backward()
+            optimizer.step()
             val = _mean_val(task, score_fn, meter, harness.value, valset)
             history.append(val)
-            if val > best_val:
+            if val >= best_val:
                 best_val, best_text = val, harness.value
             else:
                 harness.set_value(best_text)  # revert: TGD has no rollback of its own
-            if best_val >= 1.0:
-                stop = "perfect_val"
-                break
     except BudgetExceeded as exc:
         stop = f"budget_exceeded: {exc}"
 
     extras = {
         "val_history": history,
         "best_val": best_val,
+        "batch_size": batch_size,
         "stop_reason": stop,
         "calls": dict(meter.counts),
     }

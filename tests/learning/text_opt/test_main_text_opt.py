@@ -84,8 +84,43 @@ def test_example_config_uses_bundled_disjoint_aime_splits() -> None:
     assert len(train) == 20
     assert len(val) == 10
     assert {row["id"] for row in train}.isdisjoint(row["id"] for row in val)
+    assert cfg["batch_size"] == 3
     assert cfg["budget"]["max_tokens"] == 32768
+    assert cfg["endpoint"]["request_timeout_s"] == 7200
     assert cfg["endpoint"]["model_source"] == "Qwen/Qwen3.6-27B"
+
+
+def test_main_entry_forwards_configured_request_timeout(monkeypatch) -> None:
+    pytest.importorskip("textgrad")
+
+    import alphaapollo.learning.text_opt.optimizers.textgrad as textgrad_module
+    import alphaapollo.reasoning.session_llm as session_llm_module
+    from alphaapollo.learning.text_opt.main_text_opt import main_entry
+
+    constructed: list[dict] = []
+
+    class FakeOpenAISessionLLM:
+        def __init__(self, **kwargs) -> None:
+            constructed.append(kwargs)
+
+    def fake_optimize_text(**kwargs):  # noqa: ARG001
+        return "optimized", {
+            "val_history": [0.0],
+            "best_val": 0.0,
+            "batch_size": 3,
+            "stop_reason": "steps_exhausted",
+            "calls": {"task": 0, "reflection": 0, "verify": 0},
+        }
+
+    monkeypatch.setattr(session_llm_module, "OpenAISessionLLM", FakeOpenAISessionLLM)
+    monkeypatch.setattr(textgrad_module, "optimize_text", fake_optimize_text)
+    config_path = Path(__file__).parents[3] / "alphaapollo/learning/text_opt/configs/text_opt_aime.yaml"
+
+    result = main_entry(str(config_path))
+
+    assert len(constructed) == 2
+    assert [client["request_timeout_s"] for client in constructed] == [7200, 7200]
+    assert result["request_timeout_s"] == 7200
 
 
 def test_alphaapollo_seed_preset_uses_production_solver_prompt() -> None:

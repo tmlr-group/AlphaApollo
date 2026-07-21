@@ -155,6 +155,7 @@ def main_entry(config_path: str) -> dict[str, Any]:
             temperature=spec.get("temperature", 0.0),
             max_tokens=budget.max_tokens,
             enable_thinking=spec.get("enable_thinking", False),
+            request_timeout_s=spec.get("request_timeout_s", 300.0),
         )
 
     task_llm = _build_llm(ep)
@@ -170,6 +171,7 @@ def main_entry(config_path: str) -> dict[str, Any]:
         score_fn=aime_score_fn,
         budget=budget,
         steps=cfg.get("steps", 4),
+        batch_size=cfg.get("batch_size", 3),
     )
     return {
         "optimizer": optimizer_name,
@@ -178,6 +180,7 @@ def main_entry(config_path: str) -> dict[str, Any]:
         "server_implementation": ep.get("server_implementation"),
         "temperature": ep.get("temperature", 0.0),
         "enable_thinking": ep.get("enable_thinking", False),
+        "request_timeout_s": ep.get("request_timeout_s", 300.0),
         "seed_source": seed_source,
         "seed_text": seed_text,
         "best_text": best_text,

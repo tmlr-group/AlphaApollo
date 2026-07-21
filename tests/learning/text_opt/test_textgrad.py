@@ -101,6 +101,58 @@ def test_keep_best_lifts_a_failing_seed() -> None:
     assert extras["calls"]["task"] > 0
 
 
+def test_equal_validation_score_keeps_candidate_like_upstream_textgrad() -> None:
+    """The official validation gate reverts only regressions, not score ties."""
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    class AlwaysWrongTaskLLM:
+        def propose(self, messages: list[dict[str, str]]) -> str:  # noqa: ARG002
+            return "No boxed answer."
+
+    best_text, extras = optimize_text(
+        seed_text=_SEED,
+        trainset=TRAINSET,
+        valset=VALSET,
+        task_llm=AlwaysWrongTaskLLM(),
+        reflection_llm=RecordingReflectionLLM(),
+        score_fn=aime_score_fn,
+        steps=1,
+    )
+
+    assert extras["val_history"] == [0.0, 0.0]
+    assert best_text == _IMPROVED
+
+
+def test_score_scale_does_not_trigger_an_unconfigured_early_stop() -> None:
+    """TextGrad runs the requested steps; ScoreFn has no universal 1.0 ceiling."""
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    trainset: list[DataInst] = [{"problem": "train", "gold": "unused"}]
+    valset: list[DataInst] = [{"problem": "val", "gold": "unused"}]
+
+    class FixedTaskLLM:
+        def propose(self, messages: list[dict[str, str]]) -> str:  # noqa: ARG002
+            return "candidate"
+
+    def score_fn(inst: DataInst, candidate: str) -> tuple[float, str]:  # noqa: ARG001
+        return 2.0, "Valid gold-free feedback."
+
+    _, extras = optimize_text(
+        seed_text=_SEED,
+        trainset=trainset,
+        valset=valset,
+        task_llm=FixedTaskLLM(),
+        reflection_llm=RecordingReflectionLLM(),
+        score_fn=score_fn,
+        batch_size=1,
+        steps=2,
+    )
+
+    assert extras["stop_reason"] == "steps_exhausted"
+    assert extras["val_history"] == [2.0, 2.0, 2.0]
+    assert extras["calls"]["task"] == 5
+
+
 def test_feedback_reaches_the_reflection_prompt() -> None:
     from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
 
@@ -116,6 +168,74 @@ def test_feedback_reaches_the_reflection_prompt() -> None:
     )
     blob = "\n".join(reflection.seen)
     assert "score=" in blob, "the fitness signal must reach the reflection model"
+
+
+def test_qa_graph_exposes_question_and_completion_but_not_gold_source() -> None:
+    """Match TextGrad's question -> response -> loss graph without GT leakage."""
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    problem = "TRAIN-QUESTION-SENTINEL: explain why the candidate is invalid."
+    completion = "MODEL-COMPLETION-SENTINEL: candidate 999 is unsupported."
+    gold = "GROUND-TRUTH-SOURCE-SENTINEL"
+
+    class FixedTaskLLM:
+        def propose(self, messages: list[dict[str, str]]) -> str:
+            assert messages[-1]["content"] == problem
+            return completion
+
+    def score_fn(inst: DataInst, candidate: str) -> tuple[float, str]:
+        assert inst["gold"] == gold
+        assert candidate == completion
+        return 0.0, "WRONG: the candidate does not satisfy the reference."
+
+    reflection = RecordingReflectionLLM()
+    optimize_text(
+        seed_text=_SEED,
+        trainset=[{"problem": problem, "gold": gold}],
+        valset=[],
+        task_llm=FixedTaskLLM(),
+        reflection_llm=reflection,
+        score_fn=score_fn,
+        batch_size=1,
+        steps=1,
+    )
+
+    blob = "\n".join(reflection.seen)
+    assert problem in blob, "TextGrad backward context must contain the QA question"
+    assert completion in blob, "TextGrad backward context must contain the task-model response"
+    assert "score=0.0" in blob, "the per-example evaluation must reach backward"
+    assert gold not in blob, "ground truth is scorer-only and must not become a graph input"
+
+
+def test_one_step_uses_a_textgrad_minibatch_not_the_whole_trainset() -> None:
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    trainset: list[DataInst] = [{"problem": f"MINIBATCH-QUESTION-{index}", "gold": f"gold-{index}"} for index in range(5)]
+
+    class FixedTaskLLM:
+        def propose(self, messages: list[dict[str, str]]) -> str:
+            return f"completion for {messages[-1]['content']}"
+
+    def score_fn(inst: DataInst, candidate: str) -> tuple[float, str]:
+        assert candidate == f"completion for {inst['problem']}"
+        return 0.0, "WRONG: generic gold-free feedback."
+
+    _, extras = optimize_text(
+        seed_text=_SEED,
+        trainset=trainset,
+        valset=[],
+        task_llm=FixedTaskLLM(),
+        reflection_llm=RecordingReflectionLLM(),
+        score_fn=score_fn,
+        batch_size=2,
+        steps=1,
+    )
+
+    assert extras["calls"]["task"] == 2
+    assert extras["calls"]["verify"] == 2
+    # Per upstream TextGrad: loss backward + LLMCall backward for each example,
+    # followed by one TGD optimizer call for the shared system prompt.
+    assert extras["calls"]["reflection"] == 2 * 2 + 1
 
 
 def test_budget_stops_the_run() -> None:

@@ -8,6 +8,7 @@ alphaapollo:
     text_opt:
       optimizer: textgrad            # Stage 1: textgrad only (gepa/skillopt = Stage 2)
       steps: 1                       # reproduced AIME Stage-1 keep-best step
+      batch_size: 3                  # TextGrad paper/default prompt-optimization minibatch
       seed_preset: alphaapollo_solver # production AGENTS.md + SOUL.md scaffold
 
       endpoint:                      # task model (SessionLLM.propose target)
@@ -18,12 +19,15 @@ alphaapollo:
         api_key: EMPTY
         temperature: 0.0             # greedy requests; budget.seed is client-side only
         enable_thinking: false       # D-19a: bare answer within the token budget
+        request_timeout_s: 7200      # allow worst-case 32768-token generations to finish
       reflection_endpoint: null      # null => reuse `endpoint` for reflection too
 
       budget:                        # enforced, matched vs the seed baseline
         task_calls: 100
         reflection_calls: 10
         verify_calls: 100
+        # The server context must exceed this by the rendered prompt length
+        # (the A100 smoke test used a 40960-token server context).
         max_tokens: 32768
         wall_time_s: 3600
         seed: 0
