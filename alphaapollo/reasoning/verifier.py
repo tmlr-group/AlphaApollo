@@ -381,15 +381,11 @@ def aggregate_verifier_judgments(
     counts = Counter(item.verdict for item in outcomes)
     ranked = counts.most_common()
     verdict = (
-        Verdict.INCONCLUSIVE
-        if len(ranked) > 1 and ranked[0][1] == ranked[1][1]
-        else ranked[0][0]
+        Verdict.INCONCLUSIVE if len(ranked) > 1 and ranked[0][1] == ranked[1][1] else ranked[0][0]
     )
     evidence_trust = max((item.evidence_trust for item in outcomes), default=0)
     trust = (
-        evidence_trust
-        if evidence_trust >= 2
-        else (1 if verdict is not Verdict.INCONCLUSIVE else 0)
+        evidence_trust if evidence_trust >= 2 else (1 if verdict is not Verdict.INCONCLUSIVE else 0)
     )
     risks = [item.false_positive_risk for item in outcomes if item.false_positive_risk is not None]
     fp_risk = max(risks, default=(0.0 if evidence_trust >= 2 else 1.0))
@@ -405,17 +401,13 @@ def aggregate_verifier_judgments(
             verifier_id=f"{verifier_id}.vote-{index}",
             layer=VerifierLayer.WEAK if item.evidence_trust < 2 else VerifierLayer.EXECUTABLE,
             trust_level=(
-                min(item.evidence_trust, 1)
-                if item.evidence_trust < 2
-                else item.evidence_trust
+                min(item.evidence_trust, 1) if item.evidence_trust < 2 else item.evidence_trust
             ),
             verdict=item.verdict,
             score=1.0 if item.verdict is Verdict.PASS else 0.0,
             witness=item.witness,
             false_positive_risk=(
-                item.false_positive_risk
-                if item.false_positive_risk is not None
-                else 1.0
+                item.false_positive_risk if item.false_positive_risk is not None else 1.0
             ),
             cost=item.cost,
             details=dict(item.details),
@@ -445,10 +437,7 @@ def aggregate_verifier_judgments(
         is_solve=(
             verdict is Verdict.PASS
             and evidence_trust >= 2
-            and any(
-                item.verdict is Verdict.PASS and item.witness is not None
-                for item in outcomes
-            )
+            and any(item.verdict is Verdict.PASS and item.witness is not None for item in outcomes)
         ),
         failures=_dedup_failures(failures),
         votes=VoteSummary(
