@@ -69,6 +69,13 @@ def test_store_satisfies_protocols_and_assigns_replay_sequence(tmp_path: Path) -
     reopened.close()
 
 
+def test_new_trajectory_uses_owner_only_file_permissions(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    store.append(_event("private", TrajectoryEventType.PROBLEM_UNDERSTOOD))
+
+    assert store.jsonl_path.stat().st_mode & 0o777 == 0o600
+
+
 def test_second_writer_is_rejected_until_first_closes(tmp_path: Path) -> None:
     first = _store(tmp_path)
     with pytest.raises(TrajectoryStoreError, match="already has a writer"):

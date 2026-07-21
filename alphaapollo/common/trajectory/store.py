@@ -116,6 +116,8 @@ class TrajectoryStore:
         file_existed = self._jsonl_path.exists()
         try:
             with self._jsonl_path.open("a", encoding="utf-8") as handle:
+                if not file_existed:
+                    os.fchmod(handle.fileno(), 0o600)
                 handle.write(line)
                 handle.flush()
                 os.fsync(handle.fileno())

@@ -241,6 +241,11 @@ contamination policy. Common does not decide training eligibility.
 non-blocking process lock. Workflows must close it explicitly or use it as a
 context manager. Multiple readers remain supported.
 
+New trajectory files default to owner-only mode `0600`. Encryption at rest,
+retention duration and deletion policy remain deployment decisions owned by the
+workflow/deployment operator; a production workflow must record those settings
+before it persists real prompts, verifier data or hidden evaluation material.
+
 ## 8. Registries
 
 There is no universal registry. Each extension point may have a small typed
