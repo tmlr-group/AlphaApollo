@@ -136,11 +136,21 @@ class HFServerActor:
         temperature = float(sp.get("temperature", 1.0))
         top_p = float(sp.get("top_p", 1.0))
         top_k = int(sp.get("top_k", -1))
-        max_tokens = (sp.get("max_tokens") or sp.get("max_new_tokens")
-                      or sp.get("response_length") or self.response_length)
+        # `is not None` (not `or`): an explicit max_tokens of 0 must be preserved (review #6).
+        max_tokens = sp.get("max_tokens")
+        if max_tokens is None:
+            max_tokens = sp.get("max_new_tokens")
+        if max_tokens is None:
+            max_tokens = sp.get("response_length")
+        if max_tokens is None:
+            max_tokens = self.response_length
         do_sample = temperature > 0
-        eos = (sp.get("eos_token_id") or kwargs.get("eos_token_id")
-               or getattr(self.model.config, "eos_token_id", None))
+        # `is not None` (not `or`): an explicit eos_token_id of 0 must be preserved (review #6).
+        eos = sp.get("eos_token_id")
+        if eos is None:
+            eos = kwargs.get("eos_token_id")
+        if eos is None:
+            eos = getattr(self.model.config, "eos_token_id", None)
         # `is not None` (not `or`): an explicit pad_token_id of 0 must be preserved — `0 or eos`
         # would wrongly fall through to eos. (regression-pinned by test_normalize_sp_pad_token_id_zero_is_preserved)
         pad = sp.get("pad_token_id")
@@ -196,10 +206,12 @@ class HFServerActor:
                 batch = [r for r in batch if r.request_id not in self._aborted]
                 if not batch:
                     continue
-                # Bucket by do_sample so a bucket shares ONE GenerationConfig.
+                # Bucket by the FULL sampling-param signature (not just do_sample) so every request
+                # in a bucket shares ONE GenerationConfig. Otherwise batch[0]'s
+                # temp/top_p/top_k/eos/pad/max_tokens silently override the others (review #5).
                 buckets = {}
                 for r in batch:
-                    buckets.setdefault(r.sp["do_sample"], []).append(r)
+                    buckets.setdefault(self._bucket_key(r.sp), []).append(r)
                 for bucket in buckets.values():
                     await self._run_batch(bucket, loop)
             except Exception:
@@ -223,6 +235,14 @@ class HFServerActor:
             elif not req.future.done():
                 req.future.set_result(out)
 
+    @staticmethod
+    def _bucket_key(sp):
+        """Sampling-param signature for Stage-2 batching: requests sharing a key share ONE
+        GenerationConfig. Keying on the full signature (not just do_sample) prevents batch[0]'s
+        temp/top_p/top_k/eos/pad/max_tokens from silently overriding the others (review #5)."""
+        return (sp["do_sample"], sp["temperature"], sp["top_p"], sp["top_k"],
+                sp["eos"], sp["pad"], sp["max_tokens"])
+
     def _generate_sync(self, batch):
         """Runs in self._exec (single worker thread). One padded batch generate."""
         import torch
@@ -230,13 +250,18 @@ class HFServerActor:
 
         device = self.model.get_input_embeddings().weight.device  # device_map-aware input placement
         max_p = max(r.prompt_len for r in batch)
-        sp = batch[0].sp  # bucketed -> identical do_sample/eos/pad
+        sp = batch[0].sp  # bucketed by full sampling-param signature -> representative of the bucket
         pad_id = sp["pad"] if sp["pad"] is not None else 0
+        # LEFT-pad (real prompt right-aligned). HF warns that right-padding corrupts decoder
+        # generation (it recommends padding_side='left'); for the conv arch the first generated
+        # token's receptive field would otherwise land on pad tokens. generate appends at max_p
+        # regardless of pad side, so the response slice row[max_p:] is unchanged.
         input_ids = torch.full((len(batch), max_p), pad_id, dtype=torch.long, device=device)
         attn = torch.zeros((len(batch), max_p), dtype=torch.long, device=device)
         for i, r in enumerate(batch):
-            input_ids[i, : r.prompt_len] = torch.tensor(r.prompt_ids, dtype=torch.long, device=device)
-            attn[i, : r.prompt_len] = 1
+            off = max_p - r.prompt_len
+            input_ids[i, off:] = torch.tensor(r.prompt_ids, dtype=torch.long, device=device)
+            attn[i, off:] = 1
         max_tokens = max(r.sp["max_tokens"] for r in batch)
         gen_cfg = GenerationConfig(
             do_sample=sp["do_sample"], num_beams=1,
@@ -253,7 +278,13 @@ class HFServerActor:
         results = []
         for i, r in enumerate(batch):
             row = seqs[i].tolist()
-            resp = row[r.prompt_len: r.prompt_len + max_tokens]
+            # New tokens are appended at position max_p for EVERY row: right-pad means generate
+            # extends the full padded input, so the response lives at row[max_p:]. The OLD slice
+            # row[prompt_len:prompt_len+max_tokens] grabbed (max_p-prompt_len) pad tokens (== eos
+            # by default) for any shorter prompt, making verl see the response as pre-terminated
+            # (review issue #3). max_p+max_tokens never overruns: HF pads out.sequences to
+            # max_p + max_new_tokens (= max_tokens here) with pad_token_id for early-stopped rows.
+            resp = row[max_p: max_p + max_tokens]
             results.append(TokenOutput(token_ids=resp, stop_reason="completed"))
         return results
 

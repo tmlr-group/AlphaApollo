@@ -20,6 +20,7 @@ from alphaapollo.learning.on_policy.hf_rollout_worker import (
     HFServerAdapter,
     HFReplica,
     _hf_server_name,
+    _Req,
 )
 
 
@@ -141,3 +142,98 @@ def test_update_weights_rank0_pushes_handles_to_server(monkeypatch):
     server.load_weights_from_ipc.remote.assert_called_once()
     handles = server.load_weights_from_ipc.remote.call_args.args[0]
     assert len(handles) == 2 and [n for n, _ in handles] == ["t0", "t1"]
+
+
+# --------------------------------------------------------------------------- #
+# Response slicing under right-padding (review issue #3)
+# --------------------------------------------------------------------------- #
+def test_generate_sync_slices_response_at_max_p_not_prompt_len():
+    """Right-pad -> generate appends new tokens at position ``max_p`` for EVERY row, so the
+    response lives at ``seqs[i][max_p:]``. The old ``row[prompt_len:prompt_len+max_tokens]`` slice
+    grabbed ``(max_p-prompt_len)`` pad tokens (== eos by default) for any shorter prompt, silently
+    degrading training. Verified here with a mock ``model.generate`` returning a crafted
+    sequences tensor (no real model / GPU)."""
+    import torch
+
+    actor = HFServerActor.__new__(HFServerActor)  # skip __init__ (no model load)
+    actor.model = MagicMock()
+    actor.model.get_input_embeddings.return_value.weight.device = torch.device("cpu")
+
+    # req0 prompt_len=2, req1 prompt_len=4 -> max_p=4, gen=3, pad_id=0; generated sentinels 100/101/102.
+    seqs = torch.tensor([
+        [10, 20, 0, 0, 100, 101, 102],   # req0: 2 pad tokens, then 3 generated
+        [10, 20, 30, 40, 100, 101, 102],  # req1: no pad, then 3 generated
+    ])
+    fake_out = MagicMock()
+    fake_out.sequences = seqs
+    actor.model.generate.return_value = fake_out
+
+    sp = {"temperature": 0.0, "top_p": 1.0, "top_k": 50, "max_tokens": 3,
+          "do_sample": False, "eos": 99, "pad": 0}
+    batch = [
+        _Req(request_id="0", prompt_ids=[10, 20], sp=sp, prompt_len=2, future=None),
+        _Req(request_id="1", prompt_ids=[10, 20, 30, 40], sp=sp, prompt_len=4, future=None),
+    ]
+    results = actor._generate_sync(batch)
+    # Both responses must be exactly the 3 generated sentinels — req0 must NOT be prefixed by pad.
+    assert results[0].token_ids == [100, 101, 102], \
+        "req0 response grabbed pad tokens (the old prompt_len-slice bug)"
+    assert results[1].token_ids == [100, 101, 102]
+
+
+# --------------------------------------------------------------------------- #
+# Stage-2 bucketing by full sampling-param signature (review issue #5)
+# --------------------------------------------------------------------------- #
+def test_bucket_key_distinguishes_different_sampling_params():
+    base = {"do_sample": True, "temperature": 0.7, "top_p": 0.9, "top_k": 50,
+            "eos": 1, "pad": 0, "max_tokens": 16}
+    k0 = HFServerActor._bucket_key(base)
+    assert HFServerActor._bucket_key(dict(base)) == k0                      # identical -> same bucket
+    assert HFServerActor._bucket_key({**base, "temperature": 0.8}) != k0    # diff temp -> diff bucket
+    assert HFServerActor._bucket_key({**base, "top_p": 0.95}) != k0         # diff top_p -> diff bucket
+    assert HFServerActor._bucket_key({**base, "max_tokens": 8}) != k0       # diff max_tokens -> diff bucket
+    assert HFServerActor._bucket_key({**base, "do_sample": False}) != k0    # diff do_sample -> diff bucket
+
+
+# --------------------------------------------------------------------------- #
+# _normalize_sp: eos / max_tokens falsy `or` -> `is not None` (review issue #6)
+# --------------------------------------------------------------------------- #
+def test_normalize_sp_eos_token_id_zero_is_preserved():
+    sp = HFServerActor._normalize_sp(_mock_actor(), {"eos_token_id": 0}, {})
+    assert sp["eos"] == 0   # 0 is a legitimate eos id; the `is not None` chain keeps it
+
+
+def test_normalize_sp_max_tokens_zero_is_preserved():
+    sp = HFServerActor._normalize_sp(_mock_actor(), {"max_tokens": 0}, {})
+    assert sp["max_tokens"] == 0   # explicit 0 must not fall through to response_length
+
+
+# --------------------------------------------------------------------------- #
+# LEFT-padding in _generate_sync (adjacent-1)
+# --------------------------------------------------------------------------- #
+def test_generate_sync_left_pads_prompts():
+    """Prompts are LEFT-padded (real prompt right-aligned) so decoder generation conditions on
+    the real prompt, not pad tokens (HF recommends padding_side='left'; for the conv arch a
+    right-pad would put pad tokens in the first generated position's receptive field)."""
+    import torch
+
+    actor = HFServerActor.__new__(HFServerActor)
+    actor.model = MagicMock()
+    actor.model.get_input_embeddings.return_value.weight.device = torch.device("cpu")
+    fake_out = MagicMock()
+    fake_out.sequences = torch.zeros((2, 7), dtype=torch.long)
+    actor.model.generate.return_value = fake_out
+
+    sp = {"temperature": 0.0, "top_p": 1.0, "top_k": 50, "max_tokens": 3,
+          "do_sample": False, "eos": 99, "pad": 0}
+    batch = [
+        _Req(request_id="0", prompt_ids=[10, 20], sp=sp, prompt_len=2, future=None),        # short
+        _Req(request_id="1", prompt_ids=[10, 20, 30, 40], sp=sp, prompt_len=4, future=None),  # long
+    ]
+    actor._generate_sync(batch)
+    called = actor.model.generate.call_args.kwargs
+    # max_p = 4. req0 (prompt_len 2) left-padded -> [pad, pad, 10, 20]; req1 -> [10,20,30,40]
+    assert called["input_ids"][0].tolist() == [0, 0, 10, 20]
+    assert called["input_ids"][1].tolist() == [10, 20, 30, 40]
+    assert called["attention_mask"][0].tolist() == [0, 0, 1, 1]
+    assert called["attention_mask"][1].tolist() == [1, 1, 1, 1]
