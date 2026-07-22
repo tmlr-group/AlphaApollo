@@ -1,3 +1,1 @@
-"""Workflow entrypoints for command-line execution."""
-
-
+"""Composition roots and user-facing workflow entry points."""

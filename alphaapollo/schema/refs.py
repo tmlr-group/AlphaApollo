@@ -1,51 +1,12 @@
-"""Identifier convention (§3 intro): ``XxxId`` aliases + ``Ref`` base + ``XxxRef``.
-
-Per the HLD §3 intro and D-03:
-  - ``XxxId`` is a stable opaque identifier string. Implemented as
-    ``NewType("XxxId", str)`` (D-03 Claude's-discretion choice) so type checkers
-    distinguish ``ProblemId`` from ``SessionId`` while it JSON-serializes as a
-    bare ``str`` with zero runtime overhead.
-  - ``XxxRef`` is a resolvable reference object subclassing a shared ``Ref`` base
-    that carries ``id`` plus optional ``location``/``version``/``hash`` metadata.
-
-Constraints:
-  - Strict config on every model (D-02): ``ConfigDict(extra="forbid",
-    validate_assignment=True)``, inherited by every ``Ref`` subclass.
-  - May import from ``enums.py`` if needed; imports NOTHING else from ``schema/``.
-  - NO verl import (XCUT-02).
-"""
+"""Stable, JSON-serializable references for persisted AlphaApollo records."""
 
 from __future__ import annotations
 
-from typing import NewType
-
-from pydantic import BaseModel, ConfigDict
-
-# --- XxxId aliases (NewType over str — D-03) --------------------------------
-ProblemId = NewType("ProblemId", str)
-SessionId = NewType("SessionId", str)
-BranchId = NewType("BranchId", str)
-NodeId = NewType("NodeId", str)
-ArtifactId = NewType("ArtifactId", str)
-VerifierId = NewType("VerifierId", str)
-TrajectoryId = NewType("TrajectoryId", str)
-EventId = NewType("EventId", str)
-SkillId = NewType("SkillId", str)
-ComponentId = NewType("ComponentId", str)
-ToolId = NewType("ToolId", str)
-CheckpointId = NewType("CheckpointId", str)
+from pydantic import BaseModel, ConfigDict, Field
 
 
-# --- Shared Ref base (D-03) -------------------------------------------------
 class Ref(BaseModel):
-    """Base for all ``XxxRef`` identifier objects (§3 intro convention).
-
-    Carries the minimal shared envelope: a stable ``id`` plus optional
-    ``location``/``version``/``hash`` resolution metadata. Subclasses inherit the
-    strict config and may add entity-specific fields.
-    """
-
-    model_config = ConfigDict(extra="forbid", validate_assignment=True)  # D-02
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
     id: str
     location: str | None = None
@@ -54,16 +15,35 @@ class Ref(BaseModel):
 
 
 class ProblemRef(Ref):
-    """Reference to a ProblemSpec by id."""
-
-
-class ArtifactRef(Ref):
-    """Reference to a stored Artifact. ``hash`` = content digest (e.g. SHA-256)."""
-
-
-class TrajectoryRef(Ref):
-    """Reference to a stored trajectory / TrajectoryStore record (§3.2/§3.5)."""
+    pass
 
 
 class ProvenanceRef(Ref):
-    """Reference capturing the provenance of a TrajectoryEvent (§3.6)."""
+    pass
+
+
+class ArtifactRef(Ref):
+    """One durable occurrence of content-addressed artifact data.
+
+    The hash identifies the immutable bytes. The remaining fields describe this
+    occurrence so provenance and contamination labels are not lost when an
+    ``Artifact`` is reduced to a reference inside a trajectory event.
+    """
+
+    type: str | None = None
+    created_by: str | None = None
+    provenance: ProvenanceRef | None = None
+    contamination_flags: list[str] = Field(default_factory=list)
+
+
+class TrajectoryRef(Ref):
+    pass
+
+
+__all__ = [
+    "ArtifactRef",
+    "ProblemRef",
+    "ProvenanceRef",
+    "Ref",
+    "TrajectoryRef",
+]

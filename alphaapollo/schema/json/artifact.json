@@ -2,7 +2,6 @@
   "$defs": {
     "ProvenanceRef": {
       "additionalProperties": false,
-      "description": "Reference capturing the provenance of a TrajectoryEvent (\u00a73.6).",
       "properties": {
         "hash": {
           "anyOf": [
@@ -53,7 +52,6 @@
     }
   },
   "additionalProperties": false,
-  "description": "\u00a73.8 stored artifact produced during a session.",
   "properties": {
     "contamination_flags": {
       "items": {
