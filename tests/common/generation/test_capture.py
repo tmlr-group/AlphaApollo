@@ -456,13 +456,54 @@ def test_typed_generation_records_are_normalized(tmp_path) -> None:
                 sampling=SamplingOptions(temperature=0.0, max_tokens=16),
                 provider_options={"chat_template_kwargs": {"enable_thinking": True}},
             ),
-            response=GenerationResponse(candidates=(GenerationCandidate(content="a"),)),
+            response=GenerationResponse(
+                candidates=(GenerationCandidate(content="a"),),
+                backend_metadata={"response_id": "response-1", "model": "served-model"},
+            ),
+            backend_metadata={"request_region": "us-west"},
         )
     )
     assert record.request["messages"][0]["content"] == "q"
     assert record.request["provider_options"] == {"chat_template_kwargs": {"enable_thinking": True}}
     assert set(record.request) == {field.name for field in fields(GenerationRequest)}
     assert record.response["candidates"][0]["content"] == "a"
+    assert record.backend_metadata == {
+        "response_id": "response-1",
+        "model": "served-model",
+        "request_region": "us-west",
+    }
+
+
+def test_semantic_capture_redacts_only_nested_secret_field(tmp_path) -> None:
+    record = InferenceRecorder(ArtifactStore(tmp_path)).capture(
+        InferenceCaptureInput(
+            model="m",
+            request={
+                "messages": [{"role": "user", "content": "keep me"}],
+                "provider_options": {"token": "never-store", "safe": "keep"},
+            },
+        )
+    )
+
+    assert record.request == {
+        "messages": [{"role": "user", "content": "keep me"}],
+        "provider_options": {"token": "[REDACTED]", "safe": "keep"},
+    }
+    dispositions = {item.field: item for item in record.dispositions}
+    assert dispositions["semantic.request"].status is CaptureStatus.CAPTURED
+    assert dispositions["semantic.request.provider_options.token"].status is CaptureStatus.REJECTED
+    assert dispositions["semantic.request.provider_options.token"].reason_code == "secret_field"
+
+
+def test_full_preset_still_requires_explicit_raw_capture_opt_in(tmp_path) -> None:
+    record = InferenceRecorder(
+        ArtifactStore(tmp_path), CapturePolicy(preset=CapturePreset.FULL)
+    ).capture(InferenceCaptureInput(model="m", raw_backend={"request_output": {"id": "r"}}))
+
+    assert record.raw_backend == {}
+    disposition = next(item for item in record.dispositions if item.field == "raw.request_output")
+    assert disposition.status is CaptureStatus.OMITTED
+    assert disposition.reason_code == "raw_capture_disabled"
 
 
 def test_torch_raw_round_trip_preserves_bfloat16_when_available(tmp_path) -> None:

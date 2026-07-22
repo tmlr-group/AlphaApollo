@@ -20,6 +20,7 @@ from alphaapollo.schema import (
 CORE_ROLLOUT_TENSOR_FIELDS = frozenset(
     {"prompts", "responses", "input_ids", "attention_mask", "position_ids"}
 )
+OUTPUT_TO_INPUT_TENSOR_FIELD = "__alphaapollo_output_to_input__"
 
 _TORCH_DTYPES = frozenset(
     {
@@ -51,11 +52,15 @@ class DataProtoAdapter:
         dataproto_class: type[Any] | None = None,
         tensor_factory: Callable[[np.ndarray], Any] | None = None,
         required_tensor_fields: frozenset[str] = CORE_ROLLOUT_TENSOR_FIELDS,
+        output_to_input_tensor_field: str | None = None,
     ) -> None:
         self._artifacts = artifact_store
         self._dataproto_class = dataproto_class
         self._tensor_factory = tensor_factory
         self._required_tensor_fields = required_tensor_fields
+        if output_to_input_tensor_field is not None and not output_to_input_tensor_field.strip():
+            raise ValueError("output_to_input_tensor_field must be non-empty when enabled")
+        self._output_to_input_tensor_field = output_to_input_tensor_field
 
     def restore(self, record: InferenceCaptureRecord) -> Any:
         try:
@@ -79,10 +84,16 @@ class DataProtoAdapter:
                 raise DataProtoRestoreError("input row mapping requires input_batch_size")
             if np.any(mapping < 0) or np.any(mapping >= record.input_batch_size):
                 raise DataProtoRestoreError("input row mapping contains an invalid input row")
-            if self._tensor_factory is not None:
-                tensors["input_row_index"] = self._tensor_factory(mapping)
-            else:
-                tensors["input_row_index"] = _load_torch().from_numpy(mapping.copy())
+            mapping_field = self._output_to_input_tensor_field
+            if mapping_field is not None:
+                if mapping_field in tensors:
+                    raise DataProtoRestoreError(
+                        f"output-to-input mapping field collides with tensor {mapping_field!r}"
+                    )
+                if self._tensor_factory is not None:
+                    tensors[mapping_field] = self._tensor_factory(mapping)
+                else:
+                    tensors[mapping_field] = _load_torch().from_numpy(mapping.copy())
         non_tensors = {
             key: self._load_non_tensor(spec) for key, spec in record.non_tensor_batch.items()
         }
@@ -213,4 +224,9 @@ def _load_torch() -> Any:
     return torch
 
 
-__all__ = ["DataProtoAdapter", "DataProtoRestoreError"]
+__all__ = [
+    "CORE_ROLLOUT_TENSOR_FIELDS",
+    "DataProtoAdapter",
+    "DataProtoRestoreError",
+    "OUTPUT_TO_INPUT_TENSOR_FIELD",
+]

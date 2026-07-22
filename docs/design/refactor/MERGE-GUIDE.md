@@ -285,7 +285,12 @@ explicit reviewed migration changes them:
 - input `input_ids` is prompt-only;
 - output `input_ids` is the full prompt-plus-response sequence;
 - when a Learning-owned profile captures `rollout_log_probs`, `-1` marks
-  padding and must be masked by Learning using the response/attention masks.
+  padding and must be masked by Learning using the response/attention masks;
+- `rollout_log_probs` is the inference engine's sampling-time value, never a
+  trainer-side recomputation of `old_log_probs`;
+- output-to-input mapping is restored separately by default; consumers that
+  need it in the tensor batch opt into the reserved
+  `__alphaapollo_output_to_input__` name, with collision rejection.
 
 Learning may change its runtime adapter but must retain compatibility with the
 durable inference manifest or provide a versioned migration.
@@ -386,7 +391,7 @@ families exported at v3 commit `5fe306d...`.
 | `SolutionPackage`, `VerifierResult`, `CostProgressRecord`, `ToolCallRecord`, `Artifact` | retained but revised | `alphaapollo.schema.models`; old JSON is not assumed compatible without a migration fixture |
 | `Ref`, `ArtifactRef`, `ProblemRef`, `ProvenanceRef`, `TrajectoryRef` | retained but revised | typed ID aliases were removed; artifact occurrence metadata is carried on `ArtifactRef` |
 | `CandidateSubmission`, `ProblemView`, `VerificationReport` | replacement/additive minimum bus | canonical Solver→Verifier seam; `ProblemView` contains no success criteria/gold |
-| `InferenceCaptureRecord`, `CapturePolicy`, array/disposition records | new, experimental until Learning co-sign | backend-neutral capture; Learning owns required-field profiles and DataProto restore |
+| `InferenceCaptureRecord`, `CapturePolicy`, array/disposition records | new, Learning field semantics co-signed; live backend evidence still pending | backend-neutral capture; Learning owns required-field profiles and DataProto restore |
 | `ProblemSession`, `Workspace` | deferred from shared Schema | Reasoning-owned runtime state; only proven cross-line persistent projections may return to Schema |
 | `ProgramNode`, `Edge`, `ProgramGraph`, `BranchState` | deferred | multi-branch/scheduler policy is outside the first single-branch slice |
 | `Checkpoint` | deferred | checkpoint/global resume is outside this phase |

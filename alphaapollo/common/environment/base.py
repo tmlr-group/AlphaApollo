@@ -55,8 +55,13 @@ class Env(Generic[ObsType, ActType]):
         """Execute ``action`` and return observation, reward, done, and metadata."""
         raise NotImplementedError
 
-    def init(self, *kwargs: Any) -> tuple[ObsType, dict[str, Any]]:
-        """Initialize an episode and return its first observation and metadata."""
+    def init(self, *args: Any, **kwargs: Any) -> tuple[ObsType, dict[str, Any]]:
+        """Initialize an episode and return its first observation and metadata.
+
+        Positional arguments preserve the legacy v2 contract. Keyword arguments
+        support configuration-oriented environment implementations without
+        forcing owners to encode named settings positionally.
+        """
         raise NotImplementedError
 
     def close(self) -> None:

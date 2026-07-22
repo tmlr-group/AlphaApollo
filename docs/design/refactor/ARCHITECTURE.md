@@ -97,7 +97,7 @@ untracked planning file is not required to reproduce these assignments.
 |---|---|---|
 | target tree, dependency and merge gate | Jinbo drafts → Weikai reviews → Chentao signs off; Learning and Evolving leads co-sign their boundaries | implemented draft |
 | Common Environment/text-generation transport | **current assignment:** Jinbo; Architecture review by Weikai and Chentao | implemented; review pending |
-| inference capture manifest/mechanism | **current assignment:** Jinbo drafts; Xiao/Learning co-signs training semantics; Weikai and Chentao review the shared boundary | implemented; Learning review pending |
+| inference capture manifest/mechanism | **current assignment:** Jinbo drafts; Learning co-signs training semantics; Weikai and Chentao review the shared boundary | implemented; field semantics co-signed by Xiangyu at `5e796b8`; live backend evidence pending |
 | ArtifactStore | Weikai and Jiaxuan own the Pair A capability; Weikai reviews the security boundary; current base implementation by Jinbo | implemented; owner review pending |
 | TrajectoryStore and replay semantics | Jinbo and Shiyang; Chentao reviews loop semantics; Weikai and Chentao review the shared contract | implemented base; Reasoning integration pending |
 | persistent Schema contracts | Jinbo is contract owner; Weikai and Chentao review; Xiao and Xuan co-sign Learning/Evolving fields | implemented; freeze pending |
@@ -210,6 +210,11 @@ prompts, responses, input_ids, attention_mask, position_ids
 `rollout_log_probs` is optional in the core profile. A Learning-owned capture or
 restore profile may require it for algorithms that consume behavior-policy log
 probabilities. That requirement is not frozen into every durable Common record.
+When present, it means the value returned by the inference engine at sampling
+time. It must not be back-filled from trainer-recomputed `old_log_probs`: kernel,
+precision, and batching differences make those distinct signals. Full logits
+are not a default durable field; an explicitly reviewed top-k log-prob field is
+the practical future extension if distribution information is required.
 
 At the input boundary, `input_tensor_batch["input_ids"]` means prompt-only
 tokens and does not need all six output fields. At the output boundary,
@@ -218,6 +223,18 @@ inherited v2 data,
 `rollout_log_probs == -1` is a padding sentinel: capture preserves it for audit,
 while Learning must mask padded positions with the response/attention masks
 before computing training objectives.
+
+The output-to-input row map remains a separate durable manifest artifact.
+`DataProtoAdapter` validates it on every restore and does not inject it into the
+runtime tensor batch by default. A Learning consumer may opt into the reserved
+`__alphaapollo_output_to_input__` tensor name; any collision fails loudly.
+
+Generation transport preserves response and reasoning strings byte-for-byte.
+Whitespace normalization belongs to a presentation or owner-policy layer, not
+Common, because re-tokenization and log-prob alignment require the raw text.
+Typed `GenerationResponse.backend_metadata` is merged into per-key backend
+capture automatically. Credential-like nested semantic fields are redacted at
+the offending key while the surrounding prompt/response remains auditable.
 
 All additional presented tensor, non-tensor, meta, semantic, and allowlisted
 raw fields are either saved or explicitly marked `unavailable`, `omitted`, or
@@ -298,6 +315,11 @@ Implemented on `refactor/architecture-vnext`:
 - SHA-256 ArtifactStore;
 - append/replay/filter/export TrajectoryStore;
 - dependency/import guards.
+
+The Environment `init` seam accepts both legacy v2 positional arguments and
+named keyword configuration. Concrete owners may narrow their implementation,
+but callers must not assume that the historical variable name `kwargs` meant
+keyword-only invocation.
 
 Validation:
 

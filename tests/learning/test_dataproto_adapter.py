@@ -7,7 +7,11 @@ import pytest
 
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.generation import InferenceCaptureInput, InferenceRecorder
-from alphaapollo.learning.adapters import DataProtoAdapter, DataProtoRestoreError
+from alphaapollo.learning.adapters import (
+    OUTPUT_TO_INPUT_TENSOR_FIELD,
+    DataProtoAdapter,
+    DataProtoRestoreError,
+)
 
 
 class FakeDataProto:
@@ -55,6 +59,24 @@ def _adapter(store):
     )
 
 
+def _aligned_record(tmp_path):
+    class Proto:
+        def __init__(self, batch):
+            self.batch = batch
+            self.non_tensor_batch = {}
+            self.meta_info = {}
+
+    store = ArtifactStore(tmp_path)
+    recorder = InferenceRecorder(store)
+    _, stored = recorder.run_rollout_and_capture(
+        lambda _prompts: Proto(_rollout_tensors(batch_size=2)),
+        Proto({"input_ids": np.array([[1, 2]])}),
+        model="m",
+        sample_mapping_factory=lambda _prompts, _outputs: [0, 0],
+    )
+    return store, stored.record
+
+
 def test_restore_round_trips_tensor_object_and_meta_fields(tmp_path) -> None:
     store, record = _record(tmp_path)
     restored = _adapter(store).restore(record)
@@ -76,6 +98,37 @@ def test_restore_core_profile_allows_missing_optional_rollout_log_probs(tmp_path
     restored = _adapter(store).restore(record.model_copy(update={"tensor_batch": tensors}))
 
     assert "rollout_log_probs" not in restored["tensors"]
+
+
+def test_output_to_input_mapping_is_opt_in_and_namespaced(tmp_path) -> None:
+    store, record = _aligned_record(tmp_path)
+
+    default_restored = _adapter(store).restore(record)
+    assert OUTPUT_TO_INPUT_TENSOR_FIELD not in default_restored["tensors"]
+
+    opted_in = DataProtoAdapter(
+        store,
+        dataproto_class=FakeDataProto,
+        tensor_factory=lambda array: array,
+        output_to_input_tensor_field=OUTPUT_TO_INPUT_TENSOR_FIELD,
+    ).restore(record)
+    np.testing.assert_array_equal(
+        opted_in["tensors"][OUTPUT_TO_INPUT_TENSOR_FIELD],
+        np.array([0, 0], dtype=np.int64),
+    )
+
+
+def test_output_to_input_mapping_refuses_tensor_name_collision(tmp_path) -> None:
+    store, record = _aligned_record(tmp_path)
+    adapter = DataProtoAdapter(
+        store,
+        dataproto_class=FakeDataProto,
+        tensor_factory=lambda array: array,
+        output_to_input_tensor_field="input_ids",
+    )
+
+    with pytest.raises(DataProtoRestoreError, match="collides"):
+        adapter.restore(record)
 
 
 def test_learning_profile_can_require_rollout_log_probs(tmp_path) -> None:

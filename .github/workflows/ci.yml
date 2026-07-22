@@ -18,6 +18,11 @@ jobs:
         python-version: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
+      - name: Verify pinned verl submodule
+        if: matrix.python-version == '3.10'
+        run: |
+          git submodule update --init --depth 1 third_party/verl
+          test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -28,6 +33,25 @@ jobs:
       - run: python -m pytest -q
       - run: python -m alphaapollo.schema.export
       - run: python -m compileall -q alphaapollo tests
+
+  torch-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: python -m pip install --upgrade pip
+      - name: Install CPU torch and contract test dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install -e ".[test]"
+      - name: Exercise tensor capture and DataProto restore contracts
+        run: |
+          python -c "import torch; print(torch.__version__)"
+          python -m pytest -q \
+            tests/common/generation/test_capture.py \
+            tests/learning/test_dataproto_adapter.py
 
   wheel:
     runs-on: ubuntu-latest
@@ -42,4 +66,19 @@ jobs:
         run: |
           python -m pip install dist/*.whl
           cd /tmp
-          python -c "from importlib.resources import files; assert len(list(files('alphaapollo.schema').joinpath('json').iterdir())) == 8"
+          python - <<'PY'
+          from importlib.resources import files
+
+          from alphaapollo.schema.export import MODELS
+
+          expected = {f"{name}.json" for name in MODELS}
+          packaged = {
+              item.name
+              for item in files("alphaapollo.schema").joinpath("json").iterdir()
+              if item.name.endswith(".json")
+          }
+          assert packaged == expected, (
+              f"packaged schema mismatch: missing={sorted(expected - packaged)}, "
+              f"unexpected={sorted(packaged - expected)}"
+          )
+          PY

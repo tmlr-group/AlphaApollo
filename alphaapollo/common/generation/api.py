@@ -92,12 +92,10 @@ class OpenAICompatibleBackend:
         for index, choice in enumerate(raw_choices):
             message = getattr(choice, "message", None)
             content = getattr(message, "content", None)
-            reasoning = getattr(message, "reasoning_content", None) or getattr(
-                message, "reasoning", None
-            )
-            reasoning_content = (
-                reasoning.strip() if isinstance(reasoning, str) and reasoning.strip() else None
-            )
+            reasoning = getattr(message, "reasoning_content", None)
+            if reasoning is None:
+                reasoning = getattr(message, "reasoning", None)
+            reasoning_content = reasoning if isinstance(reasoning, str) else None
             if content is None and reasoning_content is not None:
                 content = ""
             if not isinstance(content, str):
@@ -105,7 +103,7 @@ class OpenAICompatibleBackend:
             finish_reason = getattr(choice, "finish_reason", None)
             candidates.append(
                 GenerationCandidate(
-                    content=content.strip(),
+                    content=content,
                     reasoning_content=reasoning_content,
                     finish_reason=(str(finish_reason) if finish_reason is not None else None),
                 )

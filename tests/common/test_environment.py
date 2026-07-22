@@ -11,8 +11,8 @@ class _StringEnv(Env[str, str]):
     def __init__(self) -> None:
         self.closed = False
 
-    def init(self, *kwargs: Any) -> tuple[str, dict[str, Any]]:
-        return "initial", {"kwargs": kwargs}
+    def init(self, *args: Any, **kwargs: Any) -> tuple[str, dict[str, Any]]:
+        return "initial", {"args": args, "kwargs": kwargs}
 
     def step(self, action: str) -> EnvStepOutput:
         return {
@@ -30,7 +30,10 @@ def test_contract_preserves_init_step_close_and_context_manager() -> None:
     env = _StringEnv()
     with env as active:
         assert active is env
-        assert active.init("seed") == ("initial", {"kwargs": ("seed",)})
+        assert active.init("seed", difficulty="hard") == (
+            "initial",
+            {"args": ("seed",), "kwargs": {"difficulty": "hard"}},
+        )
         assert active.step("answer") == {
             "observations": "ANSWER",
             "reward": 1.0,

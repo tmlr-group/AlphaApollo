@@ -104,8 +104,8 @@ def test_backend_satisfies_protocol_and_preserves_request_shape() -> None:
         "n": 1,
         "extra_body": {"feature": True},
     }
-    assert result.first.content == "answer"
-    assert result.first.reasoning_content == "scratch"
+    assert result.first.content == "  answer  "
+    assert result.first.reasoning_content == "  scratch  "
     assert result.first.finish_reason == "stop"
     assert result.usage == {"prompt_tokens": 3, "completion_tokens": 2}
 
@@ -131,11 +131,11 @@ def test_provider_options_cannot_override_standard_fields() -> None:
         backend.generate(request)
 
 
-def test_empty_or_length_limited_content_is_preserved_for_owner_policy() -> None:
+def test_whitespace_and_length_limited_content_is_preserved_for_owner_policy() -> None:
     backend = _backend(_Completions(_response(content="  ", finish_reason="length")))
     request = _request()
     candidate = backend.generate(request).first
-    assert candidate.content == ""
+    assert candidate.content == "  "
     assert candidate.finish_reason == "length"
 
 
@@ -146,7 +146,16 @@ def test_reasoning_only_response_normalizes_missing_content_to_empty_text() -> N
     candidate = backend.generate(request).first
 
     assert candidate.content == ""
-    assert candidate.reasoning_content == "internal proof"
+    assert candidate.reasoning_content == "  internal proof  "
+
+
+def test_whitespace_only_reasoning_is_preserved_exactly() -> None:
+    backend = _backend(_Completions(_response(content=None, reasoning="  ")))
+
+    candidate = backend.generate(_request()).first
+
+    assert candidate.content == ""
+    assert candidate.reasoning_content == "  "
 
 
 def test_backend_preserves_provider_errors() -> None:

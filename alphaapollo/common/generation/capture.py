@@ -47,6 +47,7 @@ _SECRET_KEYS = frozenset(
         "aws_secret_access_key",
     }
 )
+_REDACTED_SECRET = "[REDACTED]"
 
 
 class CaptureError(RuntimeError):
@@ -234,7 +235,16 @@ class InferenceRecorder:
         self._capture_mapping(
             "input_meta", source.input_meta_info, captured_input_meta, dispositions
         )
-        self._capture_mapping("backend", source.backend_metadata, captured_backend, dispositions)
+        response_backend = (
+            dict(source.response.backend_metadata)
+            if isinstance(source.response, GenerationResponse)
+            else {}
+        )
+        # Explicit capture metadata may enrich or override the transport's
+        # normalized response metadata, but the transport metadata is never
+        # silently discarded merely because the caller passed a typed response.
+        response_backend.update(source.backend_metadata)
+        self._capture_mapping("backend", response_backend, captured_backend, dispositions)
         self._capture_raw(source.raw_backend, captured_raw, dispositions)
 
         return InferenceCaptureRecord(
@@ -494,6 +504,8 @@ class InferenceRecorder:
     def _selected(self, path: str) -> bool:
         if _matches(path, self._policy.exclude_fields):
             return False
+        if path.startswith("raw.") and not self._policy.capture_raw_backend:
+            return False
         base = {
             CapturePreset.NONE: (),
             CapturePreset.SEMANTIC: ("semantic.", "backend."),
@@ -521,8 +533,6 @@ class InferenceRecorder:
         }[self._policy.preset]
         if path.startswith(base):
             return True
-        if path.startswith("raw.") and not self._policy.capture_raw_backend:
-            return False
         return _matches(path, self._policy.include_fields)
 
     def _capture_inline(
@@ -538,12 +548,7 @@ class InferenceRecorder:
             dispositions.append(_disposition(path, CaptureStatus.OMITTED, "policy_omitted"))
             return None
         try:
-            safe = _json_safe(value)
-        except SecretCaptureValue as exc:
-            dispositions.append(
-                _disposition(path, CaptureStatus.REJECTED, "secret_field", str(exc))
-            )
-            return None
+            safe = _json_safe_with_redaction(value, path, dispositions)
         except UnsafeCaptureValue as exc:
             dispositions.append(
                 _disposition(path, CaptureStatus.REJECTED, "unsafe_encoding", str(exc))
@@ -766,6 +771,39 @@ def _json_safe(value: Any, path: str = "$") -> Any:
     if isinstance(value, (list, tuple)):
         return [_json_safe(child, f"{path}[{index}]") for index, child in enumerate(value)]
     raise UnsafeCaptureValue(f"{path} has unsupported type {type(value).__name__}")
+
+
+def _json_safe_with_redaction(
+    value: Any,
+    path: str,
+    dispositions: list[CaptureDisposition],
+) -> Any:
+    """Return exact JSON while redacting only credential-bearing mapping entries."""
+
+    if isinstance(value, np.generic):
+        return _json_safe_with_redaction(value.item(), path, dispositions)
+    if isinstance(value, np.ndarray):
+        return _json_safe_with_redaction(value.tolist(), path, dispositions)
+    if isinstance(value, Mapping):
+        result: dict[str, Any] = {}
+        for key, child in value.items():
+            if not isinstance(key, str):
+                raise UnsafeCaptureValue(f"{path} contains a non-string mapping key")
+            child_path = f"{path}.{key}"
+            if _looks_secret(key):
+                result[key] = _REDACTED_SECRET
+                dispositions.append(
+                    _disposition(child_path, CaptureStatus.REJECTED, "secret_field")
+                )
+                continue
+            result[key] = _json_safe_with_redaction(child, child_path, dispositions)
+        return result
+    if isinstance(value, (list, tuple)):
+        return [
+            _json_safe_with_redaction(child, f"{path}[{index}]", dispositions)
+            for index, child in enumerate(value)
+        ]
+    return _json_safe(value, path)
 
 
 def _canonical_json(value: Any) -> bytes:

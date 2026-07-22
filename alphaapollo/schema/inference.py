@@ -1,9 +1,10 @@
 """Durable inference capture contracts.
 
 These models describe validated, backend-neutral records. A stored manifest is
-the immutable, content-addressed source of truth; the in-memory Pydantic model
-is a mutable working representation. A verl DataProto is an optional runtime
-view reconstructed from that manifest.
+the immutable, content-addressed source of truth. The in-memory Pydantic model
+is frozen at its top level, but nested Python containers are not an integrity
+boundary; callers needing a durable snapshot must use the hash-bound manifest.
+A verl DataProto is an optional runtime view reconstructed from that manifest.
 """
 
 from __future__ import annotations
