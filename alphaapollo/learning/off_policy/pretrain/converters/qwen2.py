@@ -52,6 +52,32 @@ def _load_mcore_state_dict(iter_dir: str) -> dict:
     return sd
 
 
+def _split_qkv_grouped(qkv_block, q_dim, kv_dim, num_kv_groups):
+    """Split a mcore fused-QKV tensor into HF q/k/v, honoring mcore's PER-QUERY-GROUP layout.
+
+    mcore stores ``linear_qkv`` as ``[g0:q|k|v | g1:q|k|v | ...]`` — one
+    ``(q_per_group, k_per_group, v_per_group)`` triple per query group (see mcore
+    ``transformer/attention.py::_clip_linear_qkv``, which reshapes the weight to
+    ``(num_query_groups_per_partition, (q+2kv)/g, -1)`` before splitting q/k/v within each
+    group; verl's ``models/mcore/saver.py`` chunks by group identically). A flat ``[Q|K|V]``
+    slice is correct ONLY when ``num_kv_groups == 1``; for GQA (``num_kv_groups > 1``, e.g.
+    Qwen2.5-0.5B's 2 groups) a flat slice silently permutes the heads.
+
+    This regroups so HF receives q_proj = [all heads, group order], k_proj/v_proj = [all
+    kv-groups, group order]. Works for both the weight ``[q+2kv, hidden]`` and the bias
+    ``[q+2kv]`` (mcore stores the bias in the same interleaved layout).
+    """
+    g = num_kv_groups
+    q_per = q_dim // g
+    kv_per = kv_dim // g
+    rest = qkv_block.shape[1:]
+    grouped = qkv_block.reshape(g, q_per + 2 * kv_per, *rest)
+    q = grouped[:, :q_per].reshape(q_dim, *rest).contiguous()
+    k = grouped[:, q_per:q_per + kv_per].reshape(kv_dim, *rest).contiguous()
+    v = grouped[:, q_per + kv_per:].reshape(kv_dim, *rest).contiguous()
+    return q, k, v
+
+
 def _mcore_to_qwen2(
     sd: dict, num_layers=28, hidden=896, num_heads=14, num_kv_groups=2, ffn_hidden=4864
 ) -> dict:
@@ -73,17 +99,19 @@ def _mcore_to_qwen2(
     fc2_w = sd["decoder.layers.mlp.linear_fc2.weight"]
     for i in range(num_layers):
         p = f"model.layers.{i}."
-        qkv = qkv_w[i]
-        out[p + "self_attn.q_proj.weight"] = qkv[0:q_dim].contiguous().clone()
-        out[p + "self_attn.k_proj.weight"] = qkv[q_dim:q_dim + kv_dim].contiguous().clone()
-        out[p + "self_attn.v_proj.weight"] = qkv[q_dim + kv_dim:q_dim + 2 * kv_dim].contiguous().clone()
+        q, k, v = _split_qkv_grouped(qkv_w[i], q_dim, kv_dim, num_kv_groups)
+        out[p + "self_attn.q_proj.weight"] = q.clone()
+        out[p + "self_attn.k_proj.weight"] = k.clone()
+        out[p + "self_attn.v_proj.weight"] = v.clone()
         # Attn bias: transformers/vllm create q/k/v bias even with attention_bias=False, so the
-        # checkpoint MUST provide them. Map from mcore's fused linear_qkv.bias (block [Q|K|V]).
+        # checkpoint MUST provide them. mcore's fused linear_qkv.bias uses the SAME per-group
+        # interleaved layout as the weight -> regroup with the same helper (a flat slice would
+        # permute heads for GQA, num_kv_groups>1).
         if qkv_b is not None:
-            b = qkv_b[i]
-            out[p + "self_attn.q_proj.bias"] = b[0:q_dim].contiguous().clone()
-            out[p + "self_attn.k_proj.bias"] = b[q_dim:q_dim + kv_dim].contiguous().clone()
-            out[p + "self_attn.v_proj.bias"] = b[q_dim + kv_dim:q_dim + 2 * kv_dim].contiguous().clone()
+            bq, bk, bv = _split_qkv_grouped(qkv_b[i], q_dim, kv_dim, num_kv_groups)
+            out[p + "self_attn.q_proj.bias"] = bq.clone()
+            out[p + "self_attn.k_proj.bias"] = bk.clone()
+            out[p + "self_attn.v_proj.bias"] = bv.clone()
         else:
             out[p + "self_attn.q_proj.bias"] = torch.zeros(q_dim)
             out[p + "self_attn.k_proj.bias"] = torch.zeros(kv_dim)

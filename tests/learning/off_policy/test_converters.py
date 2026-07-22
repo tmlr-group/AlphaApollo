@@ -1,0 +1,62 @@
+"""Unit tests for the mcore->HF QKV per-group extraction (review issues #1 + #2).
+
+These pin the ROW ASSIGNMENT of ``_split_qkv_grouped`` against mcore's per-query-group
+interleaved layout (mcore ``transformer/attention.py::_clip_linear_qkv`` / verl
+``models/mcore/saver.py``). They are deliberately NON-circular: a sentinel value is placed at
+each source row so the test asserts exactly which rows land in q vs k vs v (rather than
+round-tripping the converter's own op, which is true for any split order). Pure torch, no
+mcore/transformers/GPU needed.
+"""
+from __future__ import annotations
+
+import torch
+
+from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import _split_qkv_grouped
+
+
+def _sentinel(q_dim, kv_dim, hidden=3):
+    """A ``[q+2kv, hidden]`` tensor whose every row r is the constant r, so a row's destination
+    (q vs k vs v, which group) is read straight off its value."""
+    total = q_dim + 2 * kv_dim
+    return torch.arange(total, dtype=torch.float).view(total, 1).expand(total, hidden).clone()
+
+
+def test_split_qkv_grouped_row_assignment_gqa2():
+    # 4 heads, 2 kv groups, head_dim 2 -> q=8, kv=4, per-group (q4|k2|v2)=8; total 16.
+    # mcore layout: g0=rows[0..7] (q0-3,k4-5,v6-7), g1=rows[8..15] (q8-11,k12-13,v14-15).
+    w = _sentinel(q_dim=8, kv_dim=4)
+    q, k, v = _split_qkv_grouped(w, q_dim=8, kv_dim=4, num_kv_groups=2)
+    assert q.shape == (8, 3)
+    # q_proj = [g0 heads, g1 heads] concatenated in group order
+    assert q[:, 0].tolist() == [0, 1, 2, 3, 8, 9, 10, 11]
+    assert k[:, 0].tolist() == [4, 5, 12, 13]   # g0 k=rows4-5, g1 k=rows12-13
+    assert v[:, 0].tolist() == [6, 7, 14, 15]   # g0 v=rows6-7, g1 v=rows14-15
+
+
+def test_split_qkv_grouped_flat_differs_for_gqa():
+    # TEETH: for GQA (>1 group) a flat [Q|K|V] slice is NOT the grouped extraction. This is the
+    # core of review issue #1 (flat silently permutes heads) and what the new parity gate detects.
+    w = _sentinel(q_dim=8, kv_dim=4)
+    q_grouped, _, _ = _split_qkv_grouped(w, 8, 4, num_kv_groups=2)
+    q_flat = w[0:8]
+    assert not torch.equal(q_grouped, q_flat)
+
+
+def test_split_qkv_grouped_equals_flat_for_single_group():
+    # Degenerate: num_kv_groups==1 -> the per-group layout collapses to flat, so flat is
+    # coincidentally correct. This is why qwen2_mapping.json split_sizes [128,32,32] (1 kv group)
+    # masked the bug in the example.
+    w = _sentinel(q_dim=8, kv_dim=2)
+    q_g, k_g, v_g = _split_qkv_grouped(w, 8, 2, num_kv_groups=1)
+    assert torch.equal(q_g, w[0:8])
+    assert torch.equal(k_g, w[8:10])
+    assert torch.equal(v_g, w[10:12])
+
+
+def test_split_qkv_grouped_bias_vector():
+    # The bias ``[q+2kv]`` uses the SAME per-group interleaved layout as the weight.
+    b = torch.arange(16, dtype=torch.float)  # q=8, kv=4 -> 16
+    q, k, v = _split_qkv_grouped(b, q_dim=8, kv_dim=4, num_kv_groups=2)
+    assert q.tolist() == [0, 1, 2, 3, 8, 9, 10, 11]
+    assert k.tolist() == [4, 5, 12, 13]
+    assert v.tolist() == [6, 7, 14, 15]

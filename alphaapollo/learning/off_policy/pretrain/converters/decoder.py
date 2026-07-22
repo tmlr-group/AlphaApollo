@@ -29,6 +29,7 @@ from alphaapollo.learning.off_policy.pretrain.converters import CONVERTERS
 from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (
     _latest_iter_dir,
     _load_mcore_state_dict,
+    _split_qkv_grouped,
 )
 
 _HF_PRESETS = {
@@ -70,19 +71,19 @@ def _mcore_to_decoder(sd, num_layers, hidden, num_heads, num_kv_groups, ffn_hidd
 
     for i in range(num_layers):
         p = f"model.layers.{i}."
-        qkv = qkv_w[i]
-        out[p + "self_attn.q_proj.weight"] = qkv[0:q_dim].contiguous().clone()
-        out[p + "self_attn.k_proj.weight"] = qkv[q_dim:q_dim + kv_dim].contiguous().clone()
-        out[p + "self_attn.v_proj.weight"] = qkv[q_dim + kv_dim:q_dim + 2 * kv_dim].contiguous().clone()
+        q, k, v = _split_qkv_grouped(qkv_w[i], q_dim, kv_dim, num_kv_groups)
+        out[p + "self_attn.q_proj.weight"] = q.clone()
+        out[p + "self_attn.k_proj.weight"] = k.clone()
+        out[p + "self_attn.v_proj.weight"] = v.clone()
         # Emit q/k/v bias ONLY when the arch actually has it (Llama: none; Qwen2-0.5B: has).
+        # mcore's fused linear_qkv.bias uses the same per-group layout as the weight.
         if qkv_b is not None:
-            b = qkv_b[i]
-            out[p + "self_attn.q_proj.bias"] = b[0:q_dim].contiguous().clone()
-            out[p + "self_attn.k_proj.bias"] = b[q_dim:q_dim + kv_dim].contiguous().clone()
-            out[p + "self_attn.v_proj.bias"] = b[q_dim + kv_dim:q_dim + 2 * kv_dim].contiguous().clone()
-            # HF attention_bias=True also expects an o_proj.bias; mcore's linear_proj has none,
-            # so emit zeros (faithful: the trained model had no o bias == zero bias).
-            out[p + "self_attn.o_proj.bias"] = torch.zeros(hidden)
+            bq, bk, bv = _split_qkv_grouped(qkv_b[i], q_dim, kv_dim, num_kv_groups)
+            out[p + "self_attn.q_proj.bias"] = bq.clone()
+            out[p + "self_attn.k_proj.bias"] = bk.clone()
+            out[p + "self_attn.v_proj.bias"] = bv.clone()
+            # NOTE: Qwen2/Llama/Mistral o_proj has NO bias even when attention_bias=True (that
+            # flag is q/k/v-only), so do NOT emit o_proj.bias — HF flags it UNEXPECTED on load.
         out[p + "self_attn.o_proj.weight"] = proj_w[i].contiguous().clone()
         out[p + "input_layernorm.weight"] = qkv_ln[i].contiguous().clone()
         fc1 = fc1_w[i]
