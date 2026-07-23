@@ -62,9 +62,7 @@ def test_run_container_network_true_omits_network_none() -> None:
 
 def test_run_container_resource_caps_emitted() -> None:
     r = _FakeRunner()
-    run_container(
-        "box1", "img", memory_bytes=2 * 1024**3, cpus=1.5, pids_limit=64, runner=r
-    )
+    run_container("box1", "img", memory_bytes=2 * 1024**3, cpus=1.5, pids_limit=64, runner=r)
     argv = r.last
     assert argv[argv.index("--memory") + 1] == f"{2 * 1024**3}b"
     assert argv[argv.index("--cpus") + 1] == "1.5"

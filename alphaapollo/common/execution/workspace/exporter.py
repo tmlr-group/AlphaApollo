@@ -95,9 +95,7 @@ def _default_max_runs() -> int | None:
     try:
         value = int(raw)
     except ValueError:
-        raise WorkspaceExportError(
-            f"{RUNS_MAX_ENV} must be an integer, got {raw!r}"
-        ) from None
+        raise WorkspaceExportError(f"{RUNS_MAX_ENV} must be an integer, got {raw!r}") from None
     return None if value <= 0 else value
 
 
@@ -106,9 +104,7 @@ def _safe_segment(name: str, *, field: str) -> str:
     if not name or not isinstance(name, str) or not name.strip():
         raise WorkspaceExportError(f"{field} must be a non-empty string")
     if "/" in name or "\\" in name or name in (".", ".."):
-        raise WorkspaceExportError(
-            f"{field} must be a single path segment, got {name!r}"
-        )
+        raise WorkspaceExportError(f"{field} must be a single path segment, got {name!r}")
     return name
 
 
@@ -127,9 +123,7 @@ class WorkspaceExporter:
         max_runs: int | None = -1,
         snapshotter: Any | None = None,
     ) -> None:
-        self._runs_root = (
-            pathlib.Path(runs_root) if runs_root is not None else _default_runs_root()
-        )
+        self._runs_root = pathlib.Path(runs_root) if runs_root is not None else _default_runs_root()
         # Sentinel -1 == "not passed" -> fall back to the env/default; an explicit
         # None means "keep everything", an explicit int is the cap.
         self._max_runs = _default_max_runs() if max_runs == -1 else max_runs
@@ -190,8 +184,7 @@ class WorkspaceExporter:
         except Exception as exc:
             shutil.rmtree(workspace_dir, ignore_errors=True)
             raise WorkspaceExportError(
-                f"copy_out({container_workspace!r}) failed for "
-                f"{session}/{problem}/{branch}: {exc}"
+                f"copy_out({container_workspace!r}) failed for {session}/{problem}/{branch}: {exc}"
             ) from exc
         if not workspace_dir.is_dir():
             raise WorkspaceExportError(
@@ -341,6 +334,7 @@ class WorkspaceExporter:
         Pulls the debug-relevant scalar fields off the SolutionPackage; missing
         fields degrade to None so this works on partial/duck-typed packages too.
         """
+
         def _g(name: str) -> Any:
             return getattr(solution_package, name, None)
 

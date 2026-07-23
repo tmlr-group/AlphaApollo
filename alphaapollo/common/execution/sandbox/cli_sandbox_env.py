@@ -9,6 +9,7 @@ CI tasks, or research experiments with any container image.
 Commands are executed via container.exec_run() with explicit cwd tracking
 to simulate a stateful shell session. FsDiff is computed via git.
 """
+
 from __future__ import annotations
 
 import logging

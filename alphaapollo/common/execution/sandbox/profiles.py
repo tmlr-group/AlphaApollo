@@ -104,9 +104,7 @@ class SandboxProfile:
         if not isinstance(self.allow_host_mounts, bool):
             raise SandboxProfileError("SandboxProfile.allow_host_mounts must be a bool")
         if self.image is not None and (not isinstance(self.image, str) or not self.image.strip()):
-            raise SandboxProfileError(
-                "SandboxProfile.image must be None or a non-empty string"
-            )
+            raise SandboxProfileError("SandboxProfile.image must be None or a non-empty string")
 
     def with_overrides(self, **overrides: Any) -> SandboxProfile:
         """Return a NEW profile with ``overrides`` applied; the original is unchanged.

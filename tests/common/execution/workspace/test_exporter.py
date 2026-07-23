@@ -164,9 +164,7 @@ def test_runs_dir_env_override(tmp_path, monkeypatch):
 def test_rejects_path_traversal_ids(tmp_path, bad):
     exporter = WorkspaceExporter(runs_root=tmp_path)
     with pytest.raises(WorkspaceExportError):
-        exporter.export(
-            _FakeBackend(), session_id=bad, problem_id="p", branch_id="b"
-        )
+        exporter.export(_FakeBackend(), session_id=bad, problem_id="p", branch_id="b")
 
 
 # --- full debug bundle: trajectory + artifacts + package summary -------------
@@ -215,7 +213,10 @@ def test_export_copies_trajectory(tmp_path):
     traj.write_text('{"type":"PROPOSE"}\n{"type":"TOOL_CALLED"}\n', encoding="utf-8")
     exporter = WorkspaceExporter(runs_root=tmp_path / "runs")
     result = exporter.export(
-        _FakeBackend(), session_id="s", problem_id="p", branch_id="b",
+        _FakeBackend(),
+        session_id="s",
+        problem_id="p",
+        branch_id="b",
         trajectory_store=_FakeTrajStore(traj),
     )
     assert result.traj_path is not None
@@ -229,8 +230,12 @@ def test_export_copies_only_package_referenced_artifacts(tmp_path):
     pkg = _FakePackage(artifacts=[_FakeRef("a" * 64)], code=_FakeRef("b" * 64))
     exporter = WorkspaceExporter(runs_root=tmp_path / "runs")
     result = exporter.export(
-        _FakeBackend(), session_id="s", problem_id="p", branch_id="b",
-        artifact_store=_FakeArtifactStore(blobs), solution_package=pkg,
+        _FakeBackend(),
+        session_id="s",
+        problem_id="p",
+        branch_id="b",
+        artifact_store=_FakeArtifactStore(blobs),
+        solution_package=pkg,
     )
     # only the 2 referenced artifacts copied, not the unused third
     assert set(result.artifact_hashes) == {"a" * 64, "b" * 64}
@@ -244,7 +249,10 @@ def test_export_writes_package_summary(tmp_path):
     pkg = _FakePackage(final_answer="391", trust_level=3, confidence=0.9)
     exporter = WorkspaceExporter(runs_root=tmp_path / "runs")
     result = exporter.export(
-        _FakeBackend(), session_id="s", problem_id="p", branch_id="b",
+        _FakeBackend(),
+        session_id="s",
+        problem_id="p",
+        branch_id="b",
         solution_package=pkg,
     )
     summary = json.loads(result.export_json_path.read_text())["solution_package"]
@@ -256,7 +264,10 @@ def test_export_writes_package_summary(tmp_path):
 def test_missing_trajectory_is_warning_not_fatal(tmp_path):
     exporter = WorkspaceExporter(runs_root=tmp_path / "runs")
     result = exporter.export(
-        _FakeBackend(), session_id="s", problem_id="p", branch_id="b",
+        _FakeBackend(),
+        session_id="s",
+        problem_id="p",
+        branch_id="b",
         trajectory_store=_FakeTrajStore(tmp_path / "does_not_exist.jsonl"),
     )
     # workspace still exported; the missing traj is a recorded warning
@@ -273,7 +284,9 @@ def test_full_bundle_all_three_slices(tmp_path):
     exporter = WorkspaceExporter(runs_root=tmp_path / "runs")
     result = exporter.export(
         _FakeBackend({"solution.py": "print(391)\n"}),
-        session_id="s", problem_id="p", branch_id="b",
+        session_id="s",
+        problem_id="p",
+        branch_id="b",
         trajectory_store=_FakeTrajStore(traj),
         artifact_store=_FakeArtifactStore(blobs),
         solution_package=pkg,

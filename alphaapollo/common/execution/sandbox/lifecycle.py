@@ -158,9 +158,7 @@ class SandboxLifecycleManager:
         parent_key = f"branch:{problem_id}:{parent_branch_id}"
         parent = self._live.get(parent_key)
         if parent is None:
-            raise SandboxLifecycleError(
-                f"cannot fork: no live parent sandbox for {parent_key!r}"
-            )
+            raise SandboxLifecycleError(f"cannot fork: no live parent sandbox for {parent_key!r}")
         if child_branch_id is None:
             self._fork_counter += 1
             child_branch_id = f"{parent_branch_id}.fork-{self._fork_counter}"

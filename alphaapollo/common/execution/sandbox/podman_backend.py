@@ -131,9 +131,7 @@ class PodmanBackend:
         """
         if self._released:
             raise PodmanBackendError("backend has been released")
-        result = podman_cli.copy_out(
-            self._name, container_path, host_dest, runner=self._runner
-        )
+        result = podman_cli.copy_out(self._name, container_path, host_dest, runner=self._runner)
         if result.exit_code != 0:
             raise PodmanBackendError(
                 f"failed to copy {container_path!r} out of container {self._name!r}: "

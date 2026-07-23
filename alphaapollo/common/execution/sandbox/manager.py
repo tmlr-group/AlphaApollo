@@ -227,9 +227,7 @@ class LocalSubprocessBackend:
                 stderr="No code provided.",
             )
 
-        fd, temp_file = tempfile.mkstemp(
-            suffix=".py", prefix="code_", dir=self._workdir, text=True
-        )
+        fd, temp_file = tempfile.mkstemp(suffix=".py", prefix="code_", dir=self._workdir, text=True)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(cmd)
@@ -250,9 +248,7 @@ class LocalSubprocessBackend:
                     ),
                 )
             except subprocess.TimeoutExpired:
-                logger.warning(
-                    "Local subprocess timed out after %ss", self._timeout
-                )
+                logger.warning("Local subprocess timed out after %ss", self._timeout)
                 return ToolCallRecord(
                     tool_id="local_python",
                     exit_code=-1,

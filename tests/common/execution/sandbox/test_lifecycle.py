@@ -203,9 +203,7 @@ def test_release_all_survives_a_backend_that_raises_on_release() -> None:
     def factory(_profile):
         return _BadBackend()
 
-    mgr = SandboxLifecycleManager(
-        backend_factory=factory, lifecycle=SandboxLifecycle.PER_PROBLEM
-    )
+    mgr = SandboxLifecycleManager(backend_factory=factory, lifecycle=SandboxLifecycle.PER_PROBLEM)
     mgr.acquire_for(problem_id="p1")
     mgr.release_all()  # best-effort teardown must not raise
     assert mgr.live_count == 0

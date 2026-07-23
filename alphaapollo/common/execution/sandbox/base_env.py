@@ -4,6 +4,7 @@ This module defines the unified interface contract that all environment
 implementations must satisfy. CLISandboxEnv and TerminalBenchEnv both
 implement BaseEnv, ensuring agents see no difference between environments.
 """
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
