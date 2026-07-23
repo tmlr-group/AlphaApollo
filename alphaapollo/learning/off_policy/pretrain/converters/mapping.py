@@ -18,7 +18,10 @@ Mapping format (JSON object loaded from a path or passed as a dict):
     {"from": "<mcore_key>",                       "to": ["<hf1 {i}>", ...], "layers": true,   # per-layer split
                    "split_dim": 0, "split_sizes": [...]},
     {"from": "<maybe-absent mcore_key>",          "to": "...", "optional": true},     # skip if absent
-    {                                             "to": "<hf_key {i}>", "layers": true, "fill_zeros": [d]} # zero-fill
+    {                                             "to": "<hf_key {i}>", "layers": true, "fill_zeros": [d]}, # zero-fill
+    {"from": "...self_attention.linear_qkv.weight", "to": ["...q_proj.weight {i}",        # GQA QKV (grouped)
+                  "...k_proj.weight {i}", "...v_proj.weight {i}"], "layers": true,
+                  "split": "qkv_grouped", "num_query_groups": 2, "q_dim": 896, "kv_dim": 128}
   ]
 }
 ```
@@ -27,8 +30,12 @@ Rule fields:
 - ``to``      : a single HF key, or a list of HF keys (=> split). ``{i}`` = layer index.
 - ``layers``  : true => ``from`` is stacked ``[L, ...]`` over layers; emit one (or N split) HF
                key(s) per layer ``i``, slicing ``from[i]``.
-- ``split_dim``/``split_sizes`` : when ``to`` is a list, split the (per-layer) tensor along
-               ``split_dim`` into ``split_sizes`` chunks (torch.split).
+- ``split_dim``/``split_sizes`` : when ``to`` is a list, flat-split the (per-layer) tensor along
+               ``split_dim`` into ``split_sizes`` chunks (torch.split). Use for gate|up etc.
+- ``split``   : ``"qkv_grouped"`` => IGNORE split_dim/split_sizes and regroup the fused QKV into
+               q/k/v by query group (GQA-correct; needs ``num_query_groups``, ``q_dim``, ``kv_dim``).
+               Use for ``self_attention.linear_qkv.{weight,bias}``; a flat split_sizes is WRONG for
+               >1 kv group (silently permutes heads).
 - ``optional``: if ``from`` is absent in the checkpoint, skip the rule instead of erroring.
 - ``fill_zeros``: shape list; if ``from`` is absent, emit a zero tensor of this shape instead.
 
@@ -49,6 +56,7 @@ from alphaapollo.learning.off_policy.pretrain.converters import CONVERTERS, get_
 from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (
     _latest_iter_dir,
     _load_mcore_state_dict,
+    _split_qkv_grouped,
 )
 
 
@@ -66,6 +74,22 @@ def _infer_num_layers(sd: dict, rules: list[dict]) -> int:
         if rule.get("layers") and rule.get("from") in sd:
             return int(sd[rule["from"]].shape[0])
     raise ValueError("could not infer num_layers; set mapping 'num_layers' or --num-layers.")
+
+
+def _chunks(src: torch.Tensor, rule: dict) -> list[torch.Tensor]:
+    """Split a source tensor into the rule's target chunks.
+
+    Two modes:
+    - ``"split": "qkv_grouped"`` (GQA-correct): regroup mcore's per-query-group fused QKV into HF
+      q/k/v via :func:`_split_qkv_grouped` (needs ``num_query_groups``, ``q_dim``, ``kv_dim``).
+      Returns 3 chunks. Correct for any MHA/MQA/GQA; a flat ``split_sizes`` here would silently
+      permute heads for >1 kv group (the review #1 bug class).
+    - default (flat): ``torch.split(src, split_sizes, dim=split_dim)`` (gate|up, etc.).
+    """
+    if rule.get("split") == "qkv_grouped":
+        return list(_split_qkv_grouped(
+            src, rule["q_dim"], rule["kv_dim"], rule["num_query_groups"]))
+    return list(torch.split(src, rule["split_sizes"], dim=rule["split_dim"]))
 
 
 def _apply_rule(hf: dict, sd: dict, rule: dict, num_layers: int) -> None:
@@ -101,7 +125,7 @@ def _apply_rule(hf: dict, sd: dict, rule: dict, num_layers: int) -> None:
         if src is None:
             return
         if is_split:
-            emit(to, list(torch.split(src, rule["split_sizes"], dim=rule["split_dim"])))
+            emit(to, _chunks(src, rule))
         else:
             hf[to] = src
         return
@@ -112,7 +136,7 @@ def _apply_rule(hf: dict, sd: dict, rule: dict, num_layers: int) -> None:
             continue
         if is_split:
             keys = [k.replace("{i}", str(i)) for k in to]
-            emit(keys, list(torch.split(src, rule["split_sizes"], dim=rule["split_dim"])))
+            emit(keys, _chunks(src, rule))
         else:
             hf[to.replace("{i}", str(i))] = src
 

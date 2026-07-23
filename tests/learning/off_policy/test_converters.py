@@ -60,3 +60,49 @@ def test_split_qkv_grouped_bias_vector():
     assert q.tolist() == [0, 1, 2, 3, 8, 9, 10, 11]
     assert k.tolist() == [4, 5, 12, 13]
     assert v.tolist() == [6, 7, 14, 15]
+
+
+# --------------------------------------------------------------------------- #
+# Path B: the mapping converter's qkv_grouped rule (GQA-correct JSON path)
+# --------------------------------------------------------------------------- #
+from alphaapollo.learning.off_policy.pretrain.converters.mapping import _chunks  # noqa: E402
+
+
+def test_chunks_qkv_grouped_rule_produces_grouped_layout():
+    # A "split":"qkv_grouped" mapping rule must regroup fused QKV per query group (not flat-split).
+    w = torch.arange(16, dtype=torch.float).view(16, 1).expand(16, 3).clone()  # sentinel rows
+    rule = {"split": "qkv_grouped", "q_dim": 8, "kv_dim": 4, "num_query_groups": 2}
+    q, k, v = _chunks(w, rule)
+    assert q[:, 0].tolist() == [0, 1, 2, 3, 8, 9, 10, 11]   # grouped q (g0 heads then g1 heads)
+    assert k[:, 0].tolist() == [4, 5, 12, 13]
+    assert v[:, 0].tolist() == [6, 7, 14, 15]
+
+
+def test_chunks_qkv_grouped_differs_from_flat_rule():
+    # The qkv_grouped rule must NOT equal a flat split for GQA (>1 group) — that is the review #1
+    # bug class the mapping converter must avoid.
+    w = torch.arange(16, dtype=torch.float).view(16, 1).expand(16, 3).clone()
+    grouped_q = _chunks(w, {"split": "qkv_grouped", "q_dim": 8, "kv_dim": 4,
+                            "num_query_groups": 2})[0]
+    flat_q = _chunks(w, {"split_sizes": [8, 4, 4], "split_dim": 0})[0]
+    assert not torch.equal(grouped_q, flat_q)
+
+
+# --------------------------------------------------------------------------- #
+# Path A: BridgeConverter resolves + bridge supports a standard family (CPU; no ckpt build)
+# --------------------------------------------------------------------------- #
+def test_bridge_converter_resolves_and_supports_qwen2():
+    try:
+        from megatron.bridge import AutoBridge
+    except Exception:
+        import pytest
+        pytest.skip("megatron.bridge not installed")
+    from alphaapollo.learning.off_policy.pretrain.converters import get_converter
+
+    bc = get_converter("bridge")
+    assert bc.name == "bridge"
+    # bridge covers the standard families via its registry (AutoBridge.supports needs an
+    # `architectures` field; list_supported_models is the reliable coverage check).
+    assert "Qwen2ForCausalLM" in AutoBridge.list_supported_models(), \
+        "bridge should cover the qwen2 family"
+
