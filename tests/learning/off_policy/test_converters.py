@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import torch
 
-from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import _split_qkv_grouped
+from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (
+    _grouped_reinterleave,
+    _split_qkv_grouped,
+)
 
 
 def _sentinel(q_dim, kv_dim, hidden=3):
@@ -105,4 +108,37 @@ def test_bridge_converter_resolves_and_supports_qwen2():
     # `architectures` field; list_supported_models is the reliable coverage check).
     assert "Qwen2ForCausalLM" in AutoBridge.list_supported_models(), \
         "bridge should cover the qwen2 family"
+
+
+# --------------------------------------------------------------------------- #
+# Parity gate non-circularity: _grouped_reinterleave (inverse of split) vs raw
+# --------------------------------------------------------------------------- #
+def _sentinel_qkv(q_dim, kv_dim, hidden=3):
+    total = q_dim + 2 * kv_dim
+    return torch.arange(total, dtype=torch.float).view(total, 1).expand(total, hidden).clone()
+
+
+def test_grouped_reinterleave_is_inverse_of_split():
+    # reinterleave(split(x)) == x: the re-interleave faithfully rebuilds the raw grouped tensor
+    # from a CORRECT grouped extraction. (This is the property the parity gate relies on.)
+    w = _sentinel_qkv(q_dim=8, kv_dim=4)
+    q, k, v = _split_qkv_grouped(w, 8, 4, num_kv_groups=2)
+    assert torch.equal(_grouped_reinterleave(q, k, v, 8, 4, 2), w)
+
+
+def test_grouped_reinterleave_catches_flat_extraction():
+    # TEETH: if q/k/v came from a FLAT [Q|K|V] slice (the review-#1 bug) instead of grouped, the
+    # re-interleave must NOT equal the raw grouped tensor — so the parity gate FAILs. (A prior
+    # gate version compared against _split_qkv_grouped of the same tensor, which passed for a
+    # flat bug too — circular.)
+    w = _sentinel_qkv(q_dim=8, kv_dim=4)
+    q_flat, k_flat, v_flat = w[0:8], w[8:12], w[12:16]   # FLAT (wrong for GQA=2)
+    assert not torch.equal(_grouped_reinterleave(q_flat, k_flat, v_flat, 8, 4, 2), w)
+
+
+def test_grouped_reinterleave_catches_k_v_swap():
+    # TEETH: swapping k and v (another mapping bug) must also fail the re-interleave vs raw check.
+    w = _sentinel_qkv(q_dim=8, kv_dim=4)
+    q, k, v = _split_qkv_grouped(w, 8, 4, num_kv_groups=2)
+    assert not torch.equal(_grouped_reinterleave(q, v, k, 8, 4, 2), w)   # k,v swapped
 

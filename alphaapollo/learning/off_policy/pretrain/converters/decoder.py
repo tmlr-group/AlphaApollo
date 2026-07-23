@@ -39,17 +39,20 @@ _HF_PRESETS = {
 }
 
 
-def _mcore_to_decoder(sd, num_layers, hidden, num_heads, num_kv_groups, ffn_hidden):
+def _mcore_to_decoder(sd, num_layers, hidden, num_heads, num_kv_groups, ffn_hidden,
+                      hf_model_type="qwen2"):
     """Map a flat Megatron GPT state dict to the standard HF decoder-only state dict.
 
     Handles GQA (num_kv_groups), optional q/k/v bias (auto), and tied vs untied lm_head (auto).
-    Layout (mcore BLOCK [Q|K|V] and [gate|up], per attention.py / mlp.py):
-      linear_qkv[i, 0:q]            -> q_proj ; [q:q+kv] -> k_proj ; [q+kv:q+2kv] -> v_proj
-      linear_fc1[i, 0:ffn]          -> gate_proj ; [ffn:2ffn] -> up_proj
+    QKV is split per query group via ``_split_qkv_grouped`` (mcore's interleaved layout).
+    o_proj.bias is emitted only for HF targets whose o_proj carries bias — Llama when
+    ``attention_bias=True`` (Qwen2/Mistral hardcode o_proj ``bias=False``) — from the ckpt's
+    ``linear_proj.bias``; otherwise omitted (HF would flag it UNEXPECTED).
     """
     head_dim = hidden // num_heads
     q_dim = num_heads * head_dim
     kv_dim = num_kv_groups * head_dim
+    has_bias = "decoder.layers.self_attention.linear_qkv.bias" in sd
     out = {}
 
     emb = sd["embedding.word_embeddings.weight"].float()
@@ -64,33 +67,35 @@ def _mcore_to_decoder(sd, num_layers, hidden, num_heads, num_kv_groups, ffn_hidd
     qkv_w = sd["decoder.layers.self_attention.linear_qkv.weight"]
     qkv_b = sd.get("decoder.layers.self_attention.linear_qkv.bias")  # (L, q+2kv) or None
     proj_w = sd["decoder.layers.self_attention.linear_proj.weight"]
+    proj_b = sd.get("decoder.layers.self_attention.linear_proj.bias")  # o_proj bias, or None
     qkv_ln = sd["decoder.layers.self_attention.linear_qkv.layer_norm_weight"]
     fc1_w = sd["decoder.layers.mlp.linear_fc1.weight"]
     fc1_ln = sd["decoder.layers.mlp.linear_fc1.layer_norm_weight"]
     fc2_w = sd["decoder.layers.mlp.linear_fc2.weight"]
+    # LlamaAttention.o_proj carries bias when attention_bias=True; Qwen2/Mistral hardcode False.
+    emit_o_bias = hf_model_type == "llama" and has_bias
 
     for i in range(num_layers):
         p = f"model.layers.{i}."
+        # _split_qkv_grouped returns fresh contiguous tensors (no aliasing into sd) -> no .clone().
         q, k, v = _split_qkv_grouped(qkv_w[i], q_dim, kv_dim, num_kv_groups)
-        out[p + "self_attn.q_proj.weight"] = q.clone()
-        out[p + "self_attn.k_proj.weight"] = k.clone()
-        out[p + "self_attn.v_proj.weight"] = v.clone()
-        # Emit q/k/v bias ONLY when the arch actually has it (Llama: none; Qwen2-0.5B: has).
-        # mcore's fused linear_qkv.bias uses the same per-group layout as the weight.
-        if qkv_b is not None:
+        out[p + "self_attn.q_proj.weight"] = q
+        out[p + "self_attn.k_proj.weight"] = k
+        out[p + "self_attn.v_proj.weight"] = v
+        if qkv_b is not None:  # arch has q/k/v bias (mcore fused bias uses the same per-group layout)
             bq, bk, bv = _split_qkv_grouped(qkv_b[i], q_dim, kv_dim, num_kv_groups)
-            out[p + "self_attn.q_proj.bias"] = bq.clone()
-            out[p + "self_attn.k_proj.bias"] = bk.clone()
-            out[p + "self_attn.v_proj.bias"] = bv.clone()
-            # NOTE: Qwen2/Llama/Mistral o_proj has NO bias even when attention_bias=True (that
-            # flag is q/k/v-only), so do NOT emit o_proj.bias — HF flags it UNEXPECTED on load.
-        out[p + "self_attn.o_proj.weight"] = proj_w[i].contiguous().clone()
-        out[p + "input_layernorm.weight"] = qkv_ln[i].contiguous().clone()
+            out[p + "self_attn.q_proj.bias"] = bq
+            out[p + "self_attn.k_proj.bias"] = bk
+            out[p + "self_attn.v_proj.bias"] = bv
+        if emit_o_bias and proj_b is not None:
+            out[p + "self_attn.o_proj.bias"] = proj_b[i].contiguous()
+        out[p + "self_attn.o_proj.weight"] = proj_w[i].contiguous()
+        out[p + "input_layernorm.weight"] = qkv_ln[i].contiguous()
         fc1 = fc1_w[i]
-        out[p + "mlp.gate_proj.weight"] = fc1[0:ffn_hidden].contiguous().clone()
-        out[p + "mlp.up_proj.weight"] = fc1[ffn_hidden:2 * ffn_hidden].contiguous().clone()
-        out[p + "mlp.down_proj.weight"] = fc2_w[i].contiguous().clone()
-        out[p + "post_attention_layernorm.weight"] = fc1_ln[i].contiguous().clone()
+        out[p + "mlp.gate_proj.weight"] = fc1[0:ffn_hidden].contiguous()
+        out[p + "mlp.up_proj.weight"] = fc1[ffn_hidden:2 * ffn_hidden].contiguous()
+        out[p + "mlp.down_proj.weight"] = fc2_w[i].contiguous()
+        out[p + "post_attention_layernorm.weight"] = fc1_ln[i].contiguous()
     return out
 
 
@@ -140,9 +145,12 @@ class DecoderConverter(BaseCheckpointConverter):
         tied = "output_layer.weight" not in sd  # no separate output layer -> embeddings tied
 
         hf = _mcore_to_decoder(
-            sd, num_layers, hidden_size, num_attention_heads, num_query_groups, ffn_hidden_size
+            sd, num_layers, hidden_size, num_attention_heads, num_query_groups, ffn_hidden_size,
+            hf_model_type=hf_model_type,
         )
-        hf = {k: v.contiguous() for k, v in hf.items()}
+        # Save bf16 to match config torch_dtype=bfloat16 (the model trains bf16; the ckpt loads as
+        # float32, so casting back to bf16 on save is lossless and halves disk vs fp32).
+        hf = {k: v.to(torch.bfloat16).contiguous() for k, v in hf.items()}
         os.makedirs(hf_out_dir, exist_ok=True)
         save_file(hf, os.path.join(hf_out_dir, "model.safetensors"), metadata={"format": "pt"})
         with open(os.path.join(hf_out_dir, "config.json"), "w") as f:

@@ -22,6 +22,7 @@ from alphaapollo.learning.off_policy.pretrain.base import BaseCheckpointConverte
 from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (
     _latest_iter_dir,
     _load_mcore_state_dict,
+    _split_qkv_grouped,
 )
 
 
@@ -34,30 +35,26 @@ class ExampleCustomConverter(BaseCheckpointConverter):
     name = "example_custom"
 
     def export(self, mcore_ckpt_dir: str, hf_out_dir: str, **opts) -> str:
-        import json
-        import os
-
-        from safetensors.torch import save_file
-
         # 1. Load the native mcore torch_dist checkpoint into a plain {key: tensor} dict.
         sd = _load_mcore_state_dict(_latest_iter_dir(mcore_ckpt_dir))
         hf: dict[str, torch.Tensor] = {}
 
         # 2. TODO: map mcore tensors -> HF state-dict keys for YOUR architecture, e.g.:
-        #    hf["model.embed_tokens.weight"] = sd["embedding.word_embeddings.weight"].float()
+        #    hf["model.embed_tokens.weight"] = sd["embedding.word_embeddings.weight"]
         #    qkv = sd["decoder.layers.self_attention.linear_qkv.weight"]   # [L, q+2kv, hidden]
         #    for i in range(num_layers):
         #        q, k, v = _split_qkv_grouped(qkv[i], q_dim, kv_dim, num_query_groups)  # GQA-correct
-        #        hf[f"model.layers.{i}.self_attn.q_proj.weight"] = q.clone()
+        #        hf[f"model.layers.{i}.self_attn.q_proj.weight"] = q
         #        ...
-        #    hf = {k: v.float().contiguous() for k, v in hf.items()}
+        #
+        # 3. Write the HF dir (bf16 to match config torch_dtype=bfloat16); copy tokenizer separately:
+        #    import json, os
+        #    from safetensors.torch import save_file
+        #    os.makedirs(hf_out_dir, exist_ok=True)
+        #    save_file({k: v.to(torch.bfloat16).contiguous() for k, v in hf.items()},
+        #              os.path.join(hf_out_dir, "model.safetensors"), metadata={"format": "pt"})
+        #    json.dump(your_hf_config, open(os.path.join(hf_out_dir, "config.json"), "w"), indent=2)
+        #    return hf_out_dir
         raise NotImplementedError(
-            "ExampleCustomConverter is a skeleton — implement the mcore->HF mapping for your "
-            "architecture in export(), then select with --converter custom:<module>:<YourConverter>.")
-
-        # 3. Write the HF dir (config.json + model.safetensors); copy tokenizer files separately.
-        os.makedirs(hf_out_dir, exist_ok=True)
-        save_file(hf, os.path.join(hf_out_dir, "model.safetensors"), metadata={"format": "pt"})
-        with open(os.path.join(hf_out_dir, "config.json"), "w") as f:
-            json.dump({}, f)  # TODO: your HF config
-        return hf_out_dir
+            "ExampleCustomConverter is a skeleton — implement the mcore->HF mapping above (step 2) "
+            "and the save (step 3), then select with --converter custom:<module>:<YourConverter>.")

@@ -33,17 +33,24 @@ __all__ = ["decoder_weights_parity", "causal_mlp_logit_parity"]
 
 def decoder_weights_parity(mcore_ckpt_dir, num_layers, hidden, num_heads,
                            num_query_groups, ffn_hidden):
-    """Compare the converter's HF q/k/v/gate|up/o_proj/norms against an INDEPENDENT grouped
-    reference re-derived from the mcore checkpoint. Has TEETH: a flat-QKV regression for GQA
-    (num_query_groups>1) now FAILs — the old cat-HF-q|k|v-and-compare was the inverse of the
-    converter's own slice, i.e. trivially true for ANY split order (dead gate). Returns True iff
-    all match. NOTE: this is a weights-level regression gate, NOT a forward-logit proof — the
-    latter needs an mcore GPTModel build, feasible only for arches that construct standalone
-    (see ``causal_mlp_logit_parity``); the grouped math itself is anchored by mcore
-    ``attention.py::_clip_linear_qkv`` + verl ``saver.py`` + the row-index unit test."""
+    """Verify the converter's HF output reconstructs the RAW mcore checkpoint tensors.
+
+    QKV: re-interleave the converter's HF q/k/v back into mcore's per-query-group layout
+    (``_grouped_reinterleave``) and compare to the RAW ``linear_qkv`` tensor (the ground truth),
+    NOT to a re-derived grouped reference. This is NON-circular: a wrong extraction — flat
+    ``[Q|K|V]`` slice, a k<->v swap, or a wrong group count — produces a re-interleave that does
+    NOT equal the raw grouped tensor, so the gate fails. (A prior version compared the converter
+    output to ``_split_qkv_grouped`` of the same tensor — circular, since both sides used that
+    helper and agreed for any bug inside it.) gate|up/o_proj/norms are compared directly.
+    Returns True iff all match.
+
+    NOTE: weights-level regression gate, NOT a forward-logit proof (the latter needs an mcore
+    GPTModel build — see ``causal_mlp_logit_parity`` for the one arch that builds standalone).
+    The grouped layout itself is independently anchored by mcore ``attention.py::_clip_linear_qkv``
+    + verl ``saver.py`` + the row-index unit tests for ``_split_qkv_grouped``/``_grouped_reinterleave``."""
     from alphaapollo.learning.off_policy.pretrain.converters.decoder import _mcore_to_decoder
     from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (
-        _latest_iter_dir, _load_mcore_state_dict, _split_qkv_grouped)
+        _grouped_reinterleave, _latest_iter_dir, _load_mcore_state_dict)
 
     iter_dir = _latest_iter_dir(mcore_ckpt_dir)
     sd = _load_mcore_state_dict(iter_dir)
@@ -74,13 +81,15 @@ def decoder_weights_parity(mcore_ckpt_dir, num_layers, hidden, num_heads,
 
     for i in range(num_layers):
         p = f"model.layers.{i}."
-        # QKV: compare per-tensor against the GROUPED reference (mcore's per-query-group layout),
-        # NOT a cat-and-compare — the old form was the inverse of the converter's own slice, hence
-        # trivially bit-exact for ANY split order (it could not catch the flat-slicing bug).
-        q_ref, k_ref, v_ref = _split_qkv_grouped(qkv_w[i], q_dim, kv_dim, num_query_groups)
-        chk(f"L{i} q_proj (grouped)", hf[p + "self_attn.q_proj.weight"], q_ref)
-        chk(f"L{i} k_proj (grouped)", hf[p + "self_attn.k_proj.weight"], k_ref)
-        chk(f"L{i} v_proj (grouped)", hf[p + "self_attn.v_proj.weight"], v_ref)
+        # QKV: re-interleave the converter's HF q/k/v back into mcore's per-query-group layout and
+        # compare to the RAW checkpoint tensor (ground truth). NON-circular — a flat slice, k<->v
+        # swap, or wrong group count makes the re-interleave != the raw grouped tensor (a prior
+        # version compared against _split_qkv_grouped of the same tensor, which agreed for any bug
+        # inside that helper).
+        recon_qkv = _grouped_reinterleave(
+            hf[p + "self_attn.q_proj.weight"], hf[p + "self_attn.k_proj.weight"],
+            hf[p + "self_attn.v_proj.weight"], q_dim, kv_dim, num_query_groups)
+        chk(f"L{i} qkv (grouped re-interleave vs raw)", recon_qkv, qkv_w[i])
         chk(f"L{i} o_proj", hf[p + "self_attn.o_proj.weight"], proj_w[i])
         # gate|up: cat HF gate|up back into the mcore fc1 [gate|up] block (fc1 IS a flat split in
         # mcore, unlike QKV). Swapped gate/up flips this comparison.
@@ -93,25 +102,14 @@ def decoder_weights_parity(mcore_ckpt_dir, num_layers, hidden, num_heads,
         chk(f"L{i} input_layernorm", hf[p + "input_layernorm.weight"], qkv_ln[i])
         chk(f"L{i} post_attention_layernorm", hf[p + "post_attention_layernorm.weight"], fc1_ln[i])
 
-    # TEETH: prove the gate can detect the flat-QKV bug it exists to catch. For GQA
-    # (num_query_groups>1) a deliberately-FLAT [Q|K|V] slice MUST differ from the grouped
-    # extraction; equality would mean the gate is dead (passes regardless of split order).
-    if num_query_groups > 1:
-        flat_q = qkv_w[0][0:q_dim]
-        grouped_q = _split_qkv_grouped(qkv_w[0], q_dim, kv_dim, num_query_groups)[0]
-        if torch.equal(flat_q, grouped_q):
-            mismatches.append(
-                "TEETH failure: flat QKV slice == grouped for num_query_groups>1 — this gate "
-                "cannot detect the layout bug. Expected flat != grouped.")
-
     if mismatches:
         print(f"decoder weights-parity FAIL ({len(mismatches)} mismatches):")
         for m in mismatches[:12]:
             print("   ", m)
         return False
-    print(f"decoder weights-parity PASS: {num_layers} layers — q/k/v (grouped layout, GQA-safe) / "
-          f"gate|up / o_proj / down_proj / norms all match the mcore reference "
-          f"(flat-slicing teeth: {'armed' if num_query_groups > 1 else 'N/A (num_query_groups=1)'}).")
+    print(f"decoder weights-parity PASS: {num_layers} layers — q/k/v re-interleave == raw mcore "
+          f"grouped tensor (GQA-safe; catches flat / k<->v / wrong-group-count regressions); "
+          f"gate|up / o_proj / down_proj / norms all reconstruct the raw checkpoint.")
     return True
 
 

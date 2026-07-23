@@ -63,11 +63,14 @@ class BridgeConverter(BaseCheckpointConverter):
         # resolving parent->iter, so we hand it the iter dir (same _latest_iter_dir the other
         # converters use).
         iter_dir = _latest_iter_dir(mcore_ckpt_dir)
-        # Build + load the mcore model. The TRAINING loader (NOT AutoBridge.load_megatron_model,
-        # which can't forward model_type) builds the GPTModel from the ckpt's saved `args` and
-        # loads the weights.
-        model = load_megatron_model(iter_dir, model_type="gpt")
+        # Build + load the mcore model. bridge's TRAINING loader (NOT AutoBridge.load_megatron_model,
+        # which can't forward model_type) builds the model from the ckpt's saved `args` + loads
+        # weights. It accepts model_type in {"gpt", "mamba"}: transformer-family / MoE / MLA arches
+        # are GPT-representable; Mamba needs "mamba".
+        mt = (getattr(hf_config, "model_type", "") or "").lower()
+        model_type = "mamba" if "mamba" in mt else "gpt"
+        model = load_megatron_model(iter_dir, model_type=model_type)
         bridge.save_hf_pretrained(model, hf_out_dir)
-        print(f"[bridge] exported via AutoBridge ({getattr(hf_config, 'model_type', '?')}) "
-              f"-> {hf_out_dir}")
+        print(f"[bridge] exported via AutoBridge ({getattr(hf_config, 'model_type', '?r')}, "
+              f"model_type={model_type!r}) -> {hf_out_dir}")
         return hf_out_dir

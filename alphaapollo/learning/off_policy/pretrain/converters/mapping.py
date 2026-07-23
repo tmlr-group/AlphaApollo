@@ -170,7 +170,9 @@ class MappingConverter(BaseCheckpointConverter):
         hf: dict[str, torch.Tensor] = {}
         for rule in rules:
             _apply_rule(hf, sd, rule, nl)
-        hf = {k: v.float().contiguous() for k, v in hf.items()}
+        # Save bf16 (the user's config.json is expected to declare torch_dtype=bfloat16; lossless
+        # if the source trained bf16) and halve disk vs fp32.
+        hf = {k: v.to(torch.bfloat16).contiguous() for k, v in hf.items()}
 
         # soft check: warn if any model tensor in the ckpt was not referenced by a rule
         referenced = {r.get("from") for r in rules if r.get("from")}

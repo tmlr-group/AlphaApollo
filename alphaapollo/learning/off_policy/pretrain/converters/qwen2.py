@@ -78,6 +78,28 @@ def _split_qkv_grouped(qkv_block, q_dim, kv_dim, num_kv_groups):
     return q, k, v
 
 
+def _grouped_reinterleave(q, k, v, q_dim, kv_dim, num_kv_groups):
+    """Inverse of :func:`_split_qkv_grouped`: rebuild mcore's per-query-group fused-QKV tensor
+    ``[g0:q|k|v | g1:q|k|v | ...]`` from HF q/k/v.
+
+    Used by the parity gate to compare the converter's HF OUTPUT back against the RAW mcore
+    checkpoint tensor — this is NON-circular: a wrong extraction (flat slice, k<->v swap, wrong
+    group count) yields a re-interleave that does NOT equal the raw grouped tensor, so the gate
+    fails. (Comparing the converter output to a re-derived grouped reference, as a prior version
+    did, was circular — both sides used ``_split_qkv_grouped`` and so agreed for any bug inside
+    that helper.)
+    """
+    g = num_kv_groups
+    q_per = q_dim // g
+    kv_per = kv_dim // g
+    rest = q.shape[1:]
+    qr = q.reshape(g, q_per, *rest)
+    kr = k.reshape(g, kv_per, *rest)
+    vr = v.reshape(g, kv_per, *rest)
+    per_group = torch.cat([qr, kr, vr], dim=1)          # [g, q_per + 2*kv_per, *rest]
+    return per_group.reshape((q_dim + 2 * kv_dim), *rest)
+
+
 def _mcore_to_qwen2(
     sd: dict, num_layers=28, hidden=896, num_heads=14, num_kv_groups=2, ffn_hidden=4864
 ) -> dict:
@@ -99,30 +121,31 @@ def _mcore_to_qwen2(
     fc2_w = sd["decoder.layers.mlp.linear_fc2.weight"]
     for i in range(num_layers):
         p = f"model.layers.{i}."
+        # _split_qkv_grouped returns fresh contiguous tensors (no aliasing into sd) -> no .clone().
         q, k, v = _split_qkv_grouped(qkv_w[i], q_dim, kv_dim, num_kv_groups)
-        out[p + "self_attn.q_proj.weight"] = q.clone()
-        out[p + "self_attn.k_proj.weight"] = k.clone()
-        out[p + "self_attn.v_proj.weight"] = v.clone()
+        out[p + "self_attn.q_proj.weight"] = q
+        out[p + "self_attn.k_proj.weight"] = k
+        out[p + "self_attn.v_proj.weight"] = v
         # Attn bias: transformers/vllm create q/k/v bias even with attention_bias=False, so the
         # checkpoint MUST provide them. mcore's fused linear_qkv.bias uses the SAME per-group
         # interleaved layout as the weight -> regroup with the same helper (a flat slice would
         # permute heads for GQA, num_kv_groups>1).
         if qkv_b is not None:
             bq, bk, bv = _split_qkv_grouped(qkv_b[i], q_dim, kv_dim, num_kv_groups)
-            out[p + "self_attn.q_proj.bias"] = bq.clone()
-            out[p + "self_attn.k_proj.bias"] = bk.clone()
-            out[p + "self_attn.v_proj.bias"] = bv.clone()
+            out[p + "self_attn.q_proj.bias"] = bq
+            out[p + "self_attn.k_proj.bias"] = bk
+            out[p + "self_attn.v_proj.bias"] = bv
         else:
             out[p + "self_attn.q_proj.bias"] = torch.zeros(q_dim)
             out[p + "self_attn.k_proj.bias"] = torch.zeros(kv_dim)
             out[p + "self_attn.v_proj.bias"] = torch.zeros(kv_dim)
-        out[p + "self_attn.o_proj.weight"] = proj_w[i].contiguous().clone()
-        out[p + "input_layernorm.weight"] = qkv_ln[i].contiguous().clone()
+        out[p + "self_attn.o_proj.weight"] = proj_w[i].contiguous()
+        out[p + "input_layernorm.weight"] = qkv_ln[i].contiguous()
         fc1 = fc1_w[i]
-        out[p + "mlp.gate_proj.weight"] = fc1[0:ffn_hidden].contiguous().clone()
-        out[p + "mlp.up_proj.weight"] = fc1[ffn_hidden:2 * ffn_hidden].contiguous().clone()
-        out[p + "mlp.down_proj.weight"] = fc2_w[i].contiguous().clone()
-        out[p + "post_attention_layernorm.weight"] = fc1_ln[i].contiguous().clone()
+        out[p + "mlp.gate_proj.weight"] = fc1[0:ffn_hidden].contiguous()
+        out[p + "mlp.up_proj.weight"] = fc1[ffn_hidden:2 * ffn_hidden].contiguous()
+        out[p + "mlp.down_proj.weight"] = fc2_w[i].contiguous()
+        out[p + "post_attention_layernorm.weight"] = fc1_ln[i].contiguous()
     return out
 
 
@@ -165,7 +188,9 @@ class Qwen2Converter(BaseCheckpointConverter):
         qwen2 = _mcore_to_qwen2(
             sd, num_layers, hidden_size, num_attention_heads, num_query_groups, ffn_hidden_size
         )
-        qwen2 = {k: v.contiguous() for k, v in qwen2.items()}
+        # Save bf16 to match config torch_dtype=bfloat16 (lossless: the model trains bf16, the
+        # ckpt loads as float32, so casting back is exact) and halve disk vs fp32.
+        qwen2 = {k: v.to(torch.bfloat16).contiguous() for k, v in qwen2.items()}
         os.makedirs(hf_out_dir, exist_ok=True)
         save_file(qwen2, os.path.join(hf_out_dir, "model.safetensors"), metadata={"format": "pt"})
         with open(os.path.join(hf_out_dir, "config.json"), "w") as f:
