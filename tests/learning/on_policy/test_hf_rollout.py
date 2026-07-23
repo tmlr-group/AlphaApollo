@@ -195,6 +195,20 @@ def test_bucket_key_distinguishes_different_sampling_params():
     assert HFServerActor._bucket_key({**base, "do_sample": False}) != k0    # diff do_sample -> diff bucket
 
 
+def test_bucket_key_handles_list_valued_eos_without_crashing():
+    # HF configs with multiple eos tokens give eos_token_id as a LIST (e.g. some Qwen/Gemma).
+    # A list inside the tuple key is unhashable -> TypeError swallowed by the scheduler -> every
+    # future unresolved -> rollout deadlock. _bucket_key must coerce list/tuple -> tuple.
+    base = {"do_sample": True, "temperature": 0.7, "top_p": 0.9, "top_k": 50,
+            "pad": 0, "max_tokens": 16}
+    sp = {**base, "eos": [1, 2]}
+    k0 = HFServerActor._bucket_key(sp)
+    hash(k0)  # must not raise TypeError: unhashable type: 'list'
+    assert HFServerActor._bucket_key({**base, "eos": [1, 2]}) == k0          # same eos set -> same
+    assert HFServerActor._bucket_key({**base, "eos": [3, 4]}) != k0          # diff eos set -> diff
+    assert HFServerActor._bucket_key({**base, "eos": 1}) != k0               # scalar != list
+
+
 # --------------------------------------------------------------------------- #
 # _normalize_sp: eos / max_tokens falsy `or` -> `is not None` (review issue #6)
 # --------------------------------------------------------------------------- #
@@ -203,9 +217,12 @@ def test_normalize_sp_eos_token_id_zero_is_preserved():
     assert sp["eos"] == 0   # 0 is a legitimate eos id; the `is not None` chain keeps it
 
 
-def test_normalize_sp_max_tokens_zero_is_preserved():
+def test_normalize_sp_max_tokens_zero_falls_through():
+    # max_tokens=0 is NOT a valid generation length (transformers raises on max_new_tokens<=0),
+    # so it is treated as unset and falls through to response_length (default 64) — unlike
+    # eos/pad where 0 is a legitimate token id.
     sp = HFServerActor._normalize_sp(_mock_actor(), {"max_tokens": 0}, {})
-    assert sp["max_tokens"] == 0   # explicit 0 must not fall through to response_length
+    assert sp["max_tokens"] == 64   # falls through to _mock_actor's response_length
 
 
 # --------------------------------------------------------------------------- #

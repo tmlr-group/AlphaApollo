@@ -136,14 +136,13 @@ class HFServerActor:
         temperature = float(sp.get("temperature", 1.0))
         top_p = float(sp.get("top_p", 1.0))
         top_k = int(sp.get("top_k", -1))
-        # `is not None` (not `or`): an explicit max_tokens of 0 must be preserved (review #6).
-        max_tokens = sp.get("max_tokens")
-        if max_tokens is None:
-            max_tokens = sp.get("max_new_tokens")
-        if max_tokens is None:
-            max_tokens = sp.get("response_length")
-        if max_tokens is None:
-            max_tokens = self.response_length
+        # max_tokens=0 is NOT a valid generation length (transformers raises on
+        # max_new_tokens<=0), so treat 0/falsy as unset and fall through to response_length —
+        # this differs from eos/pad below, where 0 IS a legitimate token id (those use
+        # `is not None`). [review #6 was right to flag eos/pad=0, but max_tokens=0 must fall
+        # through, not be preserved, or GenerationConfig(max_new_tokens=0) crashes generate.]
+        max_tokens = (sp.get("max_tokens") or sp.get("max_new_tokens")
+                      or sp.get("response_length") or self.response_length)
         do_sample = temperature > 0
         # `is not None` (not `or`): an explicit eos_token_id of 0 must be preserved (review #6).
         eos = sp.get("eos_token_id")
@@ -239,9 +238,16 @@ class HFServerActor:
     def _bucket_key(sp):
         """Sampling-param signature for Stage-2 batching: requests sharing a key share ONE
         GenerationConfig. Keying on the full signature (not just do_sample) prevents batch[0]'s
-        temp/top_p/top_k/eos/pad/max_tokens from silently overriding the others (review #5)."""
+        temp/top_p/top_k/eos/pad/max_tokens from silently overriding the others (review #5).
+
+        eos/pad may be a Python list (HF configs with multiple eos tokens, e.g. some Qwen/Gemma) —
+        coerce list/tuple values to tuple so the key stays HASHABLE (a list in the tuple raised
+        TypeError in ``setdefault``, which the scheduler's broad ``except`` swallowed, leaving
+        every future unresolved -> rollout deadlock)."""
+        def _h(v):
+            return tuple(v) if isinstance(v, (list, tuple)) else v
         return (sp["do_sample"], sp["temperature"], sp["top_p"], sp["top_k"],
-                sp["eos"], sp["pad"], sp["max_tokens"])
+                _h(sp["eos"]), _h(sp["pad"]), sp["max_tokens"])
 
     def _generate_sync(self, batch):
         """Runs in self._exec (single worker thread). One padded batch generate."""
