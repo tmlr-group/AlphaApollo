@@ -87,7 +87,11 @@ def test_example_config_uses_bundled_disjoint_aime_splits() -> None:
     assert cfg["batch_size"] == 3
     assert cfg["budget"]["max_tokens"] == 32768
     assert cfg["endpoint"]["request_timeout_s"] == 7200
+    assert cfg["endpoint"]["presence_penalty"] == 0.0
     assert cfg["endpoint"]["model_source"] == "Qwen/Qwen3.6-27B"
+    assert cfg["endpoint"]["enable_thinking"] is False
+    assert cfg["reflection_endpoint"]["enable_thinking"] is True
+    assert cfg["reflection_endpoint"]["presence_penalty"] == 0.0
 
 
 def test_main_entry_forwards_configured_request_timeout(monkeypatch) -> None:
@@ -120,7 +124,13 @@ def test_main_entry_forwards_configured_request_timeout(monkeypatch) -> None:
 
     assert len(constructed) == 2
     assert [client["request_timeout_s"] for client in constructed] == [7200, 7200]
+    assert [client["presence_penalty"] for client in constructed] == [0.0, 0.0]
+    assert [client["enable_thinking"] for client in constructed] == [False, True]
     assert result["request_timeout_s"] == 7200
+    assert result["presence_penalty"] == 0.0
+    assert result["reflection_model"] == "Qwen3.6-27B-local"
+    assert result["reflection_enable_thinking"] is True
+    assert result["reflection_presence_penalty"] == 0.0
 
 
 def test_alphaapollo_seed_preset_uses_production_solver_prompt() -> None:

@@ -32,6 +32,20 @@ class _EchoLLM:
         return "ok"
 
 
+class _DeadlineAwareLLM:
+    def __init__(self) -> None:
+        self.timeout_s: float | None = None
+
+    def propose_with_timeout(
+        self,
+        messages: list[dict[str, str]],  # noqa: ARG002
+        *,
+        timeout_s: float,
+    ) -> str:
+        self.timeout_s = timeout_s
+        return "ok"
+
+
 def test_from_config_overrides_only_named_fields() -> None:
     b = Budget.from_config({"task_calls": 7, "unknown": 99})
     assert b.task_calls == 7
@@ -69,3 +83,25 @@ def test_wall_time_deadline_enforced() -> None:
     clock["t"] = 11.0
     with pytest.raises(BudgetExceeded, match="wall-time"):
         meter.charge("task")
+
+
+def test_metered_llm_forwards_remaining_wall_time() -> None:
+    clock = {"t": 3.0}
+    meter = Meter(Budget(task_calls=1, wall_time_s=10.0), now=lambda: clock["t"])
+    inner = _DeadlineAwareLLM()
+
+    assert MeteredLLM(inner, meter, "task").propose([]) == "ok"
+    assert inner.timeout_s == pytest.approx(10.0)
+
+
+def test_metered_llm_rejects_result_completed_after_deadline() -> None:
+    clock = {"t": 0.0}
+    meter = Meter(Budget(task_calls=1, wall_time_s=10.0), now=lambda: clock["t"])
+
+    class SlowLLM:
+        def propose(self, messages: list[dict[str, str]]) -> str:  # noqa: ARG002
+            clock["t"] = 11.0
+            return "late"
+
+    with pytest.raises(BudgetExceeded, match="wall-time"):
+        MeteredLLM(SlowLLM(), meter, "task").propose([])

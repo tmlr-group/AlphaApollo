@@ -77,10 +77,22 @@ class Meter:
         "verify": "verify_calls",
     }
 
+    def remaining_wall_time_s(self) -> float:
+        """Return remaining wall time, failing once the run deadline is reached."""
+        remaining = self._deadline - self._now()
+        if remaining <= 0:
+            raise BudgetExceeded(
+                f"wall-time budget exceeded ({self._budget.wall_time_s}s)"
+            )
+        return remaining
+
+    def check_wall_time(self) -> None:
+        """Fail if work completed after the run-level deadline."""
+        self.remaining_wall_time_s()
+
     def check(self, kind: str, n: int = 1) -> None:
         """Raise before work starts when charging ``n`` would exceed a cap."""
-        if self._now() > self._deadline:
-            raise BudgetExceeded(f"wall-time budget exceeded ({self._budget.wall_time_s}s)")
+        self.check_wall_time()
         cap = getattr(self._budget, self._CAP[kind])
         if self.counts[kind] + n > cap:
             raise BudgetExceeded(f"{kind} budget exceeded ({cap})")
@@ -100,4 +112,18 @@ class MeteredLLM:
 
     def propose(self, messages: list[dict[str, str]]) -> str:
         self._meter.charge(self._kind)
-        return self._llm.propose(messages)
+        timeout_s = self._meter.remaining_wall_time_s()
+        propose_with_timeout = getattr(self._llm, "propose_with_timeout", None)
+        try:
+            if callable(propose_with_timeout):
+                result = propose_with_timeout(messages, timeout_s=timeout_s)
+            else:
+                result = self._llm.propose(messages)
+        except Exception as exc:
+            try:
+                self._meter.check_wall_time()
+            except BudgetExceeded as budget_exc:
+                raise budget_exc from exc
+            raise
+        self._meter.check_wall_time()
+        return result

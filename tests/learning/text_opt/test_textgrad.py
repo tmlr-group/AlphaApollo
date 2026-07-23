@@ -123,6 +123,27 @@ def test_equal_validation_score_keeps_candidate_like_upstream_textgrad() -> None
     assert best_text == _IMPROVED
 
 
+def test_validation_regression_rolls_back_and_records_retained_score() -> None:
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    class RegressingReflectionLLM:
+        def propose(self, messages: list[dict[str, str]]) -> str:  # noqa: ARG002
+            return f"<IMPROVED_VARIABLE>{_SEED}</IMPROVED_VARIABLE>"
+
+    best_text, extras = optimize_text(
+        seed_text=_IMPROVED,
+        trainset=TRAINSET,
+        valset=VALSET,
+        task_llm=ScriptedTaskLLM(),
+        reflection_llm=RegressingReflectionLLM(),
+        score_fn=aime_score_fn,
+        steps=1,
+    )
+
+    assert best_text == _IMPROVED
+    assert extras["val_history"] == [1.0, 1.0]
+
+
 def test_score_scale_does_not_trigger_an_unconfigured_early_stop() -> None:
     """TextGrad runs the requested steps; ScoreFn has no universal 1.0 ceiling."""
     from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text

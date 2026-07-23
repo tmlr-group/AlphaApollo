@@ -155,11 +155,13 @@ def main_entry(config_path: str) -> dict[str, Any]:
             temperature=spec.get("temperature", 0.0),
             max_tokens=budget.max_tokens,
             enable_thinking=spec.get("enable_thinking", False),
+            presence_penalty=spec.get("presence_penalty", 0.0),
             request_timeout_s=spec.get("request_timeout_s", 300.0),
         )
 
+    reflection_ep = cfg.get("reflection_endpoint") or ep
     task_llm = _build_llm(ep)
-    reflection_llm = _build_llm(cfg.get("reflection_endpoint") or ep)
+    reflection_llm = _build_llm(reflection_ep)
 
     started = time.time()
     best_text, extras = optimize_text(
@@ -180,7 +182,16 @@ def main_entry(config_path: str) -> dict[str, Any]:
         "server_implementation": ep.get("server_implementation"),
         "temperature": ep.get("temperature", 0.0),
         "enable_thinking": ep.get("enable_thinking", False),
+        "presence_penalty": ep.get("presence_penalty", 0.0),
         "request_timeout_s": ep.get("request_timeout_s", 300.0),
+        "reflection_model": reflection_ep["model"],
+        "reflection_temperature": reflection_ep.get("temperature", 0.0),
+        "reflection_enable_thinking": reflection_ep.get("enable_thinking", False),
+        "reflection_presence_penalty": reflection_ep.get("presence_penalty", 0.0),
+        "reflection_request_timeout_s": reflection_ep.get(
+            "request_timeout_s",
+            300.0,
+        ),
         "seed_source": seed_source,
         "seed_text": seed_text,
         "best_text": best_text,

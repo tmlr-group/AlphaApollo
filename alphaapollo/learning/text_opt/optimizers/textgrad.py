@@ -199,11 +199,12 @@ def optimize_text(
             total_loss.backward()
             optimizer.step()
             val = _mean_val(task, score_fn, meter, harness.value, valset)
-            history.append(val)
             if val >= best_val:
                 best_val, best_text = val, harness.value
             else:
                 harness.set_value(best_text)  # revert: TGD has no rollback of its own
+                val = best_val
+            history.append(val)
     except BudgetExceeded as exc:
         stop = f"budget_exceeded: {exc}"
 
