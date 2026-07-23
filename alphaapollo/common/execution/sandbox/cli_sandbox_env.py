@@ -50,7 +50,7 @@ class CLISandboxEnv(BaseEnv):
     as a lightweight alternative to subclassing ``check_solved()``::
 
         # After running the agent, evaluate success with a one-liner:
-        check_result = env.execute("[ -f /workspace/solution.txt ] && grep -q 'PASS' /workspace/solution.txt")
+        check_result = env.execute("grep -q PASS /workspace/solution.txt")
         solved = (check_result.exit_code == 0)
 
     **3. Minimal "MyBench" snippet** — wrapping CLISandboxEnv for a custom benchmark

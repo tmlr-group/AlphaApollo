@@ -128,7 +128,7 @@ class VerifierWorkspace:
             shutil.rmtree(self._root, ignore_errors=True)
             logger.debug("VerifierWorkspace cleaned %s", self._root)
 
-    def __enter__(self) -> "VerifierWorkspace":
+    def __enter__(self) -> VerifierWorkspace:
         return self
 
     def __exit__(self, *_exc: object) -> None:

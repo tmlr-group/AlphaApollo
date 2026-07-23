@@ -256,14 +256,14 @@ class LocalSubprocessBackend:
                 return ToolCallRecord(
                     tool_id="local_python",
                     exit_code=-1,
-                    stderr="Code execution timed out after %ss" % self._timeout,
+                    stderr=f"Code execution timed out after {self._timeout}s",
                 )
             except Exception as exc:  # noqa: BLE001 — never-crash boundary
                 logger.error("Local subprocess execution error: %s", exc)
                 return ToolCallRecord(
                     tool_id="local_python",
                     exit_code=-1,
-                    stderr="Exception during execution: %s" % exc,
+                    stderr=f"Exception during execution: {exc}",
                 )
 
             return ToolCallRecord(
@@ -439,7 +439,11 @@ class SandboxManager:
             # explicit ``image``/``network`` from tools.yaml. The profile carries the
             # image + resource caps + security policy (no network, no host mounts).
             from alphaapollo.common.execution.sandbox.podman_backend import PodmanBackend
-            from alphaapollo.common.execution.sandbox.profiles import LEAN_DEFAULT, SandboxProfile, get_profile
+            from alphaapollo.common.execution.sandbox.profiles import (
+                LEAN_DEFAULT,
+                SandboxProfile,
+                get_profile,
+            )
 
             profile = kwargs.pop("profile", None)
             if profile is None:
@@ -459,6 +463,6 @@ class SandboxManager:
             instance_id = kwargs.pop("instance_id", None)
             return PodmanBackend(profile=profile, instance_id=instance_id, tool_id=kind)
         raise ValueError(
-            "Unknown sandbox kind %r (expected one of %s)"
-            % (kind, sorted(_LOCAL_KINDS | _DOCKER_KINDS | _PODMAN_KINDS))
+            f"Unknown sandbox kind {kind!r} (expected one of "
+            f"{sorted(_LOCAL_KINDS | _DOCKER_KINDS | _PODMAN_KINDS)})"
         )

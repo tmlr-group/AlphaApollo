@@ -100,7 +100,7 @@ class SandboxSession:
     # ------------------------------------------------------------------
     # fork (placeholder — real container-state clone wired later)
     # ------------------------------------------------------------------
-    def fork(self, *args: Any, **kwargs: Any) -> "SandboxSession":
+    def fork(self, *args: Any, **kwargs: Any) -> SandboxSession:
         """PLACEHOLDER: clone this session's container state into a child session.
 
         A byte-for-byte container clone is a real Podman capability (checkpoint /
@@ -122,7 +122,7 @@ class SandboxSession:
         self._closed = True
         self._backend.release()
 
-    def __enter__(self) -> "SandboxSession":
+    def __enter__(self) -> SandboxSession:
         return self
 
     def __exit__(self, *_exc: object) -> None:

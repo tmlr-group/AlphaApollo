@@ -17,7 +17,7 @@ from alphaapollo.common.execution.sandbox.profiles import LEAN_DEFAULT, VERIFIER
 class _RecordingPodmanBackend:
     """Stands in for PodmanBackend; records the profile/args it was built with."""
 
-    last: "dict" = {}
+    last: dict = {}
 
     def __init__(self, *, profile, instance_id=None, tool_id="podman"):
         _RecordingPodmanBackend.last = {

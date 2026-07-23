@@ -66,7 +66,7 @@ class WorkspaceSnapshotter:
         """
         root = pathlib.Path(workspace)
         if not root.is_dir():
-            raise SnapshotError("workspace %s is not a directory" % root)
+            raise SnapshotError(f"workspace {root} is not a directory")
 
         tar_bytes = self._make_canonical_tar(root)
         ref = hashlib.sha256(tar_bytes).hexdigest()
@@ -83,7 +83,7 @@ class WorkspaceSnapshotter:
         root = pathlib.Path(workspace)
         tar_bytes = self._load(ref)
         if tar_bytes is None:
-            raise SnapshotError("unknown snapshot ref %r" % ref)
+            raise SnapshotError(f"unknown snapshot ref {ref!r}")
 
         root.mkdir(parents=True, exist_ok=True)
         # Clear the live tree (children only — keep the workspace dir itself).
@@ -119,7 +119,7 @@ class WorkspaceSnapshotter:
                 check=True,
             )
         except (subprocess.CalledProcessError, OSError) as exc:
-            raise SnapshotError("git snapshot failed for %s: %s" % (root, exc)) from exc
+            raise SnapshotError(f"git snapshot failed for {root}: {exc}") from exc
         return out.stdout.strip()
 
     def restore_git(self, workspace: str | pathlib.Path, ref: str) -> None:
@@ -141,7 +141,7 @@ class WorkspaceSnapshotter:
                 check=True,
             )
         except (subprocess.CalledProcessError, OSError) as exc:
-            raise SnapshotError("git restore failed for %s: %s" % (root, exc)) from exc
+            raise SnapshotError(f"git restore failed for {root}: {exc}") from exc
 
     # ------------------------------------------------------------------
     # internal helpers
@@ -189,14 +189,14 @@ class WorkspaceSnapshotter:
         """Store snapshot bytes in memory and (if configured) on disk."""
         self._mem_store[ref] = tar_bytes
         if self._store_root is not None:
-            (self._store_root / ("%s.tar" % ref)).write_bytes(tar_bytes)
+            (self._store_root / (f"{ref}.tar")).write_bytes(tar_bytes)
 
     def _load(self, ref: str) -> bytes | None:
         """Load snapshot bytes from memory or the on-disk store."""
         if ref in self._mem_store:
             return self._mem_store[ref]
         if self._store_root is not None:
-            path = self._store_root / ("%s.tar" % ref)
+            path = self._store_root / (f"{ref}.tar")
             if path.exists():
                 return path.read_bytes()
         return None

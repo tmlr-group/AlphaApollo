@@ -21,9 +21,9 @@ from alphaapollo.common.execution.sandbox import manager as sandbox_manager
 from alphaapollo.common.execution.sandbox.profiles import (
     LEAN_DEFAULT,
     PYTHON_DEFAULT,
+    VERIFIER_DEFAULT,
     SandboxProfile,
     SandboxProfileError,
-    VERIFIER_DEFAULT,
     get_profile,
     list_profiles,
 )
