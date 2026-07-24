@@ -260,16 +260,22 @@ def test_generate_sync_left_pads_prompts():
 # Multi-replica rank derivation (review #1): every replica's rank-0 pushes
 # --------------------------------------------------------------------------- #
 def test_derive_ranks_multi_replica_mapping():
-    """review #1: rank -> (replica_rank, rollout_rank) must match verl's ServerAdapter so EVERY
-    replica's rank-0 pushes to its OWN server. The 2-GPU TP=1 case (two replicas) is what the old
-    code got wrong — it used global RANK as rollout_rank, so rank-1 drained+returned and
-    server_1_0 stayed stale."""
+    """review #1 + round-2 #2: rank -> (replica_rank, rollout_rank) must match verl's ServerAdapter
+    (world_size = tp*dp*pp) so EVERY replica's rank-0 pushes to its OWN server. Includes the dp>1
+    case that the round-1 version got wrong (it omitted dp, using tp*pp)."""
     D = HFServerAdapter._derive_ranks
-    # 2 replicas, TP=1, PP=1: rollout_world_size=1 -> each rank IS its replica's rank-0 -> BOTH push.
-    assert D(0, 1, 1) == (1, 0, 0)   # rank0 -> replica 0, rollout_rank 0 -> pushes to server_0_0
-    assert D(1, 1, 1) == (1, 1, 0)   # rank1 -> replica 1, rollout_rank 0 -> pushes to server_1_0
+    # 2 replicas, TP=1, DP=1, PP=1: rollout_world_size=1 -> each rank IS its replica's rank-0.
+    assert D(0, 1, 1, 1) == (1, 0, 0)   # rank0 -> replica 0 rank-0 -> pushes server_0_0
+    assert D(1, 1, 1, 1) == (1, 1, 0)   # rank1 -> replica 1 rank-0 -> pushes server_1_0
     # TP=2 (rollout_world_size=2): ranks 0,1 = replica 0; ranks 2,3 = replica 1.
-    assert D(0, 2, 1) == (2, 0, 0)   # replica 0 rank-0 -> pushes
-    assert D(1, 2, 1) == (2, 0, 1)   # replica 0 rank-1 -> drains (drives the TP all_gather)
-    assert D(2, 2, 1) == (2, 1, 0)   # replica 1 rank-0 -> pushes to server_1_0
-    assert D(3, 2, 1) == (2, 1, 1)   # replica 1 rank-1 -> drains
+    assert D(0, 2, 1, 1) == (2, 0, 0)
+    assert D(1, 2, 1, 1) == (2, 0, 1)   # drains
+    assert D(2, 2, 1, 1) == (2, 1, 0)   # replica 1 rank-0 -> pushes
+    assert D(3, 2, 1, 1) == (2, 1, 1)   # drains
+    # DP=2 (rollout_world_size=2): each replica has 2 dp ranks; replica's rank-0 pushes.
+    # (This is the case the round-1 _derive_ranks got WRONG — it used tp*pp=1, mapping rank2/3 to
+    # non-existent server_2_0/server_3_0.)
+    assert D(0, 1, 2, 1) == (2, 0, 0)   # rank0 -> replica 0 rank-0 -> pushes server_0_0
+    assert D(1, 1, 2, 1) == (2, 0, 1)   # rank1 -> replica 0 rank-1 -> drains
+    assert D(2, 1, 2, 1) == (2, 1, 0)   # rank2 -> replica 1 rank-0 -> pushes server_1_0
+    assert D(3, 1, 2, 1) == (2, 1, 1)   # rank3 -> replica 1 rank-1 -> drains

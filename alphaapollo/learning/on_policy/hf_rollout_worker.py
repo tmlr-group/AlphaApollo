@@ -196,6 +196,7 @@ class HFServerActor:
         while True:
             try:
                 first = await self._queue.get()
+                self._in_flight.add(first.request_id)
                 batch = [first]
                 # loop.time() is SECONDS, so convert ms->s (review #5): a bare `+ max_wait_ms`
                 # made the default 5.0 wait 5 SECONDS to fill a batch, not 5 ms.
@@ -206,11 +207,23 @@ class HFServerActor:
                     if timeout <= 0:
                         break
                     try:
-                        batch.append(await asyncio.wait_for(self._queue.get(), timeout=timeout))
+                        r = await asyncio.wait_for(self._queue.get(), timeout=timeout)
+                        batch.append(r)
+                        self._in_flight.add(r.request_id)
                     except asyncio.TimeoutError:
                         break
-                # Drop anything aborted while queued.
-                batch = [r for r in batch if r.request_id not in self._aborted]
+                # Drop anything aborted while queued/collecting; resolve + untrack them. (Tracking
+                # from DEQUEUE — round-2 self-review #4 — closes the window where abort during batch
+                # collection missed the dequeued-but-not-yet-running requests.)
+                kept = []
+                for r in batch:
+                    if r.request_id in self._aborted:
+                        if not r.future.done():
+                            r.future.set_result(TokenOutput(token_ids=[], stop_reason="aborted"))
+                        self._in_flight.discard(r.request_id)
+                    else:
+                        kept.append(r)
+                batch = kept
                 if not batch:
                     continue
                 # Bucket by the FULL sampling-param signature (not just do_sample) so every request
@@ -226,11 +239,8 @@ class HFServerActor:
                 continue
 
     async def _run_batch(self, batch, loop):
-        # Track the batch currently in flight so abort_all_requests() can mark these requests
-        # aborted too (review #7) — they've already left the queue, so draining the queue alone
-        # misses them and they'd return normal completions after generate finishes.
-        for r in batch:
-            self._in_flight.add(r.request_id)
+        # _in_flight is populated at DEQUEUE in _scheduler_loop (so abort catches the batch during
+        # the collection window too — round-2 #4); here we just run, resolve, and untrack.
         try:
             try:
                 async with self._gen_lock:
@@ -369,6 +379,13 @@ class HFServerActor:
         return {}
 
     async def resume_generation(self, *args, **kwargs):
+        # verl pairs abort_all_requests -> resume_generation each step (replica.py:277-279). Clear
+        # the aborted set so it doesn't grow unbounded across a long run (round-2 self-review #5:
+        # _aborted was never cleared -> slow memory leak; request ids are uuid4 so no false-abort,
+        # but unbounded growth on a long-lived actor). _in_flight should be empty by now (batches
+        # resolved), clear defensively.
+        self._aborted.clear()
+        self._in_flight.clear()
         return {}
 
     def get_server_address(self):
@@ -473,21 +490,23 @@ class HFServerAdapter(BaseRollout):
         # never updated.)
         rank = int(os.environ.get("RANK", 0))
         tp = int(getattr(config, "tensor_model_parallel_size", 1)) if config is not None else 1
+        dp = int(getattr(config, "data_parallel_size", 1)) if config is not None else 1
         pp = int(getattr(config, "pipeline_model_parallel_size", 1)) if config is not None else 1
-        _rws, self.replica_rank, self.rollout_rank = self._derive_ranks(rank, tp, pp)
+        _rws, self.replica_rank, self.rollout_rank = self._derive_ranks(rank, tp, dp, pp)
         self._server_name = _hf_server_name(rollout_name, self.replica_rank, node_rank=0)
         self._server_handle = None
 
     @staticmethod
-    def _derive_ranks(rank, tp, pp):
-        """verl ServerAdapter rank derivation (review #1): the rollout engine's per-replica world
-        size is tp*pp; replica_rank = rank // rollout_world_size (which replica), rollout_rank =
-        rank % rollout_world_size (rank within it). Each replica's rank-0 pushes to its OWN server.
+    def _derive_ranks(rank, tp, dp, pp):
+        """verl ServerAdapter rank derivation (review #1 + #2): the rollout engine's per-replica
+        world size is tp*dp*pp (mcore/verl RolloutReplica.world_size = tp*dp*pp, layout
+        workers[r*world_size:(r+1)*world_size] — replica.py:107-111,139). replica_rank = rank //
+        rollout_world_size (which replica), rollout_rank = rank % rollout_world_size (rank within
+        it). Each replica's rank-0 pushes to its OWN server. (Round-2 self-review #2: the prior
+        version omitted dp → wrong for dp>1, resolving non-existent server names.)
 
-        Returns ``(rollout_world_size, replica_rank, rollout_rank)``. Unit-tested so the
-        rank->replica mapping is pinned (the old named-actor test was tautological and missed the
-        2-replica TP=1 case where rank-1 drained+returned and left server_1_0 stale)."""
-        rollout_world_size = max(1, tp * pp)
+        Returns ``(rollout_world_size, replica_rank, rollout_rank)``."""
+        rollout_world_size = max(1, tp * dp * pp)
         return rollout_world_size, rank // rollout_world_size, rank % rollout_world_size
 
     def _ensure_server_handle(self):
