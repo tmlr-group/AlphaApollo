@@ -3,7 +3,8 @@
 Per training step: sample a diffusion timestep ``t ~ U(t_min, t_max)``, mask each real token to
 ``mask_id`` independently with probability ``t``, run the (bidirectional) model with
 ``lm_labels=originals`` to obtain per-token cross-entropy ``[b,s]``, and weight it by the
-absorb-diffusion schedule ``1/(1-t)``. Pair with ``--arch bert`` (BertModel returns per-token CE
+MDLM/LLaDA x0-prediction schedule ``1/t`` (the absorb-diffusion ELBO for the linear/uniform
+masking schedule). Pair with ``--arch bert`` (BertModel returns per-token CE
 when ``lm_labels`` is passed).
 
 Select with ``--forward masked_diffusion``. Requires ``--diff-mask-id <token id>``,
@@ -67,7 +68,11 @@ class MaskedDiffusionForward(BaseForwardStep):
 
         # BertModel(input_ids, attention_mask, lm_labels=...) -> (per_token_ce[b,s], binary_logits)
         per_tok_ce, _ = model(corrupted, padding_mask, lm_labels=tokens)
-        weight = 1.0 / (1.0 - t)                       # absorb-diffusion ELBO weight
+        # MDLM/LLaDA x0-prediction ELBO weight for the linear/uniform masking schedule is 1/t (the
+        # absorb-diffusion variational bound). 1/(1-t) (the prior value) is WRONG — it overweights
+        # nearly-fully-masked steps (up to 1000x at t_max=0.999) instead of lightly-masked ones.
+        # t >= t_min (>=1e-3) so no division by zero.
+        weight = 1.0 / t
         return per_tok_ce, mask, weight
 
     def compute(self, batch, model):
@@ -81,16 +86,19 @@ class MaskedDiffusionForward(BaseForwardStep):
         return per_tok_ce, partial(self.loss_func, mask, weight)
 
     def loss_func(self, mask, weight, output_tensor):
-        """MDLM loss: absorb weight * sum(per-token CE over masked positions).
+        """MDLM loss: (1/t) * sum(per-token CE over masked positions), normalized by num_valid.
 
-        Returns ``(loss_scalar, num_masked, report)`` — Megatron's loss-callable contract; it
-        normalizes the summed loss by ``num_tokens`` across ranks, so this is effectively
-        ``weight * mean_CE_over_masked``.
+        Returns ``(loss_scalar, num_valid, report)`` — Megatron's loss-callable contract; it
+        normalizes the summed loss by ``num_tokens`` across ranks. Per the standard MDLM/LLaDA
+        continuous-time estimator this is ``sum(mask * CE / t) / num_valid_tokens`` (reviewer #4
+        option a): normalize by the VALID token count (b*s for the no-pad path), NOT the masked
+        count — the masked count varies with the sampled t and would make the loss scale
+        schedule-dependent.
         """
         per_tok_ce = output_tensor.float()
         mask_f = mask.to(per_tok_ce.dtype)
-        loss = weight * torch.sum(per_tok_ce * mask_f)
-        num_tokens = mask_f.sum().clone().detach().to(torch.int)
+        loss = weight * torch.sum(per_tok_ce * mask_f)            # weight = 1/t (per-step scalar)
+        num_tokens = torch.tensor(mask_f.numel(), dtype=torch.int, device=per_tok_ce.device)  # num_valid (b*s)
         report = {"lm loss": torch.cat([loss.clone().detach().view(1), num_tokens.view(1)])}
 
         from megatron.training import get_args

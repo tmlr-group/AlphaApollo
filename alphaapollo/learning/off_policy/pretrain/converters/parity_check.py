@@ -124,7 +124,11 @@ class _DummyCfg:
 def causal_mlp_logit_parity(hf_modeling_dir="/tmp/causal_mlp_hf", vocab=151665,
                             num_layers=6, hidden=512, ffn=1024, kernel=8, seq=16):
     """True end-to-end logit-parity gate for the custom causal-MLP arch. Build the mcore model and
-    its HF mirror with identical weights, forward the same input, assert allclose(logits)."""
+    its HF mirror with identical weights, forward the same input, assert allclose(logits).
+
+    Returns True/False when the gate RUNS; returns None (SKIP) if the HF modeling fixture is
+    missing — the caller (_main) reports SKIP distinctly so a missing artifact can never count as
+    PASS (review #6)."""
     import importlib
 
     if hf_modeling_dir not in sys.path:
@@ -134,7 +138,7 @@ def causal_mlp_logit_parity(hf_modeling_dir="/tmp/causal_mlp_hf", vocab=151665,
     except Exception as e:
         print(f"causal_mlp logit-parity SKIP: HF modeling file not importable from "
               f"{hf_modeling_dir}: {e}")
-        return True  # not a parity failure — environment dependency missing
+        return None  # SKIP — fixture missing; _main reports it distinctly, NOT counted as PASS
 
     from alphaapollo.learning.off_policy.pretrain.archs.causal_mlp import CausalMLPModel
 
@@ -191,15 +195,23 @@ def _main():
     p.add_argument("--skip-causal-mlp", action="store_true")
     a = p.parse_args()
 
-    ok = True
+    ran, skipped = {}, []
     if not a.skip_decoder:
-        ok &= decoder_weights_parity(
+        ran["decoder"] = decoder_weights_parity(
             a.decoder_ckpt, a.num_layers, a.hidden, a.num_heads, a.num_query_groups, a.ffn_hidden)
     if not a.skip_causal_mlp:
-        ok &= causal_mlp_logit_parity(a.hf_modeling_dir)
+        r = causal_mlp_logit_parity(a.hf_modeling_dir)
+        if r is None:            # SKIP (fixture missing) — must NOT be counted as PASS (review #6)
+            skipped.append("causal_mlp")
+        else:
+            ran["causal_mlp"] = r
     print("=" * 60)
-    print("PARITY GATE:", "PASS" if ok else "FAIL")
-    sys.exit(0 if ok else 1)
+    verdict = "PASS" if (ran and all(ran.values())) else ("FAIL" if ran else "SKIP")
+    msg = f"PARITY GATE: {verdict}"
+    if skipped:
+        msg += f"   (skipped: {skipped} — HF fixture missing, NOT counted as PASS)"
+    print(msg)
+    sys.exit(0 if (ran and all(ran.values())) else 1)
 
 
 if __name__ == "__main__":
