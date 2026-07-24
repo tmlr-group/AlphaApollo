@@ -379,13 +379,13 @@ class HFServerActor:
         return {}
 
     async def resume_generation(self, *args, **kwargs):
-        # verl pairs abort_all_requests -> resume_generation each step (replica.py:277-279). Clear
-        # the aborted set so it doesn't grow unbounded across a long run (round-2 self-review #5:
-        # _aborted was never cleared -> slow memory leak; request ids are uuid4 so no false-abort,
-        # but unbounded growth on a long-lived actor). _in_flight should be empty by now (batches
-        # resolved), clear defensively.
-        self._aborted.clear()
-        self._in_flight.clear()
+        # verl pairs abort_all_requests -> resume_generation each step (replica.py:277-279). Trim
+        # _aborted to only the still-in-flight ids (round-2 #5): a plain .clear() would UN-ABORT an
+        # in-flight batch if its generate (running in the executor thread) hasn't finished by resume
+        # time — the event loop processes resume before the executor completes, so _run_batch's
+        # post-generate check would find _aborted empty and return a normal completion instead of
+        # aborted. Intersection keeps the in-flight aborts, clears the stale ones (leak fix).
+        self._aborted &= self._in_flight
         return {}
 
     def get_server_address(self):
