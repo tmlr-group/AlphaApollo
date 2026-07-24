@@ -85,14 +85,16 @@ class BridgeConverter(BaseCheckpointConverter):
         except Exception:
             pass
         models = provider.provide_distributed_model(wrap_with_ddp=False)
-        sharded_sd = models[0].sharded_state_dict()
-        # Strip TE _extra_state keys before loading: our native mcore-0.18 ckpts use a NATIVE RMSNorm
-        # for decoder.final_layernorm (no _extra_state), so dc.load raises "Missing key" on the
-        # model's expected _extra_state shards. They are FP8 metadata, irrelevant for weight export
-        # (export_hf_weights reads model.named_parameters() — the weights, not extra state).
-        sharded_sd = {k: v for k, v in sharded_sd.items() if "_extra_state" not in k}
-        dc.load(sharded_sd, iter_dir, validate_access_integrity=False)
-        # sharded_sd references the model's parameters in-place -> the ckpt weights are now loaded.
+        # Load ALL pipeline stages into the ckpt weights (PP>1 → multiple models in the list; loading
+        # only models[0] leaves later stages at random init → a half-correct HF export). Strip TE
+        # _extra_state keys: native mcore-0.18 ckpts use a NATIVE RMSNorm for decoder.final_layernorm
+        # (no _extra_state), so dc.load raises "Missing key" on the model's expected shards. They are
+        # FP8 metadata, irrelevant for weight export (export_hf_weights reads named_parameters only).
+        for model in models:
+            sharded_sd = model.sharded_state_dict()
+            sharded_sd = {k: v for k, v in sharded_sd.items() if "_extra_state" not in k}
+            dc.load(sharded_sd, iter_dir, validate_access_integrity=False)
+        # sharded_sd references each model's parameters in-place -> all PP stages now have ckpt weights.
         # save_hf_pretrained takes the model LIST (it unwraps Float16Module etc. internally).
         bridge.save_hf_pretrained(models, hf_out_dir)
         print(f"[bridge] exported via AutoBridge ({getattr(hf_config, 'model_type', '?')}) "
