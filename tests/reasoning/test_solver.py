@@ -1,4 +1,9 @@
-"""GenerationSolver: tool-free LLM solver behind the frozen Solver protocol."""
+"""GenerationSolver: tool-free LLM solver behind the frozen Solver protocol.
+
+The candidate carries the FULL solution in ``answer_text`` (so the verifier can audit
+the reasoning); ``declared_format`` records whether a boxed final answer is present.
+The checkable answer is extracted downstream (see ``test_answers.py``).
+"""
 
 from __future__ import annotations
 
@@ -9,6 +14,7 @@ from alphaapollo.common.generation import (
     GenerationRequest,
     GenerationResponse,
 )
+from alphaapollo.reasoning.answers import extract_boxed_answer
 from alphaapollo.reasoning.solver import GenerationSolver
 from alphaapollo.schema import (
     Domain,
@@ -36,14 +42,16 @@ def _view() -> ProblemView:
     return ProblemView(statement="Compute 40 + 2.", constraints=["Integer."], domain=Domain.MATH)
 
 
-def test_propose_extracts_boxed_answer_and_stamps_identity() -> None:
+def test_propose_keeps_full_solution_and_flags_boxed() -> None:
     backend = ScriptedBackend(["Work: 40 + 2 = 42. \\boxed{42}"])
     solver = GenerationSolver(backend, model="m", session_id="s1", branch_id="main")
 
     candidate = solver.propose(_view())
 
-    assert candidate.answer_text == "42"
+    # Full reasoning is preserved for the verifier to audit; not reduced to "42".
+    assert candidate.answer_text == "Work: 40 + 2 = 42. \\boxed{42}"
     assert candidate.declared_format == "boxed"
+    assert extract_boxed_answer(candidate.answer_text) == "42"
     assert candidate.round == 0
     assert candidate.parent_candidate_id is None
     assert candidate.session_id == "s1"
@@ -51,18 +59,18 @@ def test_propose_extracts_boxed_answer_and_stamps_identity() -> None:
     assert candidate.problem_view == _view()
 
 
-def test_no_box_falls_back_to_full_text() -> None:
+def test_no_box_still_keeps_the_text_and_flags_none() -> None:
     backend = ScriptedBackend(["I think it is 42 but I won't box it."])
     solver = GenerationSolver(backend, model="m", session_id="s1")
 
     candidate = solver.propose(_view())
 
     assert candidate.declared_format is None
-    assert "42" in candidate.answer_text
+    assert candidate.answer_text == "I think it is 42 but I won't box it."
 
 
 def test_revise_increments_round_links_parent_and_carries_feedback() -> None:
-    backend = ScriptedBackend(["\\boxed{41}", "Recomputed. \\boxed{42}"])
+    backend = ScriptedBackend(["Sum is \\boxed{41}", "Recomputed 40+2. \\boxed{42}"])
     solver = GenerationSolver(backend, model="m", session_id="s1")
 
     first = solver.propose(_view())
@@ -75,38 +83,24 @@ def test_revise_increments_round_links_parent_and_carries_feedback() -> None:
 
     assert second.round == 1
     assert second.parent_candidate_id == first.candidate_id
-    assert second.answer_text == "42"
-    # The revise prompt carried the canonical feedback, not the gold answer.
+    assert extract_boxed_answer(second.answer_text) == "42"
     revise_request = backend.requests[-1]
     joined = "\n".join(m["content"] for m in revise_request.messages)
+    # FAIL feedback is carried (GT-free), and the prior FULL solution is shown back.
     assert "Recompute the sum." in joined
+    assert "Sum is \\boxed{41}" in joined
 
 
-def test_last_box_wins_when_multiple() -> None:
-    backend = ScriptedBackend(["First guess \\boxed{7}, on reflection \\boxed{42}"])
+def test_revise_on_weak_pass_does_not_say_rejected() -> None:
+    # A weak PASS (trust 1, is_solve False) is not a rejection; the prompt must ask
+    # for stronger justification, not tell the solver it was wrong.
+    backend = ScriptedBackend(["\\boxed{42}", "Same answer, more rigor. \\boxed{42}"])
     solver = GenerationSolver(backend, model="m", session_id="s1")
+    first = solver.propose(_view())
+    weak_pass = VerificationReport(verdict=Verdict.PASS, trust_level=1, is_solve=False)
 
-    assert solver.propose(_view()).answer_text == "42"
+    solver.revise(_view(), first, weak_pass)
 
-
-# --- Codex 2nd-pass regressions: boxed extraction edge cases ---
-
-
-def test_nested_latex_box_is_extracted_whole() -> None:
-    backend = ScriptedBackend(["Final: \\boxed{\\text{204}}"])
-    solver = GenerationSolver(backend, model="m", session_id="s1")
-    assert solver.propose(_view()).answer_text == "204"
-
-
-def test_unclosed_box_falls_back_not_truncated() -> None:
-    backend = ScriptedBackend(["oops \\boxed{204 and the rest is missing"])
-    solver = GenerationSolver(backend, model="m", session_id="s1")
-    candidate = solver.propose(_view())
-    assert candidate.declared_format is None  # no closed box -> fallback
-
-
-def test_frac_box_is_kept_whole_for_the_checker() -> None:
-    backend = ScriptedBackend(["\\boxed{\\frac{408}{2}}"])
-    solver = GenerationSolver(backend, model="m", session_id="s1")
-    # Kept intact (a \frac is unscoreable by the integer checker, which is safe).
-    assert solver.propose(_view()).answer_text == "\\frac{408}{2}"
+    joined = "\n".join(m["content"] for m in backend.requests[-1].messages).lower()
+    assert "reject" not in joined
+    assert "not yet certified" in joined

@@ -401,6 +401,96 @@ def test_malformed_solver_return_raises_loop_contract_error(tmp_path: Path) -> N
         ).run(ProblemSpec(problem_statement="q", domain=Domain.MATH), session_id="session-1")
 
 
+def test_empty_answer_text_is_rejected_before_certification(tmp_path: Path) -> None:
+    """An empty answer (e.g. an empty ``\\boxed{}``) must never reach the certify gate."""
+    _artifacts, trajectory, _solver, verifier = _stack(tmp_path)
+
+    class BlankSolver:
+        def propose(self, problem):
+            return CandidateSubmission(
+                candidate_id="candidate-0",
+                session_id="session-1",
+                branch_id="main",
+                round=0,
+                answer_text="   ",  # whitespace-only
+                problem_view=problem,
+            )
+
+        def revise(self, problem, candidate, report):  # pragma: no cover
+            raise AssertionError("blank answer must fail before revise")
+
+    with pytest.raises(LoopContractError, match="answer_text"):
+        SingleBranchLoop(
+            solver=BlankSolver(),
+            verifier=verifier,
+            trajectory=trajectory,
+        ).run(ProblemSpec(problem_statement="q", domain=Domain.MATH), session_id="session-1")
+
+
+def test_full_solution_is_preserved_while_package_holds_extracted_answer(tmp_path: Path) -> None:
+    """The verifier/candidate keep the FULL solution; the package's final_answer is extracted."""
+    _artifacts, trajectory, _solver, verifier = _stack(tmp_path)
+
+    class FullSolutionSolver:
+        def propose(self, problem):
+            return CandidateSubmission(
+                candidate_id="candidate-0",
+                session_id="session-1",
+                branch_id="main",
+                round=0,
+                answer_text="Step 1: 40 + 2. Therefore \\boxed{41}",
+                declared_format="boxed",
+                problem_view=problem,
+            )
+
+        def revise(self, problem, candidate, report):
+            return CandidateSubmission(
+                candidate_id="candidate-1",
+                parent_candidate_id=candidate.candidate_id,
+                session_id="session-1",
+                branch_id="main",
+                round=candidate.round + 1,
+                answer_text="Recheck: 40 + 2 = 42. \\boxed{42}",
+                declared_format="boxed",
+                problem_view=problem,
+            )
+
+    result = SingleBranchLoop(
+        solver=FullSolutionSolver(), verifier=verifier, trajectory=trajectory
+    ).run(ProblemSpec(problem_statement="q", domain=Domain.MATH), session_id="session-1")
+    # Full reasoning is retained on the persisted candidate (would fail if extraction
+    # were applied to answer_text instead of downstream).
+    assert result.candidates[-1].answer_text == "Recheck: 40 + 2 = 42. \\boxed{42}"
+    # ...while the packaged final answer is the extracted boxed value.
+    assert result.solved
+    assert result.package is not None
+    assert result.package.final_answer == "42"
+
+
+def test_empty_boxed_answer_is_rejected(tmp_path: Path) -> None:
+    """A non-empty solution that boxes an empty final answer must not certify."""
+    _artifacts, trajectory, _solver, verifier = _stack(tmp_path)
+
+    class EmptyBoxSolver:
+        def propose(self, problem):
+            return CandidateSubmission(
+                candidate_id="candidate-0",
+                session_id="session-1",
+                branch_id="main",
+                round=0,
+                answer_text="I worked hard but \\boxed{}",
+                problem_view=problem,
+            )
+
+        def revise(self, problem, candidate, report):  # pragma: no cover
+            raise AssertionError("empty box must fail before revise")
+
+    with pytest.raises(LoopContractError, match="boxed final answer"):
+        SingleBranchLoop(solver=EmptyBoxSolver(), verifier=verifier, trajectory=trajectory).run(
+            ProblemSpec(problem_statement="q", domain=Domain.MATH), session_id="session-1"
+        )
+
+
 def test_solver_cannot_mutate_the_validation_baseline_problem_view(tmp_path: Path) -> None:
     """MEDIUM (r3): a solver that mutates its ProblemView must not defeat validation."""
     _artifacts, trajectory, _solver, _verifier = _stack(tmp_path)

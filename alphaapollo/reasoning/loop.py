@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.reasoning.answers import extract_boxed_answer
 from alphaapollo.reasoning.protocols import Solver, Verifier, repair_feedback
 from alphaapollo.schema import (
     ArtifactRef,
@@ -56,6 +57,13 @@ class LoopResult:
 
 
 class SingleBranchLoop:
+    """The first (and, this phase, only) ``ReasoningWorkflow`` implementation.
+
+    A single-branch propose -> verify -> revise loop. Other workflow forms
+    (best-of-N, multi-branch fork/prune) implement the same ``run`` seam later and
+    are deferred while Branch = 1; see ``reasoning/workflow.py``.
+    """
+
     def __init__(
         self,
         *,
@@ -267,8 +275,11 @@ class SingleBranchLoop:
         package_artifacts.extend(
             ref for ref in unique_evidence if (ref.id, ref.hash) not in known_artifacts
         )
+        # The candidate's answer_text is the full solution; the package's final_answer
+        # is the extracted boxed value (fall back to the whole text if unboxed).
+        final_answer = extract_boxed_answer(candidate.answer_text) or candidate.answer_text
         return SolutionPackage(
-            final_answer=candidate.answer_text,
+            final_answer=final_answer,
             reasoning_summary=(
                 f"Certified candidate {candidate.candidate_id} at revision round {candidate.round}."
             ),
@@ -350,6 +361,16 @@ class SingleBranchLoop:
     ) -> None:
         if not candidate.candidate_id.strip():
             raise LoopContractError("candidate_id must be non-empty")
+        if not candidate.answer_text.strip():
+            # An empty answer must never reach the certify gate; otherwise a
+            # witness-bearing verifier could package a blank solution as certified.
+            raise LoopContractError("answer_text must be non-empty")
+        boxed = extract_boxed_answer(candidate.answer_text)
+        if boxed is not None and not boxed.strip():
+            # A non-empty solution that boxes an EMPTY final answer (``\boxed{}``) is
+            # still unscoreable garbage; reject it before certification/packaging so an
+            # empty box cannot be certified and then silently packaged as prose.
+            raise LoopContractError("boxed final answer must be non-empty")
         if candidate.candidate_id in seen_candidate_ids:
             raise LoopContractError("candidate_id must be unique within the run")
         if candidate.session_id != session_id or candidate.branch_id != branch_id:

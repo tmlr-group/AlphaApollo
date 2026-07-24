@@ -23,6 +23,7 @@ from pathlib import Path
 
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.reasoning.answers import extract_boxed_answer
 from alphaapollo.reasoning.loop import SingleBranchLoop
 from alphaapollo.reasoning.protocols import Solver, Verifier
 from alphaapollo.schema import Domain, ProblemSpec, SolutionPackage
@@ -107,7 +108,13 @@ class ProblemSession:
             session_id=self._session_id,
             branch_id=self._branch_id,
         )
-        final_answer = result.candidates[-1].answer_text if result.candidates else None
+        # The candidate carries the full solution; the scored "final answer" is the
+        # boxed value extracted from it (falling back to the whole text if unboxed).
+        if result.candidates:
+            solution = result.candidates[-1].answer_text
+            final_answer = extract_boxed_answer(solution) or solution
+        else:
+            final_answer = None
         return SolveOutcome(
             outcome="solved" if result.solved else "unsolved",
             final_answer=final_answer,

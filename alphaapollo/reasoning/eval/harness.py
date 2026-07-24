@@ -126,18 +126,23 @@ def run_aime2024(
         # problem id, so a hostile or duplicate id cannot escape workdir or collide.
         run_token = f"p{index:04d}"
         store = build_store(base / f"{run_token}.jsonl", base / f"{run_token}-artifacts")
-        solver = GenerationSolver(backend, model=model, session_id=run_token)
-        verifier = verifier_factory(run_token, store)
-        session = ProblemSession(
-            solver=solver,
-            verifier=verifier,
-            store=store,
-            session_id=run_token,
-            max_rounds=max_rounds,
-        )
-        outcome = session.run(task.problem, domain=Domain.MATH)
-        correct = check_aime_answer(outcome.final_answer, task.gold_answer)
-        results.append(ProblemResult(problem_id=task.id, outcome=outcome, correct=correct))
+        # Release the store's file handle/lock deterministically per problem rather
+        # than leaving it to GC; a long batch would otherwise accumulate open fds.
+        try:
+            solver = GenerationSolver(backend, model=model, session_id=run_token)
+            verifier = verifier_factory(run_token, store)
+            session = ProblemSession(
+                solver=solver,
+                verifier=verifier,
+                store=store,
+                session_id=run_token,
+                max_rounds=max_rounds,
+            )
+            outcome = session.run(task.problem, domain=Domain.MATH)
+            correct = check_aime_answer(outcome.final_answer, task.gold_answer)
+            results.append(ProblemResult(problem_id=task.id, outcome=outcome, correct=correct))
+        finally:
+            store.close()
 
     # Fail-closed FP=0 enforcement: a certified result whose correctness we cannot
     # confirm (wrong or unscoreable) is a contract violation, not a report row.

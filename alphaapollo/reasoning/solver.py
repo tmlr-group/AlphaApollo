@@ -15,57 +15,15 @@ The composition root (an eval harness or workflow) builds one solver per session
 from __future__ import annotations
 
 from alphaapollo.common.generation import GenerationBackend, GenerationRequest, SamplingOptions
-from alphaapollo.schema import CandidateSubmission, ProblemView, VerificationReport
+from alphaapollo.reasoning.answers import extract_boxed_answer
+from alphaapollo.schema import CandidateSubmission, ProblemView, Verdict, VerificationReport
 
 __all__ = ["GenerationSolver"]
-
-_BOXED_MARKER = "\\boxed{"
-_LATEX_WRAPPERS = ("\\text", "\\mathrm", "\\mathbf", "\\mathit")
 
 _SOLVER_SYSTEM = (
     "You are a careful problem solver. Work step by step and put the final answer "
     "in \\boxed{...}. Only the boxed value is graded."
 )
-
-
-def _normalize_latex(value: str) -> str:
-    """Unwrap one layer of common LaTeX answer wrappers and math delimiters."""
-
-    v = value.strip()
-    for wrapper in _LATEX_WRAPPERS:
-        if v.startswith(wrapper + "{") and v.endswith("}"):
-            v = v[len(wrapper) + 1 : -1].strip()
-            break
-    if len(v) >= 2 and v[0] == "$" and v[-1] == "$":
-        v = v[1:-1].strip()
-    return v
-
-
-def _extract_answer(text: str) -> str | None:
-    """Return the last balanced ``\\boxed{...}`` content, normalized, or None.
-
-    A balanced-brace scan (not a flat regex) so nested LaTeX like
-    ``\\boxed{\\text{204}}`` or ``\\boxed{\\frac{408}{2}}`` is captured whole. An
-    unclosed box returns None rather than a truncated fragment.
-    """
-
-    start = text.rfind(_BOXED_MARKER)
-    if start == -1:
-        return None
-    i = start + len(_BOXED_MARKER)
-    depth = 1
-    chars: list[str] = []
-    while i < len(text):
-        ch = text[i]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return _normalize_latex("".join(chars)).strip()
-        chars.append(ch)
-        i += 1
-    return None  # unclosed \boxed{
 
 
 class GenerationSolver:
@@ -116,14 +74,19 @@ class GenerationSolver:
         round_index: int,
         parent: str | None,
     ) -> CandidateSubmission:
-        answer = _extract_answer(text)
+        # The candidate carries the FULL solution so the verifier can audit the
+        # reasoning (D-06). The checkable final answer is extracted downstream, at the
+        # points that consume "the answer" (eval scorer, SolutionPackage, verifier);
+        # `declared_format` records whether a boxed final answer is present.
+        text = text.strip()
+        has_box = extract_boxed_answer(text) is not None
         return CandidateSubmission(
             candidate_id=f"{self._session_id}-{self._branch_id}-r{round_index}",
             session_id=self._session_id,
             branch_id=self._branch_id,
             round=round_index,
-            answer_text=answer if answer is not None else text,
-            declared_format="boxed" if answer is not None else None,
+            answer_text=text,
+            declared_format="boxed" if has_box else None,
             parent_candidate_id=parent,
             problem_view=problem,
         )
@@ -161,19 +124,29 @@ class GenerationSolver:
     ) -> list[dict[str, str]]:
         # Only failures[].message is the canonical, GT-free feedback channel.
         feedback = "\n".join(f"- {failure.message}" for failure in report.failures)
-        feedback_block = (
-            f"\n\nA verifier rejected your previous answer with this feedback:\n{feedback}"
-            if feedback
-            else "\n\nA verifier rejected your previous answer. Reconsider it."
-        )
+        # A PASS that did not certify (weak verifier: trust 1, is_solve False) is not a
+        # rejection -- do not tell the solver it was wrong, or it may rewrite a correct
+        # answer. Ask it to STRENGTHEN the same answer instead. Only a FAIL is a
+        # rejection to correct. In both cases any failure messages are relayed as gaps.
+        if report.verdict is Verdict.PASS:
+            reason = (
+                "Your previous answer was accepted but not yet certified. Keep the same "
+                "answer and make the reasoning rigorous enough for a deterministic checker "
+                "to confirm."
+            )
+            if feedback:
+                reason += f"\nGaps to close:\n{feedback}"
+            ask = "Produce a strengthened solution with the final answer in \\boxed{...}."
+        else:
+            reason = (
+                f"A verifier found problems with your previous answer:\n{feedback}"
+                if feedback
+                else "A verifier rejected your previous answer. Reconsider it."
+            )
+            ask = "Produce a corrected solution with a new \\boxed{...}."
         return [
             {"role": "system", "content": _SOLVER_SYSTEM},
             {"role": "user", "content": self._problem_text(problem)},
             {"role": "assistant", "content": candidate.answer_text},
-            {
-                "role": "user",
-                "content": (
-                    f"{feedback_block}\n\nProduce a corrected solution with a new \\boxed{{...}}."
-                ),
-            },
+            {"role": "user", "content": f"\n\n{reason}\n\n{ask}"},
         ]
