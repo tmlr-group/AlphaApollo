@@ -94,17 +94,22 @@ class HFServerActor:
 
     def __init__(self, model_path, trust_remote_code=True, dtype="bfloat16",
                  attn_implementation="eager", response_length=256,
-                 max_batch_size=16, max_wait_ms=5.0, device_map=None):
+                 max_batch_size=16, max_wait_ms=5.0, device_map=None, device=None):
         import torch
         from transformers import AutoModelForCausalLM
 
         torch_dtype = {"bfloat16": torch.bfloat16, "float16": torch.float16}.get(dtype, torch.bfloat16)
         if device_map in (None, False):
-            # Fast path: single GPU, no pipeline bubble (default for small models).
+            # Fast path: single GPU, no pipeline bubble (default for small models). Pin to a SPECIFIC
+            # GPU when `device` is given (review #2): without it, every replica's server lands on
+            # cuda:0 (RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES lets the actor see all GPUs and
+            # .cuda() defaults to cuda:0), so multi-replica piles onto one GPU.
             self.model = AutoModelForCausalLM.from_pretrained(
                 model_path, trust_remote_code=trust_remote_code, dtype=torch_dtype,
                 attn_implementation=attn_implementation,
-            ).cuda().eval()
+            )
+            tgt = f"cuda:{int(device)}" if device is not None else "cuda"
+            self.model = self.model.to(tgt).eval()
         else:
             # Stage 3: HF native device_map (pipeline model parallel) across visible GPUs.
             dm = "auto" if device_map is True else device_map
@@ -123,6 +128,7 @@ class HFServerActor:
         self._queue: asyncio.Queue = asyncio.Queue()
         self._gen_lock = asyncio.Lock()       # serialize model.generate vs load_state_dict
         self._aborted: set = set()
+        self._in_flight: set = set()   # request IDs currently in a running _run_batch (review #7)
         self._exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hf-gen")
         self._scheduler_task = None
         logger.info(
@@ -191,7 +197,9 @@ class HFServerActor:
             try:
                 first = await self._queue.get()
                 batch = [first]
-                deadline = loop.time() + self.max_wait_ms
+                # loop.time() is SECONDS, so convert ms->s (review #5): a bare `+ max_wait_ms`
+                # made the default 5.0 wait 5 SECONDS to fill a batch, not 5 ms.
+                deadline = loop.time() + self.max_wait_ms / 1000.0
                 # Greedily collect more up to max_batch_size OR max_wait_ms.
                 while len(batch) < self.max_batch_size:
                     timeout = max(0.0, deadline - loop.time())
@@ -218,21 +226,30 @@ class HFServerActor:
                 continue
 
     async def _run_batch(self, batch, loop):
+        # Track the batch currently in flight so abort_all_requests() can mark these requests
+        # aborted too (review #7) — they've already left the queue, so draining the queue alone
+        # misses them and they'd return normal completions after generate finishes.
+        for r in batch:
+            self._in_flight.add(r.request_id)
         try:
-            async with self._gen_lock:
-                outs = await loop.run_in_executor(self._exec, self._generate_sync, batch)
-        except Exception as e:
-            logger.exception("HFServerActor batch generate failed")
+            try:
+                async with self._gen_lock:
+                    outs = await loop.run_in_executor(self._exec, self._generate_sync, batch)
+            except Exception as e:
+                logger.exception("HFServerActor batch generate failed")
+                for r in batch:
+                    if not r.future.done():
+                        r.future.set_exception(e)
+                return
+            for req, out in zip(batch, outs):
+                if req.request_id in self._aborted:
+                    if not req.future.done():
+                        req.future.set_result(TokenOutput(token_ids=[], stop_reason="aborted"))
+                elif not req.future.done():
+                    req.future.set_result(out)
+        finally:
             for r in batch:
-                if not r.future.done():
-                    r.future.set_exception(e)
-            return
-        for req, out in zip(batch, outs):
-            if req.request_id in self._aborted:
-                if not req.future.done():
-                    req.future.set_result(TokenOutput(token_ids=[], stop_reason="aborted"))
-            elif not req.future.done():
-                req.future.set_result(out)
+                self._in_flight.discard(r.request_id)
 
     @staticmethod
     def _bucket_key(sp):
@@ -344,6 +361,11 @@ class HFServerActor:
             self._aborted.add(r.request_id)
             if not r.future.done():
                 r.future.set_result(TokenOutput(token_ids=[], stop_reason="aborted"))
+        # Also mark the currently-running batch's requests aborted (review #7): they already left
+        # the queue so the drain loop above can't reach them. Adding them to _aborted makes the
+        # in-flight _run_batch return aborted results once its generate finishes (HF generate has no
+        # mid-step cancellation hook).
+        self._aborted |= self._in_flight
         return {}
 
     async def resume_generation(self, *args, **kwargs):
@@ -384,6 +406,20 @@ class HFReplica(RolloutReplica):
         device_map = self._resolve_device_map(ek)
         max_batch = int(ek.get("max_batch_size", 16))
         max_wait = float(ek.get("max_wait_ms", 5.0))
+        # Pin the server to THIS replica's GPU (review #2). Single-node packed placement: replica r
+        # owns GPUs [r*gpus_per_replica_node, ...); the single-GPU fast path loads on the replica's
+        # base GPU so replicas don't pile on cuda:0. Stage-3 device_map spans the replica's GPUs
+        # itself. Multi-node needs per-node CUDA_VISIBLE_DEVICES + node affinity (CUDA-IPC weight
+        # transfer is unsafe across nodes) — reject clearly until wired.
+        if int(getattr(self, "nnodes", 1)) > 1:
+            raise NotImplementedError(
+                "HF-rollout multi-node not supported: per-node CUDA_VISIBLE_DEVICES + node affinity "
+                "for the HFServerActor are not wired (CUDA-IPC weight push would be unsafe across "
+                "nodes). Use single-node, or implement explicit device_map (review #2).")
+        device = None
+        if device_map in (None, False):
+            gprn = int(getattr(self, "gpus_per_replica_node", 1))
+            device = self.replica_rank * gprn
         server = ray.remote(HFServerActor).options(
             name=name,
             # Inherit the parent's CUDA_VISIBLE_DEVICES (like vLLMHttpServer) so the server shares
@@ -395,7 +431,7 @@ class HFReplica(RolloutReplica):
             max_concurrency=self.max_concurrency,
         ).remote(
             model_path=model_path, trust_remote_code=trust, response_length=resp_len,
-            max_batch_size=max_batch, max_wait_ms=max_wait, device_map=device_map,
+            max_batch_size=max_batch, max_wait_ms=max_wait, device_map=device_map, device=device,
         )
         self.servers = [server]
         self._server_handle = server
@@ -427,15 +463,32 @@ class HFServerAdapter(BaseRollout):
     def __init__(self, config=None, model_config=None, device_mesh=None, replica_rank=0, **kwargs):
         super().__init__(config=config, model_config=model_config, device_mesh=device_mesh)
         rollout_name = getattr(config, "name", "hf") if config is not None else "hf"
-        # single-node smoke: replica 0, node 0 — must match HFReplica.launch_servers.
-        self._server_name = _hf_server_name(rollout_name, replica_rank, node_rank=0)
+        # Derive replica/rank the way verl's ServerAdapter does (review #1): the rollout engine's
+        # per-replica world size is tp*pp; replica_rank = RANK // rollout_world_size (which replica),
+        # rollout_rank = RANK % rollout_world_size (rank within it). The server name uses
+        # replica_rank so it matches HFReplica.launch_servers' _server_{replica}_0, and each
+        # replica's rank-0 pushes to its OWN server — otherwise with DP>1 only replica-0's server is
+        # ever updated and the others serve STALE weights. (Prior code used global RANK as
+        # rollout_rank, so rank-1 in a 2-replica TP=1 setup drained+returned and hf_server_1_0 was
+        # never updated.)
+        rank = int(os.environ.get("RANK", 0))
+        tp = int(getattr(config, "tensor_model_parallel_size", 1)) if config is not None else 1
+        pp = int(getattr(config, "pipeline_model_parallel_size", 1)) if config is not None else 1
+        _rws, self.replica_rank, self.rollout_rank = self._derive_ranks(rank, tp, pp)
+        self._server_name = _hf_server_name(rollout_name, self.replica_rank, node_rank=0)
         self._server_handle = None
-        # Rank guard: verl update_weights is Dispatch.ONE_TO_ALL (every FSDP rank calls it), and
-        # get_per_tensor_param returns the FULL gathered model on every rank (transformer_impl.py:
-        # 838-846). So only the rank colocated on HFServerActor's GPU (rank 0) needs to push —
-        # avoids N×bytes through Ray + concurrent load_state_dict race. Mirror vllm_rollout.py:77-89.
-        # Single-replica smoke: rollout_rank == RANK.
-        self.rollout_rank = int(os.environ.get("RANK", 0))
+
+    @staticmethod
+    def _derive_ranks(rank, tp, pp):
+        """verl ServerAdapter rank derivation (review #1): the rollout engine's per-replica world
+        size is tp*pp; replica_rank = rank // rollout_world_size (which replica), rollout_rank =
+        rank % rollout_world_size (rank within it). Each replica's rank-0 pushes to its OWN server.
+
+        Returns ``(rollout_world_size, replica_rank, rollout_rank)``. Unit-tested so the
+        rank->replica mapping is pinned (the old named-actor test was tautological and missed the
+        2-replica TP=1 case where rank-1 drained+returned and left server_1_0 stale)."""
+        rollout_world_size = max(1, tp * pp)
+        return rollout_world_size, rank // rollout_world_size, rank % rollout_world_size
 
     def _ensure_server_handle(self):
         if self._server_handle is None:

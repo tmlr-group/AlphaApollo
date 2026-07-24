@@ -254,3 +254,22 @@ def test_generate_sync_left_pads_prompts():
     assert called["input_ids"][1].tolist() == [10, 20, 30, 40]
     assert called["attention_mask"][0].tolist() == [0, 0, 1, 1]
     assert called["attention_mask"][1].tolist() == [1, 1, 1, 1]
+
+
+# --------------------------------------------------------------------------- #
+# Multi-replica rank derivation (review #1): every replica's rank-0 pushes
+# --------------------------------------------------------------------------- #
+def test_derive_ranks_multi_replica_mapping():
+    """review #1: rank -> (replica_rank, rollout_rank) must match verl's ServerAdapter so EVERY
+    replica's rank-0 pushes to its OWN server. The 2-GPU TP=1 case (two replicas) is what the old
+    code got wrong — it used global RANK as rollout_rank, so rank-1 drained+returned and
+    server_1_0 stayed stale."""
+    D = HFServerAdapter._derive_ranks
+    # 2 replicas, TP=1, PP=1: rollout_world_size=1 -> each rank IS its replica's rank-0 -> BOTH push.
+    assert D(0, 1, 1) == (1, 0, 0)   # rank0 -> replica 0, rollout_rank 0 -> pushes to server_0_0
+    assert D(1, 1, 1) == (1, 1, 0)   # rank1 -> replica 1, rollout_rank 0 -> pushes to server_1_0
+    # TP=2 (rollout_world_size=2): ranks 0,1 = replica 0; ranks 2,3 = replica 1.
+    assert D(0, 2, 1) == (2, 0, 0)   # replica 0 rank-0 -> pushes
+    assert D(1, 2, 1) == (2, 0, 1)   # replica 0 rank-1 -> drains (drives the TP all_gather)
+    assert D(2, 2, 1) == (2, 1, 0)   # replica 1 rank-0 -> pushes to server_1_0
+    assert D(3, 2, 1) == (2, 1, 1)   # replica 1 rank-1 -> drains
