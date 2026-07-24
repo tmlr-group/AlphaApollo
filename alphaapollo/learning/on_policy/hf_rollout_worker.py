@@ -425,14 +425,22 @@ class HFReplica(RolloutReplica):
         max_wait = float(ek.get("max_wait_ms", 5.0))
         # Pin the server to THIS replica's GPU (review #2). Single-node packed placement: replica r
         # owns GPUs [r*gpus_per_replica_node, ...); the single-GPU fast path loads on the replica's
-        # base GPU so replicas don't pile on cuda:0. Stage-3 device_map spans the replica's GPUs
-        # itself. Multi-node needs per-node CUDA_VISIBLE_DEVICES + node affinity (CUDA-IPC weight
-        # transfer is unsafe across nodes) — reject clearly until wired.
+        # base GPU so replicas don't pile on cuda:0. Multi-node needs per-node CUDA_VISIBLE_DEVICES +
+        # node affinity (CUDA-IPC weight transfer is unsafe across nodes) — reject clearly until wired.
         if int(getattr(self, "nnodes", 1)) > 1:
             raise NotImplementedError(
                 "HF-rollout multi-node not supported: per-node CUDA_VISIBLE_DEVICES + node affinity "
                 "for the HFServerActor are not wired (CUDA-IPC weight push would be unsafe across "
                 "nodes). Use single-node, or implement explicit device_map (review #2).")
+        # Stage-3 device_map + multi-replica: accelerate's "auto" does NOT know replica boundaries,
+        # so multiple replicas would each span ALL visible GPUs → OOM pile-on. Reject clearly until
+        # CUDA_VISIBLE_DEVICES is restricted per replica (round-2 correctness #1).
+        if device_map not in (None, False) and \
+                int(getattr(self, "gpus_per_node", 1)) > int(getattr(self, "gpus_per_replica_node", 1)):
+            raise NotImplementedError(
+                "HF-rollout device_map + multi-replica: accelerate device_map='auto' ignores replica "
+                "boundaries → replicas pile on the same GPUs (OOM). Use single-replica, or restrict "
+                "each actor's CUDA_VISIBLE_DEVICES to its replica's GPUs.")
         device = None
         if device_map in (None, False):
             gprn = int(getattr(self, "gpus_per_replica_node", 1))
