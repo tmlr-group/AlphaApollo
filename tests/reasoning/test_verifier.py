@@ -242,7 +242,7 @@ def test_nonzero_false_positive_risk_cannot_certify() -> None:
     assert report.is_solve is False
 
 
-def test_aggregate_requires_explicit_zero_risk_to_certify() -> None:
+def test_majority_never_certifies_even_with_claimed_deterministic_evidence() -> None:
     witness = ArtifactRef(id="witness-1", hash="a" * 64)
     implicit_risk = VerifierRunOutcome(
         verdict=Verdict.PASS,
@@ -261,8 +261,11 @@ def test_aggregate_requires_explicit_zero_risk_to_certify() -> None:
 
     assert unsafe_report.details["fp_risk"] == 1.0
     assert unsafe_report.is_solve is False
-    assert safe_report.details["fp_risk"] == 0.0
-    assert safe_report.is_solve is True
+    assert safe_report.details["fp_risk"] == 1.0
+    assert safe_report.trust_level == 1
+    assert safe_report.results[0].trust_level == 1
+    assert safe_report.results[0].false_positive_risk == 1.0
+    assert safe_report.is_solve is False
 
 
 def test_tool_cache_never_caches_llm_and_is_scoped_by_snapshot() -> None:
