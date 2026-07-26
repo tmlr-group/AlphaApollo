@@ -28,7 +28,7 @@ set -euo pipefail
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-1}"
 TRAIN_ITERS="${TRAIN_ITERS:-3}"
 CKPT="${CKPT:-/tmp/aa_qwen_smoke_ckpt}"
-source /data/tangyu/miniconda3/etc/profile.d/conda.sh && conda activate alphaapollo-pretrain
+# Activate your pretrain env && conda activate alphaapollo-pretrain
 
 torchrun --nproc_per_node 1 --nnodes 1 --master_port 29540 \
   -m alphaapollo.learning.off_policy.pretrain.main_pretrain \

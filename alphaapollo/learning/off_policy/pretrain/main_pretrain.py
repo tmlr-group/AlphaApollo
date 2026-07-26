@@ -68,7 +68,7 @@ def _extra_args(parser):
     )
     group.add_argument(
         "--diff-t-max", type=float, default=0.999,
-        help="[masked_diffusion] upper bound of the timestep (keep <1 to bound the 1/(1-t) weight).",
+        help="[masked_diffusion] upper bound of the timestep (keep <1 to bound the 1/t weight).",
     )
     group.add_argument(
         "--load-hf", type=str, default=None,

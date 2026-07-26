@@ -17,7 +17,7 @@ export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-1}"
 TRAIN_ITERS="${TRAIN_ITERS:-5}"
 CKPT="${CKPT:-/tmp/aa_pretrain_smoke_ckpt}"
 
-source /data/tangyu/miniconda3/etc/profile.d/conda.sh
+# Activate your pretrain env (adjust path or use: eval "$(conda shell.bash hook)")
 conda activate alphaapollo-pretrain
 
 torchrun --nproc_per_node 1 --nnodes 1 --master_port 29530 \
