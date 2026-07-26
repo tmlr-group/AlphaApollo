@@ -121,7 +121,7 @@ class _DummyCfg:
         return None
 
 
-def causal_mlp_logit_parity(hf_modeling_dir="/tmp/causal_mlp_hf", vocab=151665,
+def causal_mlp_logit_parity(hf_modeling_dir=None, vocab=151665,
                             num_layers=6, hidden=512, ffn=1024, kernel=8, seq=16):
     """True end-to-end logit-parity gate for the custom causal-MLP arch. Build the mcore model and
     its HF mirror with identical weights, forward the same input, assert allclose(logits).
@@ -130,6 +130,13 @@ def causal_mlp_logit_parity(hf_modeling_dir="/tmp/causal_mlp_hf", vocab=151665,
     missing — the caller (_main) reports SKIP distinctly so a missing artifact can never count as
     PASS (review #6)."""
     import importlib
+    import os
+
+    if hf_modeling_dir is None:
+        # Default to the checked-in fixture (round-3 #1) — NOT /tmp (disappears on reboot).
+        hf_modeling_dir = os.path.join(
+            os.path.dirname(__file__), "..", "..", "..", "..", "..",
+            "tests", "fixtures", "causal_mlp_hf")
 
     if hf_modeling_dir not in sys.path:
         sys.path.insert(0, hf_modeling_dir)
@@ -189,8 +196,8 @@ def _main():
     p.add_argument("--num-heads", type=int, default=14)
     p.add_argument("--num-query-groups", type=int, default=2)
     p.add_argument("--ffn-hidden", type=int, default=4864)
-    p.add_argument("--hf-modeling-dir", default="/tmp/causal_mlp_hf",
-                   help="dir with the HF modeling_causal_mlp.py for the logit-parity gate")
+    p.add_argument("--hf-modeling-dir", default=None,
+                   help="dir with the HF modeling_causal_mlp.py (default: repo fixture tests/fixtures/causal_mlp_hf)")
     p.add_argument("--skip-decoder", action="store_true")
     p.add_argument("--skip-causal-mlp", action="store_true")
     a = p.parse_args()

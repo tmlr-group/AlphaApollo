@@ -1,7 +1,7 @@
 # Pretrain 使用指南(runbook)
 
 > 怎么用 AlphaApollo 的 pretrain 能力:从语料到 RL 的完整流程,带可复制命令。
-> 配套:设计见 `docs/design/pretrain-extension.md`;工作总结见 `/home/tangyujiang/myjob/pretrain-summary.md`。
+> 配套:设计见 `docs/design/pretrain-extension.md`;工作总结见 `<repo>/myjob/pretrain-summary.md`。
 > 核心 5 步:**语料 → 预处理(mmap)→ 多卡 from-scratch 训练 → 转 HF → 喂 RL(alphaapollo-v3)**。
 > 两 env:pretrain 在 `alphaapollo-pretrain`(torch 2.12+cu13+TE+mcore0.18+bridge);RL 在 `alphaapollo-v3`(torch 2.9+verl,未动)。HF checkpoint 是唯一跨界接口。
 
@@ -10,7 +10,7 @@
 ## 前置:激活 pretrain env
 
 ```bash
-source /data/tangyu/miniconda3/etc/profile.d/conda.sh && conda activate alphaapollo-pretrain
+conda activate alphaapollo-pretrain  # or: source $(conda info --base)/etc/profile.d/conda.sh
 # activate.d hook 已自动设好 LD_LIBRARY_PATH(nccl/cudnn)+ PYTHONPATH(Megatron clone)
 ```
 
@@ -32,7 +32,7 @@ export HF_HUB_DISABLE_XET=1                  # hf-mirror 下 XET 数据需要
 ### 2. 预处理 → Megatron mmap(Qwen tokenizer)
 
 ```bash
-MG=/home/tangyujiang/Megatron-LM-bridge
+MG=${MEGATRON_LM_BRIDGE:-$(pwd)/Megatron-LM-bridge}
 QDIR=/tmp/hf_cache/hub/models--Qwen--Qwen2.5-0.5B/snapshots/060db6499f32faf8b98477b0a26969ef7d8b9987  # Qwen tokenizer 目录
 python "$MG/tools/preprocess_data.py" \
   --input /tmp/code_corpus.jsonl --output-prefix /tmp/code_mmap \
@@ -44,7 +44,7 @@ python "$MG/tools/preprocess_data.py" \
 ### 3. 多卡 from-scratch 训练
 
 ```bash
-cd /home/tangyujiang/AlphaApollo-v3-dev
+cd ${REPO_ROOT:-$(pwd)}
 CUDA_VISIBLE_DEVICES=1,7 torchrun --nproc_per_node 2 --nnodes 1 --master_port 29562 \
   -m alphaapollo.learning.off_policy.pretrain.main_pretrain \
   --num-layers 24 --hidden-size 896 --num-attention-heads 14 --num-query-groups 2 --ffn-hidden-size 4864 \
@@ -72,7 +72,7 @@ CUDA_VISIBLE_DEVICES=1,7 torchrun --nproc_per_node 2 --nnodes 1 --master_port 29
 ### 4. mcore checkpoint → HuggingFace
 
 ```bash
-cd /home/tangyujiang/AlphaApollo-v3-dev
+cd ${REPO_ROOT:-$(pwd)}
 python -c "
 from alphaapollo.learning.off_policy.pretrain.checkpoint_bridge import export_mcore_to_hf
 export_mcore_to_hf('/tmp/code_pretrain_ckpt', '/tmp/code_hf',
@@ -114,12 +114,12 @@ CUDA_VISIBLE_DEVICES=1 bash examples/pretrain/run_pretrain_qwen_smoke.sh   # moc
 
 1. 复制骨架:
    ```bash
-   cp alphaapollo/learning/off_policy/pretrain/archs/example_custom.py alphaapollo/learning/off_policy/pretrain/archs/myarch.py
+   cp alphaapollo/learning/off_policy/pretrain/archs/example_custom.py alphaapollo/learning/off_policy/pretrain/archs/user_arch.py
    ```
-2. 编辑 `myarch.py` 里的类(它继承 `BaseModelBuilder`):把 `build(self, args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None)` 方法体里的 layer spec 换成你的自定义 spec / 自定义 attention/MLP 模块(返回一个 Megatron `GPTModel`),并把类名 / `@ARCHS.register("...")` 名字改成你的。`build` 方法签名不能改 —— adapter 按这个调用。
+2. 编辑 `user_arch.py` 里的类(它继承 `BaseModelBuilder`):把 `build(self, args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None)` 方法体里的 layer spec 换成你的自定义 spec / 自定义 attention/MLP 模块(返回一个 Megatron `GPTModel`),并把类名 / `@ARCHS.register("...")` 名字改成你的。`build` 方法签名不能改 —— adapter 按这个调用。
 3. 训练时二选一:
    - `--arch custom:alphaapollo.learning.off_policy.pretrain.archs.myarch:MyArch`(动态导入该类)
-   - 或直接 `--arch myarch`(若你在 `myarch.py` 里用 `@ARCHS.register("myarch")` 注册了它)
+   - 或直接 `--arch myarch`(若你在 `user_arch.py` 里用 `@ARCHS.register("myarch")` 注册了它)
 
    (其余参数同场景 A 第 3 步)。多卡 from-scratch 无需改其他代码。
 
@@ -141,7 +141,7 @@ python -m alphaapollo.learning.off_policy.pretrain.converters.mapping \
 
 ## 场景 D:扩散式语言模型(MDLM/LLaDA)
 
-从零训练一个**扩散式**语言模型(双向 encoder;按扩散时间步把随机位置打成 `[MASK]`,模型预测原 token,损失 = masked 位置的加权交叉熵,吸收扩散权重 `1/(1-t)`)。底座用 Megatron `BertModel`(双向;`lm_labels` 传入时内部算 per-token CE)。
+从零训练一个**扩散式**语言模型(双向 encoder;按扩散时间步把随机位置打成 `[MASK]`,模型预测原 token,损失 = masked 位置的加权交叉熵,吸收扩散权重 `1/t`（MDLM/LLaDA x0-prediction ELBO，线性 schedule）)。底座用 Megatron `BertModel`(双向;`lm_labels` 传入时内部算 per-token CE)。
 
 ```bash
 CUDA_VISIBLE_DEVICES=5 torchrun --nproc_per_node 1 --master_port 29595 \
@@ -163,7 +163,7 @@ CUDA_VISIBLE_DEVICES=5 torchrun --nproc_per_node 1 --master_port 29595 \
 
 **关键说明:**
 - **架构** `--arch bert`:双向 encoder,**不要**加 `--group-query-attention`/`--add-qkv-bias`(BERT 是 MHA)。RoPE/SwiGLU 经 config 可开(RMSNorm 仅 TE spec 生效)。
-- **forward** `--forward masked_diffusion`:每步 `t~U(--diff-t-min, --diff-t-max)`,按概率 `t` 把 token 打成 mask id,吸收扩散权重 `1/(1-t)`。
+- **forward** `--forward masked_diffusion`:每步 `t~U(--diff-t-min, --diff-t-max)`,按概率 `t` 把 token 打成 mask id,吸收扩散权重 `1/t`（MDLM/LLaDA x0-prediction ELBO，线性 schedule）。
 - **mask token** `--diff-mask-id <id>`:corruption 用的 `[MASK]` token id(必须在词表内)。mock 可随便给一个(如 `vocab-2`);真 HF 模型需确保有 mask token(Qwen 默认没有,需自行加一个并 resize embedding)。
 - **范围**:本场景只做**预训练**。采样/推理(从全 `[MASK]` 迭代去噪)、`BertModel→HF` 转换器是后续工作。
 

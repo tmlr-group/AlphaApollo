@@ -172,14 +172,14 @@ class HFServerActor:
         # Lazy start: the Ray actor's event loop is running by the first generate() call but may
         # not be the current loop at __init__ time.
         if self._scheduler_task is None:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             self._scheduler_task = loop.create_task(self._scheduler_loop())
 
     async def generate(self, request_id, *, prompt_ids, sampling_params, image_data=None,
                        video_data=None, audio_data=None, mm_processor_kwargs=None, priority=0,
                        **kwargs):
         self._ensure_scheduler()
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         fut = loop.create_future()
         sp = self._normalize_sp(sampling_params, kwargs)
         req = _Req(request_id=str(request_id), prompt_ids=list(prompt_ids), sp=sp,
@@ -192,7 +192,7 @@ class HFServerActor:
             return TokenOutput(token_ids=[], stop_reason="aborted")
 
     async def _scheduler_loop(self):
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         while True:
             try:
                 first = await self._queue.get()
@@ -311,8 +311,8 @@ class HFServerActor:
         results = []
         for i, r in enumerate(batch):
             row = seqs[i].tolist()
-            # New tokens are appended at position max_p for EVERY row: right-pad means generate
-            # extends the full padded input, so the response lives at row[max_p:]. The OLD slice
+            # New tokens are appended at position max_p for EVERY row regardless of pad side, so the
+            # response lives at row[max_p:]. The OLD slice
             # row[prompt_len:prompt_len+max_tokens] grabbed (max_p-prompt_len) pad tokens (== eos
             # by default) for any shorter prompt, making verl see the response as pre-terminated
             # (review issue #3). max_p+max_tokens never overruns: HF pads out.sequences to
