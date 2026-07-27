@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import random
 import statistics
+import threading
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -57,6 +58,8 @@ from textgrad.optimizer import TextualGradientDescent
 from alphaapollo.learning.text_opt.budget import Budget, BudgetExceeded, Meter, MeteredLLM
 from alphaapollo.learning.text_opt.fitness import DataInst, ScoreFn, assert_no_ground_truth
 from alphaapollo.reasoning.session_llm import SessionLLM
+
+_BACKWARD_ENGINE_LOCK = threading.Lock()
 
 
 class _SessionLLMEngine(EngineLM):
@@ -131,6 +134,7 @@ def optimize_text(
     steps: int = 4,
     batch_size: int = 3,
     role_description: str = "agent harness system prompt",
+    optimizer_config: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Greedy TGD with our keep-best outer loop under an enforced budget.
 
@@ -143,6 +147,13 @@ def optimize_text(
         raise ValueError("batch_size must be positive")
     if steps and not trainset:
         raise ValueError("trainset must not be empty when steps are requested")
+    options = dict(optimizer_config or {})
+    unknown = set(options) - {"role_description"}
+    if unknown:
+        raise ValueError(
+            f"unknown TextGrad optimizer_config fields: {sorted(unknown)}"
+        )
+    role_description = str(options.get("role_description", role_description))
 
     budget = budget or Budget()
     rng = random.Random(budget.seed)
@@ -154,7 +165,6 @@ def optimize_text(
     # Preserve the existing guarantee that an exhausted verify budget prevents
     # spending the corresponding task-model call.
     task_engine = _SessionLLMEngine(task, before_generate=lambda: meter.check("verify"))
-    tg.set_backward_engine(reflect_engine, override=True)
     harness = tg.Variable(seed_text, requires_grad=True, role_description=role_description)
     model = tg.BlackboxLLM(engine=task_engine, system_prompt=harness)
     optimizer = TextualGradientDescent(parameters=[harness], engine=reflect_engine)
@@ -164,7 +174,11 @@ def optimize_text(
     best_val = 0.0
     history: list[float] = []
     stop = "steps_exhausted"
+    _BACKWARD_ENGINE_LOCK.acquire()
+    singleton = tg.SingletonBackwardEngine()
+    previous_engine = singleton.get_engine()
     try:
+        tg.set_backward_engine(reflect_engine, override=True)
         best_val = _mean_val(task, score_fn, meter, seed_text, valset)
         history.append(best_val)
         for _ in range(steps):
@@ -207,6 +221,11 @@ def optimize_text(
             history.append(val)
     except BudgetExceeded as exc:
         stop = f"budget_exceeded: {exc}"
+    finally:
+        try:
+            singleton.set_engine(previous_engine, override=True)
+        finally:
+            _BACKWARD_ENGINE_LOCK.release()
 
     extras = {
         "val_history": history,

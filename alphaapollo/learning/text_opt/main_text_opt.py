@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unified entry for text_opt (F3): one command runs a Stage-1 optimization.
+"""Unified entry for text_opt (F3): one command runs a text optimization.
 
     python -m alphaapollo.learning.text_opt.main_text_opt --config <cfg.yaml>
 
@@ -22,8 +22,8 @@ runs outside verl, so the namespace follows the package path, not codapo's flat
 ``alphaapollo.codapo.*``). Heavy imports (optimizers, openai) are deferred into
 ``main_entry`` so ``--help`` and config-resolve stay import-light.
 
-Stage 1 dispatches ``optimizer: textgrad`` only; ``gepa`` / ``skillopt`` are
-Stage 2 and raise until their adapters land.
+``optimizer`` selects an official TextGrad, GEPA, or SkillOpt adapter. All
+three share the same task/reflection model, fitness, budget, and result seams.
 """
 
 from __future__ import annotations
@@ -139,9 +139,14 @@ def main_entry(config_path: str) -> dict[str, Any]:
         except ModuleNotFoundError as exc:
             if exc.name != "textgrad":
                 raise
-            raise ImportError("TextGrad optimizer requires the text-opt extra: pip install -e '.[text-opt]'") from exc
-    elif optimizer_name in ("gepa", "skillopt"):
-        raise NotImplementedError(f"optimizer '{optimizer_name}' is Stage 2 (deferred)")
+            raise ImportError(
+                "TextGrad optimizer requires the text-opt-textgrad extra: "
+                "pip install -e '.[text-opt-textgrad]'"
+            ) from exc
+    elif optimizer_name == "gepa":
+        from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+    elif optimizer_name == "skillopt":
+        from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
     else:
         raise ValueError(f"unknown optimizer '{optimizer_name}'")
 
@@ -174,6 +179,7 @@ def main_entry(config_path: str) -> dict[str, Any]:
         budget=budget,
         steps=cfg.get("steps", 4),
         batch_size=cfg.get("batch_size", 3),
+        optimizer_config=cfg.get("optimizer_config"),
     )
     return {
         "optimizer": optimizer_name,
@@ -204,7 +210,7 @@ def main_entry(config_path: str) -> dict[str, Any]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="text_opt Stage-1 entry")
+    parser = argparse.ArgumentParser(description="unified text_opt entry")
     parser.add_argument("--config", required=True, help="path to a text_opt yaml config")
     parser.add_argument("--out", default=None, help="write the result JSON here")
     args = parser.parse_args()

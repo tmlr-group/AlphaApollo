@@ -311,3 +311,22 @@ def test_exhausted_verify_budget_does_not_spend_task_call() -> None:
 
     assert task.calls == 0
     assert extras["calls"]["verify"] == 0
+
+
+def test_backward_engine_is_restored_after_run() -> None:
+    import textgrad as tg
+
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    previous = tg.SingletonBackwardEngine().get_engine()
+    optimize_text(
+        seed_text=_SEED,
+        trainset=TRAINSET,
+        valset=[],
+        task_llm=ScriptedTaskLLM(),
+        reflection_llm=RecordingReflectionLLM(),
+        score_fn=aime_score_fn,
+        steps=1,
+    )
+
+    assert tg.SingletonBackwardEngine().get_engine() is previous

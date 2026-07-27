@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -94,6 +96,22 @@ def test_example_config_uses_bundled_disjoint_aime_splits() -> None:
     assert cfg["reflection_endpoint"]["presence_penalty"] == 0.0
 
 
+def test_text_opt_extra_uses_the_tested_official_backends() -> None:
+    tomllib = pytest.importorskip("tomllib")
+    pyproject = Path(__file__).parents[3] / "pyproject.toml"
+    metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    extras = metadata["project"]["optional-dependencies"]
+
+    assert "gepa==0.1.3" in extras["text-opt-gepa"]
+    assert "gepa==0.1.3" in extras["text-opt"]
+    skillopt_requirement = (
+        "skillopt @ git+https://github.com/microsoft/SkillOpt.git"
+        "@e4ea6a6771e797ef820cdd8bfea64c57e0481065"
+    )
+    assert skillopt_requirement in extras["text-opt-skillopt"]
+    assert skillopt_requirement in extras["text-opt"]
+
+
 def test_main_entry_forwards_configured_request_timeout(monkeypatch) -> None:
     pytest.importorskip("textgrad")
 
@@ -131,6 +149,72 @@ def test_main_entry_forwards_configured_request_timeout(monkeypatch) -> None:
     assert result["reflection_model"] == "Qwen3.6-27B-local"
     assert result["reflection_enable_thinking"] is True
     assert result["reflection_presence_penalty"] == 0.0
+
+
+@pytest.mark.parametrize("optimizer_name", ["textgrad", "gepa", "skillopt"])
+def test_main_entry_dispatches_all_official_backends(
+    monkeypatch,
+    tmp_path,
+    optimizer_name,
+) -> None:
+    import alphaapollo.reasoning.session_llm as session_llm_module
+    from alphaapollo.learning.text_opt.main_text_opt import main_entry
+
+    received: dict = {}
+
+    class FakeOpenAISessionLLM:
+        def __init__(self, **kwargs) -> None:
+            self.kwargs = kwargs
+
+    def fake_optimize_text(**kwargs):
+        received.update(kwargs)
+        return f"{optimizer_name}-optimized", {
+            "backend": optimizer_name,
+            "val_history": [0.0],
+            "best_val": 0.0,
+            "batch_size": kwargs["batch_size"],
+            "stop_reason": "steps_exhausted",
+            "calls": {"task": 0, "reflection": 0, "verify": 0},
+        }
+
+    module_name = f"alphaapollo.learning.text_opt.optimizers.{optimizer_name}"
+    optimizer_module = types.ModuleType(module_name)
+    optimizer_module.optimize_text = fake_optimize_text
+    monkeypatch.setitem(sys.modules, module_name, optimizer_module)
+    monkeypatch.setattr(session_llm_module, "OpenAISessionLLM", FakeOpenAISessionLLM)
+
+    config = {
+        "alphaapollo": {
+            "learning": {
+                "text_opt": {
+                    "optimizer": optimizer_name,
+                    "optimizer_config": {"objective": "test objective"},
+                    "steps": 2,
+                    "batch_size": 1,
+                    "seed_text": "seed",
+                    "endpoint": {
+                        "base_url": "http://localhost:1/v1",
+                        "model": "fake",
+                    },
+                    "budget": {"wall_time_s": 100},
+                    "data": {
+                        "train": [{"problem": "train", "gold": "1"}],
+                        "val": [{"problem": "val", "gold": "2"}],
+                    },
+                }
+            }
+        }
+    }
+    config_path = tmp_path / f"{optimizer_name}.yaml"
+    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    result = main_entry(str(config_path))
+
+    assert result["optimizer"] == optimizer_name
+    assert result["best_text"] == f"{optimizer_name}-optimized"
+    assert received["optimizer_config"] == {"objective": "test objective"}
+    assert received["steps"] == 2
+    assert received["batch_size"] == 1
 
 
 def test_alphaapollo_seed_preset_uses_production_solver_prompt() -> None:

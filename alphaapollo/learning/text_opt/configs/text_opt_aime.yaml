@@ -1,4 +1,4 @@
-# text_opt Stage-1 config (F3). All AA-custom knobs under
+# Unified text_opt config (F3). All AA-custom knobs under
 # alphaapollo.learning.text_opt.* (the package runs outside verl, so the config
 # namespace follows the package path). Run:
 #   pip install -e '.[text-opt]'
@@ -6,8 +6,14 @@
 alphaapollo:
   learning:
     text_opt:
-      optimizer: textgrad            # Stage 1: textgrad only (gepa/skillopt = Stage 2)
-      steps: 1                       # reproduced AIME Stage-1 keep-best step
+      optimizer: textgrad            # textgrad | gepa | skillopt
+      # Backend-specific options are optional:
+      # optimizer_config:
+      #   objective: Improve the AIME solver system prompt. # GEPA
+      #   background: Use score feedback without ground-truth answers. # GEPA
+      #   run_dir: /path/to/persisted/run # GEPA or SkillOpt
+      #   resume: false # opt in explicitly before reusing optimizer state
+      steps: 1                       # requested candidate-update steps
       batch_size: 3                  # TextGrad paper/default prompt-optimization minibatch
       seed_preset: alphaapollo_solver # production AGENTS.md + SOUL.md scaffold
 
