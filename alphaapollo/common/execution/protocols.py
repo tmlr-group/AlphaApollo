@@ -8,10 +8,12 @@ handles and arbitrary execution objects do not leak into the durable Schema bus.
 from __future__ import annotations
 
 import math
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.schema import ArtifactRef
+from alphaapollo.schema.json_value import require_json_value
 
 _TOOL_ERROR_STAGES = frozenset({"parse", "catalog", "policy", "acquire"})
 
@@ -21,7 +23,10 @@ class ExecutionContext:
     """System-owned context for one atomic tool invocation.
 
     The upper layer supplies these values. They must never be accepted from the
-    model-controlled tool arguments.
+    model-controlled tool arguments. ``timeout_s`` is the system/policy hard
+    upper bound. A tool may request a shorter timeout, but never a longer one.
+    Policy must fail closed when an execution profile requires a timeout and
+    the selected backend cannot enforce it.
     """
 
     session_id: str
@@ -50,6 +55,21 @@ class ExecutionContext:
             ):
                 raise ValueError("timeout_s must be a finite positive number when provided")
 
+    def effective_timeout_s(self, requested_s: float | None = None) -> float | None:
+        """Return the smaller applicable system and tool-requested timeout."""
+        if requested_s is not None and (
+            isinstance(requested_s, bool)
+            or not isinstance(requested_s, (int, float))
+            or not math.isfinite(requested_s)
+            or requested_s <= 0
+        ):
+            raise ValueError("requested_s must be a finite positive number when provided")
+        if self.timeout_s is None:
+            return requested_s
+        if requested_s is None:
+            return self.timeout_s
+        return min(self.timeout_s, requested_s)
+
 
 @dataclass(frozen=True, slots=True)
 class ToolRequest:
@@ -71,7 +91,9 @@ class ToolRequest:
                 raise ValueError(f"{field_name} must be non-empty")
         if not isinstance(self.arguments, dict):
             raise TypeError("arguments must be a dict")
-        object.__setattr__(self, "arguments", dict(self.arguments))
+        arguments = deepcopy(self.arguments)
+        require_json_value(arguments, path="$.arguments")
+        object.__setattr__(self, "arguments", arguments)
 
 
 @dataclass(frozen=True, slots=True)

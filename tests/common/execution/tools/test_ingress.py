@@ -1,8 +1,18 @@
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
+from typing import Any
+
 import pytest
 
-from alphaapollo.common.execution import ToolError, ToolRequest
+from alphaapollo.common.execution import (
+    ExecutionContext,
+    ToolError,
+    ToolExecutor,
+    ToolRequest,
+    ToolResponse,
+)
 from alphaapollo.common.execution.tools import (
     INTERNAL_PYTHON_TOOL_ID,
     normalize,
@@ -28,6 +38,23 @@ def _assert_parse_error(result: object, code: str) -> ToolError:
     assert result.stage == "parse"
     assert result.code == code
     return result
+
+
+@dataclass
+class FaithfulOpenAIResponse:
+    payload: dict[str, Any]
+
+    def model_dump(self) -> dict[str, Any]:
+        return self.payload
+
+
+class RecordingExecutor:
+    def __init__(self) -> None:
+        self.request: ToolRequest | None = None
+
+    def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+        self.request = request
+        return ToolResponse(call_id=request.call_id, tool_id=request.tool_id)
 
 
 def test_normalize_name_and_descriptive_alias_share_one_ingress() -> None:
@@ -77,6 +104,34 @@ def test_full_openai_response_round_trips_json_string_arguments() -> None:
         arguments={"path": "notes.txt", "content": "hello"},
         source="openai_tool_call",
     )
+
+
+def test_sdk_response_crosses_ingress_executor_boundary_without_conversion() -> None:
+    response = FaithfulOpenAIResponse(
+        {
+            "id": "chatcmpl-sdk",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [_tool_call(call_id="call-sdk", name="ls", arguments={})],
+                    },
+                }
+            ],
+        }
+    )
+    request = normalize(response)
+    executor = RecordingExecutor()
+
+    assert isinstance(executor, ToolExecutor)
+    assert isinstance(request, ToolRequest)
+    result = executor.execute(request, ExecutionContext(session_id="session-sdk"))
+
+    assert executor.request is request
+    assert result.call_id == "call-sdk"
+    assert result.tool_id == "ls"
 
 
 def test_message_and_tool_calls_envelopes_are_supported() -> None:
@@ -133,8 +188,11 @@ def test_invalid_envelopes_return_typed_parse_errors_or_bypass(payload: object, 
         ({"id": "call", "type": "function", "function": "bad"}, "invalid_function"),
         (_tool_call(name=""), "missing_tool_id"),
         (_tool_call(arguments="{"), "invalid_arguments_json"),
+        (_tool_call(arguments='{"timeout": NaN}'), "invalid_arguments_json"),
+        (_tool_call(arguments='{"timeout": Infinity}'), "invalid_arguments_json"),
         (_tool_call(arguments="[]"), "invalid_arguments"),
         (_tool_call(arguments=["not", "an", "object"]), "invalid_arguments"),
+        (_tool_call(arguments={"timeout": math.nan}), "invalid_arguments_json_value"),
     ],
 )
 def test_malformed_function_calls_return_typed_parse_errors(

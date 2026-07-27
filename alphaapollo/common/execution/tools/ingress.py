@@ -10,6 +10,7 @@ from typing import Any
 
 from alphaapollo.common.execution.protocols import ToolError, ToolRequest
 from alphaapollo.common.execution.tools.specs import INTERNAL_PYTHON_TOOL_ID
+from alphaapollo.schema.json_value import require_json_value
 
 _PYTHON_CODE_BLOCK_RE = re.compile(
     r"<python_code\s*>(?P<code>.*?)</python_code\s*>",
@@ -21,19 +22,24 @@ _PYTHON_CODE_CLOSE_RE = re.compile(r"</python_code\s*>", re.IGNORECASE)
 ToolNormalizationResult = ToolRequest | ToolError | None
 
 
-def normalize(payload: str | Mapping[str, Any]) -> ToolNormalizationResult:
+def normalize(payload: Any) -> ToolNormalizationResult:
     """Normalize exactly one tool request, or bypass ordinary non-tool output.
 
     Supported structured shapes are an OpenAI-compatible response, message,
-    ``tool_calls`` envelope, or one direct function call. Provider packages are
-    deliberately not imported.
+    ``tool_calls`` envelope, or one direct function call. SDK response objects
+    are accepted through a provider-neutral ``model_dump()`` boundary, so
+    provider packages are deliberately not imported.
     """
     if isinstance(payload, str):
         return _normalize_python_code(payload)
-    if not isinstance(payload, Mapping):
-        return _parse_error("unsupported_payload", "tool input must be text or a mapping")
+    raw = _as_mapping(payload)
+    if raw is None:
+        return _parse_error(
+            "unsupported_payload",
+            "tool input must be text, a mapping, or expose model_dump() returning a mapping",
+        )
 
-    message_or_error = _extract_message(payload)
+    message_or_error = _extract_message(raw)
     if isinstance(message_or_error, ToolError):
         return message_or_error
     message = message_or_error
@@ -126,11 +132,11 @@ def _normalize_function_call(call: Mapping[str, Any]) -> ToolRequest | ToolError
     arguments = function.get("arguments", {})
     if isinstance(arguments, str):
         try:
-            arguments = json.loads(arguments)
-        except json.JSONDecodeError:
+            arguments = json.loads(arguments, parse_constant=_reject_json_constant)
+        except (json.JSONDecodeError, ValueError):
             return _parse_error(
                 "invalid_arguments_json",
-                "function arguments must be valid JSON",
+                "function arguments must be strict JSON",
                 call_id=call_id,
                 tool_id=tool_id,
             )
@@ -141,12 +147,38 @@ def _normalize_function_call(call: Mapping[str, Any]) -> ToolRequest | ToolError
             call_id=call_id,
             tool_id=tool_id,
         )
+    try:
+        require_json_value(arguments, path="$.arguments")
+    except ValueError as exc:
+        return _parse_error(
+            "invalid_arguments_json_value",
+            str(exc),
+            call_id=call_id,
+            tool_id=tool_id,
+        )
     return ToolRequest(
         call_id=call_id,
         tool_id=tool_id,
         arguments=arguments,
         source="openai_tool_call",
     )
+
+
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"non-standard JSON constant: {value}")
+
+
+def _as_mapping(payload: Any) -> Mapping[str, Any] | None:
+    if isinstance(payload, Mapping):
+        return payload
+    model_dump = getattr(payload, "model_dump", None)
+    if not callable(model_dump):
+        return None
+    try:
+        dumped = model_dump()
+    except (TypeError, ValueError):
+        return None
+    return dumped if isinstance(dumped, Mapping) else None
 
 
 def _normalize_python_code(text: str) -> ToolNormalizationResult:

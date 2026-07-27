@@ -51,6 +51,18 @@ def test_invocation_separates_provider_metadata_from_model_arguments() -> None:
     assert "source" not in request.arguments
 
 
+def test_invocation_owns_nested_arguments_without_changing_json_container_types() -> None:
+    arguments = {"path": "notes.txt", "edits": [{"oldText": "old", "newText": "new"}]}
+    request = ToolRequest(call_id="call-edit", tool_id="edit", arguments=arguments)
+
+    arguments["edits"][0]["newText"] = "mutated"
+
+    assert request.arguments["edits"][0]["newText"] == "new"
+    assert isinstance(request.arguments, dict)
+    assert isinstance(request.arguments["edits"], list)
+    assert isinstance(request.arguments["edits"][0], dict)
+
+
 def test_invocation_context_carries_system_owned_execution_metadata() -> None:
     context = ExecutionContext(
         session_id="session-1",
@@ -65,6 +77,19 @@ def test_invocation_context_carries_system_owned_execution_metadata() -> None:
     assert context.mode == "isolated"
     assert context.timeout_s == 12.5
     assert context.workspace_snapshot_ref == "sha256:snapshot"
+
+
+def test_effective_timeout_uses_the_smaller_system_or_tool_value() -> None:
+    bounded = ExecutionContext(session_id="session", timeout_s=30)
+    unbounded = ExecutionContext(session_id="session")
+
+    assert bounded.effective_timeout_s() == 30
+    assert bounded.effective_timeout_s(10) == 10
+    assert bounded.effective_timeout_s(60) == 30
+    assert unbounded.effective_timeout_s(10) == 10
+    assert unbounded.effective_timeout_s() is None
+    with pytest.raises(ValueError):
+        bounded.effective_timeout_s(math.inf)
 
 
 def test_tool_error_is_typed_by_pre_execution_stage_and_safe_identity() -> None:
@@ -103,6 +128,7 @@ def test_tool_error_accepts_each_pre_execution_stage(stage: str) -> None:
         lambda: ToolRequest(call_id="call", tool_id=""),
         lambda: ToolRequest(call_id="call", tool_id="echo", source=""),
         lambda: ToolRequest(call_id="call", tool_id="echo", arguments=[]),
+        lambda: ToolRequest(call_id="call", tool_id="echo", arguments={"timeout": math.nan}),
         lambda: ToolResponse(call_id="call", tool_id="", exit_code=0),
         lambda: ToolResponse(call_id="call", tool_id="echo", exit_code=True),
         lambda: ToolError(stage="execute", code="failure", message="safe"),
