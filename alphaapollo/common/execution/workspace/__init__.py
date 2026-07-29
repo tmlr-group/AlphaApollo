@@ -1,1 +1,1 @@
-"""Owner-gated target for workspace materialization mechanisms."""
+"""Workspace substrate: verifier isolation, snapshot/restore, export."""
