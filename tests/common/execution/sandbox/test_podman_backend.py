@@ -75,7 +75,7 @@ def test_exec_maps_podman_result_to_toolcallrecord() -> None:
     assert record.stdout == "391\n"
     assert record.exit_code == 0
     exec_argv = r.argvs_for("exec")[0]
-    assert exec_argv[:3] == ["podman", "exec", "apollo_pod_abc"]
+    assert exec_argv[:5] == ["podman", "exec", "--workdir", "/workspace", "apollo_pod_abc"]
     assert exec_argv[-1] == "python3 -c 'print(23*17)'"  # command is one argv element
 
 
@@ -95,6 +95,53 @@ def test_release_removes_container_and_is_idempotent() -> None:
     backend.release()  # second release is a no-op
     rm_calls = r.argvs_for("rm")
     assert rm_calls == [["podman", "rm", "-f", "apollo_pod_abc"]]  # exactly one rm
+
+
+def test_release_failure_is_observable_and_retryable() -> None:
+    class _FailOnceRunner(_ScriptedRunner):
+        def __init__(self) -> None:
+            super().__init__()
+            self.rm_attempts = 0
+
+        def __call__(self, argv):
+            if list(argv)[1:2] == ["rm"]:
+                self.rm_attempts += 1
+                if self.rm_attempts == 1:
+                    return PodmanResult(stdout="", stderr="busy", exit_code=125)
+            return super().__call__(argv)
+
+    r = _FailOnceRunner()
+    backend = PodmanBackend(profile=LEAN_DEFAULT, runner=r)
+    with pytest.raises(PodmanBackendError, match="failed to remove"):
+        backend.release()
+    backend.release()
+    assert r.rm_attempts == 2
+
+
+def test_timeout_record_poisoned_and_container_killed() -> None:
+    class _TimeoutRunner(_ScriptedRunner):
+        def __call__(self, argv):
+            argv = list(argv)
+            self.calls.append(argv)
+            if argv[1:2] == ["exec"]:
+                return PodmanResult(
+                    stdout="partial",
+                    stderr="",
+                    exit_code=124,
+                    timed_out=True,
+                )
+            if argv[1:2] == ["kill"]:
+                return PodmanResult(stdout="", stderr="", exit_code=0)
+            if argv[1:2] == ["run"]:
+                return PodmanResult(stdout="containerid", stderr="", exit_code=0)
+            return PodmanResult(stdout="", stderr="", exit_code=0)
+
+    r = _TimeoutRunner()
+    backend = PodmanBackend(profile=LEAN_DEFAULT, runner=r)
+    record = backend.exec("sleep 2")
+    assert record.exit_code == 124
+    assert any(call[1:2] == ["kill"] for call in r.calls)
+    assert backend.exec("echo later").exit_code == -1
 
 
 def test_exec_after_release_raises() -> None:

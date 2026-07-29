@@ -431,12 +431,13 @@ class SandboxManager:
         if kind in _PODMAN_KINDS:
             # Rootless-Podman backend (additive path). Resolve a SandboxProfile:
             # an explicit ``profile`` kwarg wins; else a named ``profile_name`` is
-            # looked up; else default to LEAN_DEFAULT's container shape but honour an
-            # explicit ``image``/``network`` from tools.yaml. The profile carries the
-            # image + resource caps + security policy (no network, no host mounts).
+            # looked up; else use the dedicated Podman profile. The profile carries
+            # the image + resource caps + security policy (no network, no host
+            # mounts). Backend-specific options are forwarded explicitly so a
+            # caller cannot silently misspell a safety-critical setting.
             from alphaapollo.common.execution.sandbox.podman_backend import PodmanBackend
             from alphaapollo.common.execution.sandbox.profiles import (
-                LEAN_DEFAULT,
+                PODMAN_DEFAULT,
                 SandboxProfile,
                 get_profile,
             )
@@ -444,7 +445,7 @@ class SandboxManager:
             profile = kwargs.pop("profile", None)
             if profile is None:
                 profile_name = kwargs.pop("profile_name", None)
-                profile = get_profile(profile_name) if profile_name else LEAN_DEFAULT
+                profile = get_profile(profile_name) if profile_name else PODMAN_DEFAULT
             elif not isinstance(profile, SandboxProfile):
                 raise ValueError("acquire(kind='podman') profile must be a SandboxProfile")
             # Let tools.yaml override the image / network policy on top of the profile.
@@ -454,10 +455,38 @@ class SandboxManager:
                 overrides["image"] = image
             if network is not None:
                 overrides["network"] = bool(network)
+            profile_fields = {
+                "timeout_seconds",
+                "cpu_seconds",
+                "memory_bytes",
+                "max_processes",
+                "max_open_files",
+                "cpus",
+                "allow_host_mounts",
+            }
+            for field_name in tuple(kwargs):
+                if field_name in profile_fields:
+                    overrides[field_name] = kwargs.pop(field_name)
             if overrides:
                 profile = profile.with_overrides(**overrides)
             instance_id = kwargs.pop("instance_id", None)
-            return PodmanBackend(profile=profile, instance_id=instance_id, tool_id=kind)
+            tool_id = kwargs.pop("tool_id", kind)
+            runner = kwargs.pop("runner", None)
+            if kwargs:
+                raise TypeError(f"unknown podman backend option(s): {sorted(kwargs)}")
+            if profile.image is None:
+                raise ValueError(
+                    f"profile {profile.name!r} has no container image; "
+                    "provide image=... or choose a container profile"
+                )
+            podman_kwargs: dict[str, Any] = {
+                "profile": profile,
+                "instance_id": instance_id,
+                "tool_id": tool_id,
+            }
+            if runner is not None:
+                podman_kwargs["runner"] = runner
+            return PodmanBackend(**podman_kwargs)
         raise ValueError(
             f"Unknown sandbox kind {kind!r} (expected one of "
             f"{sorted(_LOCAL_KINDS | _DOCKER_KINDS | _PODMAN_KINDS)})"

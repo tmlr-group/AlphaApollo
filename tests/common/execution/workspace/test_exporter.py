@@ -106,6 +106,31 @@ def test_copy_out_failure_is_fail_loud_and_leaves_no_partial(tmp_path):
     assert not (tmp_path / "s" / "p" / "b" / "workspace").exists()
 
 
+def test_failed_reexport_preserves_previous_valid_export(tmp_path):
+    exporter = WorkspaceExporter(runs_root=tmp_path)
+    exporter.export(
+        _FakeBackend({"old.py": "1"}),
+        session_id="s",
+        problem_id="p",
+        branch_id="b",
+    )
+    with pytest.raises(WorkspaceExportError):
+        exporter.export(
+            _FakeBackend(fail=True),
+            session_id="s",
+            problem_id="p",
+            branch_id="b",
+        )
+    final_workspace = tmp_path / "s" / "p" / "b" / "workspace"
+    assert (final_workspace / "old.py").read_text() == "1"
+    assert (tmp_path / "s" / "p" / "b" / "export.json").exists()
+
+
+def test_retention_cap_must_be_positive_or_none(tmp_path):
+    with pytest.raises(WorkspaceExportError, match="max_runs"):
+        WorkspaceExporter(runs_root=tmp_path, max_runs=0)
+
+
 def test_reexport_replaces_stale_workspace(tmp_path):
     exporter = WorkspaceExporter(runs_root=tmp_path)
     exporter.export(

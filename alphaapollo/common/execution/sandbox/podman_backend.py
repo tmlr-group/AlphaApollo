@@ -69,6 +69,7 @@ class PodmanBackend:
         self._instance_id = instance_id or uuid.uuid4().hex[:12]
         self._name = f"apollo_pod_{self._instance_id}"
         self._released = False
+        self._poisoned = False
 
         result = podman_cli.run_container(
             self._name,
@@ -79,6 +80,7 @@ class PodmanBackend:
             cpu_seconds=profile.cpu_seconds,
             max_open_files=profile.max_open_files,
             pids_limit=profile.max_processes,
+            timeout_seconds=profile.timeout_seconds,
             runner=runner,
         )
         if result.exit_code != 0:
@@ -107,13 +109,54 @@ class PodmanBackend:
         """
         if self._released:
             raise PodmanBackendError("backend has been released")
+        if self._poisoned:
+            return ToolCallRecord(
+                tool_id=self._tool_id,
+                exit_code=-1,
+                stderr="sandbox is unavailable after a timed-out command; release it",
+            )
         try:
-            result = podman_cli.exec_in(self._name, cmd, runner=self._runner)
+            result = podman_cli.exec_in(
+                self._name,
+                cmd,
+                timeout_seconds=self._profile.timeout_seconds,
+                runner=self._runner,
+            )
         except PodmanCliError as exc:
             return ToolCallRecord(
                 tool_id=self._tool_id,
                 stderr=f"podman exec failed: {exc}",
                 exit_code=-1,
+            )
+        except Exception as exc:  # noqa: BLE001 — never-crash execution boundary
+            logger.exception("unexpected Podman exec failure in %s", self._name)
+            return ToolCallRecord(
+                tool_id=self._tool_id,
+                stderr=f"podman exec failed: {type(exc).__name__}: {exc}",
+                exit_code=-1,
+            )
+        if result.timed_out:
+            self._poisoned = True
+            try:
+                killed = podman_cli.kill_container(self._name, runner=self._runner)
+                if killed.exit_code != 0:
+                    logger.error(
+                        "failed to kill timed-out Podman container %s: exit=%s stderr=%r",
+                        self._name,
+                        killed.exit_code,
+                        killed.stderr,
+                    )
+            except Exception as exc:  # noqa: BLE001 — preserve the timeout record
+                logger.exception("error killing timed-out Podman container %s", self._name)
+                timeout_stderr = f"{result.stderr}\nfailed to kill sandbox: {exc}"
+            else:
+                timeout_stderr = result.stderr
+            return ToolCallRecord(
+                tool_id=self._tool_id,
+                stdout=result.stdout,
+                stderr=timeout_stderr,
+                exit_code=124,
+                fs_diff={},
             )
         return ToolCallRecord(
             tool_id=self._tool_id,
@@ -141,14 +184,20 @@ class PodmanBackend:
             )
 
     def release(self) -> None:
-        """Remove the container. Idempotent; teardown never raises (best-effort)."""
+        """Remove the container. Failed cleanup remains retryable and is observable."""
         if self._released:
             return
-        self._released = True
         try:
-            podman_cli.remove_container(self._name, runner=self._runner)
+            result = podman_cli.remove_container(self._name, runner=self._runner)
+            if result.exit_code != 0:
+                raise PodmanBackendError(
+                    f"failed to remove Podman container {self._name!r}: "
+                    f"exit={result.exit_code} stderr={result.stderr!r}"
+                )
         except Exception as exc:  # noqa: BLE001 — teardown is best-effort
             logger.warning("error releasing Podman container %s: %s", self._name, exc)
+            raise
+        self._released = True
 
 
 __all__ = [

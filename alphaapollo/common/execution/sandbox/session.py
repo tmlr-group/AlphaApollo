@@ -116,11 +116,11 @@ class SandboxSession:
     # teardown + context manager
     # ------------------------------------------------------------------
     def close(self) -> None:
-        """Release the backend. Idempotent (closing twice is a no-op)."""
+        """Release the backend. A failed release remains retryable."""
         if self._closed:
             return
-        self._closed = True
         self._backend.release()
+        self._closed = True
 
     def __enter__(self) -> SandboxSession:
         return self

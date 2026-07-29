@@ -20,6 +20,7 @@ import pytest
 from alphaapollo.common.execution.sandbox import manager as sandbox_manager
 from alphaapollo.common.execution.sandbox.profiles import (
     LEAN_DEFAULT,
+    PODMAN_DEFAULT,
     PYTHON_DEFAULT,
     VERIFIER_DEFAULT,
     SandboxProfile,
@@ -42,6 +43,12 @@ def test_lean_default_is_container_with_image_no_network() -> None:
     assert LEAN_DEFAULT.kind == "docker"
     assert LEAN_DEFAULT.image == "alphaapollo-lean:v4.24.0"
     assert LEAN_DEFAULT.network is False
+
+
+def test_podman_default_is_container_with_workspace_image() -> None:
+    assert PODMAN_DEFAULT.kind == "podman"
+    assert PODMAN_DEFAULT.image == "python:3.11-slim"
+    assert PODMAN_DEFAULT.network is False
 
 
 def test_verifier_default_is_strictest_isolation() -> None:
@@ -103,7 +110,13 @@ def test_get_profile_known_and_unknown() -> None:
 def test_list_profiles_sorted_and_complete() -> None:
     names = list_profiles()
     assert names == sorted(names)
-    assert set(names) == {"python_default", "pytest_default", "lean_default", "verifier_default"}
+    assert set(names) == {
+        "python_default",
+        "pytest_default",
+        "lean_default",
+        "verifier_default",
+        "podman_default",
+    }
 
 
 # --- with_overrides ----------------------------------------------------------
@@ -148,3 +161,5 @@ def test_profile_accepts_and_rejects_cpus() -> None:
         dataclasses.replace(LEAN_DEFAULT, cpus=0)
     with pytest.raises(SandboxProfileError):
         dataclasses.replace(LEAN_DEFAULT, cpus=-1)
+    with pytest.raises(SandboxProfileError):
+        dataclasses.replace(LEAN_DEFAULT, cpus=float("inf"))

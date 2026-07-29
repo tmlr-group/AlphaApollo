@@ -11,11 +11,13 @@ from __future__ import annotations
 import pytest
 
 from alphaapollo.common.execution.sandbox.podman_cli import (
+    WORKSPACE,
     PodmanCliError,
     PodmanResult,
     container_exists,
     copy_out,
     exec_in,
+    kill_container,
     remove_container,
     run_container,
 )
@@ -49,8 +51,13 @@ def test_run_container_argv_detached_named_no_network_no_mount() -> None:
     assert "--network" in argv and argv[argv.index("--network") + 1] == "none"
     # security: NEVER a host mount
     assert "-v" not in argv and "--volume" not in argv
-    # long-lived container
-    assert argv[-3:] == ["python:3.11-slim", "sleep", "infinity"]
+    # long-lived container creates the stable in-container workspace first
+    assert argv[-3:] == [
+        "sh",
+        "-c",
+        f"mkdir -p {WORKSPACE} && exec sleep infinity",
+    ]
+    assert argv[-4] == "python:3.11-slim"
     assert result.stdout == "abc123"
 
 
@@ -93,10 +100,10 @@ def test_exec_in_passes_command_as_single_argv_element() -> None:
     dangerous = "print(1); rm -rf /  # metachars stay one arg"
     result = exec_in("box1", dangerous, runner=r)
     argv = r.last
-    assert argv[:5] == ["podman", "exec", "box1", "bash", "-c"]
+    assert argv[:7] == ["podman", "exec", "--workdir", WORKSPACE, "box1", "bash", "-c"]
     # the whole command is ONE argv element — no host-side shell splitting/injection
-    assert argv[5] == dangerous
-    assert len(argv) == 6
+    assert argv[7] == dangerous
+    assert len(argv) == 8
     assert result.stdout == "391\n"
 
 
@@ -122,6 +129,13 @@ def test_remove_container_argv() -> None:
 def test_remove_container_rejects_empty_name() -> None:
     with pytest.raises(PodmanCliError, match="name"):
         remove_container("", runner=_FakeRunner())
+
+
+# --- kill_container ----------------------------------------------------------
+def test_kill_container_argv() -> None:
+    r = _FakeRunner()
+    kill_container("box1", runner=r)
+    assert r.last == ["podman", "kill", "box1"]
 
 
 # --- container_exists --------------------------------------------------------

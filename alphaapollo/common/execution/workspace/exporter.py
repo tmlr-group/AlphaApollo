@@ -42,6 +42,7 @@ import logging
 import os
 import pathlib
 import shutil
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -127,6 +128,12 @@ class WorkspaceExporter:
         # Sentinel -1 == "not passed" -> fall back to the env/default; an explicit
         # None means "keep everything", an explicit int is the cap.
         self._max_runs = _default_max_runs() if max_runs == -1 else max_runs
+        if self._max_runs is not None and (
+            isinstance(self._max_runs, bool)
+            or not isinstance(self._max_runs, int)
+            or self._max_runs <= 0
+        ):
+            raise WorkspaceExportError("max_runs must be a positive int or None")
         self._snapshotter = snapshotter or WorkspaceSnapshotter()
         self._seq = 0
 
@@ -171,70 +178,77 @@ class WorkspaceExporter:
         branch = _safe_segment(branch_id, field="branch_id")
 
         run_dir = self._runs_root / session / problem / branch
-        workspace_dir = run_dir / "workspace"
-        run_dir.mkdir(parents=True, exist_ok=True)
-        # Start from a clean workspace dir so a re-export never merges stale files.
-        if workspace_dir.exists():
-            shutil.rmtree(workspace_dir, ignore_errors=True)
-
-        # (1) Persistence — copy the tree OUT of the container. Fail loud: leave no
-        # half-written export on failure.
+        parent_dir = run_dir.parent
+        parent_dir.mkdir(parents=True, exist_ok=True)
+        # Build the complete bundle beside the final path.  A failed copy,
+        # snapshot, or metadata write therefore leaves the previous valid export
+        # untouched instead of deleting it first.
+        staging_dir = parent_dir / f".{branch}.exporting-{uuid.uuid4().hex}"
+        staging_dir.mkdir()
+        workspace_dir = staging_dir / "workspace"
         try:
-            backend.copy_out(container_workspace, str(workspace_dir))
-        except Exception as exc:
-            shutil.rmtree(workspace_dir, ignore_errors=True)
-            raise WorkspaceExportError(
-                f"copy_out({container_workspace!r}) failed for {session}/{problem}/{branch}: {exc}"
-            ) from exc
-        if not workspace_dir.is_dir():
-            raise WorkspaceExportError(
-                f"copy_out produced no workspace directory at {workspace_dir}"
+            # (1) Persistence — copy the tree OUT of the container.
+            try:
+                backend.copy_out(container_workspace, str(workspace_dir))
+            except Exception as exc:
+                raise WorkspaceExportError(
+                    f"copy_out({container_workspace!r}) failed for "
+                    f"{session}/{problem}/{branch}: {exc}"
+                ) from exc
+            if not workspace_dir.is_dir():
+                raise WorkspaceExportError(
+                    f"copy_out produced no workspace directory at {workspace_dir}"
+                )
+
+            # (4) Snapshot format — deterministic tar ref over the exported tree.
+            snapshot_ref = self._snapshotter.snapshot(workspace_dir)
+            warnings: list[str] = []
+
+            # (2) Trajectory — copy the append-only jsonl log (replay/debug core).
+            traj_path: pathlib.Path | None = None
+            if trajectory_store is not None:
+                traj_path = self._copy_trajectory(trajectory_store, staging_dir, warnings)
+
+            # (3) Artifacts — copy only the SolutionPackage-referenced content-
+            # addressed evidence, never the whole store.
+            artifact_hashes: tuple[str, ...] = ()
+            package_summary: dict[str, Any] | None = None
+            if solution_package is not None:
+                package_summary = self._summarize_package(solution_package)
+            if artifact_store is not None and solution_package is not None:
+                artifact_hashes = self._copy_artifacts(
+                    artifact_store, solution_package, staging_dir, warnings
+                )
+
+            # (3) Layout — record metadata alongside the copied tree.
+            self._seq += 1
+            export_payload = {
+                "session_id": session,
+                "problem_id": problem,
+                "branch_id": branch,
+                "container_workspace": container_workspace,
+                "snapshot_ref": snapshot_ref,
+                "exported_at": self._seq,
+                "trajectory": traj_path.name if traj_path else None,
+                "artifact_hashes": list(artifact_hashes),
+                "solution_package": package_summary,
+                "export_warnings": warnings,
+                "metadata": metadata or {},
+            }
+            export_json = staging_dir / "export.json"
+            export_json.write_text(
+                json.dumps(export_payload, indent=2, ensure_ascii=False, sort_keys=True),
+                encoding="utf-8",
             )
 
-        # (4) Snapshot format — deterministic tar ref over the exported tree.
-        snapshot_ref = self._snapshotter.snapshot(workspace_dir)
+            self._replace_run_dir(staging_dir, run_dir)
+        except Exception:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
 
-        warnings: list[str] = []
-
-        # (2) Trajectory — copy the append-only jsonl log (replay/debug core).
-        traj_path: pathlib.Path | None = None
-        if trajectory_store is not None:
-            traj_path = self._copy_trajectory(trajectory_store, run_dir, warnings)
-
-        # (3) Artifacts — copy only the SolutionPackage-referenced content-addressed
-        # evidence (test reports, witnesses, code), never the whole store.
-        artifact_hashes: tuple[str, ...] = ()
-        package_summary: dict[str, Any] | None = None
-        if solution_package is not None:
-            package_summary = self._summarize_package(solution_package)
-        if artifact_store is not None and solution_package is not None:
-            artifact_hashes = self._copy_artifacts(
-                artifact_store, solution_package, run_dir, warnings
-            )
-
-        # (3) Layout — record metadata alongside the copied tree. ``exported_at`` is
-        # a monotonic per-exporter counter used as the retention recency key, so
-        # eviction order is well-defined even when many exports land in the same
-        # filesystem-mtime tick (coarse mtime alone is not enough — see retention).
-        self._seq += 1
-        export_payload = {
-            "session_id": session,
-            "problem_id": problem,
-            "branch_id": branch,
-            "container_workspace": container_workspace,
-            "snapshot_ref": snapshot_ref,
-            "exported_at": self._seq,
-            "trajectory": traj_path.name if traj_path else None,
-            "artifact_hashes": list(artifact_hashes),
-            "solution_package": package_summary,
-            "export_warnings": warnings,
-            "metadata": metadata or {},
-        }
+        workspace_dir = run_dir / "workspace"
         export_json = run_dir / "export.json"
-        export_json.write_text(
-            json.dumps(export_payload, indent=2, ensure_ascii=False, sort_keys=True),
-            encoding="utf-8",
-        )
+        traj_path = run_dir / traj_path.name if traj_path is not None else None
         logger.debug("exported workspace -> %s (snapshot=%s)", run_dir, snapshot_ref)
 
         # (5/6) Retention — evict oldest run dirs beyond the cap (best-effort).
@@ -248,6 +262,26 @@ class WorkspaceExporter:
             traj_path=traj_path,
             artifact_hashes=artifact_hashes,
         )
+
+    @staticmethod
+    def _replace_run_dir(staging_dir: pathlib.Path, run_dir: pathlib.Path) -> None:
+        """Atomically publish a complete staging bundle, preserving old data on error."""
+        backup_dir = run_dir.parent / f".{run_dir.name}.previous-{uuid.uuid4().hex}"
+        had_old = run_dir.exists() or run_dir.is_symlink()
+        try:
+            if had_old:
+                os.replace(run_dir, backup_dir)
+            os.replace(staging_dir, run_dir)
+        except Exception:
+            if not run_dir.exists() and backup_dir.exists():
+                os.replace(backup_dir, run_dir)
+            raise
+        finally:
+            if backup_dir.exists() or backup_dir.is_symlink():
+                if backup_dir.is_dir() and not backup_dir.is_symlink():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+                else:
+                    backup_dir.unlink(missing_ok=True)
 
     # ------------------------------------------------------------------
     # debug-bundle slices (trajectory + artifacts + package summary)

@@ -55,16 +55,17 @@ class SandboxLifecycleError(Exception):
 #: object with ``release() -> None`` (the manager only ever tears down via release);
 #: production passes ``SandboxManager.acquire``-shaped factories, tests pass a fake.
 BackendFactory = Callable[[SandboxProfile], Any]
+_ScopeKey = tuple[str, ...]
 
 
 @dataclass
 class _Handle:
     """A live sandbox handle tracked by the manager."""
 
-    key: str
+    key: _ScopeKey
     backend: Any
     profile: SandboxProfile
-    parent_key: str | None = None
+    parent_key: _ScopeKey | None = None
 
 
 @dataclass
@@ -79,14 +80,14 @@ class SandboxLifecycleManager:
     backend_factory: BackendFactory
     lifecycle: SandboxLifecycle = SandboxLifecycle.PER_PROBLEM
     default_profile: SandboxProfile = PYTHON_DEFAULT
-    _live: dict[str, _Handle] = field(default_factory=dict, init=False, repr=False)
+    _live: dict[_ScopeKey, _Handle] = field(default_factory=dict, init=False, repr=False)
     _call_counter: int = field(default=0, init=False, repr=False)
     _fork_counter: int = field(default=0, init=False, repr=False)
 
     # ------------------------------------------------------------------
     # scope key
     # ------------------------------------------------------------------
-    def _scope_key(self, *, problem_id: str, branch_id: str | None) -> str:
+    def _scope_key(self, *, problem_id: str, branch_id: str | None) -> _ScopeKey:
         """Compute the registry key for the current lifecycle policy.
 
         PER_PROBLEM keys by problem (branches/calls reuse one box); PER_BRANCH keys
@@ -94,16 +95,34 @@ class SandboxLifecycleManager:
         every acquire is a distinct box.
         """
         if self.lifecycle is SandboxLifecycle.PER_PROBLEM:
-            return f"problem:{problem_id}"
+            return ("problem", problem_id)
         if self.lifecycle is SandboxLifecycle.PER_BRANCH:
             if branch_id is None:
                 raise SandboxLifecycleError(
                     "PER_BRANCH lifecycle requires a branch_id at acquire time"
                 )
-            return f"branch:{problem_id}:{branch_id}"
+            return ("branch", problem_id, branch_id)
         # PER_CALL — a distinct key per acquire.
         self._call_counter += 1
-        return f"call:{problem_id}:{self._call_counter}"
+        return ("call", problem_id, branch_id or "", str(self._call_counter))
+
+    @staticmethod
+    def _branch_key(*, problem_id: str, branch_id: str) -> _ScopeKey:
+        """Build an unambiguous branch key.
+
+        IDs are user-controlled strings and may contain punctuation (including
+        colons), so they must never be identified by concatenated strings.
+        """
+        return ("branch", problem_id, branch_id)
+
+    @staticmethod
+    def _display_key(key: _ScopeKey) -> str:
+        """Return the historical human-readable key without using it for identity."""
+        if key[0] == "problem":
+            return f"problem:{key[1]}"
+        if key[0] == "branch":
+            return f"branch:{key[1]}:{key[2]}"
+        return f"call:{key[1]}:{key[3]}"
 
     # ------------------------------------------------------------------
     # acquire / reuse
@@ -124,11 +143,16 @@ class SandboxLifecycleManager:
         if not problem_id:
             raise SandboxLifecycleError("acquire_for requires a non-empty problem_id")
         key = self._scope_key(problem_id=problem_id, branch_id=branch_id)
+        chosen = profile or self.default_profile
         existing = self._live.get(key)
         if existing is not None:
+            if existing.profile != chosen:
+                raise SandboxLifecycleError(
+                    f"profile mismatch for {self._display_key(key)!r}: "
+                    f"live={existing.profile.name!r}, requested={chosen.name!r}"
+                )
             logger.debug("sandbox reuse: %s", key)
             return existing.backend
-        chosen = profile or self.default_profile
         backend = self.backend_factory(chosen)
         self._live[key] = _Handle(key=key, backend=backend, profile=chosen)
         logger.debug("sandbox build: %s (profile=%s)", key, chosen.name)
@@ -155,16 +179,20 @@ class SandboxLifecycleManager:
             raise SandboxLifecycleError(
                 f"fork is only supported under PER_BRANCH lifecycle, not {self.lifecycle.value}"
             )
-        parent_key = f"branch:{problem_id}:{parent_branch_id}"
+        parent_key = self._branch_key(problem_id=problem_id, branch_id=parent_branch_id)
         parent = self._live.get(parent_key)
         if parent is None:
-            raise SandboxLifecycleError(f"cannot fork: no live parent sandbox for {parent_key!r}")
+            raise SandboxLifecycleError(
+                f"cannot fork: no live parent sandbox for {self._display_key(parent_key)!r}"
+            )
         if child_branch_id is None:
             self._fork_counter += 1
             child_branch_id = f"{parent_branch_id}.fork-{self._fork_counter}"
-        child_key = f"branch:{problem_id}:{child_branch_id}"
+        child_key = self._branch_key(problem_id=problem_id, branch_id=child_branch_id)
         if child_key in self._live:
-            raise SandboxLifecycleError(f"fork target already live: {child_key!r}")
+            raise SandboxLifecycleError(
+                f"fork target already live: {self._display_key(child_key)!r}"
+            )
         child_backend = self.backend_factory(parent.profile)
         self._live[child_key] = _Handle(
             key=child_key,
@@ -187,29 +215,42 @@ class SandboxLifecycleManager:
         to name here).
         """
         if self.lifecycle is SandboxLifecycle.PER_PROBLEM:
-            self._release_key(f"problem:{problem_id}")
+            self._release_key(("problem", problem_id))
             return
         if self.lifecycle is SandboxLifecycle.PER_BRANCH:
             if branch_id is None:
                 raise SandboxLifecycleError("PER_BRANCH release requires a branch_id")
-            self._release_key(f"branch:{problem_id}:{branch_id}")
+            self._release_key(self._branch_key(problem_id=problem_id, branch_id=branch_id))
             return
-        # PER_CALL: nothing addressable by (problem, branch) — use release_all.
-        logger.debug("release() is a no-op under PER_CALL; use release_all()")
+        # PER_CALL has no single stable key, so release every live call matching
+        # the supplied scope.  This makes the public release API useful for the
+        # normal acquire/execute/release path while retaining release_all() for
+        # emergency cleanup.
+        matching = [
+            key
+            for key in self._live
+            if key[0] == "call"
+            and key[1] == problem_id
+            and (branch_id is None or key[2] == branch_id)
+        ]
+        for key in matching:
+            self._release_key(key)
 
     def release_all(self) -> None:
-        """Tear down every live sandbox. Teardown never raises (best-effort)."""
+        """Tear down every live sandbox, retaining failed handles for retry."""
         for key in list(self._live):
             self._release_key(key)
 
-    def _release_key(self, key: str) -> None:
-        handle = self._live.pop(key, None)
+    def _release_key(self, key: _ScopeKey) -> None:
+        handle = self._live.get(key)
         if handle is None:
             return  # idempotent
         try:
             handle.backend.release()
         except Exception as exc:  # noqa: BLE001 — teardown is best-effort
-            logger.warning("error releasing sandbox %s: %s", key, exc)
+            logger.warning("error releasing sandbox %s: %s", self._display_key(key), exc)
+            return
+        self._live.pop(key, None)
 
     # ------------------------------------------------------------------
     # introspection (for tests / observability)
@@ -221,7 +262,7 @@ class SandboxLifecycleManager:
 
     def live_keys(self) -> list[str]:
         """Sorted keys of the currently-live sandboxes."""
-        return sorted(self._live)
+        return sorted(self._display_key(key) for key in self._live)
 
 
 __all__ = [

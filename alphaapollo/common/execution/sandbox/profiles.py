@@ -34,6 +34,7 @@ This module imports NO verl symbols (XCUT-02).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -112,6 +113,8 @@ class SandboxProfile:
         if self.cpus is not None:
             if isinstance(self.cpus, bool) or not isinstance(self.cpus, (int, float)):
                 raise SandboxProfileError("SandboxProfile.cpus must be None or a number")
+            if not math.isfinite(self.cpus):
+                raise SandboxProfileError(f"SandboxProfile.cpus must be finite, got {self.cpus}")
             if self.cpus <= 0:
                 raise SandboxProfileError(f"SandboxProfile.cpus must be positive, got {self.cpus}")
 
@@ -164,6 +167,17 @@ LEAN_DEFAULT = SandboxProfile(
     image="alphaapollo-lean:v4.24.0",
 )
 
+# Generic rootless-Podman profile used by the sandbox manager when a caller does
+# not select a more specific container image.  Keeping this separate from
+# ``LEAN_DEFAULT`` avoids treating a Docker/Lean profile as a Podman profile.
+PODMAN_DEFAULT = SandboxProfile(
+    name="podman_default",
+    kind="podman",
+    network=False,
+    allow_host_mounts=False,
+    image="python:3.11-slim",
+)
+
 #: Verifier-side isolated workspace — the strictest policy (no net, no host mounts).
 VERIFIER_DEFAULT = SandboxProfile(
     name="verifier_default",
@@ -176,7 +190,13 @@ VERIFIER_DEFAULT = SandboxProfile(
 
 _PRESETS: dict[str, SandboxProfile] = {
     profile.name: profile
-    for profile in (PYTHON_DEFAULT, PYTEST_DEFAULT, LEAN_DEFAULT, VERIFIER_DEFAULT)
+    for profile in (
+        PYTHON_DEFAULT,
+        PYTEST_DEFAULT,
+        LEAN_DEFAULT,
+        VERIFIER_DEFAULT,
+        PODMAN_DEFAULT,
+    )
 }
 
 
@@ -201,6 +221,7 @@ __all__ = [
     "PYTHON_DEFAULT",
     "PYTEST_DEFAULT",
     "LEAN_DEFAULT",
+    "PODMAN_DEFAULT",
     "VERIFIER_DEFAULT",
     "get_profile",
     "list_profiles",

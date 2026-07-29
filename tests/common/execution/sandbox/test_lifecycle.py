@@ -109,6 +109,16 @@ def test_per_call_builds_fresh_box_every_acquire() -> None:
     assert mgr.live_count == 2
 
 
+def test_per_call_release_releases_matching_calls() -> None:
+    mgr, factory = _mgr(SandboxLifecycle.PER_CALL)
+    mgr.acquire_for(problem_id="p1", branch_id="b0")
+    mgr.acquire_for(problem_id="p1", branch_id="b0")
+    mgr.acquire_for(problem_id="p1", branch_id="b1")
+    mgr.release(problem_id="p1", branch_id="b0")
+    assert mgr.live_count == 1
+    assert factory.released_count == 2
+
+
 # --- profile selection -------------------------------------------------------
 def test_acquire_passes_chosen_profile_to_factory() -> None:
     mgr, factory = _mgr(SandboxLifecycle.PER_PROBLEM)
@@ -125,6 +135,21 @@ def test_acquire_defaults_to_default_profile() -> None:
     )
     mgr.acquire_for(problem_id="p1")
     assert factory.builds[0].profile is PYTHON_DEFAULT
+
+
+def test_reuse_rejects_profile_mismatch() -> None:
+    mgr, _ = _mgr(SandboxLifecycle.PER_PROBLEM)
+    mgr.acquire_for(problem_id="p1", profile=PYTHON_DEFAULT)
+    with pytest.raises(SandboxLifecycleError, match="profile mismatch"):
+        mgr.acquire_for(problem_id="p1", profile=VERIFIER_DEFAULT)
+
+
+def test_scope_ids_cannot_collide_when_they_contain_colons() -> None:
+    mgr, factory = _mgr(SandboxLifecycle.PER_BRANCH)
+    first = mgr.acquire_for(problem_id="a:b", branch_id="c")
+    second = mgr.acquire_for(problem_id="a", branch_id="b:c")
+    assert first is not second
+    assert factory.build_count == 2
 
 
 # --- fork --------------------------------------------------------------------
@@ -206,7 +231,8 @@ def test_release_all_survives_a_backend_that_raises_on_release() -> None:
     mgr = SandboxLifecycleManager(backend_factory=factory, lifecycle=SandboxLifecycle.PER_PROBLEM)
     mgr.acquire_for(problem_id="p1")
     mgr.release_all()  # best-effort teardown must not raise
-    assert mgr.live_count == 0
+    # Failed cleanup remains tracked so a later release can retry it.
+    assert mgr.live_count == 1
 
 
 if __name__ == "__main__":

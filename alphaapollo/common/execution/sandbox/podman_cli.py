@@ -34,12 +34,16 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
 PODMAN = "podman"
+WORKSPACE = "/workspace"
+MAX_OUTPUT_BYTES = 1024 * 1024
+_TRUNCATION_NOTICE = "\n[output truncated after 1048576 bytes]"
 
 
 class PodmanCliError(Exception):
@@ -53,6 +57,7 @@ class PodmanResult:
     stdout: str
     stderr: str
     exit_code: int
+    timed_out: bool = False
 
 
 #: A runner executes a podman argv and returns a PodmanResult. Production uses
@@ -60,27 +65,60 @@ class PodmanResult:
 Runner = Callable[[Sequence[str]], PodmanResult]
 
 
-def default_runner(argv: Sequence[str]) -> PodmanResult:
+def _read_capped(handle: object) -> str:
+    """Read a subprocess output file with a bounded memory footprint."""
+    # ``TemporaryFile`` exposes seek/read, but keeping this helper duck-typed
+    # makes it straightforward to use with file-like test doubles.
+    handle.seek(0)  # type: ignore[attr-defined]
+    raw = handle.read(MAX_OUTPUT_BYTES + 1)  # type: ignore[attr-defined]
+    if len(raw) > MAX_OUTPUT_BYTES:
+        return raw[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace") + _TRUNCATION_NOTICE
+    return raw.decode("utf-8", errors="replace")
+
+
+def default_runner(argv: Sequence[str], *, timeout_seconds: float | None = None) -> PodmanResult:
     """Run ``argv`` via subprocess (never shell) and capture stdout/stderr/exit_code.
 
-    Never raises on a non-zero exit — the caller inspects ``exit_code``. Only a
-    genuinely missing ``podman`` binary raises (a configuration error, fail-loud).
+    Never raises on a non-zero exit — the caller inspects ``exit_code``. Output is
+    spooled to temporary files and capped when read back, so a noisy tool cannot
+    exhaust the host process memory. Only a genuinely missing ``podman`` binary
+    raises (a configuration error, fail-loud).
     """
+    if timeout_seconds is not None and timeout_seconds <= 0:
+        raise PodmanCliError("timeout_seconds must be positive when provided")
     try:
-        completed = subprocess.run(  # noqa: S603 — fixed argv, no shell, injection-safe
-            list(argv),
-            capture_output=True,
-            text=True,
-        )
+        with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+            try:
+                completed = subprocess.run(  # noqa: S603 — fixed argv, no shell, injection-safe
+                    list(argv),
+                    stdout=stdout_file,
+                    stderr=stderr_file,
+                    timeout=timeout_seconds,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return PodmanResult(
+                    stdout=_read_capped(stdout_file),
+                    stderr=_read_capped(stderr_file)
+                    + f"\ncommand timed out after {timeout_seconds}s",
+                    exit_code=124,
+                    timed_out=True,
+                )
+            return PodmanResult(
+                stdout=_read_capped(stdout_file),
+                stderr=_read_capped(stderr_file),
+                exit_code=completed.returncode,
+            )
     except FileNotFoundError as exc:
         raise PodmanCliError(
             f"podman binary not found while running {list(argv)!r}; is Podman installed?"
         ) from exc
-    return PodmanResult(
-        stdout=completed.stdout,
-        stderr=completed.stderr,
-        exit_code=completed.returncode,
-    )
+    except OSError as exc:
+        return PodmanResult(
+            stdout="",
+            stderr=f"podman invocation failed: {exc}",
+            exit_code=-1,
+        )
 
 
 def _build_run_argv(
@@ -133,8 +171,11 @@ def _build_run_argv(
         if pids_limit <= 0:
             raise PodmanCliError("pids_limit must be positive when provided")
         argv += ["--pids-limit", str(int(pids_limit))]
-    # No -v / --volume: host mounts are never allowed (security boundary).
-    argv += [image, "sleep", "infinity"]
+    # No -v / --volume: host mounts are never allowed (security boundary).  The
+    # bootstrap command creates the common workspace path before keeping the
+    # container alive.  ``sh`` is the POSIX baseline required by OCI images used
+    # by this substrate; tool commands themselves still run through bash.
+    argv += [image, "sh", "-c", f"mkdir -p {WORKSPACE} && exec sleep infinity"]
     return argv
 
 
@@ -148,6 +189,7 @@ def run_container(
     cpu_seconds: int | None = None,
     max_open_files: int | None = None,
     pids_limit: int | None = None,
+    timeout_seconds: float | None = None,
     runner: Runner = default_runner,
 ) -> PodmanResult:
     """Start a long-lived detached container named ``name`` from ``image``.
@@ -167,10 +209,33 @@ def run_container(
         pids_limit=pids_limit,
     )
     logger.debug("podman run: %s", argv)
+    return _invoke_runner(runner, argv, timeout_seconds=timeout_seconds)
+
+
+def _invoke_runner(
+    runner: Runner,
+    argv: Sequence[str],
+    *,
+    timeout_seconds: float | None = None,
+) -> PodmanResult:
+    """Invoke an injectable runner while preserving the one-argument test seam.
+
+    Production uses ``default_runner`` and receives the wall-clock timeout.  Test
+    doubles historically accept only ``argv``; keeping that shape avoids forcing
+    every caller to change just to exercise argument construction.
+    """
+    if timeout_seconds is not None and runner is default_runner:
+        return default_runner(argv, timeout_seconds=timeout_seconds)
     return runner(argv)
 
 
-def exec_in(name: str, command: str, *, runner: Runner = default_runner) -> PodmanResult:
+def exec_in(
+    name: str,
+    command: str,
+    *,
+    timeout_seconds: float | None = None,
+    runner: Runner = default_runner,
+) -> PodmanResult:
     """Run ``command`` inside container ``name`` via ``podman exec ... bash -c``.
 
     The command is passed as a SINGLE argv element to ``bash -c`` (no shell on the
@@ -179,9 +244,11 @@ def exec_in(name: str, command: str, *, runner: Runner = default_runner) -> Podm
     """
     if not name or not name.strip():
         raise PodmanCliError("exec_in requires a non-empty container name")
-    argv = [PODMAN, "exec", name, "bash", "-c", command]
+    if timeout_seconds is not None and timeout_seconds <= 0:
+        raise PodmanCliError("timeout_seconds must be positive when provided")
+    argv = [PODMAN, "exec", "--workdir", WORKSPACE, name, "bash", "-c", command]
     logger.debug("podman exec: %s ...", name)
-    return runner(argv)
+    return _invoke_runner(runner, argv, timeout_seconds=timeout_seconds)
 
 
 def remove_container(name: str, *, runner: Runner = default_runner) -> PodmanResult:
@@ -194,6 +261,15 @@ def remove_container(name: str, *, runner: Runner = default_runner) -> PodmanRes
         raise PodmanCliError("remove_container requires a non-empty container name")
     argv = [PODMAN, "rm", "-f", name]
     logger.debug("podman rm -f %s", name)
+    return runner(argv)
+
+
+def kill_container(name: str, *, runner: Runner = default_runner) -> PodmanResult:
+    """Kill a container after an exec timeout so the timed-out command cannot run on."""
+    if not name or not name.strip():
+        raise PodmanCliError("kill_container requires a non-empty container name")
+    argv = [PODMAN, "kill", name]
+    logger.debug("podman kill %s", name)
     return runner(argv)
 
 
@@ -242,6 +318,9 @@ __all__ = [
     "run_container",
     "exec_in",
     "remove_container",
+    "kill_container",
     "container_exists",
     "copy_out",
+    "WORKSPACE",
+    "MAX_OUTPUT_BYTES",
 ]

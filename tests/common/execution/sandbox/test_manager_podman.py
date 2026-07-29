@@ -11,7 +11,7 @@ import pytest
 
 from alphaapollo.common.execution.sandbox import manager as sandbox_manager
 from alphaapollo.common.execution.sandbox.manager import SandboxManager
-from alphaapollo.common.execution.sandbox.profiles import LEAN_DEFAULT, VERIFIER_DEFAULT
+from alphaapollo.common.execution.sandbox.profiles import PODMAN_DEFAULT
 
 
 class _RecordingPodmanBackend:
@@ -19,11 +19,12 @@ class _RecordingPodmanBackend:
 
     last: dict = {}
 
-    def __init__(self, *, profile, instance_id=None, tool_id="podman"):
+    def __init__(self, *, profile, instance_id=None, tool_id="podman", runner=None):
         _RecordingPodmanBackend.last = {
             "profile": profile,
             "instance_id": instance_id,
             "tool_id": tool_id,
+            "runner": runner,
         }
         self.profile = profile
 
@@ -47,17 +48,25 @@ def patched(monkeypatch):
 def test_acquire_podman_routes_to_podman_backend_with_default_profile(patched) -> None:
     backend = SandboxManager().acquire("podman")
     assert isinstance(backend, _RecordingPodmanBackend)
-    # default is LEAN_DEFAULT's container shape (has an image, no network)
-    assert patched.last["profile"].image == LEAN_DEFAULT.image
+    # default is the dedicated Podman container shape (has an image, no network)
+    assert patched.last["profile"].image == PODMAN_DEFAULT.image
     assert patched.last["profile"].network is False
     assert patched.last["tool_id"] == "podman"
 
 
 def test_acquire_podman_named_profile(patched) -> None:
-    SandboxManager().acquire("podman", profile_name="verifier_default")
-    # verifier_default has image=None → but podman needs an image; the override path
-    # only applies when image is passed, so here it stays the named profile.
-    assert patched.last["profile"] is VERIFIER_DEFAULT
+    with pytest.raises(ValueError, match="no container image"):
+        SandboxManager().acquire("podman", profile_name="verifier_default")
+
+
+def test_acquire_podman_named_profile_with_image(patched) -> None:
+    SandboxManager().acquire(
+        "podman",
+        profile_name="verifier_default",
+        image="python:3.11-slim",
+    )
+    assert patched.last["profile"].image == "python:3.11-slim"
+    assert patched.last["profile"].network is False
 
 
 def test_acquire_podman_image_override(patched) -> None:
@@ -75,6 +84,14 @@ def test_acquire_podman_network_override(patched) -> None:
 def test_acquire_podman_rejects_bad_profile_type(patched) -> None:
     with pytest.raises(ValueError, match="SandboxProfile"):
         SandboxManager().acquire("podman", profile="not-a-profile")
+
+
+def test_acquire_podman_forwards_runner_and_rejects_unknown_options(patched) -> None:
+    runner = object()
+    SandboxManager().acquire("podman", runner=runner, tool_id="bash")
+    assert patched.last["tool_id"] == "bash"
+    with pytest.raises(TypeError, match="unknown podman backend"):
+        SandboxManager().acquire("podman", typo=True)
 
 
 # --- docker/local unchanged (additive) --------------------------------------
