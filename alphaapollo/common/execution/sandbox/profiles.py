@@ -68,7 +68,10 @@ class SandboxProfile:
     name: str
     kind: str
     # Resource caps.
-    timeout_seconds: int = _DEFAULT_TIMEOUT_SECONDS
+    # ``None`` is an explicit caller opt-out of a wall-clock command timeout.
+    # Preset profiles retain their finite defaults; M2 uses ``None`` only when
+    # neither the system nor the tool requests a timeout.
+    timeout_seconds: float | None = _DEFAULT_TIMEOUT_SECONDS
     cpu_seconds: int = _DEFAULT_CPU_SECONDS
     memory_bytes: int = _DEFAULT_MEMORY_BYTES
     max_processes: int = _DEFAULT_MAX_PROCESSES
@@ -88,8 +91,17 @@ class SandboxProfile:
             raise SandboxProfileError("SandboxProfile.name must be a non-empty string")
         if not self.kind or not self.kind.strip():
             raise SandboxProfileError("SandboxProfile.kind must be a non-empty string")
+        timeout = self.timeout_seconds
+        if timeout is not None and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise SandboxProfileError(
+                "SandboxProfile.timeout_seconds must be None or a finite positive number"
+            )
         for field_name in (
-            "timeout_seconds",
             "cpu_seconds",
             "memory_bytes",
             "max_processes",

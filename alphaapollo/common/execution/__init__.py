@@ -8,12 +8,15 @@ from alphaapollo.common.execution.protocols import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.runtime import ExecutionRuntime, ToolInvocationResult
 
 __all__ = [
     "ArtifactStore",
     "ExecutionContext",
+    "ExecutionRuntime",
     "ToolError",
     "ToolExecutor",
+    "ToolInvocationResult",
     "ToolRequest",
     "ToolResponse",
 ]
