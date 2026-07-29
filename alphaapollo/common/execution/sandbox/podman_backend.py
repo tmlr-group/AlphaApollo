@@ -75,7 +75,9 @@ class PodmanBackend:
             profile.image,
             network=profile.network,
             memory_bytes=profile.memory_bytes,
-            cpus=None,  # cpu_seconds is an rlimit concept; podman uses --cpus quota — left default
+            cpus=profile.cpus,
+            cpu_seconds=profile.cpu_seconds,
+            max_open_files=profile.max_open_files,
             pids_limit=profile.max_processes,
             runner=runner,
         )

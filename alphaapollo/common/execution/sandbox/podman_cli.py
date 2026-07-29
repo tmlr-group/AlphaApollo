@@ -90,6 +90,8 @@ def _build_run_argv(
     network: bool,
     memory_bytes: int | None,
     cpus: float | None,
+    cpu_seconds: int | None,
+    max_open_files: int | None,
     pids_limit: int | None,
 ) -> list[str]:
     """Build the ``podman run`` argv for a long-lived container.
@@ -114,6 +116,19 @@ def _build_run_argv(
         if cpus <= 0:
             raise PodmanCliError("cpus must be positive when provided")
         argv += ["--cpus", str(cpus)]
+    if cpu_seconds is not None:
+        if cpu_seconds <= 0:
+            raise PodmanCliError("cpu_seconds must be positive when provided")
+        # --ulimit cpu= is RLIMIT_CPU (total CPU seconds) — the same mechanism the
+        # local backend uses; it SIGKILLs a runaway command, unlike --cpus (rate).
+        argv += ["--ulimit", f"cpu={int(cpu_seconds)}"]
+    if max_open_files is not None:
+        if max_open_files <= 0:
+            raise PodmanCliError("max_open_files must be positive when provided")
+        # Floor at 64: crun needs a handful of fds to create /dev/pts, so a tiny
+        # nofile (e.g. 16, which SandboxProfile accepts) makes the container fail
+        # to start. 64 is the profile default and the safe minimum here.
+        argv += ["--ulimit", f"nofile={max(int(max_open_files), 64)}"]
     if pids_limit is not None:
         if pids_limit <= 0:
             raise PodmanCliError("pids_limit must be positive when provided")
@@ -130,6 +145,8 @@ def run_container(
     network: bool = False,
     memory_bytes: int | None = None,
     cpus: float | None = None,
+    cpu_seconds: int | None = None,
+    max_open_files: int | None = None,
     pids_limit: int | None = None,
     runner: Runner = default_runner,
 ) -> PodmanResult:
@@ -145,6 +162,8 @@ def run_container(
         network=network,
         memory_bytes=memory_bytes,
         cpus=cpus,
+        cpu_seconds=cpu_seconds,
+        max_open_files=max_open_files,
         pids_limit=pids_limit,
     )
     logger.debug("podman run: %s", argv)

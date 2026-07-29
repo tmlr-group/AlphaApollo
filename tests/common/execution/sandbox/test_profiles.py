@@ -132,3 +132,19 @@ if __name__ == "__main__":
     import sys
 
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
+
+
+def test_profile_accepts_and_rejects_cpus() -> None:
+    import dataclasses
+
+    from alphaapollo.common.execution.sandbox.profiles import (
+        LEAN_DEFAULT,
+        SandboxProfileError,
+    )
+
+    ok = dataclasses.replace(LEAN_DEFAULT, cpus=0.5)
+    assert ok.cpus == 0.5
+    with pytest.raises(SandboxProfileError):
+        dataclasses.replace(LEAN_DEFAULT, cpus=0)
+    with pytest.raises(SandboxProfileError):
+        dataclasses.replace(LEAN_DEFAULT, cpus=-1)

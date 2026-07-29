@@ -155,6 +155,45 @@ def test_copy_out_rejects_empty_args() -> None:
             copy_out(a, b, c, runner=_FakeRunner())
 
 
+# --- resource caps: cpu_seconds / max_open_files / cpus (Yiming P1+P2) ---------
+def test_run_container_emits_ulimit_cpu_and_nofile() -> None:
+    r = _FakeRunner()
+    run_container(
+        "box",
+        "img",
+        network=False,
+        cpu_seconds=3,
+        max_open_files=128,
+        runner=r,
+    )
+    assert "--ulimit" in r.last
+    assert "cpu=3" in r.last
+    assert "nofile=128" in r.last
+
+
+def test_nofile_is_floored_at_64() -> None:
+    r = _FakeRunner()
+    run_container("box", "img", max_open_files=16, runner=r)
+    # a tiny nofile would stop the container from starting; floored to 64
+    assert "nofile=64" in r.last
+
+
+def test_cpus_rate_cap_still_emitted() -> None:
+    r = _FakeRunner()
+    run_container("box", "img", cpus=0.5, runner=r)
+    assert "--cpus" in r.last and "0.5" in r.last
+
+
+def test_cpu_seconds_must_be_positive() -> None:
+    with pytest.raises(PodmanCliError):
+        run_container("box", "img", cpu_seconds=0, runner=_FakeRunner())
+
+
+def test_max_open_files_must_be_positive() -> None:
+    with pytest.raises(PodmanCliError):
+        run_container("box", "img", max_open_files=0, runner=_FakeRunner())
+
+
 if __name__ == "__main__":
     import sys
 

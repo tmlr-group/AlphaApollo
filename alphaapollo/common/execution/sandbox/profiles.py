@@ -77,6 +77,10 @@ class SandboxProfile:
     allow_host_mounts: bool = False
     # Container-only: the OCI image to run (None for local_subprocess).
     image: str | None = None
+    # Container-only: --cpus rate cap (cores, e.g. 0.5). None = no rate limit.
+    # Orthogonal to cpu_seconds: --cpus throttles rate, cpu_seconds (RLIMIT_CPU)
+    # bounds total CPU time and kills a runaway command.
+    cpus: float | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
@@ -105,6 +109,11 @@ class SandboxProfile:
             raise SandboxProfileError("SandboxProfile.allow_host_mounts must be a bool")
         if self.image is not None and (not isinstance(self.image, str) or not self.image.strip()):
             raise SandboxProfileError("SandboxProfile.image must be None or a non-empty string")
+        if self.cpus is not None:
+            if isinstance(self.cpus, bool) or not isinstance(self.cpus, (int, float)):
+                raise SandboxProfileError("SandboxProfile.cpus must be None or a number")
+            if self.cpus <= 0:
+                raise SandboxProfileError(f"SandboxProfile.cpus must be positive, got {self.cpus}")
 
     def with_overrides(self, **overrides: Any) -> SandboxProfile:
         """Return a NEW profile with ``overrides`` applied; the original is unchanged.
