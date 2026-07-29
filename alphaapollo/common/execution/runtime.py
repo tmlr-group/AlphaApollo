@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import time
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 from alphaapollo.common.execution.protocols import ExecutionContext, ToolError, ToolRequest
@@ -11,12 +13,14 @@ from alphaapollo.common.execution.sandbox.profiles import PODMAN_DEFAULT
 from alphaapollo.common.execution.tools.bash import BashTool
 from alphaapollo.common.execution.tools.catalog import ToolCatalog
 from alphaapollo.common.execution.tools.policy import ExecutionPolicy
-from alphaapollo.schema.models import CostProgressRecord, ToolCallRecord
+from alphaapollo.schema.models import ToolCallRecord
 
 ToolInvocationResult = ToolCallRecord | ToolError
 
 _M2_SANDBOX_KIND = "podman"
 _WORKSPACE_ROOT = "/workspace"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -41,6 +45,11 @@ class ExecutionRuntime:
 
     def invoke(self, request: ToolRequest, context: ExecutionContext) -> ToolInvocationResult:
         """Execute one request or return a typed error before an attempt starts."""
+        if not isinstance(request, ToolRequest):
+            raise TypeError("ExecutionRuntime.invoke expects ToolRequest")
+        if not isinstance(context, ExecutionContext):
+            raise TypeError("ExecutionRuntime.invoke expects ExecutionContext")
+
         spec = self.catalog.resolve(request)
         if isinstance(spec, ToolError):
             return spec
@@ -66,7 +75,10 @@ class ExecutionRuntime:
                 message="tool timeout must be a finite positive number",
             )
 
-        profile = PODMAN_DEFAULT.with_overrides(timeout_seconds=effective_timeout)
+        applied_timeout = (
+            effective_timeout if effective_timeout is not None else PODMAN_DEFAULT.timeout_seconds
+        )
+        profile = PODMAN_DEFAULT.with_overrides(timeout_seconds=applied_timeout)
         try:
             backend = self.sandbox_manager.acquire(
                 self.sandbox_kind,
@@ -74,7 +86,8 @@ class ExecutionRuntime:
                 network=False,
                 tool_id=request.tool_id,
             )
-        except Exception:  # noqa: BLE001 - acquisition must become a typed pre-execution error
+        except Exception as exc:  # noqa: BLE001 - return a typed pre-execution error
+            logger.warning("sandbox acquisition failed with %s", type(exc).__name__)
             return _runtime_error(
                 request,
                 stage="acquire",
@@ -86,7 +99,8 @@ class ExecutionRuntime:
         cleanup_error: Exception | None = None
         try:
             record = self.bash_tool.execute(backend, request)
-        except Exception:  # noqa: BLE001 - an attempted call must remain a ToolCallRecord
+        except Exception as exc:  # noqa: BLE001 - an attempted call remains a record
+            logger.warning("sandbox execution failed with %s", type(exc).__name__)
             record = ToolCallRecord(
                 tool_id=request.tool_id,
                 exit_code=-1,
@@ -96,10 +110,11 @@ class ExecutionRuntime:
             try:
                 backend.release()
             except Exception as exc:  # noqa: BLE001 - preserve an attempted-call record
+                logger.warning("sandbox release failed with %s", type(exc).__name__)
                 cleanup_error = exc
 
         elapsed = time.perf_counter() - started_at
-        result = _canonical_record(record, request, effective_timeout, elapsed)
+        result = _canonical_record(record, request, applied_timeout, elapsed)
         if cleanup_error is not None:
             result = _with_cleanup_failure(result)
         return result
@@ -120,18 +135,23 @@ def _canonical_record(
             "effective_timeout_s": effective_timeout,
         }
     )
-    cost = record.cost + CostProgressRecord(
-        tool_calls=1,
-        sandbox_time_s=elapsed,
-        wall_clock_s=elapsed,
-    )
-    return record.model_copy(
+    cost = record.cost.model_copy(
         update={
-            "tool_id": request.tool_id,
-            "args": request.arguments,
-            "sandbox": sandbox,
-            "cost": cost,
+            "tool_calls": max(1, record.cost.tool_calls),
+            "sandbox_time_s": record.cost.sandbox_time_s + elapsed,
+            "wall_clock_s": record.cost.wall_clock_s + elapsed,
         }
+    )
+    return ToolCallRecord(
+        tool_id=request.tool_id,
+        args=deepcopy(request.arguments),
+        sandbox=sandbox,
+        stdout=record.stdout,
+        stderr=record.stderr,
+        exit_code=record.exit_code,
+        fs_diff=deepcopy(record.fs_diff),
+        artifacts=list(record.artifacts),
+        cost=cost,
     )
 
 

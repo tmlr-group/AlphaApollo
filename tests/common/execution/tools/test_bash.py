@@ -44,3 +44,11 @@ def test_bash_adapter_rejects_a_different_tool_id() -> None:
             RecordingBackend(),
             ToolRequest(call_id="call-read", tool_id="read", arguments={"path": "README.md"}),
         )
+
+
+def test_bash_adapter_rejects_blank_command() -> None:
+    with pytest.raises(ValueError, match="non-empty"):
+        BashTool().execute(
+            RecordingBackend(),
+            ToolRequest(call_id="call-empty", tool_id="bash", arguments={"command": "  "}),
+        )

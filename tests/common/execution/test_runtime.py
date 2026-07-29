@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -7,7 +8,7 @@ import pytest
 
 from alphaapollo.common.execution import ExecutionContext, ExecutionRuntime, ToolError, ToolRequest
 from alphaapollo.common.execution.tools import prepare_tool_request
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.schema.models import CostProgressRecord, ToolCallRecord
 
 
 class RecordingBackend:
@@ -91,14 +92,14 @@ def test_runtime_runs_bash_in_rootless_podman_and_canonicalizes_record() -> None
         "kind": "podman",
         "workspace_root": "/workspace",
         "network": False,
-        "effective_timeout_s": None,
+        "effective_timeout_s": 30,
     }
     assert result.cost.tool_calls == 1
     assert backend.commands == ["python -c 'print(23 * 17)'"]
     assert backend.released is True
     assert manager.calls[0][0] == "podman"
     assert manager.calls[0][1]["network"] is False
-    assert manager.calls[0][1]["profile"].timeout_seconds is None
+    assert manager.calls[0][1]["profile"].timeout_seconds == 30
 
 
 def test_runtime_uses_smaller_system_or_tool_timeout_in_podman_profile() -> None:
@@ -160,6 +161,49 @@ def test_execution_and_cleanup_failures_remain_tool_records() -> None:
     assert isinstance(cleanup_result, ToolCallRecord)
     assert cleanup_result.exit_code == -1
     assert "sandbox cleanup failed" in cleanup_result.stderr
+
+
+def test_runtime_owns_persistent_args_and_does_not_double_count_backend_cost() -> None:
+    request = ToolRequest(
+        call_id="call-owned",
+        tool_id="bash",
+        arguments={
+            "command": "true",
+            "metadata": {"nested": ["before"]},
+        },
+    )
+    backend = RecordingBackend(
+        ToolCallRecord(
+            tool_id="podman",
+            fs_diff={"modified": ["before.txt"]},
+            cost=CostProgressRecord(tool_calls=1, cpu_s=0.5),
+        )
+    )
+
+    result = _runtime(RecordingManager(backend)).invoke(request, _context())
+    request.arguments["metadata"]["nested"][0] = "after"
+    backend.record.fs_diff["modified"][0] = "after.txt"
+
+    assert isinstance(result, ToolCallRecord)
+    assert result.args["metadata"]["nested"] == ["before"]
+    assert result.fs_diff == {"modified": ["before.txt"]}
+    assert result.cost.tool_calls == 1
+    assert result.cost.cpu_s == 0.5
+
+
+def test_runtime_logs_safe_exception_types_without_leaking_messages(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    manager = RecordingManager(
+        RecordingBackend(release_error=RuntimeError("secret cleanup details"))
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result = _runtime(manager).invoke(_bash_request(), _context())
+
+    assert isinstance(result, ToolCallRecord)
+    assert "sandbox release failed with RuntimeError" in caplog.text
+    assert "secret cleanup details" not in caplog.text
 
 
 @pytest.mark.parametrize(

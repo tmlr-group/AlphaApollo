@@ -20,8 +20,8 @@ class BashTool:
         if request.tool_id != self.tool_id:
             raise ValueError(f"BashTool cannot execute {request.tool_id!r}")
         command = request.arguments.get("command")
-        if not isinstance(command, str):
-            raise ValueError("bash command must be a string")
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError("bash command must be a non-empty string")
         return backend.exec(command)
 
 
