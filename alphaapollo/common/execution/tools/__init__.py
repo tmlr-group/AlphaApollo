@@ -1,5 +1,6 @@
 """Atomic tool schemas, ingress adapters, catalog, and pre-execution policy."""
 
+from alphaapollo.common.execution.tools.bash import BashTool
 from alphaapollo.common.execution.tools.catalog import ToolCatalog
 from alphaapollo.common.execution.tools.ingress import (
     ToolNormalizationResult,
@@ -28,6 +29,7 @@ __all__ = [
     "PI_SOURCE_COMMIT",
     "PUBLIC_TOOL_IDS",
     "ExecutionPolicy",
+    "BashTool",
     "ToolCatalog",
     "ToolNormalizationResult",
     "ToolPreflightResult",

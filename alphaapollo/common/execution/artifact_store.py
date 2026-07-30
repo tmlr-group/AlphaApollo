@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -87,6 +88,74 @@ class ArtifactStore:
         if actual != digest:
             raise ValueError(
                 f"artifact content hash mismatch for {digest}; refusing false-success put"
+            )
+
+        return Artifact(
+            id=digest,
+            type=type_,
+            content_ref=f"{digest[:2]}/{digest}",
+            hash=digest,
+            provenance=provenance,
+            contamination_flags=sorted(set(contamination_flags or [])),
+            created_by=created_by,
+        )
+
+    def put_file(
+        self,
+        source: Path,
+        *,
+        type_: str,
+        created_by: str,
+        provenance: ProvenanceRef | None = None,
+        contamination_flags: list[str] | None = None,
+    ) -> Artifact:
+        """Store a file without loading its full content into memory."""
+        source = Path(source)
+        if not source.is_file():
+            raise ValueError("ArtifactStore.put_file source must be a file")
+        if not type_.strip():
+            raise ValueError("artifact type must be non-empty")
+        if not created_by.strip():
+            raise ValueError("created_by must be non-empty")
+
+        digest_builder = hashlib.sha256()
+        with source.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest_builder.update(chunk)
+        digest = digest_builder.hexdigest()
+        path = self._path_for(digest)
+        shard_existed = path.parent.exists()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.chmod(0o700)
+        if not shard_existed:
+            _fsync_directory(self._root)
+        if not path.exists():
+            with (
+                source.open("rb") as input_handle,
+                NamedTemporaryFile(
+                    dir=path.parent,
+                    delete=False,
+                ) as tmp,
+            ):
+                temporary_path = Path(tmp.name)
+                shutil.copyfileobj(input_handle, tmp, length=1024 * 1024)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            try:
+                if not path.exists():
+                    os.replace(temporary_path, path)
+                    _fsync_directory(path.parent)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+
+        path.chmod(0o600)
+        actual_builder = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                actual_builder.update(chunk)
+        if actual_builder.hexdigest() != digest:
+            raise ValueError(
+                f"artifact content hash mismatch for {digest}; refusing false-success put_file"
             )
 
         return Artifact(

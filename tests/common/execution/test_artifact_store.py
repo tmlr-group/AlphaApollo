@@ -101,3 +101,19 @@ def test_artifact_store_uses_owner_only_permissions_and_tightens_existing_blob(
     blob.chmod(0o644)
     assert store.get(ref) == b"private prompt"
     assert blob.stat().st_mode & 0o777 == 0o600
+
+
+def test_put_file_streams_content_into_the_content_addressed_store(tmp_path: Path) -> None:
+    source = tmp_path / "large-output.log"
+    content = (b"0123456789abcdef" * (128 * 1024)) + b"\nend\n"
+    source.write_bytes(content)
+    store = ArtifactStore(tmp_path / "artifacts")
+
+    artifact = store.put_file(
+        source,
+        type_="bash_stdout",
+        created_by="bash",
+    )
+    ref = store.ref(artifact)
+
+    assert store.get(ref) == content

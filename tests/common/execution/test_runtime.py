@@ -1,0 +1,291 @@
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from alphaapollo.common.execution import ExecutionContext, ExecutionRuntime, ToolError, ToolRequest
+from alphaapollo.common.execution.tools import prepare_tool_request
+from alphaapollo.schema.models import CostProgressRecord, ToolCallRecord
+
+
+class RecordingBackend:
+    def __init__(
+        self,
+        record: ToolCallRecord | None = None,
+        *,
+        execute_error: Exception | None = None,
+        release_error: Exception | None = None,
+    ) -> None:
+        self.record = record or ToolCallRecord(tool_id="podman", stdout="done")
+        self.execute_error = execute_error
+        self.release_error = release_error
+        self.commands: list[str] = []
+        self.released = False
+
+    def exec(self, command: str) -> ToolCallRecord:
+        self.commands.append(command)
+        if self.execute_error is not None:
+            raise self.execute_error
+        return self.record
+
+    def release(self) -> None:
+        self.released = True
+        if self.release_error is not None:
+            raise self.release_error
+
+
+class RecordingManager:
+    def __init__(
+        self,
+        backend: RecordingBackend | None = None,
+        *,
+        acquire_error: Exception | None = None,
+    ) -> None:
+        self.backend = backend or RecordingBackend()
+        self.acquire_error = acquire_error
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def acquire(self, kind: str, **kwargs: Any) -> RecordingBackend:
+        self.calls.append((kind, kwargs))
+        if self.acquire_error is not None:
+            raise self.acquire_error
+        return self.backend
+
+
+def _runtime(manager: RecordingManager) -> ExecutionRuntime:
+    return ExecutionRuntime(sandbox_manager=manager)  # type: ignore[arg-type]
+
+
+def _bash_request(*, timeout: float | None = None) -> ToolRequest:
+    arguments: dict[str, object] = {"command": "python -c 'print(23 * 17)'"}
+    if timeout is not None:
+        arguments["timeout"] = timeout
+    return ToolRequest(call_id="call-bash", tool_id="bash", arguments=arguments)
+
+
+def _context(*, timeout: float | None = None, **kwargs: object) -> ExecutionContext:
+    return ExecutionContext(session_id="session", timeout_s=timeout, **kwargs)  # type: ignore[arg-type]
+
+
+def _assert_error(result: object, stage: str, code: str) -> ToolError:
+    assert isinstance(result, ToolError)
+    assert result.stage == stage
+    assert result.code == code
+    return result
+
+
+def test_runtime_runs_bash_in_rootless_podman_and_canonicalizes_record() -> None:
+    backend = RecordingBackend(ToolCallRecord(tool_id="podman", stdout="391\n", fs_diff={"x": 1}))
+    manager = RecordingManager(backend)
+
+    result = _runtime(manager).invoke(_bash_request(), _context())
+
+    assert isinstance(result, ToolCallRecord)
+    assert result.tool_id == "bash"
+    assert result.args == {"command": "python -c 'print(23 * 17)'"}
+    assert result.stdout == "391\n"
+    assert result.fs_diff == {"x": 1}
+    assert result.sandbox == {
+        "kind": "podman",
+        "workspace_root": "/workspace",
+        "network": False,
+        "effective_timeout_s": 30,
+        "session_id": "session",
+        "branch_id": "main",
+        "actor": "solver",
+        "mode": "default",
+    }
+    assert result.cost.tool_calls == 1
+    assert backend.commands == ["python -c 'print(23 * 17)'"]
+    assert backend.released is True
+    assert manager.calls[0][0] == "podman"
+    assert manager.calls[0][1]["network"] is False
+    assert manager.calls[0][1]["profile"].timeout_seconds == 30
+
+
+def test_runtime_uses_smaller_system_or_tool_timeout_in_podman_profile() -> None:
+    manager = RecordingManager()
+
+    result = _runtime(manager).invoke(_bash_request(timeout=30), _context(timeout=5))
+
+    assert isinstance(result, ToolCallRecord)
+    assert result.sandbox is not None
+    assert result.sandbox["effective_timeout_s"] == 5
+    assert manager.calls[0][1]["profile"].timeout_seconds == 5
+
+
+def test_nonzero_exit_is_an_attempted_tool_record_not_a_pre_execution_error() -> None:
+    backend = RecordingBackend(ToolCallRecord(tool_id="podman", stderr="failed", exit_code=7))
+
+    result = _runtime(RecordingManager(backend)).invoke(_bash_request(), _context())
+
+    assert isinstance(result, ToolCallRecord)
+    assert result.exit_code == 7
+    assert result.stderr == "failed"
+    assert backend.released is True
+
+
+def test_timeout_record_is_preserved_and_sandbox_is_released() -> None:
+    backend = RecordingBackend(ToolCallRecord(tool_id="podman", stderr="timed out", exit_code=124))
+
+    result = _runtime(RecordingManager(backend)).invoke(_bash_request(timeout=1), _context())
+
+    assert isinstance(result, ToolCallRecord)
+    assert result.exit_code == 124
+    assert backend.released is True
+
+
+def test_acquisition_failure_is_a_typed_pre_execution_error() -> None:
+    manager = RecordingManager(acquire_error=RuntimeError("podman unavailable"))
+
+    error = _assert_error(
+        _runtime(manager).invoke(_bash_request(), _context()),
+        "acquire",
+        "sandbox_unavailable",
+    )
+
+    assert error.call_id == "call-bash"
+    assert manager.calls[0][0] == "podman"
+
+
+def test_execution_and_cleanup_failures_remain_tool_records() -> None:
+    execution = RecordingBackend(execute_error=RuntimeError("backend error"))
+    execution_result = _runtime(RecordingManager(execution)).invoke(_bash_request(), _context())
+
+    assert isinstance(execution_result, ToolCallRecord)
+    assert execution_result.exit_code == -1
+    assert execution.released is True
+
+    cleanup = RecordingBackend(release_error=RuntimeError("cleanup error"))
+    cleanup_result = _runtime(RecordingManager(cleanup)).invoke(_bash_request(), _context())
+
+    assert isinstance(cleanup_result, ToolCallRecord)
+    assert cleanup_result.exit_code == -1
+    assert "sandbox cleanup failed" in cleanup_result.stderr
+
+
+def test_runtime_owns_persistent_args_and_does_not_double_count_backend_cost() -> None:
+    request = ToolRequest(
+        call_id="call-owned",
+        tool_id="bash",
+        arguments={
+            "command": "true",
+            "metadata": {"nested": ["before"]},
+        },
+    )
+    backend = RecordingBackend(
+        ToolCallRecord(
+            tool_id="podman",
+            fs_diff={"modified": ["before.txt"]},
+            cost=CostProgressRecord(tool_calls=1, cpu_s=0.5),
+        )
+    )
+
+    result = _runtime(RecordingManager(backend)).invoke(request, _context())
+    request.arguments["metadata"]["nested"][0] = "after"
+    backend.record.fs_diff["modified"][0] = "after.txt"
+
+    assert isinstance(result, ToolCallRecord)
+    assert result.args["metadata"]["nested"] == ["before"]
+    assert result.fs_diff == {"modified": ["before.txt"]}
+    assert result.cost.tool_calls == 1
+    assert result.cost.cpu_s == 0.5
+
+
+def test_runtime_logs_safe_exception_types_without_leaking_messages(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    manager = RecordingManager(
+        RecordingBackend(release_error=RuntimeError("secret cleanup details"))
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result = _runtime(manager).invoke(_bash_request(), _context())
+
+    assert isinstance(result, ToolCallRecord)
+    assert "sandbox release failed with RuntimeError" in caplog.text
+    assert "secret cleanup details" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("tool_request", "context", "stage", "code"),
+    [
+        (
+            ToolRequest(call_id="unknown", tool_id="missing", arguments={}),
+            _context(),
+            "catalog",
+            "unknown_tool",
+        ),
+        (
+            ToolRequest(
+                call_id="read",
+                tool_id="read",
+                arguments={"path": "README.md"},
+            ),
+            _context(),
+            "catalog",
+            "tool_not_implemented",
+        ),
+        (
+            ToolRequest(call_id="blank", tool_id="bash", arguments={"command": " \t"}),
+            _context(),
+            "catalog",
+            "invalid_arguments",
+        ),
+        (_bash_request(), _context(actor="guest"), "policy", "actor_forbidden"),
+    ],
+)
+def test_runtime_rechecks_m1_boundaries_before_acquire(
+    tool_request: ToolRequest,
+    context: ExecutionContext,
+    stage: str,
+    code: str,
+) -> None:
+    manager = RecordingManager()
+
+    _assert_error(_runtime(manager).invoke(tool_request, context), stage, code)
+
+    assert manager.calls == []
+
+
+@dataclass
+class RecordedLLM:
+    response: dict[str, Any]
+
+    def complete(self) -> dict[str, Any]:
+        return self.response
+
+
+def test_recorded_llm_runs_complete_single_turn_m2_vertical_slice() -> None:
+    llm = RecordedLLM(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "tool_calls": [
+                            {
+                                "id": "call-recorded",
+                                "type": "function",
+                                "function": {
+                                    "name": "bash",
+                                    "arguments": '{"command":"python -c \\"print(391)\\""}',
+                                },
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+    request = prepare_tool_request(llm.complete(), _context())
+    backend = RecordingBackend(ToolCallRecord(tool_id="podman", stdout="391\n"))
+
+    assert isinstance(request, ToolRequest)
+    result = _runtime(RecordingManager(backend)).invoke(request, _context())
+
+    assert isinstance(result, ToolCallRecord)
+    assert result.tool_id == "bash"
+    assert result.stdout == "391\n"

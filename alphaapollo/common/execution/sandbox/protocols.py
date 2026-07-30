@@ -14,10 +14,45 @@ no concrete implementation.
 
 from __future__ import annotations
 
+import threading
+from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 from alphaapollo.schema.models import ToolCallRecord
+
+if TYPE_CHECKING:
+    from alphaapollo.common.execution.artifact_store import ArtifactStore
+
+
+@dataclass(frozen=True, slots=True)
+class OutputChunk:
+    """One decoded stdout/stderr update emitted while a command is running."""
+
+    stream: Literal["stdout", "stderr"]
+    text: str
+
+
+@runtime_checkable
+class OutputSink(Protocol):
+    def __call__(self, chunk: OutputChunk) -> None: ...
+
+
+class CancellationToken:
+    """Thread-safe cooperative cancellation signal for one tool attempt."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+
+    def cancel(self) -> None:
+        self._event.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        return self._event.wait(timeout)
 
 
 @runtime_checkable
@@ -35,6 +70,20 @@ class SandboxBackend(Protocol):
     def release(self) -> None: ...
 
     def copy_out(self, container_path: str, host_dest: str) -> None: ...
+
+
+@runtime_checkable
+class StreamingSandboxBackend(Protocol):
+    """Optional backend capability for live output, cancellation, and artifacts."""
+
+    def exec_stream(
+        self,
+        cmd: str,
+        *,
+        on_output: OutputSink | None = None,
+        cancellation: CancellationToken | None = None,
+        artifact_store: ArtifactStore | None = None,
+    ) -> ToolCallRecord: ...
 
 
 @runtime_checkable
@@ -63,4 +112,12 @@ class SandboxLifecycle(str, Enum):
     PER_CALL = "per_call"
 
 
-__all__ = ["SandboxBackend", "Snapshotter", "SandboxLifecycle"]
+__all__ = [
+    "CancellationToken",
+    "OutputChunk",
+    "OutputSink",
+    "SandboxBackend",
+    "SandboxLifecycle",
+    "Snapshotter",
+    "StreamingSandboxBackend",
+]

@@ -77,6 +77,16 @@ def test_negative_timeout_rejected() -> None:
         SandboxProfile(name="bad", kind="local_subprocess", timeout_seconds=-1)
 
 
+def test_timeout_accepts_none_and_fractional_seconds() -> None:
+    assert (
+        SandboxProfile(name="unbounded", kind="podman", timeout_seconds=None).timeout_seconds
+        is None
+    )
+    assert (
+        SandboxProfile(name="fractional", kind="podman", timeout_seconds=0.5).timeout_seconds == 0.5
+    )
+
+
 def test_zero_memory_rejected() -> None:
     with pytest.raises(SandboxProfileError, match="memory_bytes"):
         SandboxProfile(name="bad", kind="local_subprocess", memory_bytes=0)

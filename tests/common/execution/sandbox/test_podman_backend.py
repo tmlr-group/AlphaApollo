@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from alphaapollo.common.execution.sandbox.podman_backend import PodmanBackend, PodmanBackendError
-from alphaapollo.common.execution.sandbox.podman_cli import PodmanResult
+from alphaapollo.common.execution.sandbox.podman_cli import PodmanCliError, PodmanResult
 from alphaapollo.common.execution.sandbox.profiles import LEAN_DEFAULT, PYTHON_DEFAULT
 from alphaapollo.schema.models import ToolCallRecord
 
@@ -87,13 +87,40 @@ def test_exec_propagates_nonzero_exit() -> None:
     assert record.stderr == "err"
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        PodmanCliError("model-controlled secret"),
+        RuntimeError("model-controlled secret"),
+    ],
+)
+def test_exec_does_not_return_or_log_exception_details(
+    error: Exception,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _RaisingRunner(_ScriptedRunner):
+        def __call__(self, argv):
+            if list(argv)[1:2] == ["exec"]:
+                raise error
+            return super().__call__(argv)
+
+    with caplog.at_level("WARNING"):
+        record = PodmanBackend(profile=LEAN_DEFAULT, runner=_RaisingRunner()).exec("secret")
+
+    assert record.exit_code == -1
+    assert record.stderr == "podman exec failed"
+    assert "model-controlled secret" not in caplog.text
+
+
 # --- release ------------------------------------------------------------------
 def test_release_removes_container_and_is_idempotent() -> None:
     r = _ScriptedRunner()
     backend = PodmanBackend(profile=LEAN_DEFAULT, instance_id="abc", runner=r)
     backend.release()
     backend.release()  # second release is a no-op
+    kill_calls = r.argvs_for("kill")
     rm_calls = r.argvs_for("rm")
+    assert kill_calls == [["podman", "kill", "apollo_pod_abc"]]
     assert rm_calls == [["podman", "rm", "-f", "apollo_pod_abc"]]  # exactly one rm
 
 
@@ -142,6 +169,34 @@ def test_timeout_record_poisoned_and_container_killed() -> None:
     assert record.exit_code == 124
     assert any(call[1:2] == ["kill"] for call in r.calls)
     assert backend.exec("echo later").exit_code == -1
+
+
+def test_cancelled_record_uses_130_and_kills_the_container() -> None:
+    class _CancelledRunner(_ScriptedRunner):
+        def __call__(self, argv):
+            argv = list(argv)
+            self.calls.append(argv)
+            if argv[1:2] == ["exec"]:
+                return PodmanResult(
+                    stdout="partial\n",
+                    stderr="",
+                    exit_code=130,
+                    cancelled=True,
+                )
+            if argv[1:2] == ["kill"]:
+                return PodmanResult(stdout="", stderr="", exit_code=0)
+            if argv[1:2] == ["run"]:
+                return PodmanResult(stdout="containerid", stderr="", exit_code=0)
+            return PodmanResult(stdout="", stderr="", exit_code=0)
+
+    runner = _CancelledRunner()
+    backend = PodmanBackend(profile=LEAN_DEFAULT, runner=runner)
+
+    record = backend.exec("long-running")
+
+    assert record.exit_code == 130
+    assert "command cancelled" in record.stderr
+    assert any(call[1:2] == ["kill"] for call in runner.calls)
 
 
 def test_exec_after_release_raises() -> None:
