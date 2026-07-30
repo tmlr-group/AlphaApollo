@@ -100,6 +100,17 @@ def _grouped_reinterleave(q, k, v, q_dim, kv_dim, num_kv_groups):
     return per_group.reshape((q_dim + 2 * kv_dim), *rest)
 
 
+def _num_layers_from_ckpt(sd) -> int:
+    """Layer count from the checkpoint's per-layer tensor leading dim (round-4 review #2).
+
+    ``num_layers`` historically came from the caller (default 28), and ``range(num_layers)``
+    silently exported a TRUNCATED model when it was smaller than the checkpoint's real layer count
+    (shapes still lined up, so HF loaded "clean" but wrong); too large a value IndexErrored. Derive
+    from the checkpoint — the same pattern as vocab — so the export always matches the real model.
+    """
+    return int(sd["decoder.layers.self_attention.linear_qkv.weight"].shape[0])
+
+
 def _mcore_to_qwen2(
     sd: dict, num_layers=28, hidden=896, num_heads=14, num_kv_groups=2, ffn_hidden=4864
 ) -> dict:
@@ -185,8 +196,15 @@ class Qwen2Converter(BaseCheckpointConverter):
         # actual vocab (overriding --vocab-size); the HF config MUST match the real embedding
         # size in the checkpoint or the HF load shape-mismatches.
         actual_vocab = int(sd["embedding.word_embeddings.weight"].shape[0])
+        # Derive the layer count from the checkpoint too (round-4 review #2): a caller-supplied
+        # num_layers smaller than the real count silently truncated the export. Warn (don't silently
+        # override without trace) when the caller's value conflicts; always use the real count.
+        actual_layers = _num_layers_from_ckpt(sd)
+        if num_layers != actual_layers:
+            print(f"[qwen2] WARNING: num_layers={num_layers} but checkpoint has {actual_layers} "
+                  f"layers; using the checkpoint's count (round-4 #2 — prevents silent truncation).")
         qwen2 = _mcore_to_qwen2(
-            sd, num_layers, hidden_size, num_attention_heads, num_query_groups, ffn_hidden_size
+            sd, actual_layers, hidden_size, num_attention_heads, num_query_groups, ffn_hidden_size
         )
         # Save bf16 to match config torch_dtype=bfloat16 (lossless: the model trains bf16, the
         # ckpt loads as float32, so casting back is exact) and halve disk vs fp32.
@@ -194,7 +212,8 @@ class Qwen2Converter(BaseCheckpointConverter):
         os.makedirs(hf_out_dir, exist_ok=True)
         save_file(qwen2, os.path.join(hf_out_dir, "model.safetensors"), metadata={"format": "pt"})
         with open(os.path.join(hf_out_dir, "config.json"), "w") as f:
-            json.dump(_qwen2_config(num_layers, hidden_size, num_attention_heads, num_query_groups,
+            json.dump(_qwen2_config(actual_layers, hidden_size, num_attention_heads, num_query_groups,
                                     ffn_hidden_size, actual_vocab, rope_theta, max_position_embeddings), f, indent=2)
-        print(f"[checkpoint_bridge] exported {len(qwen2)} tensors -> {hf_out_dir}")
+        print(f"[checkpoint_bridge] exported {len(qwen2)} tensors -> {hf_out_dir} "
+              f"(layers={actual_layers}, vocab={actual_vocab})")
         return hf_out_dir

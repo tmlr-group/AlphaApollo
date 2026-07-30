@@ -29,6 +29,7 @@ Stage 2/3 config knobs live in the mutable ``actor_rollout_ref.rollout.engine_kw
     engine_kwargs.max_batch_size=16     # Stage 2 batch cap per scheduler tick
     engine_kwargs.max_wait_ms=5.0       # Stage 2 wait window to fill a batch
     engine_kwargs.device_map=null       # Stage 3: null=single .cuda(); "auto"/"0,1"=model parallel
+    engine_kwargs.weight_push_chunk_bytes=1073741824  # update_weights chunk size (peak-mem bound)
 
 Launch flags:
     actor_rollout_ref.rollout.name=hf
@@ -194,6 +195,10 @@ class HFServerActor:
     async def _scheduler_loop(self):
         loop = asyncio.get_running_loop()
         while True:
+            # Requests collected this tick. None until the first dequeue succeeds; tracked so the
+            # except branch can fail out any requests it holds — otherwise a throw between dequeue
+            # and _run_batch leaves their futures UNRESOLVED forever (round-4 review #1).
+            batch = None
             try:
                 first = await self._queue.get()
                 self._in_flight.add(first.request_id)
@@ -234,8 +239,20 @@ class HFServerActor:
                     buckets.setdefault(self._bucket_key(r.sp), []).append(r)
                 for bucket in buckets.values():
                     await self._run_batch(bucket, loop)
-            except Exception:
-                logger.exception("HFServerActor scheduler tick failed; continuing")
+            except Exception as e:
+                logger.exception("HFServerActor scheduler tick failed; failing collected requests")
+                # If the tick failed AFTER collecting requests but BEFORE _run_batch resolved them
+                # — e.g. _bucket_key raised on an unhashable eos/pad (only list/tuple are coerced,
+                # so a dict/set value still throws at buckets.setdefault) — their futures would stay
+                # UNRESOLVED forever and verl's ``await fut`` would hang the rollout silently.
+                # (_run_batch handles its OWN failures with set_exception; this closes the pre-batch
+                # window.) Fail them out so the client sees the error instead of an infinite hang.
+                # (round-4 review #1)
+                if batch is not None:
+                    for r in batch:
+                        if not r.future.done():
+                            r.future.set_exception(e)
+                        self._in_flight.discard(r.request_id)
                 continue
 
     async def _run_batch(self, batch, loop):
@@ -535,11 +552,40 @@ class HFServerAdapter(BaseRollout):
             return {}
         # rank0: ship CUDA-IPC handles over Ray RPC (TRT-LLM style, trtllm_rollout.py:506-520). Ray
         # ships KB handles, not GB; HFServerActor rebuilds each tensor on the same GPU (zero copy).
-        # .detach().clone() so each handle owns stable storage; `handles` keeps source tensors alive
-        # until the RPC returns.
+        # .detach().clone() so each handle owns stable storage; the clone is freed once the server's
+        # load_state_dict has copied it (load_state_dict does param.copy_ — an in-place copy, so the
+        # IPC-mapped source is safe to release after ray.get returns).
+        #
+        # Chunked push (round-4 review #3): the prior all-at-once listcomp materialized EVERY param
+        # as a clone simultaneously and held them until the RPC returned -> a FULL model copy on
+        # rank0's GPU on top of the resident model (~2x peak — the OOM point as models grow). Push in
+        # byte-bounded chunks instead: each chunk's clones drop (handles go out of scope) before the
+        # next chunk is built, so peak clone memory ~= one chunk, not the whole model.
+        #
+        # This does NOT perturb the all_gather collective: `weights` drives one all_gather PER ITEM
+        # (inside full_tensor, at next() time), and each item's all_gather has ALREADY completed by
+        # the time we build its handle. Chunking only inserts ray.get waits between groups of items;
+        # rank!=0 still drains the full generator (it blocks at each all_gather until rank0 arrives).
+        # Chunk size via engine_kwargs.weight_push_chunk_bytes (default 1 GiB; set very large to
+        # recover the all-at-once behavior for small models that prefer one round-trip).
         from torch.multiprocessing.reductions import reduce_tensor
-        handles = [(name, reduce_tensor(t.detach().clone())) for name, t in weights]
-        ray.get(self._ensure_server_handle().load_weights_from_ipc.remote(handles, global_steps=global_steps))
+        cfg = getattr(self, "config", None)
+        ek = getattr(cfg, "engine_kwargs", None) or {}
+        chunk_bytes = int(ek.get("weight_push_chunk_bytes") or (1024 ** 3))
+        server = self._ensure_server_handle()
+        chunk = []
+        used = 0
+        for name, t in weights:
+            chunk.append((name, t))
+            used += t.numel() * t.element_size()
+            if used >= chunk_bytes:
+                handles = [(n, reduce_tensor(x.detach().clone())) for n, x in chunk]
+                ray.get(server.load_weights_from_ipc.remote(handles, global_steps=global_steps))
+                chunk = []
+                used = 0
+        if chunk:
+            handles = [(n, reduce_tensor(x.detach().clone())) for n, x in chunk]
+            ray.get(server.load_weights_from_ipc.remote(handles, global_steps=global_steps))
         return {}
 
     async def resume(self, tags=None, *args, **kwargs):

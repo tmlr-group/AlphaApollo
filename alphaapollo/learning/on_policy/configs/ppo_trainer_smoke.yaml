@@ -58,12 +58,13 @@ actor_rollout_ref:
     log_prob_micro_batch_size_per_gpu: 4
     # Increase GPU memory utilization from default 0.5 to fit on available GPUs
     gpu_memory_utilization: 0.7
-    # HF-rollout (Stage 2/3) knobs — only read when rollout.name=hf; harmless under vllm
-    # (engine_kwargs is a mutable dict; OmegaConf does not struct-validate its sub-keys).
+    # HF-rollout (Stage 2/3) knobs — only read when rollout.name=hf; harmless under vllm.
+    # (Sub-keys ARE struct-validated by OmegaConf — declare new knobs here, or override with `+`.)
     engine_kwargs:
       max_batch_size: 16      # Stage 2: batch cap per scheduler tick
       max_wait_ms: 5.0        # Stage 2: wait window to fill a batch
       device_map: null        # Stage 3: null=single .cuda(); "auto"/"0,1"=HF model parallel
+      weight_push_chunk_bytes: 1073741824  # update_weights chunk size (peak-mem bound; round-4 #3)
 
   actor:
     # No dynamic batch-size scaling for the 2-step proof

@@ -8,10 +8,11 @@ decoders; only ``config.json`` differs (``architectures`` / ``model_type`` + ``a
 / ``tie_word_embeddings``).
 
 This converter AUTO-DERIVES from the checkpoint:
+- ``num_hidden_layers`` (from the per-layer tensor's leading dim),
 - ``vocab_size`` (from the embedding shape),
 - ``attention_bias`` (whether ``linear_qkv.bias`` is present),
 - ``tie_word_embeddings`` (``True`` iff no separate ``output_layer.weight``).
-So for a standard decoder arch you only pass the layer/hidden/head/ffn dims + ``hf_model_type``.
+So for a standard decoder arch you only pass the hidden/head/ffn dims + ``hf_model_type``.
 
 Select with ``--converter decoder`` (alias ``--converter llama``). For NON-decoder architectures
 (e.g. the ``bert`` diffusion encoder, MoE, dual-encoder) write your own
@@ -29,6 +30,7 @@ from alphaapollo.learning.off_policy.pretrain.converters import CONVERTERS
 from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (
     _latest_iter_dir,
     _load_mcore_state_dict,
+    _num_layers_from_ckpt,
     _split_qkv_grouped,
 )
 
@@ -141,11 +143,15 @@ class DecoderConverter(BaseCheckpointConverter):
 
         # auto-derive the things that must match the real ckpt or the HF load shape-mismatches
         actual_vocab = int(sd["embedding.word_embeddings.weight"].shape[0])
+        actual_layers = _num_layers_from_ckpt(sd)
+        if num_layers != actual_layers:
+            print(f"[decoder] WARNING: num_layers={num_layers} but checkpoint has {actual_layers} "
+                  f"layers; using the checkpoint's count (round-4 #2 — prevents silent truncation).")
         has_bias = "decoder.layers.self_attention.linear_qkv.bias" in sd
         tied = "output_layer.weight" not in sd  # no separate output layer -> embeddings tied
 
         hf = _mcore_to_decoder(
-            sd, num_layers, hidden_size, num_attention_heads, num_query_groups, ffn_hidden_size,
+            sd, actual_layers, hidden_size, num_attention_heads, num_query_groups, ffn_hidden_size,
             hf_model_type=hf_model_type,
         )
         # Save bf16 to match config torch_dtype=bfloat16 (the model trains bf16; the ckpt loads as
@@ -155,10 +161,11 @@ class DecoderConverter(BaseCheckpointConverter):
         save_file(hf, os.path.join(hf_out_dir, "model.safetensors"), metadata={"format": "pt"})
         with open(os.path.join(hf_out_dir, "config.json"), "w") as f:
             json.dump(_decoder_config(
-                hf_model_type, num_layers, hidden_size, num_attention_heads, num_query_groups,
+                hf_model_type, actual_layers, hidden_size, num_attention_heads, num_query_groups,
                 ffn_hidden_size, actual_vocab, rope_theta, max_position_embeddings,
                 attention_bias=has_bias, tie_word_embeddings=tied,
             ), f, indent=2)
         print(f"[decoder] exported {len(hf)} tensors -> {hf_out_dir} "
-              f"(hf={hf_model_type}, vocab={actual_vocab}, attn_bias={has_bias}, tied={tied})")
+              f"(hf={hf_model_type}, layers={actual_layers}, vocab={actual_vocab}, "
+              f"attn_bias={has_bias}, tied={tied})")
         return hf_out_dir

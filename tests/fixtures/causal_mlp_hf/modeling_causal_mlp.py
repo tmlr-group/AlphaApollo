@@ -145,6 +145,14 @@ class CausalMLPForCausalLM(PreTrainedModel):
 
 # Register with the Auto* system so trust_remote_code loading (and vLLM's
 # TransformersForCausalLM fallback, which uses AutoModel.from_config) can resolve us.
+#
+# Why config.json's `architectures: ["TransformersForCausalLM"]` is NOT CausalMLPForCausalLM
+# (round-4 review #5): this is intentional, not a mismatch with auto_map. The path we actually use
+# (HF-rollout) loads via AutoModelForCausalLM(trust_remote_code=True), which follows auto_map and
+# IGNORES `architectures` — so the value is irrelevant there. But a loader that consults
+# `architectures` directly (e.g. vLLM's generic TransformersForCausalLM wrapper, which internally
+# does AutoModel.from_config) needs the GENERIC name to land on the registered CausalMLPForCausalLM
+# via the AutoModel.register below. Setting it to CausalMLPForCausalLM would break that fallback.
 try:
     from transformers import AutoConfig, AutoModel, AutoModelForCausalLM
     AutoConfig.register("causal_mlp", CausalMLPConfig)

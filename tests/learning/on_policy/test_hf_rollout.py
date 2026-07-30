@@ -11,6 +11,8 @@ No verl/Ray/GPU exercised — these pin the pieces that are pure or mockable:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -124,6 +126,7 @@ def test_update_weights_non_rank0_drains_generator_and_does_not_push():
 
 def test_update_weights_rank0_pushes_handles_to_server(monkeypatch):
     """rank0: consumes the generator into CUDA-IPC handles and pushes them to the server via Ray."""
+    import torch
     import torch.multiprocessing.reductions as reductions
     from alphaapollo.learning.on_policy import hf_rollout_worker as mod
 
@@ -136,12 +139,48 @@ def test_update_weights_rank0_pushes_handles_to_server(monkeypatch):
     monkeypatch.setattr(reductions, "reduce_tensor", lambda t: ("handle", t))
     monkeypatch.setattr(mod.ray, "get", lambda *_a, **_k: True)
 
-    weights = [("t0", MagicMock()), ("t1", MagicMock())]
+    # Real tensors (not MagicMock): the chunked push reads .numel()/.element_size()/.detach()/.clone()
+    # on each tensor. Default 1 GiB chunk -> both tiny tensors go in ONE chunk (called once).
+    weights = [("t0", torch.zeros(1)), ("t1", torch.zeros(1))]
     result = asyncio.run(adapter.update_weights(iter(weights)))
     assert result == {}
     server.load_weights_from_ipc.remote.assert_called_once()
     handles = server.load_weights_from_ipc.remote.call_args.args[0]
     assert len(handles) == 2 and [n for n, _ in handles] == ["t0", "t1"]
+
+
+def test_update_weights_rank0_pushes_in_byte_bounded_chunks(monkeypatch):
+    """Teeth-check for round-4 #3. rank0 pushes params in byte-bounded chunks so peak clone memory
+    stays ~= one chunk (not the whole model). Every param must still be pushed EXACTLY ONCE, in
+    order, across the chunks; and each chunk's byte size must respect the threshold (<= threshold +
+    one tensor, since the tensor that crosses the boundary is included before the flush). Without the
+    chunking (all-at-once), there is a single call holding all params -> the >=2-chunks assertion
+    fails."""
+    import torch
+    import torch.multiprocessing.reductions as reductions
+    from alphaapollo.learning.on_policy import hf_rollout_worker as mod
+
+    adapter = _adapter_with_rank(0)
+    # 100-byte threshold: each 16-elem float32 tensor is 64 B, so two fit before the 100 B boundary
+    # is crossed -> 4 tensors split into 2 chunks of 2.
+    adapter.config = SimpleNamespace(engine_kwargs={"weight_push_chunk_bytes": 100})
+    server = MagicMock()
+    adapter._ensure_server_handle = MagicMock(return_value=server)
+    monkeypatch.setattr(reductions, "reduce_tensor", lambda t: ("handle", t))
+    monkeypatch.setattr(mod.ray, "get", lambda *_a, **_k: True)
+
+    weights = [(f"t{i}", torch.zeros(16, dtype=torch.float32)) for i in range(4)]  # 64 B each
+    asyncio.run(adapter.update_weights(iter(weights)))
+
+    calls = server.load_weights_from_ipc.remote.call_args_list
+    pushed = [n for c in calls for n, _ in c.args[0]]
+    assert pushed == ["t0", "t1", "t2", "t3"], "every param pushed exactly once, in order"
+    assert len(calls) >= 2, f"expected >=2 chunks under a 100 B threshold, got {len(calls)}"
+    tensor_bytes = 16 * 4
+    for c in calls:
+        # each handle is (name, ("handle", tensor)) under the reduce_tensor patch -> tensor is h[1]
+        cb = sum(h[1].numel() * h[1].element_size() for _, h in c.args[0])
+        assert cb <= 100 + tensor_bytes, f"chunk {cb} B exceeds threshold + one tensor"
 
 
 # --------------------------------------------------------------------------- #
@@ -279,3 +318,47 @@ def test_derive_ranks_multi_replica_mapping():
     assert D(1, 1, 2, 1) == (2, 0, 1)   # rank1 -> replica 0 rank-1 -> drains
     assert D(2, 1, 2, 1) == (2, 1, 0)   # rank2 -> replica 1 rank-0 -> pushes server_1_0
     assert D(3, 1, 2, 1) == (2, 1, 1)   # rank3 -> replica 1 rank-1 -> drains
+
+
+# --------------------------------------------------------------------------- #
+# round-4 #1: scheduler must fail out collected futures if a tick throws pre-_run_batch
+# --------------------------------------------------------------------------- #
+def test_scheduler_loop_fails_futures_on_bucketing_error():
+    """Teeth-check for round-4 #1. _bucket_key coerces only list/tuple eos|pad to tuple — a dict
+    value is still unhashable, so ``buckets.setdefault(_bucket_key(sp), [])`` throws TypeError. The
+    broad ``except Exception: continue`` used to leave the dequeued request's future UNRESOLVED
+    forever (verl's ``await fut`` hangs the rollout silently). The fix sets the exception on every
+    collected future in the except branch. Without the fix, ``fut`` never resolves and this test's
+    done-assertion fails after the poll window (instead of hanging forever)."""
+    async def run():
+        loop = asyncio.get_running_loop()
+        # SimpleNamespace stand-in: _scheduler_loop only touches these attrs before _run_batch
+        # (which is never reached — bucketing throws first). No model load.
+        actor = SimpleNamespace(
+            max_batch_size=8, max_wait_ms=5.0,
+            _aborted=set(), _in_flight=set(),
+            _queue=asyncio.Queue(),
+            _bucket_key=HFServerActor._bucket_key,   # real: returns a tuple containing the dict
+        )
+        fut = loop.create_future()
+        # dict eos -> the key tuple contains a dict -> unhashable -> TypeError at setdefault.
+        bad_sp = {"do_sample": True, "temperature": 1.0, "top_p": 1.0, "top_k": -1,
+                  "eos": {"x": 1}, "pad": 0, "max_tokens": 4}
+        await actor._queue.put(_Req("r1", [1, 2], bad_sp, 2, fut))
+        task = asyncio.ensure_future(HFServerActor._scheduler_loop(actor))
+        try:
+            for _ in range(200):           # poll up to ~2s
+                if fut.done():
+                    break
+                await asyncio.sleep(0.01)
+            assert fut.done(), "future left unresolved — round-4 #1 dead-future regression"
+            assert fut.exception() is not None, "expected set_exception, not set_result"
+            assert isinstance(fut.exception(), TypeError), \
+                f"expected TypeError from bucketing, got {type(fut.exception())}"
+            assert "r1" not in actor._in_flight, "in-flight id should be discarded in the except"
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    asyncio.run(run())

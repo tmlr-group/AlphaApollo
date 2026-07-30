@@ -142,3 +142,79 @@ def test_grouped_reinterleave_catches_k_v_swap():
     q, k, v = _split_qkv_grouped(w, 8, 4, num_kv_groups=2)
     assert not torch.equal(_grouped_reinterleave(q, v, k, 8, 4, 2), w)   # k,v swapped
 
+
+# --------------------------------------------------------------------------- #
+# round-4 #2: export derives num_layers from the checkpoint (no silent truncation)
+# --------------------------------------------------------------------------- #
+def _synth_decoder_sd(num_layers, hidden=4, heads=2, kv_groups=1, ffn=3, vocab=5):
+    """Minimal flat-Megatron-GPT state dict with ``num_layers`` layers (tiny dims; kv_groups=1 so
+    the grouped QKV split is degenerate==flat — this test is about LAYER COUNT, not QKV layout)."""
+    head_dim = hidden // heads
+    q, kv = heads * head_dim, kv_groups * head_dim
+
+    def t(*shape):
+        n = 1
+        for s in shape:
+            n *= s
+        return torch.arange(n, dtype=torch.float).reshape(*shape)
+
+    return {
+        "embedding.word_embeddings.weight": t(vocab, hidden),
+        "output_layer.weight": t(vocab, hidden),
+        "decoder.final_layernorm.weight": t(hidden),
+        "decoder.layers.self_attention.linear_qkv.weight": t(num_layers, q + 2 * kv, hidden),
+        "decoder.layers.self_attention.linear_qkv.bias": t(num_layers, q + 2 * kv),
+        "decoder.layers.self_attention.linear_proj.weight": t(num_layers, hidden, hidden),
+        "decoder.layers.self_attention.linear_qkv.layer_norm_weight": t(num_layers, hidden),
+        "decoder.layers.mlp.linear_fc1.weight": t(num_layers, 2 * ffn, hidden),
+        "decoder.layers.mlp.linear_fc1.layer_norm_weight": t(num_layers, hidden),
+        "decoder.layers.mlp.linear_fc2.weight": t(num_layers, hidden, ffn),
+    }
+
+
+def _exported_layer_ids(out_dir):
+    from safetensors import safe_open
+    ids = set()
+    with safe_open(out_dir + "/model.safetensors", framework="pt") as f:
+        for k in f.keys():
+            if ".layers." in k:
+                ids.add(int(k.split(".layers.")[1].split(".")[0]))
+    return ids
+
+
+def test_decoder_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
+    """Teeth-check for round-4 #2: export must derive num_layers from the checkpoint (like vocab),
+    not trust the caller's value. A too-small value used to silently export a TRUNCATED model; a
+    too-large value used to IndexError. Build a 3-layer synthetic ckpt, pass num_layers=99, assert
+    exactly 3 layers come out in BOTH the config and the safetensors."""
+    import json
+    from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
+
+    monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
+    out = str(tmp_path)
+    _dec.DecoderConverter().export(
+        out, out, num_layers=99, hidden_size=4, num_attention_heads=2,
+        num_query_groups=1, ffn_hidden_size=3)
+
+    cfg = json.load(open(tmp_path / "config.json"))
+    assert cfg["num_hidden_layers"] == 3, "export used the caller's num_layers (round-4 #2 truncation)"
+    assert _exported_layer_ids(out) == {0, 1, 2}, "exported the wrong layer count"
+
+
+def test_qwen2_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
+    """Same teeth-check for the qwen2 converter (the DEFAULT converter — same bug class as decoder)."""
+    import json
+    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
+
+    monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
+    out = str(tmp_path)
+    _q.Qwen2Converter().export(
+        out, out, num_layers=1, hidden_size=4, num_attention_heads=2,
+        num_query_groups=1, ffn_hidden_size=3)   # num_layers=1 is WRONG (would truncate to 1 layer)
+
+    cfg = json.load(open(tmp_path / "config.json"))
+    assert cfg["num_hidden_layers"] == 3, "qwen2 export used the caller's num_layers (round-4 #2)"
+    assert _exported_layer_ids(out) == {0, 1, 2}
+
