@@ -29,13 +29,80 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import asdict
+from pathlib import Path
 
+from alphaapollo.common.execution.artifact_store import ArtifactStore
 from alphaapollo.common.execution.sandbox import podman_cli
 from alphaapollo.common.execution.sandbox.podman_cli import PodmanCliError, Runner, default_runner
 from alphaapollo.common.execution.sandbox.profiles import PYTHON_DEFAULT, SandboxProfile
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.sandbox.protocols import (
+    CancellationToken,
+    OutputSink,
+)
+from alphaapollo.common.execution.tools.output_accumulator import format_truncated_output
+from alphaapollo.schema.models import ArtifactRef, CostProgressRecord, ToolCallRecord
 
 logger = logging.getLogger(__name__)
+
+
+def _unlink_capture(path: Path | None) -> None:
+    if path is not None:
+        path.unlink(missing_ok=True)
+
+
+def _materialize_streams(
+    result: podman_cli.PodmanResult,
+    artifact_store: ArtifactStore | None,
+) -> tuple[str, str, list, dict[str, object], int]:
+    rendered: dict[str, str] = {}
+    artifacts: list[ArtifactRef] = []
+    metadata: dict[str, object] = {}
+    produced = 0
+    for stream, content, truncation, capture_path in (
+        (
+            "stdout",
+            result.stdout,
+            result.stdout_truncation,
+            result.stdout_capture_path,
+        ),
+        (
+            "stderr",
+            result.stderr,
+            result.stderr_truncation,
+            result.stderr_capture_path,
+        ),
+    ):
+        artifact_id: str | None = None
+        try:
+            if truncation is not None and artifact_store is not None and capture_path is not None:
+                artifact = artifact_store.put_file(
+                    capture_path,
+                    type_=f"bash_{stream}",
+                    created_by="bash",
+                )
+                ref = artifact_store.ref(artifact)
+                artifacts.append(ref)
+                artifact_id = ref.id
+                produced += 1
+        except Exception as exc:  # noqa: BLE001 - preserve the attempted call
+            logger.warning(
+                "bash %s streaming artifact persistence failed with %s",
+                stream,
+                type(exc).__name__,
+            )
+        finally:
+            _unlink_capture(capture_path)
+
+        if truncation is None:
+            rendered[stream] = content
+            continue
+        stream_metadata = asdict(truncation)
+        stream_metadata.pop("content")
+        stream_metadata["artifact_id"] = artifact_id
+        metadata[stream] = stream_metadata
+        rendered[stream] = format_truncated_output(stream, truncation, artifact_id)
+    return rendered["stdout"], rendered["stderr"], artifacts, metadata, produced
 
 
 class PodmanBackendError(Exception):
@@ -101,6 +168,17 @@ class PodmanBackend:
         return self._name
 
     def exec(self, cmd: str) -> ToolCallRecord:
+        """Compatibility entry point; execution itself is always streaming."""
+        return self.exec_stream(cmd)
+
+    def exec_stream(
+        self,
+        cmd: str,
+        *,
+        on_output: OutputSink | None = None,
+        cancellation: CancellationToken | None = None,
+        artifact_store: ArtifactStore | None = None,
+    ) -> ToolCallRecord:
         """Run ``cmd`` in the container; map the PodmanResult onto a ToolCallRecord.
 
         A tool command failure is captured into the record's ``exit_code``/``stderr``
@@ -116,10 +194,12 @@ class PodmanBackend:
                 stderr="sandbox is unavailable after a timed-out command; release it",
             )
         try:
-            result = podman_cli.exec_in(
+            result = podman_cli.exec_in_streaming(
                 self._name,
                 cmd,
                 timeout_seconds=self._profile.timeout_seconds,
+                on_output=on_output,
+                cancellation=cancellation,
                 runner=self._runner,
             )
         except PodmanCliError as exc:
@@ -135,7 +215,11 @@ class PodmanBackend:
                 stderr=f"podman exec failed: {type(exc).__name__}: {exc}",
                 exit_code=-1,
             )
-        if result.timed_out:
+        stdout, stderr, artifacts, truncation, produced = _materialize_streams(
+            result,
+            artifact_store,
+        )
+        if result.timed_out or result.cancelled:
             self._poisoned = True
             try:
                 killed = podman_cli.kill_container(self._name, runner=self._runner)
@@ -148,22 +232,33 @@ class PodmanBackend:
                     )
             except Exception as exc:  # noqa: BLE001 — preserve the timeout record
                 logger.exception("error killing timed-out Podman container %s", self._name)
-                timeout_stderr = f"{result.stderr}\nfailed to kill sandbox: {exc}"
+                stderr = f"{stderr}\nfailed to kill sandbox: {exc}"
+            if result.timed_out:
+                status = f"command timed out after {self._profile.timeout_seconds}s"
+                exit_code = 124
             else:
-                timeout_stderr = result.stderr
+                status = "command cancelled"
+                exit_code = 130
+            stderr = f"{stderr}\n{status}" if stderr else status
             return ToolCallRecord(
                 tool_id=self._tool_id,
-                stdout=result.stdout,
-                stderr=timeout_stderr,
-                exit_code=124,
+                stdout=stdout,
+                stderr=stderr,
+                exit_code=exit_code,
                 fs_diff={},
+                sandbox={"output_truncation": truncation} if truncation else None,
+                artifacts=artifacts,
+                cost=CostProgressRecord(artifacts_produced=produced),
             )
         return ToolCallRecord(
             tool_id=self._tool_id,
-            stdout=result.stdout,
-            stderr=result.stderr,
+            stdout=stdout,
+            stderr=stderr,
             exit_code=result.exit_code,
             fs_diff={},  # podman backend does not compute a git fs_diff here
+            sandbox={"output_truncation": truncation} if truncation else None,
+            artifacts=artifacts,
+            cost=CostProgressRecord(artifacts_produced=produced),
         )
 
     def copy_out(self, container_path: str, host_dest: str) -> None:

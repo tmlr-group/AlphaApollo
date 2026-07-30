@@ -9,11 +9,19 @@ from alphaapollo.common.execution.protocols import (
     ToolResponse,
 )
 from alphaapollo.common.execution.runtime import ExecutionRuntime, ToolInvocationResult
+from alphaapollo.common.execution.sandbox.protocols import (
+    CancellationToken,
+    OutputChunk,
+    OutputSink,
+)
 
 __all__ = [
     "ArtifactStore",
+    "CancellationToken",
     "ExecutionContext",
     "ExecutionRuntime",
+    "OutputChunk",
+    "OutputSink",
     "ToolError",
     "ToolExecutor",
     "ToolInvocationResult",

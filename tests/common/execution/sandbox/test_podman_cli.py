@@ -8,6 +8,8 @@ security boundary is asserted directly: --network none by default, and NEVER a
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from alphaapollo.common.execution.sandbox.podman_cli import (
@@ -20,7 +22,9 @@ from alphaapollo.common.execution.sandbox.podman_cli import (
     kill_container,
     remove_container,
     run_container,
+    streaming_runner,
 )
+from alphaapollo.common.execution.sandbox.protocols import CancellationToken
 
 
 class _FakeRunner:
@@ -117,6 +121,37 @@ def test_exec_in_propagates_nonzero_exit() -> None:
     result = exec_in("box1", "false", runner=r)
     assert result.exit_code == 1
     assert result.stderr == "boom"
+
+
+def test_streaming_runner_emits_live_chunks_and_can_be_cancelled() -> None:
+    token = CancellationToken()
+    chunks = []
+
+    def on_output(chunk) -> None:
+        chunks.append(chunk)
+        if "ready" in chunk.text:
+            token.cancel()
+
+    result = streaming_runner(
+        [
+            sys.executable,
+            "-c",
+            "import time; print('ready', flush=True); time.sleep(30)",
+        ],
+        timeout_seconds=10,
+        on_output=on_output,
+        cancellation=token,
+    )
+
+    assert result.cancelled is True
+    assert result.timed_out is False
+    assert result.exit_code == 130
+    assert any(chunk.stream == "stdout" and "ready" in chunk.text for chunk in chunks)
+    assert result.stdout == "ready\n"
+    assert result.stdout_capture_path is not None
+    result.stdout_capture_path.unlink()
+    assert result.stderr_capture_path is not None
+    result.stderr_capture_path.unlink()
 
 
 # --- remove_container --------------------------------------------------------

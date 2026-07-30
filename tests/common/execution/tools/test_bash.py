@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.common.execution import ToolRequest
+from alphaapollo.common.execution import ArtifactStore, ToolRequest
 from alphaapollo.common.execution.sandbox.protocols import SandboxBackend
 from alphaapollo.common.execution.tools import BashTool
 from alphaapollo.schema.models import ToolCallRecord
@@ -52,3 +52,50 @@ def test_bash_adapter_rejects_blank_command() -> None:
             RecordingBackend(),
             ToolRequest(call_id="call-empty", tool_id="bash", arguments={"command": "  "}),
         )
+
+
+def test_bash_adapter_keeps_pi_style_tail_and_persists_pre_truncation_output(tmp_path) -> None:
+    original = "".join(f"line-{index}\n" for index in range(2_001))
+    backend = RecordingBackend()
+    backend.exec = lambda command: ToolCallRecord(tool_id="backend", stdout=original)  # type: ignore[method-assign]
+    store = ArtifactStore(tmp_path / "artifacts")
+
+    result = BashTool().execute(
+        backend,
+        ToolRequest(call_id="call-long", tool_id="bash", arguments={"command": "long-output"}),
+        artifact_store=store,
+    )
+
+    assert "line-0\n" not in result.stdout
+    assert result.stdout.startswith("line-1\n")
+    assert "line-2000" in result.stdout
+    assert "[stdout truncated: showing lines 2-2001 of 2001" in result.stdout
+    assert result.stderr == ""
+    assert len(result.artifacts) == 1
+    assert store.get(result.artifacts[0]).decode("utf-8") == original
+    assert result.cost.artifacts_produced == 1
+    assert result.sandbox is not None
+    truncation = result.sandbox["output_truncation"]["stdout"]
+    assert truncation["truncated_by"] == "lines"
+    assert truncation["total_lines"] == 2_001
+    assert truncation["output_lines"] == 2_000
+
+
+def test_bash_adapter_truncates_safely_without_an_artifact_store() -> None:
+    backend = RecordingBackend()
+    backend.exec = lambda command: ToolCallRecord(  # type: ignore[method-assign]
+        tool_id="backend",
+        stderr="x" * (51 * 1024),
+        exit_code=7,
+    )
+
+    result = BashTool().execute(
+        backend,
+        ToolRequest(call_id="call-long", tool_id="bash", arguments={"command": "long-error"}),
+    )
+
+    assert result.exit_code == 7
+    assert result.stderr.startswith("x")
+    assert "[stderr truncated:" in result.stderr
+    assert result.artifacts == []
+    assert result.cost.artifacts_produced == 0

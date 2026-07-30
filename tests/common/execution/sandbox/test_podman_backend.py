@@ -144,6 +144,34 @@ def test_timeout_record_poisoned_and_container_killed() -> None:
     assert backend.exec("echo later").exit_code == -1
 
 
+def test_cancelled_record_uses_130_and_kills_the_container() -> None:
+    class _CancelledRunner(_ScriptedRunner):
+        def __call__(self, argv):
+            argv = list(argv)
+            self.calls.append(argv)
+            if argv[1:2] == ["exec"]:
+                return PodmanResult(
+                    stdout="partial\n",
+                    stderr="",
+                    exit_code=130,
+                    cancelled=True,
+                )
+            if argv[1:2] == ["kill"]:
+                return PodmanResult(stdout="", stderr="", exit_code=0)
+            if argv[1:2] == ["run"]:
+                return PodmanResult(stdout="containerid", stderr="", exit_code=0)
+            return PodmanResult(stdout="", stderr="", exit_code=0)
+
+    runner = _CancelledRunner()
+    backend = PodmanBackend(profile=LEAN_DEFAULT, runner=runner)
+
+    record = backend.exec("long-running")
+
+    assert record.exit_code == 130
+    assert "command cancelled" in record.stderr
+    assert any(call[1:2] == ["kill"] for call in runner.calls)
+
+
 def test_exec_after_release_raises() -> None:
     backend = PodmanBackend(profile=LEAN_DEFAULT, runner=_ScriptedRunner())
     backend.release()

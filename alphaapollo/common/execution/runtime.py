@@ -7,9 +7,11 @@ import time
 from copy import deepcopy
 from dataclasses import dataclass, field
 
+from alphaapollo.common.execution.artifact_store import ArtifactStore
 from alphaapollo.common.execution.protocols import ExecutionContext, ToolError, ToolRequest
 from alphaapollo.common.execution.sandbox.manager import SandboxManager
 from alphaapollo.common.execution.sandbox.profiles import PODMAN_DEFAULT
+from alphaapollo.common.execution.sandbox.protocols import CancellationToken, OutputSink
 from alphaapollo.common.execution.tools.bash import BashTool
 from alphaapollo.common.execution.tools.catalog import ToolCatalog
 from alphaapollo.common.execution.tools.policy import ExecutionPolicy
@@ -37,13 +39,21 @@ class ExecutionRuntime:
     catalog: ToolCatalog = field(default_factory=ToolCatalog)
     policy: ExecutionPolicy = field(default_factory=ExecutionPolicy)
     bash_tool: BashTool = field(default_factory=BashTool)
+    artifact_store: ArtifactStore | None = None
     sandbox_kind: str = _M2_SANDBOX_KIND
 
     def __post_init__(self) -> None:
         if self.sandbox_kind != _M2_SANDBOX_KIND:
             raise ValueError("M2 runtime only permits the isolated podman backend")
 
-    def invoke(self, request: ToolRequest, context: ExecutionContext) -> ToolInvocationResult:
+    def invoke(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+        *,
+        on_output: OutputSink | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> ToolInvocationResult:
         """Execute one request or return a typed error before an attempt starts."""
         if not isinstance(request, ToolRequest):
             raise TypeError("ExecutionRuntime.invoke expects ToolRequest")
@@ -98,7 +108,13 @@ class ExecutionRuntime:
         started_at = time.perf_counter()
         cleanup_error: Exception | None = None
         try:
-            record = self.bash_tool.execute(backend, request)
+            record = self.bash_tool.execute(
+                backend,
+                request,
+                artifact_store=self.artifact_store,
+                on_output=on_output,
+                cancellation=cancellation,
+            )
         except Exception as exc:  # noqa: BLE001 - an attempted call remains a record
             logger.warning("sandbox execution failed with %s", type(exc).__name__)
             record = ToolCallRecord(

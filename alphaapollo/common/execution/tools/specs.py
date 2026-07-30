@@ -126,8 +126,10 @@ _TOOL_SPECS = {
         description=(
             "Execute a bash command in the current working directory. Returns stdout and "
             "stderr. Output is truncated to the last 2000 lines or 50KB (whichever is hit "
-            "first). Optionally request a timeout in seconds; the effective timeout is the "
-            "smaller of this value and the system-owned ExecutionContext timeout."
+            "first). Optionally request a timeout in seconds; Apollo always enforces a "
+            "wall-clock timeout, using the smaller of the requested timeout and the "
+            "system-owned ExecutionContext timeout, or the 30-second Podman default when "
+            "neither specifies a shorter timeout."
         ),
         parameters=_object_schema(
             {
