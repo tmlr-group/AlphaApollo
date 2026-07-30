@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import copy
 import logging
 import math
 from collections.abc import Callable
@@ -68,7 +67,6 @@ class AgentEnvironment(Env[str, Any]):
         tool_timeout_s: float | None = None,
         cleanup: Cleanup | None = None,
         execution_mode: str = "default",
-        config_snapshot: dict[str, Any] | None = None,
         workspace_provider: WorkspaceProvider | None = None,
     ) -> None:
         if max_steps is not None and (
@@ -84,17 +82,12 @@ class AgentEnvironment(Env[str, Any]):
             raise ValueError("tool_timeout_s must be finite and positive when provided")
         if not isinstance(execution_mode, str) or not execution_mode.strip():
             raise ValueError("execution_mode must be non-empty")
-        if config_snapshot is not None and not isinstance(config_snapshot, dict):
-            raise TypeError("config_snapshot must be a dict when provided")
-        safe_config_snapshot = copy.deepcopy(config_snapshot or {})
-        ensure_safe_environment_input({"environment_config": safe_config_snapshot})
         self._tool_bridge = tool_bridge
         self._events = event_sink or NullEnvironmentEventSink()
         self._max_steps = max_steps
         self._tool_timeout_s = tool_timeout_s
         self._cleanup = cleanup
         self._execution_mode = execution_mode
-        self._config_snapshot = safe_config_snapshot
         self._workspace_provider = workspace_provider
         self._workspace_lease: WorkspaceLease | None = None
         self._session: EnvironmentSession | None = None
@@ -133,18 +126,10 @@ class AgentEnvironment(Env[str, Any]):
             raise TypeError("initial_observation must be a string")
         if episode_context is not None and not isinstance(episode_context, dict):
             raise TypeError("episode_context must be a dict when provided")
-        combined_context = dict(episode_context or {})
-        if self._config_snapshot:
-            if "environment_config" in combined_context:
-                raise ValueError(
-                    "episode_context.environment_config is reserved for the "
-                    "factory-owned config snapshot"
-                )
-            combined_context["environment_config"] = self._config_snapshot
         input_content = {
             "role": "environment",
             "content": initial_observation,
-            "episode_context": combined_context,
+            "episode_context": episode_context or {},
         }
         ensure_safe_environment_input(
             {
@@ -197,10 +182,6 @@ class AgentEnvironment(Env[str, Any]):
                 self._workspace_lease = None
             raise
         return initial_observation, {"session": session.snapshot()}
-
-    def reset(self, **kwargs: Any) -> tuple[str, dict[str, Any]]:
-        """Configuration-oriented alias for the frozen Common ``init`` contract."""
-        return self.init(**kwargs)
 
     def step(self, action: Any) -> EnvStepOutput:
         session = self._require_session()
@@ -273,6 +254,7 @@ class AgentEnvironment(Env[str, Any]):
             return
         session = self._session
         if session.state is EnvironmentState.CLOSED:
+            self._release_workspace(session)
             return
         if self._cleanup is not None:
             try:
@@ -283,27 +265,27 @@ class AgentEnvironment(Env[str, Any]):
                 logger.exception(
                     "environment cleanup failed for session %s", session.session_id
                 )
-        if self._workspace_lease is not None:
-            try:
-                self._workspace_lease.close()
-            except Exception as exc:
-                message = f"{type(exc).__name__}: workspace cleanup failed"
-                session.cleanup_errors.append(message)
-                logger.exception(
-                    "workspace cleanup failed for session %s", session.session_id
-                )
+        self._release_workspace(session)
         session.close()
+        self._emit(
+            EnvironmentEventKind.CLOSED,
+            {
+                "cleanup_errors": list(session.cleanup_errors),
+                "event_errors": list(session.event_errors),
+            },
+        )
+
+    def _release_workspace(self, session: EnvironmentSession) -> None:
+        if self._workspace_lease is None or self._workspace_lease.released:
+            return
         try:
-            self._emit(
-                EnvironmentEventKind.CLOSED,
-                {"cleanup_errors": list(session.cleanup_errors)},
-            )
-        except Exception:
-            # Cleanup and lifecycle closure have already happened. A broken audit
-            # sink is visible in logs but must not strand resources in ACTIVE.
+            self._workspace_lease.close()
+        except Exception as exc:
+            message = f"{type(exc).__name__}: workspace cleanup failed"
+            if message not in session.cleanup_errors:
+                session.cleanup_errors.append(message)
             logger.exception(
-                "failed to record environment closure for session %s",
-                session.session_id,
+                "workspace cleanup failed for session %s", session.session_id
             )
 
     def _require_session(self) -> EnvironmentSession:
@@ -320,10 +302,20 @@ class AgentEnvironment(Env[str, Any]):
         *,
         capture: EnvironmentCapture | None = None,
     ) -> None:
-        self._events.emit(kind, self._require_session(), payload, capture)
+        session = self._require_session()
+        try:
+            self._events.emit(kind, session, payload, capture)
+        except Exception as exc:
+            session.event_errors.append(
+                f"{kind.value}: {type(exc).__name__}: event recording failed"
+            )
+            logger.exception(
+                "failed to record %s for environment session %s",
+                kind.value,
+                session.session_id,
+            )
 
     def _emit_tool_result(self, result: ToolBridgeResult) -> None:
-        session = self._require_session()
         if result.request is not None:
             self._emit(
                 EnvironmentEventKind.TOOL_REQUESTED,
@@ -378,9 +370,8 @@ class AgentEnvironment(Env[str, Any]):
             payload["stage"] = result.error.stage
             payload["code"] = result.error.code
         if result.attempted:
-            self._events.emit(
+            self._emit(
                 EnvironmentEventKind.EXECUTION_ATTEMPTED,
-                session,
                 {
                     "call_id": result.request.call_id if result.request else None,
                     "tool_id": result.request.tool_id if result.request else None,
@@ -414,11 +405,10 @@ class AgentEnvironment(Env[str, Any]):
                 "message": result.error.message,
                 "attempted": result.attempted,
             }
-        self._events.emit(
+        self._emit(
             EnvironmentEventKind.EXECUTION_COMPLETED,
-            session,
             payload,
-            EnvironmentCapture(
+            capture=EnvironmentCapture(
                 kind=capture_kind,
                 content=capture_content,
                 artifact_refs=(

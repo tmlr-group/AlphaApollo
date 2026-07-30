@@ -22,8 +22,8 @@ from pathlib import Path
 
 from alphaapollo.common.environment import (
     AgentEnvironment,
-    CanonicalToolBridge,
     EnvironmentTrajectoryReader,
+    ToolBridgeResult,
     TrajectoryEnvironmentEventSink,
 )
 from alphaapollo.common.execution import (
@@ -52,17 +52,35 @@ class FakeAgentRuntime:
         )
 
 
-class FakePythonExecutor:
-    def execute(
+class FakeResolvedToolBridge:
+    """Stand in for a Tool/Sandbox-owned bridge without parsing its protocol."""
+
+    def __init__(self) -> None:
+        self._tool_returned = False
+
+    def dispatch(
         self,
-        request: ToolRequest,
+        action: object,
         context: ExecutionContext,
-    ) -> ToolResponse:
-        return ToolResponse(
-            call_id=request.call_id,
-            tool_id=request.tool_id,
-            stdout="204\n",
-        )
+    ) -> ToolBridgeResult:
+        if not self._tool_returned:
+            self._tool_returned = True
+            request = ToolRequest(
+                call_id="fake-python-call",
+                tool_id="python",
+                arguments={"code": "result = 204\nprint(result)"},
+                source="resolved-fake",
+            )
+            return ToolBridgeResult(
+                request=request,
+                response=ToolResponse(
+                    call_id=request.call_id,
+                    tool_id=request.tool_id,
+                    stdout="204\n",
+                ),
+                attempted=True,
+            )
+        return ToolBridgeResult(model_output=str(action))
 
 
 def run(output_dir: Path) -> tuple[Path, Path]:
@@ -81,7 +99,7 @@ def run(output_dir: Path) -> tuple[Path, Path]:
     try:
         runtime = FakeAgentRuntime()
         env = AgentEnvironment(
-            tool_bridge=CanonicalToolBridge(FakePythonExecutor()),
+            tool_bridge=FakeResolvedToolBridge(),
             event_sink=TrajectoryEnvironmentEventSink(store),
             max_steps=3,
         )

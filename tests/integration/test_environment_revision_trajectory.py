@@ -4,7 +4,6 @@ from pathlib import Path
 
 from alphaapollo.common.environment import (
     AgentEnvironment,
-    CanonicalToolBridge,
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
     TrajectoryEnvironmentEventSink,
@@ -16,6 +15,7 @@ from alphaapollo.common.execution import (
     ToolResponse,
 )
 from alphaapollo.common.trajectory import TrajectoryStore
+from tests.common.environment.fakes import CanonicalTestToolBridge
 
 
 class _UnusedExecutor:
@@ -37,7 +37,7 @@ def _run_no_tool_episode(
     output: str,
 ) -> None:
     env = AgentEnvironment(
-        tool_bridge=CanonicalToolBridge(_UnusedExecutor()),
+        tool_bridge=CanonicalTestToolBridge(_UnusedExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
     env.init(

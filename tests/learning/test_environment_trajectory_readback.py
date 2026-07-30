@@ -6,7 +6,6 @@ from pathlib import Path
 
 from alphaapollo.common.environment import (
     AgentEnvironment,
-    CanonicalToolBridge,
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
     TrajectoryEnvironmentEventSink,
@@ -20,6 +19,7 @@ from alphaapollo.common.execution import (
 )
 from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.schema import ArtifactRef
+from tests.common.environment.fakes import CanonicalTestToolBridge
 
 
 class _LearningFixtureExecutor:
@@ -54,7 +54,7 @@ def test_learning_reads_environment_capture_without_reasoning_import(
         artifacts=ArtifactStore(tmp_path / "artifacts"),
     )
     env = AgentEnvironment(
-        tool_bridge=CanonicalToolBridge(_LearningFixtureExecutor()),
+        tool_bridge=CanonicalTestToolBridge(_LearningFixtureExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
     env.init(

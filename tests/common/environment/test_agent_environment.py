@@ -7,7 +7,6 @@ import pytest
 
 from alphaapollo.common.environment import (
     AgentEnvironment,
-    CanonicalToolBridge,
     EnvironmentEventKind,
     EnvironmentLifecycleError,
     EnvironmentState,
@@ -24,6 +23,7 @@ from alphaapollo.common.execution import (
     ToolResponse,
 )
 from alphaapollo.common.trajectory import TrajectoryStore
+from tests.common.environment.fakes import CanonicalTestToolBridge
 
 
 class _PythonExecutor:
@@ -47,7 +47,7 @@ def test_fake_agent_runtime_can_continue_after_tool_and_finish() -> None:
     executor = _PythonExecutor()
     events = RecordingEnvironmentEventSink()
     env = AgentEnvironment(
-        tool_bridge=CanonicalToolBridge(executor),
+        tool_bridge=CanonicalTestToolBridge(executor),
         event_sink=events,
         max_steps=3,
     )
@@ -93,7 +93,7 @@ def test_fake_agent_runtime_can_continue_after_tool_and_finish() -> None:
 
 
 def test_preflight_failure_is_structured_and_not_attempted() -> None:
-    env = AgentEnvironment(tool_bridge=CanonicalToolBridge(_PythonExecutor()))
+    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(_PythonExecutor()))
     env.init(session_id="bad-call", actor="solver")
 
     result = env.step("<python_code></python_code>")
@@ -175,7 +175,7 @@ def test_timeout_is_structured_and_does_not_expose_exception_detail() -> None:
         ) -> ToolResponse:
             raise TimeoutError("host path /secret/answer-key")
 
-    env = AgentEnvironment(tool_bridge=CanonicalToolBridge(_TimeoutExecutor()))
+    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(_TimeoutExecutor()))
     env.init(session_id="timeout", actor="solver")
 
     result = env.step("<python_code>while True: pass</python_code>")
@@ -201,7 +201,7 @@ def test_executor_response_identity_mismatch_fails_closed() -> None:
                 stdout="untrusted output",
             )
 
-    env = AgentEnvironment(tool_bridge=CanonicalToolBridge(_MismatchedExecutor()))
+    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(_MismatchedExecutor()))
     env.init(session_id="mismatch", actor="solver")
 
     result = env.step("<python_code>print(204)</python_code>")
@@ -219,7 +219,7 @@ def test_executor_response_identity_mismatch_fails_closed() -> None:
 
 def test_no_tool_episode_terminates_without_calling_executor() -> None:
     executor = _PythonExecutor()
-    env = AgentEnvironment(tool_bridge=CanonicalToolBridge(executor))
+    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(executor))
     env.init(session_id="no-tool", actor="verifier")
 
     result = env.step("PASS")
@@ -231,7 +231,7 @@ def test_no_tool_episode_terminates_without_calling_executor() -> None:
 
 def test_openai_compatible_final_response_returns_message_content() -> None:
     executor = _PythonExecutor()
-    env = AgentEnvironment(tool_bridge=CanonicalToolBridge(executor))
+    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(executor))
     env.init(session_id="provider-final", actor="solver")
     response = {
         "choices": [
@@ -301,7 +301,7 @@ def test_trajectory_sink_preserves_order_and_omits_action_content(tmp_path: Path
         artifacts=ArtifactStore(tmp_path / "artifacts"),
     )
     env = AgentEnvironment(
-        tool_bridge=CanonicalToolBridge(_PythonExecutor()),
+        tool_bridge=CanonicalTestToolBridge(_PythonExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
     env.init(session_id="trajectory", actor="solver")

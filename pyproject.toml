@@ -10,7 +10,7 @@ license = {file = "LICENSE"}
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "AlphaApollo maintainers"}]
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "pydantic>=2.7,<3", "PyYAML>=5.4"]
+dependencies = ["numpy>=1.24", "pydantic>=2.7,<3"]
 
 [project.optional-dependencies]
 api = ["openai>=1.0"]

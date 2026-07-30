@@ -1,76 +1,71 @@
 # Shared Environment and Trajectory
 
 `alphaapollo.common.environment` is the policy-free interaction layer between an
-`AgentRuntime` and the canonical execution contracts.
+already configured `AgentRuntime` and an already configured tool-execution path.
 
 ```text
 AgentRuntime
   -> AgentEnvironment
-  -> CanonicalToolBridge
-  -> ToolCatalog / ExecutionPolicy
-  -> injected ToolExecutor
-  -> execution runtime / sandbox
+  -> injected ToolBridge
+  -> ToolGateway / ToolExecutor / Sandbox
 ```
 
 The package owns:
 
-- episode lifecycle (`init`/`reset`, `step`, `terminate`, `close`);
-- actor, branch, round, step, execution mode, and workspace-reference state;
-- conversion of canonical tool outcomes into runtime observations;
-- governed capture of full model inputs/outputs, tool requests/responses,
-  observations, final outputs, usage-bearing provider responses, and termination;
-- stable read-back for Learning and Evolving;
-- configuration and dependency-injection seams.
+- episode lifecycle (`init`, `step`, `terminate`, `close`);
+- actor, branch, round, step, execution-mode, and workspace-reference state;
+- conversion of normalized tool outcomes into runtime observations;
+- governed capture of model inputs/outputs, tool requests/responses, observations,
+  final outputs, provider usage, failures, artifacts, and termination;
+- stable, reasoning-independent trajectory read-back;
+- lifecycle seams for an injected workspace lease.
 
-It does not implement model inference, workflow retry/revision policy, concrete
-tools, sandbox backends, answer scoring, or evaluator ground truth.
+It does **not** own:
 
-## Configured composition
+- task, model, budget, retry, or workflow configuration;
+- tool enablement or permission configuration;
+- tool descriptions, special-token definitions, or protocol selection;
+- sandbox kinds, profiles, images, network policy, or resource policy;
+- concrete ToolGateway, ToolExecutor, Sandbox, or Workspace implementations;
+- experiment run-ID policy, answer scoring, or evaluator ground truth.
 
-```yaml
-environment:
-  version: 1
-  execution_mode: isolated
-  max_steps: 20
-  tool_timeout_s: 30
-  sandbox:
-    kind: podman
-    profile: podman_default
-    options:
-      network: false
-  tools:
-    - id: python
-    - id: bash
-      sandbox:
-        kind: cli
+Those values are resolved by AgentRuntime and Tool/Sandbox composition before an
+Environment is created. Environment receives only narrow runtime dependencies:
+
+```python
+env = AgentEnvironment(
+    tool_bridge=resolved_tool_bridge,
+    workspace_provider=resolved_workspace_provider,
+    event_sink=trajectory_sink,
+    max_steps=resolved_episode_limits.max_steps,
+    tool_timeout_s=resolved_episode_limits.tool_timeout_s,
+    execution_mode=resolved_execution_mode,
+)
 ```
 
-Loading a name from YAML does not dynamically execute an unknown implementation.
-The tool must first be registered with a canonical `ToolSpec` and an injected
-`ToolExecutorFactory`. `EnvironmentFactory` enables only configured tools,
-constructs a restricted `ToolCatalog`, binds each executor to the selected opaque
-sandbox settings, and injects the resulting bridge into `AgentEnvironment`.
+The names above are illustrative resolved values, not Environment-owned config
+types. Until upstream and downstream contracts are frozen, tests inject fake or toy
+implementations directly through the same protocols.
 
-Concrete production executor and sandbox factories remain owned by the Tool
-Execution and Sandbox layer. Tests use toy factories to prove that Environment is
-not coupled to those implementations.
-
-## Workspace isolation
+## Workspace lifecycle
 
 Callers may pass an existing `workspace_snapshot_ref`, or inject a
 `WorkspaceProvider`. A provider returns a distinct `WorkspaceLease` for a session.
 Environment threads the opaque reference into `ExecutionContext` and releases the
-lease on close. It never manipulates workspace files directly.
+lease on close. It never interprets the reference or manipulates workspace files.
 
 Solver and Verifier should use separate Environment instances, branch IDs, and
 workspace leases.
 
 ## Trajectory and safety
 
+Runtime-owned snapshots and metadata may be passed as opaque `episode_context`.
+Environment captures them without defining their schema.
+
 `TrajectoryEnvironmentEventSink` writes ordered metadata to the existing
 `TrajectoryStore` and stores complete interaction captures as hash-bound artifacts.
-`EnvironmentTrajectoryReader` provides replayable, reasoning-independent read-back.
+`EnvironmentTrajectoryReader` provides replayable Common/Schema-only read-back.
 
 Evaluator-only ground truth and credential-shaped values are rejected at init or
 redacted and marked contaminated before observations or durable artifacts are
-written. Ground truth must remain exclusively in the out-of-loop evaluator.
+written. Ground truth remains exclusively in the out-of-loop evaluator.

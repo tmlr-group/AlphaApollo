@@ -47,6 +47,7 @@ class EnvironmentSession:
     ended_at: datetime | None = None
     termination_reason: str | None = None
     cleanup_errors: list[str] = field(default_factory=list)
+    event_errors: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if (
@@ -126,6 +127,7 @@ class EnvironmentSession:
             "ended_at": self.ended_at.isoformat() if self.ended_at else None,
             "termination_reason": self.termination_reason,
             "cleanup_errors": list(self.cleanup_errors),
+            "event_errors": list(self.event_errors),
         }
 
 

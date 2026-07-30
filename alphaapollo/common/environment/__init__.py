@@ -16,13 +16,6 @@
 
 from alphaapollo.common.environment.agent_environment import AgentEnvironment, Cleanup
 from alphaapollo.common.environment.base import ActType, Env, EnvStepOutput, ObsType
-from alphaapollo.common.environment.config import (
-    EnvironmentConfig,
-    EnvironmentConfigError,
-    EnvironmentToolConfig,
-    SandboxSelection,
-    load_environment_config,
-)
 from alphaapollo.common.environment.events import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
@@ -38,17 +31,6 @@ from alphaapollo.common.environment.events import (
     ensure_safe_environment_input,
     sanitize_capture_value,
 )
-from alphaapollo.common.environment.factory import (
-    EnvironmentComponentRegistry,
-    EnvironmentFactory,
-    RoutingToolExecutor,
-    ToolExecutorFactory,
-    ToolRegistration,
-)
-from alphaapollo.common.environment.identifiers import (
-    EnvironmentRunKey,
-    make_environment_run_id,
-)
 from alphaapollo.common.environment.session import EnvironmentSession
 from alphaapollo.common.environment.state import (
     EnvironmentLifecycleError,
@@ -56,9 +38,7 @@ from alphaapollo.common.environment.state import (
     EnvironmentState,
 )
 from alphaapollo.common.environment.tool_bridge import (
-    CanonicalToolBridge,
     FakeToolBridge,
-    ToolAcquisitionError,
     ToolBridge,
     ToolBridgeResult,
     ToolExecutionError,
@@ -75,50 +55,36 @@ from alphaapollo.common.environment.workspace import WorkspaceLease, WorkspacePr
 __all__ = [
     "ActType",
     "AgentEnvironment",
-    "CanonicalToolBridge",
     "Cleanup",
     "Env",
     "EnvironmentCapture",
     "EnvironmentCaptureKind",
     "EnvironmentCaptureRecord",
-    "EnvironmentComponentRegistry",
-    "EnvironmentConfig",
-    "EnvironmentConfigError",
     "EnvironmentEventKind",
     "EnvironmentEventSink",
-    "EnvironmentFactory",
     "EnvironmentLifecycleError",
     "EnvironmentObservation",
     "EnvironmentReplayStep",
-    "EnvironmentRunKey",
     "EnvironmentSession",
     "EnvironmentState",
     "EnvironmentTrajectoryError",
     "EnvironmentTrajectoryReader",
     "EnvironmentTrajectoryView",
-    "EnvironmentToolConfig",
     "EnvStepOutput",
     "FakeToolBridge",
     "NullEnvironmentEventSink",
     "ObsType",
     "RecordedEnvironmentEvent",
     "RecordingEnvironmentEventSink",
-    "RoutingToolExecutor",
-    "SandboxSelection",
     "SensitiveEnvironmentInputError",
     "ToolBridge",
     "ToolBridgeResult",
-    "ToolAcquisitionError",
     "ToolExecutionError",
-    "ToolExecutorFactory",
-    "ToolRegistration",
     "TrajectoryCaptureReader",
     "TrajectoryCaptureStore",
     "TrajectoryEnvironmentEventSink",
     "WorkspaceLease",
     "WorkspaceProvider",
     "ensure_safe_environment_input",
-    "load_environment_config",
-    "make_environment_run_id",
     "sanitize_capture_value",
 ]
