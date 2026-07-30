@@ -38,8 +38,18 @@ from alphaapollo.common.trajectory import TrajectoryStore
 class FakeAgentRuntime:
     def respond(self, observation: str) -> str:
         if "<tool_response>" not in observation:
-            return "<python_code>print(204)</python_code>"
-        return "The answer is 204."
+            return (
+                "I need an exact numeric result, so I will use Python to avoid "
+                "an arithmetic slip.\n"
+                "<python_code>\n"
+                "result = 204\n"
+                "print(result)\n"
+                "</python_code>"
+            )
+        return (
+            "The environment returned 204 with a successful exit code. "
+            "That confirms the computation, so the final answer is 204."
+        )
 
 
 class FakePythonExecutor:
@@ -84,6 +94,10 @@ def run(output_dir: Path) -> tuple[Path, Path]:
                 "workflow": "vanilla",
                 "model": "fake-agent-runtime",
                 "config_version": 1,
+                "system_prompt": (
+                    "Provide a concise visible rationale, use tools when useful, "
+                    "then state the final answer."
+                ),
             },
         )
         tool_step = env.step(runtime.respond(initial))

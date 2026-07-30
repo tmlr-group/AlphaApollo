@@ -339,6 +339,9 @@ def test_raw_provider_response_and_usage_are_preserved(tmp_path: Path) -> None:
             {
                 "message": {
                     "content": "FINAL-204",
+                    "reasoning_content": (
+                        "The tool result verifies the arithmetic, so I can finalize."
+                    ),
                     "tool_calls": [],
                 }
             }
@@ -357,6 +360,9 @@ def test_raw_provider_response_and_usage_are_preserved(tmp_path: Path) -> None:
         "role": "assistant",
         "provider_response": raw_response,
     }
+    assert model_output["provider_response"]["choices"][0]["message"][
+        "reasoning_content"
+    ] == "The tool result verifies the arithmetic, so I can finalize."
     assert view.records_of(EnvironmentCaptureKind.FINAL_OUTPUT)[0].content[
         "content"
     ] == "FINAL-204"
