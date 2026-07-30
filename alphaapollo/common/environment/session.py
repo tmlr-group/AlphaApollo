@@ -38,6 +38,7 @@ class EnvironmentSession:
     session_id: str
     actor: str
     branch_id: str = "main"
+    round_index: int = 0
     workspace_snapshot_ref: str | None = None
     state: EnvironmentState = EnvironmentState.CREATED
     step_index: int = 0
@@ -47,6 +48,12 @@ class EnvironmentSession:
     cleanup_errors: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if (
+            isinstance(self.round_index, bool)
+            or not isinstance(self.round_index, int)
+            or self.round_index < 0
+        ):
+            raise ValueError("round_index must be a non-negative integer")
         # Reuse the canonical execution validation rather than maintaining a
         # second set of rules for session, branch, actor, and workspace values.
         self.execution_context()
@@ -108,6 +115,7 @@ class EnvironmentSession:
             "session_id": self.session_id,
             "actor": self.actor,
             "branch_id": self.branch_id,
+            "round_index": self.round_index,
             "workspace_snapshot_ref": self.workspace_snapshot_ref,
             "state": self.state.value,
             "step_index": self.step_index,

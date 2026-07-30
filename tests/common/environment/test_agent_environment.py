@@ -82,6 +82,7 @@ def test_fake_agent_runtime_can_continue_after_tool_and_finish() -> None:
         EnvironmentEventKind.INITIALIZED,
         EnvironmentEventKind.ACTION_RECEIVED,
         EnvironmentEventKind.TOOL_REQUESTED,
+        EnvironmentEventKind.EXECUTION_ATTEMPTED,
         EnvironmentEventKind.EXECUTION_COMPLETED,
         EnvironmentEventKind.OBSERVATION_EMITTED,
         EnvironmentEventKind.ACTION_RECEIVED,

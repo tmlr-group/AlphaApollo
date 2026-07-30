@@ -17,12 +17,19 @@
 from alphaapollo.common.environment.agent_environment import AgentEnvironment, Cleanup
 from alphaapollo.common.environment.base import ActType, Env, EnvStepOutput, ObsType
 from alphaapollo.common.environment.events import (
+    EnvironmentCapture,
+    EnvironmentCaptureKind,
     EnvironmentEventKind,
     EnvironmentEventSink,
     NullEnvironmentEventSink,
     RecordedEnvironmentEvent,
     RecordingEnvironmentEventSink,
+    SensitiveEnvironmentInputError,
+    TrajectoryCaptureReader,
+    TrajectoryCaptureStore,
     TrajectoryEnvironmentEventSink,
+    ensure_safe_environment_input,
+    sanitize_capture_value,
 )
 from alphaapollo.common.environment.session import EnvironmentSession
 from alphaapollo.common.environment.state import (
@@ -37,6 +44,13 @@ from alphaapollo.common.environment.tool_bridge import (
     ToolBridgeResult,
     ToolExecutionError,
 )
+from alphaapollo.common.environment.trajectory import (
+    EnvironmentCaptureRecord,
+    EnvironmentReplayStep,
+    EnvironmentTrajectoryError,
+    EnvironmentTrajectoryReader,
+    EnvironmentTrajectoryView,
+)
 
 __all__ = [
     "ActType",
@@ -44,20 +58,32 @@ __all__ = [
     "CanonicalToolBridge",
     "Cleanup",
     "Env",
+    "EnvironmentCapture",
+    "EnvironmentCaptureKind",
+    "EnvironmentCaptureRecord",
     "EnvironmentEventKind",
     "EnvironmentEventSink",
     "EnvironmentLifecycleError",
     "EnvironmentObservation",
+    "EnvironmentReplayStep",
     "EnvironmentSession",
     "EnvironmentState",
+    "EnvironmentTrajectoryError",
+    "EnvironmentTrajectoryReader",
+    "EnvironmentTrajectoryView",
     "EnvStepOutput",
     "FakeToolBridge",
     "NullEnvironmentEventSink",
     "ObsType",
     "RecordedEnvironmentEvent",
     "RecordingEnvironmentEventSink",
+    "SensitiveEnvironmentInputError",
     "ToolBridge",
     "ToolBridgeResult",
     "ToolExecutionError",
+    "TrajectoryCaptureReader",
+    "TrajectoryCaptureStore",
     "TrajectoryEnvironmentEventSink",
+    "ensure_safe_environment_input",
+    "sanitize_capture_value",
 ]

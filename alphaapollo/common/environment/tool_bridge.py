@@ -87,12 +87,12 @@ class ToolBridgeResult:
     def is_tool_call(self) -> bool:
         return self.request is not None or self.error is not None
 
-    def observation_text(self) -> str:
-        """Encode one runtime-facing v2-compatible tool response."""
+    def observation_payload(self) -> dict[str, Any]:
+        """Return one JSON-compatible runtime-facing tool result."""
         if not self.is_tool_call:
             raise ValueError("ordinary model output has no tool observation")
         if self.response is not None:
-            payload = {
+            return {
                 "ok": self.response.exit_code == 0,
                 "call_id": self.response.call_id,
                 "tool_id": self.response.tool_id,
@@ -105,7 +105,7 @@ class ToolBridgeResult:
             }
         else:
             assert self.error is not None
-            payload = {
+            return {
                 "ok": False,
                 "call_id": getattr(self.error, "call_id", None)
                 or (self.request.call_id if self.request else None),
@@ -118,7 +118,14 @@ class ToolBridgeResult:
                     "attempted": self.attempted,
                 },
             }
+
+    @staticmethod
+    def format_observation(payload: dict[str, Any]) -> str:
+        """Encode a governed payload with the v2-compatible response tags."""
         return f"<tool_response>\n{json.dumps(payload, sort_keys=True)}\n</tool_response>"
+
+    def observation_text(self) -> str:
+        return self.format_observation(self.observation_payload())
 
 
 @runtime_checkable

@@ -22,9 +22,13 @@ from typing import Any
 
 from alphaapollo.common.environment.base import Env, EnvStepOutput
 from alphaapollo.common.environment.events import (
+    EnvironmentCapture,
+    EnvironmentCaptureKind,
     EnvironmentEventKind,
     EnvironmentEventSink,
     NullEnvironmentEventSink,
+    ensure_safe_environment_input,
+    sanitize_capture_value,
 )
 from alphaapollo.common.environment.session import EnvironmentSession
 from alphaapollo.common.environment.state import (
@@ -99,8 +103,10 @@ class AgentEnvironment(Env[str, Any]):
         session_id: str,
         actor: str,
         branch_id: str = "main",
+        round_index: int = 0,
         initial_observation: str = "",
         workspace_snapshot_ref: str | None = None,
+        episode_context: dict[str, Any] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         if self._session is not None or self._closed_without_session:
             raise EnvironmentLifecycleError(
@@ -108,10 +114,28 @@ class AgentEnvironment(Env[str, Any]):
             )
         if not isinstance(initial_observation, str):
             raise TypeError("initial_observation must be a string")
+        if episode_context is not None and not isinstance(episode_context, dict):
+            raise TypeError("episode_context must be a dict when provided")
+        input_content = {
+            "role": "environment",
+            "content": initial_observation,
+            "episode_context": episode_context or {},
+        }
+        ensure_safe_environment_input(
+            {
+                "model_input": input_content,
+                "workspace_snapshot_ref": workspace_snapshot_ref,
+            }
+        )
+        initial_capture = EnvironmentCapture(
+            kind=EnvironmentCaptureKind.MODEL_INPUT,
+            content=input_content,
+        )
         session = EnvironmentSession(
             session_id=session_id,
             actor=actor,
             branch_id=branch_id,
+            round_index=round_index,
             workspace_snapshot_ref=workspace_snapshot_ref,
         )
         session.activate()
@@ -122,15 +146,21 @@ class AgentEnvironment(Env[str, Any]):
                 "has_initial_observation": bool(initial_observation),
                 "workspace_snapshot_ref": workspace_snapshot_ref,
             },
+            capture=initial_capture,
         )
         return initial_observation, {"session": session.snapshot()}
 
     def step(self, action: Any) -> EnvStepOutput:
         session = self._require_session()
         session.require_active()
+        session.advance()
         self._emit(
             EnvironmentEventKind.ACTION_RECEIVED,
             {"action_type": type(action).__name__},
+            capture=EnvironmentCapture(
+                kind=EnvironmentCaptureKind.MODEL_OUTPUT,
+                content=_capture_model_action(action),
+            ),
         )
         try:
             result = self._tool_bridge.dispatch(
@@ -146,7 +176,6 @@ class AgentEnvironment(Env[str, Any]):
                 )
             )
 
-        session.advance()
         if not result.is_tool_call:
             observation = EnvironmentObservation(
                 kind="model_output",
@@ -157,6 +186,13 @@ class AgentEnvironment(Env[str, Any]):
             self._emit(
                 EnvironmentEventKind.TERMINATED,
                 {"reason": session.termination_reason},
+                capture=EnvironmentCapture(
+                    kind=EnvironmentCaptureKind.FINAL_OUTPUT,
+                    content={
+                        "role": "assistant",
+                        "content": observation.content,
+                    },
+                ),
             )
             return self._output(observation, done=True)
 
@@ -216,8 +252,14 @@ class AgentEnvironment(Env[str, Any]):
             )
         return self._session
 
-    def _emit(self, kind: EnvironmentEventKind, payload: dict[str, Any]) -> None:
-        self._events.emit(kind, self._require_session(), payload)
+    def _emit(
+        self,
+        kind: EnvironmentEventKind,
+        payload: dict[str, Any],
+        *,
+        capture: EnvironmentCapture | None = None,
+    ) -> None:
+        self._events.emit(kind, self._require_session(), payload, capture)
 
     def _emit_tool_result(self, result: ToolBridgeResult) -> None:
         session = self._require_session()
@@ -229,6 +271,15 @@ class AgentEnvironment(Env[str, Any]):
                     "tool_id": result.request.tool_id,
                     "source": result.request.source,
                 },
+                capture=EnvironmentCapture(
+                    kind=EnvironmentCaptureKind.TOOL_REQUEST,
+                    content={
+                        "call_id": result.request.call_id,
+                        "tool_id": result.request.tool_id,
+                        "arguments": result.request.arguments,
+                        "source": result.request.source,
+                    },
+                ),
             )
         if isinstance(result.error, ToolError):
             self._emit(
@@ -240,6 +291,17 @@ class AgentEnvironment(Env[str, Any]):
                     "code": result.error.code,
                     "attempted": False,
                 },
+                capture=EnvironmentCapture(
+                    kind=EnvironmentCaptureKind.TOOL_ERROR,
+                    content={
+                        "call_id": result.error.call_id,
+                        "tool_id": result.error.tool_id,
+                        "stage": result.error.stage,
+                        "code": result.error.code,
+                        "message": result.error.message,
+                        "attempted": False,
+                    },
+                ),
             )
             return
         ok = result.response is not None and result.response.exit_code == 0
@@ -254,11 +316,59 @@ class AgentEnvironment(Env[str, Any]):
         elif isinstance(result.error, ToolExecutionError):
             payload["stage"] = result.error.stage
             payload["code"] = result.error.code
-        self._events.emit(EnvironmentEventKind.EXECUTION_COMPLETED, session, payload)
+        if result.attempted:
+            self._events.emit(
+                EnvironmentEventKind.EXECUTION_ATTEMPTED,
+                session,
+                {
+                    "call_id": result.request.call_id if result.request else None,
+                    "tool_id": result.request.tool_id if result.request else None,
+                    "attempted": True,
+                },
+            )
+        capture_kind = (
+            EnvironmentCaptureKind.TOOL_RESPONSE
+            if result.response is not None
+            else EnvironmentCaptureKind.TOOL_ERROR
+        )
+        if result.response is not None:
+            capture_content: dict[str, Any] = {
+                "call_id": result.response.call_id,
+                "tool_id": result.response.tool_id,
+                "stdout": result.response.stdout,
+                "stderr": result.response.stderr,
+                "exit_code": result.response.exit_code,
+                "artifacts": [
+                    ref.model_dump(mode="json") for ref in result.response.artifacts
+                ],
+                "attempted": True,
+            }
+        else:
+            assert isinstance(result.error, ToolExecutionError)
+            capture_content = {
+                "call_id": result.request.call_id if result.request else None,
+                "tool_id": result.request.tool_id if result.request else None,
+                "stage": result.error.stage,
+                "code": result.error.code,
+                "message": result.error.message,
+                "attempted": result.attempted,
+            }
+        self._events.emit(
+            EnvironmentEventKind.EXECUTION_COMPLETED,
+            session,
+            payload,
+            EnvironmentCapture(
+                kind=capture_kind,
+                content=capture_content,
+                artifact_refs=(
+                    result.response.artifacts
+                    if result.response is not None
+                    else ()
+                ),
+            ),
+        )
 
     def _emit_observation(self, observation: EnvironmentObservation) -> None:
-        # The durable event records shape and outcome, not stdout/model text. Full
-        # content belongs in an explicitly governed artifact capture layer.
         self._emit(
             EnvironmentEventKind.OBSERVATION_EMITTED,
             {
@@ -269,7 +379,13 @@ class AgentEnvironment(Env[str, Any]):
                 "exit_code": observation.exit_code,
                 "error_stage": observation.error_stage,
                 "error_code": observation.error_code,
+                "contamination_flags": list(observation.contamination_flags),
             },
+            capture=EnvironmentCapture(
+                kind=EnvironmentCaptureKind.ENVIRONMENT_OBSERVATION,
+                content=observation.to_dict(),
+                contamination_flags=observation.contamination_flags,
+            ),
         )
 
     def _tool_observation(self, result: ToolBridgeResult) -> EnvironmentObservation:
@@ -284,19 +400,27 @@ class AgentEnvironment(Env[str, Any]):
         if result.response is not None and result.response.exit_code != 0:
             error_stage = "execute"
             error_code = "nonzero_exit"
+        sanitized_payload, contamination_flags, _ = sanitize_capture_value(
+            result.observation_payload()
+        )
+        if not isinstance(sanitized_payload, dict):
+            raise TypeError("sanitized tool observation payload must remain an object")
+        if contamination_flags:
+            sanitized_payload["contamination_flags"] = list(contamination_flags)
         return EnvironmentObservation(
             kind=(
                 "tool_response"
                 if result.response is not None and result.response.exit_code == 0
                 else "tool_error"
             ),
-            content=result.observation_text(),
+            content=ToolBridgeResult.format_observation(sanitized_payload),
             call_id=call_id,
             tool_id=tool_id,
             attempted=result.attempted,
             exit_code=result.response.exit_code if result.response else None,
             error_stage=error_stage,
             error_code=error_code,
+            contamination_flags=contamination_flags,
         )
 
     def _internal_failure(self, exc: Exception) -> EnvStepOutput:
@@ -339,6 +463,26 @@ class AgentEnvironment(Env[str, Any]):
                 "session": self._require_session().snapshot(),
             },
         }
+
+
+def _capture_model_action(action: Any) -> dict[str, Any]:
+    if isinstance(action, str):
+        return {"role": "assistant", "content": action}
+    if isinstance(action, dict):
+        return {"role": "assistant", "provider_response": action}
+    model_dump = getattr(action, "model_dump", None)
+    if callable(model_dump):
+        try:
+            dumped = model_dump()
+        except (TypeError, ValueError):
+            dumped = None
+        if isinstance(dumped, dict):
+            return {"role": "assistant", "provider_response": dumped}
+    return {
+        "role": "assistant",
+        "capture_omitted": "unsupported_action_type",
+        "action_type": type(action).__name__,
+    }
 
 
 __all__ = ["AgentEnvironment", "Cleanup"]

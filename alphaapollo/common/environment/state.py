@@ -47,9 +47,12 @@ class EnvironmentObservation:
     exit_code: int | None = None
     error_stage: str | None = None
     error_code: str | None = None
+    contamination_flags: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        value = asdict(self)
+        value["contamination_flags"] = list(self.contamination_flags)
+        return value
 
 
 __all__ = [

@@ -1,0 +1,116 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Generate an inspectable full-content Environment trajectory with fakes."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from alphaapollo.common.environment import (
+    AgentEnvironment,
+    CanonicalToolBridge,
+    EnvironmentTrajectoryReader,
+    TrajectoryEnvironmentEventSink,
+)
+from alphaapollo.common.execution import (
+    ArtifactStore,
+    ExecutionContext,
+    ToolRequest,
+    ToolResponse,
+)
+from alphaapollo.common.trajectory import TrajectoryStore
+
+
+class FakeAgentRuntime:
+    def respond(self, observation: str) -> str:
+        if "<tool_response>" not in observation:
+            return "<python_code>print(204)</python_code>"
+        return "The answer is 204."
+
+
+class FakePythonExecutor:
+    def execute(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+    ) -> ToolResponse:
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout="204\n",
+        )
+
+
+def run(output_dir: Path) -> tuple[Path, Path]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    events_path = output_dir / "events.jsonl"
+    resolved_path = output_dir / "resolved_trajectory.json"
+    if events_path.exists() or resolved_path.exists():
+        raise FileExistsError(
+            f"refusing to overwrite an existing smoke trajectory in {output_dir}"
+        )
+
+    store = TrajectoryStore(
+        jsonl_path=events_path,
+        artifacts=ArtifactStore(output_dir / "artifacts"),
+    )
+    try:
+        runtime = FakeAgentRuntime()
+        env = AgentEnvironment(
+            tool_bridge=CanonicalToolBridge(FakePythonExecutor()),
+            event_sink=TrajectoryEnvironmentEventSink(store),
+            max_steps=3,
+        )
+        initial, _ = env.init(
+            session_id="environment-trajectory-smoke",
+            actor="solver",
+            branch_id="solver",
+            initial_observation="Compute the requested value.",
+            episode_context={
+                "workflow": "vanilla",
+                "model": "fake-agent-runtime",
+                "config_version": 1,
+            },
+        )
+        tool_step = env.step(runtime.respond(initial))
+        final_step = env.step(runtime.respond(tool_step["observations"]))
+        assert final_step["done"] is True
+        env.close()
+
+        view = EnvironmentTrajectoryReader(store).read_session(
+            "environment-trajectory-smoke"
+        )
+        resolved_path.write_text(
+            json.dumps(view.export_json(), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    finally:
+        store.close()
+    return events_path, resolved_path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output-dir", type=Path, required=True)
+    args = parser.parse_args()
+    events_path, resolved_path = run(args.output_dir)
+    print(f"events={events_path}")
+    print(f"resolved={resolved_path}")
+
+
+if __name__ == "__main__":
+    main()
