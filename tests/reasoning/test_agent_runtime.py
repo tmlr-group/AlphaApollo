@@ -1,0 +1,144 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""AlphaApolloAgentRuntime: the model<->Environment agent loop."""
+
+from __future__ import annotations
+
+import pytest
+
+from alphaapollo.common.execution.protocols import ExecutionContext
+from alphaapollo.reasoning.runtimes import (
+    AgentTask,
+    AlphaApolloAgentRuntime,
+    PythonToolEnvironment,
+    TextEnvironment,
+)
+from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
+
+
+def _task() -> AgentTask:
+    return AgentTask(system="be brief", prompt="what is 2+2?")
+
+
+def test_no_tool_env_is_single_turn() -> None:
+    runtime = AlphaApolloAgentRuntime(
+        ScriptedBackend("the answer is \\boxed{4}"),
+        model="local",
+        env_factory=TextEnvironment,
+        max_turns=6,
+    )
+    result = runtime.run(_task())
+    assert result.termination_reason == "final"
+    assert len(result.turns) == 1
+    assert result.tool_calls == 0
+    assert "\\boxed{4}" in result.final_text
+    assert result.usage.total_tokens > 0
+
+
+def test_python_code_env_runs_tool_then_finalizes() -> None:
+    turns = iter(
+        [
+            "let me compute\n<python_code>print(2+2)</python_code>",
+            "so the answer is \\boxed{4}",
+        ]
+    )
+
+    def env_factory() -> PythonToolEnvironment:
+        return PythonToolEnvironment(
+            FakeToolExecutor(),
+            ExecutionContext(session_id="s1", actor="solver"),
+            max_tool_calls=4,
+        )
+
+    runtime = AlphaApolloAgentRuntime(
+        ScriptedBackend(lambda _messages: next(turns)),
+        model="local",
+        env_factory=env_factory,
+        max_turns=6,
+    )
+    result = runtime.run(_task())
+
+    assert result.termination_reason == "final"
+    assert len(result.turns) == 2
+    assert result.tool_calls == 1
+    assert result.tool_failures == 0
+    # The tool round-trip is recorded on the first turn.
+    assert result.turns[0].tool is not None
+    assert result.turns[0].tool.request["source"] == "python_code"
+    # The second turn's input carries the tool observation fed back to the model.
+    second_input = "".join(m["content"] for m in result.turns[1].model_input)
+    assert "<tool_response>" in second_input
+
+
+def test_malformed_tool_call_is_recorded_as_failure() -> None:
+    turns = iter(
+        [
+            "<python_code>print(1)</python_code><python_code>print(2)</python_code>",
+            "done \\boxed{0}",
+        ]
+    )
+
+    def env_factory() -> PythonToolEnvironment:
+        return PythonToolEnvironment(
+            FakeToolExecutor(), ExecutionContext(session_id="s1", actor="solver")
+        )
+
+    runtime = AlphaApolloAgentRuntime(
+        ScriptedBackend(lambda _m: next(turns)),
+        model="local",
+        env_factory=env_factory,
+        max_turns=6,
+    )
+    result = runtime.run(_task())
+    assert result.tool_failures == 1
+    assert result.turns[0].tool is not None
+    assert result.turns[0].tool.ok is False
+
+
+def test_max_turns_terminates_without_final() -> None:
+    # A model that never stops emitting tool calls still terminates on the budget.
+    def env_factory() -> PythonToolEnvironment:
+        return PythonToolEnvironment(
+            FakeToolExecutor(),
+            ExecutionContext(session_id="s1", actor="solver"),
+            max_tool_calls=99,
+        )
+
+    runtime = AlphaApolloAgentRuntime(
+        ScriptedBackend("<python_code>print(1)</python_code>"),
+        model="local",
+        env_factory=env_factory,
+        max_turns=3,
+    )
+    result = runtime.run(_task())
+    assert result.termination_reason == "max_turns"
+    assert len(result.turns) == 3
+
+
+def test_env_is_closed_even_on_backend_error() -> None:
+    closed = {"value": False}
+
+    class TrackingEnv(TextEnvironment):
+        def close(self) -> None:
+            closed["value"] = True
+
+    class Boom:
+        def generate(self, request):  # noqa: ANN001
+            raise RuntimeError("backend down")
+
+    runtime = AlphaApolloAgentRuntime(Boom(), model="local", env_factory=TrackingEnv)
+    with pytest.raises(RuntimeError, match="backend down"):
+        runtime.run(_task())
+    assert closed["value"] is True

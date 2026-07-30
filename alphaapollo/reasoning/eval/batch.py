@@ -1,0 +1,237 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Resumable AIME batch runner for the VanillaWorkflow two-condition experiment.
+
+The matrix is ``problems x conditions x k`` independent VanillaWorkflow runs
+(30 x 2 x 32 = 1,920 for the full AIME slice). Each run:
+
+* builds a GT-free ``ProblemView`` (gold never enters the workflow);
+* runs VanillaWorkflow to a final answer;
+* scores that answer against gold **out of band** with ``check_aime_answer``;
+* persists a per-run ``result.json`` next to its trajectory.
+
+Resume is per-run: a run whose ``result.json`` already exists and parses is
+skipped, so an interrupted 1,920-run experiment never restarts completed work.
+``k=32`` is a *sampling* parameter (32 independent runs of the same vanilla
+workflow), not a Best-of-32 workflow. Correctness is scored here, never inside the
+workflow.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+from alphaapollo.reasoning.eval.aime import AimeProblem, check_aime_answer, load_aime2024
+from alphaapollo.reasoning.session import build_store
+from alphaapollo.reasoning.workflows.build import ToolExecutorFactory, build_vanilla_workflow
+from alphaapollo.reasoning.workflows.config import WorkflowConfig
+from alphaapollo.schema import Domain, ProblemView
+
+__all__ = ["RunRecord", "run_batch"]
+
+ProgressFn = Callable[["RunRecord"], None]
+
+
+@dataclass(frozen=True, slots=True)
+class RunRecord:
+    """One completed (or resumed) run's eval-side row."""
+
+    problem_id: str
+    problem_index: int
+    condition: str
+    seed: int
+    final_answer: str | None
+    correct: bool | None
+    verdict: str
+    rounds: int
+    termination_reason: str
+    solver_tool_calls: int
+    verifier_tool_calls: int
+    solver_tool_failures: int
+    verifier_tool_failures: int
+    prompt_tokens: int
+    completion_tokens: int
+    wall_seconds: float
+    trajectory_location: str
+    resumed: bool
+
+    def to_json(self) -> dict:
+        data = {k: getattr(self, k) for k in self.__slots__ if k != "resumed"}
+        return data
+
+
+def run_batch(
+    config: WorkflowConfig,
+    *,
+    workdir: str | Path,
+    problems: list[AimeProblem] | None = None,
+    tool_executor_factory: ToolExecutorFactory | None = None,
+    resume: bool = True,
+    progress: ProgressFn | None = None,
+) -> list[RunRecord]:
+    """Run the full ``problems x conditions x k`` matrix, resumably.
+
+    Returns one :class:`RunRecord` per cell (including resumed cells). Aggregate
+    the records with :func:`alphaapollo.reasoning.eval.report.build_report`.
+    """
+
+    tasks = problems if problems is not None else load_aime2024()
+    if config.evaluation.limit is not None:
+        tasks = tasks[: config.evaluation.limit]
+
+    root = Path(workdir)
+    root.mkdir(parents=True, exist_ok=True)
+
+    cells = [
+        _Cell(
+            problem=task,
+            problem_index=index,
+            condition=condition,
+            seed=config.evaluation.seed_base + sample,
+        )
+        for index, task in enumerate(tasks)
+        for condition in config.evaluation.conditions
+        for sample in range(config.evaluation.k)
+    ]
+
+    def execute(cell: _Cell) -> RunRecord:
+        record = _run_cell(
+            config,
+            cell,
+            root=root,
+            tool_executor_factory=tool_executor_factory,
+            resume=resume,
+        )
+        if progress is not None:
+            progress(record)
+        return record
+
+    workers = min(config.evaluation.concurrency, len(cells)) or 1
+    if workers == 1:
+        return [execute(cell) for cell in cells]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(execute, cells))
+
+
+@dataclass(frozen=True, slots=True)
+class _Cell:
+    problem: AimeProblem
+    problem_index: int
+    condition: str
+    seed: int
+
+
+def _run_cell(
+    config: WorkflowConfig,
+    cell: _Cell,
+    *,
+    root: Path,
+    tool_executor_factory: ToolExecutorFactory | None,
+    resume: bool,
+) -> RunRecord:
+    run_dir = root / cell.condition / f"p{cell.problem_index:04d}" / f"sample-{cell.seed:03d}"
+    result_path = run_dir / "result.json"
+
+    if resume and result_path.exists():
+        cached = _load_record(result_path, cell)
+        if cached is not None:
+            return cached
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    # Session/store identity is derived from the run index, never the external
+    # problem id, so a hostile or duplicate id cannot escape workdir or collide.
+    session_id = f"p{cell.problem_index:04d}-{cell.condition}-s{cell.seed:03d}"
+    store = build_store(run_dir / "traj.jsonl", run_dir / "artifacts")
+    start = time.perf_counter()
+    try:
+        workflow = build_vanilla_workflow(
+            config,
+            condition=cell.condition,
+            session_id=session_id,
+            store=store,
+            seed=cell.seed,
+            tool_executor_factory=tool_executor_factory,
+        )
+        # GT isolation: build the view from the statement only; gold stays here,
+        # out of the workflow, and is applied to the answer after the run.
+        view = ProblemView(statement=cell.problem.problem, domain=Domain.MATH)
+        result = workflow.run(view)
+    finally:
+        store.close()
+    wall = time.perf_counter() - start
+
+    correct = check_aime_answer(result.final_answer, cell.problem.gold_answer)
+    record = RunRecord(
+        problem_id=cell.problem.id,
+        problem_index=cell.problem_index,
+        condition=cell.condition,
+        seed=cell.seed,
+        final_answer=result.final_answer,
+        correct=correct,
+        verdict=result.verdict,
+        rounds=result.rounds,
+        termination_reason=result.termination_reason,
+        solver_tool_calls=result.solver_tool_calls,
+        verifier_tool_calls=result.verifier_tool_calls,
+        solver_tool_failures=result.solver_tool_failures,
+        verifier_tool_failures=result.verifier_tool_failures,
+        prompt_tokens=result.usage.prompt_tokens,
+        completion_tokens=result.usage.completion_tokens,
+        wall_seconds=wall,
+        trajectory_location=result.trajectory_location,
+        resumed=False,
+    )
+    payload = {
+        **record.to_json(),
+        "gold_answer": cell.problem.gold_answer,  # eval-side bookkeeping, out of loop
+        "config_digest": result.config_digest,
+    }
+    result_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return record
+
+
+def _load_record(path: Path, cell: _Cell) -> RunRecord | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    try:
+        return RunRecord(
+            problem_id=data["problem_id"],
+            problem_index=data["problem_index"],
+            condition=data["condition"],
+            seed=data["seed"],
+            final_answer=data["final_answer"],
+            correct=data["correct"],
+            verdict=data["verdict"],
+            rounds=data["rounds"],
+            termination_reason=data["termination_reason"],
+            solver_tool_calls=data["solver_tool_calls"],
+            verifier_tool_calls=data["verifier_tool_calls"],
+            solver_tool_failures=data["solver_tool_failures"],
+            verifier_tool_failures=data["verifier_tool_failures"],
+            prompt_tokens=data["prompt_tokens"],
+            completion_tokens=data["completion_tokens"],
+            wall_seconds=data["wall_seconds"],
+            trajectory_location=data["trajectory_location"],
+            resumed=True,
+        )
+    except KeyError:
+        return None

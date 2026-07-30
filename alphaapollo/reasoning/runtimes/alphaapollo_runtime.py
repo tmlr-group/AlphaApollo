@@ -1,0 +1,189 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""AlphaApolloAgentRuntime: the AlphaApollo-managed agent loop.
+
+This is the concrete :class:`AgentRuntime` for AlphaApollo-native agents. It runs
+a role's model back and forth through an :class:`Env` until the role produces a
+final answer, capturing every turn (full model input/output and any tool
+round-trip) for the trajectory.
+
+The loop is deliberately thin and owns no tool logic:
+
+1. build a fresh Environment for this invocation (Solver and Verifier get
+   separate Environments and workspace state);
+2. seed the transcript with the task's system + user prompt;
+3. each turn: generate, hand the raw model output to ``Env.step``, and read back
+   an observation. A tool call is parsed/executed *inside* the Env; the runtime
+   only sees the canonical request/response records it returns;
+4. stop when the Env reports ``done`` (the model answered) or the turn budget is
+   exhausted.
+
+A ``no_tool`` run uses a minimal text Environment whose ``step`` always reports
+``done`` on the first turn, so the same runtime yields a single-shot answer with
+no code changes -- the ``no_tool`` / ``python_code`` distinction is entirely the
+injected Environment's, per #154.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from alphaapollo.common.environment.base import Env
+from alphaapollo.common.generation import (
+    GenerationBackend,
+    GenerationRequest,
+    SamplingOptions,
+)
+from alphaapollo.reasoning.runtimes.agent_runtime import (
+    ENV_META_TOOL_ERROR,
+    ENV_META_TOOL_REQUEST,
+    ENV_META_TOOL_RESPONSE,
+    AgentResult,
+    AgentTask,
+    AgentTurn,
+    TokenUsage,
+    ToolExchange,
+)
+
+__all__ = ["AlphaApolloAgentRuntime"]
+
+EnvFactory = Callable[[], Env[Any, str]]
+
+
+class AlphaApolloAgentRuntime:
+    """Drive one role's model<->Environment loop to a final answer.
+
+    ``env_factory`` builds a fresh Environment per :meth:`run`, so repeated
+    invocations (and the Solver vs. Verifier roles) never share episode or
+    workspace state. ``seed`` is threaded to the backend via ``provider_options``
+    so the batch runner's fixed seed schedule is honored when the backend supports
+    it; backends that ignore it simply sample normally.
+    """
+
+    def __init__(
+        self,
+        backend: GenerationBackend,
+        *,
+        model: str,
+        env_factory: EnvFactory,
+        temperature: float = 0.6,
+        max_tokens: int = 4096,
+        max_turns: int = 6,
+        seed: int | None = None,
+    ) -> None:
+        if not model.strip():
+            raise ValueError("model must be non-empty")
+        if max_turns < 1:
+            raise ValueError("max_turns must be at least one")
+        self._backend = backend
+        self._model = model
+        self._env_factory = env_factory
+        self._sampling = SamplingOptions(temperature=float(temperature), max_tokens=int(max_tokens))
+        self._max_turns = int(max_turns)
+        self._seed = seed
+
+    def run(self, task: AgentTask) -> AgentResult:
+        env = self._env_factory()
+        turns: list[AgentTurn] = []
+        final_text = ""
+        reason = "max_turns"
+        try:
+            # The Env owns episode state; init returns the first observation, which
+            # the runtime does not need because the seed transcript is the task text.
+            env.init(task.system, task.prompt)
+            messages: list[dict[str, str]] = [
+                {"role": "system", "content": task.system},
+                {"role": "user", "content": task.prompt},
+            ]
+            for index in range(self._max_turns):
+                # Snapshot the exact input to this turn before mutating the transcript,
+                # so the recorded turn is independently replayable.
+                model_input = tuple({**message} for message in messages)
+                response = self._backend.generate(
+                    GenerationRequest(
+                        model=self._model,
+                        messages=messages,
+                        sampling=self._sampling,
+                        provider_options=self._provider_options(),
+                    )
+                )
+                output = response.first.content
+                usage = _usage_from(response.usage)
+
+                step = env.step(output)
+                metadata = step.get("metadata") or {}
+                exchange = _tool_exchange(metadata)
+                turns.append(
+                    AgentTurn(
+                        index=index,
+                        model_input=model_input,
+                        model_output=output,
+                        tool=exchange,
+                        usage=usage,
+                    )
+                )
+                final_text = output
+                if step.get("done"):
+                    reason = "final"
+                    break
+                # Not done: the Env asked for another turn (a tool ran). Feed the
+                # assistant output and the observation (tool response text) back.
+                messages.append({"role": "assistant", "content": output})
+                messages.append({"role": "user", "content": str(step.get("observations") or "")})
+        finally:
+            env.close()
+
+        aggregate = TokenUsage()
+        for turn in turns:
+            aggregate = aggregate + turn.usage
+        return AgentResult(
+            final_text=final_text,
+            turns=tuple(turns),
+            termination_reason=reason,
+            usage=aggregate,
+        )
+
+    def _provider_options(self) -> Mapping[str, Any]:
+        return {} if self._seed is None else {"seed": self._seed}
+
+
+def _tool_exchange(metadata: Mapping[str, Any]) -> ToolExchange | None:
+    request = metadata.get(ENV_META_TOOL_REQUEST)
+    if request is None:
+        return None
+    error = metadata.get(ENV_META_TOOL_ERROR)
+    response = metadata.get(ENV_META_TOOL_RESPONSE)
+    return ToolExchange(
+        request=request,
+        response=response,
+        ok=error is None,
+        error=None if error is None else str(error),
+    )
+
+
+def _usage_from(usage: Mapping[str, Any]) -> TokenUsage:
+    """Parse OpenAI-style usage; unknown/absent counts become zero."""
+
+    return TokenUsage(
+        prompt_tokens=_non_negative_int(usage.get("prompt_tokens")),
+        completion_tokens=_non_negative_int(usage.get("completion_tokens")),
+    )
+
+
+def _non_negative_int(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value

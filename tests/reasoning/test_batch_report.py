@@ -1,0 +1,137 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Resumable batch runner and the paired aggregation report."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from alphaapollo.reasoning.eval.aime import AimeProblem
+from alphaapollo.reasoning.eval.batch import RunRecord, run_batch
+from alphaapollo.reasoning.eval.report import build_report, mcnemar_exact_p
+from alphaapollo.reasoning.workflows.config import (
+    EvaluationConfig,
+    RoleConfig,
+    ToolConfig,
+    WorkflowConfig,
+)
+
+
+def _config(k: int, limit: int) -> WorkflowConfig:
+    return WorkflowConfig(
+        solver=RoleConfig(backend="fake"),
+        verifier=RoleConfig(backend="fake"),
+        tools=ToolConfig(solver=("python_code",), verifier=()),
+        evaluation=EvaluationConfig(
+            conditions=("no_tool", "python_code"), k=k, limit=limit, concurrency=1
+        ),
+        max_rounds=2,
+    )
+
+
+def _problems() -> list[AimeProblem]:
+    return [
+        AimeProblem(id="a", problem="1+1?", gold_answer="2", year="2024", url=""),
+        AimeProblem(id="b", problem="2+2?", gold_answer="4", year="2024", url=""),
+    ]
+
+
+def test_matrix_size_and_resume(tmp_path: Path) -> None:
+    config = _config(k=2, limit=2)
+    records = run_batch(config, workdir=tmp_path, problems=_problems())
+    assert len(records) == 2 * 2 * 2  # problems x conditions x k
+    assert all(not r.resumed for r in records)
+
+    again = run_batch(config, workdir=tmp_path, problems=_problems())
+    assert all(r.resumed for r in again)  # every cell reused from disk
+
+
+def test_no_resume_reruns(tmp_path: Path) -> None:
+    config = _config(k=1, limit=1)
+    run_batch(config, workdir=tmp_path, problems=_problems()[:1])
+    again = run_batch(config, workdir=tmp_path, problems=_problems()[:1], resume=False)
+    assert all(not r.resumed for r in again)
+
+
+def _rec(pid: str, condition: str, seed: int, correct: bool | None) -> RunRecord:
+    return RunRecord(
+        problem_id=pid,
+        problem_index=0,
+        condition=condition,
+        seed=seed,
+        final_answer="x",
+        correct=correct,
+        verdict="pass",
+        rounds=1,
+        termination_reason="verifier_pass",
+        solver_tool_calls=1 if condition == "python_code" else 0,
+        verifier_tool_calls=0,
+        solver_tool_failures=0,
+        verifier_tool_failures=0,
+        prompt_tokens=10,
+        completion_tokens=5,
+        wall_seconds=0.1,
+        trajectory_location="loc",
+        resumed=False,
+    )
+
+
+def test_report_pass_rates_and_paired_delta() -> None:
+    # problem "1": python correct on both seeds, no_tool wrong on both -> b=2.
+    # problem "2": both conditions correct on seed 0, both wrong on seed 1 -> concordant.
+    records = [
+        _rec("1", "python_code", 0, True),
+        _rec("1", "python_code", 1, True),
+        _rec("1", "no_tool", 0, False),
+        _rec("1", "no_tool", 1, False),
+        _rec("2", "python_code", 0, True),
+        _rec("2", "python_code", 1, False),
+        _rec("2", "no_tool", 0, True),
+        _rec("2", "no_tool", 1, False),
+    ]
+    report = build_report(records, model="fake", config_digest="d", seed_base=0, k=2)
+
+    py = report["conditions"]["python_code"]
+    no = report["conditions"]["no_tool"]
+    assert py["pass_at_1"] == pytest.approx(3 / 4)
+    assert no["pass_at_1"] == pytest.approx(1 / 4)
+    assert py["pass_at_k"] == pytest.approx(1.0)  # both problems solved at least once
+    assert no["pass_at_k"] == pytest.approx(0.5)  # only problem "2"
+
+    paired = report["paired"]
+    assert paired["mcnemar"]["b_python_only_correct"] == 2
+    assert paired["mcnemar"]["c_no_tool_only_correct"] == 0
+    assert paired["aggregate_pass_at_1_delta"] == pytest.approx(0.5)  # (+0.5 + +0.5)/2
+
+
+def test_unscoreable_not_counted_wrong() -> None:
+    records = [
+        _rec("1", "no_tool", 0, None),
+        _rec("1", "no_tool", 1, True),
+    ]
+    summary = build_report(records, model="fake", config_digest="d", seed_base=0, k=2)[
+        "conditions"
+    ]["no_tool"]
+    assert summary["n_unscoreable"] == 1
+    assert summary["pass_at_1"] == pytest.approx(1.0)  # 1 correct / 1 scoreable, None excluded
+
+
+def test_mcnemar_exact_values() -> None:
+    assert mcnemar_exact_p(0, 0) == 1.0
+    assert mcnemar_exact_p(3, 0) == pytest.approx(0.25)
+    assert mcnemar_exact_p(5, 0) == pytest.approx(0.0625)
+    assert mcnemar_exact_p(2, 2) == 1.0  # clamped
