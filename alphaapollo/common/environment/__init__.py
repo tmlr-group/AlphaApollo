@@ -12,8 +12,52 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Backend-neutral environment lifecycle contracts."""
+"""Backend-neutral environment lifecycle contracts and composition seams."""
 
+from alphaapollo.common.environment.agent_environment import AgentEnvironment, Cleanup
 from alphaapollo.common.environment.base import ActType, Env, EnvStepOutput, ObsType
+from alphaapollo.common.environment.events import (
+    EnvironmentEventKind,
+    EnvironmentEventSink,
+    NullEnvironmentEventSink,
+    RecordedEnvironmentEvent,
+    RecordingEnvironmentEventSink,
+    TrajectoryEnvironmentEventSink,
+)
+from alphaapollo.common.environment.session import EnvironmentSession
+from alphaapollo.common.environment.state import (
+    EnvironmentLifecycleError,
+    EnvironmentObservation,
+    EnvironmentState,
+)
+from alphaapollo.common.environment.tool_bridge import (
+    CanonicalToolBridge,
+    FakeToolBridge,
+    ToolBridge,
+    ToolBridgeResult,
+    ToolExecutionError,
+)
 
-__all__ = ["ActType", "Env", "EnvStepOutput", "ObsType"]
+__all__ = [
+    "ActType",
+    "AgentEnvironment",
+    "CanonicalToolBridge",
+    "Cleanup",
+    "Env",
+    "EnvironmentEventKind",
+    "EnvironmentEventSink",
+    "EnvironmentLifecycleError",
+    "EnvironmentObservation",
+    "EnvironmentSession",
+    "EnvironmentState",
+    "EnvStepOutput",
+    "FakeToolBridge",
+    "NullEnvironmentEventSink",
+    "ObsType",
+    "RecordedEnvironmentEvent",
+    "RecordingEnvironmentEventSink",
+    "ToolBridge",
+    "ToolBridgeResult",
+    "ToolExecutionError",
+    "TrajectoryEnvironmentEventSink",
+]
