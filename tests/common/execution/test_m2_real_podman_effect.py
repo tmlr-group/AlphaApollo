@@ -87,6 +87,10 @@ def test_real_rootless_podman_effect_sample() -> None:
         "workspace_root": "/workspace",
         "network": False,
         "effective_timeout_s": 30,
+        "session_id": "m2-effect-sample",
+        "branch_id": "main",
+        "actor": "solver",
+        "mode": "default",
     }
     assert result.cost.tool_calls == 1
     assert _apollo_containers() == containers_before

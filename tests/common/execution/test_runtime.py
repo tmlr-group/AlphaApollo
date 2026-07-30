@@ -93,6 +93,10 @@ def test_runtime_runs_bash_in_rootless_podman_and_canonicalizes_record() -> None
         "workspace_root": "/workspace",
         "network": False,
         "effective_timeout_s": 30,
+        "session_id": "session",
+        "branch_id": "main",
+        "actor": "solver",
+        "mode": "default",
     }
     assert result.cost.tool_calls == 1
     assert backend.commands == ["python -c 'print(23 * 17)'"]
@@ -224,6 +228,12 @@ def test_runtime_logs_safe_exception_types_without_leaking_messages(
             _context(),
             "catalog",
             "tool_not_implemented",
+        ),
+        (
+            ToolRequest(call_id="blank", tool_id="bash", arguments={"command": " \t"}),
+            _context(),
+            "catalog",
+            "invalid_arguments",
         ),
         (_bash_request(), _context(actor="guest"), "policy", "actor_forbidden"),
     ],

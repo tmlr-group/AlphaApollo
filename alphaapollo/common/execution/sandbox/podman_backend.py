@@ -202,17 +202,22 @@ class PodmanBackend:
                 cancellation=cancellation,
                 runner=self._runner,
             )
-        except PodmanCliError as exc:
+        except PodmanCliError:
+            logger.warning("Podman exec failed with PodmanCliError")
             return ToolCallRecord(
                 tool_id=self._tool_id,
-                stderr=f"podman exec failed: {exc}",
+                stderr="podman exec failed",
                 exit_code=-1,
             )
         except Exception as exc:  # noqa: BLE001 — never-crash execution boundary
-            logger.exception("unexpected Podman exec failure in %s", self._name)
+            logger.warning(
+                "unexpected Podman exec failure in %s with %s",
+                self._name,
+                type(exc).__name__,
+            )
             return ToolCallRecord(
                 tool_id=self._tool_id,
-                stderr=f"podman exec failed: {type(exc).__name__}: {exc}",
+                stderr="podman exec failed",
                 exit_code=-1,
             )
         stdout, stderr, artifacts, truncation, produced = _materialize_streams(
@@ -231,8 +236,13 @@ class PodmanBackend:
                         killed.stderr,
                     )
             except Exception as exc:  # noqa: BLE001 — preserve the timeout record
-                logger.exception("error killing timed-out Podman container %s", self._name)
-                stderr = f"{stderr}\nfailed to kill sandbox: {exc}"
+                logger.warning(
+                    "error killing timed-out Podman container %s with %s",
+                    self._name,
+                    type(exc).__name__,
+                )
+                message = "failed to kill sandbox"
+                stderr = f"{stderr}\n{message}" if stderr else message
             if result.timed_out:
                 status = f"command timed out after {self._profile.timeout_seconds}s"
                 exit_code = 124
@@ -283,6 +293,23 @@ class PodmanBackend:
         if self._released:
             return
         try:
+            # Podman 3.x waits roughly ten seconds when ``rm -f`` stops a running
+            # container. Killing first keeps per-invocation teardown fast; removal
+            # remains the authoritative, observable cleanup step.
+            try:
+                killed = podman_cli.kill_container(self._name, runner=self._runner)
+                if killed.exit_code != 0:
+                    logger.debug(
+                        "Podman container %s was already stopped before removal (exit=%s)",
+                        self._name,
+                        killed.exit_code,
+                    )
+            except Exception as exc:  # noqa: BLE001 — still attempt authoritative removal
+                logger.warning(
+                    "error stopping Podman container %s with %s",
+                    self._name,
+                    type(exc).__name__,
+                )
             result = podman_cli.remove_container(self._name, runner=self._runner)
             if result.exit_code != 0:
                 raise PodmanBackendError(
@@ -290,7 +317,11 @@ class PodmanBackend:
                     f"exit={result.exit_code} stderr={result.stderr!r}"
                 )
         except Exception as exc:  # noqa: BLE001 — teardown is best-effort
-            logger.warning("error releasing Podman container %s: %s", self._name, exc)
+            logger.warning(
+                "error releasing Podman container %s with %s",
+                self._name,
+                type(exc).__name__,
+            )
             raise
         self._released = True
 

@@ -73,6 +73,14 @@ class ExecutionRuntime:
                 code="tool_not_implemented",
                 message=f"tool {request.tool_id!r} has no M2 execution adapter",
             )
+        command = request.arguments["command"]
+        if not command.strip():
+            return _runtime_error(
+                request,
+                stage="catalog",
+                code="invalid_arguments",
+                message="bash command must be a non-empty string",
+            )
 
         requested_timeout = request.arguments.get("timeout")
         try:
@@ -130,7 +138,7 @@ class ExecutionRuntime:
                 cleanup_error = exc
 
         elapsed = time.perf_counter() - started_at
-        result = _canonical_record(record, request, applied_timeout, elapsed)
+        result = _canonical_record(record, request, context, applied_timeout, elapsed)
         if cleanup_error is not None:
             result = _with_cleanup_failure(result)
         return result
@@ -139,6 +147,7 @@ class ExecutionRuntime:
 def _canonical_record(
     record: ToolCallRecord,
     request: ToolRequest,
+    context: ExecutionContext,
     effective_timeout: float | None,
     elapsed: float,
 ) -> ToolCallRecord:
@@ -149,8 +158,14 @@ def _canonical_record(
             "workspace_root": _WORKSPACE_ROOT,
             "network": False,
             "effective_timeout_s": effective_timeout,
+            "session_id": context.session_id,
+            "branch_id": context.branch_id,
+            "actor": context.actor,
+            "mode": context.mode,
         }
     )
+    if context.workspace_snapshot_ref is not None:
+        sandbox["workspace_snapshot_ref"] = context.workspace_snapshot_ref
     cost = record.cost.model_copy(
         update={
             "tool_calls": max(1, record.cost.tool_calls),
