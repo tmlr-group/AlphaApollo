@@ -16,7 +16,9 @@
 
 from __future__ import annotations
 
+import copy
 import logging
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -41,6 +43,7 @@ from alphaapollo.common.environment.tool_bridge import (
     ToolBridgeResult,
     ToolExecutionError,
 )
+from alphaapollo.common.environment.workspace import WorkspaceLease, WorkspaceProvider
 from alphaapollo.common.execution import ToolError
 
 logger = logging.getLogger(__name__)
@@ -64,6 +67,9 @@ class AgentEnvironment(Env[str, Any]):
         max_steps: int | None = None,
         tool_timeout_s: float | None = None,
         cleanup: Cleanup | None = None,
+        execution_mode: str = "default",
+        config_snapshot: dict[str, Any] | None = None,
+        workspace_provider: WorkspaceProvider | None = None,
     ) -> None:
         if max_steps is not None and (
             isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1
@@ -72,14 +78,25 @@ class AgentEnvironment(Env[str, Any]):
         if tool_timeout_s is not None and (
             isinstance(tool_timeout_s, bool)
             or not isinstance(tool_timeout_s, (int, float))
+            or not math.isfinite(tool_timeout_s)
             or tool_timeout_s <= 0
         ):
-            raise ValueError("tool_timeout_s must be positive when provided")
+            raise ValueError("tool_timeout_s must be finite and positive when provided")
+        if not isinstance(execution_mode, str) or not execution_mode.strip():
+            raise ValueError("execution_mode must be non-empty")
+        if config_snapshot is not None and not isinstance(config_snapshot, dict):
+            raise TypeError("config_snapshot must be a dict when provided")
+        safe_config_snapshot = copy.deepcopy(config_snapshot or {})
+        ensure_safe_environment_input({"environment_config": safe_config_snapshot})
         self._tool_bridge = tool_bridge
         self._events = event_sink or NullEnvironmentEventSink()
         self._max_steps = max_steps
         self._tool_timeout_s = tool_timeout_s
         self._cleanup = cleanup
+        self._execution_mode = execution_mode
+        self._config_snapshot = safe_config_snapshot
+        self._workspace_provider = workspace_provider
+        self._workspace_lease: WorkspaceLease | None = None
         self._session: EnvironmentSession | None = None
         self._closed_without_session = False
 
@@ -116,10 +133,18 @@ class AgentEnvironment(Env[str, Any]):
             raise TypeError("initial_observation must be a string")
         if episode_context is not None and not isinstance(episode_context, dict):
             raise TypeError("episode_context must be a dict when provided")
+        combined_context = dict(episode_context or {})
+        if self._config_snapshot:
+            if "environment_config" in combined_context:
+                raise ValueError(
+                    "episode_context.environment_config is reserved for the "
+                    "factory-owned config snapshot"
+                )
+            combined_context["environment_config"] = self._config_snapshot
         input_content = {
             "role": "environment",
             "content": initial_observation,
-            "episode_context": episode_context or {},
+            "episode_context": combined_context,
         }
         ensure_safe_environment_input(
             {
@@ -127,28 +152,55 @@ class AgentEnvironment(Env[str, Any]):
                 "workspace_snapshot_ref": workspace_snapshot_ref,
             }
         )
+        if workspace_snapshot_ref is None and self._workspace_provider is not None:
+            lease = self._workspace_provider.acquire(
+                session_id=session_id,
+                actor=actor,
+                branch_id=branch_id,
+            )
+            if not isinstance(lease, WorkspaceLease):
+                raise TypeError("workspace provider must return WorkspaceLease")
+            try:
+                ensure_safe_environment_input({"workspace_snapshot_ref": lease.ref})
+            except Exception:
+                lease.close()
+                raise
+            self._workspace_lease = lease
+            workspace_snapshot_ref = lease.ref
         initial_capture = EnvironmentCapture(
             kind=EnvironmentCaptureKind.MODEL_INPUT,
             content=input_content,
         )
-        session = EnvironmentSession(
-            session_id=session_id,
-            actor=actor,
-            branch_id=branch_id,
-            round_index=round_index,
-            workspace_snapshot_ref=workspace_snapshot_ref,
-        )
-        session.activate()
-        self._session = session
-        self._emit(
-            EnvironmentEventKind.INITIALIZED,
-            {
-                "has_initial_observation": bool(initial_observation),
-                "workspace_snapshot_ref": workspace_snapshot_ref,
-            },
-            capture=initial_capture,
-        )
+        try:
+            session = EnvironmentSession(
+                session_id=session_id,
+                actor=actor,
+                branch_id=branch_id,
+                round_index=round_index,
+                workspace_snapshot_ref=workspace_snapshot_ref,
+                execution_mode=self._execution_mode,
+            )
+            session.activate()
+            self._session = session
+            self._emit(
+                EnvironmentEventKind.INITIALIZED,
+                {
+                    "has_initial_observation": bool(initial_observation),
+                    "workspace_snapshot_ref": workspace_snapshot_ref,
+                },
+                capture=initial_capture,
+            )
+        except Exception:
+            self._session = None
+            if self._workspace_lease is not None:
+                self._workspace_lease.close()
+                self._workspace_lease = None
+            raise
         return initial_observation, {"session": session.snapshot()}
+
+    def reset(self, **kwargs: Any) -> tuple[str, dict[str, Any]]:
+        """Configuration-oriented alias for the frozen Common ``init`` contract."""
+        return self.init(**kwargs)
 
     def step(self, action: Any) -> EnvStepOutput:
         session = self._require_session()
@@ -230,6 +282,15 @@ class AgentEnvironment(Env[str, Any]):
                 session.cleanup_errors.append(message)
                 logger.exception(
                     "environment cleanup failed for session %s", session.session_id
+                )
+        if self._workspace_lease is not None:
+            try:
+                self._workspace_lease.close()
+            except Exception as exc:
+                message = f"{type(exc).__name__}: workspace cleanup failed"
+                session.cleanup_errors.append(message)
+                logger.exception(
+                    "workspace cleanup failed for session %s", session.session_id
                 )
         session.close()
         try:

@@ -36,6 +36,21 @@ from alphaapollo.common.execution.tools.preflight import prepare_tool_request
 logger = logging.getLogger(__name__)
 
 
+class ToolAcquisitionError(RuntimeError):
+    """Typed failure raised before a sandbox begins executing a request."""
+
+    def __init__(
+        self,
+        code: str = "sandbox_unavailable",
+        message: str = "sandbox acquisition failed",
+    ) -> None:
+        if not code.strip() or not message.strip():
+            raise ValueError("tool acquisition error code and message must be non-empty")
+        self.code = code
+        self.public_message = message
+        super().__init__(message)
+
+
 @dataclass(frozen=True, slots=True)
 class ToolExecutionError:
     """Failure at or after the execution boundary."""
@@ -162,6 +177,22 @@ class CanonicalToolBridge:
             return ToolBridgeResult(error=prepared)
         try:
             response = self._executor.execute(prepared, context)
+        except ToolAcquisitionError as exc:
+            logger.warning(
+                "tool sandbox acquisition failed for call %s: %s",
+                prepared.call_id,
+                exc.code,
+            )
+            return ToolBridgeResult(
+                request=prepared,
+                error=ToolExecutionError(
+                    stage="acquire",
+                    code=exc.code,
+                    message=exc.public_message,
+                    attempted=False,
+                ),
+                attempted=False,
+            )
         except TimeoutError as exc:
             logger.warning(
                 "tool execution timed out for call %s: %s",
@@ -277,5 +308,6 @@ __all__ = [
     "FakeToolBridge",
     "ToolBridge",
     "ToolBridgeResult",
+    "ToolAcquisitionError",
     "ToolExecutionError",
 ]

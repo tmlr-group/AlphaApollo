@@ -40,6 +40,7 @@ class EnvironmentSession:
     branch_id: str = "main"
     round_index: int = 0
     workspace_snapshot_ref: str | None = None
+    execution_mode: str = "default"
     state: EnvironmentState = EnvironmentState.CREATED
     step_index: int = 0
     started_at: datetime | None = None
@@ -64,6 +65,7 @@ class EnvironmentSession:
             branch_id=self.branch_id,
             workspace_snapshot_ref=self.workspace_snapshot_ref,
             actor=self.actor,
+            mode=self.execution_mode,
             timeout_s=timeout_s,
         )
 
@@ -117,6 +119,7 @@ class EnvironmentSession:
             "branch_id": self.branch_id,
             "round_index": self.round_index,
             "workspace_snapshot_ref": self.workspace_snapshot_ref,
+            "execution_mode": self.execution_mode,
             "state": self.state.value,
             "step_index": self.step_index,
             "started_at": self.started_at.isoformat() if self.started_at else None,
