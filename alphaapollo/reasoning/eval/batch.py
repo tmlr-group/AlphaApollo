@@ -27,6 +27,10 @@ skipped, so an interrupted 1,920-run experiment never restarts completed work.
 ``k=32`` is a *sampling* parameter (32 independent runs of the same vanilla
 workflow), not a Best-of-32 workflow. Correctness is scored here, never inside the
 workflow.
+
+Data boundary: ``traj.jsonl`` is the Learning/Evolving-facing trajectory and is
+GT-free. ``result.json`` is the eval ledger (sibling file) and may carry the gold
+answer and score; downstream consumers read ``traj.jsonl``, not ``result.json``.
 """
 
 from __future__ import annotations
@@ -41,7 +45,7 @@ from pathlib import Path
 from alphaapollo.reasoning.eval.aime import AimeProblem, check_aime_answer, load_aime2024
 from alphaapollo.reasoning.session import build_store
 from alphaapollo.reasoning.workflows.build import ToolExecutorFactory, build_vanilla_workflow
-from alphaapollo.reasoning.workflows.config import WorkflowConfig
+from alphaapollo.reasoning.workflows.config import WorkflowConfig, config_digest
 from alphaapollo.schema import Domain, ProblemView
 
 __all__ = ["RunRecord", "run_batch"]
@@ -111,6 +115,8 @@ def run_batch(
         for sample in range(config.evaluation.k)
     ]
 
+    expected_digest = config_digest(config)
+
     def execute(cell: _Cell) -> RunRecord:
         record = _run_cell(
             config,
@@ -118,6 +124,7 @@ def run_batch(
             root=root,
             tool_executor_factory=tool_executor_factory,
             resume=resume,
+            expected_digest=expected_digest,
         )
         if progress is not None:
             progress(record)
@@ -145,20 +152,27 @@ def _run_cell(
     root: Path,
     tool_executor_factory: ToolExecutorFactory | None,
     resume: bool,
+    expected_digest: str,
 ) -> RunRecord:
     run_dir = root / cell.condition / f"p{cell.problem_index:04d}" / f"sample-{cell.seed:03d}"
     result_path = run_dir / "result.json"
+    traj_path = run_dir / "traj.jsonl"
 
     if resume and result_path.exists():
-        cached = _load_record(result_path, cell)
+        cached = _load_record(result_path, cell, expected_digest)
         if cached is not None:
             return cached
 
     run_dir.mkdir(parents=True, exist_ok=True)
+    # A rerun (no valid cached result, or resume disabled) must start from a clean
+    # trajectory: TrajectoryStore appends, so a crashed prior attempt would otherwise
+    # leave a dead episode in the same file under the same session_id.
+    if traj_path.exists():
+        traj_path.write_text("", encoding="utf-8")
     # Session/store identity is derived from the run index, never the external
     # problem id, so a hostile or duplicate id cannot escape workdir or collide.
     session_id = f"p{cell.problem_index:04d}-{cell.condition}-s{cell.seed:03d}"
-    store = build_store(run_dir / "traj.jsonl", run_dir / "artifacts")
+    store = build_store(traj_path, run_dir / "artifacts")
     start = time.perf_counter()
     try:
         workflow = build_vanilla_workflow(
@@ -173,6 +187,15 @@ def _run_cell(
         # out of the workflow, and is applied to the answer after the run.
         view = ProblemView(statement=cell.problem.problem, domain=Domain.MATH)
         result = workflow.run(view)
+    except Exception as exc:  # noqa: BLE001 - one flaky run must not sink the batch
+        # Persist a typed-failure record instead of crashing: over 1,920 live runs a
+        # transient backend error is near-certain, and #154 §4.7 requires 32 completed
+        # or explicitly-typed-failure runs per cell, plus resume must not lose progress.
+        wall = time.perf_counter() - start
+        error_msg = f"{type(exc).__name__}: {exc}"
+        record = _failure_record(cell, wall)
+        _write_result(result_path, record, cell, expected_digest, error=error_msg)
+        return record
     finally:
         store.close()
     wall = time.perf_counter() - start
@@ -198,19 +221,66 @@ def _run_cell(
         trajectory_location=result.trajectory_location,
         resumed=False,
     )
-    payload = {
-        **record.to_json(),
-        "gold_answer": cell.problem.gold_answer,  # eval-side bookkeeping, out of loop
-        "config_digest": result.config_digest,
-    }
-    result_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    _write_result(result_path, record, cell, expected_digest, error=None)
     return record
 
 
-def _load_record(path: Path, cell: _Cell) -> RunRecord | None:
+def _failure_record(cell: _Cell, wall: float) -> RunRecord:
+    return RunRecord(
+        problem_id=cell.problem.id,
+        problem_index=cell.problem_index,
+        condition=cell.condition,
+        seed=cell.seed,
+        final_answer=None,
+        correct=None,
+        verdict="error",
+        rounds=0,
+        termination_reason="error",
+        solver_tool_calls=0,
+        verifier_tool_calls=0,
+        solver_tool_failures=0,
+        verifier_tool_failures=0,
+        prompt_tokens=0,
+        completion_tokens=0,
+        wall_seconds=wall,
+        trajectory_location=str(
+            cell.condition + f"/p{cell.problem_index:04d}/sample-{cell.seed:03d}/traj.jsonl"
+        ),
+        resumed=False,
+    )
+
+
+def _write_result(
+    path: Path,
+    record: RunRecord,
+    cell: _Cell,
+    expected_digest: str,
+    *,
+    error: str | None,
+) -> None:
+    payload = {
+        **record.to_json(),
+        "gold_answer": cell.problem.gold_answer,  # eval-side bookkeeping, out of loop
+        "config_digest": expected_digest,
+    }
+    if error is not None:
+        payload["error"] = error
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def _load_record(path: Path, cell: _Cell, expected_digest: str) -> RunRecord | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return None
+    # Cell identity is directory position; a cached result is only valid if it was
+    # produced for THIS problem under THIS config. Otherwise (new model, reordered
+    # dataset) rerun rather than silently reporting stale results as the new run.
+    if data.get("problem_id") != cell.problem.id:
+        return None
+    if data.get("problem_index") != cell.problem_index:
+        return None
+    if data.get("config_digest") != expected_digest:
         return None
     try:
         return RunRecord(

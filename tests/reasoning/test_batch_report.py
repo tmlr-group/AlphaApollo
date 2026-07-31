@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,56 @@ def test_no_resume_reruns(tmp_path: Path) -> None:
     run_batch(config, workdir=tmp_path, problems=_problems()[:1])
     again = run_batch(config, workdir=tmp_path, problems=_problems()[:1], resume=False)
     assert all(not r.resumed for r in again)
+
+
+def test_one_failing_cell_does_not_sink_the_batch(tmp_path: Path) -> None:
+    # A tool executor that fails on construction makes every python_code cell raise;
+    # the batch must record a typed-failure and keep the completed no_tool cells.
+    def broken_factory():
+        raise RuntimeError("simulated vLLM drop")
+
+    config = _config(k=1, limit=1)
+    records = run_batch(
+        config,
+        workdir=tmp_path,
+        problems=_problems()[:1],
+        tool_executor_factory=broken_factory,
+    )
+    assert len(records) == 2  # 1 problem x 2 conditions
+    by_condition = {r.condition: r for r in records}
+    assert by_condition["no_tool"].termination_reason != "error"
+    err = by_condition["python_code"]
+    assert err.termination_reason == "error"
+    assert err.verdict == "error"
+    assert err.correct is None
+    # The typed-failure result is persisted, so resume does not re-run it blindly.
+    result_json = tmp_path / "python_code" / "p0000" / "sample-000" / "result.json"
+    assert result_json.exists()
+    assert "error" in json.loads(result_json.read_text())
+
+
+def test_resume_reruns_on_config_change(tmp_path: Path) -> None:
+    run_batch(_config(k=1, limit=1), workdir=tmp_path, problems=_problems()[:1])
+    # Same workdir, different config (max_rounds) => different digest => must rerun,
+    # not report the stale results as the new experiment.
+    changed = WorkflowConfig(
+        solver=RoleConfig(backend="fake"),
+        verifier=RoleConfig(backend="fake"),
+        tools=ToolConfig(solver=("python_code",), verifier=()),
+        evaluation=EvaluationConfig(conditions=("no_tool", "python_code"), k=1, limit=1),
+        max_rounds=1,
+    )
+    again = run_batch(changed, workdir=tmp_path, problems=_problems()[:1])
+    assert all(not r.resumed for r in again)
+
+
+def test_rerun_does_not_duplicate_trajectory(tmp_path: Path) -> None:
+    config = _config(k=1, limit=1)
+    run_batch(config, workdir=tmp_path, problems=_problems()[:1])
+    run_batch(config, workdir=tmp_path, problems=_problems()[:1], resume=False)
+    traj = tmp_path / "no_tool" / "p0000" / "sample-000" / "traj.jsonl"
+    types = [json.loads(line)["type"] for line in traj.read_text().splitlines()]
+    assert types.count("ProblemUnderstood") == 1  # one episode, not appended
 
 
 def _rec(pid: str, condition: str, seed: int, correct: bool | None) -> RunRecord:
@@ -118,7 +169,9 @@ def test_report_pass_rates_and_paired_delta() -> None:
     assert paired["aggregate_pass_at_1_delta"] == pytest.approx(0.5)  # (+0.5 + +0.5)/2
 
 
-def test_unscoreable_not_counted_wrong() -> None:
+def test_unscoreable_counts_against_pass_at_1() -> None:
+    # pass@1 is plain sample accuracy: an unscoreable run counts against it (single
+    # denominator over all runs), but is still reported separately.
     records = [
         _rec("1", "no_tool", 0, None),
         _rec("1", "no_tool", 1, True),
@@ -127,7 +180,8 @@ def test_unscoreable_not_counted_wrong() -> None:
         "conditions"
     ]["no_tool"]
     assert summary["n_unscoreable"] == 1
-    assert summary["pass_at_1"] == pytest.approx(1.0)  # 1 correct / 1 scoreable, None excluded
+    assert summary["pass_at_1"] == pytest.approx(0.5)  # 1 correct / 2 runs
+    assert summary["per_problem"]["1"]["pass_at_1"] == pytest.approx(0.5)  # same denominator
 
 
 def test_mcnemar_exact_values() -> None:

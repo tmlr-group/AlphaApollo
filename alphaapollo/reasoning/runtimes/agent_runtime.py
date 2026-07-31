@@ -159,9 +159,11 @@ class AgentResult:
 
     ``final_text`` is the role's last model output (the candidate solution, or the
     verifier's judgment text). ``turns`` is the ordered, replayable transcript.
-    ``termination_reason`` is one of ``"final"`` (model stopped with an answer),
-    ``"max_turns"`` (turn budget exhausted), or ``"error"`` (a turn failed).
-    ``usage`` is the aggregate over turns.
+    ``termination_reason`` is ``"final"`` (the Environment reported done -- the model
+    stopped with an answer) or ``"max_turns"`` (the turn budget was exhausted, e.g. a
+    model that never stopped calling tools). A backend failure is not represented
+    here: the runtime lets the exception propagate, and the batch runner records it
+    as a typed-failure run.
     """
 
     final_text: str

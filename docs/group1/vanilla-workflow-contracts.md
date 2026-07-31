@@ -46,8 +46,9 @@ Records (frozen dataclasses, in-process, mirroring the execution layer):
   one role invocation. `system` is the role instruction; `prompt` is the problem
   or the candidate to audit.
 - `AgentResult(final_text, turns: tuple[AgentTurn], termination_reason, usage)` —
-  `termination_reason ∈ {"final", "max_turns", "error"}`; `.tool_calls` /
-  `.tool_failures` are derived.
+  `termination_reason ∈ {"final", "max_turns"}` (a backend failure propagates as an
+  exception and is recorded as a typed-failure run by the batch layer, not as an
+  `AgentResult`); `.tool_calls` / `.tool_failures` are derived.
 - `AgentTurn(index, model_input, model_output, tool: ToolExchange | None, usage)` —
   one replayable model turn; `model_input` is the full ordered message list.
 - `ToolExchange(request, response, ok, error)` — one tool round-trip, JSON-safe.

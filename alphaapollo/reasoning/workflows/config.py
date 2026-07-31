@@ -94,9 +94,13 @@ class ToolConfig:
     read from the same config.
     """
 
-    solver: tuple[str, ...] = ()
-    verifier: tuple[str, ...] = ()
+    # Default grants python_code to both roles so a bare config's default
+    # python_code condition is a real experiment (see the fail-loud check in
+    # WorkflowConfig). The no_tool condition ignores these grants.
+    solver: tuple[str, ...] = ("python_code",)
+    verifier: tuple[str, ...] = ("python_code",)
     max_tool_calls: int = 4
+    timeout_s: float = 30.0
 
     def __post_init__(self) -> None:
         for name in (*self.solver, *self.verifier):
@@ -106,6 +110,8 @@ class ToolConfig:
                 )
         if self.max_tool_calls < 1:
             raise WorkflowConfigError("max_tool_calls must be at least one")
+        if self.timeout_s <= 0:
+            raise WorkflowConfigError("tools.timeout_s must be positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +165,17 @@ class WorkflowConfig:
             )
         if self.max_rounds < 1:
             raise WorkflowConfigError("max_rounds must be at least one")
+        # Fail loud on the one footgun the honesty rule can't catch: a python_code
+        # condition that grants no tools to any role runs a byte-identical experiment
+        # to no_tool and reports an honest-looking delta of exactly zero.
+        if "python_code" in self.evaluation.conditions and not (
+            self.tools.solver or self.tools.verifier
+        ):
+            raise WorkflowConfigError(
+                "the 'python_code' condition grants no tools to any role; "
+                "add python_code to tools.solver and/or tools.verifier, "
+                "or drop 'python_code' from evaluation.conditions"
+            )
 
 
 def read_config_mapping(path: str | Path) -> dict[str, Any]:
@@ -212,18 +229,29 @@ def _role(raw: Any, where: str) -> RoleConfig:
 def _tools(raw: Any) -> ToolConfig:
     data = _mapping(raw, "tools")
     for key in ("solver", "verifier"):
-        if key in data and isinstance(data[key], list):
-            data[key] = tuple(data[key])
+        if key in data:
+            data[key] = _as_tuple(data[key])
     _reject_unknown(data, ToolConfig, where="tools")
     return ToolConfig(**data)
 
 
 def _evaluation(raw: Any) -> EvaluationConfig:
     data = _mapping(raw, "evaluation")
-    if "conditions" in data and isinstance(data["conditions"], list):
-        data["conditions"] = tuple(data["conditions"])
+    if "conditions" in data:
+        data["conditions"] = _as_tuple(data["conditions"])
     _reject_unknown(data, EvaluationConfig, where="evaluation")
     return EvaluationConfig(**data)
+
+
+def _as_tuple(value: Any) -> Any:
+    # A single ``--set tools.solver=python_code`` arrives as a bare string; wrap it so
+    # it is not iterated character by character. Lists become tuples; other types are
+    # left for the dataclass validator to reject.
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, list):
+        return tuple(value)
+    return value
 
 
 def _mapping(raw: Any, where: str) -> dict[str, Any]:

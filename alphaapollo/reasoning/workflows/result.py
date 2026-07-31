@@ -39,7 +39,7 @@ class WorkflowResult:
     condition: str
     final_answer: str | None
     final_solution: str
-    verdict: str  # last verifier verdict: "pass" | "fail" | "inconclusive"
+    verdict: str  # last verifier verdict: "pass" | "fail" (or "error" for a failed run)
     verifier_passed: bool
     rounds: int  # number of solver candidates produced (>= 1)
     termination_reason: str  # "verifier_pass" | "max_rounds"

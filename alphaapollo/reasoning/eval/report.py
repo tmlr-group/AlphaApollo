@@ -74,7 +74,6 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
     for record in records:
         by_problem[record.problem_id].append(record)
 
-    scoreable = [r for r in records if r.correct is not None]
     n_correct = sum(1 for r in records if r.correct is True)
     n_unscoreable = sum(1 for r in records if r.correct is None)
 
@@ -98,7 +97,9 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
 
     return {
         "n_runs": len(records),
-        "pass_at_1": (n_correct / len(scoreable)) if scoreable else 0.0,
+        # pass@1 is plain sample accuracy: correct over ALL runs (unscoreable runs
+        # count against it, never dropped). Same denominator as per-problem pass@1.
+        "pass_at_1": _rate(n_correct, len(records)),
         "pass_at_k": n_pass_at_k / len(by_problem) if by_problem else 0.0,
         "n_problems": len(by_problem),
         "n_correct": n_correct,
@@ -131,12 +132,16 @@ def _paired(records: Sequence[RunRecord]) -> dict[str, Any]:
     b = 0  # python_code correct, no_tool wrong
     c = 0  # no_tool correct, python_code wrong
     concordant = 0
+    dropped_unscoreable = 0  # complete pairs where a side was unscoreable
     for pair in keyed.values():
         if "python_code" not in pair or "no_tool" not in pair:
             continue
         py = pair["python_code"].correct
         no = pair["no_tool"].correct
         if py is None or no is None:
+            # McNemar is defined over scoreable discordant pairs; report how many
+            # complete pairs were dropped so the exclusion is never silent.
+            dropped_unscoreable += 1
             continue
         both += 1
         if py and not no:
@@ -168,6 +173,7 @@ def _paired(records: Sequence[RunRecord]) -> dict[str, Any]:
             "b_python_only_correct": b,
             "c_no_tool_only_correct": c,
             "concordant": concordant,
+            "dropped_unscoreable_pairs": dropped_unscoreable,
             "p_value_two_sided": mcnemar_exact_p(b, c),
         },
         "aggregate_pass_at_1_delta": agg_delta,

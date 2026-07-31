@@ -72,9 +72,12 @@ class PythonToolEnvironment(Env[str, str]):
 
     ``executor`` is the shared ``ToolExecutor`` seam; ``context`` carries the
     system-owned execution identity (session, actor, workspace, timeout) and must
-    never come from model output. ``max_tool_calls`` bounds a single episode so a
-    model that never emits a final answer still terminates; the last tool turn is
-    then reported ``done`` with a truncation note.
+    never come from model output. ``max_tool_calls`` bounds how many tool calls one
+    episode will *execute* (malformed calls count too). The Environment never forces
+    ``done`` on the budget: once the budget is spent it stops executing tools and
+    asks the model to answer, so termination is always either a real final answer
+    (``done``) or the runtime's ``max_turns`` -- never a tool call mislabeled as an
+    answer.
     """
 
     def __init__(
@@ -101,9 +104,28 @@ class PythonToolEnvironment(Env[str, str]):
             # No tool call in this turn -- the action is the final answer.
             return {"observations": "", "reward": 0.0, "done": True, "metadata": {}}
 
+        # Any tool call (valid or malformed) consumes budget. Once spent, refuse to
+        # execute further tools and nudge the model to answer; the run then ends on a
+        # real answer or the runtime's max_turns, never on a mislabeled tool call.
+        self._tool_calls += 1
+        if self._tool_calls > self._max_tool_calls:
+            note = "tool budget exhausted; provide your final answer now"
+            return {
+                "observations": format_tool_response(note),
+                "reward": 0.0,
+                "done": False,
+                "metadata": {
+                    ENV_META_TOOL_REQUEST: {"source": "python_code"},
+                    ENV_META_TOOL_ERROR: "tool_budget_exhausted",
+                },
+            }
+
+        last = self._tool_calls == self._max_tool_calls
+        suffix = "\nThis was the last tool call; provide your final answer now." if last else ""
+
         if isinstance(parsed, ToolError):
-            # Malformed tool call: surface the typed failure as an observation so the
-            # model can correct, but record it as an attempted tool turn.
+            # Malformed tool call: surface the typed failure so the model can correct,
+            # and record it as an attempted (failed) tool turn.
             note = f"tool call rejected at {parsed.stage}: {parsed.message}"
             metadata: dict[str, Any] = {
                 ENV_META_TOOL_REQUEST: {
@@ -114,34 +136,29 @@ class PythonToolEnvironment(Env[str, str]):
                 ENV_META_TOOL_ERROR: parsed.message,
             }
             return {
-                "observations": format_tool_response(note, is_error=True),
+                "observations": format_tool_response(note) + suffix,
                 "reward": 0.0,
                 "done": False,
                 "metadata": metadata,
             }
 
-        self._tool_calls += 1
         response = self._executor.execute(parsed, self._context)
-        observation = format_tool_response(_response_text(response))
-        done = self._tool_calls >= self._max_tool_calls
-        step_meta: dict[str, Any] = {
-            ENV_META_TOOL_REQUEST: _request_to_json(parsed),
-            ENV_META_TOOL_RESPONSE: _response_to_json(response),
-        }
-        if done:
-            step_meta["truncated"] = "max_tool_calls reached"
+        observation = format_tool_response(_response_text(response)) + suffix
         return {
             "observations": observation,
             "reward": 0.0,
-            "done": done,
-            "metadata": step_meta,
+            "done": False,
+            "metadata": {
+                ENV_META_TOOL_REQUEST: _request_to_json(parsed),
+                ENV_META_TOOL_RESPONSE: _response_to_json(response),
+            },
         }
 
     def close(self) -> None:
         return None
 
 
-def format_tool_response(body: str, *, is_error: bool = False) -> str:
+def format_tool_response(body: str) -> str:
     """Wrap a tool result in the v2-compatible ``<tool_response>`` envelope."""
 
     return f"<tool_response>\n{body}\n</tool_response>"

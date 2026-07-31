@@ -127,8 +127,11 @@ def _coerce(value: str) -> Any:
 
 
 def _matrix_size(config) -> int:
+    from alphaapollo.reasoning.eval.aime import load_aime2024
+
+    total = len(load_aime2024())
     limit = config.evaluation.limit
-    problems = limit if limit is not None else 30
+    problems = min(limit, total) if limit is not None else total
     return problems * len(config.evaluation.conditions) * config.evaluation.k
 
 

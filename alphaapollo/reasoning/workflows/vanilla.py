@@ -132,7 +132,7 @@ class VanillaWorkflow:
             solver_result = self._solver.run(task)
             solver_results.append(solver_result)
             solution = solver_result.final_text
-            final_answer = extract_boxed_answer(solution) or (solution or None)
+            final_answer = _final_answer(solution, solver_result.termination_reason)
 
             candidate = self._candidate(problem, solution, round_index, parent_id)
             candidate_ref = self._store.put_blob(
@@ -356,6 +356,23 @@ class VanillaWorkflow:
                 artifact_refs=artifacts or [],
             )
         )
+
+
+def _final_answer(solution: str, termination_reason: str) -> str | None:
+    """Extract the scoreable answer from a role's final text.
+
+    Prefer the boxed value. Only fall back to the whole text when the runtime
+    finished cleanly (the model chose to stop): a ``max_turns`` run never produced
+    an answer, so it stays unscoreable (``None``) rather than passing a dangling
+    tool call off as an answer.
+    """
+
+    boxed = extract_boxed_answer(solution)
+    if boxed is not None:
+        return boxed
+    if termination_reason == "final":
+        return solution or None
+    return None
 
 
 def _problem_text(problem: ProblemView) -> str:

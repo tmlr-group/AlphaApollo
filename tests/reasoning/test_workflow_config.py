@@ -80,6 +80,38 @@ def test_unknown_tool_rejected() -> None:
         parse_config({**_MINIMAL, "tools": {"solver": ["rm_rf"]}})
 
 
+def test_python_code_condition_without_tools_fails_loud() -> None:
+    # The one footgun the honesty rule can't catch: python_code granted no tools
+    # runs a byte-identical experiment to no_tool.
+    with pytest.raises(WorkflowConfigError, match="grants no tools"):
+        parse_config(
+            {
+                **_MINIMAL,
+                "tools": {"solver": [], "verifier": []},
+                "evaluation": {"conditions": ["no_tool", "python_code"]},
+            }
+        )
+
+
+def test_scalar_tool_grant_is_wrapped() -> None:
+    # A single `--set tools.solver=python_code` arrives as a bare string; it must not
+    # be iterated character by character.
+    config = parse_config({**_MINIMAL, "tools": {"solver": "python_code", "verifier": []}})
+    assert config.tools.solver == ("python_code",)
+
+
+def test_scalar_condition_is_wrapped() -> None:
+    config = parse_config(
+        {**_MINIMAL, "tools": {"solver": ["python_code"]}, "evaluation": {"conditions": "no_tool"}}
+    )
+    assert config.evaluation.conditions == ("no_tool",)
+
+
+def test_nonpositive_tool_timeout_rejected() -> None:
+    with pytest.raises(WorkflowConfigError, match="timeout_s"):
+        parse_config({**_MINIMAL, "tools": {"solver": ["python_code"], "timeout_s": 0}})
+
+
 def test_digest_is_stable_and_key_independent() -> None:
     a = parse_config(_MINIMAL)
     b = parse_config({**_MINIMAL, "solver": {"backend": "fake", "api_key": "secret"}})

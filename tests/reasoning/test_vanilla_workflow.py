@@ -164,6 +164,24 @@ def test_condition_selects_tool_environment(tmp_path: Path) -> None:
     assert r_text.solver_tool_calls == 0  # no_tool env never parses the tag
 
 
+def test_tool_budget_exhaustion_is_unscoreable_not_a_clean_finish(tmp_path: Path) -> None:
+    # A solver that never stops calling Python must not be recorded as a normal
+    # answer: the run hits max_turns and the final answer stays None (unscoreable).
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    wf = build_vanilla_workflow(
+        _config(),
+        condition="python_code",
+        session_id="p0",
+        store=store,
+        solver_backend=ScriptedBackend("<python_code>print(1)</python_code>"),
+        verifier_backend=ScriptedBackend("VERDICT: FAIL\nFEEDBACK: no answer"),
+    )
+    result = wf.run(_view())
+    store.close()
+    assert result.final_answer is None  # never boxed an answer -> unscoreable
+    assert result.solver_tool_calls >= 1
+
+
 def test_parse_verdict_forms() -> None:
     assert parse_verdict("VERDICT: PASS").verdict is Verdict.PASS
     assert parse_verdict("blah\nVERDICT: FAIL\nFEEDBACK: x").verdict is Verdict.FAIL

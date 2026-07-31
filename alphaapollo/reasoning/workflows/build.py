@@ -108,6 +108,7 @@ def build_vanilla_workflow(
         actor="solver",
         has_tools=solver_has_tools,
         max_tool_calls=config.tools.max_tool_calls,
+        timeout_s=config.tools.timeout_s,
         tool_executor_factory=tool_executor_factory,
         backend_is_fake=config.solver.backend == "fake",
         seed=seed,
@@ -119,6 +120,7 @@ def build_vanilla_workflow(
         actor="verifier",
         has_tools=verifier_has_tools,
         max_tool_calls=config.tools.max_tool_calls,
+        timeout_s=config.tools.timeout_s,
         tool_executor_factory=tool_executor_factory,
         backend_is_fake=config.verifier.backend == "fake",
         seed=seed,
@@ -157,6 +159,7 @@ def _runtime(
     actor: str,
     has_tools: bool,
     max_tool_calls: int,
+    timeout_s: float,
     tool_executor_factory: ToolExecutorFactory | None,
     backend_is_fake: bool,
     seed: int | None,
@@ -171,7 +174,9 @@ def _runtime(
             factory = FakeToolExecutor
 
         def env_factory():
-            context = ExecutionContext(session_id=session_id, actor=actor)
+            # timeout_s is a system-owned hard bound so a model-written infinite loop
+            # cannot pin a worker forever; a conforming executor must fail closed.
+            context = ExecutionContext(session_id=session_id, actor=actor, timeout_s=timeout_s)
             return PythonToolEnvironment(factory(), context, max_tool_calls=max_tool_calls)
     else:
 
