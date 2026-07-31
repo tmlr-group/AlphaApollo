@@ -13,13 +13,14 @@ import subprocess
 
 import pytest
 
-from alphaapollo.common.execution import ToolRequest, ToolResponse
-from alphaapollo.common.execution.sandbox.manager import SandboxManager
-from alphaapollo.common.execution.sandbox.profiles import PODMAN_DEFAULT
-from alphaapollo.common.execution.tools import (
-    PythonCompatibilityTool,
-    format_tool_response,
+from alphaapollo.common.execution import (
+    ExecutionContext,
+    ToolGateway,
+    ToolGatewayResult,
+    ToolRequest,
+    ToolResponse,
 )
+from alphaapollo.common.execution.tools import format_tool_response, normalize
 
 
 def _podman(*args: str) -> subprocess.CompletedProcess[str]:
@@ -56,55 +57,90 @@ def _apollo_containers() -> set[str]:
     return {name for name in result.stdout.splitlines() if name}
 
 
-def test_real_python_code_to_tool_response_round_trip() -> None:
-    """Show tagged-source behavior through a real isolated Python container."""
+def _invoke_tagged(
+    gateway: ToolGateway,
+    source: str,
+    context: ExecutionContext,
+) -> tuple[ToolRequest, ToolGatewayResult]:
+    request = normalize(f"<python_code>{source}</python_code>")
+    assert isinstance(request, ToolRequest)
+    return request, gateway.invoke(request, context)
+
+
+def test_real_gateway_python_round_trip_for_solver_and_verifier() -> None:
+    """Exercise both actors through the shared gateway and isolated runtime."""
     _require_rootless_podman()
     containers_before = _apollo_containers()
-    request = ToolRequest(
-        call_id="m25-python-effect",
-        tool_id="python",
-        arguments={"code": "answer = sqrt(81) + 33"},
-        source="python_code",
+    gateway = ToolGateway()
+    solver_request, solver = _invoke_tagged(
+        gateway,
+        "6 * 7",
+        ExecutionContext(
+            session_id="m25-real",
+            branch_id="candidate/solver",
+            actor="solver",
+            mode="isolated",
+        ),
     )
-    backend = SandboxManager().acquire(
-        "podman",
-        profile=PODMAN_DEFAULT,
-        network=False,
-        tool_id=request.tool_id,
+    verifier_request, verifier = _invoke_tagged(
+        gateway,
+        "sqrt(81)",
+        ExecutionContext(
+            session_id="m25-real",
+            branch_id="candidate/verifier",
+            actor="verifier",
+            mode="isolated",
+        ),
     )
-    try:
-        record = PythonCompatibilityTool().execute(backend, request)
-    finally:
-        backend.release()
+    _, timeout = _invoke_tagged(
+        gateway,
+        "import time\ntime.sleep(2)",
+        ExecutionContext(
+            session_id="m25-real",
+            branch_id="candidate/solver",
+            actor="solver",
+            mode="isolated",
+            timeout_s=0.5,
+        ),
+    )
 
-    response = ToolResponse(
-        call_id=request.call_id,
-        tool_id=request.tool_id,
-        stdout=record.stdout,
-        stderr=record.stderr,
-        exit_code=record.exit_code,
-        artifacts=tuple(record.artifacts),
-    )
-    observation = format_tool_response(response)
+    assert isinstance(solver.outcome, ToolResponse)
+    assert isinstance(verifier.outcome, ToolResponse)
+    assert isinstance(timeout.outcome, ToolResponse)
+    assert solver.record is not None
+    assert verifier.record is not None
+    assert timeout.record is not None
+    assert solver.outcome.stdout == "42\n"
+    assert verifier.outcome.stdout == "9.0\n"
+    assert timeout.outcome.exit_code == 124
+    assert solver.record.sandbox is not None
+    assert verifier.record.sandbox is not None
+    assert timeout.record.sandbox is not None
+    assert solver.record.sandbox["actor"] == "solver"
+    assert solver.record.sandbox["branch_id"] == "candidate/solver"
+    assert verifier.record.sandbox["actor"] == "verifier"
+    assert verifier.record.sandbox["branch_id"] == "candidate/verifier"
+    assert timeout.record.sandbox["effective_timeout_s"] == 0.5
+
+    observation = format_tool_response(solver.outcome)
     payload = json.loads(
         observation.removeprefix("<tool_response>\n").removesuffix("\n</tool_response>")
     )
 
-    print("\nM2.5 model action: <python_code>answer = sqrt(81) + 33</python_code>")
-    print("M2.5 sandbox record:", record.model_dump_json())
+    print("\nM2.5 solver action: <python_code>6 * 7</python_code>")
+    print("M2.5 solver record:", solver.record.model_dump_json())
+    print("M2.5 verifier record:", verifier.record.model_dump_json())
+    print("M2.5 timeout record:", timeout.record.model_dump_json())
     print("M2.5 model observation:", observation)
 
-    assert record.tool_id == "python"
-    assert record.exit_code == 0
-    assert record.stdout == "42.0\n"
-    assert record.stderr == ""
     assert payload == {
         "ok": True,
-        "call_id": "m25-python-effect",
+        "call_id": solver_request.call_id,
         "tool_id": "python",
-        "stdout": "42.0\n",
+        "stdout": "42\n",
         "stderr": "",
         "exit_code": 0,
         "artifacts": [],
     }
+    assert verifier.outcome.call_id == verifier_request.call_id
     assert _apollo_containers() == containers_before

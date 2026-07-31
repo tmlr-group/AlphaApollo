@@ -1,4 +1,4 @@
-"""Single-call runtime for the M2 isolated bash execution slice."""
+"""Single-call runtime for isolated Bash and v2-compatible Python execution."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from alphaapollo.common.execution.sandbox.protocols import CancellationToken, Ou
 from alphaapollo.common.execution.tools.bash import BashTool
 from alphaapollo.common.execution.tools.catalog import ToolCatalog
 from alphaapollo.common.execution.tools.policy import ExecutionPolicy
+from alphaapollo.common.execution.tools.python import PythonTool
 from alphaapollo.schema.models import ToolCallRecord
 
 ToolInvocationResult = ToolCallRecord | ToolError
@@ -27,24 +28,25 @@ logger = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class ExecutionRuntime:
-    """Run one preflighted bash request through a rootless Podman sandbox.
+    """Run one preflighted Bash or internal Python request in rootless Podman.
 
-    M2 deliberately supports only the public ``bash`` tool. Other catalogued tools
-    are accepted by M1 preflight but remain unavailable until their M3 adapters
-    land. The runtime repeats catalog and policy checks so direct callers cannot
-    bypass the safety boundary established by M1.
+    M2.5 adds the v2 ``<python_code>`` compatibility adapter while keeping M2's
+    per-call sandbox lifecycle. Other catalogued tools remain unavailable until
+    their adapters land. Catalog and policy checks are repeated here so direct
+    callers cannot bypass the M1 safety boundary.
     """
 
     sandbox_manager: SandboxManager = field(default_factory=SandboxManager)
     catalog: ToolCatalog = field(default_factory=ToolCatalog)
     policy: ExecutionPolicy = field(default_factory=ExecutionPolicy)
     bash_tool: BashTool = field(default_factory=BashTool)
+    python_tool: PythonTool = field(default_factory=PythonTool)
     artifact_store: ArtifactStore | None = None
     sandbox_kind: str = _M2_SANDBOX_KIND
 
     def __post_init__(self) -> None:
         if self.sandbox_kind != _M2_SANDBOX_KIND:
-            raise ValueError("M2 runtime only permits the isolated podman backend")
+            raise ValueError("execution runtime only permits the isolated podman backend")
 
     def invoke(
         self,
@@ -66,23 +68,37 @@ class ExecutionRuntime:
         denial = self.policy.authorize(request, context, spec)
         if denial is not None:
             return denial
-        if request.tool_id != self.bash_tool.tool_id:
+        if request.tool_id == self.bash_tool.tool_id:
+            tool = self.bash_tool
+            command = request.arguments["command"]
+            if not command.strip():
+                return _runtime_error(
+                    request,
+                    stage="catalog",
+                    code="invalid_arguments",
+                    message="bash command must be a non-empty string",
+                )
+        elif request.tool_id == self.python_tool.tool_id:
+            tool = self.python_tool
+            code = request.arguments["code"]
+            if not code.strip():
+                return _runtime_error(
+                    request,
+                    stage="catalog",
+                    code="invalid_arguments",
+                    message="python code must be a non-empty string",
+                )
+        else:
             return _runtime_error(
                 request,
                 stage="catalog",
                 code="tool_not_implemented",
-                message=f"tool {request.tool_id!r} has no M2 execution adapter",
-            )
-        command = request.arguments["command"]
-        if not command.strip():
-            return _runtime_error(
-                request,
-                stage="catalog",
-                code="invalid_arguments",
-                message="bash command must be a non-empty string",
+                message=f"tool {request.tool_id!r} has no execution adapter",
             )
 
-        requested_timeout = request.arguments.get("timeout")
+        requested_timeout = (
+            request.arguments.get("timeout") if request.tool_id == self.bash_tool.tool_id else None
+        )
         try:
             effective_timeout = context.effective_timeout_s(requested_timeout)
         except ValueError:
@@ -116,7 +132,7 @@ class ExecutionRuntime:
         started_at = time.perf_counter()
         cleanup_error: Exception | None = None
         try:
-            record = self.bash_tool.execute(
+            record = tool.execute(
                 backend,
                 request,
                 artifact_store=self.artifact_store,
