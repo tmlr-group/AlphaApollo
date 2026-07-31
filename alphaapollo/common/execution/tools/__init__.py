@@ -12,6 +12,12 @@ from alphaapollo.common.execution.tools.preflight import (
     ToolPreflightResult,
     prepare_tool_request,
 )
+from alphaapollo.common.execution.tools.python import (
+    PythonCompatibilityTool,
+    PythonTool,
+    build_python_command,
+    wrap_v2_python_code,
+)
 from alphaapollo.common.execution.tools.specs import (
     INTERNAL_PYTHON_TOOL_ID,
     PI_SOURCE,
@@ -22,6 +28,11 @@ from alphaapollo.common.execution.tools.specs import (
     get_tool_spec,
     list_tool_specs,
 )
+from alphaapollo.common.execution.tools.tool_response import (
+    format_tool_response,
+    format_tool_response_payload,
+    tool_response_payload,
+)
 
 __all__ = [
     "INTERNAL_PYTHON_TOOL_ID",
@@ -30,14 +41,21 @@ __all__ = [
     "PUBLIC_TOOL_IDS",
     "ExecutionPolicy",
     "BashTool",
+    "PythonCompatibilityTool",
+    "PythonTool",
     "ToolCatalog",
     "ToolNormalizationResult",
     "ToolPreflightResult",
     "ToolSpec",
     "export_openai_tools",
+    "format_tool_response",
+    "format_tool_response_payload",
     "get_tool_spec",
     "list_tool_specs",
     "normalize",
     "normalize_tool_input",
     "prepare_tool_request",
+    "build_python_command",
+    "tool_response_payload",
+    "wrap_v2_python_code",
 ]
