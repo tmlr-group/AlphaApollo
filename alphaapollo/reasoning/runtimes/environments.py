@@ -47,6 +47,7 @@ from alphaapollo.common.execution.protocols import (
 from alphaapollo.common.execution.tools.ingress import normalize
 from alphaapollo.reasoning.runtimes.agent_runtime import (
     ENV_META_TOOL_ERROR,
+    ENV_META_TOOL_REFUSED,
     ENV_META_TOOL_REQUEST,
     ENV_META_TOOL_RESPONSE,
 )
@@ -109,15 +110,16 @@ class PythonToolEnvironment(Env[str, str]):
         # real answer or the runtime's max_turns, never on a mislabeled tool call.
         self._tool_calls += 1
         if self._tool_calls > self._max_tool_calls:
+            # A refusal is not a tool failure: it carries the refused key (not a tool
+            # request/error), so it counts as neither a tool call nor a failure and no
+            # TOOL_FAILED event is emitted -- otherwise a long, fully-successful run
+            # would report an inflated failure rate.
             note = "tool budget exhausted; provide your final answer now"
             return {
                 "observations": format_tool_response(note),
                 "reward": 0.0,
                 "done": False,
-                "metadata": {
-                    ENV_META_TOOL_REQUEST: {"source": "python_code"},
-                    ENV_META_TOOL_ERROR: "tool_budget_exhausted",
-                },
+                "metadata": {ENV_META_TOOL_REFUSED: "budget_exhausted"},
             }
 
         last = self._tool_calls == self._max_tool_calls

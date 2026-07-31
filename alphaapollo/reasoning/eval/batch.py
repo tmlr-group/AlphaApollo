@@ -173,7 +173,10 @@ def _run_cell(
     # problem id, so a hostile or duplicate id cannot escape workdir or collide.
     session_id = f"p{cell.problem_index:04d}-{cell.condition}-s{cell.seed:03d}"
     store = build_store(traj_path, run_dir / "artifacts")
-    start = time.perf_counter()
+    # Build OUTSIDE the typed-failure try: a build error (e.g. a python_code run with no
+    # tool executor) is a deterministic setup mistake and must crash loudly, not turn
+    # into 1,920 plausible-looking "error" records overnight. Only workflow.run -- where
+    # transient backend errors actually live -- gets the typed-failure treatment.
     try:
         workflow = build_vanilla_workflow(
             config,
@@ -186,6 +189,12 @@ def _run_cell(
         # GT isolation: build the view from the statement only; gold stays here,
         # out of the workflow, and is applied to the answer after the run.
         view = ProblemView(statement=cell.problem.problem, domain=Domain.MATH)
+    except BaseException:
+        store.close()
+        raise
+
+    start = time.perf_counter()
+    try:
         result = workflow.run(view)
     except Exception as exc:  # noqa: BLE001 - one flaky run must not sink the batch
         # Persist a typed-failure record instead of crashing: over 1,920 live runs a
@@ -193,7 +202,7 @@ def _run_cell(
         # or explicitly-typed-failure runs per cell, plus resume must not lose progress.
         wall = time.perf_counter() - start
         error_msg = f"{type(exc).__name__}: {exc}"
-        record = _failure_record(cell, wall)
+        record = _failure_record(cell, wall, traj_path)
         _write_result(result_path, record, cell, expected_digest, error=error_msg)
         return record
     finally:
@@ -225,7 +234,7 @@ def _run_cell(
     return record
 
 
-def _failure_record(cell: _Cell, wall: float) -> RunRecord:
+def _failure_record(cell: _Cell, wall: float, traj_path: Path) -> RunRecord:
     return RunRecord(
         problem_id=cell.problem.id,
         problem_index=cell.problem_index,
@@ -243,9 +252,9 @@ def _failure_record(cell: _Cell, wall: float) -> RunRecord:
         prompt_tokens=0,
         completion_tokens=0,
         wall_seconds=wall,
-        trajectory_location=str(
-            cell.condition + f"/p{cell.problem_index:04d}/sample-{cell.seed:03d}/traj.jsonl"
-        ),
+        # Same location string a success record would carry (the store's jsonl path),
+        # so consumers see one consistent form.
+        trajectory_location=str(traj_path),
         resumed=False,
     )
 
@@ -281,6 +290,11 @@ def _load_record(path: Path, cell: _Cell, expected_digest: str) -> RunRecord | N
     if data.get("problem_index") != cell.problem_index:
         return None
     if data.get("config_digest") != expected_digest:
+        return None
+    # A typed-failure record means "not completed yet", not "done". Reruns (e.g. after
+    # a transient server outage) must retry it, otherwise a single hiccup becomes a
+    # permanent error that only --no-resume can clear (throwing away every good run).
+    if data.get("termination_reason") == "error":
         return None
     try:
         return RunRecord(

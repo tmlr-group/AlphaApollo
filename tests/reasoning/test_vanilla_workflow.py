@@ -182,6 +182,43 @@ def test_tool_budget_exhaustion_is_unscoreable_not_a_clean_finish(tmp_path: Path
     assert result.solver_tool_calls >= 1
 
 
+def test_over_budget_refusal_is_not_a_tool_failure(tmp_path: Path) -> None:
+    # Two tools execute and succeed, a third is refused (budget spent), then the model
+    # answers. The refusal must not count as a tool call or a failure.
+    config = WorkflowConfig(
+        solver=RoleConfig(backend="fake"),
+        verifier=RoleConfig(backend="fake"),
+        tools=ToolConfig(solver=("python_code",), verifier=(), max_tool_calls=2),
+        evaluation=EvaluationConfig(conditions=("no_tool", "python_code"), k=1),
+        max_rounds=1,
+    )
+    turns = iter(
+        [
+            "<python_code>print(1)</python_code>",
+            "<python_code>print(2)</python_code>",
+            "<python_code>print(3)</python_code>",  # over budget -> refused
+            "final \\boxed{204}",
+        ]
+    )
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    wf = build_vanilla_workflow(
+        config,
+        condition="python_code",
+        session_id="p0",
+        store=store,
+        solver_backend=ScriptedBackend(lambda _m: next(turns)),
+        verifier_backend=ScriptedBackend("VERDICT: PASS"),
+    )
+    result = wf.run(_view())
+    store.close()
+    assert result.final_answer == "204"
+    assert result.solver_tool_calls == 2  # the two executed calls, not the refusal
+    assert result.solver_tool_failures == 0  # a refusal is not a failure
+
+    types = [json.loads(line)["type"] for line in (tmp_path / "t.jsonl").read_text().splitlines()]
+    assert "ToolFailed" not in types  # no failure event for a refusal
+
+
 def test_parse_verdict_forms() -> None:
     assert parse_verdict("VERDICT: PASS").verdict is Verdict.PASS
     assert parse_verdict("blah\nVERDICT: FAIL\nFEEDBACK: x").verdict is Verdict.FAIL

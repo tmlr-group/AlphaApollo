@@ -94,6 +94,40 @@ def test_one_failing_cell_does_not_sink_the_batch(tmp_path: Path) -> None:
     assert "error" in json.loads(result_json.read_text())
 
 
+def test_error_records_are_not_resumed(tmp_path: Path) -> None:
+    # A typed-failure record means "not completed yet": a rerun must retry it, not
+    # treat it as done forever (a single server hiccup must not become permanent).
+    def broken_factory():
+        raise RuntimeError("simulated vLLM drop")
+
+    config = _config(k=1, limit=1)
+    first = run_batch(
+        config, workdir=tmp_path, problems=_problems()[:1], tool_executor_factory=broken_factory
+    )
+    assert {r.condition: r.termination_reason for r in first}["python_code"] == "error"
+
+    again = run_batch(
+        config, workdir=tmp_path, problems=_problems()[:1], tool_executor_factory=broken_factory
+    )
+    by_condition = {r.condition: r for r in again}
+    assert by_condition["python_code"].resumed is False  # retried, not cached as done
+    assert by_condition["no_tool"].resumed is True  # the good cell is still reused
+
+
+def test_setup_error_crashes_loud_not_1920_error_records(tmp_path: Path) -> None:
+    # A python_code run against a real backend with no tool executor is a deterministic
+    # setup mistake; it must crash, not silently fill the matrix with error records.
+    config = WorkflowConfig(
+        solver=RoleConfig(backend="openai_compatible", base_url="http://127.0.0.1:9/v1"),
+        verifier=RoleConfig(backend="openai_compatible", base_url="http://127.0.0.1:9/v1"),
+        tools=ToolConfig(solver=("python_code",), verifier=()),
+        evaluation=EvaluationConfig(conditions=("python_code",), k=1, limit=1, concurrency=1),
+        max_rounds=1,
+    )
+    with pytest.raises((ValueError, ImportError)):
+        run_batch(config, workdir=tmp_path, problems=_problems()[:1])
+
+
 def test_resume_reruns_on_config_change(tmp_path: Path) -> None:
     run_batch(_config(k=1, limit=1), workdir=tmp_path, problems=_problems()[:1])
     # Same workdir, different config (max_rounds) => different digest => must rerun,

@@ -78,9 +78,13 @@ ENV_CONTRACT = (
 )
 
 # Metadata keys the runtime reads back from EnvStepOutput["metadata"].
+# A tool exchange is recorded only when ENV_META_TOOL_REQUEST is present, so a plain
+# refusal (e.g. tool budget spent) carries ENV_META_TOOL_REFUSED instead and is not
+# counted as a tool call or a tool failure.
 ENV_META_TOOL_REQUEST = "tool_request"
 ENV_META_TOOL_RESPONSE = "tool_response"
 ENV_META_TOOL_ERROR = "tool_error"
+ENV_META_TOOL_REFUSED = "tool_refused"
 
 
 @dataclass(frozen=True, slots=True)
