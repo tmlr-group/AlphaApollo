@@ -402,10 +402,15 @@ def parse_verdict(text: str) -> _Verdict:
         line = raw.strip()
         upper = line.upper()
         if upper.startswith("VERDICT:"):
-            body = line.split(":", 1)[1].strip().upper()
-            if "PASS" in body:
+            # Match the first verdict TOKEN exactly, not by containment: otherwise
+            # "VERDICT: NOT PASS" or "VERDICT: FAIL, not PASS" would be misread. A
+            # line whose first token is neither PASS nor FAIL sets no verdict (and an
+            # unparseable report as a whole falls through to the conservative FAIL).
+            body = line.split(":", 1)[1].strip()
+            token = body.split()[0].strip(".,!:;-").upper() if body.split() else ""
+            if token == "PASS":
                 verdict = Verdict.PASS
-            elif "FAIL" in body:
+            elif token == "FAIL":
                 verdict = Verdict.FAIL
         elif upper.startswith("FEEDBACK:"):
             note = line.split(":", 1)[1].strip()

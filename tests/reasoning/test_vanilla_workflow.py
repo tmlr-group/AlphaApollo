@@ -229,6 +229,52 @@ def test_parse_verdict_forms() -> None:
     assert fail.feedback  # a FAIL always carries at least a default note
 
 
+def test_parse_verdict_is_token_exact_not_substring() -> None:
+    # "NOT PASS" / "FAIL, not PASS" must not be misread by substring containment.
+    assert parse_verdict("VERDICT: NOT PASS").verdict is Verdict.FAIL
+    assert parse_verdict("VERDICT: FAIL, not PASS").verdict is Verdict.FAIL
+    assert parse_verdict("VERDICT: PASS.").verdict is Verdict.PASS  # trailing punctuation ok
+
+
+def test_nonzero_exit_counts_as_a_tool_failure(tmp_path: Path) -> None:
+    # A Python tool that runs but exits non-zero is an execution failure, not a success.
+    from alphaapollo.common.execution.protocols import ToolResponse
+
+    def failing_tool(request):
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout="",
+            stderr="Traceback: boom",
+            exit_code=1,
+        )
+
+    turns = iter(["<python_code>raise SystemExit(1)</python_code>", "recovered \\boxed{4}"])
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    wf = build_vanilla_workflow(
+        _config(),
+        condition="python_code",
+        session_id="p0",
+        store=store,
+        seed=0,
+        solver_backend=ScriptedBackend(lambda _m: next(turns)),
+        verifier_backend=ScriptedBackend("VERDICT: PASS"),
+        tool_executor_factory=lambda: _FailingExecutor(failing_tool),
+    )
+    result = wf.run(_view())
+    store.close()
+    assert result.solver_tool_calls == 1
+    assert result.solver_tool_failures == 1  # non-zero exit counts as a failure
+
+
+class _FailingExecutor:
+    def __init__(self, handler) -> None:
+        self._handler = handler
+
+    def execute(self, request, context):  # noqa: ANN001
+        return self._handler(request)
+
+
 def _all_keys(obj: object) -> set[str]:
     keys: set[str] = set()
     if isinstance(obj, dict):

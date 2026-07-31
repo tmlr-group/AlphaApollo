@@ -146,14 +146,20 @@ class PythonToolEnvironment(Env[str, str]):
 
         response = self._executor.execute(parsed, self._context)
         observation = format_tool_response(_response_text(response)) + suffix
+        metadata: dict[str, Any] = {
+            ENV_META_TOOL_REQUEST: _request_to_json(parsed),
+            ENV_META_TOOL_RESPONSE: _response_to_json(response),
+        }
+        # A non-zero exit is an execution failure: mark it so tool_failures and the
+        # reported success rate count it, rather than treating "the tool ran" as
+        # "the tool succeeded". The response is still recorded either way.
+        if response.exit_code != 0:
+            metadata[ENV_META_TOOL_ERROR] = f"tool exited with code {response.exit_code}"
         return {
             "observations": observation,
             "reward": 0.0,
             "done": False,
-            "metadata": {
-                ENV_META_TOOL_REQUEST: _request_to_json(parsed),
-                ENV_META_TOOL_RESPONSE: _response_to_json(response),
-            },
+            "metadata": metadata,
         }
 
     def close(self) -> None:
