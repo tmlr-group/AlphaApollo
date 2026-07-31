@@ -15,9 +15,7 @@ from alphaapollo.common.execution.tools import (
 def _decode_observation(observation: str) -> dict:
     assert observation.startswith("<tool_response>\n")
     assert observation.endswith("\n</tool_response>")
-    body = observation.removeprefix("<tool_response>\n").removesuffix(
-        "\n</tool_response>"
-    )
+    body = observation.removeprefix("<tool_response>\n").removesuffix("\n</tool_response>")
     return json.loads(body)
 
 
