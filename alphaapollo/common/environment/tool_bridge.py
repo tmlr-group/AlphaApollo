@@ -25,6 +25,7 @@ from alphaapollo.common.execution import (
     ToolError,
     ToolGateway,
     ToolGatewayResult,
+    ToolGatewaySession,
     ToolRequest,
     ToolResponse,
 )
@@ -177,8 +178,16 @@ class GatewayToolBridge:
         self._gateway = gateway
         self._max_tool_calls = max_tool_calls
         self._tool_calls = 0
+        self._session: ToolGatewaySession | None = None
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+        if self._closed:
+            raise RuntimeError("GatewayToolBridge is closed")
         normalized = normalize(action)
         if normalized is None:
             return ToolBridgeResult(model_output=_extract_text_output(action))
@@ -191,7 +200,9 @@ class GatewayToolBridge:
         if isinstance(normalized, ToolError):
             return ToolBridgeResult(error=normalized)
 
-        gateway_result = self._gateway.invoke(normalized, context)
+        if self._session is None:
+            self._session = self._gateway.open_session(context)
+        gateway_result = self._session.invoke(normalized, context)
         if not isinstance(gateway_result, ToolGatewayResult):
             raise TypeError("ToolGateway.invoke must return ToolGatewayResult")
         outcome = gateway_result.outcome
@@ -217,6 +228,14 @@ class GatewayToolBridge:
             response=outcome,
             record=gateway_result.record,
         )
+
+    def close(self) -> None:
+        """Release the lazily opened execution session; failed cleanup is retryable."""
+        if self._closed:
+            return
+        if self._session is not None:
+            self._session.close()
+        self._closed = True
 
 
 class FakeToolBridge:

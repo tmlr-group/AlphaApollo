@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -16,11 +17,31 @@ from alphaapollo.common.execution import ArtifactStore, ExecutionRuntime, ToolGa
 from alphaapollo.common.trajectory import TrajectoryStore
 
 
+def _apollo_containers() -> set[str]:
+    completed = subprocess.run(
+        [
+            "podman",
+            "ps",
+            "-a",
+            "--filter",
+            "name=apollo_pod_",
+            "--format",
+            "{{.Names}}",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return {name for name in completed.stdout.splitlines() if name}
+
+
 @pytest.mark.skipif(
     os.environ.get("ALPHAAPOLLO_RUN_REAL_PODMAN") != "1",
     reason="set ALPHAAPOLLO_RUN_REAL_PODMAN=1 on a rootless-Podman host",
 )
 def test_real_environment_gateway_podman_round_trip_is_captured(tmp_path: Path) -> None:
+    containers_before = _apollo_containers()
     artifacts = ArtifactStore(tmp_path / "artifacts")
     store = TrajectoryStore(
         jsonl_path=tmp_path / "events.jsonl",
@@ -48,17 +69,30 @@ def test_real_environment_gateway_podman_round_trip_is_captured(tmp_path: Path) 
         },
     )
 
-    tool_step = env.step("<python_code>6 * 7</python_code>")
-    final_step = env.step("The answer is 42.")
-    env.close()
+    try:
+        write_step = env.step(
+            "<python_code>from pathlib import Path\n"
+            "Path('/workspace/state.txt').write_text(str(6 * 7))</python_code>"
+        )
+        read_step = env.step(
+            "<python_code>from pathlib import Path\n"
+            "Path('/workspace/state.txt').read_text()</python_code>"
+        )
+        final_step = env.step("The answer is 42.")
+    finally:
+        env.close()
 
-    assert tool_step["done"] is False
-    assert '"stdout": "42\\n"' in tool_step["observations"]
+    assert write_step["done"] is False
+    assert read_step["done"] is False
+    assert '"stdout": "42\\n"' in read_step["observations"]
     assert final_step["done"] is True
     assert final_step["observations"] == "The answer is 42."
+    assert _apollo_containers() == containers_before
 
     view = EnvironmentTrajectoryReader(store).read_session("real-podman-environment-smoke")
-    response = view.records_of(EnvironmentCaptureKind.TOOL_RESPONSE)[0].content
+    responses = view.records_of(EnvironmentCaptureKind.TOOL_RESPONSE)
+    assert len(responses) == 2
+    response = responses[1].content
     assert response["attempted"] is True
     assert response["record"]["tool_id"] == "python"
     assert response["record"]["stdout"] == "42\n"

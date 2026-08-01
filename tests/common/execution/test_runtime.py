@@ -24,6 +24,7 @@ class RecordingBackend:
         self.release_error = release_error
         self.commands: list[str] = []
         self.released = False
+        self.release_count = 0
 
     def exec(self, command: str) -> ToolCallRecord:
         self.commands.append(command)
@@ -32,6 +33,7 @@ class RecordingBackend:
         return self.record
 
     def release(self) -> None:
+        self.release_count += 1
         self.released = True
         if self.release_error is not None:
             raise self.release_error
@@ -66,9 +68,13 @@ def _bash_request(*, timeout: float | None = None) -> ToolRequest:
     return ToolRequest(call_id="call-bash", tool_id="bash", arguments=arguments)
 
 
-def _python_request(*, source: str = "python_code") -> ToolRequest:
+def _python_request(
+    *,
+    call_id: str = "call-python",
+    source: str = "python_code",
+) -> ToolRequest:
     return ToolRequest(
-        call_id="call-python",
+        call_id=call_id,
         tool_id="python",
         arguments={"code": "6 * 7"},
         source=source,
@@ -171,6 +177,83 @@ def test_timeout_record_is_preserved_and_sandbox_is_released() -> None:
     assert isinstance(result, ToolCallRecord)
     assert result.exit_code == 124
     assert backend.released is True
+
+
+def test_runtime_session_reuses_one_backend_until_idempotent_close() -> None:
+    backend = RecordingBackend(ToolCallRecord(tool_id="podman", stdout="42\n"))
+    manager = RecordingManager(backend)
+    context = _context(
+        branch_id="candidate/solver",
+        actor="solver",
+        mode="isolated",
+        workspace_snapshot_ref="workspace-solver",
+    )
+    session = _runtime(manager).open_session(context)
+
+    first = session.invoke(_python_request(call_id="python-1"))
+    second = session.invoke(_python_request(call_id="python-2"), context)
+
+    assert isinstance(first, ToolCallRecord)
+    assert isinstance(second, ToolCallRecord)
+    assert len(manager.calls) == 1
+    assert len(backend.commands) == 2
+    assert backend.release_count == 0
+    assert first.sandbox is not None
+    assert second.sandbox is not None
+    assert first.sandbox["workspace_snapshot_ref"] == "workspace-solver"
+    assert second.sandbox["workspace_snapshot_ref"] == "workspace-solver"
+
+    session.close()
+    session.close()
+
+    assert session.closed is True
+    assert backend.release_count == 1
+
+
+def test_runtime_session_rejects_cross_actor_context_before_acquire() -> None:
+    manager = RecordingManager()
+    solver = _context(
+        branch_id="candidate/solver",
+        actor="solver",
+        workspace_snapshot_ref="workspace-solver",
+    )
+    verifier = _context(
+        branch_id="candidate/verifier",
+        actor="verifier",
+        workspace_snapshot_ref="workspace-verifier",
+    )
+    session = _runtime(manager).open_session(solver)
+
+    result = session.invoke(_python_request(), verifier)
+
+    _assert_error(result, "policy", "session_context_mismatch")
+    assert manager.calls == []
+    session.close()
+
+
+def test_runtime_session_cleanup_failure_is_retryable() -> None:
+    backend = RecordingBackend(release_error=RuntimeError("cleanup failed"))
+    session = _runtime(RecordingManager(backend)).open_session(_context())
+    result = session.invoke(_python_request())
+    assert isinstance(result, ToolCallRecord)
+
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        session.close()
+
+    assert session.closed is False
+    backend.release_error = None
+    session.close()
+
+    assert session.closed is True
+    assert backend.release_count == 2
+
+
+def test_runtime_session_rejects_use_after_close() -> None:
+    session = _runtime(RecordingManager()).open_session(_context())
+    session.close()
+
+    with pytest.raises(RuntimeError, match="closed"):
+        session.invoke(_python_request())
 
 
 def test_acquisition_failure_is_a_typed_pre_execution_error() -> None:

@@ -13,6 +13,7 @@ from alphaapollo.common.execution import (
     ToolError,
     ToolGateway,
     ToolGatewayResult,
+    ToolGatewaySession,
     ToolRequest,
     ToolResponse,
 )
@@ -212,6 +213,50 @@ def test_gateway_forwards_streaming_and_cancellation_to_python_execution() -> No
     assert result.outcome.exit_code == 130
     assert backend.output_sink == chunks.append
     assert backend.cancellation is token
+
+
+def test_gateway_session_preserves_results_and_releases_only_on_close() -> None:
+    backend = RecordingBackend(ToolCallRecord(tool_id="podman", stdout="42\n"))
+    gateway, manager = _gateway(backend)
+    context = _context(
+        branch_id="candidate/solver",
+        actor="solver",
+        mode="isolated",
+        workspace_snapshot_ref="workspace-solver",
+    )
+
+    with gateway.open_session(context) as session:
+        assert isinstance(session, ToolGatewaySession)
+        first = session.invoke(_python_request(call_id="solver-1"))
+        second = session.invoke(_python_request(call_id="solver-2"), context)
+
+        assert isinstance(first.outcome, ToolResponse)
+        assert isinstance(second.outcome, ToolResponse)
+        assert first.record is not None
+        assert second.record is not None
+        assert len(manager.calls) == 1
+        assert backend.release_count == 0
+        assert first.record.sandbox is not None
+        assert first.record.sandbox["workspace_snapshot_ref"] == "workspace-solver"
+
+    assert session.closed is True
+    assert backend.release_count == 1
+
+
+def test_gateway_session_returns_typed_error_for_context_mismatch() -> None:
+    backend = RecordingBackend(ToolCallRecord(tool_id="podman", stdout="42\n"))
+    gateway, manager = _gateway(backend)
+    solver = _context(branch_id="solver", actor="solver")
+    verifier = _context(branch_id="verifier", actor="verifier")
+
+    with gateway.open_session(solver) as session:
+        result = session.invoke(_python_request(), verifier)
+
+    assert isinstance(result.outcome, ToolError)
+    assert result.outcome.stage == "policy"
+    assert result.outcome.code == "session_context_mismatch"
+    assert result.record is None
+    assert manager.calls == []
 
 
 @pytest.mark.parametrize(
