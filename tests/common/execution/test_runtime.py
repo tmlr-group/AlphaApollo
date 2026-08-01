@@ -66,6 +66,15 @@ def _bash_request(*, timeout: float | None = None) -> ToolRequest:
     return ToolRequest(call_id="call-bash", tool_id="bash", arguments=arguments)
 
 
+def _python_request(*, source: str = "python_code") -> ToolRequest:
+    return ToolRequest(
+        call_id="call-python",
+        tool_id="python",
+        arguments={"code": "6 * 7"},
+        source=source,
+    )
+
+
 def _context(*, timeout: float | None = None, **kwargs: object) -> ExecutionContext:
     return ExecutionContext(session_id="session", timeout_s=timeout, **kwargs)  # type: ignore[arg-type]
 
@@ -104,6 +113,32 @@ def test_runtime_runs_bash_in_rootless_podman_and_canonicalizes_record() -> None
     assert manager.calls[0][0] == "podman"
     assert manager.calls[0][1]["network"] is False
     assert manager.calls[0][1]["profile"].timeout_seconds == 30
+
+
+def test_runtime_dispatches_tagged_python_through_python_tool() -> None:
+    backend = RecordingBackend(ToolCallRecord(tool_id="podman", stdout="42\n"))
+    manager = RecordingManager(backend)
+
+    result = _runtime(manager).invoke(_python_request(), _context())
+
+    assert isinstance(result, ToolCallRecord)
+    assert result.tool_id == "python"
+    assert result.args == {"code": "6 * 7"}
+    assert result.stdout == "42\n"
+    assert len(backend.commands) == 1
+    assert backend.commands[0].startswith("python -c ")
+    assert manager.calls[0][1]["tool_id"] == "python"
+    assert backend.released is True
+
+
+@pytest.mark.parametrize("source", ["direct", "openai_tool_call"])
+def test_runtime_rejects_non_tag_internal_python_before_acquire(source: str) -> None:
+    manager = RecordingManager()
+
+    result = _runtime(manager).invoke(_python_request(source=source), _context())
+
+    _assert_error(result, "policy", "internal_tool_forbidden")
+    assert manager.calls == []
 
 
 def test_runtime_uses_smaller_system_or_tool_timeout_in_podman_profile() -> None:

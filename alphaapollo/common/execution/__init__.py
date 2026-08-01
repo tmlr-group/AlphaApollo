@@ -1,6 +1,7 @@
 """Policy-free execution contracts and persistence primitives."""
 
 from alphaapollo.common.execution.artifact_store import ArtifactStore
+from alphaapollo.common.execution.gateway import ToolGateway, ToolGatewayResult
 from alphaapollo.common.execution.protocols import (
     ExecutionContext,
     ToolError,
@@ -24,6 +25,8 @@ __all__ = [
     "OutputSink",
     "ToolError",
     "ToolExecutor",
+    "ToolGateway",
+    "ToolGatewayResult",
     "ToolInvocationResult",
     "ToolRequest",
     "ToolResponse",
