@@ -1,0 +1,217 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Narrow adapter between Environment actions and a resolved ToolGateway."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol, runtime_checkable
+
+from alphaapollo.common.execution import (
+    ExecutionContext,
+    ToolError,
+    ToolGateway,
+    ToolGatewayResult,
+    ToolRequest,
+    ToolResponse,
+)
+from alphaapollo.common.execution.tools import (
+    format_tool_response_payload,
+    normalize,
+    tool_response_payload,
+)
+from alphaapollo.schema.models import ToolCallRecord
+
+
+@dataclass(frozen=True, slots=True)
+class ToolBridgeResult:
+    """Normalized result for zero or one tool call.
+
+    An attempted call is proven by a retained ``ToolCallRecord``. Environment
+    never infers an attempt from exit-code success or accepts a caller-supplied
+    boolean that can drift from the execution audit record.
+    """
+
+    model_output: str | None = None
+    request: ToolRequest | None = None
+    response: ToolResponse | None = None
+    error: ToolError | None = None
+    record: ToolCallRecord | None = None
+
+    def __post_init__(self) -> None:
+        if self.model_output is not None and not isinstance(self.model_output, str):
+            raise TypeError("model_output must be a string")
+        if self.request is not None and not isinstance(self.request, ToolRequest):
+            raise TypeError("request must be ToolRequest")
+        if self.response is not None and not isinstance(self.response, ToolResponse):
+            raise TypeError("response must be ToolResponse")
+        if self.error is not None and not isinstance(self.error, ToolError):
+            raise TypeError("error must be ToolError")
+        if self.record is not None and not isinstance(self.record, ToolCallRecord):
+            raise TypeError("record must be ToolCallRecord")
+        if self.model_output is not None and any(
+            value is not None for value in (self.request, self.response, self.error, self.record)
+        ):
+            raise ValueError("ordinary model output cannot contain a tool result")
+        if self.response is not None and self.request is None:
+            raise ValueError("a tool response requires its normalized request")
+        if self.response is not None and self.error is not None:
+            raise ValueError("a bridge result cannot contain both response and error")
+        if self.request is not None and self.response is None and self.error is None:
+            raise ValueError("a normalized request requires a response or error")
+        if self.response is not None and self.record is None:
+            raise ValueError("an attempted tool response requires its audit record")
+        if self.record is not None and self.response is None:
+            raise ValueError("an audit record requires its canonical tool response")
+        if self.error is not None and self.record is not None:
+            raise ValueError("a pre-execution tool error cannot contain an audit record")
+        if (
+            self.response is not None
+            and self.record is not None
+            and self.response.tool_id != self.record.tool_id
+        ):
+            raise ValueError("tool response and audit record identities must agree")
+
+    @property
+    def attempted(self) -> bool:
+        return self.record is not None
+
+    @property
+    def is_tool_call(self) -> bool:
+        return self.request is not None or self.error is not None
+
+    def observation_payload(self) -> dict[str, Any]:
+        """Return the canonical Tool-owned model observation payload."""
+        if not self.is_tool_call:
+            raise ValueError("ordinary model output has no tool observation")
+        outcome = self.response if self.response is not None else self.error
+        assert outcome is not None
+        return tool_response_payload(outcome, request=self.request)
+
+    @staticmethod
+    def format_observation(payload: dict[str, Any]) -> str:
+        """Use the Tool layer's injection-safe canonical response formatter."""
+        return format_tool_response_payload(payload)
+
+    def observation_text(self) -> str:
+        return self.format_observation(self.observation_payload())
+
+
+@runtime_checkable
+class ToolBridge(Protocol):
+    """Environment-facing seam for exactly one model action."""
+
+    def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult: ...
+
+
+class GatewayToolBridge:
+    """Production adapter for one already-composed downstream ToolGateway.
+
+    Gateway construction, catalogs, policies, sandbox profiles, and tool
+    enablement remain downstream/upstream composition responsibilities.
+    """
+
+    def __init__(self, gateway: ToolGateway) -> None:
+        if not isinstance(gateway, ToolGateway):
+            raise TypeError("GatewayToolBridge requires a resolved ToolGateway")
+        self._gateway = gateway
+
+    def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+        normalized = normalize(action)
+        if normalized is None:
+            return ToolBridgeResult(model_output=_extract_text_output(action))
+        if isinstance(normalized, ToolError):
+            return ToolBridgeResult(error=normalized)
+
+        gateway_result = self._gateway.invoke(normalized, context)
+        if not isinstance(gateway_result, ToolGatewayResult):
+            raise TypeError("ToolGateway.invoke must return ToolGatewayResult")
+        outcome = gateway_result.outcome
+        if isinstance(outcome, ToolError):
+            if gateway_result.record is not None:
+                raise ValueError("pre-execution ToolError cannot contain ToolCallRecord")
+            if outcome.call_id not in {None, normalized.call_id} or outcome.tool_id not in {
+                None,
+                normalized.tool_id,
+            }:
+                raise ValueError("ToolGateway error identity does not match request")
+            return ToolBridgeResult(request=normalized, error=outcome)
+        if not isinstance(outcome, ToolResponse):
+            raise TypeError("ToolGateway outcome must be ToolResponse or ToolError")
+        if outcome.call_id != normalized.call_id or outcome.tool_id != normalized.tool_id:
+            raise ValueError("ToolGateway response identity does not match request")
+        if gateway_result.record is None:
+            raise ValueError("ToolGateway attempted response is missing ToolCallRecord")
+        if not isinstance(gateway_result.record, ToolCallRecord):
+            raise TypeError("ToolGateway record must be ToolCallRecord")
+        return ToolBridgeResult(
+            request=normalized,
+            response=outcome,
+            record=gateway_result.record,
+        )
+
+
+class FakeToolBridge:
+    """Deterministic bridge used by tests and upstream runtime development."""
+
+    def __init__(self, results: Iterable[ToolBridgeResult]) -> None:
+        self._results = iter(results)
+        self.actions: list[Any] = []
+        self.contexts: list[ExecutionContext] = []
+
+    def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+        self.actions.append(action)
+        self.contexts.append(context)
+        try:
+            return next(self._results)
+        except StopIteration as exc:
+            raise RuntimeError("FakeToolBridge has no result for this action") from exc
+
+
+def _extract_text_output(action: Any) -> str:
+    if isinstance(action, str):
+        return action
+    raw: Any = action
+    model_dump = getattr(action, "model_dump", None)
+    if not isinstance(raw, Mapping) and callable(model_dump):
+        try:
+            raw = model_dump()
+        except (TypeError, ValueError):
+            return ""
+    if not isinstance(raw, Mapping):
+        return ""
+    choices = raw.get("choices")
+    if (
+        isinstance(choices, Sequence)
+        and not isinstance(choices, (str, bytes))
+        and len(choices) == 1
+        and isinstance(choices[0], Mapping)
+    ):
+        raw = choices[0].get("message", {})
+    elif isinstance(raw.get("message"), Mapping):
+        raw = raw["message"]
+    if not isinstance(raw, Mapping):
+        return ""
+    content = raw.get("content")
+    return content if isinstance(content, str) else ""
+
+
+__all__ = [
+    "FakeToolBridge",
+    "GatewayToolBridge",
+    "ToolBridge",
+    "ToolBridgeResult",
+]

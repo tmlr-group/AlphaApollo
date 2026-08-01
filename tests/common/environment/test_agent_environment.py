@@ -1,0 +1,368 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from alphaapollo.common.environment import (
+    AgentEnvironment,
+    EnvironmentEventKind,
+    EnvironmentLifecycleError,
+    EnvironmentState,
+    FakeToolBridge,
+    RecordingEnvironmentEventSink,
+    ToolBridgeResult,
+    TrajectoryEnvironmentEventSink,
+)
+from alphaapollo.common.execution import (
+    ArtifactStore,
+    ExecutionContext,
+    ToolError,
+    ToolRequest,
+    ToolResponse,
+)
+from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.schema.models import ToolCallRecord
+from tests.common.environment.fakes import CanonicalTestToolBridge
+
+
+class _PythonExecutor:
+    def __init__(self) -> None:
+        self.calls: list[tuple[ToolRequest, ExecutionContext]] = []
+
+    def execute(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext,
+    ) -> ToolResponse:
+        self.calls.append((request, context))
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout="204\n",
+        )
+
+
+def test_fake_agent_runtime_can_continue_after_tool_and_finish() -> None:
+    executor = _PythonExecutor()
+    events = RecordingEnvironmentEventSink()
+    env = AgentEnvironment(
+        tool_bridge=CanonicalTestToolBridge(executor),
+        event_sink=events,
+        max_steps=3,
+    )
+
+    initial, metadata = env.init(
+        session_id="aime-60-solver",
+        actor="solver",
+        initial_observation="Solve the problem.",
+    )
+    assert initial == "Solve the problem."
+    assert metadata["session"]["state"] == "active"
+
+    tool_step = env.step("<python_code>print(204)</python_code>")
+    assert tool_step["done"] is False
+    assert '"stdout": "204\\n"' in tool_step["observations"]
+    assert tool_step["metadata"]["observation"]["kind"] == "tool_response"
+    request, context = executor.calls[0]
+    assert request.arguments == {"code": "print(204)"}
+    assert context.actor == "solver"
+
+    final_step = env.step("The answer is 204.")
+    assert final_step["done"] is True
+    assert final_step["observations"] == "The answer is 204."
+    assert env.state is EnvironmentState.TERMINATED
+    with pytest.raises(EnvironmentLifecycleError):
+        env.step("another action")
+
+    env.close()
+    env.close()
+    assert env.state is EnvironmentState.CLOSED
+    assert [event.kind for event in events.events] == [
+        EnvironmentEventKind.INITIALIZED,
+        EnvironmentEventKind.ACTION_RECEIVED,
+        EnvironmentEventKind.TOOL_REQUESTED,
+        EnvironmentEventKind.EXECUTION_ATTEMPTED,
+        EnvironmentEventKind.EXECUTION_COMPLETED,
+        EnvironmentEventKind.OBSERVATION_EMITTED,
+        EnvironmentEventKind.ACTION_RECEIVED,
+        EnvironmentEventKind.OBSERVATION_EMITTED,
+        EnvironmentEventKind.TERMINATED,
+        EnvironmentEventKind.CLOSED,
+    ]
+
+
+def test_preflight_failure_is_structured_and_not_attempted() -> None:
+    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(_PythonExecutor()))
+    env.init(session_id="bad-call", actor="solver")
+
+    result = env.step("<python_code></python_code>")
+
+    assert result["done"] is False
+    observation = result["metadata"]["observation"]
+    assert observation["kind"] == "tool_error"
+    assert observation["attempted"] is False
+    assert observation["error_stage"] == "parse"
+    assert observation["error_code"] == "empty_python_code"
+    assert '"attempted": false' in result["observations"]
+
+
+def test_sandbox_acquisition_failure_is_structured_and_not_attempted() -> None:
+    bridge = FakeToolBridge(
+        [
+            ToolBridgeResult(
+                error=ToolError(
+                    stage="acquire",
+                    code="sandbox_unavailable",
+                    message="sandbox unavailable",
+                    call_id="call-acquire",
+                    tool_id="python",
+                )
+            )
+        ]
+    )
+    env = AgentEnvironment(tool_bridge=bridge)
+    env.init(session_id="acquire-failure", actor="solver")
+
+    result = env.step("<python_code>print(1)</python_code>")
+
+    observation = result["metadata"]["observation"]
+    assert observation["kind"] == "tool_error"
+    assert observation["attempted"] is False
+    assert observation["error_stage"] == "acquire"
+    assert observation["error_code"] == "sandbox_unavailable"
+
+
+def test_nonzero_execution_is_structured() -> None:
+    request = ToolRequest(
+        call_id="call-1",
+        tool_id="python",
+        arguments={"code": "raise RuntimeError"},
+        source="python_code",
+    )
+    cases = [
+        ToolBridgeResult(
+            request=request,
+            response=ToolResponse(
+                call_id="call-1",
+                tool_id="python",
+                stderr="boom",
+                exit_code=1,
+            ),
+            record=ToolCallRecord(
+                tool_id="python",
+                args=request.arguments,
+                stderr="boom",
+                exit_code=1,
+            ),
+        ),
+    ]
+    env = AgentEnvironment(tool_bridge=FakeToolBridge(cases))
+    env.init(session_id="failure", actor="verifier")
+
+    result = env.step("ignored by deterministic fake")
+
+    observation = result["metadata"]["observation"]
+    assert observation["kind"] == "tool_error"
+    assert observation["attempted"] is True
+    assert observation["exit_code"] == 1
+    assert observation["error_stage"] == "execute"
+    assert observation["error_code"] == "nonzero_exit"
+    assert result["done"] is False
+
+
+def test_timeout_is_structured_and_does_not_expose_exception_detail() -> None:
+    class _TimeoutExecutor:
+        def execute(
+            self,
+            request: ToolRequest,
+            context: ExecutionContext,
+        ) -> ToolResponse:
+            raise TimeoutError("host path /secret/answer-key")
+
+    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(_TimeoutExecutor()))
+    env.init(session_id="timeout", actor="solver")
+
+    result = env.step("<python_code>while True: pass</python_code>")
+
+    observation = result["metadata"]["observation"]
+    assert observation["kind"] == "tool_error"
+    assert observation["attempted"] is True
+    assert observation["error_stage"] == "timeout"
+    assert observation["error_code"] == "execution_timeout"
+    assert "/secret/answer-key" not in result["observations"]
+
+
+def test_cancellation_is_structured_and_retains_attempt_record() -> None:
+    request = ToolRequest(
+        call_id="cancelled-call",
+        tool_id="python",
+        arguments={"code": "print(1)"},
+        source="python_code",
+    )
+    env = AgentEnvironment(
+        tool_bridge=FakeToolBridge(
+            [
+                ToolBridgeResult(
+                    request=request,
+                    response=ToolResponse(
+                        call_id=request.call_id,
+                        tool_id=request.tool_id,
+                        stderr="command cancelled",
+                        exit_code=130,
+                    ),
+                    record=ToolCallRecord(
+                        tool_id=request.tool_id,
+                        args=request.arguments,
+                        stderr="command cancelled",
+                        exit_code=130,
+                    ),
+                )
+            ]
+        )
+    )
+    env.init(session_id="cancelled", actor="solver")
+
+    result = env.step("ignored by deterministic fake")
+
+    observation = result["metadata"]["observation"]
+    assert observation["kind"] == "tool_error"
+    assert observation["attempted"] is True
+    assert observation["error_stage"] == "execute"
+    assert observation["error_code"] == "execution_cancelled"
+
+
+def test_executor_response_identity_mismatch_fails_closed() -> None:
+    class _MismatchedExecutor:
+        def execute(
+            self,
+            request: ToolRequest,
+            context: ExecutionContext,
+        ) -> ToolResponse:
+            return ToolResponse(
+                call_id="wrong-call",
+                tool_id="wrong-tool",
+                stdout="untrusted output",
+            )
+
+    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(_MismatchedExecutor()))
+    env.init(session_id="mismatch", actor="solver")
+
+    result = env.step("<python_code>print(204)</python_code>")
+
+    observation = result["metadata"]["observation"]
+    assert result["done"] is True
+    assert observation["kind"] == "environment_error"
+    assert observation["error_stage"] == "internal"
+    assert observation["error_code"] == "environment_internal_error"
+    assert "wrong-call" not in result["observations"]
+    assert "wrong-tool" not in result["observations"]
+    assert "untrusted output" not in result["observations"]
+
+
+def test_no_tool_episode_terminates_without_calling_executor() -> None:
+    executor = _PythonExecutor()
+    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(executor))
+    env.init(session_id="no-tool", actor="verifier")
+
+    result = env.step("PASS")
+
+    assert result["done"] is True
+    assert result["observations"] == "PASS"
+    assert executor.calls == []
+
+
+def test_openai_compatible_final_response_returns_message_content() -> None:
+    executor = _PythonExecutor()
+    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(executor))
+    env.init(session_id="provider-final", actor="solver")
+    response = {
+        "choices": [
+            {
+                "message": {
+                    "content": "FINAL-204",
+                    "tool_calls": [],
+                }
+            }
+        ]
+    }
+
+    result = env.step(response)
+
+    assert result["done"] is True
+    assert result["observations"] == "FINAL-204"
+    assert executor.calls == []
+
+
+def test_cleanup_failure_is_recorded_and_close_is_idempotent() -> None:
+    events = RecordingEnvironmentEventSink()
+
+    def fail_cleanup(session: Any) -> None:
+        raise RuntimeError("release failed")
+
+    env = AgentEnvironment(
+        tool_bridge=FakeToolBridge([]),
+        event_sink=events,
+        cleanup=fail_cleanup,
+    )
+    env.init(session_id="cleanup", actor="solver")
+
+    env.close()
+    env.close()
+
+    assert env.state is EnvironmentState.CLOSED
+    assert env.session is not None
+    assert env.session.cleanup_errors == ["RuntimeError: cleanup failed"]
+    assert events.events[-1].payload["cleanup_errors"] == ["RuntimeError: cleanup failed"]
+
+
+def test_solver_and_verifier_sessions_are_isolated() -> None:
+    solver = AgentEnvironment(tool_bridge=FakeToolBridge([]))
+    verifier = AgentEnvironment(tool_bridge=FakeToolBridge([]))
+    solver.init(
+        session_id="solver-session",
+        actor="solver",
+        workspace_snapshot_ref="workspace-solver",
+    )
+    verifier.init(
+        session_id="verifier-session",
+        actor="verifier",
+        workspace_snapshot_ref="workspace-verifier",
+    )
+
+    assert solver.session is not verifier.session
+    assert solver.session is not None
+    assert verifier.session is not None
+    assert solver.session.workspace_snapshot_ref != verifier.session.workspace_snapshot_ref
+
+
+def test_trajectory_sink_preserves_order_and_omits_action_content(tmp_path: Path) -> None:
+    store = TrajectoryStore(
+        jsonl_path=tmp_path / "events.jsonl",
+        artifacts=ArtifactStore(tmp_path / "artifacts"),
+    )
+    env = AgentEnvironment(
+        tool_bridge=CanonicalTestToolBridge(_PythonExecutor()),
+        event_sink=TrajectoryEnvironmentEventSink(store),
+    )
+    env.init(session_id="trajectory", actor="solver")
+    secret_marker = "expected_answer=204"
+    env.step(f"<python_code>print(204) # {secret_marker}</python_code>")
+    env.close()
+
+    events = store.read_events()
+    assert [event.sequence for event in events] == list(range(len(events)))
+    serialized = "\n".join(event.model_dump_json() for event in events)
+    assert secret_marker not in serialized
+    assert all(event.payload["actor"] == "solver" for event in events)
+    store.close()
+
+
+def test_lifecycle_rejects_step_before_init_and_reinit() -> None:
+    env = AgentEnvironment(tool_bridge=FakeToolBridge([]))
+    with pytest.raises(EnvironmentLifecycleError):
+        env.step("answer")
+    env.init(session_id="once", actor="solver")
+    with pytest.raises(EnvironmentLifecycleError):
+        env.init(session_id="twice", actor="solver")

@@ -12,8 +12,79 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Backend-neutral environment lifecycle contracts."""
+"""Backend-neutral environment lifecycle contracts and composition seams."""
 
+from alphaapollo.common.environment.agent_environment import AgentEnvironment, Cleanup
 from alphaapollo.common.environment.base import ActType, Env, EnvStepOutput, ObsType
+from alphaapollo.common.environment.events import (
+    EnvironmentCapture,
+    EnvironmentCaptureKind,
+    EnvironmentEventKind,
+    EnvironmentEventSink,
+    NullEnvironmentEventSink,
+    RecordedEnvironmentEvent,
+    RecordingEnvironmentEventSink,
+    SensitiveEnvironmentInputError,
+    TrajectoryCaptureReader,
+    TrajectoryCaptureStore,
+    TrajectoryEnvironmentEventSink,
+    ensure_safe_environment_input,
+    sanitize_capture_value,
+)
+from alphaapollo.common.environment.session import EnvironmentSession
+from alphaapollo.common.environment.state import (
+    EnvironmentLifecycleError,
+    EnvironmentObservation,
+    EnvironmentState,
+)
+from alphaapollo.common.environment.tool_bridge import (
+    FakeToolBridge,
+    GatewayToolBridge,
+    ToolBridge,
+    ToolBridgeResult,
+)
+from alphaapollo.common.environment.trajectory import (
+    EnvironmentCaptureRecord,
+    EnvironmentReplayStep,
+    EnvironmentTrajectoryError,
+    EnvironmentTrajectoryReader,
+    EnvironmentTrajectoryView,
+)
+from alphaapollo.common.environment.workspace import WorkspaceLease, WorkspaceProvider
 
-__all__ = ["ActType", "Env", "EnvStepOutput", "ObsType"]
+__all__ = [
+    "ActType",
+    "AgentEnvironment",
+    "Cleanup",
+    "Env",
+    "EnvironmentCapture",
+    "EnvironmentCaptureKind",
+    "EnvironmentCaptureRecord",
+    "EnvironmentEventKind",
+    "EnvironmentEventSink",
+    "EnvironmentLifecycleError",
+    "EnvironmentObservation",
+    "EnvironmentReplayStep",
+    "EnvironmentSession",
+    "EnvironmentState",
+    "EnvironmentTrajectoryError",
+    "EnvironmentTrajectoryReader",
+    "EnvironmentTrajectoryView",
+    "EnvStepOutput",
+    "FakeToolBridge",
+    "GatewayToolBridge",
+    "NullEnvironmentEventSink",
+    "ObsType",
+    "RecordedEnvironmentEvent",
+    "RecordingEnvironmentEventSink",
+    "SensitiveEnvironmentInputError",
+    "ToolBridge",
+    "ToolBridgeResult",
+    "TrajectoryCaptureReader",
+    "TrajectoryCaptureStore",
+    "TrajectoryEnvironmentEventSink",
+    "WorkspaceLease",
+    "WorkspaceProvider",
+    "ensure_safe_environment_input",
+    "sanitize_capture_value",
+]
