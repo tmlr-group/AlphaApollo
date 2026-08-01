@@ -44,6 +44,19 @@ class _PythonExecutor:
         )
 
 
+class _ClosableBridge(FakeToolBridge):
+    def __init__(self) -> None:
+        super().__init__([])
+        self.closed = False
+        self.close_count = 0
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.close_count += 1
+        self.closed = True
+
+
 def test_fake_agent_runtime_can_continue_after_tool_and_finish() -> None:
     executor = _PythonExecutor()
     events = RecordingEnvironmentEventSink()
@@ -315,6 +328,18 @@ def test_cleanup_failure_is_recorded_and_close_is_idempotent() -> None:
     assert env.session is not None
     assert env.session.cleanup_errors == ["RuntimeError: cleanup failed"]
     assert events.events[-1].payload["cleanup_errors"] == ["RuntimeError: cleanup failed"]
+
+
+def test_environment_close_releases_optional_tool_bridge_lifecycle() -> None:
+    bridge = _ClosableBridge()
+    env = AgentEnvironment(tool_bridge=bridge)
+    env.init(session_id="bridge-cleanup", actor="solver")
+
+    env.close()
+    env.close()
+
+    assert bridge.closed is True
+    assert bridge.close_count == 1
 
 
 def test_solver_and_verifier_sessions_are_isolated() -> None:

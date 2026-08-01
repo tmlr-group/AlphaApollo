@@ -22,6 +22,20 @@ class _Runtime:
         self.result = result
         self.requests: list[ToolRequest] = []
         self.contexts: list[ExecutionContext] = []
+        self.open_contexts: list[ExecutionContext] = []
+        self._context: ExecutionContext | None = None
+        self.closed = False
+        self.close_count = 0
+
+    @property
+    def context(self) -> ExecutionContext:
+        assert self._context is not None
+        return self._context
+
+    def open_session(self, context: ExecutionContext) -> _Runtime:
+        self.open_contexts.append(context)
+        self._context = context
+        return self
 
     def invoke(
         self,
@@ -32,6 +46,10 @@ class _Runtime:
         self.requests.append(request)
         self.contexts.append(context)
         return self.result
+
+    def close(self) -> None:
+        self.close_count += 1
+        self.closed = True
 
 
 def _bridge(result: ToolCallRecord | ToolError) -> tuple[GatewayToolBridge, _Runtime]:
@@ -86,6 +104,29 @@ def test_gateway_bridge_preserves_request_response_and_audit_record() -> None:
     assert runtime.contexts == [context]
 
 
+def test_gateway_bridge_reuses_one_session_and_closes_idempotently() -> None:
+    record = ToolCallRecord(tool_id="python", stdout="42\n")
+    bridge, runtime = _bridge(record)
+    context = ExecutionContext(
+        session_id="session",
+        actor="solver",
+        workspace_snapshot_ref="workspace-solver",
+    )
+
+    bridge.dispatch("<python_code>6 * 7</python_code>", context)
+    bridge.dispatch("<python_code>7 * 8</python_code>", context)
+
+    assert runtime.open_contexts == [context]
+    assert len(runtime.requests) == 2
+    bridge.close()
+    bridge.close()
+    assert bridge.closed is True
+    assert runtime.close_count == 1
+
+    with pytest.raises(RuntimeError, match="closed"):
+        bridge.dispatch("<python_code>1</python_code>", context)
+
+
 def test_gateway_bridge_preserves_typed_pre_execution_error() -> None:
     bridge, _ = _bridge(
         ToolError(
@@ -123,6 +164,16 @@ def test_canonical_formatter_escapes_untrusted_closing_tag() -> None:
 
 
 class _MalformedGateway(ToolGateway):
+    def open_session(self, context: ExecutionContext) -> _MalformedGateway:
+        return self
+
+    @property
+    def closed(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        return None
+
     def invoke(
         self,
         request: ToolRequest,
@@ -147,6 +198,16 @@ def test_gateway_bridge_fails_closed_when_attempt_record_is_missing() -> None:
 
 
 class _MismatchedErrorGateway(ToolGateway):
+    def open_session(self, context: ExecutionContext) -> _MismatchedErrorGateway:
+        return self
+
+    @property
+    def closed(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        return None
+
     def invoke(
         self,
         request: ToolRequest,

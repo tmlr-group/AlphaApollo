@@ -251,6 +251,7 @@ class AgentEnvironment(Env[str, Any]):
             return
         session = self._session
         if session.state is EnvironmentState.CLOSED:
+            self._close_tool_bridge(session)
             self._release_workspace(session)
             return
         if self._cleanup is not None:
@@ -260,6 +261,7 @@ class AgentEnvironment(Env[str, Any]):
                 message = f"{type(exc).__name__}: cleanup failed"
                 session.cleanup_errors.append(message)
                 logger.exception("environment cleanup failed for session %s", session.session_id)
+        self._close_tool_bridge(session)
         self._release_workspace(session)
         session.close()
         self._emit(
@@ -269,6 +271,18 @@ class AgentEnvironment(Env[str, Any]):
                 "event_errors": list(session.event_errors),
             },
         )
+
+    def _close_tool_bridge(self, session: EnvironmentSession) -> None:
+        close = getattr(self._tool_bridge, "close", None)
+        if not callable(close):
+            return
+        try:
+            close()
+        except Exception as exc:
+            message = f"{type(exc).__name__}: tool bridge cleanup failed"
+            if message not in session.cleanup_errors:
+                session.cleanup_errors.append(message)
+            logger.exception("tool bridge cleanup failed for session %s", session.session_id)
 
     def _release_workspace(self, session: EnvironmentSession) -> None:
         if self._workspace_lease is None or self._workspace_lease.released:

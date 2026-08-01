@@ -19,6 +19,17 @@ from alphaapollo.schema.models import ToolCallRecord
 class _ExecutorRuntime:
     def __init__(self, executor: ToolExecutor) -> None:
         self._executor = executor
+        self._context: ExecutionContext | None = None
+        self.closed = False
+
+    @property
+    def context(self) -> ExecutionContext:
+        assert self._context is not None
+        return self._context
+
+    def open_session(self, context: ExecutionContext) -> _ExecutorRuntime:
+        self._context = context
+        return self
 
     def invoke(
         self,
@@ -55,6 +66,9 @@ class _ExecutorRuntime:
             artifacts=list(response.artifacts),
         )
 
+    def close(self) -> None:
+        self.closed = True
+
 
 class CanonicalTestToolBridge:
     """Use production ingress and Gateway adaptation with an injected executor."""
@@ -65,6 +79,9 @@ class CanonicalTestToolBridge:
 
     def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
         return self._bridge.dispatch(action, context)
+
+    def close(self) -> None:
+        self._bridge.close()
 
 
 __all__ = ["CanonicalTestToolBridge"]

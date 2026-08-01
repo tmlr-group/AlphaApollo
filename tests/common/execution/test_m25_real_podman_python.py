@@ -62,9 +62,14 @@ def _invoke_tagged(
     source: str,
     context: ExecutionContext,
 ) -> tuple[ToolRequest, ToolGatewayResult]:
+    request = _tagged_request(source)
+    return request, gateway.invoke(request, context)
+
+
+def _tagged_request(source: str) -> ToolRequest:
     request = normalize(f"<python_code>{source}</python_code>")
     assert isinstance(request, ToolRequest)
-    return request, gateway.invoke(request, context)
+    return request
 
 
 def test_real_gateway_python_round_trip_for_solver_and_verifier() -> None:
@@ -143,4 +148,77 @@ def test_real_gateway_python_round_trip_for_solver_and_verifier() -> None:
         "artifacts": [],
     }
     assert verifier.outcome.call_id == verifier_request.call_id
+    assert _apollo_containers() == containers_before
+
+
+def test_real_sessions_persist_per_actor_workspace_and_remain_isolated() -> None:
+    """Write/read across calls while keeping Solver and Verifier files separate."""
+    _require_rootless_podman()
+    containers_before = _apollo_containers()
+    gateway = ToolGateway()
+    solver_context = ExecutionContext(
+        session_id="m25-session-real",
+        branch_id="candidate/solver",
+        actor="solver",
+        mode="isolated",
+        workspace_snapshot_ref="workspace-solver",
+        timeout_s=10,
+    )
+    verifier_context = ExecutionContext(
+        session_id="m25-session-real",
+        branch_id="candidate/verifier",
+        actor="verifier",
+        mode="isolated",
+        workspace_snapshot_ref="workspace-verifier",
+        timeout_s=10,
+    )
+
+    with (
+        gateway.open_session(solver_context) as solver,
+        gateway.open_session(verifier_context) as verifier,
+    ):
+        solver_write = solver.invoke(
+            _tagged_request(
+                "from pathlib import Path\nPath('/workspace/actor.txt').write_text('solver-only')"
+            )
+        )
+        solver_read = solver.invoke(
+            _tagged_request("from pathlib import Path\nPath('/workspace/actor.txt').read_text()")
+        )
+        verifier_cannot_read_solver = verifier.invoke(
+            _tagged_request("from pathlib import Path\nPath('/workspace/actor.txt').read_text()")
+        )
+        verifier_write = verifier.invoke(
+            _tagged_request(
+                "from pathlib import Path\nPath('/workspace/actor.txt').write_text('verifier-only')"
+            )
+        )
+        verifier_read = verifier.invoke(
+            _tagged_request("from pathlib import Path\nPath('/workspace/actor.txt').read_text()")
+        )
+        solver_read_again = solver.invoke(
+            _tagged_request("from pathlib import Path\nPath('/workspace/actor.txt').read_text()")
+        )
+
+        assert isinstance(solver_write.outcome, ToolResponse)
+        assert isinstance(solver_read.outcome, ToolResponse)
+        assert isinstance(verifier_cannot_read_solver.outcome, ToolResponse)
+        assert isinstance(verifier_write.outcome, ToolResponse)
+        assert isinstance(verifier_read.outcome, ToolResponse)
+        assert isinstance(solver_read_again.outcome, ToolResponse)
+        assert solver_write.outcome.exit_code == 0
+        assert solver_read.outcome.stdout == "solver-only\n"
+        assert verifier_cannot_read_solver.outcome.exit_code != 0
+        assert "FileNotFoundError" in verifier_cannot_read_solver.outcome.stderr
+        assert verifier_write.outcome.exit_code == 0
+        assert verifier_read.outcome.stdout == "verifier-only\n"
+        assert solver_read_again.outcome.stdout == "solver-only\n"
+        assert solver_read.record is not None
+        assert verifier_read.record is not None
+        assert solver_read.record.sandbox is not None
+        assert verifier_read.record.sandbox is not None
+        assert solver_read.record.sandbox["workspace_snapshot_ref"] == "workspace-solver"
+        assert verifier_read.record.sandbox["workspace_snapshot_ref"] == ("workspace-verifier")
+        assert len(_apollo_containers() - containers_before) == 2
+
     assert _apollo_containers() == containers_before
