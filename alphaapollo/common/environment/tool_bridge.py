@@ -50,6 +50,8 @@ class ToolBridgeResult:
     response: ToolResponse | None = None
     error: ToolError | None = None
     record: ToolCallRecord | None = None
+    refusal_code: str | None = None
+    refusal_message: str | None = None
 
     def __post_init__(self) -> None:
         if self.model_output is not None and not isinstance(self.model_output, str):
@@ -62,10 +64,28 @@ class ToolBridgeResult:
             raise TypeError("error must be ToolError")
         if self.record is not None and not isinstance(self.record, ToolCallRecord):
             raise TypeError("record must be ToolCallRecord")
+        if (self.refusal_code is None) is not (self.refusal_message is None):
+            raise ValueError("tool refusal code and message must be provided together")
+        if self.refusal_code is not None and not self.refusal_code.strip():
+            raise ValueError("tool refusal code must be non-empty")
+        if self.refusal_message is not None and not self.refusal_message.strip():
+            raise ValueError("tool refusal message must be non-empty")
         if self.model_output is not None and any(
-            value is not None for value in (self.request, self.response, self.error, self.record)
+            value is not None
+            for value in (
+                self.request,
+                self.response,
+                self.error,
+                self.record,
+                self.refusal_code,
+                self.refusal_message,
+            )
         ):
             raise ValueError("ordinary model output cannot contain a tool result")
+        if self.refusal_code is not None and any(
+            value is not None for value in (self.request, self.response, self.error, self.record)
+        ):
+            raise ValueError("a tool refusal cannot contain a tool execution result")
         if self.response is not None and self.request is None:
             raise ValueError("a tool response requires its normalized request")
         if self.response is not None and self.error is not None:
@@ -91,12 +111,28 @@ class ToolBridgeResult:
 
     @property
     def is_tool_call(self) -> bool:
-        return self.request is not None or self.error is not None
+        return self.request is not None or self.error is not None or self.refusal_code is not None
+
+    @property
+    def refused(self) -> bool:
+        return self.refusal_code is not None
 
     def observation_payload(self) -> dict[str, Any]:
         """Return the canonical Tool-owned model observation payload."""
         if not self.is_tool_call:
             raise ValueError("ordinary model output has no tool observation")
+        if self.refusal_code is not None:
+            return {
+                "ok": False,
+                "call_id": None,
+                "tool_id": None,
+                "error": {
+                    "stage": "policy",
+                    "code": self.refusal_code,
+                    "message": self.refusal_message,
+                    "attempted": False,
+                },
+            }
         outcome = self.response if self.response is not None else self.error
         assert outcome is not None
         return tool_response_payload(outcome, request=self.request)
@@ -124,15 +160,34 @@ class GatewayToolBridge:
     enablement remain downstream/upstream composition responsibilities.
     """
 
-    def __init__(self, gateway: ToolGateway) -> None:
+    def __init__(
+        self,
+        gateway: ToolGateway,
+        *,
+        max_tool_calls: int | None = None,
+    ) -> None:
         if not isinstance(gateway, ToolGateway):
             raise TypeError("GatewayToolBridge requires a resolved ToolGateway")
+        if max_tool_calls is not None and (
+            isinstance(max_tool_calls, bool)
+            or not isinstance(max_tool_calls, int)
+            or max_tool_calls < 1
+        ):
+            raise ValueError("max_tool_calls must be a positive integer when provided")
         self._gateway = gateway
+        self._max_tool_calls = max_tool_calls
+        self._tool_calls = 0
 
     def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
         normalized = normalize(action)
         if normalized is None:
             return ToolBridgeResult(model_output=_extract_text_output(action))
+        self._tool_calls += 1
+        if self._max_tool_calls is not None and self._tool_calls > self._max_tool_calls:
+            return ToolBridgeResult(
+                refusal_code="tool_budget_exhausted",
+                refusal_message="tool budget exhausted; provide your final answer now",
+            )
         if isinstance(normalized, ToolError):
             return ToolBridgeResult(error=normalized)
 

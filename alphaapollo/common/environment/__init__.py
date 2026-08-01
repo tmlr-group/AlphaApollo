@@ -31,6 +31,7 @@ from alphaapollo.common.environment.events import (
     ensure_safe_environment_input,
     sanitize_capture_value,
 )
+from alphaapollo.common.environment.runtime_adapter import AgentRuntimeEnvironmentAdapter
 from alphaapollo.common.environment.session import EnvironmentSession
 from alphaapollo.common.environment.state import (
     EnvironmentLifecycleError,
@@ -55,6 +56,7 @@ from alphaapollo.common.environment.workspace import WorkspaceLease, WorkspacePr
 __all__ = [
     "ActType",
     "AgentEnvironment",
+    "AgentRuntimeEnvironmentAdapter",
     "Cleanup",
     "Env",
     "EnvironmentCapture",

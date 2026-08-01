@@ -35,14 +35,25 @@ Those values are resolved by AgentRuntime and Tool/Sandbox composition before an
 Environment is created. Environment receives only narrow runtime dependencies:
 
 ```python
-bridge = GatewayToolBridge(resolved_tool_gateway)
-env = AgentEnvironment(
+bridge = GatewayToolBridge(
+    resolved_tool_gateway,
+    max_tool_calls=resolved_tool_budget,
+)
+environment = AgentEnvironment(
     tool_bridge=bridge,
     workspace_provider=resolved_workspace_provider,
     event_sink=trajectory_sink,
     max_steps=resolved_episode_limits.max_steps,
     tool_timeout_s=resolved_episode_limits.tool_timeout_s,
     execution_mode=resolved_execution_mode,
+)
+env = AgentRuntimeEnvironmentAdapter(
+    environment,
+    session_id=resolved_session_id,
+    actor=resolved_actor,
+    branch_id=resolved_branch_id,
+    workspace_snapshot_ref=resolved_workspace_ref,
+    episode_context=resolved_runtime_snapshot,
 )
 ```
 
@@ -55,6 +66,19 @@ Every attempted call must carry a `ToolCallRecord`; `attempted` is derived from
 record presence. The response capture persists that record alongside the canonical
 `ToolResponse`, including actor/branch/sandbox metadata, output, artifacts, costs,
 timeout, cancellation, and non-zero exit evidence.
+
+The runtime-facing step metadata exposes stable JSON-safe keys without importing
+Reasoning code: `tool_request`, `tool_response`, `tool_error`, `tool_record`, and
+`tool_refused`. A rejected malformed call counts against the resolved tool budget;
+calls beyond that budget return `tool_refused`, remain non-terminal, and do not count
+as executions or failures.
+
+`AgentRuntimeEnvironmentAdapter` binds resolved identity to the legacy
+`init(system, prompt)` surface used by `AlphaApolloAgentRuntime`. It returns
+`done=True` only for a genuine model final output. If an internal Environment step
+limit terminates a tool turn, it fails loud instead of allowing the runtime to score
+the tool-call text as a final answer. AgentRuntime should normally own the outer
+`max_turns`; `max_steps` remains an optional Environment safety ceiling.
 
 ## Workspace lifecycle
 

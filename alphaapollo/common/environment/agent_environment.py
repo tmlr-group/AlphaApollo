@@ -238,7 +238,7 @@ class AgentEnvironment(Env[str, Any]):
                 EnvironmentEventKind.TERMINATED,
                 {"reason": session.termination_reason},
             )
-        return self._output(observation, done=done)
+        return self._output(observation, done=done, tool_result=result)
 
     def terminate(self, reason: str = "runtime_requested") -> None:
         session = self._require_session()
@@ -309,6 +309,15 @@ class AgentEnvironment(Env[str, Any]):
             )
 
     def _emit_tool_result(self, result: ToolBridgeResult) -> None:
+        if result.refused:
+            self._emit(
+                EnvironmentEventKind.TOOL_REFUSED,
+                {
+                    "code": result.refusal_code,
+                    "attempted": False,
+                },
+            )
+            return
         if result.request is not None:
             self._emit(
                 EnvironmentEventKind.TOOL_REQUESTED,
@@ -422,6 +431,9 @@ class AgentEnvironment(Env[str, Any]):
         error = result.error
         error_stage = error.stage if error else None
         error_code = error.code if error else None
+        if result.refused:
+            error_stage = "policy"
+            error_code = result.refusal_code
         if result.response is not None:
             failure = _execution_failure(result.response.exit_code)
             if failure is not None:
@@ -435,9 +447,13 @@ class AgentEnvironment(Env[str, Any]):
             sanitized_payload["contamination_flags"] = list(contamination_flags)
         return EnvironmentObservation(
             kind=(
-                "tool_response"
-                if result.response is not None and result.response.exit_code == 0
-                else "tool_error"
+                "tool_refusal"
+                if result.refused
+                else (
+                    "tool_response"
+                    if result.response is not None and result.response.exit_code == 0
+                    else "tool_error"
+                )
             ),
             content=ToolBridgeResult.format_observation(sanitized_payload),
             call_id=call_id,
@@ -479,15 +495,19 @@ class AgentEnvironment(Env[str, Any]):
         observation: EnvironmentObservation,
         *,
         done: bool,
+        tool_result: ToolBridgeResult | None = None,
     ) -> EnvStepOutput:
+        metadata: dict[str, Any] = {
+            "observation": observation.to_dict(),
+            "session": self._require_session().snapshot(),
+        }
+        if tool_result is not None:
+            metadata.update(_runtime_tool_metadata(tool_result))
         return {
             "observations": observation.content,
             "reward": 0.0,
             "done": done,
-            "metadata": {
-                "observation": observation.to_dict(),
-                "session": self._require_session().snapshot(),
-            },
+            "metadata": metadata,
         }
 
 
@@ -519,6 +539,61 @@ def _execution_failure(exit_code: int) -> tuple[str, str] | None:
     if exit_code == 130:
         return "execute", "execution_cancelled"
     return "execute", "nonzero_exit"
+
+
+def _runtime_tool_metadata(result: ToolBridgeResult) -> dict[str, Any]:
+    """Project a bridge result onto the stable AgentRuntime-facing metadata."""
+    if result.refused:
+        return {"tool_refused": result.refusal_code}
+    metadata: dict[str, Any] = {}
+    if result.request is not None:
+        metadata["tool_request"] = {
+            "call_id": result.request.call_id,
+            "tool_id": result.request.tool_id,
+            "arguments": dict(result.request.arguments),
+            "source": result.request.source,
+        }
+    elif result.error is not None:
+        # Parse failures have no canonical ToolRequest, but still count as one
+        # rejected tool turn for runtime budgets and failure metrics.
+        metadata["tool_request"] = {
+            "call_id": result.error.call_id,
+            "tool_id": result.error.tool_id,
+            "source": "rejected_tool_call",
+            "stage": result.error.stage,
+            "code": result.error.code,
+        }
+
+    if result.response is not None:
+        metadata["tool_response"] = {
+            "call_id": result.response.call_id,
+            "tool_id": result.response.tool_id,
+            "stdout": result.response.stdout,
+            "stderr": result.response.stderr,
+            "exit_code": result.response.exit_code,
+            "artifacts": [ref.model_dump(mode="json") for ref in result.response.artifacts],
+        }
+    if result.record is not None:
+        metadata["tool_record"] = result.record.model_dump(mode="json")
+
+    if result.error is not None:
+        metadata["tool_error"] = {
+            "stage": result.error.stage,
+            "code": result.error.code,
+            "message": result.error.message,
+            "attempted": False,
+        }
+    elif result.response is not None:
+        failure = _execution_failure(result.response.exit_code)
+        if failure is not None:
+            stage, code = failure
+            metadata["tool_error"] = {
+                "stage": stage,
+                "code": code,
+                "message": f"tool exited with code {result.response.exit_code}",
+                "attempted": True,
+            }
+    return metadata
 
 
 __all__ = ["AgentEnvironment", "Cleanup"]

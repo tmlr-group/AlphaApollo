@@ -170,3 +170,39 @@ def test_gateway_bridge_fails_closed_on_error_identity_mismatch() -> None:
 
     with pytest.raises(ValueError, match="error identity"):
         bridge.dispatch("<python_code>1</python_code>", ExecutionContext(session_id="x"))
+
+
+def test_gateway_bridge_refuses_calls_over_resolved_tool_budget() -> None:
+    runtime = _Runtime(ToolCallRecord(tool_id="python", stdout="1\n"))
+    bridge = GatewayToolBridge(
+        ToolGateway(runtime=runtime),  # type: ignore[arg-type]
+        max_tool_calls=1,
+    )
+    context = ExecutionContext(session_id="budget")
+
+    first = bridge.dispatch("<python_code>1</python_code>", context)
+    refused = bridge.dispatch("<python_code>2</python_code>", context)
+
+    assert first.attempted is True
+    assert refused.refused is True
+    assert refused.refusal_code == "tool_budget_exhausted"
+    assert refused.attempted is False
+    assert refused.observation_payload()["error"]["stage"] == "policy"
+    assert len(runtime.requests) == 1
+
+
+def test_malformed_tool_calls_consume_resolved_tool_budget() -> None:
+    runtime = _Runtime(ToolCallRecord(tool_id="python", stdout="1\n"))
+    bridge = GatewayToolBridge(
+        ToolGateway(runtime=runtime),  # type: ignore[arg-type]
+        max_tool_calls=1,
+    )
+    context = ExecutionContext(session_id="malformed-budget")
+
+    malformed = bridge.dispatch("<python_code>broken", context)
+    refused = bridge.dispatch("<python_code>1</python_code>", context)
+
+    assert malformed.error is not None
+    assert malformed.error.stage == "parse"
+    assert refused.refused is True
+    assert runtime.requests == []

@@ -65,6 +65,10 @@ def test_fake_agent_runtime_can_continue_after_tool_and_finish() -> None:
     assert tool_step["done"] is False
     assert '"stdout": "204\\n"' in tool_step["observations"]
     assert tool_step["metadata"]["observation"]["kind"] == "tool_response"
+    assert tool_step["metadata"]["tool_request"]["arguments"] == {"code": "print(204)"}
+    assert tool_step["metadata"]["tool_response"]["stdout"] == "204\n"
+    assert tool_step["metadata"]["tool_record"]["tool_id"] == "python"
+    assert "tool_error" not in tool_step["metadata"]
     request, context = executor.calls[0]
     assert request.arguments == {"code": "print(204)"}
     assert context.actor == "solver"
@@ -72,6 +76,7 @@ def test_fake_agent_runtime_can_continue_after_tool_and_finish() -> None:
     final_step = env.step("The answer is 204.")
     assert final_step["done"] is True
     assert final_step["observations"] == "The answer is 204."
+    assert "tool_request" not in final_step["metadata"]
     assert env.state is EnvironmentState.TERMINATED
     with pytest.raises(EnvironmentLifecycleError):
         env.step("another action")
@@ -106,6 +111,15 @@ def test_preflight_failure_is_structured_and_not_attempted() -> None:
     assert observation["error_stage"] == "parse"
     assert observation["error_code"] == "empty_python_code"
     assert '"attempted": false' in result["observations"]
+    assert result["metadata"]["tool_request"]["stage"] == "parse"
+    assert result["metadata"]["tool_error"] == {
+        "stage": "parse",
+        "code": "empty_python_code",
+        "message": "<python_code> must contain source code",
+        "attempted": False,
+    }
+    assert "tool_response" not in result["metadata"]
+    assert "tool_record" not in result["metadata"]
 
 
 def test_sandbox_acquisition_failure_is_structured_and_not_attempted() -> None:
@@ -132,6 +146,34 @@ def test_sandbox_acquisition_failure_is_structured_and_not_attempted() -> None:
     assert observation["attempted"] is False
     assert observation["error_stage"] == "acquire"
     assert observation["error_code"] == "sandbox_unavailable"
+
+
+def test_tool_budget_refusal_continues_without_counting_as_failure() -> None:
+    events = RecordingEnvironmentEventSink()
+    env = AgentEnvironment(
+        tool_bridge=FakeToolBridge(
+            [
+                ToolBridgeResult(
+                    refusal_code="tool_budget_exhausted",
+                    refusal_message=("tool budget exhausted; provide your final answer now"),
+                )
+            ]
+        ),
+        event_sink=events,
+    )
+    env.init(session_id="budget-refusal", actor="solver")
+
+    result = env.step("<python_code>print(1)</python_code>")
+
+    assert result["done"] is False
+    assert result["metadata"]["observation"]["kind"] == "tool_refusal"
+    assert result["metadata"]["tool_refused"] == "tool_budget_exhausted"
+    assert "tool_request" not in result["metadata"]
+    assert "tool_error" not in result["metadata"]
+    assert [event.kind for event in events.events][-2:] == [
+        EnvironmentEventKind.TOOL_REFUSED,
+        EnvironmentEventKind.OBSERVATION_EMITTED,
+    ]
 
 
 def test_nonzero_execution_is_structured() -> None:
@@ -169,6 +211,9 @@ def test_nonzero_execution_is_structured() -> None:
     assert observation["exit_code"] == 1
     assert observation["error_stage"] == "execute"
     assert observation["error_code"] == "nonzero_exit"
+    assert result["metadata"]["tool_error"]["code"] == "nonzero_exit"
+    assert result["metadata"]["tool_error"]["attempted"] is True
+    assert result["metadata"]["tool_record"]["exit_code"] == 1
     assert result["done"] is False
 
 
@@ -191,6 +236,8 @@ def test_timeout_is_structured_and_does_not_expose_exception_detail() -> None:
     assert observation["attempted"] is True
     assert observation["error_stage"] == "timeout"
     assert observation["error_code"] == "execution_timeout"
+    assert result["metadata"]["tool_error"]["code"] == "execution_timeout"
+    assert result["metadata"]["tool_record"]["exit_code"] == 124
     assert "/secret/answer-key" not in result["observations"]
 
 
@@ -231,6 +278,8 @@ def test_cancellation_is_structured_and_retains_attempt_record() -> None:
     assert observation["attempted"] is True
     assert observation["error_stage"] == "execute"
     assert observation["error_code"] == "execution_cancelled"
+    assert result["metadata"]["tool_error"]["code"] == "execution_cancelled"
+    assert result["metadata"]["tool_record"]["exit_code"] == 130
 
 
 def test_executor_response_identity_mismatch_fails_closed() -> None:

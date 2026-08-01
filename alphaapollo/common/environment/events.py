@@ -88,6 +88,7 @@ class EnvironmentEventKind(str, Enum):
     INITIALIZED = "environment_initialized"
     ACTION_RECEIVED = "agent_action_received"
     TOOL_REQUESTED = "tool_request_normalized"
+    TOOL_REFUSED = "tool_refused"
     PREFLIGHT_FAILED = "preflight_failed"
     EXECUTION_ATTEMPTED = "tool_execution_attempted"
     EXECUTION_COMPLETED = "tool_execution_completed"
