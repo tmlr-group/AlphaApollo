@@ -219,6 +219,32 @@ def test_over_budget_refusal_is_not_a_tool_failure(tmp_path: Path) -> None:
     assert "ToolFailed" not in types  # no failure event for a refusal
 
 
+def test_python_code_through_production_environment_stack(tmp_path: Path) -> None:
+    # Hermetic Stage-3 wiring proof: drive the PRODUCTION path
+    # AlphaApolloAgentRuntime -> AgentRuntimeEnvironmentAdapter -> AgentEnvironment ->
+    # GatewayToolBridge (real ingress/normalize) with an in-process executor (no
+    # Podman). This exercises the real Environment stack, not the reference env.
+    from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor
+    from tests.common.environment.fakes import CanonicalTestToolBridge
+
+    turns = iter(["compute\n<python_code>print(2 + 2)</python_code>", "so \\boxed{4}"])
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    wf = build_vanilla_workflow(
+        _config(),
+        condition="python_code",
+        session_id="p0",
+        store=store,
+        solver_backend=ScriptedBackend(lambda _m: next(turns)),
+        verifier_backend=ScriptedBackend("VERDICT: PASS"),
+        tool_bridge_factory=lambda: CanonicalTestToolBridge(FakeToolExecutor()),
+    )
+    result = wf.run(_view())
+    store.close()
+    assert result.final_answer == "4"
+    assert result.solver_tool_calls == 1
+    assert result.verifier_passed is True
+
+
 def test_parse_verdict_forms() -> None:
     assert parse_verdict("VERDICT: PASS").verdict is Verdict.PASS
     assert parse_verdict("blah\nVERDICT: FAIL\nFEEDBACK: x").verdict is Verdict.FAIL

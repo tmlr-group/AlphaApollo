@@ -114,18 +114,25 @@ def test_error_records_are_not_resumed(tmp_path: Path) -> None:
     assert by_condition["no_tool"].resumed is True  # the good cell is still reused
 
 
-def test_setup_error_crashes_loud_not_1920_error_records(tmp_path: Path) -> None:
-    # A python_code run against a real backend with no tool executor is a deterministic
-    # setup mistake; it must crash, not silently fill the matrix with error records.
-    config = WorkflowConfig(
-        solver=RoleConfig(backend="openai_compatible", base_url="http://127.0.0.1:9/v1"),
-        verifier=RoleConfig(backend="openai_compatible", base_url="http://127.0.0.1:9/v1"),
-        tools=ToolConfig(solver=("python_code",), verifier=()),
-        evaluation=EvaluationConfig(conditions=("python_code",), k=1, limit=1, concurrency=1),
-        max_rounds=1,
-    )
-    with pytest.raises((ValueError, ImportError)):
-        run_batch(config, workdir=tmp_path, problems=_problems()[:1])
+def test_build_errors_are_loud_not_swallowed() -> None:
+    # The batch builds the workflow OUTSIDE its typed-failure try (N3): a deterministic
+    # setup error must surface immediately, not become a plausible "error" record. An
+    # unknown condition is one such build-time error.
+    import tempfile
+
+    from alphaapollo.reasoning.session import build_store
+    from alphaapollo.reasoning.workflows.build import build_vanilla_workflow
+
+    with tempfile.TemporaryDirectory() as d:
+        store = build_store(Path(d) / "t.jsonl", Path(d) / "art")
+        with pytest.raises(ValueError):
+            build_vanilla_workflow(
+                _config(k=1, limit=1),
+                condition="telepathy",  # not in evaluation.conditions
+                session_id="p0",
+                store=store,
+            )
+        store.close()
 
 
 def test_resume_reruns_on_config_change(tmp_path: Path) -> None:

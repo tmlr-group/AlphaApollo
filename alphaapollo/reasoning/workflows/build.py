@@ -26,6 +26,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from alphaapollo.common.environment import (
+    AgentEnvironment,
+    AgentRuntimeEnvironmentAdapter,
+    GatewayToolBridge,
+    ToolBridge,
+    TrajectoryEnvironmentEventSink,
+)
+from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
 from alphaapollo.common.execution.protocols import ExecutionContext, ToolExecutor
 from alphaapollo.common.generation import OpenAICompatibleBackend
 from alphaapollo.common.generation.protocol import GenerationBackend
@@ -37,10 +45,11 @@ from alphaapollo.reasoning.workflows.config import RoleConfig, WorkflowConfig, c
 from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
 from alphaapollo.reasoning.workflows.vanilla import VanillaWorkflow
 
-__all__ = ["ToolExecutorFactory", "build_vanilla_workflow"]
+__all__ = ["ToolBridgeFactory", "ToolExecutorFactory", "build_vanilla_workflow"]
 
-# A factory so Solver and Verifier get independent executor state when needed.
+# A factory so Solver and Verifier get independent executor/bridge state.
 ToolExecutorFactory = Callable[[], ToolExecutor]
+ToolBridgeFactory = Callable[[], ToolBridge]
 
 _SOLVER_NOTOOL = (
     "You are a careful mathematician. Solve the problem step by step and put the "
@@ -80,14 +89,20 @@ def build_vanilla_workflow(
     solver_backend: GenerationBackend | None = None,
     verifier_backend: GenerationBackend | None = None,
     tool_executor_factory: ToolExecutorFactory | None = None,
+    tool_bridge_factory: ToolBridgeFactory | None = None,
     branch_id: str = "main",
 ) -> VanillaWorkflow:
     """Assemble a runnable VanillaWorkflow for one problem run.
 
-    Backends and the tool executor may be injected (tests, real vLLM); otherwise
-    they are built from the config -- ``fake`` yields deterministic offline
-    backends and a fake tool executor. ``condition`` must be one the config's
-    evaluation block allows.
+    The ``python_code`` path is composed against the **production** Environment
+    stack: ``ToolGateway -> GatewayToolBridge -> AgentEnvironment ->
+    AgentRuntimeEnvironmentAdapter``, with Environment tool captures written to the
+    same ``store``. A ``tool_bridge_factory`` may be injected (a ``FakeToolBridge``
+    for hermetic tests, or a pre-composed real bridge); a real backend with no
+    injection builds a real ``GatewayToolBridge``. Only the offline ``fake`` backend
+    with no injection falls back to the self-contained reference
+    ``PythonToolEnvironment`` so CI needs no sandbox. ``condition`` must be one the
+    config's evaluation block allows.
     """
 
     if condition not in config.evaluation.conditions:
@@ -106,10 +121,13 @@ def build_vanilla_workflow(
         config.solver,
         session_id=session_id,
         actor="solver",
+        branch_id=branch_id,
+        store=store,
         has_tools=solver_has_tools,
         max_tool_calls=config.tools.max_tool_calls,
         timeout_s=config.tools.timeout_s,
         tool_executor_factory=tool_executor_factory,
+        tool_bridge_factory=tool_bridge_factory,
         backend_is_fake=config.solver.backend == "fake",
         seed=seed,
     )
@@ -118,10 +136,13 @@ def build_vanilla_workflow(
         config.verifier,
         session_id=session_id,
         actor="verifier",
+        branch_id=branch_id,
+        store=store,
         has_tools=verifier_has_tools,
         max_tool_calls=config.tools.max_tool_calls,
         timeout_s=config.tools.timeout_s,
         tool_executor_factory=tool_executor_factory,
+        tool_bridge_factory=tool_bridge_factory,
         backend_is_fake=config.verifier.backend == "fake",
         seed=seed,
     )
@@ -157,31 +178,51 @@ def _runtime(
     *,
     session_id: str,
     actor: str,
+    branch_id: str,
+    store: TrajectoryStore,
     has_tools: bool,
     max_tool_calls: int,
     timeout_s: float,
     tool_executor_factory: ToolExecutorFactory | None,
+    tool_bridge_factory: ToolBridgeFactory | None,
     backend_is_fake: bool,
     seed: int | None,
 ) -> AgentRuntime:
-    if has_tools:
-        factory = tool_executor_factory
-        if factory is None:
-            if not backend_is_fake:
-                raise ValueError(
-                    "python_code condition requires a tool_executor_factory for a real backend"
-                )
-            factory = FakeToolExecutor
+    if not has_tools:
+        env_factory: Callable[[], object] = TextEnvironment
+    elif tool_bridge_factory is not None:
+        # Injected bridge (a FakeToolBridge for hermetic tests, or a pre-composed
+        # real bridge): drive it through the production AgentEnvironment + adapter.
+        def env_factory():
+            return _production_env(
+                tool_bridge_factory(),
+                store=store,
+                session_id=session_id,
+                actor=actor,
+                branch_id=branch_id,
+                timeout_s=timeout_s,
+            )
+    elif backend_is_fake:
+        # Offline CI only: the self-contained reference Environment executes real
+        # <python_code> parsing against a fake (or injected) executor with no sandbox.
+        executor_factory = tool_executor_factory or FakeToolExecutor
 
         def env_factory():
-            # timeout_s is a system-owned hard bound so a model-written infinite loop
-            # cannot pin a worker forever; a conforming executor must fail closed.
             context = ExecutionContext(session_id=session_id, actor=actor, timeout_s=timeout_s)
-            return PythonToolEnvironment(factory(), context, max_tool_calls=max_tool_calls)
+            return PythonToolEnvironment(executor_factory(), context, max_tool_calls=max_tool_calls)
     else:
-
+        # Real backend: the production Tool stack through an isolated sandbox.
         def env_factory():
-            return TextEnvironment()
+            gateway = ToolGateway(runtime=ExecutionRuntime())
+            bridge = GatewayToolBridge(gateway, max_tool_calls=max_tool_calls)
+            return _production_env(
+                bridge,
+                store=store,
+                session_id=session_id,
+                actor=actor,
+                branch_id=branch_id,
+                timeout_s=timeout_s,
+            )
 
     return AlphaApolloAgentRuntime(
         backend,
@@ -191,4 +232,32 @@ def _runtime(
         max_tokens=role.max_tokens,
         max_turns=role.max_turns if has_tools else 1,
         seed=seed,
+    )
+
+
+def _production_env(
+    bridge: ToolBridge,
+    *,
+    store: TrajectoryStore,
+    session_id: str,
+    actor: str,
+    branch_id: str,
+    timeout_s: float,
+) -> AgentRuntimeEnvironmentAdapter:
+    # Environment owns tag parsing and episode state; it writes its granular tool
+    # captures to the same run trajectory store. The adapter binds resolved identity
+    # to the runtime's positional init(system, prompt) and fails loud if the episode
+    # ends on a tool turn, so a tool call can never be scored as a final answer.
+    env = AgentEnvironment(
+        tool_bridge=bridge,
+        event_sink=TrajectoryEnvironmentEventSink(store),
+        execution_mode="isolated",
+        tool_timeout_s=timeout_s,
+    )
+    return AgentRuntimeEnvironmentAdapter(
+        env,
+        session_id=session_id,
+        actor=actor,
+        branch_id=branch_id,
+        episode_context={"actor": actor},
     )
