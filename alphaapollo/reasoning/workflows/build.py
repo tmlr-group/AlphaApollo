@@ -168,7 +168,11 @@ def _backend_for(role: RoleConfig, fake_text: str) -> GenerationBackend:
         return ScriptedBackend(fake_text)
     if role.backend == "openai_compatible":
         assert role.base_url is not None  # enforced by RoleConfig validation
-        return OpenAICompatibleBackend(base_url=role.base_url, api_key=role.api_key or "EMPTY")
+        return OpenAICompatibleBackend(
+            base_url=role.base_url,
+            api_key=role.api_key or "EMPTY",
+            timeout=role.request_timeout_s,
+        )
     raise ValueError(f"unsupported backend {role.backend!r}")  # pragma: no cover
 
 

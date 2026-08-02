@@ -69,6 +69,10 @@ class RoleConfig:
     temperature: float = 0.6
     max_tokens: int = 4096
     max_turns: int = 6
+    # Per-request client timeout for a real backend. A verbose thinking model under
+    # batch concurrency can spend several minutes per call, so the default (300s in
+    # the OpenAI client) is too short and every call would time out. Sized generously.
+    request_timeout_s: float = 900.0
     system_prompt: str | None = None
 
     def __post_init__(self) -> None:
@@ -82,6 +86,8 @@ class RoleConfig:
             raise WorkflowConfigError("max_turns must be at least one")
         if self.max_tokens < 1:
             raise WorkflowConfigError("max_tokens must be at least one")
+        if self.request_timeout_s <= 0:
+            raise WorkflowConfigError("request_timeout_s must be positive")
 
 
 @dataclass(frozen=True, slots=True)
