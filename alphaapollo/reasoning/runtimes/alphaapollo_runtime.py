@@ -60,7 +60,10 @@ from alphaapollo.reasoning.runtimes.agent_runtime import (
 
 __all__ = ["AlphaApolloAgentRuntime"]
 
-EnvFactory = Callable[[], Env[Any, str]]
+# The factory is round-aware: the runtime passes the workflow round (from the task
+# metadata) so each Environment instance can record the correct round on its captures
+# instead of defaulting to 0. Factories that do not care may ignore the argument.
+EnvFactory = Callable[[int], Env[Any, str]]
 
 
 class AlphaApolloAgentRuntime:
@@ -96,7 +99,8 @@ class AlphaApolloAgentRuntime:
         self._seed = seed
 
     def run(self, task: AgentTask) -> AgentResult:
-        env = self._env_factory()
+        round_index = _round_of(task)
+        env = self._env_factory(round_index)
         turns: list[AgentTurn] = []
         final_text = ""
         reason = "max_turns"
@@ -121,6 +125,7 @@ class AlphaApolloAgentRuntime:
                     )
                 )
                 output = response.first.content
+                finish_reason = getattr(response.first, "finish_reason", None)
                 usage = _usage_from(response.usage)
 
                 step = env.step(output)
@@ -133,11 +138,16 @@ class AlphaApolloAgentRuntime:
                         model_output=output,
                         tool=exchange,
                         usage=usage,
+                        finish_reason=finish_reason,
                     )
                 )
                 final_text = output
                 if step.get("done"):
-                    reason = "final"
+                    # A truncated final turn (provider cut it off at max tokens, or a
+                    # content filter) is NOT a clean answer. Type it so downstream can
+                    # count it and _final_answer refuses to score the partial text,
+                    # instead of silently reporting an unfinished turn as "final".
+                    reason = _final_reason(finish_reason)
                     break
                 # Not done: the Env asked for another turn (a tool ran). Feed the
                 # assistant output and the observation (tool response text) back.
@@ -158,6 +168,29 @@ class AlphaApolloAgentRuntime:
 
     def _provider_options(self) -> Mapping[str, Any]:
         return {} if self._seed is None else {"seed": self._seed}
+
+
+def _round_of(task: AgentTask) -> int:
+    """The workflow round from the task metadata (default 0), for the Environment to
+    stamp on its captures. Non-int metadata is ignored rather than raising."""
+
+    value = task.metadata.get("round")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _final_reason(finish_reason: str | None) -> str:
+    """Map a provider stop reason for a done turn to a typed termination reason.
+
+    A clean stop (``"stop"``/``"tool_calls"``/unknown) is ``"final"``; a length cut
+    is ``"truncated"``; any other provider stop (e.g. ``"content_filter"``) is
+    ``"stopped_<reason>"`` so it is auditable and never scored as a clean answer.
+    """
+
+    if finish_reason in (None, "", "stop", "tool_calls"):
+        return "final"
+    if finish_reason == "length":
+        return "truncated"
+    return f"stopped_{finish_reason}"
 
 
 def _tool_exchange(metadata: Mapping[str, Any]) -> ToolExchange | None:

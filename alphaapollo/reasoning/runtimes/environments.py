@@ -167,9 +167,16 @@ class PythonToolEnvironment(Env[str, str]):
 
 
 def format_tool_response(body: str) -> str:
-    """Wrap a tool result in the v2-compatible ``<tool_response>`` envelope."""
+    """Wrap a tool result in the v2-compatible ``<tool_response>`` envelope.
 
-    return f"<tool_response>\n{body}\n</tool_response>"
+    The body is escaped the same way as the production
+    ``common.execution.tools.tool_response.format_tool_response_payload`` (``<``/``>``
+    to their ``\\u00XX`` forms), so untrusted tool output that prints
+    ``</tool_response>`` cannot terminate the envelope early and inject a fake turn.
+    """
+
+    encoded = body.replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"<tool_response>\n{encoded}\n</tool_response>"
 
 
 def _response_text(response: ToolResponse) -> str:

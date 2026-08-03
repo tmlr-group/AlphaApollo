@@ -277,10 +277,18 @@ def _reject_unknown(data: Mapping[str, Any], cls: type, *, where: str) -> None:
 
 def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
     data = asdict(config)
-    # Tuples serialize as lists in asdict already; api_key is excluded from the
-    # digest so a rotated key does not change run identity.
-    data["solver"].pop("api_key", None)
-    data["verifier"].pop("api_key", None)
+    # config_digest is the run's *experiment identity* and its resume key. It must
+    # depend only on what changes the result, not on infra or scheduling knobs:
+    #   - api_key / base_url: infra endpoints (a rotated key or a different vLLM port
+    #     is the same experiment; also lets sharded multi-instance runs share a digest);
+    #   - evaluation.concurrency / limit: scheduling only -- changing how many cells run
+    #     in parallel, or running a prefix, must not invalidate the completed cells'
+    #     cached results.
+    for role in ("solver", "verifier"):
+        data[role].pop("api_key", None)
+        data[role].pop("base_url", None)
+    data["evaluation"].pop("concurrency", None)
+    data["evaluation"].pop("limit", None)
     return data
 
 

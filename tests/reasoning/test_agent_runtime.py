@@ -36,7 +36,7 @@ def test_no_tool_env_is_single_turn() -> None:
     runtime = AlphaApolloAgentRuntime(
         ScriptedBackend("the answer is \\boxed{4}"),
         model="local",
-        env_factory=TextEnvironment,
+        env_factory=lambda round_index=0: TextEnvironment(),
         max_turns=6,
     )
     result = runtime.run(_task())
@@ -55,7 +55,7 @@ def test_python_code_env_runs_tool_then_finalizes() -> None:
         ]
     )
 
-    def env_factory() -> PythonToolEnvironment:
+    def env_factory(round_index: int = 0) -> PythonToolEnvironment:
         return PythonToolEnvironment(
             FakeToolExecutor(),
             ExecutionContext(session_id="s1", actor="solver"),
@@ -90,7 +90,7 @@ def test_malformed_tool_call_is_recorded_as_failure() -> None:
         ]
     )
 
-    def env_factory() -> PythonToolEnvironment:
+    def env_factory(round_index: int = 0) -> PythonToolEnvironment:
         return PythonToolEnvironment(
             FakeToolExecutor(), ExecutionContext(session_id="s1", actor="solver")
         )
@@ -109,7 +109,7 @@ def test_malformed_tool_call_is_recorded_as_failure() -> None:
 
 def test_max_turns_terminates_without_final() -> None:
     # A model that never stops emitting tool calls still terminates on the budget.
-    def env_factory() -> PythonToolEnvironment:
+    def env_factory(round_index: int = 0) -> PythonToolEnvironment:
         return PythonToolEnvironment(
             FakeToolExecutor(),
             ExecutionContext(session_id="s1", actor="solver"),
@@ -138,7 +138,9 @@ def test_env_is_closed_even_on_backend_error() -> None:
         def generate(self, request):  # noqa: ANN001
             raise RuntimeError("backend down")
 
-    runtime = AlphaApolloAgentRuntime(Boom(), model="local", env_factory=TrackingEnv)
+    runtime = AlphaApolloAgentRuntime(
+        Boom(), model="local", env_factory=lambda round_index=0: TrackingEnv()
+    )
     with pytest.raises(RuntimeError, match="backend down"):
         runtime.run(_task())
     assert closed["value"] is True

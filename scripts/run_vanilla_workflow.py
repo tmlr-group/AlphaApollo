@@ -22,6 +22,7 @@ import argparse
 import json
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -51,8 +52,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--quiet", action="store_true", help="Suppress per-run progress lines.")
     args = parser.parse_args(argv)
 
-    raw = read_config_mapping(args.config)
+    # read_config_mapping is inside the guard too: a missing PyYAML or a malformed
+    # file must print the intended one-line config error, not a raw traceback.
     try:
+        raw = read_config_mapping(args.config)
         _apply_overrides(raw, args.overrides)
         config = parse_config(raw)
     except WorkflowConfigError as exc:
@@ -62,15 +65,20 @@ def main(argv: list[str] | None = None) -> int:
     workdir = Path(args.workdir or config.output_dir)
     total = _matrix_size(config)
     done = 0
+    progress_lock = threading.Lock()
 
     def progress(record: RunRecord) -> None:
         nonlocal done
-        done += 1
+        # The batch runs cells on a thread pool, so the counter must be locked or the
+        # [done/total] line can misreport under concurrency.
+        with progress_lock:
+            done += 1
+            done_now = done
         if not args.quiet:
             tag = "resume" if record.resumed else "run"
             mark = {True: "ok", False: "x", None: "?"}[record.correct]
             print(
-                f"[{done}/{total}] {tag} {record.condition} {record.problem_id} "
+                f"[{done_now}/{total}] {tag} {record.condition} {record.problem_id} "
                 f"seed={record.seed} correct={mark}",
                 file=sys.stderr,
             )
@@ -84,6 +92,14 @@ def main(argv: list[str] | None = None) -> int:
         seed_base=config.evaluation.seed_base,
         k=config.evaluation.k,
         code_sha=_git_sha(),
+        decoding={
+            "temperature": config.solver.temperature,
+            "solver_max_tokens": config.solver.max_tokens,
+            "verifier_max_tokens": config.verifier.max_tokens,
+            "max_rounds": config.max_rounds,
+            "solver_max_turns": config.solver.max_turns,
+            "verifier_max_turns": config.verifier.max_turns,
+        },
     )
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -104,10 +120,29 @@ def _apply_overrides(raw: dict[str, Any], overrides: list[str]) -> None:
             node = node.setdefault(key, {})
             if not isinstance(node, dict):
                 raise WorkflowConfigError(f"override path {dotted!r} traverses a non-mapping")
-        node[keys[-1]] = _coerce(value)
+        node[keys[-1]] = _coerce(keys[-1], value)
 
 
-def _coerce(value: str) -> Any:
+# Keys whose values are free-form strings: never number/bool/list-coerced, so a model
+# name like "3.5" stays a string and a base_url with a comma is not split into a list.
+_STRING_KEYS = frozenset(
+    {"model", "base_url", "api_key", "system_prompt", "dataset", "kind", "output_dir"}
+)
+# Keys whose values are lists: split on comma (a lone value becomes a one-item list).
+_LIST_KEYS = frozenset({"conditions", "solver", "verifier"})
+
+
+def _coerce(key: str, value: str) -> Any:
+    """Coerce a ``--set`` string, keyed by the dotted path's leaf name.
+
+    String-typed keys are left verbatim (no silent float/list surprises); list-typed
+    keys split on comma; everything else takes null/bool/int/float if it parses.
+    """
+
+    if key in _STRING_KEYS:
+        return value
+    if key in _LIST_KEYS:
+        return [part.strip() for part in value.split(",") if part.strip()]
     lowered = value.lower()
     if lowered in {"null", "none"}:
         return None
@@ -121,8 +156,6 @@ def _coerce(value: str) -> Any:
         return float(value)
     except ValueError:
         pass
-    if "," in value:
-        return [part.strip() for part in value.split(",") if part.strip()]
     return value
 
 

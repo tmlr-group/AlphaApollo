@@ -40,10 +40,12 @@ Invariants it preserves:
 
 from __future__ import annotations
 
+import json
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
 from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.answers import extract_boxed_answer
@@ -89,6 +91,8 @@ class VanillaWorkflow:
         verifier_system: str,
         branch_id: str = "main",
         max_rounds: int = 2,
+        config_snapshot: Mapping[str, Any] | None = None,
+        env_records_tools: bool = False,
     ) -> None:
         if max_rounds < 1:
             raise ValueError("max_rounds must be at least one")
@@ -104,6 +108,15 @@ class VanillaWorkflow:
         self._verifier_system = verifier_system
         self._branch_id = branch_id
         self._max_rounds = max_rounds
+        # A redacted, full config snapshot (prompts, decoding, tools, seeds, ...) for
+        # the trajectory -- #158 requires the config snapshot, not only its digest.
+        self._config_snapshot = dict(config_snapshot or {})
+        # True when the production Environment already writes tool events to the store
+        # (its TrajectoryEnvironmentEventSink is the canonical tool-event source). In
+        # that case the workflow must NOT also emit TOOL_CALLED, or one tool round-trip
+        # would be persisted twice. The offline reference Environments have no sink, so
+        # the workflow emits the tool events itself.
+        self._env_records_tools = env_records_tools
 
     def run(self, problem: ProblemView) -> WorkflowResult:
         self._emit(
@@ -113,6 +126,8 @@ class VanillaWorkflow:
                 "constraints": list(problem.constraints),
                 "domain": problem.domain.value,
                 "condition": self._condition,
+                "config_digest": self._config_digest,
+                "config_snapshot": self._config_snapshot,
             },
         )
 
@@ -128,7 +143,7 @@ class VanillaWorkflow:
             if round_index == 0:
                 task = self._propose_task(problem)
             else:
-                task = self._revise_task(problem, solution, verdict.feedback)
+                task = self._revise_task(problem, solution, verdict.feedback, round_index)
             solver_result = self._solver.run(task)
             solver_results.append(solver_result)
             solution = solver_result.final_text
@@ -153,9 +168,11 @@ class VanillaWorkflow:
                 },
                 artifacts=[candidate_ref],
             )
-            self._emit_tool_events("solver", solver_result, round_index)
+            self._emit_model_turns("solver", solver_result, round_index)
+            if not self._env_records_tools:
+                self._emit_tool_events("solver", solver_result, round_index)
 
-            verifier_result = self._verifier.run(self._verify_task(problem, solution))
+            verifier_result = self._verifier.run(self._verify_task(problem, solution, round_index))
             verifier_results.append(verifier_result)
             verdict = parse_verdict(verifier_result.final_text)
             report = self._report(verdict)
@@ -181,7 +198,9 @@ class VanillaWorkflow:
                 },
                 artifacts=[report_ref],
             )
-            self._emit_tool_events("verifier", verifier_result, round_index)
+            self._emit_model_turns("verifier", verifier_result, round_index)
+            if not self._env_records_tools:
+                self._emit_tool_events("verifier", verifier_result, round_index)
 
             if verdict.verdict is Verdict.PASS:
                 termination = "verifier_pass"
@@ -282,6 +301,62 @@ class VanillaWorkflow:
             results=[result],
         )
 
+    def _emit_model_turns(self, role: str, result: AgentResult, round_index: int) -> None:
+        """Persist every model turn (full input transcript, output, usage, finish
+        reason, and any tool exchange) as an EVIDENCE_ADDED event.
+
+        This is emitted for BOTH conditions, so the trajectory carries the complete
+        model interactions even for ``no_tool`` (whose Environment has no capture
+        sink) -- the #158 "complete model interactions" acceptance item. The bulky
+        transcript is offloaded to a content-addressed blob; the event keeps a small,
+        queryable summary (role/round/turn/usage/finish_reason) plus the blob ref.
+        """
+
+        for turn in result.turns:
+            interaction = {
+                "role": role,
+                "round": round_index,
+                "turn": turn.index,
+                "model_input": [dict(message) for message in turn.model_input],
+                "model_output": turn.model_output,
+                "finish_reason": turn.finish_reason,
+                "usage": {
+                    "prompt_tokens": turn.usage.prompt_tokens,
+                    "completion_tokens": turn.usage.completion_tokens,
+                },
+                "tool": (
+                    None
+                    if turn.tool is None
+                    else {
+                        "request": dict(turn.tool.request),
+                        "response": dict(turn.tool.response) if turn.tool.response else None,
+                        "ok": turn.tool.ok,
+                        "error": turn.tool.error,
+                    }
+                ),
+            }
+            blob = self._store.put_blob(
+                json.dumps(interaction, ensure_ascii=False).encode("utf-8"),
+                type_="application/vnd.alphaapollo.model-interaction+json",
+                created_by="reasoning.vanilla_workflow",
+                provenance=_PROVENANCE,
+            )
+            self._emit(
+                TrajectoryEventType.EVIDENCE_ADDED,
+                {
+                    "role": role,
+                    "round": round_index,
+                    "turn": turn.index,
+                    "capture_kind": "model_interaction",
+                    "finish_reason": turn.finish_reason,
+                    "prompt_tokens": turn.usage.prompt_tokens,
+                    "completion_tokens": turn.usage.completion_tokens,
+                    "has_tool_call": turn.tool is not None,
+                    "interaction_ref": blob.model_dump(mode="json"),
+                },
+                artifacts=[blob],
+            )
+
     def _emit_tool_events(self, role: str, result: AgentResult, round_index: int) -> None:
         for turn in result.turns:
             if turn.tool is None:
@@ -310,7 +385,7 @@ class VanillaWorkflow:
         )
 
     def _revise_task(
-        self, problem: ProblemView, solution: str, feedback: Iterable[str]
+        self, problem: ProblemView, solution: str, feedback: Iterable[str], round_index: int
     ) -> AgentTask:
         gaps = "\n".join(f"- {item}" for item in feedback) or "- (no specific feedback given)"
         prompt = (
@@ -322,10 +397,10 @@ class VanillaWorkflow:
         return AgentTask(
             system=self._solver_system,
             prompt=prompt,
-            metadata={"role": "solver", "session_id": self._session_id},
+            metadata={"role": "solver", "session_id": self._session_id, "round": round_index},
         )
 
-    def _verify_task(self, problem: ProblemView, solution: str) -> AgentTask:
+    def _verify_task(self, problem: ProblemView, solution: str, round_index: int) -> AgentTask:
         prompt = (
             f"{_problem_text(problem)}\n\n"
             f"Candidate solution to check:\n{solution}\n\n"
@@ -334,7 +409,7 @@ class VanillaWorkflow:
         return AgentTask(
             system=self._verifier_system,
             prompt=prompt,
-            metadata={"role": "verifier", "session_id": self._session_id},
+            metadata={"role": "verifier", "session_id": self._session_id, "round": round_index},
         )
 
     def _emit(
@@ -401,12 +476,14 @@ def parse_verdict(text: str) -> _Verdict:
     for raw in text.splitlines():
         line = raw.strip()
         upper = line.upper()
-        if upper.startswith("VERDICT:"):
+        # Accept "VERDICT:" or "VERDICT " (a missing colon should not drop the verdict),
+        # but not a longer word like "VERDICTS".
+        if upper == "VERDICT" or upper.startswith("VERDICT:") or upper.startswith("VERDICT "):
             # Match the first verdict TOKEN exactly, not by containment: otherwise
             # "VERDICT: NOT PASS" or "VERDICT: FAIL, not PASS" would be misread. A
             # line whose first token is neither PASS nor FAIL sets no verdict (and an
             # unparseable report as a whole falls through to the conservative FAIL).
-            body = line.split(":", 1)[1].strip()
+            body = line[len("VERDICT") :].lstrip(": \t").strip()
             token = body.split()[0].strip(".,!:;-").upper() if body.split() else ""
             if token == "PASS":
                 verdict = Verdict.PASS

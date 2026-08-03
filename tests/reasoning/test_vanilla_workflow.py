@@ -86,8 +86,11 @@ def test_fail_triggers_one_revision(tmp_path: Path) -> None:
     assert result.final_answer == "4"
     assert result.termination_reason == "verifier_pass"
 
-    types = [json.loads(line)["type"] for line in (tmp_path / "t.jsonl").read_text().splitlines()]
-    assert types == [
+    events = [json.loads(line) for line in (tmp_path / "t.jsonl").read_text().splitlines()]
+    types = [e["type"] for e in events]
+    # Control-flow spine (model-interaction EVIDENCE events filtered out): unchanged.
+    control = [t for t in types if t != "EvidenceAdded"]
+    assert control == [
         "ProblemUnderstood",
         "HypothesisCreated",
         "VerifierFailed",
@@ -95,6 +98,13 @@ def test_fail_triggers_one_revision(tmp_path: Path) -> None:
         "VerifierPassed",
         "SolutionPackaged",
     ]
+    # Complete model interactions are now persisted for the no_tool condition too
+    # (#158): one EvidenceAdded per model turn -- 2 rounds x (solver + verifier) x 1
+    # turn each = 4 -- and each carries a model_interaction capture + usage.
+    model_events = [e for e in events if e["type"] == "EvidenceAdded"]
+    assert len(model_events) == 4
+    assert all(e["payload"]["capture_kind"] == "model_interaction" for e in model_events)
+    assert {e["payload"]["role"] for e in model_events} == {"solver", "verifier"}
 
 
 def test_persistent_fail_stops_at_max_rounds(tmp_path: Path) -> None:

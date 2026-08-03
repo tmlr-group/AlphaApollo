@@ -141,6 +141,10 @@ class AgentTurn:
     model_output: str
     tool: ToolExchange | None
     usage: TokenUsage
+    # The provider's stop reason for this turn ("stop", "length", "content_filter",
+    # ...), preserved so a truncated turn is auditable rather than inferred. None when
+    # the backend does not report one.
+    finish_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,11 +167,14 @@ class AgentResult:
 
     ``final_text`` is the role's last model output (the candidate solution, or the
     verifier's judgment text). ``turns`` is the ordered, replayable transcript.
-    ``termination_reason`` is ``"final"`` (the Environment reported done -- the model
-    stopped with an answer) or ``"max_turns"`` (the turn budget was exhausted, e.g. a
-    model that never stopped calling tools). A backend failure is not represented
-    here: the runtime lets the exception propagate, and the batch runner records it
-    as a typed-failure run.
+    ``termination_reason`` is one of: ``"final"`` (the Environment reported done and
+    the model stopped cleanly with an answer), ``"truncated"`` (the Environment
+    reported done but the provider cut the final turn off -- e.g. ``finish_reason ==
+    "length"`` -- so the "answer" is incomplete and must NOT be scored as clean),
+    ``"stopped_<reason>"`` (any other provider stop such as a content filter), or
+    ``"max_turns"`` (the turn budget was exhausted). A backend failure is not
+    represented here: the runtime lets the exception propagate, and the batch runner
+    records it as a typed-failure run.
     """
 
     final_text: str

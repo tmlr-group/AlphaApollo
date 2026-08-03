@@ -77,7 +77,17 @@ def normalize_integer_answer(value: str | None) -> int | None:
     v = v.lstrip("=").strip().rstrip(".").strip()
     if not _INT_ANSWER_RE.fullmatch(v):
         return None
-    return int(float(v))
+    # Parse the accepted ``digits`` / ``digits.0`` syntax as an arbitrary-precision
+    # int directly. Never round-trip through ``float()``: a very long digit string
+    # (e.g. a hostile 1000-digit boxed answer) overflows to ``inf`` and raises
+    # ``OverflowError``; because scoring happens outside the per-run typed-failure
+    # boundary, that would abort the whole threaded batch rather than fail one cell.
+    if "." in v:
+        v = v.split(".", 1)[0]
+    try:
+        return int(v)
+    except ValueError:  # pragma: no cover - regex already constrains v to digits
+        return None
 
 
 def check_aime_answer(answer: str | None, gold: str | None) -> bool | None:

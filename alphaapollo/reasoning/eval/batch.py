@@ -35,6 +35,7 @@ answer and score; downstream consumers read ``traj.jsonl``, not ``result.json``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from collections.abc import Callable
@@ -42,15 +43,33 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from alphaapollo.common.generation.protocol import GenerationBackend
 from alphaapollo.reasoning.eval.aime import AimeProblem, check_aime_answer, load_aime2024
 from alphaapollo.reasoning.session import build_store
-from alphaapollo.reasoning.workflows.build import ToolExecutorFactory, build_vanilla_workflow
+from alphaapollo.reasoning.workflows.build import (
+    ToolExecutorFactory,
+    backend_for_role,
+    build_vanilla_workflow,
+)
 from alphaapollo.reasoning.workflows.config import WorkflowConfig, config_digest
 from alphaapollo.schema import Domain, ProblemView
 
 __all__ = ["RunRecord", "run_batch"]
 
 ProgressFn = Callable[["RunRecord"], None]
+
+_SUPPORTED_DATASETS = {"aime2024_30"}
+
+
+def _problem_fingerprint(problem: AimeProblem) -> str:
+    """Content hash of the problem statement + gold, so resume rejects a stale cache
+    after a problem is corrected under the same id/index (config_digest carries only
+    the dataset *name*, not its content)."""
+
+    payload = json.dumps(
+        {"statement": problem.problem, "gold": problem.gold_answer}, sort_keys=True
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,12 +115,30 @@ def run_batch(
     the records with :func:`alphaapollo.reasoning.eval.report.build_report`.
     """
 
+    # Fail loud on an unknown dataset instead of silently loading AIME regardless
+    # of config (the module's fail-loud principle; #158 wires evaluation.dataset).
+    if config.evaluation.dataset not in _SUPPORTED_DATASETS:
+        raise ValueError(
+            f"unknown evaluation.dataset {config.evaluation.dataset!r}; "
+            f"supported: {sorted(_SUPPORTED_DATASETS)}"
+        )
     tasks = problems if problems is not None else load_aime2024()
     if config.evaluation.limit is not None:
         tasks = tasks[: config.evaluation.limit]
 
     root = Path(workdir)
     root.mkdir(parents=True, exist_ok=True)
+
+    # Build each real backend ONCE and share it across all cells: a fresh
+    # OpenAICompatibleBackend per cell would open thousands of httpx clients over the
+    # 1,920-run matrix. Fake backends stay per-cell (cheap, and ScriptedBackend is
+    # stateful so it must not be shared across threads).
+    shared_solver: GenerationBackend | None = None
+    shared_verifier: GenerationBackend | None = None
+    if config.solver.backend != "fake":
+        shared_solver = backend_for_role(config.solver)
+    if config.verifier.backend != "fake":
+        shared_verifier = backend_for_role(config.verifier)
 
     cells = [
         _Cell(
@@ -125,6 +162,8 @@ def run_batch(
             tool_executor_factory=tool_executor_factory,
             resume=resume,
             expected_digest=expected_digest,
+            solver_backend=shared_solver,
+            verifier_backend=shared_verifier,
         )
         if progress is not None:
             progress(record)
@@ -153,13 +192,16 @@ def _run_cell(
     tool_executor_factory: ToolExecutorFactory | None,
     resume: bool,
     expected_digest: str,
+    solver_backend: GenerationBackend | None = None,
+    verifier_backend: GenerationBackend | None = None,
 ) -> RunRecord:
     run_dir = root / cell.condition / f"p{cell.problem_index:04d}" / f"sample-{cell.seed:03d}"
     result_path = run_dir / "result.json"
     traj_path = run_dir / "traj.jsonl"
+    fingerprint = _problem_fingerprint(cell.problem)
 
     if resume and result_path.exists():
-        cached = _load_record(result_path, cell, expected_digest)
+        cached = _load_record(result_path, cell, expected_digest, fingerprint, traj_path)
         if cached is not None:
             return cached
 
@@ -185,6 +227,8 @@ def _run_cell(
             store=store,
             seed=cell.seed,
             tool_executor_factory=tool_executor_factory,
+            solver_backend=solver_backend,
+            verifier_backend=verifier_backend,
         )
         # GT isolation: build the view from the statement only; gold stays here,
         # out of the workflow, and is applied to the answer after the run.
@@ -203,13 +247,28 @@ def _run_cell(
         wall = time.perf_counter() - start
         error_msg = f"{type(exc).__name__}: {exc}"
         record = _failure_record(cell, wall, traj_path)
-        _write_result(result_path, record, cell, expected_digest, error=error_msg)
+        _write_result(result_path, record, cell, expected_digest, fingerprint, error=error_msg)
         return record
     finally:
         store.close()
     wall = time.perf_counter() - start
 
-    correct = check_aime_answer(result.final_answer, cell.problem.gold_answer)
+    # Scoring runs OUTSIDE workflow.run's try, so guard it too: an evaluator error
+    # (e.g. a pathological boxed answer) must produce a typed-failure record for this
+    # cell, never propagate and abort the whole threaded batch.
+    try:
+        correct = check_aime_answer(result.final_answer, cell.problem.gold_answer)
+    except Exception as exc:  # noqa: BLE001 - keep evaluator errors cell-local
+        record = _failure_record(cell, wall, traj_path)
+        _write_result(
+            result_path,
+            record,
+            cell,
+            expected_digest,
+            fingerprint,
+            error=f"scoring: {type(exc).__name__}: {exc}",
+        )
+        return record
     record = RunRecord(
         problem_id=cell.problem.id,
         problem_index=cell.problem_index,
@@ -227,10 +286,12 @@ def _run_cell(
         prompt_tokens=result.usage.prompt_tokens,
         completion_tokens=result.usage.completion_tokens,
         wall_seconds=wall,
-        trajectory_location=result.trajectory_location,
+        # Normalized to the same absolute jsonl path a failure record carries, so a
+        # downstream ledger resolves one consistent form for every row.
+        trajectory_location=str(traj_path),
         resumed=False,
     )
-    _write_result(result_path, record, cell, expected_digest, error=None)
+    _write_result(result_path, record, cell, expected_digest, fingerprint, error=None)
     return record
 
 
@@ -264,6 +325,7 @@ def _write_result(
     record: RunRecord,
     cell: _Cell,
     expected_digest: str,
+    fingerprint: str,
     *,
     error: str | None,
 ) -> None:
@@ -271,13 +333,20 @@ def _write_result(
         **record.to_json(),
         "gold_answer": cell.problem.gold_answer,  # eval-side bookkeeping, out of loop
         "config_digest": expected_digest,
+        "problem_fingerprint": fingerprint,  # content hash: statement + gold
     }
     if error is not None:
         payload["error"] = error
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
-def _load_record(path: Path, cell: _Cell, expected_digest: str) -> RunRecord | None:
+def _load_record(
+    path: Path,
+    cell: _Cell,
+    expected_digest: str,
+    fingerprint: str,
+    traj_path: Path,
+) -> RunRecord | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -290,6 +359,17 @@ def _load_record(path: Path, cell: _Cell, expected_digest: str) -> RunRecord | N
     if data.get("problem_index") != cell.problem_index:
         return None
     if data.get("config_digest") != expected_digest:
+        return None
+    # config_digest carries only the dataset NAME, so also validate a content
+    # fingerprint (statement + gold): if a problem is corrected under the same id and
+    # index, the old score must not be silently reused. A legacy record without a
+    # fingerprint is rerun rather than trusted.
+    if data.get("problem_fingerprint") != fingerprint:
+        return None
+    # A cached score is only complete if its trajectory evidence still exists and is
+    # non-empty: after a deleted/emptied traj.jsonl the cell must be recreated, not
+    # reported as resumed with missing evidence.
+    if not (traj_path.exists() and traj_path.stat().st_size > 0):
         return None
     # A typed-failure record means "not completed yet", not "done". Reruns (e.g. after
     # a transient server outage) must retry it, otherwise a single hiccup becomes a
