@@ -50,6 +50,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-resume", action="store_true", help="Ignore existing per-run results.")
     parser.add_argument("--quiet", action="store_true", help="Suppress per-run progress lines.")
+    parser.add_argument(
+        "--shard",
+        default=None,
+        metavar="I/N",
+        help="Run only cell shard I of N (0-based) for multi-instance parallel runs.",
+    )
+    parser.add_argument(
+        "--reverse",
+        action="store_true",
+        help="Process cells tail-first (for a cooperating helper instance).",
+    )
     args = parser.parse_args(argv)
 
     # read_config_mapping is inside the guard too: a missing PyYAML or a malformed
@@ -61,6 +72,15 @@ def main(argv: list[str] | None = None) -> int:
     except WorkflowConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
+
+    shard: tuple[int, int] | None = None
+    if args.shard is not None:
+        try:
+            shard_i, shard_n = (int(x) for x in args.shard.split("/"))
+        except ValueError:
+            print(f"config error: --shard expects I/N, got {args.shard!r}", file=sys.stderr)
+            return 2
+        shard = (shard_i, shard_n)
 
     workdir = Path(args.workdir or config.output_dir)
     total = _matrix_size(config)
@@ -83,7 +103,14 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
 
-    records = run_batch(config, workdir=workdir, resume=not args.no_resume, progress=progress)
+    records = run_batch(
+        config,
+        workdir=workdir,
+        resume=not args.no_resume,
+        progress=progress,
+        shard=shard,
+        reverse=args.reverse,
+    )
 
     report = build_report(
         records,
@@ -160,9 +187,9 @@ def _coerce(key: str, value: str) -> Any:
 
 
 def _matrix_size(config) -> int:
-    from alphaapollo.reasoning.eval.aime import load_aime2024
+    from alphaapollo.reasoning.eval.aime import load_dataset
 
-    total = len(load_aime2024())
+    total = len(load_dataset(config.evaluation.dataset))
     limit = config.evaluation.limit
     problems = min(limit, total) if limit is not None else total
     return problems * len(config.evaluation.conditions) * config.evaluation.k

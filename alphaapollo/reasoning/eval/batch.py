@@ -113,11 +113,19 @@ def run_batch(
     tool_executor_factory: ToolExecutorFactory | None = None,
     resume: bool = True,
     progress: ProgressFn | None = None,
+    shard: tuple[int, int] | None = None,
+    reverse: bool = False,
 ) -> list[RunRecord]:
     """Run the full ``problems x conditions x k`` matrix, resumably.
 
     Returns one :class:`RunRecord` per cell (including resumed cells). Aggregate
     the records with :func:`alphaapollo.reasoning.eval.report.build_report`.
+
+    ``shard=(i, n)`` runs only cells with ``index % n == i`` and ``reverse``
+    walks cells tail-first. Both are *scheduling only*: they select and order
+    cells from the same matrix and never enter ``config_digest``, so several
+    cooperating instances write one resumable, mergeable run. Because every cell
+    is skip-if-done, overlapping shards are safe -- a duplicated cell just resumes.
     """
 
     # Fail loud on an unknown dataset instead of silently loading AIME regardless
@@ -156,6 +164,15 @@ def run_batch(
         for condition in config.evaluation.conditions
         for sample in range(config.evaluation.k)
     ]
+    # Scheduling only (never affects config_digest): reverse walks tail-first for a
+    # cooperating helper; shard keeps cells whose position is i mod n.
+    if reverse:
+        cells = list(reversed(cells))
+    if shard is not None:
+        shard_i, shard_n = shard
+        if not 0 <= shard_i < shard_n:
+            raise ValueError(f"invalid shard {shard!r}: need 0 <= i < n")
+        cells = [cell for pos, cell in enumerate(cells) if pos % shard_n == shard_i]
 
     expected_digest = config_digest(config)
 

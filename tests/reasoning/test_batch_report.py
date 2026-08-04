@@ -61,6 +61,41 @@ def test_matrix_size_and_resume(tmp_path: Path) -> None:
     assert all(r.resumed for r in again)  # every cell reused from disk
 
 
+def test_shards_partition_the_matrix_and_union_covers_it(tmp_path: Path) -> None:
+    config = _config(k=2, limit=2)  # 2 x 2 x 2 = 8 cells
+    n = 3
+
+    def cellset(records):
+        return {(r.problem_id, r.condition, r.seed) for r in records}
+
+    shards = [
+        run_batch(config, workdir=tmp_path, problems=_problems(), shard=(i, n)) for i in range(n)
+    ]
+    sizes = [len(s) for s in shards]
+    assert sum(sizes) == 8  # every cell assigned exactly once
+    union: set = set()
+    for s in shards:
+        cs = cellset(s)
+        assert union.isdisjoint(cs)  # shards do not overlap
+        union |= cs
+    # Union equals the full matrix run in one shot.
+    full = cellset(run_batch(config, workdir=tmp_path / "full", problems=_problems()))
+    assert union == full
+
+
+def test_reverse_runs_the_same_cells(tmp_path: Path) -> None:
+    config = _config(k=1, limit=2)
+
+    def cellset(records):
+        return {(r.problem_id, r.condition, r.seed) for r in records}
+
+    fwd = run_batch(config, workdir=tmp_path / "f", problems=_problems())
+    rev = run_batch(config, workdir=tmp_path / "r", problems=_problems(), reverse=True)
+    # Reverse only reorders scheduling: same matrix of cells.
+    assert cellset(rev) == cellset(fwd)
+    assert len(rev) == len(fwd)
+
+
 def test_no_resume_reruns(tmp_path: Path) -> None:
     config = _config(k=1, limit=1)
     run_batch(config, workdir=tmp_path, problems=_problems()[:1])
