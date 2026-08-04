@@ -48,7 +48,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.reasoning.answers import extract_boxed_answer
+from alphaapollo.reasoning.answers import extract_boxed_answer, extract_final_answer
 from alphaapollo.reasoning.runtimes.agent_runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.workflows.result import WorkflowResult
 from alphaapollo.schema import (
@@ -67,6 +67,13 @@ from alphaapollo.schema.enums import VerifierLayer
 __all__ = ["VanillaWorkflow", "parse_verdict"]
 
 _PROVENANCE = ProvenanceRef(id="reasoning.vanilla_workflow", version="1")
+
+# Fed back to the solver when the verifier would have PASSed a solution that has no
+# extractable final answer (see the strictness downgrade in ``run``).
+_NO_ANSWER_FEEDBACK = (
+    "No extractable final answer was found. State your final result on its own "
+    "line as \\boxed{<integer>}."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +182,12 @@ class VanillaWorkflow:
             verifier_result = self._verifier.run(self._verify_task(problem, solution, round_index))
             verifier_results.append(verifier_result)
             verdict = parse_verdict(verifier_result.final_text)
+            # Strictness: a PASS on a solution with no extractable final answer
+            # would terminate the run "solved" yet leave it unscoreable. Downgrade
+            # to FAIL so the solver gets a revision round to actually box an answer;
+            # the recorded verdict reflects this effective decision.
+            if verdict.verdict is Verdict.PASS and final_answer is None:
+                verdict = _Verdict(Verdict.FAIL, (*verdict.feedback, _NO_ANSWER_FEEDBACK))
             report = self._report(verdict)
             report_ref = self._store.put_blob(
                 report.model_dump_json().encode("utf-8"),
@@ -436,17 +449,21 @@ class VanillaWorkflow:
 def _final_answer(solution: str, termination_reason: str) -> str | None:
     """Extract the scoreable answer from a role's final text.
 
-    Prefer the boxed value. Only fall back to the whole text when the runtime
-    finished cleanly (the model chose to stop): a ``max_turns`` run never produced
-    an answer, so it stays unscoreable (``None``) rather than passing a dangling
-    tool call off as an answer.
+    Prefer the boxed value, then the layered fallbacks in ``extract_final_answer``
+    (an explicit "answer is ..." statement or a trailing standalone integer),
+    which recover the frequent case of a verbose model that reasoned to the answer
+    but never boxed it. A ``max_turns`` run never chose to stop, so it stays
+    unscoreable (``None``) rather than mining a dangling transcript for a number.
+    Never falls back to the whole prose: that only ever scored as unscoreable.
     """
 
     boxed = extract_boxed_answer(solution)
     if boxed is not None:
         return boxed
+    # Weaker fallbacks are only trustworthy when the model chose to stop: a
+    # max_turns run's tail is a dangling transcript, not a conclusion.
     if termination_reason == "final":
-        return solution or None
+        return extract_final_answer(solution)
     return None
 
 

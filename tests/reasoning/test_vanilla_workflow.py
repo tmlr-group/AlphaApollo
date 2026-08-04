@@ -107,6 +107,59 @@ def test_fail_triggers_one_revision(tmp_path: Path) -> None:
     assert {e["payload"]["role"] for e in model_events} == {"solver", "verifier"}
 
 
+def test_pass_without_answer_is_downgraded_and_forces_revision(tmp_path: Path) -> None:
+    # Round 0: a prose conclusion with NO extractable answer; the verifier says
+    # PASS, but strictness downgrades it to FAIL so the run does not terminate
+    # "solved" yet unscoreable. Round 1: the solver boxes an answer and passes.
+    solver_turns = iter(["The reasoning is complete and correct.", "final \\boxed{4}"])
+    verifier_turns = iter(["looks fine\nVERDICT: PASS", "now scoreable\nVERDICT: PASS"])
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    wf = build_vanilla_workflow(
+        _config(),
+        condition="no_tool",
+        session_id="p0",
+        store=store,
+        solver_backend=ScriptedBackend(lambda _m: next(solver_turns)),
+        verifier_backend=ScriptedBackend(lambda _m: next(verifier_turns)),
+    )
+    result = wf.run(_view())
+    store.close()
+    assert result.rounds == 2
+    assert result.final_answer == "4"
+    assert result.termination_reason == "verifier_pass"
+
+    events = [json.loads(line) for line in (tmp_path / "t.jsonl").read_text().splitlines()]
+    control = [e["type"] for e in events if e["type"] != "EvidenceAdded"]
+    # Round-0 PASS was downgraded, so it is recorded as VerifierFailed.
+    assert control == [
+        "ProblemUnderstood",
+        "HypothesisCreated",
+        "VerifierFailed",
+        "HypothesisCreated",
+        "VerifierPassed",
+        "SolutionPackaged",
+    ]
+
+
+def test_pass_without_answer_never_certifies_unscoreable(tmp_path: Path) -> None:
+    # A solver that never boxes an answer + a verifier that always PASSes must not
+    # terminate as solved: strictness keeps it unscoreable and runs to max_rounds.
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    wf = build_vanilla_workflow(
+        _config(),
+        condition="no_tool",
+        session_id="p0",
+        store=store,
+        solver_backend=ScriptedBackend("done, the reasoning stands."),
+        verifier_backend=ScriptedBackend("great\nVERDICT: PASS"),
+    )
+    result = wf.run(_view())
+    store.close()
+    assert result.final_answer is None
+    assert result.verifier_passed is False
+    assert result.termination_reason == "max_rounds"
+
+
 def test_persistent_fail_stops_at_max_rounds(tmp_path: Path) -> None:
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
     wf = build_vanilla_workflow(

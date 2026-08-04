@@ -44,7 +44,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from alphaapollo.common.generation.protocol import GenerationBackend
-from alphaapollo.reasoning.eval.aime import AimeProblem, check_aime_answer, load_aime2024
+from alphaapollo.reasoning.eval.aime import (
+    DATASETS,
+    AimeProblem,
+    check_aime_answer,
+    load_dataset,
+)
 from alphaapollo.reasoning.session import build_store
 from alphaapollo.reasoning.workflows.build import (
     ToolExecutorFactory,
@@ -58,7 +63,7 @@ __all__ = ["RunRecord", "run_batch"]
 
 ProgressFn = Callable[["RunRecord"], None]
 
-_SUPPORTED_DATASETS = {"aime2024_30"}
+_SUPPORTED_DATASETS = frozenset(DATASETS)
 
 
 def _problem_fingerprint(problem: AimeProblem) -> str:
@@ -122,7 +127,7 @@ def run_batch(
             f"unknown evaluation.dataset {config.evaluation.dataset!r}; "
             f"supported: {sorted(_SUPPORTED_DATASETS)}"
         )
-    tasks = problems if problems is not None else load_aime2024()
+    tasks = problems if problems is not None else load_dataset(config.evaluation.dataset)
     if config.evaluation.limit is not None:
         tasks = tasks[: config.evaluation.limit]
 
