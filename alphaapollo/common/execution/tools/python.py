@@ -26,6 +26,9 @@ from alphaapollo.schema.models import ToolCallRecord
 
 # Keep v2's convenient standard-library namespace for informal-math programs.
 # These are all Python standard-library imports and execute inside the sandbox.
+# ``sys``/``io`` are deliberately imported by module, not star-imported: their
+# wildcard names (sys.path/argv/exit, io.open) shadow builtins and cause
+# surprising user-code failures.
 V2_PRE_IMPORTS = """\
 from string import *
 from re import *
@@ -40,11 +43,10 @@ from statistics import *
 from itertools import *
 from functools import *
 from operator import *
-from io import *
-from sys import *
 from json import *
 from builtins import *
 from typing import *
+from io import BytesIO, StringIO
 
 import string
 import re
