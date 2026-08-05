@@ -28,12 +28,7 @@ from alphaapollo.common.generation.types import (
     SamplingOptions,
 )
 
-FLEET = (
-    Path(__file__).resolve().parents[3]
-    / "config"
-    / "examples"
-    / "generation_fleet.json"
-)
+FLEET = Path(__file__).resolve().parents[3] / "config" / "examples" / "generation_fleet.json"
 
 
 def _response():

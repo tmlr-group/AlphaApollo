@@ -30,12 +30,7 @@ from alphaapollo.common.generation.types import (
     SamplingOptions,
 )
 
-FLEET = (
-    Path(__file__).resolve().parents[3]
-    / "config"
-    / "examples"
-    / "generation_fleet.json"
-)
+FLEET = Path(__file__).resolve().parents[3] / "config" / "examples" / "generation_fleet.json"
 
 
 def _factory(sink: list[tuple[str, dict]]):
@@ -174,9 +169,7 @@ def test_provider_options_user_wins_over_affinity():
 def test_provider_options_cannot_override_standard_keys():
     calls: list[tuple[str, dict]] = []
     with pytest.raises(GenerationError):
-        _backend(calls).generate(
-            _request(["code"], provider_options={"model": "sneaky"})
-        )
+        _backend(calls).generate(_request(["code"], provider_options={"model": "sneaky"}))
     assert calls == []
 
 

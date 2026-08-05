@@ -23,12 +23,7 @@ import pytest
 
 from alphaapollo.common.generation.fleet import load_registry
 
-FLEET = (
-    Path(__file__).resolve().parents[3]
-    / "config"
-    / "examples"
-    / "generation_fleet.json"
-)
+FLEET = Path(__file__).resolve().parents[3] / "config" / "examples" / "generation_fleet.json"
 REG = load_registry(FLEET)
 
 
@@ -83,9 +78,7 @@ def test_unknown_field_in_fleet_json_is_rejected(tmp_path):
         json.dumps(
             {
                 "default_model": "m",
-                "models": [
-                    {"name": "m", "endpoint": "http://x/v1", "endpoints": ["typo"]}
-                ],
+                "models": [{"name": "m", "endpoint": "http://x/v1", "endpoints": ["typo"]}],
             }
         ),
         encoding="utf-8",
@@ -106,10 +99,18 @@ def test_weight_beats_name_order(tmp_path):
             {
                 "default_model": "a_model",
                 "models": [
-                    {"name": "a_model", "endpoint": "http://a/v1",
-                     "capabilities": ["x"], "weight": 1},
-                    {"name": "z_model", "endpoint": "http://z/v1",
-                     "capabilities": ["x"], "weight": 5},
+                    {
+                        "name": "a_model",
+                        "endpoint": "http://a/v1",
+                        "capabilities": ["x"],
+                        "weight": 1,
+                    },
+                    {
+                        "name": "z_model",
+                        "endpoint": "http://z/v1",
+                        "capabilities": ["x"],
+                        "weight": 5,
+                    },
                 ],
             }
         ),
@@ -130,10 +131,18 @@ def test_multi_capability_picks_by_name_not_by_match_count(tmp_path):
             {
                 "default_model": "aaa",
                 "models": [
-                    {"name": "aaa", "endpoint": "http://a/v1",
-                     "capabilities": ["fast"], "weight": 1},
-                    {"name": "zzz", "endpoint": "http://z/v1",
-                     "capabilities": ["fast", "code"], "weight": 1},
+                    {
+                        "name": "aaa",
+                        "endpoint": "http://a/v1",
+                        "capabilities": ["fast"],
+                        "weight": 1,
+                    },
+                    {
+                        "name": "zzz",
+                        "endpoint": "http://z/v1",
+                        "capabilities": ["fast", "code"],
+                        "weight": 1,
+                    },
                 ],
             }
         ),

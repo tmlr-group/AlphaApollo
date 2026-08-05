@@ -89,8 +89,7 @@ class FleetBackend:
             lambda endpoint: _default_client_factory(endpoint, api_key)
         )
         self._clients_by_url = {
-            model.endpoint: self._client_factory(model.endpoint)
-            for model in registry.models
+            model.endpoint: self._client_factory(model.endpoint) for model in registry.models
         }
         self._lock = threading.Lock()
         # url -> [in_flight, ewma_latency_s, circuit_open_until]
@@ -115,21 +114,13 @@ class FleetBackend:
         model: ModelEndpoint,
         excluded: set[str],
     ) -> list[str]:
-        urls = (
-            list(model.replicas)
-            if self._balance and model.replicas
-            else [model.endpoint]
-        )
+        urls = list(model.replicas) if self._balance and model.replicas else [model.endpoint]
         remaining = [url for url in urls if url not in excluded]
         if not remaining:
             return []
         now = self._clock()
         with self._lock:
-            live = [
-                url
-                for url in remaining
-                if self._load.get(url, [0, 0.0, 0.0])[2] <= now
-            ]
+            live = [url for url in remaining if self._load.get(url, [0, 0.0, 0.0])[2] <= now]
         # If every remaining circuit is open, make a bounded best-effort call.
         return live or remaining
 
@@ -146,10 +137,7 @@ class FleetBackend:
         if len(urls) == 1:
             return urls[0]
         with self._lock:
-            load = {
-                url: tuple(self._load.get(url, [0, 0.0, 0.0]))
-                for url in urls
-            }
+            load = {url: tuple(self._load.get(url, [0, 0.0, 0.0])) for url in urls}
             if priority > 0:
                 return min(
                     urls,
@@ -159,8 +147,7 @@ class FleetBackend:
             first, second = rng.sample(urls, 2)
         return (
             first
-            if (load[first][0], load[first][1])
-            <= (load[second][0], load[second][1])
+            if (load[first][0], load[first][1]) <= (load[second][0], load[second][1])
             else second
         )
 
@@ -242,12 +229,7 @@ class FleetBackend:
         kwargs.update(request.provider_options)
 
         ctx = request.context
-        if (
-            ctx
-            and self.registry.session_affinity
-            and ctx.routing_key
-            and "user" not in kwargs
-        ):
+        if ctx and self.registry.session_affinity and ctx.routing_key and "user" not in kwargs:
             # Stable affinity forwarding through the OpenAI-compatible field.
             kwargs["user"] = ctx.routing_key
         return kwargs
@@ -321,14 +303,10 @@ class FleetBackend:
     def stats(self) -> dict[str, dict[str, int | float]]:
         """Return a thread-safe snapshot of per-endpoint routing metrics."""
         configured_urls = {
-            url
-            for model in self.registry.models
-            for url in [model.endpoint, *model.replicas]
+            url for model in self.registry.models for url in [model.endpoint, *model.replicas]
         }
         with self._lock:
-            urls = sorted(
-                configured_urls | set(self._load) | set(self._metrics)
-            )
+            urls = sorted(configured_urls | set(self._load) | set(self._metrics))
             snapshot = {}
             for url in urls:
                 load = self._load.get(url, [0, 0.0, 0.0])
