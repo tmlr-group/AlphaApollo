@@ -92,5 +92,10 @@ class AgentRuntimeEnvironmentAdapter(Env[str, str]):
     def close(self) -> None:
         self._environment.close()
 
+    def terminate(self, reason: str) -> None:
+        """Persist a runtime-owned terminal reason before cleanup closes the episode."""
+
+        self._environment.terminate(reason)
+
 
 __all__ = ["AgentRuntimeEnvironmentAdapter"]

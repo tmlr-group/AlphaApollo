@@ -109,8 +109,14 @@ def test_malformed_tool_call_is_recorded_as_failure() -> None:
 
 def test_max_turns_terminates_without_final() -> None:
     # A model that never stops emitting tool calls still terminates on the budget.
+    terminated = {"reason": None}
+
+    class TrackingEnvironment(PythonToolEnvironment):
+        def terminate(self, reason: str) -> None:
+            terminated["reason"] = reason
+
     def env_factory(round_index: int = 0) -> PythonToolEnvironment:
-        return PythonToolEnvironment(
+        return TrackingEnvironment(
             FakeToolExecutor(),
             ExecutionContext(session_id="s1", actor="solver"),
             max_tool_calls=99,
@@ -125,6 +131,7 @@ def test_max_turns_terminates_without_final() -> None:
     result = runtime.run(_task())
     assert result.termination_reason == "max_turns"
     assert len(result.turns) == 3
+    assert terminated["reason"] == "max_turns"
 
 
 def test_env_is_closed_even_on_backend_error() -> None:

@@ -5,6 +5,7 @@ import pytest
 from alphaapollo.common.environment import (
     AgentEnvironment,
     AgentRuntimeEnvironmentAdapter,
+    EnvironmentEventKind,
     EnvironmentLifecycleError,
     FakeToolBridge,
     RecordingEnvironmentEventSink,
@@ -108,3 +109,26 @@ def test_runtime_adapter_fails_loud_on_non_final_environment_termination() -> No
 
     assert environment.session is not None
     assert environment.session.termination_reason == "max_steps"
+
+
+def test_runtime_adapter_persists_runtime_termination_before_close() -> None:
+    events = RecordingEnvironmentEventSink()
+    environment = AgentEnvironment(
+        tool_bridge=FakeToolBridge([]),
+        event_sink=events,
+    )
+    adapter = AgentRuntimeEnvironmentAdapter(
+        environment,
+        session_id="turn-limit",
+        actor="solver",
+    )
+    adapter.init("Solve.", "Problem.")
+
+    adapter.terminate("max_turns")
+    adapter.close()
+
+    assert environment.session is not None
+    assert environment.session.termination_reason == "max_turns"
+    terminated = [event for event in events.events if event.kind is EnvironmentEventKind.TERMINATED]
+    assert len(terminated) == 1
+    assert terminated[0].payload["reason"] == "max_turns"

@@ -7,10 +7,12 @@ import pytest
 
 from alphaapollo.common.environment import (
     AgentEnvironment,
+    EnvironmentCapture,
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
     SensitiveEnvironmentInputError,
     TrajectoryEnvironmentEventSink,
+    sanitize_capture_value,
 )
 from alphaapollo.common.execution import (
     ArtifactStore,
@@ -141,8 +143,8 @@ def test_sensitive_initial_input_fails_before_model_loop(tmp_path: Path) -> None
         env.init(
             session_id="gt-input",
             actor="solver",
-            initial_observation="question\nGROUND_TRUTH_DO_NOT_PERSIST=204",
-            episode_context={"config_version": 1},
+            initial_observation="safe question",
+            episode_context={"config_version": 1, "ground_truth": 204},
         )
 
     assert store.read_events() == []
@@ -157,6 +159,60 @@ def test_sensitive_initial_input_fails_before_model_loop(tmp_path: Path) -> None
 
     assert store.read_events() == []
     store.close()
+
+
+def test_heuristic_terms_in_problem_text_are_redacted_not_rejected(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+    env = AgentEnvironment(
+        tool_bridge=CanonicalTestToolBridge(_CaptureExecutor()),
+        event_sink=TrajectoryEnvironmentEventSink(store),
+    )
+    problem = "A glossary defines gold: a metal and answer key: a map legend."
+
+    initial, _ = env.init(
+        session_id="heuristic-text",
+        actor="solver",
+        initial_observation=problem,
+        episode_context={"config_version": 1},
+    )
+    env.close()
+
+    assert initial == problem
+    view = EnvironmentTrajectoryReader(store).read_session("heuristic-text")
+    record = view.records_of(EnvironmentCaptureKind.MODEL_INPUT)[0]
+    assert record.content["content"] == "[REDACTED]"
+    assert set(record.contamination_flags) == {"ground_truth"}
+    store.close()
+
+
+def test_capture_sanitizer_bounds_cycles_and_excessive_depth() -> None:
+    cyclic: dict[str, object] = {}
+    cyclic["self"] = cyclic
+
+    sanitized_cycle, cycle_flags, cycle_redactions = sanitize_capture_value(cyclic)
+
+    assert sanitized_cycle == {"self": "[TRUNCATED: cyclic reference]"}
+    assert cycle_flags == ("capture_cycle",)
+    assert cycle_redactions == ("$.content.self",)
+
+    capture = EnvironmentCapture(
+        kind=EnvironmentCaptureKind.MODEL_OUTPUT,
+        content=cyclic,
+    )
+    assert capture.content == {"self": "[TRUNCATED: cyclic reference]"}
+    assert capture.contamination_flags == ("capture_cycle",)
+
+    deeply_nested: object = "leaf"
+    for _ in range(100):
+        deeply_nested = [deeply_nested]
+
+    sanitized_depth, depth_flags, depth_redactions = sanitize_capture_value(deeply_nested)
+
+    assert "capture_depth_limit" in depth_flags
+    assert depth_redactions
+    assert "maximum depth exceeded" in json.dumps(sanitized_depth)
 
 
 def test_nested_ground_truth_and_credentials_are_redacted_from_artifacts(

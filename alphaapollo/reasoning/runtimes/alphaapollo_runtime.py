@@ -153,6 +153,10 @@ class AlphaApolloAgentRuntime:
                 # assistant output and the observation (tool response text) back.
                 messages.append({"role": "assistant", "content": output})
                 messages.append({"role": "user", "content": str(step.get("observations") or "")})
+            if reason == "max_turns":
+                terminate = getattr(env, "terminate", None)
+                if callable(terminate):
+                    terminate(reason)
         finally:
             env.close()
 
