@@ -141,6 +141,27 @@ def test_pass_without_answer_is_downgraded_and_forces_revision(tmp_path: Path) -
     ]
 
 
+def test_pass_on_empty_box_is_downgraded(tmp_path: Path) -> None:
+    # An empty \boxed{} extracts to "" (not None); strictness must still treat it
+    # as no-answer and refuse the PASS rather than terminating unscoreable.
+    solver_turns = iter(["here \\boxed{}", "fixed \\boxed{4}"])
+    verifier_turns = iter(["ok\nVERDICT: PASS", "ok\nVERDICT: PASS"])
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    wf = build_vanilla_workflow(
+        _config(),
+        condition="no_tool",
+        session_id="p0",
+        store=store,
+        solver_backend=ScriptedBackend(lambda _m: next(solver_turns)),
+        verifier_backend=ScriptedBackend(lambda _m: next(verifier_turns)),
+    )
+    result = wf.run(_view())
+    store.close()
+    assert result.rounds == 2
+    assert result.final_answer == "4"
+    assert result.termination_reason == "verifier_pass"
+
+
 def test_pass_without_answer_never_certifies_unscoreable(tmp_path: Path) -> None:
     # A solver that never boxes an answer + a verifier that always PASSes must not
     # terminate as solved: strictness keeps it unscoreable and runs to max_rounds.

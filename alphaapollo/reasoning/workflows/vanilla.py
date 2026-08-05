@@ -185,8 +185,9 @@ class VanillaWorkflow:
             # Strictness: a PASS on a solution with no extractable final answer
             # would terminate the run "solved" yet leave it unscoreable. Downgrade
             # to FAIL so the solver gets a revision round to actually box an answer;
-            # the recorded verdict reflects this effective decision.
-            if verdict.verdict is Verdict.PASS and final_answer is None:
+            # the recorded verdict reflects this effective decision. ``not
+            # final_answer`` also catches an empty ``\boxed{}`` (extracts to "").
+            if verdict.verdict is Verdict.PASS and not final_answer:
                 verdict = _Verdict(Verdict.FAIL, (*verdict.feedback, _NO_ANSWER_FEEDBACK))
             report = self._report(verdict)
             report_ref = self._store.put_blob(

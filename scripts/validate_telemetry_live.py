@@ -55,7 +55,7 @@ def main() -> int:
     print("=== Phase 0 telemetry — live vLLM validation ===")
     print("raw usage      :", dict(response.usage))
     print("answer         :", repr(response.first.content[:80]))
-    print("cost_delta     : tokens=%d reasoning_tokens=%d" % (cost.tokens, cost.reasoning_tokens))
+    print(f"cost_delta     : tokens={cost.tokens} reasoning_tokens={cost.reasoning_tokens}")
     print("run_dir        :", run.root)
     print("generation dir :", gen_dir, "(exists:", gen_dir.is_dir(), ")")
 
