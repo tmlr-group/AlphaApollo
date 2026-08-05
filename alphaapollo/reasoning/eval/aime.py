@@ -106,9 +106,7 @@ def load_dataset(name: str) -> list[AimeProblem]:
     try:
         loader = DATASETS[name]
     except KeyError:
-        raise ValueError(
-            f"unknown dataset {name!r}; supported: {sorted(DATASETS)}"
-        ) from None
+        raise ValueError(f"unknown dataset {name!r}; supported: {sorted(DATASETS)}") from None
     return loader()
 
 
