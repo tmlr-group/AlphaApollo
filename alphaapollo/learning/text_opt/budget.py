@@ -27,17 +27,19 @@ seed-vs-optimized comparison is genuinely matched. The knobs live under
   - ``seed``             client-side optimizer RNG seed (not a provider seed)
 
 The meter charges each unit and raises ``BudgetExceeded`` the moment a cap is
-crossed, so a run cannot silently exceed its budget. Wrap the two ``SessionLLM``
-seams with ``MeteredLLM`` and charge ``verify`` around each ``score_fn`` call.
+crossed, so a run cannot silently exceed its budget. Wrap task sampling with
+``MeteredTaskSampler``, reflection with ``MeteredLLM``, and charge ``verify``
+around each ``score_fn`` call.
 """
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from typing import Any
 
-from alphaapollo.reasoning.session_llm import SessionLLM
+from alphaapollo.learning.text_opt.sampling import MessageLLM, TaskSample, TaskSampler
 
 
 class BudgetExceeded(RuntimeError):
@@ -55,11 +57,34 @@ class Budget:
     wall_time_s: float = 1800.0
     seed: int = 0
 
+    def __post_init__(self) -> None:
+        for field in ("task_calls", "reflection_calls", "verify_calls"):
+            value = getattr(self, field)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{field} must be an integer")
+            if value < 0:
+                raise ValueError(f"{field} must be non-negative")
+        if isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int):
+            raise TypeError("max_tokens must be an integer")
+        if self.max_tokens <= 0:
+            raise ValueError("max_tokens must be positive")
+        if isinstance(self.wall_time_s, bool) or not isinstance(self.wall_time_s, (int, float)):
+            raise TypeError("wall_time_s must be a number")
+        if not math.isfinite(self.wall_time_s) or self.wall_time_s <= 0:
+            raise ValueError("wall_time_s must be finite and positive")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int):
+            raise TypeError("seed must be an integer")
+
     @classmethod
     def from_config(cls, cfg: dict[str, Any] | None) -> Budget:
-        cfg = dict(cfg or {})
-        fields = {f: cfg[f] for f in cls.__dataclass_fields__ if f in cfg}
-        return cls(**fields)
+        if cfg is None:
+            return cls()
+        if not isinstance(cfg, dict):
+            raise TypeError("budget config must be a mapping")
+        unknown = set(cfg) - set(cls.__dataclass_fields__)
+        if unknown:
+            raise ValueError(f"unknown budget fields: {sorted(unknown)}")
+        return cls(**cfg)
 
 
 class Meter:
@@ -81,9 +106,7 @@ class Meter:
         """Return remaining wall time, failing once the run deadline is reached."""
         remaining = self._deadline - self._now()
         if remaining <= 0:
-            raise BudgetExceeded(
-                f"wall-time budget exceeded ({self._budget.wall_time_s}s)"
-            )
+            raise BudgetExceeded(f"wall-time budget exceeded ({self._budget.wall_time_s}s)")
         return remaining
 
     def check_wall_time(self) -> None:
@@ -103,9 +126,9 @@ class Meter:
 
 
 class MeteredLLM:
-    """Wraps a ``SessionLLM`` so each ``propose`` charges the meter."""
+    """Wrap a reflection ``MessageLLM`` so each proposal charges the meter."""
 
-    def __init__(self, llm: SessionLLM, meter: Meter, kind: str) -> None:
+    def __init__(self, llm: MessageLLM, meter: Meter, kind: str) -> None:
         self._llm = llm
         self._meter = meter
         self._kind = kind
@@ -127,3 +150,27 @@ class MeteredLLM:
             raise
         self._meter.check_wall_time()
         return result
+
+
+class MeteredTaskSampler:
+    """Charge task calls while retaining traceable trajectory locations."""
+
+    def __init__(self, sampler: TaskSampler, meter: Meter) -> None:
+        self._sampler = sampler
+        self._meter = meter
+        self.trajectory_locations: list[str] = []
+
+    def sample(self, system_prompt: str, problem: str) -> TaskSample:
+        self._meter.charge("task")
+        try:
+            sample = self._sampler.sample(system_prompt, problem)
+        except Exception as exc:
+            location = getattr(exc, "trajectory_location", None)
+            if isinstance(location, str):
+                self.trajectory_locations.append(location)
+            self._meter.check_wall_time()
+            raise
+        if sample.trajectory_location is not None:
+            self.trajectory_locations.append(sample.trajectory_location)
+        self._meter.check_wall_time()
+        return sample

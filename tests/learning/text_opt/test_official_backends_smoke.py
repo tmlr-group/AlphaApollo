@@ -8,6 +8,9 @@ import pytest
 
 from alphaapollo.learning.text_opt.budget import Budget
 
+pytest.importorskip("gepa")
+pytest.importorskip("skillopt")
+
 
 class CandidateAwareTaskLLM:
     def propose(self, messages: list[dict[str, str]]) -> str:
@@ -103,7 +106,6 @@ def _budget() -> Budget:
 
 
 def test_official_gepa_one_step_improves_candidate() -> None:
-    pytest.importorskip("gepa")
     from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
 
     best, extras = optimize_text(
@@ -124,7 +126,6 @@ def test_official_gepa_one_step_improves_candidate() -> None:
 
 
 def test_official_gepa_reflection_budget_stops_run() -> None:
-    pytest.importorskip("gepa")
     from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
 
     best, extras = optimize_text(
@@ -150,7 +151,6 @@ def test_official_gepa_reflection_budget_stops_run() -> None:
 
 
 def test_official_skillopt_one_step_reaches_accept_new_best(tmp_path) -> None:
-    pytest.importorskip("skillopt")
     from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
 
     best, extras = optimize_text(
@@ -173,7 +173,6 @@ def test_official_skillopt_one_step_reaches_accept_new_best(tmp_path) -> None:
 
 
 def test_official_skillopt_reflects_on_success_and_failure(tmp_path) -> None:
-    pytest.importorskip("skillopt")
     from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
 
     reflection = MixedSkillOptReflectionLLM()
@@ -202,10 +201,7 @@ def test_official_skillopt_reflects_on_success_and_failure(tmp_path) -> None:
     assert extras["best_val"] == 1.0
     assert extras["calls"]["reflection"] == 3
     assert any("failed agent trajectories" in prompt for prompt in reflection.system_prompts)
-    assert any(
-        "successful agent trajectories" in prompt
-        for prompt in reflection.system_prompts
-    )
+    assert any("successful agent trajectories" in prompt for prompt in reflection.system_prompts)
     assert any(
         prompt.startswith("You will be given complete skill candidates")
         for prompt in reflection.system_prompts
@@ -213,7 +209,6 @@ def test_official_skillopt_reflects_on_success_and_failure(tmp_path) -> None:
 
 
 def test_official_skillopt_reflection_budget_stops_run(tmp_path) -> None:
-    pytest.importorskip("skillopt")
     from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
 
     best, extras = optimize_text(

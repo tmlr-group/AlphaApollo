@@ -2,7 +2,7 @@
 # alphaapollo.learning.text_opt.* (the package runs outside verl, so the config
 # namespace follows the package path). Run:
 #   pip install -e '.[text-opt]'
-#   python -m alphaapollo.learning.text_opt.main_text_opt --config <this file> --out results.json
+#   alphaapollo-text-opt --config <this file> --out results.json --workdir <run-dir>
 alphaapollo:
   learning:
     text_opt:
@@ -17,7 +17,7 @@ alphaapollo:
       batch_size: 3                  # TextGrad paper/default prompt-optimization minibatch
       seed_preset: alphaapollo_solver # production AGENTS.md + SOUL.md scaffold
 
-      endpoint:                      # task model (SessionLLM.propose target)
+      endpoint:                      # task model (AgentRuntime target)
         base_url: http://127.0.0.1:10088/v1
         model: Qwen3.5-27B-local
         model_source: Qwen/Qwen3.5-27B
@@ -50,10 +50,10 @@ alphaapollo:
 
       data:                          # paths resolve relative to this config file
         train:
-          path: ../../../schema/snapshots/aime2024_30.jsonl
+          path: ../../../reasoning/eval/data/aime2024_30.jsonl
           start: 0
           stop: 20
         val:
-          path: ../../../schema/snapshots/aime2024_30.jsonl
+          path: ../../../reasoning/eval/data/aime2024_30.jsonl
           start: 20
           stop: 30

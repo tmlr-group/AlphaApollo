@@ -26,7 +26,6 @@ import pytest
 import yaml
 
 from alphaapollo.learning.text_opt.main_text_opt import _load_split, _resolve_seed_text
-from alphaapollo.session.workspace import default_solver_system_prompt
 
 
 def test_load_split_accepts_canonical_aime_answer_field(tmp_path) -> None:
@@ -53,7 +52,8 @@ def test_load_split_does_not_mutate_inline_rows() -> None:
 def test_load_split_resolves_path_and_slice_relative_to_config(tmp_path) -> None:
     path = tmp_path / "aime.jsonl"
     path.write_text(
-        "\n".join(json.dumps({"problem": f"p{index}", "answer": str(index)}) for index in range(3)) + "\n",
+        "\n".join(json.dumps({"problem": f"p{index}", "answer": str(index)}) for index in range(3))
+        + "\n",
         encoding="utf-8",
     )
 
@@ -76,7 +76,9 @@ def test_load_split_rejects_invalid_path_specs(spec, message, tmp_path) -> None:
 
 
 def test_example_config_uses_bundled_disjoint_aime_splits() -> None:
-    config_path = Path(__file__).parents[3] / "alphaapollo/learning/text_opt/configs/text_opt_aime.yaml"
+    config_path = (
+        Path(__file__).parents[3] / "alphaapollo/learning/text_opt/configs/text_opt_aime.yaml"
+    )
     root = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     cfg = root["alphaapollo"]["learning"]["text_opt"]
 
@@ -109,42 +111,9 @@ def test_text_opt_extra_uses_the_tested_official_backends() -> None:
     )
     assert skillopt_requirement in extras["text-opt-skillopt"]
     assert skillopt_requirement in extras["text-opt"]
-
-
-def test_main_entry_forwards_configured_request_timeout(monkeypatch) -> None:
-    pytest.importorskip("textgrad")
-
-    import alphaapollo.learning.text_opt.optimizers.textgrad as textgrad_module
-    import alphaapollo.reasoning.session_llm as session_llm_module
-    from alphaapollo.learning.text_opt.main_text_opt import main_entry
-
-    constructed: list[dict] = []
-
-    class FakeOpenAISessionLLM:
-        def __init__(self, **kwargs) -> None:
-            constructed.append(kwargs)
-
-    def fake_optimize_text(**kwargs):  # noqa: ARG001
-        return "optimized", {
-            "val_history": [0.0],
-            "best_val": 0.0,
-            "batch_size": 3,
-            "stop_reason": "steps_exhausted",
-            "calls": {"task": 0, "reflection": 0, "verify": 0},
-        }
-
-    monkeypatch.setattr(session_llm_module, "OpenAISessionLLM", FakeOpenAISessionLLM)
-    monkeypatch.setattr(textgrad_module, "optimize_text", fake_optimize_text)
-    config_path = Path(__file__).parents[3] / "alphaapollo/learning/text_opt/configs/text_opt_aime.yaml"
-
-    result = main_entry(str(config_path))
-
-    assert len(constructed) == 2
-    assert [client["request_timeout_s"] for client in constructed] == [7200, 7200]
-    assert [client["enable_thinking"] for client in constructed] == [False, True]
-    assert result["request_timeout_s"] == 7200
-    assert result["reflection_model"] == "Qwen3.5-27B-local"
-    assert result["reflection_enable_thinking"] is True
+    assert "textgrad==0.1.8" in extras["test"]
+    assert "gepa==0.1.3" in extras["test"]
+    assert skillopt_requirement in extras["test"]
 
 
 @pytest.mark.parametrize("optimizer_name", ["textgrad", "gepa", "skillopt"])
@@ -153,14 +122,9 @@ def test_main_entry_dispatches_all_official_backends(
     tmp_path,
     optimizer_name,
 ) -> None:
-    import alphaapollo.reasoning.session_llm as session_llm_module
-    from alphaapollo.learning.text_opt.main_text_opt import main_entry
+    import alphaapollo.learning.text_opt.main_text_opt as main_module
 
     received: dict = {}
-
-    class FakeOpenAISessionLLM:
-        def __init__(self, **kwargs) -> None:
-            self.kwargs = kwargs
 
     def fake_optimize_text(**kwargs):
         received.update(kwargs)
@@ -177,8 +141,6 @@ def test_main_entry_dispatches_all_official_backends(
     optimizer_module = types.ModuleType(module_name)
     optimizer_module.optimize_text = fake_optimize_text
     monkeypatch.setitem(sys.modules, module_name, optimizer_module)
-    monkeypatch.setattr(session_llm_module, "OpenAISessionLLM", FakeOpenAISessionLLM)
-
     config = {
         "alphaapollo": {
             "learning": {
@@ -204,21 +166,37 @@ def test_main_entry_dispatches_all_official_backends(
     config_path = tmp_path / f"{optimizer_name}.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
-    result = main_entry(str(config_path))
+    task_llm = object()
+    reflection_llm = object()
+
+    def score_fn(inst, completion):  # noqa: ARG001
+        return 0.0, "feedback"
+
+    result = main_module.main_entry(
+        str(config_path),
+        task_llm=task_llm,
+        reflection_llm=reflection_llm,
+        score_fn=score_fn,
+    )
 
     assert result["optimizer"] == optimizer_name
     assert result["best_text"] == f"{optimizer_name}-optimized"
     assert received["optimizer_config"] == {"objective": "test objective"}
     assert received["steps"] == 2
     assert received["batch_size"] == 1
+    assert received["task_llm"] is task_llm
+    assert received["reflection_llm"] is reflection_llm
+    assert received["score_fn"] is score_fn
 
 
-def test_alphaapollo_seed_preset_uses_production_solver_prompt() -> None:
-    seed, source = _resolve_seed_text({"seed_preset": "alphaapollo_solver"})
+def test_seed_preset_is_resolved_by_the_composition_root() -> None:
+    seed, source = _resolve_seed_text(
+        {"seed_preset": "configured_solver"},
+        preset_resolver=lambda name: "resolved prompt" if name == "configured_solver" else None,
+    )
 
-    assert source == "alphaapollo_solver"
-    assert seed == default_solver_system_prompt()
-    assert "verifiable truth" in seed
+    assert source == "configured_solver"
+    assert seed == "resolved prompt"
 
 
 @pytest.mark.parametrize(
@@ -231,3 +209,36 @@ def test_alphaapollo_seed_preset_uses_production_solver_prompt() -> None:
 def test_load_split_rejects_rows_missing_required_fields(row, missing) -> None:
     with pytest.raises(ValueError, match=missing):
         _load_split([row])
+
+
+def test_main_entry_rejects_empty_validation_before_constructing_models(
+    tmp_path,
+) -> None:
+    from alphaapollo.learning.text_opt.main_text_opt import main_entry
+
+    config = {
+        "alphaapollo": {
+            "learning": {
+                "text_opt": {
+                    "optimizer": "textgrad",
+                    "steps": 1,
+                    "seed_text": "seed",
+                    "endpoint": {"base_url": "http://localhost:1/v1", "model": "fake"},
+                    "data": {
+                        "train": [{"problem": "train", "gold": "1"}],
+                        "val": [],
+                    },
+                }
+            }
+        }
+    }
+    path = tmp_path / "empty-val.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="validation"):
+        main_entry(
+            str(path),
+            task_llm=object(),
+            reflection_llm=object(),
+            score_fn=lambda inst, completion: (0.0, "feedback"),  # noqa: ARG005
+        )

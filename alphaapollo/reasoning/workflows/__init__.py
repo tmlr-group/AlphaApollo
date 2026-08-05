@@ -20,7 +20,10 @@ alone. This package is a fresh, narrowed successor to the workflow-engine branch
 it drops the general DAG plan (a #154 non-goal) and keeps only the vanilla shape.
 """
 
-from alphaapollo.reasoning.workflows.build import build_vanilla_workflow
+from alphaapollo.reasoning.workflows.build import (
+    build_vanilla_workflow,
+    default_solver_system_prompt,
+)
 from alphaapollo.reasoning.workflows.config import (
     CONFIG_VERSION,
     EvaluationConfig,
@@ -49,6 +52,7 @@ __all__ = [
     "WorkflowResult",
     "build_vanilla_workflow",
     "config_digest",
+    "default_solver_system_prompt",
     "load_config",
     "parse_config",
     "parse_verdict",

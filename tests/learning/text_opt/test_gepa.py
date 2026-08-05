@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from alphaapollo.learning.text_opt.budget import Budget
+from alphaapollo.learning.text_opt.sampling import UnscorableTaskSample
 
 
 class RecordingLLM:
@@ -222,3 +223,45 @@ def test_rejects_invalid_run_shape(monkeypatch, kwargs, message) -> None:
     call.update(kwargs)
     with pytest.raises(ValueError, match=message):
         optimize_text(**call)
+
+
+def test_unclean_runtime_sample_is_persisted_but_never_scored(
+    monkeypatch,
+) -> None:
+    captured = _install_fake_gepa(monkeypatch, evaluate_twice=False)
+    scored = False
+
+    class UncleanSampler:
+        def sample(self, system_prompt, problem):  # noqa: ARG002
+            raise UnscorableTaskSample("max_turns", "/durable/sample/traj.jsonl")
+
+    def score_fn(inst, completion):  # noqa: ARG001
+        nonlocal scored
+        scored = True
+        return 1.0, "should not run"
+
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    _, extras = optimize_text(
+        seed_text="seed",
+        trainset=[{"problem": "question", "gold": "hidden"}],
+        valset=[{"problem": "validation", "gold": "hidden"}],
+        task_llm=UncleanSampler(),
+        reflection_llm=RecordingLLM("candidate"),
+        score_fn=score_fn,
+        budget=Budget(
+            task_calls=1,
+            reflection_calls=1,
+            verify_calls=1,
+            wall_time_s=60,
+        ),
+        steps=1,
+        batch_size=1,
+    )
+
+    assert scored is False
+    assert captured["seed_eval"][0] == 0.0
+    assert captured["seed_eval"][1]["Feedback"].startswith("SAMPLE-INVALID")
+    assert extras["calls"]["verify"] == 0
+    assert len(extras["trajectory_locations"]) == 1
+    assert extras["trajectory_locations"] == ["/durable/sample/traj.jsonl"]

@@ -1,0 +1,425 @@
+"""Composition root for TextGrad, GEPA, and SkillOpt task evaluation.
+
+Learning owns prompt optimization policy. This module connects that policy to
+Reasoning's ``AgentRuntime`` and Common's trajectory store without creating a
+Learning to Reasoning product-line dependency.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from alphaapollo.common.environment import (
+    AgentEnvironment,
+    AgentRuntimeEnvironmentAdapter,
+    ToolBridgeResult,
+    TrajectoryEnvironmentEventSink,
+)
+from alphaapollo.common.execution import ExecutionContext
+from alphaapollo.common.generation import OpenAICompatibleBackend
+from alphaapollo.common.trajectory import TrajectoryQuery, TrajectoryReader, TrajectoryStore
+from alphaapollo.learning.text_opt.budget import Budget
+from alphaapollo.learning.text_opt.fitness import DataInst, redact
+from alphaapollo.learning.text_opt.main_text_opt import _cfg
+from alphaapollo.learning.text_opt.main_text_opt import main_entry as run_text_opt
+from alphaapollo.learning.text_opt.sampling import (
+    GenerationMessageLLM,
+    ProviderOptionsBackend,
+    TaskSample,
+    UnscorableTaskSample,
+)
+from alphaapollo.reasoning.answers import extract_boxed_answer
+from alphaapollo.reasoning.eval.aime import check_aime_answer, normalize_integer_answer
+from alphaapollo.reasoning.runtimes import (
+    AgentResult,
+    AgentRuntime,
+    AgentTask,
+    AlphaApolloAgentRuntime,
+)
+from alphaapollo.reasoning.session import build_store
+from alphaapollo.reasoning.workflows import default_solver_system_prompt
+from alphaapollo.schema import ProvenanceRef, TrajectoryEvent, TrajectoryEventType
+
+_PROVENANCE = ProvenanceRef(id="workflows.text_opt.task_sampler", version="1")
+
+
+RuntimeFactory = Callable[[str, TrajectoryStore], AgentRuntime]
+
+
+class _TextOnlyBridge:
+    """Treat every model action as final text while retaining Environment captures."""
+
+    def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+        del context
+        if not isinstance(action, str):
+            raise TypeError("text-only task environment requires string model output")
+        return ToolBridgeResult(model_output=action)
+
+
+def _capturing_text_environment(
+    *,
+    store: TrajectoryStore,
+    session_id: str,
+    branch_id: str,
+    round_index: int,
+) -> AgentRuntimeEnvironmentAdapter:
+    environment = AgentEnvironment(
+        tool_bridge=_TextOnlyBridge(),
+        event_sink=TrajectoryEnvironmentEventSink(store),
+        execution_mode="no_tool",
+    )
+    return AgentRuntimeEnvironmentAdapter(
+        environment,
+        session_id=session_id,
+        actor="text_opt_task",
+        branch_id=branch_id,
+        round_index=round_index,
+        episode_context={"role": "text_opt_task"},
+    )
+
+
+class RuntimeTaskSampler:
+    """Run candidate prompts through ``AgentRuntime`` and persist every turn."""
+
+    def __init__(
+        self,
+        *,
+        runtime_factory: RuntimeFactory,
+        trajectory_root: str | Path,
+        branch_id: str = "text-opt",
+    ) -> None:
+        if not branch_id.strip():
+            raise ValueError("branch_id must be non-empty")
+        self._runtime_factory = runtime_factory
+        self._root = Path(trajectory_root).expanduser().resolve()
+        self._branch_id = branch_id
+        self._lock = threading.Lock()
+        self._next_index = 0
+
+    def sample(self, system_prompt: str, problem: str) -> TaskSample:
+        if not system_prompt.strip() or not problem.strip():
+            raise ValueError("system prompt and problem must be non-empty")
+        with self._lock:
+            index = self._next_index
+            self._next_index += 1
+        session_id = f"text-opt-sample-{index:06d}-{uuid.uuid4().hex[:8]}"
+        run_dir = self._root / session_id
+        trajectory_path = run_dir / "traj.jsonl"
+        store = build_store(trajectory_path, run_dir / "artifacts")
+        try:
+            runtime = self._runtime_factory(session_id, store)
+            task = AgentTask(
+                system=system_prompt,
+                prompt=problem,
+                metadata={
+                    "role": "text_opt_task",
+                    "session_id": session_id,
+                    "round": 0,
+                },
+            )
+            try:
+                result = runtime.run(task)
+            except Exception as exc:
+                _append_event(
+                    store,
+                    session_id=session_id,
+                    branch_id=self._branch_id,
+                    payload={
+                        "capture_kind": "runtime_failure",
+                        "termination_reason": "error",
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                raise
+            _persist_result(
+                store,
+                session_id=session_id,
+                branch_id=self._branch_id,
+                result=result,
+            )
+            _validate_persisted_result(store, session_id, len(result.turns))
+        finally:
+            store.close()
+
+        location = str(trajectory_path)
+        if result.termination_reason != "final":
+            raise UnscorableTaskSample(result.termination_reason, location)
+        tools = tuple(
+            {
+                "request": dict(turn.tool.request),
+                "response": (dict(turn.tool.response) if turn.tool.response is not None else None),
+                "ok": turn.tool.ok,
+                "error": turn.tool.error,
+            }
+            for turn in result.turns
+            if turn.tool is not None
+        )
+        return TaskSample(
+            completion=result.final_text,
+            termination_reason=result.termination_reason,
+            trajectory_location=location,
+            usage={
+                "prompt_tokens": result.usage.prompt_tokens,
+                "completion_tokens": result.usage.completion_tokens,
+            },
+            tool_exchanges=tools,
+            runtime_result=result,
+        )
+
+
+def _persist_result(
+    store: TrajectoryStore,
+    *,
+    session_id: str,
+    branch_id: str,
+    result: AgentResult,
+) -> None:
+    for turn in result.turns:
+        interaction = {
+            "role": "text_opt_task",
+            "round": 0,
+            "turn": turn.index,
+            "model_input": [dict(message) for message in turn.model_input],
+            "model_output": turn.model_output,
+            "finish_reason": turn.finish_reason,
+            "usage": {
+                "prompt_tokens": turn.usage.prompt_tokens,
+                "completion_tokens": turn.usage.completion_tokens,
+            },
+            "tool": (
+                None
+                if turn.tool is None
+                else {
+                    "request": dict(turn.tool.request),
+                    "response": (
+                        dict(turn.tool.response) if turn.tool.response is not None else None
+                    ),
+                    "ok": turn.tool.ok,
+                    "error": turn.tool.error,
+                }
+            ),
+        }
+        blob = store.put_blob(
+            json.dumps(interaction, ensure_ascii=False).encode("utf-8"),
+            type_="application/vnd.alphaapollo.model-interaction+json",
+            created_by="workflows.text_opt.task_sampler",
+            provenance=_PROVENANCE,
+        )
+        _append_event(
+            store,
+            session_id=session_id,
+            branch_id=branch_id,
+            payload={
+                "capture_kind": "model_interaction",
+                "role": "text_opt_task",
+                "round": 0,
+                "turn": turn.index,
+                "finish_reason": turn.finish_reason,
+                "prompt_tokens": turn.usage.prompt_tokens,
+                "completion_tokens": turn.usage.completion_tokens,
+                "has_tool_call": turn.tool is not None,
+                "interaction_ref": blob.model_dump(mode="json"),
+            },
+            artifacts=[blob],
+        )
+    _append_event(
+        store,
+        session_id=session_id,
+        branch_id=branch_id,
+        payload={
+            "capture_kind": "runtime_result",
+            "termination_reason": result.termination_reason,
+            "turns": len(result.turns),
+            "prompt_tokens": result.usage.prompt_tokens,
+            "completion_tokens": result.usage.completion_tokens,
+            "tool_calls": result.tool_calls,
+            "tool_failures": result.tool_failures,
+        },
+    )
+
+
+def _append_event(
+    store: TrajectoryStore,
+    *,
+    session_id: str,
+    branch_id: str,
+    payload: dict[str, Any],
+    artifacts: list[Any] | None = None,
+) -> None:
+    store.append(
+        TrajectoryEvent(
+            type=TrajectoryEventType.EVIDENCE_ADDED,
+            event_id=str(uuid.uuid4()),
+            session_id=session_id,
+            branch_id=branch_id,
+            timestamp=datetime.now(timezone.utc),
+            payload=TrajectoryStore.stamp_payload(payload, source_flags=[]),
+            provenance=_PROVENANCE,
+            artifact_refs=artifacts or [],
+        )
+    )
+
+
+def _validate_persisted_result(
+    reader: TrajectoryReader,
+    session_id: str,
+    expected_turns: int,
+) -> None:
+    events = reader.read_events(TrajectoryQuery(session_id=session_id))
+    interaction_events = [
+        event for event in events if event.payload.get("capture_kind") == "model_interaction"
+    ]
+    result_events = [
+        event for event in events if event.payload.get("capture_kind") == "runtime_result"
+    ]
+    if len(interaction_events) != expected_turns or len(result_events) != 1:
+        raise RuntimeError("persisted task trajectory is incomplete")
+
+
+def aime_score_fn(inst: DataInst, completion: str) -> tuple[float, str]:
+    """Score AIME outside the runtime while keeping feedback free of gold."""
+
+    extracted = extract_boxed_answer(completion)
+    normalized = normalize_integer_answer(extracted)
+    if normalized is None or not 0 <= normalized <= 999:
+        feedback = (
+            "FORMAT-INVALID: no \\boxed{N} with integer N in [0, 999] was "
+            "found. The prompt must instruct the model to end with \\boxed{N}."
+        )
+        return 0.0, redact(feedback, inst)
+    if check_aime_answer(extracted, str(inst["gold"])) is True:
+        return 1.0, redact("CORRECT: the boxed answer matches the reference.", inst)
+    feedback = (
+        "WRONG: a well-formed boxed answer was produced but it does not match "
+        "the reference. The reasoning likely erred; the format is fine."
+    )
+    return 0.0, redact(feedback, inst)
+
+
+def _provider_options(spec: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "extra_body": {
+            "chat_template_kwargs": {"enable_thinking": bool(spec.get("enable_thinking", False))}
+        }
+    }
+
+
+def _build_backend(spec: dict[str, Any]) -> OpenAICompatibleBackend:
+    return OpenAICompatibleBackend(
+        base_url=spec["base_url"],
+        api_key=spec.get("api_key", "EMPTY"),
+        timeout=float(spec.get("request_timeout_s", 300.0)),
+    )
+
+
+def _build_task_sampler(
+    spec: dict[str, Any],
+    *,
+    max_tokens: int,
+    trajectory_root: Path,
+) -> RuntimeTaskSampler:
+    backend = ProviderOptionsBackend(_build_backend(spec), _provider_options(spec))
+
+    def runtime_factory(session_id: str, store: TrajectoryStore) -> AgentRuntime:
+        return AlphaApolloAgentRuntime(
+            backend,
+            model=spec["model"],
+            env_factory=lambda round_index=0: _capturing_text_environment(
+                store=store,
+                session_id=session_id,
+                branch_id="text-opt",
+                round_index=round_index,
+            ),
+            temperature=float(spec.get("temperature", 0.0)),
+            max_tokens=max_tokens,
+            max_turns=1,
+        )
+
+    return RuntimeTaskSampler(
+        runtime_factory=runtime_factory,
+        trajectory_root=trajectory_root,
+    )
+
+
+def _build_reflection_llm(spec: dict[str, Any], *, max_tokens: int):
+    return GenerationMessageLLM(
+        _build_backend(spec),
+        model=spec["model"],
+        temperature=float(spec.get("temperature", 0.0)),
+        max_tokens=max_tokens,
+        provider_options=_provider_options(spec),
+        strip_inline_thinking=bool(spec.get("enable_thinking", False)),
+    )
+
+
+def main_entry(
+    config_path: str,
+    *,
+    workdir: str | Path | None = None,
+) -> dict[str, Any]:
+    import yaml
+
+    config_file = Path(config_path).resolve()
+    root = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    if not isinstance(root, dict):
+        raise ValueError("config root must be a mapping")
+    cfg = _cfg(root)
+    budget = Budget.from_config(cfg.get("budget"))
+    endpoint = cfg["endpoint"]
+    reflection_endpoint = cfg.get("reflection_endpoint") or endpoint
+    run_root = (
+        Path(workdir).expanduser().resolve()
+        if workdir is not None
+        else (Path.cwd() / "text_opt_runs").resolve()
+    )
+    sampler = _build_task_sampler(
+        endpoint,
+        max_tokens=budget.max_tokens,
+        trajectory_root=run_root / "trajectories",
+    )
+    reflection = _build_reflection_llm(
+        reflection_endpoint,
+        max_tokens=budget.max_tokens,
+    )
+    result = run_text_opt(
+        str(config_file),
+        task_llm=sampler,
+        reflection_llm=reflection,
+        score_fn=aime_score_fn,
+        seed_preset_resolver=lambda name: (
+            default_solver_system_prompt() if name == "alphaapollo_solver" else None
+        ),
+    )
+    result["trajectory_root"] = str(run_root / "trajectories")
+    return result
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="unified text optimization entry")
+    parser.add_argument("--config", required=True, help="path to a text-opt YAML config")
+    parser.add_argument("--out", default=None, help="write the result JSON here")
+    parser.add_argument(
+        "--workdir",
+        default=None,
+        help="directory for durable task trajectories and optimizer artifacts",
+    )
+    args = parser.parse_args()
+    result = main_entry(args.config, workdir=args.workdir)
+    payload = json.dumps(result, indent=2, ensure_ascii=False)
+    if args.out:
+        Path(args.out).write_text(payload, encoding="utf-8")
+    print(payload)
+
+
+if __name__ == "__main__":
+    main()
+
+
+__all__ = ["RuntimeTaskSampler", "aime_score_fn", "main", "main_entry"]

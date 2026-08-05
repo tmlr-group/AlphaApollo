@@ -55,24 +55,32 @@ from textgrad.autograd import StringBasedFunction
 from textgrad.engine.base import EngineLM
 from textgrad.optimizer import TextualGradientDescent
 
-from alphaapollo.learning.text_opt.budget import Budget, BudgetExceeded, Meter, MeteredLLM
+from alphaapollo.learning.text_opt.budget import (
+    Budget,
+    BudgetExceeded,
+    Meter,
+    MeteredLLM,
+    MeteredTaskSampler,
+)
 from alphaapollo.learning.text_opt.fitness import DataInst, ScoreFn, assert_no_ground_truth
-from alphaapollo.reasoning.session_llm import SessionLLM
+from alphaapollo.learning.text_opt.sampling import (
+    MessageLLM,
+    TaskSampler,
+    UnscorableTaskSample,
+    as_task_sampler,
+)
 
 _BACKWARD_ENGINE_LOCK = threading.Lock()
 
 
-class _SessionLLMEngine(EngineLM):
-    """EngineLM shim over ``SessionLLM.propose`` (messages-folding, no litellm)."""
+class _ReflectionEngine(EngineLM):
+    """EngineLM shim over the lightweight reflection model seam."""
 
-    def __init__(self, llm: SessionLLM, *, before_generate: Callable[[], None] | None = None) -> None:
+    def __init__(self, llm: MessageLLM) -> None:
         self._llm = llm
-        self._before_generate = before_generate
-        self.model_string = "alphaapollo-session-llm"
+        self.model_string = "alphaapollo-reflection-llm"
 
     def generate(self, prompt: str, system_prompt: str | None = None, **kwargs: Any) -> str:
-        if self._before_generate is not None:
-            self._before_generate()
         messages: list[dict[str, str]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
@@ -83,7 +91,26 @@ class _SessionLLMEngine(EngineLM):
         return self.generate(prompt, **kwargs)
 
 
-def _score_completion(score_fn: ScoreFn, meter: Meter, inst: DataInst, completion: str) -> tuple[float, str]:
+class _TaskSamplerEngine(EngineLM):
+    """TextGrad engine that evaluates candidates through ``AgentRuntime``."""
+
+    def __init__(self, sampler: MeteredTaskSampler, *, before_generate: Callable[[], None]) -> None:
+        self._sampler = sampler
+        self._before_generate = before_generate
+        self.model_string = "alphaapollo-agent-runtime"
+
+    def generate(self, prompt: str, system_prompt: str | None = None, **kwargs: Any) -> str:
+        del kwargs
+        self._before_generate()
+        return self._sampler.sample(system_prompt or "", str(prompt)).completion
+
+    def __call__(self, prompt: str, **kwargs: Any) -> str:
+        return self.generate(prompt, **kwargs)
+
+
+def _score_completion(
+    score_fn: ScoreFn, meter: Meter, inst: DataInst, completion: str
+) -> tuple[float, str]:
     """Score an existing completion with isolation and gold-free feedback."""
     meter.charge("verify")
     try:
@@ -94,26 +121,38 @@ def _score_completion(score_fn: ScoreFn, meter: Meter, inst: DataInst, completio
     return score, feedback
 
 
-def _score_one(llm: SessionLLM, score_fn: ScoreFn, meter: Meter, prompt_text: str, inst: DataInst) -> tuple[float, str]:
+def _score_one(
+    task: MeteredTaskSampler,
+    score_fn: ScoreFn,
+    meter: Meter,
+    prompt_text: str,
+    inst: DataInst,
+) -> tuple[float, str]:
     """One (completion, score) with per-example isolation; charges verify."""
     # Preflight the verify budget before spending a task-model completion. The
     # actual charge remains adjacent to score_fn so counts reflect evaluations.
     meter.check("verify")
-    completion = llm.propose(
-        [
-            {"role": "system", "content": prompt_text},
-            {"role": "user", "content": str(inst["problem"])},
-        ]
-    )
+    try:
+        completion = task.sample(prompt_text, str(inst["problem"])).completion
+    except UnscorableTaskSample as exc:
+        return 0.0, f"SAMPLE-INVALID: {exc.reason} (item not scored)"
     return _score_completion(score_fn, meter, inst, completion)
 
 
-def _mean_val(llm: SessionLLM, score_fn: ScoreFn, meter: Meter, prompt_text: str, valset: list[DataInst]) -> float:
-    scores = [_score_one(llm, score_fn, meter, prompt_text, inst)[0] for inst in valset]
+def _mean_val(
+    task: MeteredTaskSampler,
+    score_fn: ScoreFn,
+    meter: Meter,
+    prompt_text: str,
+    valset: list[DataInst],
+) -> float:
+    scores = [_score_one(task, score_fn, meter, prompt_text, inst)[0] for inst in valset]
     return statistics.fmean(scores) if scores else 0.0
 
 
-def _iter_minibatches(trainset: list[DataInst], batch_size: int, rng: random.Random) -> Iterator[list[DataInst]]:
+def _iter_minibatches(
+    trainset: list[DataInst], batch_size: int, rng: random.Random
+) -> Iterator[list[DataInst]]:
     """Yield shuffled TextGrad minibatches, reshuffling at each epoch."""
     order = list(range(len(trainset)))
     while True:
@@ -127,8 +166,8 @@ def optimize_text(
     seed_text: str,
     trainset: list[DataInst],
     valset: list[DataInst],
-    task_llm: SessionLLM,
-    reflection_llm: SessionLLM,
+    task_llm: TaskSampler | MessageLLM,
+    reflection_llm: MessageLLM,
     score_fn: ScoreFn,
     budget: Budget | None = None,
     steps: int = 4,
@@ -150,21 +189,19 @@ def optimize_text(
     options = dict(optimizer_config or {})
     unknown = set(options) - {"role_description"}
     if unknown:
-        raise ValueError(
-            f"unknown TextGrad optimizer_config fields: {sorted(unknown)}"
-        )
+        raise ValueError(f"unknown TextGrad optimizer_config fields: {sorted(unknown)}")
     role_description = str(options.get("role_description", role_description))
 
     budget = budget or Budget()
     rng = random.Random(budget.seed)
     meter = Meter(budget)
-    task = MeteredLLM(task_llm, meter, "task")
+    task = MeteredTaskSampler(as_task_sampler(task_llm), meter)
     reflect = MeteredLLM(reflection_llm, meter, "reflection")
 
-    reflect_engine = _SessionLLMEngine(reflect)
+    reflect_engine = _ReflectionEngine(reflect)
     # Preserve the existing guarantee that an exhausted verify budget prevents
     # spending the corresponding task-model call.
-    task_engine = _SessionLLMEngine(task, before_generate=lambda: meter.check("verify"))
+    task_engine = _TaskSamplerEngine(task, before_generate=lambda: meter.check("verify"))
     harness = tg.Variable(seed_text, requires_grad=True, role_description=role_description)
     model = tg.BlackboxLLM(engine=task_engine, system_prompt=harness)
     optimizer = TextualGradientDescent(parameters=[harness], engine=reflect_engine)
@@ -191,7 +228,10 @@ def optimize_text(
                     requires_grad=False,
                     role_description="question to the task language model",
                 )
-                response = model(question)
+                try:
+                    response = model(question)
+                except UnscorableTaskSample:
+                    continue
 
                 def run_and_score(question: Any, prediction: Any, *, _inst: DataInst = inst) -> str:
                     # ``question`` is intentionally an input even though the
@@ -199,19 +239,25 @@ def optimize_text(
                     # every input in its backward context, so the critic sees the
                     # same question and response pair that the task model saw.
                     del question
-                    completion = prediction.value if hasattr(prediction, "value") else str(prediction)
+                    completion = (
+                        prediction.value if hasattr(prediction, "value") else str(prediction)
+                    )
                     score, feedback = _score_completion(score_fn, meter, _inst, completion)
                     return f"score={score}: {feedback}"
 
                 loss_fn = StringBasedFunction(
                     fn=run_and_score,
-                    function_purpose=("evaluate one QA response and report a higher-is-better score with gold-free feedback"),
+                    function_purpose=(
+                        "evaluate one QA response and report a higher-is-better "
+                        "score with gold-free feedback"
+                    ),
                 )
                 losses.append(loss_fn(inputs={"question": question, "prediction": response}))
 
-            total_loss = tg.sum(losses)
-            total_loss.backward()
-            optimizer.step()
+            if losses:
+                total_loss = tg.sum(losses)
+                total_loss.backward()
+                optimizer.step()
             val = _mean_val(task, score_fn, meter, harness.value, valset)
             if val >= best_val:
                 best_val, best_text = val, harness.value
@@ -233,5 +279,6 @@ def optimize_text(
         "batch_size": batch_size,
         "stop_reason": stop,
         "calls": dict(meter.counts),
+        "trajectory_locations": list(task.trajectory_locations),
     }
     return best_text, extras

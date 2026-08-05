@@ -4,7 +4,7 @@
 
 **Goal:** Move the existing TextGrad, GEPA, and SkillOpt integration onto current `main`, route task evaluation through the Reasoning `AgentRuntime` trajectory contract, and close the validation gaps reported on PR #140.
 
-**Architecture:** Keep each optimizer on its official package API. Introduce one task-sampling seam that accepts a candidate system prompt and a ground-truth-free problem, invokes an injected `AgentRuntime`, persists and reads back its trajectory, and returns only a clean final completion for scoring. Keep the reflection-model seam as `SessionLLM`.
+**Architecture:** Keep each optimizer on its official package API. Introduce one task-sampling seam that accepts a candidate system prompt and a ground-truth-free problem, invokes an injected `AgentRuntime`, persists and reads back its trajectory, and returns only a clean final completion for scoring. Keep reflection on a small product-neutral message-model seam. Compose Reasoning, AIME evaluation, and endpoint construction in `alphaapollo.workflows` so Learning does not depend on a sibling product line.
 
 **Tech Stack:** Python, pytest, TextGrad, GEPA, SkillOpt, AlphaApollo Reasoning runtime and common trajectory interfaces.
 
@@ -25,19 +25,20 @@
 
 **Files:**
 - Create: `alphaapollo/learning/text_opt/sampling.py`
+- Create: `alphaapollo/workflows/text_opt.py`
 - Modify: `alphaapollo/learning/text_opt/main_text_opt.py`
 - Modify: `alphaapollo/learning/text_opt/optimizers/textgrad.py`
 - Modify: `alphaapollo/learning/text_opt/optimizers/gepa.py`
 - Modify: `alphaapollo/learning/text_opt/optimizers/skillopt.py`
-- Test: `tests/learning/text_opt/test_sampling.py`
+- Test: `tests/workflows/test_text_opt.py`
 - Test: optimizer unit tests under `tests/learning/text_opt/`
 
 1. Write tests for a sampler returning a clean `AgentResult`, persisting a readable trajectory, and exposing usage and tool exchanges.
 2. Write tests proving `truncated`, filtered, failed, and `max_turns` results are not scored.
-3. Add a `TaskSampler` protocol and runtime-backed implementation.
+3. Add a Learning-owned `TaskSampler` protocol and a workflow-owned runtime-backed implementation.
 4. Keep ground truth outside `AgentTask`; pass it only to the fitness function after the clean-result gate.
 5. Adapt each optimizer evaluator to the shared sampler without changing the official optimizer algorithm.
-6. Keep the reflection model on the existing `SessionLLM` seam.
+6. Keep the reflection model on a lightweight message-model seam.
 
 ### Task 3: Harden configuration validation
 
@@ -72,4 +73,3 @@
 3. Confirm the previous A100 endpoint configuration and dependencies still exist.
 4. Run a bounded real-endpoint seed versus optimized evaluation for GEPA and SkillOpt, using five problems and recording only non-secret configuration and results.
 5. Review the final `main...branch` diff and confirm it contains no unrelated parent-branch changes.
-

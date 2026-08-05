@@ -31,13 +31,19 @@ from alphaapollo.learning.text_opt.budget import (
     BudgetExceeded,
     Meter,
     MeteredLLM,
+    MeteredTaskSampler,
 )
 from alphaapollo.learning.text_opt.fitness import (
     DataInst,
     ScoreFn,
     assert_no_ground_truth,
 )
-from alphaapollo.reasoning.session_llm import SessionLLM
+from alphaapollo.learning.text_opt.sampling import (
+    MessageLLM,
+    TaskSampler,
+    UnscorableTaskSample,
+    as_task_sampler,
+)
 
 _DEFAULT_OBJECTIVE = (
     "Improve the system prompt so the task model maximizes the provided "
@@ -94,18 +100,23 @@ def _score_one(
     *,
     candidate: str,
     inst: DataInst,
-    task: MeteredLLM,
+    task: MeteredTaskSampler,
     score_fn: ScoreFn,
     meter: Meter,
 ) -> tuple[float, dict[str, Any]]:
     # Do not spend a task completion that cannot be scored.
     meter.check("verify")
-    completion = task.propose(
-        [
-            {"role": "system", "content": candidate},
-            {"role": "user", "content": str(inst["problem"])},
-        ]
-    )
+    try:
+        completion = task.sample(candidate, str(inst["problem"])).completion
+    except UnscorableTaskSample as exc:
+        feedback = f"SAMPLE-INVALID: {exc.reason} (item not scored)"
+        return 0.0, {
+            "scores": {"fitness": 0.0},
+            "Input": str(inst["problem"]),
+            "Output": "",
+            "Feedback": feedback,
+            "trajectory_location": exc.trajectory_location,
+        }
     meter.charge("verify")
     try:
         score, feedback = score_fn(inst, completion)
@@ -127,8 +138,8 @@ def optimize_text(
     seed_text: str,
     trainset: list[DataInst],
     valset: list[DataInst],
-    task_llm: SessionLLM,
-    reflection_llm: SessionLLM,
+    task_llm: TaskSampler | MessageLLM,
+    reflection_llm: MessageLLM,
     score_fn: ScoreFn,
     budget: Budget | None = None,
     steps: int = 4,
@@ -167,8 +178,7 @@ def optimize_text(
     except ModuleNotFoundError as exc:
         if exc.name and exc.name.split(".", 1)[0] == "gepa":
             raise ImportError(
-                "GEPA optimizer requires the text-opt-gepa extra: "
-                "pip install -e '.[text-opt-gepa]'"
+                "GEPA optimizer requires the text-opt-gepa extra: pip install -e '.[text-opt-gepa]'"
             ) from exc
         raise
 
@@ -180,9 +190,7 @@ def optimize_text(
             raise ValueError("GEPA optimizer_config.run_dir must not be empty")
         run_path = Path(raw_run_dir).expanduser().resolve()
         if run_path.exists() and not run_path.is_dir():
-            raise ValueError(
-                f"GEPA optimizer_config.run_dir is not a directory: {run_path}"
-            )
+            raise ValueError(f"GEPA optimizer_config.run_dir is not a directory: {run_path}")
         has_existing_artifacts = run_path.is_dir() and any(run_path.iterdir())
         if has_existing_artifacts and not bool(options.get("resume", False)):
             raise ValueError(
@@ -192,7 +200,7 @@ def optimize_text(
             )
         run_dir = str(run_path)
     meter = Meter(budget)
-    task = MeteredLLM(task_llm, meter, "task")
+    task = MeteredTaskSampler(as_task_sampler(task_llm), meter)
     reflection = MeteredLLM(reflection_llm, meter, "reflection")
     observer = _BestObserver(seed_text)
 
@@ -251,9 +259,7 @@ def optimize_text(
     )
     reflection_config = ReflectionConfig(
         reflection_lm=reflection_model,
-        reflection_minibatch_size=int(
-            options.get("reflection_minibatch_size", batch_size)
-        ),
+        reflection_minibatch_size=int(options.get("reflection_minibatch_size", batch_size)),
     )
     config = GEPAConfig(
         engine=engine,
@@ -287,14 +293,8 @@ def optimize_text(
         best_idx = int(result.best_idx)
         best_val = history[best_idx] if history else 0.0
         candidate_count = len(result.candidates)
-        if (
-            meter.counts["verify"] >= budget.verify_calls
-            and candidate_count - 1 < steps
-        ):
-            stop_reason = (
-                f"budget_exceeded: verify budget exhausted "
-                f"({budget.verify_calls})"
-            )
+        if meter.counts["verify"] >= budget.verify_calls and candidate_count - 1 < steps:
+            stop_reason = f"budget_exceeded: verify budget exhausted ({budget.verify_calls})"
     else:
         history = list(observer.val_history)
         best_val = max(history, default=0.0)
@@ -309,4 +309,5 @@ def optimize_text(
         "stop_reason": stop_reason,
         "calls": dict(meter.counts),
         "run_dir": run_dir,
+        "trajectory_locations": list(task.trajectory_locations),
     }

@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""F1 fitness: AIME scoring + the GT-redaction guarantee (Xiao review #111.4)."""
+"""Product-neutral fitness redaction contract."""
 
 from __future__ import annotations
 
@@ -21,36 +21,11 @@ import pytest
 
 from alphaapollo.learning.text_opt.fitness import (
     GroundTruthLeak,
-    aime_score_fn,
     assert_no_ground_truth,
     redact,
 )
 
 INST = {"problem": "Compute 31 * 4.", "gold": 124}
-
-
-def test_correct_answer_scores_one() -> None:
-    score, _ = aime_score_fn(INST, "The answer is \\boxed{124}.")
-    assert score == 1.0
-
-
-def test_wrong_answer_scores_zero() -> None:
-    score, feedback = aime_score_fn(INST, "The answer is \\boxed{125}.")
-    assert score == 0.0
-    assert "WRONG" in feedback
-
-
-def test_format_invalid_scores_zero() -> None:
-    score, feedback = aime_score_fn(INST, "I think it is one hundred twenty four.")
-    assert score == 0.0
-    assert "FORMAT-INVALID" in feedback
-
-
-def test_correct_feedback_never_leaks_gold() -> None:
-    """The load-bearing guarantee: a CORRECT verdict must not reveal the answer."""
-    _, feedback = aime_score_fn(INST, "The answer is \\boxed{124}.")
-    assert "124" not in feedback
-    assert_no_ground_truth(feedback, INST)  # must not raise
 
 
 def test_redact_strips_gold() -> None:

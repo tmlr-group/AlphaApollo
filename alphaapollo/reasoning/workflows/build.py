@@ -50,6 +50,7 @@ __all__ = [
     "ToolExecutorFactory",
     "backend_for_role",
     "build_vanilla_workflow",
+    "default_solver_system_prompt",
 ]
 
 # A factory so Solver and Verifier get independent executor/bridge state.
@@ -89,6 +90,12 @@ _VERIFIER_TOOL = _VERIFIER_BASE + _VERIFIER_TOOL_SUFFIX
 
 _DEFAULT_FAKE_SOLVER = "Working through it.\n\\boxed{0}"
 _DEFAULT_FAKE_VERIFIER = "Checked the solution.\nVERDICT: PASS"
+
+
+def default_solver_system_prompt() -> str:
+    """Return the production no-tool solver prompt used by Reasoning."""
+
+    return _SOLVER_NOTOOL
 
 
 def build_vanilla_workflow(

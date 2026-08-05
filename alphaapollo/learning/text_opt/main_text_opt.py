@@ -13,25 +13,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unified entry for text_opt (F3): one command runs a text optimization.
+"""Learning-owned configuration and dispatch for text optimization.
 
-    python -m alphaapollo.learning.text_opt.main_text_opt --config <cfg.yaml>
-
-All AA-custom knobs live under ``alphaapollo.learning.text_opt.*`` (the package
-runs outside verl, so the namespace follows the package path, not codapo's flat
-``alphaapollo.codapo.*``). Heavy imports (optimizers, openai) are deferred into
-``main_entry`` so ``--help`` and config-resolve stay import-light.
-
-``optimizer`` selects an official TextGrad, GEPA, or SkillOpt adapter. All
-three share the same task/reflection model, fitness, budget, and result seams.
+Runtime sampling, trajectory persistence, and dataset scoring are injected by
+the product-neutral ``alphaapollo.workflows.text_opt`` composition root. This
+keeps Learning independent from Reasoning while all three optimizers continue to
+use their official package APIs.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from alphaapollo.learning.text_opt.fitness import ScoreFn
+from alphaapollo.learning.text_opt.sampling import MessageLLM, TaskSampler
+
+SeedPresetResolver = Callable[[str], str | None]
 
 
 def _cfg(root: dict[str, Any]) -> dict[str, Any]:
@@ -56,7 +57,8 @@ def _normalize_row(row: Any, index: int) -> dict[str, Any]:
 
 
 def _load_split(spec: Any, *, base_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Load jsonl/inline rows, optionally slice, and normalize AIME fields."""
+    """Load JSONL or inline rows, optionally slice, and normalize AIME fields."""
+
     slice_start: int | None = None
     slice_stop: int | None = None
     if isinstance(spec, dict):
@@ -73,12 +75,14 @@ def _load_split(spec: Any, *, base_dir: Path | None = None) -> list[dict[str, An
         path = Path(spec)
         if not path.is_absolute() and base_dir is not None:
             path = base_dir / path
-        with path.open(encoding="utf-8") as fh:
-            rows = [json.loads(line) for line in fh if line.strip()]
+        with path.open(encoding="utf-8") as handle:
+            rows = [json.loads(line) for line in handle if line.strip()]
     elif isinstance(spec, list):
         rows = spec
     else:
-        raise ValueError(f"data split must be a jsonl path, path/slice object, or list, got {type(spec)}")
+        raise ValueError(
+            f"data split must be a JSONL path, path/slice object, or list, got {type(spec)}"
+        )
 
     if slice_start is not None or slice_stop is not None:
         start = 0 if slice_start is None else slice_start
@@ -91,7 +95,11 @@ def _load_split(spec: Any, *, base_dir: Path | None = None) -> list[dict[str, An
     return [_normalize_row(row, index) for index, row in enumerate(rows)]
 
 
-def _resolve_seed_text(cfg: dict[str, Any]) -> tuple[str, str]:
+def _resolve_seed_text(
+    cfg: dict[str, Any],
+    *,
+    preset_resolver: SeedPresetResolver | None = None,
+) -> tuple[str, str]:
     seed_text = cfg.get("seed_text")
     seed_preset = cfg.get("seed_preset")
     if seed_text is not None and seed_preset is not None:
@@ -100,40 +108,16 @@ def _resolve_seed_text(cfg: dict[str, Any]) -> tuple[str, str]:
         if not isinstance(seed_text, str) or not seed_text.strip():
             raise ValueError("seed_text must be a non-empty string")
         return seed_text, "inline"
-    if seed_preset == "alphaapollo_solver":
-        from alphaapollo.session.workspace import default_solver_system_prompt
-
-        return default_solver_system_prompt(), "alphaapollo_solver"
     if seed_preset is None:
         raise ValueError("config requires seed_text or seed_preset")
+    resolved = preset_resolver(seed_preset) if preset_resolver is not None else None
+    if isinstance(resolved, str) and resolved.strip():
+        return resolved, seed_preset
     raise ValueError(f"unknown seed_preset '{seed_preset}'")
 
 
-def main_entry(config_path: str) -> dict[str, Any]:
-    import time
-
-    import yaml
-
-    from alphaapollo.learning.text_opt.budget import Budget
-    from alphaapollo.learning.text_opt.fitness import aime_score_fn
-    from alphaapollo.reasoning.session_llm import OpenAISessionLLM
-
-    config_file = Path(config_path).resolve()
-    with config_file.open(encoding="utf-8") as fh:
-        root = yaml.safe_load(fh)
-    if not isinstance(root, dict):
-        raise ValueError("config root must be a mapping")
-    cfg = _cfg(root)
-
-    optimizer_name = cfg.get("optimizer", "textgrad")
-    budget = Budget.from_config(cfg.get("budget"))
-    seed_text, seed_source = _resolve_seed_text(cfg)
-
-    data = cfg["data"]
-    trainset = _load_split(data["train"], base_dir=config_file.parent)
-    valset = _load_split(data["val"], base_dir=config_file.parent)
-
-    if optimizer_name == "textgrad":
+def _optimizer(name: str):
+    if name == "textgrad":
         try:
             from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
         except ModuleNotFoundError as exc:
@@ -143,30 +127,54 @@ def main_entry(config_path: str) -> dict[str, Any]:
                 "TextGrad optimizer requires the text-opt-textgrad extra: "
                 "pip install -e '.[text-opt-textgrad]'"
             ) from exc
-    elif optimizer_name == "gepa":
+        return optimize_text
+    if name == "gepa":
         from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
-    elif optimizer_name == "skillopt":
+
+        return optimize_text
+    if name == "skillopt":
         from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
-    else:
-        raise ValueError(f"unknown optimizer '{optimizer_name}'")
 
-    ep = cfg["endpoint"]
+        return optimize_text
+    raise ValueError(f"unknown optimizer '{name}'")
 
-    def _build_llm(spec: dict[str, Any]) -> OpenAISessionLLM:
-        return OpenAISessionLLM(
-            model=spec["model"],
-            base_url=spec["base_url"],
-            api_key=spec.get("api_key", "EMPTY"),
-            temperature=spec.get("temperature", 0.0),
-            max_tokens=budget.max_tokens,
-            enable_thinking=spec.get("enable_thinking", False),
-            request_timeout_s=spec.get("request_timeout_s", 300.0),
-        )
 
-    reflection_ep = cfg.get("reflection_endpoint") or ep
-    task_llm = _build_llm(ep)
-    reflection_llm = _build_llm(reflection_ep)
+def main_entry(
+    config_path: str,
+    *,
+    task_llm: TaskSampler,
+    reflection_llm: MessageLLM,
+    score_fn: ScoreFn,
+    seed_preset_resolver: SeedPresetResolver | None = None,
+) -> dict[str, Any]:
+    """Run one configured optimizer with all cross-product seams injected."""
 
+    import yaml
+
+    from alphaapollo.learning.text_opt.budget import Budget
+
+    config_file = Path(config_path).resolve()
+    root = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    if not isinstance(root, dict):
+        raise ValueError("config root must be a mapping")
+    cfg = _cfg(root)
+
+    optimizer_name = cfg.get("optimizer", "textgrad")
+    budget = Budget.from_config(cfg.get("budget"))
+    seed_text, seed_source = _resolve_seed_text(
+        cfg,
+        preset_resolver=seed_preset_resolver,
+    )
+    data = cfg["data"]
+    trainset = _load_split(data["train"], base_dir=config_file.parent)
+    valset = _load_split(data["val"], base_dir=config_file.parent)
+    steps = cfg.get("steps", 4)
+    if steps > 0 and not valset:
+        raise ValueError("validation set must not be empty when steps are requested")
+
+    optimize_text = _optimizer(optimizer_name)
+    endpoint = cfg["endpoint"]
+    reflection_endpoint = cfg.get("reflection_endpoint") or endpoint
     started = time.time()
     best_text, extras = optimize_text(
         seed_text=seed_text,
@@ -174,24 +182,24 @@ def main_entry(config_path: str) -> dict[str, Any]:
         valset=valset,
         task_llm=task_llm,
         reflection_llm=reflection_llm,
-        score_fn=aime_score_fn,
+        score_fn=score_fn,
         budget=budget,
-        steps=cfg.get("steps", 4),
+        steps=steps,
         batch_size=cfg.get("batch_size", 3),
         optimizer_config=cfg.get("optimizer_config"),
     )
     return {
         "optimizer": optimizer_name,
-        "model": ep["model"],
-        "model_source": ep.get("model_source"),
-        "server_implementation": ep.get("server_implementation"),
-        "temperature": ep.get("temperature", 0.0),
-        "enable_thinking": ep.get("enable_thinking", False),
-        "request_timeout_s": ep.get("request_timeout_s", 300.0),
-        "reflection_model": reflection_ep["model"],
-        "reflection_temperature": reflection_ep.get("temperature", 0.0),
-        "reflection_enable_thinking": reflection_ep.get("enable_thinking", False),
-        "reflection_request_timeout_s": reflection_ep.get(
+        "model": endpoint["model"],
+        "model_source": endpoint.get("model_source"),
+        "server_implementation": endpoint.get("server_implementation"),
+        "temperature": endpoint.get("temperature", 0.0),
+        "enable_thinking": endpoint.get("enable_thinking", False),
+        "request_timeout_s": endpoint.get("request_timeout_s", 300.0),
+        "reflection_model": reflection_endpoint["model"],
+        "reflection_temperature": reflection_endpoint.get("temperature", 0.0),
+        "reflection_enable_thinking": reflection_endpoint.get("enable_thinking", False),
+        "reflection_request_timeout_s": reflection_endpoint.get(
             "request_timeout_s",
             300.0,
         ),
@@ -206,18 +214,10 @@ def main_entry(config_path: str) -> dict[str, Any]:
     }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="unified text_opt entry")
-    parser.add_argument("--config", required=True, help="path to a text_opt yaml config")
-    parser.add_argument("--out", default=None, help="write the result JSON here")
-    args = parser.parse_args()
-
-    result = main_entry(args.config)
-    payload = json.dumps(result, indent=2, ensure_ascii=False)
-    if args.out:
-        Path(args.out).write_text(payload, encoding="utf-8")
-    print(payload)
-
-
-if __name__ == "__main__":
-    main()
+__all__ = [
+    "SeedPresetResolver",
+    "_cfg",
+    "_load_split",
+    "_resolve_seed_text",
+    "main_entry",
+]

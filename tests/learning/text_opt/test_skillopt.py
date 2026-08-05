@@ -103,11 +103,7 @@ def _install_fake_skillopt(monkeypatch) -> dict:
             results = self.adapter.rollout(env, seed_text, str(step_dir / "rollout"))
             captured["rollout_results"] = results
             conversation_path = (
-                step_dir
-                / "rollout"
-                / "predictions"
-                / str(results[0]["id"])
-                / "conversation.json"
+                step_dir / "rollout" / "predictions" / str(results[0]["id"]) / "conversation.json"
             )
             captured["conversation"] = json.loads(conversation_path.read_text(encoding="utf-8"))
 
@@ -225,9 +221,7 @@ def test_restores_skillopt_model_bridge_after_training(monkeypatch, tmp_path) ->
         trainset=[{"problem": "question", "gold": "answer"}],
         valset=[],
         task_llm=RecordingLLM("completion"),
-        reflection_llm=RecordingLLM(
-            '{"patch":{"skill_candidates":[{"new_skill":"candidate"}]}}'
-        ),
+        reflection_llm=RecordingLLM('{"patch":{"skill_candidates":[{"new_skill":"candidate"}]}}'),
         score_fn=lambda inst, completion: (0.0, "feedback"),
         budget=Budget(wall_time_s=1e9),
         steps=1,

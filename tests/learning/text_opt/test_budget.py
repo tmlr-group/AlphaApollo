@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""F3 budget: the run actually stops at its cap, never silently exceeds it."""
+"""F3 budget: invalid configuration fails loud and caps are enforced."""
 
 from __future__ import annotations
 
@@ -46,10 +46,27 @@ class _DeadlineAwareLLM:
         return "ok"
 
 
-def test_from_config_overrides_only_named_fields() -> None:
-    b = Budget.from_config({"task_calls": 7, "unknown": 99})
-    assert b.task_calls == 7
-    assert b.reflection_calls == Budget().reflection_calls  # default untouched
+def test_from_config_rejects_unknown_fields() -> None:
+    with pytest.raises(ValueError, match="unknown budget fields"):
+        Budget.from_config({"task_calls": 7, "unknown": 99})
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("task_calls", -1),
+        ("reflection_calls", True),
+        ("verify_calls", 1.5),
+        ("max_tokens", 0),
+        ("max_tokens", False),
+        ("wall_time_s", 0),
+        ("wall_time_s", float("inf")),
+        ("wall_time_s", float("nan")),
+    ],
+)
+def test_from_config_rejects_invalid_values(field: str, value: object) -> None:
+    with pytest.raises((TypeError, ValueError)):
+        Budget.from_config({field: value})
 
 
 def test_meter_raises_when_task_cap_crossed() -> None:

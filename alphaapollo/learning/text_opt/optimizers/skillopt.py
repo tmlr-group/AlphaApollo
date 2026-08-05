@@ -17,7 +17,7 @@
 
 The official full-rewrite ReflACT pipeline owns reflection, update, validation,
 and keep-best behavior. Its optimizer-model call is temporarily bridged to the
-injected AlphaApollo ``SessionLLM`` so task/reflection budgets and Qwen thinking
+injected AlphaApollo task sampler and reflection model so budgets and Qwen thinking
 configuration remain authoritative.
 """
 
@@ -39,13 +39,19 @@ from alphaapollo.learning.text_opt.budget import (
     BudgetExceeded,
     Meter,
     MeteredLLM,
+    MeteredTaskSampler,
 )
 from alphaapollo.learning.text_opt.fitness import (
     DataInst,
     ScoreFn,
     assert_no_ground_truth,
 )
-from alphaapollo.reasoning.session_llm import SessionLLM
+from alphaapollo.learning.text_opt.sampling import (
+    MessageLLM,
+    TaskSampler,
+    UnscorableTaskSample,
+    as_task_sampler,
+)
 
 _BRIDGE_LOCK = threading.Lock()
 _PROMPT_DIR = Path(__file__).resolve().parent.parent / "assets" / "skillopt"
@@ -156,8 +162,8 @@ def _run(
     seed_text: str,
     trainset: list[DataInst],
     valset: list[DataInst],
-    task_llm: SessionLLM,
-    reflection_llm: SessionLLM,
+    task_llm: TaskSampler | MessageLLM,
+    reflection_llm: MessageLLM,
     score_fn: ScoreFn,
     budget: Budget,
     steps: int,
@@ -176,7 +182,7 @@ def _run(
         raise
 
     meter = Meter(budget)
-    task = MeteredLLM(task_llm, meter, "task")
+    task = MeteredTaskSampler(as_task_sampler(task_llm), meter)
     reflection = MeteredLLM(reflection_llm, meter, "reflection")
     virtual_train_size = max(batch_size, steps * batch_size)
 
@@ -252,9 +258,7 @@ def _run(
             seed: int,
             **kwargs: Any,
         ) -> list[Any]:
-            return self.build_env_from_batch(
-                loader.build_train_batch(batch_size, seed, **kwargs)
-            )
+            return self.build_env_from_batch(loader.build_train_batch(batch_size, seed, **kwargs))
 
         def build_eval_env(
             self,
@@ -278,18 +282,22 @@ def _run(
             results: list[dict[str, Any]] = []
             for split, index, inst in env_manager:
                 meter.check("verify")
-                completion = task.propose(
-                    [
-                        {"role": "system", "content": skill_content},
-                        {"role": "user", "content": str(inst["problem"])},
-                    ]
-                )
-                score, feedback = _score_completion(
-                    score_fn,
-                    meter,
-                    inst,
-                    completion,
-                )
+                try:
+                    completion = task.sample(
+                        skill_content,
+                        str(inst["problem"]),
+                    ).completion
+                except UnscorableTaskSample as exc:
+                    completion = ""
+                    score = 0.0
+                    feedback = f"SAMPLE-INVALID: {exc.reason} (item not scored)"
+                else:
+                    score, feedback = _score_completion(
+                        score_fn,
+                        meter,
+                        inst,
+                        completion,
+                    )
                 item_id = f"{split}-{index}"
                 prediction_dir = Path(out_dir) / "predictions" / item_id
                 prediction_dir.mkdir(parents=True, exist_ok=True)
@@ -385,9 +393,8 @@ def _run(
         stop_reason = f"budget_exceeded: {exc}"
 
     best_path = out_root / "best_skill.md"
-    best_text = (
-        best_path.read_text(encoding="utf-8") if best_path.exists() else seed_text
-    )
+    best_text = best_path.read_text(encoding="utf-8") if best_path.exists() else seed_text
+    summary["alphaapollo_trajectory_locations"] = list(task.trajectory_locations)
     return best_text, summary, meter, stop_reason
 
 
@@ -396,8 +403,8 @@ def optimize_text(
     seed_text: str,
     trainset: list[DataInst],
     valset: list[DataInst],
-    task_llm: SessionLLM,
-    reflection_llm: SessionLLM,
+    task_llm: TaskSampler | MessageLLM,
+    reflection_llm: MessageLLM,
     score_fn: ScoreFn,
     budget: Budget | None = None,
     steps: int = 4,
@@ -415,9 +422,7 @@ def optimize_text(
     options = dict(optimizer_config or {})
     unknown = set(options) - {"resume", "run_dir"}
     if unknown:
-        raise ValueError(
-            f"unknown SkillOpt optimizer_config fields: {sorted(unknown)}"
-        )
+        raise ValueError(f"unknown SkillOpt optimizer_config fields: {sorted(unknown)}")
     budget = budget or Budget()
     configured_run_dir = options.get("run_dir")
     persisted_run_dir: str | None = None
@@ -428,9 +433,7 @@ def optimize_text(
             raise ValueError("SkillOpt optimizer_config.run_dir must not be empty")
         out_root = Path(raw_run_dir).expanduser().resolve()
         if out_root.exists() and not out_root.is_dir():
-            raise ValueError(
-                f"SkillOpt optimizer_config.run_dir is not a directory: {out_root}"
-            )
+            raise ValueError(f"SkillOpt optimizer_config.run_dir is not a directory: {out_root}")
         has_existing_artifacts = out_root.is_dir() and any(out_root.iterdir())
         if has_existing_artifacts and not bool(options.get("resume", False)):
             raise ValueError(
@@ -482,4 +485,5 @@ def optimize_text(
         "calls": dict(meter.counts),
         "run_dir": persisted_run_dir,
         "skillopt_summary": summary,
+        "trajectory_locations": list(summary.get("alphaapollo_trajectory_locations", [])),
     }

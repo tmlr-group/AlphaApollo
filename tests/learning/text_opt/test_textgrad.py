@@ -13,14 +13,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""F2 TextGrad adapter (fake SessionLLM): keep-best/rollback, budget stop, and
+"""F2 TextGrad adapter (fake task/reflection seams): keep-best/rollback, budget stop, and
 that fitness feedback actually reaches the reflection prompt (Xiao review #111.6
 Stage-1 acceptance). No network, no GPU, no API key."""
 
 from __future__ import annotations
 
+import pytest
+
 from alphaapollo.learning.text_opt.budget import Budget
-from alphaapollo.learning.text_opt.fitness import DataInst, aime_score_fn
+from alphaapollo.learning.text_opt.fitness import DataInst
+from alphaapollo.workflows.text_opt import aime_score_fn
+
+pytest.importorskip("textgrad")
 
 TRAINSET: list[DataInst] = [
     {"problem": "Compute 7 * 8 + 4.", "gold": 60},
@@ -32,7 +37,10 @@ VALSET: list[DataInst] = [
 ]
 _GOLD = {d["problem"]: d["gold"] for d in TRAINSET + VALSET}
 _SEED = "You are a helpful math assistant."
-_IMPROVED = "Solve the problem, then end your reply with the final integer answer as \\boxed{N}, N in [0, 999], with nothing after the box."
+_IMPROVED = (
+    "Solve the problem, then end your reply with the final integer answer as "
+    "\\boxed{N}, N in [0, 999], with nothing after the box."
+)
 
 
 class ScriptedTaskLLM:
@@ -231,7 +239,9 @@ def test_qa_graph_exposes_question_and_completion_but_not_gold_source() -> None:
 def test_one_step_uses_a_textgrad_minibatch_not_the_whole_trainset() -> None:
     from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
 
-    trainset: list[DataInst] = [{"problem": f"MINIBATCH-QUESTION-{index}", "gold": f"gold-{index}"} for index in range(5)]
+    trainset: list[DataInst] = [
+        {"problem": f"MINIBATCH-QUESTION-{index}", "gold": f"gold-{index}"} for index in range(5)
+    ]
 
     class FixedTaskLLM:
         def propose(self, messages: list[dict[str, str]]) -> str:
