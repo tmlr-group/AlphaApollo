@@ -707,6 +707,16 @@ def _semantic_request(value: GenerationRequest | Mapping[str, Any] | None) -> di
                 "n": value.sampling.n,
             },
             "provider_options": dict(value.provider_options),
+            "context": (
+                None
+                if value.context is None
+                else {
+                    "capabilities": list(value.context.capabilities),
+                    "priority": value.context.priority,
+                    "routing_key": value.context.routing_key,
+                    "task_id": value.context.task_id,
+                }
+            ),
         }
     return dict(value)
 
