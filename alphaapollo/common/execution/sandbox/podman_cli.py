@@ -56,6 +56,11 @@ PODMAN = "podman"
 WORKSPACE = "/workspace"
 MAX_OUTPUT_BYTES = 1024 * 1024
 _TRUNCATION_NOTICE = "\n[output truncated after 1048576 bytes]"
+#: Wall-clock budget for draining remaining output after a command exits. A
+#: command that spawns a background writer keeps the output flowing, so the
+#: drain must be bounded or the episode hangs forever on ``output_reader.join()``
+#: (streaming) or ``while poll_once(): pass`` (podman exec).
+_OUTPUT_DRAIN_TIMEOUT = 10.0
 
 
 class PodmanCliError(Exception):
@@ -197,6 +202,7 @@ def streaming_runner(
                     ("stdout", stdout_reader, stdout),
                     ("stderr", stderr_reader, stderr),
                 )
+                drain_deadline: float | None = None
                 while True:
                     made_progress = False
                     for stream_name, reader, accumulator in streams:
@@ -208,8 +214,16 @@ def streaming_runner(
                         _safe_emit(on_output, stream_name, text)
                     # Once the process has stopped, keep looping until both files
                     # are drained. A no-progress pass then proves their EOF stable.
-                    if output_done.is_set() and not made_progress:
-                        break
+                    # A background child that keeps writing never reaches EOF, so
+                    # also cap the post-exit drain by a wall-clock budget — without
+                    # it, ``output_reader.join()`` hangs the surrounding execution.
+                    if output_done.is_set():
+                        if not made_progress:
+                            break
+                        if drain_deadline is None:
+                            drain_deadline = time.monotonic() + _OUTPUT_DRAIN_TIMEOUT
+                        elif time.monotonic() >= drain_deadline:
+                            break
                     if not made_progress:
                         output_done.wait(0.02)
         except BaseException as exc:  # noqa: BLE001 - re-raised on the owner thread
@@ -433,8 +447,16 @@ def _streaming_podman_exec(
         # A normally completed command has closed both files, so drain every
         # remaining bounded chunk. On cancellation/timeout the backend immediately
         # kills the container; do not wait on a still-running sandbox process here.
+        # The drain is still bounded: a command that spawned a background writer
+        # keeps the remote files growing forever, so cap the drain by a wall-clock
+        # budget and stop early on cancellation, or the episode hangs here.
         if not timed_out and not cancelled:
-            while poll_once():
+            drain_deadline = time.monotonic() + _OUTPUT_DRAIN_TIMEOUT
+            while (
+                poll_once()
+                and (cancellation is None or not cancellation.cancelled)
+                and time.monotonic() < drain_deadline
+            ):
                 pass
         stdout_snapshot = stdout.finish()
         stderr_snapshot = stderr.finish()

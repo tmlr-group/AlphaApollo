@@ -9,9 +9,12 @@ security boundary is asserted directly: --network none by default, and NEVER a
 from __future__ import annotations
 
 import sys
+import threading
+import time
 
 import pytest
 
+from alphaapollo.common.execution.sandbox import podman_cli
 from alphaapollo.common.execution.sandbox.podman_cli import (
     WORKSPACE,
     PodmanCliError,
@@ -152,6 +155,97 @@ def test_streaming_runner_emits_live_chunks_and_can_be_cancelled() -> None:
     result.stdout_capture_path.unlink()
     assert result.stderr_capture_path is not None
     result.stderr_capture_path.unlink()
+
+
+def test_streaming_runner_bounds_drain_on_background_writer(monkeypatch) -> None:
+    """A detached background writer keeps output flowing forever — drain must be bounded.
+
+    Without the wall-clock bound, ``follow_output_files`` never exits and
+    ``output_reader.join()`` hangs the episode (review BLOCKING B1). The test runs
+    ``streaming_runner`` on its own thread so a regression fails instead of hanging CI.
+    """
+    monkeypatch.setattr(podman_cli, "_OUTPUT_DRAIN_TIMEOUT", 0.5)
+    child_writer = (
+        "import time\n"
+        "e = time.time() + 2\n"
+        "while time.time() < e:\n"
+        "    print('bg', flush=True)\n"
+        "    time.sleep(0.01)\n"
+    )
+    script = (
+        f"import subprocess, sys, time;"
+        f"subprocess.Popen([sys.executable, '-c', {child_writer!r}], "
+        f"stdout=sys.stdout, stderr=sys.stderr, start_new_session=True);"
+        f"print('main done', flush=True);"
+        f"time.sleep(2)"
+    )
+    holder: dict[str, object] = {}
+
+    def run() -> None:
+        holder["result"] = streaming_runner([sys.executable, "-c", script])
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join(timeout=10)
+    assert worker.is_alive() is False, "streaming_runner hung on post-exit drain"
+    result = holder["result"]
+    assert isinstance(result, PodmanResult)
+    assert result.timed_out is False
+    assert result.cancelled is False
+    assert "main done" in result.stdout
+    assert result.stdout_capture_path is not None
+    result.stdout_capture_path.unlink(missing_ok=True)
+    assert result.stderr_capture_path is not None
+    result.stderr_capture_path.unlink(missing_ok=True)
+
+
+def test_streaming_podman_exec_drain_is_bounded_on_background_writer(monkeypatch) -> None:
+    """The exec drain loop stops on a wall-clock budget even if a writer never stops.
+
+    ``_streaming_podman_exec`` drains remote output after the command exits. A
+    background sandbox process keeps the remote files growing, so ``poll_once()``
+    never returns False; the drain must be bounded (review BLOCKING B1) or the
+    episode hangs forever. This test fakes the reader so every poll makes progress.
+    """
+    monkeypatch.setattr(podman_cli, "_OUTPUT_DRAIN_TIMEOUT", 0.2)
+
+    class FakeCompleted:
+        def __init__(self, stdout: bytes) -> None:
+            self.stdout = stdout
+
+    class FakeProcess:
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def terminate(self) -> None:
+            return None
+
+        def kill(self) -> None:
+            return None
+
+    def fake_run(argv, **kwargs) -> FakeCompleted:
+        return FakeCompleted(b"bg-line\n")
+
+    monkeypatch.setattr(podman_cli.subprocess, "Popen", lambda *a, **k: FakeProcess())
+    monkeypatch.setattr(podman_cli.subprocess, "run", fake_run)
+    monkeypatch.setattr(podman_cli, "default_runner", lambda *a, **k: None)
+
+    started = time.monotonic()
+    result = podman_cli._streaming_podman_exec(
+        "box",
+        "echo START; (while true; do echo bg; sleep 0.01; done) & echo DONE",
+        timeout_seconds=None,
+        on_output=None,
+        cancellation=None,
+    )
+    elapsed = time.monotonic() - started
+    assert elapsed < 5, "drain loop was not wall-clock bounded"
+    assert result.timed_out is False
+    assert result.cancelled is False
+    assert result.exit_code == 0
 
 
 # --- remove_container --------------------------------------------------------

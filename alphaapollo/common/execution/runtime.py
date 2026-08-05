@@ -1,4 +1,4 @@
-"""Single-call runtime for the M2 isolated bash execution slice."""
+"""Per-call and session-scoped isolated tool execution."""
 
 from __future__ import annotations
 
@@ -6,15 +6,22 @@ import logging
 import time
 from copy import deepcopy
 from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 from alphaapollo.common.execution.artifact_store import ArtifactStore
 from alphaapollo.common.execution.protocols import ExecutionContext, ToolError, ToolRequest
 from alphaapollo.common.execution.sandbox.manager import SandboxManager
 from alphaapollo.common.execution.sandbox.profiles import PODMAN_DEFAULT
-from alphaapollo.common.execution.sandbox.protocols import CancellationToken, OutputSink
+from alphaapollo.common.execution.sandbox.protocols import (
+    CancellationToken,
+    OutputSink,
+    SandboxBackend,
+    StreamingSandboxBackend,
+)
 from alphaapollo.common.execution.tools.bash import BashTool
 from alphaapollo.common.execution.tools.catalog import ToolCatalog
 from alphaapollo.common.execution.tools.policy import ExecutionPolicy
+from alphaapollo.common.execution.tools.python import PythonTool
 from alphaapollo.schema.models import ToolCallRecord
 
 ToolInvocationResult = ToolCallRecord | ToolError
@@ -25,26 +32,136 @@ _WORKSPACE_ROOT = "/workspace"
 logger = logging.getLogger(__name__)
 
 
+class _SandboxAcquirer(Protocol):
+    def acquire(
+        self,
+        kind: str,
+        *,
+        network: bool | None = None,
+        **kwargs: Any,
+    ) -> SandboxBackend: ...
+
+
+class _BorrowedSandboxBackend:
+    """Forward backend operations while leaving final release to the session."""
+
+    def __init__(self, backend: SandboxBackend) -> None:
+        self._backend = backend
+
+    def exec(self, cmd: str) -> ToolCallRecord:
+        return self._backend.exec(cmd)
+
+    def copy_out(self, container_path: str, host_dest: str) -> None:
+        self._backend.copy_out(container_path, host_dest)
+
+    def release(self) -> None:
+        """Return a per-call borrow; the session owns the real backend lifecycle."""
+
+
+class _BorrowedStreamingSandboxBackend(_BorrowedSandboxBackend):
+    def __init__(self, backend: StreamingSandboxBackend) -> None:
+        self._streaming_backend = backend
+        super().__init__(backend)  # type: ignore[arg-type]
+
+    def exec_stream(
+        self,
+        cmd: str,
+        *,
+        on_output: OutputSink | None = None,
+        cancellation: CancellationToken | None = None,
+        artifact_store: ArtifactStore | None = None,
+    ) -> ToolCallRecord:
+        return self._streaming_backend.exec_stream(
+            cmd,
+            on_output=on_output,
+            cancellation=cancellation,
+            artifact_store=artifact_store,
+        )
+
+
+class _SessionSandboxManager:
+    """Lazily acquire one backend and lend it to every call in a session."""
+
+    def __init__(self, delegate: _SandboxAcquirer) -> None:
+        self._delegate = delegate
+        self._backend: SandboxBackend | None = None
+        self._configuration: tuple[str, dict[str, Any]] | None = None
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def acquire(
+        self,
+        kind: str,
+        *,
+        network: bool | None = None,
+        **kwargs: Any,
+    ) -> SandboxBackend:
+        if self._closed:
+            raise RuntimeError("execution session is closed")
+
+        # ``tool_id`` labels raw backend records but does not alter the sandbox.
+        # Runtime canonicalization always restores the request tool id, so Bash and
+        # Python can safely share one Podman workspace.
+        configuration = (
+            kind,
+            {
+                "network": network,
+                **{key: value for key, value in kwargs.items() if key != "tool_id"},
+            },
+        )
+        if self._backend is None:
+            self._backend = self._delegate.acquire(
+                kind,
+                network=network,
+                **kwargs,
+            )
+            self._configuration = configuration
+        elif configuration != self._configuration:
+            raise RuntimeError("sandbox configuration changed within execution session")
+
+        if isinstance(self._backend, StreamingSandboxBackend):
+            return _BorrowedStreamingSandboxBackend(self._backend)
+        return _BorrowedSandboxBackend(self._backend)
+
+    def close(self) -> None:
+        """Release the owned backend once; failed cleanup remains retryable."""
+        if self._closed:
+            return
+        if self._backend is not None:
+            self._backend.release()
+        self._closed = True
+
+
 @dataclass(slots=True)
 class ExecutionRuntime:
-    """Run one preflighted bash request through a rootless Podman sandbox.
+    """Run preflighted Bash or internal Python requests in rootless Podman.
 
-    M2 deliberately supports only the public ``bash`` tool. Other catalogued tools
-    are accepted by M1 preflight but remain unavailable until their M3 adapters
-    land. The runtime repeats catalog and policy checks so direct callers cannot
-    bypass the safety boundary established by M1.
+    M2.5 adds the v2 ``<python_code>`` compatibility adapter while keeping M2's
+    per-call lifecycle as the default. ``open_session`` adds an explicit, opt-in
+    lifecycle that reuses one isolated backend across an Environment episode.
+    Other catalogued tools remain unavailable until their adapters land. Catalog
+    and policy checks are repeated here so direct callers cannot bypass the M1
+    safety boundary.
     """
 
-    sandbox_manager: SandboxManager = field(default_factory=SandboxManager)
+    sandbox_manager: _SandboxAcquirer = field(default_factory=SandboxManager)
     catalog: ToolCatalog = field(default_factory=ToolCatalog)
     policy: ExecutionPolicy = field(default_factory=ExecutionPolicy)
     bash_tool: BashTool = field(default_factory=BashTool)
+    python_tool: PythonTool = field(default_factory=PythonTool)
     artifact_store: ArtifactStore | None = None
     sandbox_kind: str = _M2_SANDBOX_KIND
 
     def __post_init__(self) -> None:
         if self.sandbox_kind != _M2_SANDBOX_KIND:
-            raise ValueError("M2 runtime only permits the isolated podman backend")
+            raise ValueError("execution runtime only permits the isolated podman backend")
+
+    def open_session(self, context: ExecutionContext) -> ExecutionRuntimeSession:
+        """Create a lazy, workspace-persistent execution session for one actor."""
+        return ExecutionRuntimeSession(self, context)
 
     def invoke(
         self,
@@ -66,23 +183,37 @@ class ExecutionRuntime:
         denial = self.policy.authorize(request, context, spec)
         if denial is not None:
             return denial
-        if request.tool_id != self.bash_tool.tool_id:
+        if request.tool_id == self.bash_tool.tool_id:
+            tool = self.bash_tool
+            command = request.arguments["command"]
+            if not command.strip():
+                return _runtime_error(
+                    request,
+                    stage="catalog",
+                    code="invalid_arguments",
+                    message="bash command must be a non-empty string",
+                )
+        elif request.tool_id == self.python_tool.tool_id:
+            tool = self.python_tool
+            code = request.arguments["code"]
+            if not code.strip():
+                return _runtime_error(
+                    request,
+                    stage="catalog",
+                    code="invalid_arguments",
+                    message="python code must be a non-empty string",
+                )
+        else:
             return _runtime_error(
                 request,
                 stage="catalog",
                 code="tool_not_implemented",
-                message=f"tool {request.tool_id!r} has no M2 execution adapter",
-            )
-        command = request.arguments["command"]
-        if not command.strip():
-            return _runtime_error(
-                request,
-                stage="catalog",
-                code="invalid_arguments",
-                message="bash command must be a non-empty string",
+                message=f"tool {request.tool_id!r} has no execution adapter",
             )
 
-        requested_timeout = request.arguments.get("timeout")
+        requested_timeout = (
+            request.arguments.get("timeout") if request.tool_id == self.bash_tool.tool_id else None
+        )
         try:
             effective_timeout = context.effective_timeout_s(requested_timeout)
         except ValueError:
@@ -116,7 +247,7 @@ class ExecutionRuntime:
         started_at = time.perf_counter()
         cleanup_error: Exception | None = None
         try:
-            record = self.bash_tool.execute(
+            record = tool.execute(
                 backend,
                 request,
                 artifact_store=self.artifact_store,
@@ -142,6 +273,71 @@ class ExecutionRuntime:
         if cleanup_error is not None:
             result = _with_cleanup_failure(result)
         return result
+
+
+class ExecutionRuntimeSession:
+    """Reuse one isolated backend for calls from one immutable execution context."""
+
+    def __init__(self, runtime: ExecutionRuntime, context: ExecutionContext) -> None:
+        if not isinstance(runtime, ExecutionRuntime):
+            raise TypeError("ExecutionRuntimeSession expects ExecutionRuntime")
+        if not isinstance(context, ExecutionContext):
+            raise TypeError("ExecutionRuntimeSession expects ExecutionContext")
+        self.context = context
+        self._sandbox_manager = _SessionSandboxManager(runtime.sandbox_manager)
+        self._runtime = ExecutionRuntime(
+            sandbox_manager=self._sandbox_manager,
+            catalog=runtime.catalog,
+            policy=runtime.policy,
+            bash_tool=runtime.bash_tool,
+            python_tool=runtime.python_tool,
+            artifact_store=runtime.artifact_store,
+            sandbox_kind=runtime.sandbox_kind,
+        )
+
+    @property
+    def closed(self) -> bool:
+        return self._sandbox_manager.closed
+
+    def invoke(
+        self,
+        request: ToolRequest,
+        context: ExecutionContext | None = None,
+        *,
+        on_output: OutputSink | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> ToolInvocationResult:
+        if self.closed:
+            raise RuntimeError("execution session is closed")
+        if not isinstance(request, ToolRequest):
+            raise TypeError("ExecutionRuntimeSession.invoke expects ToolRequest")
+        active_context = self.context if context is None else context
+        if not isinstance(active_context, ExecutionContext):
+            raise TypeError("ExecutionRuntimeSession.invoke expects ExecutionContext")
+        if active_context != self.context:
+            return _runtime_error(
+                request,
+                stage="policy",
+                code="session_context_mismatch",
+                message="tool call context does not match the execution session",
+            )
+        return self._runtime.invoke(
+            request,
+            active_context,
+            on_output=on_output,
+            cancellation=cancellation,
+        )
+
+    def close(self) -> None:
+        self._sandbox_manager.close()
+
+    def __enter__(self) -> ExecutionRuntimeSession:
+        if self.closed:
+            raise RuntimeError("execution session is closed")
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
 
 def _canonical_record(
@@ -213,4 +409,4 @@ def _runtime_error(
     )
 
 
-__all__ = ["ExecutionRuntime", "ToolInvocationResult"]
+__all__ = ["ExecutionRuntime", "ExecutionRuntimeSession", "ToolInvocationResult"]

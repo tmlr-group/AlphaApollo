@@ -14,9 +14,12 @@ from alphaapollo.common.generation import (
     GenerationResponse,
 )
 from alphaapollo.reasoning.eval import (
+    DATASETS,
     FalsePositiveCertificationError,
     check_aime_answer,
     load_aime2024,
+    load_aime2026,
+    load_dataset,
     normalize_integer_answer,
     run_aime2024,
 )
@@ -34,6 +37,26 @@ def test_dataset_loads_thirty_problems_with_gold() -> None:
     assert len(problems) == 30
     assert all(p.problem and p.gold_answer for p in problems)
     assert all(normalize_integer_answer(p.gold_answer) is not None for p in problems)
+
+
+def test_aime2026_loads_thirty_problems_with_scoreable_gold() -> None:
+    problems = load_aime2026()
+    assert len(problems) == 30
+    assert all(p.problem and p.gold_answer for p in problems)
+    assert all(p.year == "2026" for p in problems)
+    # Every gold is a valid AIME integer in [0, 999].
+    golds = [normalize_integer_answer(p.gold_answer) for p in problems]
+    assert all(g is not None and 0 <= g <= 999 for g in golds)
+    # Distinct problem ids.
+    assert len({p.id for p in problems}) == 30
+
+
+def test_load_dataset_dispatches_by_name_and_rejects_unknown() -> None:
+    assert set(DATASETS) == {"aime2024_30", "aime2026_30"}
+    assert len(load_dataset("aime2024_30")) == 30
+    assert len(load_dataset("aime2026_30")) == 30
+    with pytest.raises(ValueError, match="unknown dataset"):
+        load_dataset("aime2099_30")
 
 
 def test_checker_is_integer_normalized() -> None:

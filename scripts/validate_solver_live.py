@@ -87,7 +87,7 @@ def main() -> int:
     print("answer_text head:", repr(full[:120]))
 
     reasoning_preserved = candidate.declared_format == "boxed" and len(full) > len(extracted or "")
-    print("reasoning preserved (full solution kept, not reduced to the number):", reasoning_preserved)
+    print("reasoning preserved (full solution kept, not just the number):", reasoning_preserved)
     ok = reasoning_preserved and extracted is not None
     print("OVERALL:", "PASS" if ok else "FAIL")
     return 0 if ok else 1

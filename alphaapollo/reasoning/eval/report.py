@@ -1,0 +1,336 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Paired aggregation report for the two-condition VanillaWorkflow experiment.
+
+Turns the flat ``RunRecord`` list from the batch runner into the report #154/#158
+require: pass@1 (sample accuracy), pass@k, per-problem correct counts, paired
+per-problem and aggregate deltas between ``python_code`` and ``no_tool``, an exact
+McNemar test over seed-paired trials, per-role Python-call rates, tool success
+rates and typed-failure counts, token/time totals, and provenance.
+
+Honesty rule (#154 §4.2): the report preserves the measured result. If Python does
+not help, the numbers say so -- this module never drops problems or reselects seeds.
+Unscoreable samples (``correct is None``) are reported separately as ``n_unscoreable``
+AND, conservatively, remain in the pass@1 denominator (they count against accuracy
+rather than being silently discarded). McNemar excludes only the discordant pairs it
+is undefined on and reports how many via ``dropped_unscoreable_pairs``.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from collections.abc import Sequence
+from typing import Any
+
+from alphaapollo.reasoning.eval.batch import RunRecord
+
+__all__ = ["build_report", "format_report_markdown", "mcnemar_exact_p"]
+
+
+def build_report(
+    records: Sequence[RunRecord],
+    *,
+    model: str,
+    config_digest: str,
+    seed_base: int,
+    k: int,
+    code_sha: str | None = None,
+    decoding: dict[str, Any] | None = None,
+    trajectory_note: str | None = None,
+) -> dict[str, Any]:
+    conditions = sorted({r.condition for r in records})
+    per_condition = {
+        c: _condition_summary([r for r in records if r.condition == c]) for c in conditions
+    }
+
+    report: dict[str, Any] = {
+        "provenance": {
+            "model": model,
+            "config_digest": config_digest,
+            "seed_base": seed_base,
+            "k": k,
+            "code_sha": code_sha,
+            "n_records": len(records),
+            # #158 report requires model, prompt/config version, decoding settings,
+            # seeds, code SHA, and trajectory locations. config_digest pins the exact
+            # config (prompts + max_rounds + tool grants); decoding carries the
+            # sampling knobs; trajectory locations are per-record (see trajectory_note).
+            "decoding": decoding or {},
+            "trajectory_note": trajectory_note
+            or "each run record carries its own trajectory_location (traj.jsonl path)",
+        },
+        "conditions": per_condition,
+    }
+
+    if "python_code" in per_condition and "no_tool" in per_condition:
+        report["paired"] = _paired(records)
+    return report
+
+
+def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
+    by_problem: dict[str, list[RunRecord]] = defaultdict(list)
+    for record in records:
+        by_problem[record.problem_id].append(record)
+
+    n = len(records)
+    n_correct = sum(1 for r in records if r.correct is True)
+    n_unscoreable = sum(1 for r in records if r.correct is None)
+
+    # Run-level typed-failure accounting (#158 Gate 2: "32 completed or explicitly
+    # typed-failure runs" per pair). A typed failure is a run that ended in a typed
+    # error rather than a scored final answer.
+    n_error_runs = sum(1 for r in records if r.termination_reason == "error")
+    n_max_turns_runs = sum(1 for r in records if r.termination_reason == "max_turns")
+    n_revised_runs = sum(1 for r in records if r.rounds > 1)
+
+    # Verifier verdict distribution (#158: "Verifier and revision counts"). One
+    # verifier verdict is produced per round; total_rounds counts verifier invocations.
+    verdict_counts: dict[str, int] = defaultdict(int)
+    for r in records:
+        verdict_counts[(r.verdict or "unknown").upper()] += 1
+    total_rounds = sum(r.rounds for r in records)
+
+    per_problem = {}
+    n_pass_at_k = 0
+    for pid, runs in sorted(by_problem.items()):
+        correct = sum(1 for r in runs if r.correct is True)
+        solved = correct > 0
+        n_pass_at_k += 1 if solved else 0
+        per_problem[pid] = {
+            "n": len(runs),
+            "n_correct": correct,
+            "pass_at_1": correct / len(runs) if runs else 0.0,
+            "solved_any": solved,
+        }
+
+    solver_calls = sum(r.solver_tool_calls for r in records)
+    verifier_calls = sum(r.verifier_tool_calls for r in records)
+    solver_fail = sum(r.solver_tool_failures for r in records)
+    verifier_fail = sum(r.verifier_tool_failures for r in records)
+    solver_runs_with_call = sum(1 for r in records if r.solver_tool_calls > 0)
+    verifier_runs_with_call = sum(1 for r in records if r.verifier_tool_calls > 0)
+
+    return {
+        "n_runs": n,
+        # pass@1 is plain sample accuracy: correct over ALL runs (unscoreable runs
+        # count against it, never dropped). Same denominator as per-problem pass@1.
+        "pass_at_1": _rate(n_correct, n),
+        "pass_at_k": n_pass_at_k / len(by_problem) if by_problem else 0.0,
+        "n_problems": len(by_problem),
+        "n_correct": n_correct,
+        "n_unscoreable": n_unscoreable,
+        "n_error_runs": n_error_runs,
+        "n_max_turns_runs": n_max_turns_runs,
+        "n_revised_runs": n_revised_runs,
+        "verifier": {
+            "verdict_counts": dict(verdict_counts),
+            "total_verifier_rounds": total_rounds,
+        },
+        "tool": {
+            "solver_calls": solver_calls,
+            "verifier_calls": verifier_calls,
+            "solver_failures": solver_fail,
+            "verifier_failures": verifier_fail,
+            "solver_success_rate": _rate(solver_calls - solver_fail, solver_calls),
+            "verifier_success_rate": _rate(verifier_calls - verifier_fail, verifier_calls),
+            # Python-call rates (#158): calls per run and the fraction of runs in
+            # which the actor invoked Python at least once.
+            "solver_calls_per_run": _rate(solver_calls, n),
+            "verifier_calls_per_run": _rate(verifier_calls, n),
+            "solver_runs_with_call_frac": _rate(solver_runs_with_call, n),
+            "verifier_runs_with_call_frac": _rate(verifier_runs_with_call, n),
+        },
+        "tokens": {
+            "prompt": sum(r.prompt_tokens for r in records),
+            "completion": sum(r.completion_tokens for r in records),
+        },
+        "wall_seconds": sum(r.wall_seconds for r in records),
+        "per_problem": per_problem,
+    }
+
+
+def _paired(records: Sequence[RunRecord]) -> dict[str, Any]:
+    # Pair by (problem, seed): the same fixed seed schedule runs in both conditions.
+    keyed: dict[tuple[str, int], dict[str, RunRecord]] = defaultdict(dict)
+    for record in records:
+        if record.condition in {"python_code", "no_tool"}:
+            keyed[(record.problem_id, record.seed)][record.condition] = record
+
+    both = 0
+    b = 0  # python_code correct, no_tool wrong
+    c = 0  # no_tool correct, python_code wrong
+    concordant = 0
+    dropped_unscoreable = 0  # complete pairs where a side was unscoreable
+    for pair in keyed.values():
+        if "python_code" not in pair or "no_tool" not in pair:
+            continue
+        py = pair["python_code"].correct
+        no = pair["no_tool"].correct
+        if py is None or no is None:
+            # McNemar is defined over scoreable discordant pairs; report how many
+            # complete pairs were dropped so the exclusion is never silent.
+            dropped_unscoreable += 1
+            continue
+        both += 1
+        if py and not no:
+            b += 1
+        elif no and not py:
+            c += 1
+        else:
+            concordant += 1
+
+    per_problem_delta = {}
+    problems = sorted({pid for (pid, _seed) in keyed})
+    for pid in problems:
+        py_runs = [
+            r for (p, _s), v in keyed.items() if p == pid for r in [v.get("python_code")] if r
+        ]
+        no_runs = [r for (p, _s), v in keyed.items() if p == pid for r in [v.get("no_tool")] if r]
+        py_rate = _rate(sum(1 for r in py_runs if r.correct is True), len(py_runs))
+        no_rate = _rate(sum(1 for r in no_runs if r.correct is True), len(no_runs))
+        per_problem_delta[pid] = {
+            "python_code_pass_at_1": py_rate,
+            "no_tool_pass_at_1": no_rate,
+            "delta": py_rate - no_rate,
+        }
+
+    agg_delta = _mean(d["delta"] for d in per_problem_delta.values())
+    return {
+        "n_paired_trials": both,
+        "mcnemar": {
+            "b_python_only_correct": b,
+            "c_no_tool_only_correct": c,
+            "concordant": concordant,
+            "dropped_unscoreable_pairs": dropped_unscoreable,
+            "p_value_two_sided": mcnemar_exact_p(b, c),
+        },
+        "aggregate_pass_at_1_delta": agg_delta,
+        "per_problem_delta": per_problem_delta,
+        "hypothesis": "python_code improves accuracy over no_tool",
+    }
+
+
+def mcnemar_exact_p(b: int, c: int) -> float:
+    """Exact two-sided McNemar p-value from discordant counts ``b`` and ``c``.
+
+    Under H0 each discordant pair is a fair coin. p = 2 * P(X <= min(b, c)) with
+    X ~ Binomial(n=b+c, 0.5), clamped to 1. Returns 1.0 when there are no
+    discordant pairs (no evidence of a difference).
+    """
+
+    n = b + c
+    if n == 0:
+        return 1.0
+    k = min(b, c)
+    tail = sum(math.comb(n, i) for i in range(k + 1)) / (2**n)
+    return min(1.0, 2.0 * tail)
+
+
+def format_report_markdown(report: dict[str, Any]) -> str:
+    prov = report["provenance"]
+    lines = [
+        "# VanillaWorkflow AIME paired report",
+        "",
+        f"- model: `{prov['model']}`  | config: `{prov['config_digest']}`  "
+        f"| code: `{prov.get('code_sha') or 'n/a'}`",
+        f"- seeds: {prov['seed_base']}..{prov['seed_base'] + prov['k'] - 1} (k={prov['k']})  "
+        f"| runs: {prov['n_records']}",
+        f"- decoding: `{prov.get('decoding') or 'n/a'}`",
+        f"- trajectories: {prov.get('trajectory_note', 'per-record traj.jsonl')}",
+        "",
+        "## Per condition",
+        "",
+        "| condition | pass@1 | pass@32 | problems | correct | unscoreable | typed-fail (err) |"
+        " max-turns | revised | tokens (c) | wall (s) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for name, summary in report["conditions"].items():
+        lines.append(
+            f"| {name} | {summary['pass_at_1']:.3f} | {summary['pass_at_k']:.3f} | "
+            f"{summary['n_problems']} | {summary['n_correct']} | {summary['n_unscoreable']} | "
+            f"{summary['n_error_runs']} | {summary['n_max_turns_runs']} | "
+            f"{summary['n_revised_runs']} | "
+            f"{summary['tokens']['completion']} | {summary['wall_seconds']:.1f} |"
+        )
+
+    lines += [
+        "",
+        "## Verifier verdicts and revisions (per condition)",
+        "",
+        "| condition | verdict counts | total verifier rounds | revised runs |",
+        "|---|---|---|---|",
+    ]
+    for name, summary in report["conditions"].items():
+        v = summary["verifier"]
+        vc = ", ".join(f"{k}={n}" for k, n in sorted(v["verdict_counts"].items()))
+        lines.append(
+            f"| {name} | {vc or 'n/a'} | {v['total_verifier_rounds']} | "
+            f"{summary['n_revised_runs']} |"
+        )
+
+    lines += [
+        "",
+        "## Tool use (per role, per condition)",
+        "",
+        "| condition | solver calls/run | solver runs-with-call | solver success |"
+        " verifier calls/run | verifier runs-with-call | verifier success |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for name, summary in report["conditions"].items():
+        t = summary["tool"]
+        lines.append(
+            f"| {name} | {t['solver_calls_per_run']:.3f} | {t['solver_runs_with_call_frac']:.3f} |"
+            f" {t['solver_success_rate']:.3f} | {t['verifier_calls_per_run']:.3f} |"
+            f" {t['verifier_runs_with_call_frac']:.3f} | {t['verifier_success_rate']:.3f} |"
+        )
+
+    if "paired" in report:
+        paired = report["paired"]
+        mc = paired["mcnemar"]
+        lines += [
+            "",
+            "## Paired: python_code vs no_tool",
+            "",
+            f"- aggregate pass@1 delta: **{paired['aggregate_pass_at_1_delta']:+.3f}**",
+            f"- paired trials: {paired['n_paired_trials']}  |"
+            f" discordant b(py only)={mc['b_python_only_correct']},"
+            f" c(no_tool only)={mc['c_no_tool_only_correct']}"
+            f"  | dropped unscoreable pairs: {mc['dropped_unscoreable_pairs']}",
+            f"- McNemar exact two-sided p = {mc['p_value_two_sided']:.4g}",
+            f"- hypothesis: {paired['hypothesis']}",
+            "",
+            "### Per-problem correct counts and delta",
+            "",
+            "| problem | no_tool correct | python_code correct | pass@1 delta |",
+            "|---|---|---|---|",
+        ]
+        no_pp = report["conditions"]["no_tool"]["per_problem"]
+        py_pp = report["conditions"]["python_code"]["per_problem"]
+        deltas = paired["per_problem_delta"]
+        for pid in sorted(deltas, key=lambda p: no_pp.get(p, {}).get("n_correct", 0)):
+            no_c = no_pp.get(pid, {}).get("n_correct", 0)
+            py_c = py_pp.get(pid, {}).get("n_correct", 0)
+            lines.append(f"| {pid} | {no_c} | {py_c} | {deltas[pid]['delta']:+.3f} |")
+    return "\n".join(lines) + "\n"
+
+
+def _rate(num: int, den: int) -> float:
+    return num / den if den else 0.0
+
+
+def _mean(values) -> float:
+    items = list(values)
+    return sum(items) / len(items) if items else 0.0
