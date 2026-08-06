@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 _ACTION_BLOCK = re.compile(r"<action>(.*?)</action>", re.IGNORECASE | re.DOTALL)
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
@@ -26,7 +27,9 @@ def _validate_and_canonicalize(
     available: Mapping[str, Any] | None,
 ) -> tuple[str, bool]:
     if available is None:
-        return candidate, bool(_SEARCH_ACTION.fullmatch(candidate) or _CLICK_ACTION.fullmatch(candidate))
+        return candidate, bool(
+            _SEARCH_ACTION.fullmatch(candidate) or _CLICK_ACTION.fullmatch(candidate)
+        )
 
     search_match = _SEARCH_ACTION.fullmatch(candidate)
     if search_match:
@@ -66,7 +69,9 @@ def webshop_projection(
         matches = _ACTION_BLOCK.findall(response or "")
         candidate = matches[0].strip() if len(matches) == 1 else ""
         available = available_actions[index] if available_actions is not None else None
-        canonical, legal = _validate_and_canonicalize(candidate, available) if candidate else ("", False)
+        canonical, legal = (
+            _validate_and_canonicalize(candidate, available) if candidate else ("", False)
+        )
         is_response_format_valid = len(matches) == 1 and bool(candidate)
         if require_think and not _THINK_BLOCK.search(response or ""):
             is_response_format_valid = False

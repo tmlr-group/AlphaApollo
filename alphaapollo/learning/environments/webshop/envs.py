@@ -49,12 +49,19 @@ class WebShopVectorEnv:
 
         configured_endpoints = OmegaConf.select(webshop_config, "endpoints")
         if configured_endpoints is not None:
-            endpoints = [configured_endpoints] if isinstance(configured_endpoints, str) else list(configured_endpoints)
+            endpoints = (
+                [configured_endpoints]
+                if isinstance(configured_endpoints, str)
+                else list(configured_endpoints)
+            )
         else:
             endpoint = OmegaConf.select(webshop_config, "endpoint")
             endpoints = [endpoint] if endpoint is not None else []
         if not endpoints:
-            raise ValueError("WebShop registration requires env.webshop.endpoint or env.webshop.endpoints pointing to a running WebShop service")
+            raise ValueError(
+                "WebShop registration requires env.webshop.endpoint or "
+                "env.webshop.endpoints pointing to a running WebShop service"
+            )
 
         timeout = finite_float(
             value_or_default(OmegaConf.select(webshop_config, "timeout"), 60.0),
@@ -76,7 +83,9 @@ class WebShopVectorEnv:
             name="env.webshop.reward_scale",
             minimum=0.0,
         )
-        self.success_threshold = resolve_success_threshold(OmegaConf.select(webshop_config, "success_threshold"))
+        self.success_threshold = resolve_success_threshold(
+            OmegaConf.select(webshop_config, "success_threshold")
+        )
         self.num_goals = integer(
             value_or_default(OmegaConf.select(webshop_config, "num_goals"), 12087),
             name="env.webshop.num_goals",
@@ -87,9 +96,16 @@ class WebShopVectorEnv:
             name="env.webshop.eval_split",
             choices={"test", "validation", "val", "eval"},
         )
-        normalized_endpoints = [nonempty_string(endpoint, name="env.webshop.endpoint") for endpoint in endpoints]
-        self.clients = [client_factory(normalized_endpoints[index % len(normalized_endpoints)], timeout=timeout) for index in range(self.batch_size)]
-        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(self.batch_size, max_workers))
+        normalized_endpoints = [
+            nonempty_string(endpoint, name="env.webshop.endpoint") for endpoint in endpoints
+        ]
+        self.clients = [
+            client_factory(normalized_endpoints[index % len(normalized_endpoints)], timeout=timeout)
+            for index in range(self.batch_size)
+        ]
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(self.batch_size, max_workers)
+        )
         self._rng = np.random.RandomState(seed)
         self._base_seed = seed
         self._reset_count = 0
@@ -114,20 +130,37 @@ class WebShopVectorEnv:
         else:
             raise ValueError(f"Unsupported WebShop split: {self.split}")
         if stop <= start:
-            raise ValueError(f"WebShop split {self.split!r} is empty for num_goals={self.num_goals}")
+            raise ValueError(
+                f"WebShop split {self.split!r} is empty for num_goals={self.num_goals}"
+            )
         logical_env_num = (active_size + self.group_n - 1) // self.group_n
         replace = logical_env_num > (stop - start)
-        logical_goals = self._rng.choice(np.arange(start, stop), size=logical_env_num, replace=replace)
+        logical_goals = self._rng.choice(
+            np.arange(start, stop), size=logical_env_num, replace=replace
+        )
         return np.repeat(logical_goals, self.group_n).astype(int).tolist()[:active_size]
 
     def reset(self, kwargs: Sequence[Mapping[str, Any]] | None = None):
         if kwargs is not None and len(kwargs) > self.batch_size:
             raise ValueError(f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}")
         self._active_size = len(kwargs) if kwargs is not None else self.batch_size
-        reset_kwargs = list(kwargs) if kwargs is not None else [{} for _ in range(self._active_size)]
+        reset_kwargs = (
+            list(kwargs) if kwargs is not None else [{} for _ in range(self._active_size)]
+        )
         sampled_goals = self._sample_group_goals(self._active_size)
-        goal_indices = [int(item["goal_idx"]) if item.get("goal_idx") is not None else sampled_goals[index] for index, item in enumerate(reset_kwargs)]
-        seeds = [int(item.get("task_seed", item.get("seed", self._base_seed + self._reset_count + index // self.group_n))) for index, item in enumerate(reset_kwargs)]
+        goal_indices = [
+            int(item["goal_idx"]) if item.get("goal_idx") is not None else sampled_goals[index]
+            for index, item in enumerate(reset_kwargs)
+        ]
+        seeds = [
+            int(
+                item.get(
+                    "task_seed",
+                    item.get("seed", self._base_seed + self._reset_count + index // self.group_n),
+                )
+            )
+            for index, item in enumerate(reset_kwargs)
+        ]
         futures = [
             self._executor.submit(
                 client.reset,
@@ -156,7 +189,10 @@ class WebShopVectorEnv:
         if len(actions) != self._active_size:
             raise ValueError(f"Expected {self._active_size} actions, got {len(actions)}")
         active_indices = [index for index in range(self._active_size) if not self._done[index]]
-        futures = {index: self._executor.submit(self.clients[index].step, actions[index]) for index in active_indices}
+        futures = {
+            index: self._executor.submit(self.clients[index].step, actions[index])
+            for index in active_indices
+        }
         active_results = {index: future.result() for index, future in futures.items()}
 
         observations: list[str] = []
@@ -268,7 +304,9 @@ def build_webshop_envs(
             "env.webshop.num_products must be null, 100, or 1000 while use_small=true; "
             f"got {num_products!r}"
         )
-    success_threshold = resolve_success_threshold(OmegaConf.select(webshop_config, "success_threshold"))
+    success_threshold = resolve_success_threshold(
+        OmegaConf.select(webshop_config, "success_threshold")
+    )
     binary_reward = boolean(
         value_or_default(OmegaConf.select(webshop_config, "binary_reward"), True),
         name="env.webshop.binary_reward",
@@ -324,7 +362,9 @@ def build_webshop_envs(
         seed=seed,
         env_num=env_num,
         group_n=group_n,
-        resources_per_worker=dict(resources_per_worker if resources_per_worker is not None else {"num_cpus": 1}),
+        resources_per_worker=dict(
+            resources_per_worker if resources_per_worker is not None else {"num_cpus": 1}
+        ),
         is_train=is_train,
         env_kwargs=env_kwargs,
         max_steps=integer(env_config.max_steps, name="env.max_steps", minimum=1),

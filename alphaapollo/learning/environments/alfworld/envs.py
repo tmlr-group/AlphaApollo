@@ -32,7 +32,10 @@ def _load_base_environment(config_path: str, split: str):
         import yaml
         from alfworld.agents.environment import get_environment
     except ImportError as exc:
-        raise ImportError("ALFWorld support requires the optional dependency and game data: pip install -e '.[alfworld]' && alfworld-download") from exc
+        raise ImportError(
+            "ALFWorld support requires the optional dependency and game data: "
+            "pip install -e '.[alfworld]' && alfworld-download"
+        ) from exc
 
     path = Path(config_path).expanduser()
     if not path.is_file():
@@ -41,7 +44,10 @@ def _load_base_environment(config_path: str, split: str):
         config = yaml.safe_load(handle)
     env_type = config["env"]["type"]
     if env_type != "AlfredTWEnv":
-        raise ValueError(f"AlphaApollo currently registers only ALFWorld AlfredTWEnv; config requested {env_type!r}")
+        raise ValueError(
+            "AlphaApollo currently registers only ALFWorld AlfredTWEnv; "
+            f"config requested {env_type!r}"
+        )
     return get_environment(env_type)(config, train_eval=split)
 
 
@@ -109,7 +115,10 @@ class AlfWorldVectorEnv:
         # Directory discovery is expensive. Build once per split and pass a
         # single serialized copy to all actors instead of scanning in each one.
         base_env_ref = ray.put(_load_base_environment(config_path, split))
-        self.workers = [actor_type.remote(base_env_ref, seed + index // group_n) for index in range(self.batch_size)]
+        self.workers = [
+            actor_type.remote(base_env_ref, seed + index // group_n)
+            for index in range(self.batch_size)
+        ]
         self._done = np.zeros(self.batch_size, dtype=bool)
         self._step_counts = np.zeros(self.batch_size, dtype=np.int32)
         self._last_obs = [""] * self.batch_size
@@ -129,7 +138,9 @@ class AlfWorldVectorEnv:
         seeds = [None] * self._active_size
         if kwargs is not None:
             seeds = [item.get("task_seed", item.get("seed")) for item in kwargs]
-        results = self._ray.get([self.workers[index].reset.remote(item_seed) for index, item_seed in enumerate(seeds)])
+        results = self._ray.get(
+            [self.workers[index].reset.remote(item_seed) for index, item_seed in enumerate(seeds)]
+        )
         observations, infos = map(list, zip(*results, strict=False))
         for index, info in enumerate(infos):
             info.setdefault("won", False)

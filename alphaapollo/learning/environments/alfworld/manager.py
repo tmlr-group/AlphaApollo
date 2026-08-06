@@ -32,7 +32,9 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
         self.memory.reset(batch_size=len(text_obs))
         self.previous_text_obs = list(text_obs)
         self.gamefiles = [info.get("extra.gamefile") for info in infos]
-        self.tasks = [self._extract_task(obs, info) for obs, info in zip(text_obs, infos, strict=False)]
+        self.tasks = [
+            self._extract_task(obs, info) for obs, info in zip(text_obs, infos, strict=False)
+        ]
         observations = {
             "text": self.build_text_obs(text_obs, self.envs.admissible_commands, init=True),
             "image": None,

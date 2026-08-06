@@ -27,7 +27,10 @@ from alphaapollo.learning.environments.webshop import (
 
 
 def test_alfworld_example_config_uses_portable_data_root():
-    config_path = Path(__file__).resolve().parents[2] / "examples/configs/environments/alfworld_textworld.yaml"
+    config_path = (
+        Path(__file__).resolve().parents[2]
+        / "examples/configs/environments/alfworld_textworld.yaml"
+    )
     config_text = config_path.read_text(encoding="utf-8")
 
     assert "/home/" not in config_text
@@ -140,7 +143,12 @@ class _FakeAlfWorldEnv:
     def step(self, actions):
         assert actions == ["open fridge 1"]
         self.admissible_commands = [["look", "take apple 1 from table 1"]]
-        return ["The fridge is open."], [0.0], [False], [{"admissible_commands": list(self.admissible_commands[0]), "won": False}]
+        return (
+            ["The fridge is open."],
+            [0.0],
+            [False],
+            [{"admissible_commands": list(self.admissible_commands[0]), "won": False}],
+        )
 
 
 def test_alfworld_manager_builds_prompt_and_tracks_action_validity():
@@ -152,7 +160,9 @@ def test_alfworld_manager_builds_prompt_and_tracks_action_validity():
 
     observations, _ = manager.reset()
     assert "open fridge 1" in observations["text"][0]
-    next_observations, rewards, dones, infos = manager.step(["<think>open it</think><action>open fridge 1</action>"])
+    next_observations, rewards, dones, infos = manager.step(
+        ["<think>open it</think><action>open fridge 1</action>"]
+    )
 
     assert "The fridge is open." in next_observations["anchor"][0]
     np.testing.assert_array_equal(rewards, [0.0])
@@ -218,7 +228,9 @@ def test_webshop_manager_builds_prompt_and_tracks_action_validity():
     observations, _ = manager.reset()
     assert "buy a red shirt" in observations["text"][0]
     assert "search[<query>]" in observations["text"][0]
-    _, rewards, dones, infos = manager.step(["<think>select it</think><action>click[red cotton shirt]</action>"])
+    _, rewards, dones, infos = manager.step(
+        ["<think>select it</think><action>click[red cotton shirt]</action>"]
+    )
 
     np.testing.assert_array_equal(rewards, [1.0])
     np.testing.assert_array_equal(dones, [True])
@@ -257,8 +269,13 @@ def test_webshop_manager_honors_zero_prompt_limits():
     observations, _ = manager.reset()
     assert "Current page observation:\n\n\nAvailable actions:" in observations["text"][0]
 
-    next_observations, _, _, _ = manager.step(["<think>select it</think><action>click[red cotton shirt]</action>"])
-    assert "interaction(s) are:\n\n\nCurrent page observation:\n\n\nAvailable actions:" in next_observations["text"][0]
+    next_observations, _, _, _ = manager.step(
+        ["<think>select it</think><action>click[red cotton shirt]</action>"]
+    )
+    assert (
+        "interaction(s) are:\n\n\nCurrent page observation:\n\n\nAvailable actions:"
+        in next_observations["text"][0]
+    )
 
 
 def test_webshop_client_implements_session_protocol():
@@ -514,7 +531,9 @@ def test_webshop_service_rejects_invalid_falsy_config(key, value):
         (False, [0.8, 0.7]),
     ],
 )
-def test_webshop_local_applies_success_contract_after_max_step_termination(binary_reward, expected_rewards):
+def test_webshop_local_applies_success_contract_after_max_step_termination(
+    binary_reward, expected_rewards
+):
     env = object.__new__(WebShopLocalVectorEnv)
     env._ray = _ImmediateRay()
     env._active_size = 2

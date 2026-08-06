@@ -12,7 +12,9 @@ def resolve_success_threshold(configured: Any, default: float = 1.0) -> float:
 
     threshold = float(default if configured is None else configured)
     if not math.isfinite(threshold) or not 0.0 <= threshold <= 1.0:
-        raise ValueError(f"env.webshop.success_threshold must be finite and in [0, 1]; got {threshold!r}")
+        raise ValueError(
+            f"env.webshop.success_threshold must be finite and in [0, 1]; got {threshold!r}"
+        )
     return threshold
 
 

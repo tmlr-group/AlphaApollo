@@ -30,8 +30,14 @@ class WebShopEnvironmentManager(EnvironmentManagerBase):
 
     def reset(self, kwargs=None):
         observations, infos = self.envs.reset(kwargs=kwargs)
-        self.tasks = [self._extract_task(observation, info) for observation, info in zip(observations, infos, strict=False)]
-        formatted = [self._format_observation(observation, task) for observation, task in zip(observations, self.tasks, strict=False)]
+        self.tasks = [
+            self._extract_task(observation, info)
+            for observation, info in zip(observations, infos, strict=False)
+        ]
+        formatted = [
+            self._format_observation(observation, task)
+            for observation, task in zip(observations, self.tasks, strict=False)
+        ]
         self.previous_text_obs = formatted
         self.available_actions = [dict(info.get("available_actions") or {}) for info in infos]
         self.memory.reset(batch_size=len(formatted))
@@ -55,7 +61,10 @@ class WebShopEnvironmentManager(EnvironmentManagerBase):
             return_validity_details=True,
         )
         observations, rewards, dones, infos = self.envs.step(actions)
-        formatted = [self._format_observation(observation, self.tasks[index]) for index, observation in enumerate(observations)]
+        formatted = [
+            self._format_observation(observation, self.tasks[index])
+            for index, observation in enumerate(observations)
+        ]
         self.memory.store({"text_obs": self.previous_text_obs, "action": actions})
         self.previous_text_obs = formatted
         self.available_actions = [dict(info.get("available_actions") or {}) for info in infos]
@@ -100,7 +109,9 @@ class WebShopEnvironmentManager(EnvironmentManagerBase):
             )
 
         max_observation_chars = integer(
-            value_or_default(OmegaConf.select(self.config, "env.webshop.max_observation_chars"), 12000),
+            value_or_default(
+                OmegaConf.select(self.config, "env.webshop.max_observation_chars"), 12000
+            ),
             name="env.webshop.max_observation_chars",
             minimum=0,
         )
@@ -125,7 +136,9 @@ class WebShopEnvironmentManager(EnvironmentManagerBase):
                     task_description=self.tasks[index],
                     step_count=len(self.memory[index]),
                     history_length=valid_lengths[index],
-                    action_history="" if max_history_chars == 0 else memory_contexts[index][-max_history_chars:],
+                    action_history=""
+                    if max_history_chars == 0
+                    else memory_contexts[index][-max_history_chars:],
                     current_observation=observation,
                     available_actions=actions,
                 )

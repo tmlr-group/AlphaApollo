@@ -15,7 +15,12 @@ from typing import Any
 
 import numpy as np
 
-from alphaapollo.learning.environments.config_utils import boolean, finite_float, integer, string_choice
+from alphaapollo.learning.environments.config_utils import (
+    boolean,
+    finite_float,
+    integer,
+    string_choice,
+)
 from alphaapollo.learning.environments.webshop.success import (
     adapt_webshop_outcome,
     resolve_success_threshold,
@@ -29,7 +34,9 @@ def _index_name(num_products: int | None) -> str:
     try:
         return names[num_products]
     except KeyError as exc:
-        raise ValueError(f"Local WebShop supports num_products=null, 100, 1000, or 100000; got {num_products!r}") from exc
+        raise ValueError(
+            f"Local WebShop supports num_products=null, 100, 1000, or 100000; got {num_products!r}"
+        ) from exc
 
 
 def validate_local_webshop_assets(env_kwargs: Mapping[str, Any]) -> None:
@@ -42,12 +49,18 @@ def validate_local_webshop_assets(env_kwargs: Mapping[str, Any]) -> None:
         "human-goal attributes": Path(str(env_kwargs["_human_attr_path"])).expanduser(),
     }
     missing = [f"{label}: {path}" for label, path in required_files.items() if not path.is_file()]
-    index_dir = VENDORED_WEBSHOP_ROOT / "search_engine" / _index_name(env_kwargs.get("num_products"))
+    index_dir = (
+        VENDORED_WEBSHOP_ROOT / "search_engine" / _index_name(env_kwargs.get("num_products"))
+    )
     if not index_dir.is_dir():
         missing.append(f"Lucene index: {index_dir}")
     if missing:
         details = "\n  - ".join(missing)
-        raise FileNotFoundError(f"Local WebShop runtime assets are incomplete:\n  - {details}\nRun the vendored webshop/setup.sh (Python 3.10 environment recommended) or configure env.webshop.file_path and env.webshop.attr_path.")
+        raise FileNotFoundError(
+            f"Local WebShop runtime assets are incomplete:\n  - {details}\n"
+            "Run the vendored webshop/setup.sh (Python 3.10 environment recommended) "
+            "or configure env.webshop.file_path and env.webshop.attr_path."
+        )
 
 
 class WebShopWorker:
@@ -174,7 +187,10 @@ class WebShopLocalVectorEnv:
         self.workers = []
 
         actor_type = ray.remote(**dict(resources_per_worker))(WebShopWorker)
-        self.workers = [actor_type.remote(seed + index // self.group_n, dict(env_kwargs)) for index in range(self.batch_size)]
+        self.workers = [
+            actor_type.remote(seed + index // self.group_n, dict(env_kwargs))
+            for index in range(self.batch_size)
+        ]
         self._workers = self.workers  # original verl-agent attribute
         self.goal_count = int(ray.get(self.workers[0].get_goal_count.remote()))
         self.goal_start, self.goal_stop = self._goal_bounds()
@@ -189,7 +205,9 @@ class WebShopLocalVectorEnv:
         else:
             raise ValueError(f"Unsupported WebShop eval split: {self.eval_split!r}")
         if bounds[1] <= bounds[0]:
-            raise ValueError(f"WebShop split is empty: bounds={bounds}, goal_count={self.goal_count}")
+            raise ValueError(
+                f"WebShop split is empty: bounds={bounds}, goal_count={self.goal_count}"
+            )
         return bounds
 
     def _sample_group_goals(self, active_size: int) -> list[int]:
@@ -208,14 +226,24 @@ class WebShopLocalVectorEnv:
         self._active_size = len(kwargs) if kwargs is not None else self.batch_size
         if self._active_size == 0:
             return [], []
-        reset_kwargs = list(kwargs) if kwargs is not None else [{} for _ in range(self._active_size)]
+        reset_kwargs = (
+            list(kwargs) if kwargs is not None else [{} for _ in range(self._active_size)]
+        )
         sampled_goals = self._sample_group_goals(self._active_size)
-        goal_indices = [int(item["goal_idx"]) if item.get("goal_idx") is not None else sampled_goals[index] for index, item in enumerate(reset_kwargs)]
+        goal_indices = [
+            int(item["goal_idx"]) if item.get("goal_idx") is not None else sampled_goals[index]
+            for index, item in enumerate(reset_kwargs)
+        ]
         invalid = [goal for goal in goal_indices if not 0 <= goal < self.goal_count]
         if invalid:
             raise ValueError(f"WebShop goal_idx out of range [0, {self.goal_count}): {invalid}")
 
-        results = self._ray.get([self.workers[index].reset.remote(goal_idx) for index, goal_idx in enumerate(goal_indices)])
+        results = self._ray.get(
+            [
+                self.workers[index].reset.remote(goal_idx)
+                for index, goal_idx in enumerate(goal_indices)
+            ]
+        )
         observations, infos = map(list, zip(*results, strict=False))
         self._done[:] = False
         self._step_counts[:] = 0
@@ -228,7 +256,9 @@ class WebShopLocalVectorEnv:
             raise ValueError(f"Expected {self._active_size} actions, got {len(actions)}")
 
         active_indices = [index for index in range(self._active_size) if not self._done[index]]
-        active_results = self._ray.get([self.workers[index].step.remote(actions[index]) for index in active_indices])
+        active_results = self._ray.get(
+            [self.workers[index].step.remote(actions[index]) for index in active_indices]
+        )
         result_by_index = dict(zip(active_indices, active_results, strict=False))
 
         observations: list[str] = []
