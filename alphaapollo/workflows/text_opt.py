@@ -325,7 +325,7 @@ def _validate_persisted_result(
     clean_events = reader.read_events(
         TrajectoryQuery(session_id=session_id, exclude_contaminated=True)
     )
-    if {event.event_id for event in clean_events} != {event.event_id for event in events}:
+    if [event.event_id for event in clean_events] != [event.event_id for event in events]:
         # Common's neutral filter checks both event payload flags and every
         # attached ArtifactRef. Any filtered event makes the whole task sample
         # ineligible: partial clean views must never reach score_fn.

@@ -30,8 +30,10 @@ credential is committed. `api_key: EMPTY` is suitable for an unauthenticated
 local vLLM server; change only that secret-bearing field when authentication is
 required, and record the resolved config with the value redacted.
 
-The accompanying result records are added only after a run is bound to an
-exact Git commit. They contain per-example termination and fitness summaries,
-aggregate call counts, prompts, and SHA-256 references to the retained raw
-results/trajectory bundle without checking model outputs or credentials into
-Git.
+The accompanying `*_result.json` records are bound to an exact Git commit.
+They contain per-example termination and fitness summaries, aggregate call
+counts, prompts, and SHA-256 references to the retained raw results/trajectory
+bundle without checking model outputs or credentials into Git. The retained
+raw artifacts are needed to independently recompute the hashes; the checked-in
+records are sufficient to audit the resolved non-secret settings and reported
+sample outcomes.
