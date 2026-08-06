@@ -74,6 +74,11 @@ _NO_ANSWER_FEEDBACK = (
     "No extractable final answer was found. State your final result on its own "
     "line as \\boxed{<integer>}."
 )
+_LEAN4_REVISE_REQUEST = (
+    "Return a corrected Lean4 proof term only. Follow the system message's exact output "
+    "contract: one labelled Lean4 code fence and no theorem statement, imports, "
+    "explanation, or other text."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -469,11 +474,16 @@ class VanillaWorkflow:
         self, problem: ProblemView, solution: str, feedback: Iterable[str], round_index: int
     ) -> AgentTask:
         gaps = "\n".join(f"- {item}" for item in feedback) or "- (no specific feedback given)"
+        request = (
+            _LEAN4_REVISE_REQUEST
+            if self._verifier_kind == "lean4"
+            else "Produce a corrected solution with the final answer in \\boxed{...}."
+        )
         prompt = (
             f"{_problem_text(problem)}\n\n"
             f"Your previous solution was:\n{solution}\n\n"
             f"A verifier rejected it. Issues to fix:\n{gaps}\n\n"
-            "Produce a corrected solution with the final answer in \\boxed{...}."
+            f"{request}"
         )
         return AgentTask(
             system=self._solver_system,

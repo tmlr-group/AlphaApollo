@@ -282,3 +282,50 @@ def test_vanilla_workflow_selects_lean4_and_surfaces_certification(tmp_path: Pat
     verifier_event = next(event for event in events if event["type"] == "VerifierPassed")
     assert verifier_event["payload"]["certified"] is True
     assert len(verifier_event["artifact_refs"]) == 2  # witness + report
+
+
+def test_lean4_solver_prompt_requires_one_proof_only_fence_and_formal_revision(
+    tmp_path: Path,
+) -> None:
+    calls: list[list[dict[str, object]]] = []
+
+    def respond(messages):  # noqa: ANN001
+        calls.append([dict(message) for message in messages])
+        return "```lean4\nby\n  rfl\n```"
+
+    config = WorkflowConfig(
+        solver=RoleConfig(backend="fake"),
+        verifier=VerifierConfig(backend="fake", kind="lean4"),
+        tools=ToolConfig(solver=(), verifier=()),
+        evaluation=EvaluationConfig(conditions=("no_tool",), k=1),
+        max_rounds=2,
+    )
+    store = build_store(tmp_path / "traj.jsonl", tmp_path / "artifacts")
+    workflow = build_vanilla_workflow(
+        config,
+        condition="no_tool",
+        session_id="formal-revise",
+        store=store,
+        solver_backend=ScriptedBackend(respond),
+        lean4_runner=ScriptedLean4Runner(exit_code=1, stderr="type mismatch"),
+    )
+
+    workflow.run(
+        ProblemView(
+            statement="theorem alphaapollo_add : 2 + 2 = 5 := {{proof}}",
+            domain=Domain.MATH,
+        )
+    )
+    store.close()
+
+    assert len(calls) == 2
+    system = str(calls[0][0]["content"])
+    assert "Return exactly one labelled Lean4 code block" in system
+    assert "```lean4\nby\n  aesop\n```" in system
+    assert "Do not include analysis" in system
+
+    revision = str(calls[1][1]["content"])
+    assert "type mismatch" in revision
+    assert "corrected Lean4 proof term only" in revision
+    assert "no theorem statement, imports" in revision
+    assert "\\boxed" not in revision

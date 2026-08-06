@@ -79,9 +79,14 @@ _SOLVER_TOOL_SUFFIX = (
     "giving the boxed answer."
 )
 _LEAN4_SOLVER_BASE = (
-    "You are completing a Lean4 theorem. Return only the proof term that replaces "
-    "the configured proof placeholder, optionally inside one ```lean4 code fence. "
-    "Do not use sorry, admit, axioms, opaque declarations, or unsafe escapes."
+    "You are completing a trusted Lean 4 theorem template. The theorem statement is "
+    "fixed by the verifier; only fill the configured proof placeholder. Return exactly "
+    "one labelled Lean4 code block containing only the proof term, in this form:\n"
+    "```lean4\nby\n  aesop\n```\n"
+    "The example shows the required output format only; solve the supplied theorem. "
+    "Do not include analysis, explanation, imports, declarations, the theorem statement, "
+    "text outside the fence, or additional code fences. Do not use sorry, admit, axioms, "
+    "opaque declarations, unsafe escapes, or warning-setting overrides."
 )
 _VERIFIER_BASE = (
     "You are a rigorous verifier. Check whether the candidate solution's final answer "
