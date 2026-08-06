@@ -49,13 +49,7 @@ jobs:
       - name: Install CPU torch and contract test dependencies
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install -e ".[test]" \
-            "ray>=2.10" \
-            "tensordict>=0.10,<=0.10.0" \
-            transformers \
-            "pillow>=10" \
-            packaging \
-            "omegaconf>=2.3"
+          python -m pip install -e ".[learning,test]" packaging
       - name: Exercise tensor capture and Learning runtime contracts
         run: |
           python -c "import torch; print(torch.__version__)"
