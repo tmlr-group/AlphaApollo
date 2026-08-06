@@ -112,9 +112,14 @@ def main(argv: list[str] | None = None) -> int:
         reverse=args.reverse,
     )
 
+    verifier_label = (
+        config.verifier.model
+        if config.verifier.kind == "llm_as_judge"
+        else f"lean4:{config.verifier.lean4.image}"
+    )
     report = build_report(
         records,
-        model=f"solver={config.solver.model},verifier={config.verifier.model}",
+        model=f"solver={config.solver.model},verifier={verifier_label}",
         config_digest=config_digest(config),
         seed_base=config.evaluation.seed_base,
         k=config.evaluation.k,
@@ -123,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
             "temperature": config.solver.temperature,
             "solver_max_tokens": config.solver.max_tokens,
             "verifier_max_tokens": config.verifier.max_tokens,
+            "verifier_kind": config.verifier.kind,
             "max_rounds": config.max_rounds,
             "solver_max_turns": config.solver.max_turns,
             "verifier_max_turns": config.verifier.max_turns,

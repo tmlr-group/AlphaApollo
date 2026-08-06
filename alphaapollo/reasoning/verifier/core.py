@@ -194,8 +194,12 @@ class DeterministicVerifier:
     verifier_id = "reasoning.deterministic"
     verifier_version = "1"
 
-    def __init__(self, check_fn) -> None:
+    def __init__(self, check_fn, *, verifier_id: str | None = None) -> None:
         self._check_fn = check_fn
+        if verifier_id is not None:
+            if not verifier_id.strip():
+                raise ValueError("verifier_id must be non-empty")
+            self.verifier_id = verifier_id
 
     def verify(self, submission: CandidateSubmission) -> VerificationReport:
         try:

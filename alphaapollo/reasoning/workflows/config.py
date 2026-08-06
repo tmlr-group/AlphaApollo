@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -38,8 +39,10 @@ from typing import Any
 __all__ = [
     "CONFIG_VERSION",
     "EvaluationConfig",
+    "Lean4Config",
     "RoleConfig",
     "ToolConfig",
+    "VerifierConfig",
     "WorkflowConfig",
     "WorkflowConfigError",
     "config_digest",
@@ -52,6 +55,7 @@ CONFIG_VERSION = 1
 _KINDS = frozenset({"vanilla"})
 _BACKENDS = frozenset({"fake", "openai_compatible"})
 _CONDITIONS = frozenset({"no_tool", "python_code"})
+_VERIFIER_KINDS = frozenset({"lean4", "llm_as_judge"})
 
 
 class WorkflowConfigError(ValueError):
@@ -88,6 +92,55 @@ class RoleConfig:
             raise WorkflowConfigError("max_tokens must be at least one")
         if self.request_timeout_s <= 0:
             raise WorkflowConfigError("request_timeout_s must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class Lean4Config:
+    """Operator-owned Lean compiler/sandbox configuration."""
+
+    image: str = "alphaapollo-lean:v4.24.0"
+    command: tuple[str, ...] = ("lake", "env", "lean")
+    workdir: str = "/workspace"
+    timeout_s: float = 300.0
+    proof_placeholder: str = "{{proof}}"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.image, str) or not self.image.strip():
+            raise WorkflowConfigError("verifier.lean4.image must be non-empty")
+        if not self.command or any(
+            not isinstance(item, str) or not item.strip() for item in self.command
+        ):
+            raise WorkflowConfigError("verifier.lean4.command must contain non-empty strings")
+        if not isinstance(self.workdir, str) or not self.workdir.strip():
+            raise WorkflowConfigError("verifier.lean4.workdir must be non-empty")
+        if (
+            isinstance(self.timeout_s, bool)
+            or not isinstance(self.timeout_s, (int, float))
+            or not math.isfinite(self.timeout_s)
+            or self.timeout_s <= 0
+        ):
+            raise WorkflowConfigError("verifier.lean4.timeout_s must be a finite positive number")
+        if not isinstance(self.proof_placeholder, str) or not self.proof_placeholder:
+            raise WorkflowConfigError("verifier.lean4.proof_placeholder must be non-empty")
+
+
+@dataclass(frozen=True, slots=True)
+class VerifierConfig(RoleConfig):
+    """Select either the existing LLM judge or deterministic Lean4 checking.
+
+    LLM fields stay flat for backward-compatible version-1 configs.  Lean-specific
+    settings live under ``lean4`` and are ignored unless ``kind == 'lean4'``.
+    """
+
+    kind: str = "llm_as_judge"
+    lean4: Lean4Config = field(default_factory=Lean4Config)
+
+    def __post_init__(self) -> None:
+        RoleConfig.__post_init__(self)
+        if self.kind not in _VERIFIER_KINDS:
+            raise WorkflowConfigError(
+                f"unknown verifier kind {self.kind!r}; expected one of {sorted(_VERIFIER_KINDS)}"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,11 +209,17 @@ class WorkflowConfig:
     max_rounds: int = 2
     output_dir: str = "runs/vanilla"
     solver: RoleConfig = field(default_factory=RoleConfig)
-    verifier: RoleConfig = field(default_factory=RoleConfig)
+    verifier: VerifierConfig = field(default_factory=VerifierConfig)
     tools: ToolConfig = field(default_factory=ToolConfig)
     evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
 
     def __post_init__(self) -> None:
+        # Source compatibility for callers that constructed WorkflowConfig with the
+        # pre-Lean RoleConfig directly. Parsed configs already produce VerifierConfig.
+        if isinstance(self.verifier, RoleConfig) and not isinstance(self.verifier, VerifierConfig):
+            object.__setattr__(self, "verifier", VerifierConfig(**asdict(self.verifier)))
+        if not isinstance(self.verifier, VerifierConfig):
+            raise WorkflowConfigError("verifier must be a VerifierConfig")
         if self.version != CONFIG_VERSION:
             raise WorkflowConfigError(
                 f"unsupported config version {self.version!r}; expected {CONFIG_VERSION}"
@@ -206,7 +265,7 @@ def parse_config(raw: Mapping[str, Any]) -> WorkflowConfig:
 
     top = dict(raw)
     solver = _role(top.pop("solver", {}), "solver")
-    verifier = _role(top.pop("verifier", {}), "verifier")
+    verifier = _verifier(top.pop("verifier", {}))
     tools = _tools(top.pop("tools", {}))
     evaluation = _evaluation(top.pop("evaluation", {}))
     _reject_unknown(top, WorkflowConfig, where="config")
@@ -230,6 +289,21 @@ def _role(raw: Any, where: str) -> RoleConfig:
     data = _mapping(raw, where)
     _reject_unknown(data, RoleConfig, where=where)
     return RoleConfig(**data)
+
+
+def _verifier(raw: Any) -> VerifierConfig:
+    data = _mapping(raw, "verifier")
+    lean4 = _lean4(data.pop("lean4", {}))
+    _reject_unknown(data, VerifierConfig, where="verifier")
+    return VerifierConfig(lean4=lean4, **data)
+
+
+def _lean4(raw: Any) -> Lean4Config:
+    data = _mapping(raw, "verifier.lean4")
+    if "command" in data:
+        data["command"] = _as_tuple(data["command"])
+    _reject_unknown(data, Lean4Config, where="verifier.lean4")
+    return Lean4Config(**data)
 
 
 def _tools(raw: Any) -> ToolConfig:

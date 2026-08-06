@@ -43,6 +43,43 @@ def test_parse_minimal_ok() -> None:
     assert config.kind == "vanilla"
     assert config.tools.solver == ("python_code",)
     assert config.evaluation.k == 4
+    assert config.verifier.kind == "llm_as_judge"
+
+
+def test_parse_lean4_verifier_config() -> None:
+    config = parse_config(
+        {
+            **_MINIMAL,
+            "verifier": {
+                "kind": "lean4",
+                "lean4": {
+                    "image": "lean:test",
+                    "command": ["lake", "env", "lean"],
+                    "workdir": "/formal",
+                    "timeout_s": 12,
+                    "proof_placeholder": "__PROOF__",
+                },
+            },
+        }
+    )
+    assert config.verifier.kind == "lean4"
+    assert config.verifier.lean4.command == ("lake", "env", "lean")
+    assert config.verifier.lean4.proof_placeholder == "__PROOF__"
+
+
+def test_unknown_verifier_kind_rejected() -> None:
+    with pytest.raises(WorkflowConfigError, match="verifier kind"):
+        parse_config({**_MINIMAL, "verifier": {"kind": "oracle"}})
+
+
+def test_invalid_lean4_timeout_rejected() -> None:
+    with pytest.raises(WorkflowConfigError, match="lean4.timeout_s"):
+        parse_config(
+            {
+                **_MINIMAL,
+                "verifier": {"kind": "lean4", "lean4": {"timeout_s": 0}},
+            }
+        )
 
 
 def test_unknown_version_rejected() -> None:
