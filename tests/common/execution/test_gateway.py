@@ -272,11 +272,11 @@ def test_gateway_session_returns_typed_error_for_context_mismatch() -> None:
             ToolRequest(
                 call_id="read",
                 tool_id="read",
-                arguments={"path": "README.md"},
+                arguments={"path": "README.md", "limit": 0},
             ),
             _context(),
             "catalog",
-            "tool_not_implemented",
+            "invalid_arguments",
         ),
         (
             _python_request(source="direct"),
