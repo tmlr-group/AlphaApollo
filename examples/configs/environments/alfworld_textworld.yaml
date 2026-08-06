@@ -1,0 +1,27 @@
+# Minimal ALFWorld TextWorld backend config for AlphaApollo.
+# ALFWorld defaults ALFWORLD_DATA to ~/.cache/alfworld. Export ALFWORLD_DATA
+# before launching AlphaApollo to use a different dataset location.
+dataset:
+  data_path: '$ALFWORLD_DATA/json_2.1.1/train'
+  eval_id_data_path: '$ALFWORLD_DATA/json_2.1.1/valid_seen'
+  eval_ood_data_path: '$ALFWORLD_DATA/json_2.1.1/valid_unseen'
+  num_train_games: -1
+  num_eval_games: -1
+
+logic:
+  domain: '$ALFWORLD_DATA/logic/alfred.pddl'
+  grammar: '$ALFWORLD_DATA/logic/alfred.twl2'
+
+env:
+  type: AlfredTWEnv
+  domain_randomization: false
+  task_types: [1, 2, 3, 4, 5, 6]
+  expert_type: handcoded
+  goal_desc_human_anns_prob: 0.0
+
+general:
+  training_method: dagger
+
+dagger:
+  training:
+    max_nb_steps_per_episode: 50
