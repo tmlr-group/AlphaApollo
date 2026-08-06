@@ -11,6 +11,8 @@ from alphaapollo.common.environment import (
     EnvironmentTrajectoryReader,
 )
 from alphaapollo.common.generation import GenerationCandidate, GenerationResponse
+from alphaapollo.learning.text_opt.budget import Budget, Meter, MeteredTaskSampler
+from alphaapollo.learning.text_opt.optimizers.gepa import _score_one as _gepa_score_one
 from alphaapollo.learning.text_opt.sampling import UnscorableTaskSample
 from alphaapollo.reasoning.runtimes import (
     AgentResult,
@@ -23,6 +25,8 @@ from alphaapollo.reasoning.runtimes import (
 from alphaapollo.reasoning.session import build_store
 from alphaapollo.workflows.text_opt import (
     RuntimeTaskSampler,
+    _append_event,
+    _build_task_sampler,
     _capturing_text_environment,
     aime_score_fn,
 )
@@ -66,7 +70,7 @@ def _result(reason: str = "final") -> AgentResult:
 def test_runtime_sampler_persists_and_reads_clean_result(tmp_path: Path) -> None:
     seen: list[AgentTask] = []
     sampler = RuntimeTaskSampler(
-        runtime_factory=lambda _session_id, _store: _Runtime(_result(), seen),
+        runtime_factory=lambda _session_id, _store, _timeout_s: _Runtime(_result(), seen),
         trajectory_root=tmp_path,
     )
 
@@ -110,7 +114,7 @@ def test_runtime_sampler_uses_readable_environment_capture_contract(tmp_path: Pa
                 usage={"prompt_tokens": 5, "completion_tokens": 6},
             )
 
-    def runtime_factory(session_id, store):
+    def runtime_factory(session_id, store, _timeout_s):
         return AlphaApolloAgentRuntime(
             Backend(),
             model="fake",
@@ -153,7 +157,7 @@ def test_runtime_sampler_rejects_unclean_result_after_persisting(
     reason: str,
 ) -> None:
     sampler = RuntimeTaskSampler(
-        runtime_factory=lambda _session_id, _store: _Runtime(_result(reason), []),
+        runtime_factory=lambda _session_id, _store, _timeout_s: _Runtime(_result(reason), []),
         trajectory_root=tmp_path,
     )
 
@@ -161,6 +165,90 @@ def test_runtime_sampler_rejects_unclean_result_after_persisting(
         sampler.sample("candidate prompt", "public problem")
 
     assert Path(captured.value.trajectory_location).is_file()
+
+
+def test_final_contaminated_trajectory_is_rejected_before_scoring(tmp_path: Path) -> None:
+    score_calls = 0
+
+    def runtime_factory(session_id, store, _timeout_s):
+        contaminated = store.put_blob(
+            b"sanitized-but-ineligible",
+            type_="text/plain",
+            created_by="test.contaminated",
+            contamination_flags=["benchmark_seen"],
+        )
+        _append_event(
+            store,
+            session_id=session_id,
+            branch_id="text-opt",
+            payload={"capture_kind": "test_contaminated_artifact"},
+            artifacts=[contaminated],
+        )
+        return _Runtime(_result("final"), [])
+
+    sampler = RuntimeTaskSampler(
+        runtime_factory=runtime_factory,
+        trajectory_root=tmp_path,
+    )
+
+    def score_fn(inst, completion):  # noqa: ARG001
+        nonlocal score_calls
+        score_calls += 1
+        return 1.0, "unexpected"
+
+    meter = Meter(Budget(task_calls=1, verify_calls=1, wall_time_s=1e9))
+    score, evidence = _gepa_score_one(
+        candidate="candidate prompt",
+        inst={"problem": "public problem", "gold": 7},
+        task=MeteredTaskSampler(sampler, meter),
+        score_fn=score_fn,
+        meter=meter,
+    )
+
+    assert score == 0.0
+    assert evidence["Feedback"].startswith("SAMPLE-INVALID: contaminated_trajectory")
+    assert Path(evidence["trajectory_location"]).is_file()
+    assert score_calls == 0
+    assert meter.counts["verify"] == 0
+
+
+def test_production_task_sampler_caps_transport_timeout_by_remaining_budget(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    import alphaapollo.workflows.text_opt as workflow
+
+    constructed_timeouts: list[float | None] = []
+
+    class Backend:
+        def generate(self, request):  # noqa: ARG002
+            return GenerationResponse(
+                candidates=(
+                    GenerationCandidate(content="reasoning \\boxed{7}", finish_reason="stop"),
+                ),
+                usage={"prompt_tokens": 5, "completion_tokens": 6},
+            )
+
+    def fake_build_backend(spec, *, timeout_s=None):  # noqa: ARG001
+        constructed_timeouts.append(timeout_s)
+        return Backend()
+
+    monkeypatch.setattr(workflow, "_build_backend", fake_build_backend)
+    sampler = _build_task_sampler(
+        {
+            "base_url": "http://localhost:1/v1",
+            "model": "task-model",
+            "request_timeout_s": 7200,
+        },
+        max_tokens=100,
+        trajectory_root=tmp_path,
+    )
+    meter = Meter(Budget(task_calls=1, wall_time_s=12.0), now=lambda: 5.0)
+
+    sample = MeteredTaskSampler(sampler, meter).sample("candidate prompt", "public problem")
+
+    assert sample.completion.endswith("\\boxed{7}")
+    assert constructed_timeouts == [pytest.approx(12.0)]
 
 
 INST = {"problem": "Compute 31 * 4.", "gold": 124}

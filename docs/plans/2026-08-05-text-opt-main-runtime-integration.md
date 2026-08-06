@@ -6,6 +6,8 @@
 
 **Architecture:** Keep each optimizer on its official package API. Introduce one task-sampling seam that accepts a candidate system prompt and a ground-truth-free problem, invokes an injected `AgentRuntime`, persists and reads back its trajectory, and returns only a clean final completion for scoring. Keep reflection on a small product-neutral message-model seam. Compose Reasoning, AIME evaluation, and endpoint construction in `alphaapollo.workflows` so Learning does not depend on a sibling product line.
 
+**Runtime scope:** The production builder in this PR is intentionally single-turn, text-only, and no-tool (`_TextOnlyBridge`, `max_turns=1`). It establishes the auditable `AgentRuntime.run(AgentTask)` task-evaluation boundary. Multi-turn/tool-capable task execution is follow-up work; the fake tool-exchange test only verifies lossless result/trajectory serialization and is not evidence of production tool execution.
+
 **Tech Stack:** Python, pytest, TextGrad, GEPA, SkillOpt, AlphaApollo Reasoning runtime and common trajectory interfaces.
 
 ---
@@ -34,7 +36,7 @@
 - Test: optimizer unit tests under `tests/learning/text_opt/`
 
 1. Write tests for a sampler returning a clean `AgentResult`, persisting a readable trajectory, and exposing usage and tool exchanges.
-2. Write tests proving `truncated`, filtered, failed, and `max_turns` results are not scored.
+2. Write tests proving `truncated`, filtered, failed, `max_turns`, and contaminated results are not scored.
 3. Add a Learning-owned `TaskSampler` protocol and a workflow-owned runtime-backed implementation.
 4. Keep ground truth outside `AgentTask`; pass it only to the fitness function after the clean-result gate.
 5. Adapt each optimizer evaluator to the shared sampler without changing the official optimizer algorithm.
@@ -73,3 +75,7 @@
 3. Confirm the previous A100 endpoint configuration and dependencies still exist.
 4. Run a bounded real-endpoint seed versus optimized evaluation for GEPA and SkillOpt, using five problems and recording only non-secret configuration and results.
 5. Review the final `main...branch` diff and confirm it contains no unrelated parent-branch changes.
+
+Real-endpoint reproduction configs and sanitized evidence records live under
+`docs/evidence/text_opt/`. The configs intentionally contain no endpoint
+credential; a local vLLM-compatible endpoint may use `EMPTY`.

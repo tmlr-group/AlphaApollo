@@ -3,12 +3,19 @@
 Learning owns prompt optimization policy. This module connects that policy to
 Reasoning's ``AgentRuntime`` and Common's trajectory store without creating a
 Learning to Reasoning product-line dependency.
+
+This PR's production task path is deliberately single-turn, text-only, and
+no-tool: ``_TextOnlyBridge`` plus ``max_turns=1`` provides an auditable
+``AgentRuntime.run(AgentTask)`` replacement for direct model proposals. A
+tool-capable or multi-turn task runtime is follow-up scope, not an implied
+capability of this builder.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import threading
 import uuid
 from collections.abc import Callable
@@ -50,7 +57,15 @@ from alphaapollo.schema import ProvenanceRef, TrajectoryEvent, TrajectoryEventTy
 _PROVENANCE = ProvenanceRef(id="workflows.text_opt.task_sampler", version="1")
 
 
-RuntimeFactory = Callable[[str, TrajectoryStore], AgentRuntime]
+RuntimeFactory = Callable[[str, TrajectoryStore, float | None], AgentRuntime]
+
+
+class _PersistedResultError(RuntimeError):
+    """Internal typed failure converted to an unscorable persisted sample."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class _TextOnlyBridge:
@@ -86,7 +101,7 @@ def _capturing_text_environment(
 
 
 class RuntimeTaskSampler:
-    """Run candidate prompts through ``AgentRuntime`` and persist every turn."""
+    """Run candidate prompts through ``AgentRuntime`` and persist clean results."""
 
     def __init__(
         self,
@@ -104,6 +119,33 @@ class RuntimeTaskSampler:
         self._next_index = 0
 
     def sample(self, system_prompt: str, problem: str) -> TaskSample:
+        return self._sample(system_prompt, problem, timeout_s=None)
+
+    def sample_with_timeout(
+        self,
+        system_prompt: str,
+        problem: str,
+        *,
+        timeout_s: float,
+    ) -> TaskSample:
+        """Run one task with a transport deadline bounded by the run meter."""
+
+        if (
+            isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
+            raise ValueError("timeout_s must be finite and positive")
+        return self._sample(system_prompt, problem, timeout_s=float(timeout_s))
+
+    def _sample(
+        self,
+        system_prompt: str,
+        problem: str,
+        *,
+        timeout_s: float | None,
+    ) -> TaskSample:
         if not system_prompt.strip() or not problem.strip():
             raise ValueError("system prompt and problem must be non-empty")
         with self._lock:
@@ -113,8 +155,9 @@ class RuntimeTaskSampler:
         run_dir = self._root / session_id
         trajectory_path = run_dir / "traj.jsonl"
         store = build_store(trajectory_path, run_dir / "artifacts")
+        validation_error: _PersistedResultError | None = None
         try:
-            runtime = self._runtime_factory(session_id, store)
+            runtime = self._runtime_factory(session_id, store, timeout_s)
             task = AgentTask(
                 system=system_prompt,
                 prompt=problem,
@@ -144,11 +187,16 @@ class RuntimeTaskSampler:
                 branch_id=self._branch_id,
                 result=result,
             )
-            _validate_persisted_result(store, session_id, len(result.turns))
+            try:
+                _validate_persisted_result(store, session_id, len(result.turns))
+            except _PersistedResultError as exc:
+                validation_error = exc
         finally:
             store.close()
 
         location = str(trajectory_path)
+        if validation_error is not None:
+            raise UnscorableTaskSample(validation_error.reason, location)
         if result.termination_reason != "final":
             raise UnscorableTaskSample(result.termination_reason, location)
         tools = tuple(
@@ -272,7 +320,16 @@ def _validate_persisted_result(
     session_id: str,
     expected_turns: int,
 ) -> None:
-    events = reader.read_events(TrajectoryQuery(session_id=session_id))
+    query = TrajectoryQuery(session_id=session_id)
+    events = reader.read_events(query)
+    clean_events = reader.read_events(
+        TrajectoryQuery(session_id=session_id, exclude_contaminated=True)
+    )
+    if {event.event_id for event in clean_events} != {event.event_id for event in events}:
+        # Common's neutral filter checks both event payload flags and every
+        # attached ArtifactRef. Any filtered event makes the whole task sample
+        # ineligible: partial clean views must never reach score_fn.
+        raise _PersistedResultError("contaminated_trajectory")
     interaction_events = [
         event for event in events if event.payload.get("capture_kind") == "model_interaction"
     ]
@@ -280,7 +337,7 @@ def _validate_persisted_result(
         event for event in events if event.payload.get("capture_kind") == "runtime_result"
     ]
     if len(interaction_events) != expected_turns or len(result_events) != 1:
-        raise RuntimeError("persisted task trajectory is incomplete")
+        raise _PersistedResultError("incomplete_trajectory")
 
 
 def aime_score_fn(inst: DataInst, completion: str) -> tuple[float, str]:
@@ -311,11 +368,19 @@ def _provider_options(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _build_backend(spec: dict[str, Any]) -> OpenAICompatibleBackend:
+def _build_backend(
+    spec: dict[str, Any],
+    *,
+    timeout_s: float | None = None,
+) -> OpenAICompatibleBackend:
+    configured_timeout = float(spec.get("request_timeout_s", 300.0))
+    effective_timeout = (
+        configured_timeout if timeout_s is None else min(configured_timeout, timeout_s)
+    )
     return OpenAICompatibleBackend(
         base_url=spec["base_url"],
         api_key=spec.get("api_key", "EMPTY"),
-        timeout=float(spec.get("request_timeout_s", 300.0)),
+        timeout=effective_timeout,
     )
 
 
@@ -325,9 +390,15 @@ def _build_task_sampler(
     max_tokens: int,
     trajectory_root: Path,
 ) -> RuntimeTaskSampler:
-    backend = ProviderOptionsBackend(_build_backend(spec), _provider_options(spec))
-
-    def runtime_factory(session_id: str, store: TrajectoryStore) -> AgentRuntime:
+    def runtime_factory(
+        session_id: str,
+        store: TrajectoryStore,
+        timeout_s: float | None,
+    ) -> AgentRuntime:
+        backend = ProviderOptionsBackend(
+            _build_backend(spec, timeout_s=timeout_s),
+            _provider_options(spec),
+        )
         return AlphaApolloAgentRuntime(
             backend,
             model=spec["model"],
@@ -356,6 +427,7 @@ def _build_reflection_llm(spec: dict[str, Any], *, max_tokens: int):
         max_tokens=max_tokens,
         provider_options=_provider_options(spec),
         strip_inline_thinking=bool(spec.get("enable_thinking", False)),
+        request_timeout_s=float(spec.get("request_timeout_s", 300.0)),
     )
 
 

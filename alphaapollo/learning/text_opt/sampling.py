@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, runtime_checkable
@@ -36,6 +37,7 @@ class GenerationMessageLLM:
         max_tokens: int,
         provider_options: Mapping[str, Any] | None = None,
         strip_inline_thinking: bool = False,
+        request_timeout_s: float | None = None,
     ) -> None:
         self._backend = backend
         self._model = model
@@ -45,14 +47,58 @@ class GenerationMessageLLM:
         )
         self._provider_options = dict(provider_options or {})
         self._strip_inline_thinking = strip_inline_thinking
+        if request_timeout_s is not None and (
+            isinstance(request_timeout_s, bool)
+            or not isinstance(request_timeout_s, (int, float))
+            or not math.isfinite(request_timeout_s)
+            or request_timeout_s <= 0
+        ):
+            raise ValueError("request_timeout_s must be finite and positive")
+        self._request_timeout_s = (
+            float(request_timeout_s) if request_timeout_s is not None else None
+        )
 
     def propose(self, messages: list[dict[str, str]]) -> str:
+        return self._propose(messages, timeout_s=self._request_timeout_s)
+
+    def propose_with_timeout(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        timeout_s: float,
+    ) -> str:
+        """Cap one provider request by the remaining run-level deadline."""
+
+        if (
+            isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
+            raise ValueError("timeout_s must be finite and positive")
+        effective = float(timeout_s)
+        if self._request_timeout_s is not None:
+            effective = min(effective, self._request_timeout_s)
+        return self._propose(messages, timeout_s=effective)
+
+    def _propose(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        timeout_s: float | None,
+    ) -> str:
+        provider_options = dict(self._provider_options)
+        if timeout_s is not None:
+            # ``timeout`` is the OpenAI client per-request deadline. It is kept
+            # outside ``extra_body`` so it is enforced by the transport rather
+            # than forwarded to the model server as a generation parameter.
+            provider_options["timeout"] = timeout_s
         response = self._backend.generate(
             GenerationRequest(
                 model=self._model,
                 messages=messages,
                 sampling=self._sampling,
-                provider_options=self._provider_options,
+                provider_options=provider_options,
             )
         )
         candidate = response.first

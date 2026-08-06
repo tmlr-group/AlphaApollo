@@ -24,7 +24,9 @@ from alphaapollo.learning.text_opt.budget import (
     BudgetExceeded,
     Meter,
     MeteredLLM,
+    MeteredTaskSampler,
 )
+from alphaapollo.learning.text_opt.sampling import GenerationMessageLLM, TaskSample
 
 
 class _EchoLLM:
@@ -44,6 +46,24 @@ class _DeadlineAwareLLM:
     ) -> str:
         self.timeout_s = timeout_s
         return "ok"
+
+
+class _DeadlineAwareTaskSampler:
+    def __init__(self) -> None:
+        self.timeout_s: float | None = None
+
+    def sample(self, system_prompt: str, problem: str) -> TaskSample:  # pragma: no cover
+        raise AssertionError("deadline-aware path was not used")
+
+    def sample_with_timeout(
+        self,
+        system_prompt: str,  # noqa: ARG002
+        problem: str,  # noqa: ARG002
+        *,
+        timeout_s: float,
+    ) -> TaskSample:
+        self.timeout_s = timeout_s
+        return TaskSample(completion="ok")
 
 
 def test_from_config_rejects_unknown_fields() -> None:
@@ -122,3 +142,43 @@ def test_metered_llm_rejects_result_completed_after_deadline() -> None:
 
     with pytest.raises(BudgetExceeded, match="wall-time"):
         MeteredLLM(SlowLLM(), meter, "task").propose([])
+
+
+def test_metered_task_sampler_forwards_remaining_wall_time() -> None:
+    meter = Meter(Budget(task_calls=1, wall_time_s=9.0), now=lambda: 4.0)
+    inner = _DeadlineAwareTaskSampler()
+
+    assert MeteredTaskSampler(inner, meter).sample("system", "problem").completion == "ok"
+    assert inner.timeout_s == pytest.approx(9.0)
+
+
+def test_generation_message_llm_caps_per_request_timeout() -> None:
+    class Backend:
+        def __init__(self) -> None:
+            self.timeout_s: float | None = None
+
+        def generate(self, request):
+            self.timeout_s = request.provider_options["timeout"]
+            from alphaapollo.common.generation import GenerationCandidate, GenerationResponse
+
+            return GenerationResponse(
+                candidates=(GenerationCandidate(content="ok", finish_reason="stop"),)
+            )
+
+    backend = Backend()
+    llm = GenerationMessageLLM(
+        backend,
+        model="reflection-model",
+        temperature=0.0,
+        max_tokens=100,
+        request_timeout_s=30.0,
+    )
+
+    assert (
+        llm.propose_with_timeout(
+            [{"role": "user", "content": "reflect"}],
+            timeout_s=7.5,
+        )
+        == "ok"
+    )
+    assert backend.timeout_s == pytest.approx(7.5)

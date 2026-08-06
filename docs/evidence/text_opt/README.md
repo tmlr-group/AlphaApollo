@@ -1,0 +1,37 @@
+# Text optimization real-endpoint evidence
+
+This directory contains non-secret, checked-in records for the bounded GEPA
+and SkillOpt AIME runs cited by the PR. The production task evaluator exercised
+here is single-turn, text-only, and no-tool. Each task call still runs through
+`AgentRuntime.run(AgentTask)` and persists a Common trajectory before scoring.
+
+The resolved configs use the same five AIME 2024 rows for training and
+validation on purpose: these are integration/effect demonstrations, not
+held-out generalization measurements. A result is scoreable only when the
+runtime terminates `final` and the complete persisted session survives
+`TrajectoryQuery(exclude_contaminated=True)` unchanged.
+
+From the repository root, run either backend with:
+
+```bash
+python -m alphaapollo.workflows.text_opt \
+  --config docs/evidence/text_opt/gepa_aime5.yaml \
+  --out text_opt_runs/evidence/gepa/result.json \
+  --workdir text_opt_runs/evidence/gepa/runtime
+
+python -m alphaapollo.workflows.text_opt \
+  --config docs/evidence/text_opt/skillopt_aime5.yaml \
+  --out text_opt_runs/evidence/skillopt/result.json \
+  --workdir text_opt_runs/evidence/skillopt/runtime
+```
+
+The endpoint URL is the loopback address used on the evidence host. No API
+credential is committed. `api_key: EMPTY` is suitable for an unauthenticated
+local vLLM server; change only that secret-bearing field when authentication is
+required, and record the resolved config with the value redacted.
+
+The accompanying result records are added only after a run is bound to an
+exact Git commit. They contain per-example termination and fitness summaries,
+aggregate call counts, prompts, and SHA-256 references to the retained raw
+results/trajectory bundle without checking model outputs or credentials into
+Git.

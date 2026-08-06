@@ -162,8 +162,13 @@ class MeteredTaskSampler:
 
     def sample(self, system_prompt: str, problem: str) -> TaskSample:
         self._meter.charge("task")
+        timeout_s = self._meter.remaining_wall_time_s()
+        sample_with_timeout = getattr(self._sampler, "sample_with_timeout", None)
         try:
-            sample = self._sampler.sample(system_prompt, problem)
+            if callable(sample_with_timeout):
+                sample = sample_with_timeout(system_prompt, problem, timeout_s=timeout_s)
+            else:
+                sample = self._sampler.sample(system_prompt, problem)
         except Exception as exc:
             location = getattr(exc, "trajectory_location", None)
             if isinstance(location, str):

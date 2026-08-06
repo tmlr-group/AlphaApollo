@@ -17,6 +17,9 @@ alphaapollo:
       batch_size: 3                  # TextGrad paper/default prompt-optimization minibatch
       seed_preset: alphaapollo_solver # production AGENTS.md + SOUL.md scaffold
 
+      # Production task evaluation in this PR is single-turn, text-only, and
+      # no-tool. It uses AgentRuntime for auditability; multi-turn/tool-capable
+      # evaluation is explicit follow-up scope.
       endpoint:                      # task model (AgentRuntime target)
         base_url: http://127.0.0.1:10088/v1
         model: Qwen3.5-27B-local
