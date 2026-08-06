@@ -18,9 +18,17 @@ dependencies = ["numpy>=1.24", "pydantic>=2.7,<3"]
 # every capability that runs the CLI or its tests -- otherwise a clean install
 # tracebacks on `import yaml` before doing any work.
 api = ["openai>=1.0", "pyyaml>=6.0"]
-test = ["pytest>=7.0", "pyyaml>=6.0"]
-dev = ["openai>=1.0", "pytest>=7.0", "ruff>=0.11", "pyyaml>=6.0"]
-learning = ["torch>=2.1", "tensordict>=0.5"]
+test = ["pytest>=7.0", "pyyaml>=6.0", "omegaconf>=2.3", "requests>=2.31"]
+dev = [
+    "openai>=1.0",
+    "pytest>=7.0",
+    "ruff>=0.11",
+    "pyyaml>=6.0",
+    "omegaconf>=2.3",
+    "requests>=2.31",
+]
+learning = ["torch>=2.1", "tensordict>=0.5", "omegaconf>=2.3", "requests>=2.31"]
+environments = ["omegaconf>=2.3", "requests>=2.31"]
 
 [project.urls]
 Homepage = "https://github.com/tmlr-group/AlphaApollo"
