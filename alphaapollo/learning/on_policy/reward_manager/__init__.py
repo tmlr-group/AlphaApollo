@@ -19,16 +19,29 @@ These are NOT training algorithms (no advantage estimator / policy loss, no verl
 registry seam) — they are adjustments to the reward/score tensors that the fit loop
 applies before advantage computation:
 
-- ``penalty``  — invalid-action penalty on token_level_scores
+- ``episode`` — maps an episode outcome to the final valid response token
+- ``penalty`` — invalid-action penalty on token-level scores
 
 Future shaping ops (e.g. length normalization for the ``normalize_by_length`` flag)
 land here too. Algorithms live in ``../algorithms``.
 
-Do not confuse this package with ``alphaapollo.core.reward_manager`` (the external,
-verl-registered ``EpisodeRewardManager`` that *computes* ``rm_scores`` from rollouts).
-That one produces the raw reward signal; this one — an on-policy training concern —
-only *adjusts* that signal (e.g. the invalid-action penalty) inside the fit loop
-before advantage computation.
+Both raw episode reward attribution and on-policy shaping are Learning-owned. Public
+symbols are resolved lazily so either component can be tested in isolation.
 """
 
-from alphaapollo.learning.on_policy.reward_manager.penalty import apply_invalid_action_penalty
+from __future__ import annotations
+
+from importlib import import_module
+from typing import Any
+
+__all__ = ["EpisodeRewardManager", "apply_invalid_action_penalty"]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "EpisodeRewardManager":
+        module = import_module("alphaapollo.learning.on_policy.reward_manager.episode")
+        return module.EpisodeRewardManager
+    if name == "apply_invalid_action_penalty":
+        module = import_module("alphaapollo.learning.on_policy.reward_manager.penalty")
+        return module.apply_invalid_action_penalty
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -21,7 +21,8 @@ swap the trainer construction for AlphaApolloRayPPOTrainer and inject envs/traj_
 
 Design rules:
   - Adaptation 1: AlphaApolloTrainer -> AlphaApolloRayPPOTrainer (canonical trainer name)
-  - Adaptation 2: reuse parent fragments (add_*/init_resource_pool_mgr) - do NOT wholesale-copy verl run()
+  - Adaptation 2: reuse parent fragments (add_*/init_resource_pool_mgr); do not
+    wholesale-copy verl run()
   - RL main chain is pure episode rule reward, no model RM -> do NOT register RewardModel role;
     do NOT pass reward_fn (built inside trainer __init__)
   - verl rollout.n MUST be 1; GRPO grouping is in env.rollout.n
@@ -29,7 +30,8 @@ Design rules:
 
 from __future__ import annotations
 
-import ray
+from pathlib import Path
+
 from verl.trainer.main_ppo import TaskRunner, create_rl_dataset, create_rl_sampler
 
 
@@ -37,15 +39,10 @@ class AlphaApolloTaskRunner(TaskRunner):
     def run(self, config):
         from omegaconf import OmegaConf
         from verl.utils import hf_processor, hf_tokenizer
-        from verl.utils.fs import copy_to_local
         from verl.utils.dataset.rl_dataset import collate_fn
+        from verl.utils.fs import copy_to_local
 
         OmegaConf.resolve(config)
-
-        # Registers @register_adv_est("codapo") as an import side-effect.
-        # Must run BEFORE AlphaApolloRayPPOTrainer is instantiated/fit() resolves
-        # adv_estimator, so the "codapo" registry entry exists when needed.
-        import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
 
         # --- Reuse parent worker registration (actor/critic/ref — do not copy verl run() body) ---
         actor_rollout_cls, ray_worker_group_cls = self.add_actor_rollout_worker(config)
@@ -96,8 +93,8 @@ class AlphaApolloTaskRunner(TaskRunner):
         # Validate against a throwaway copy of the config with that AA-effective
         # batch size substituted in. The real config object passed to dataset /
         # trainer construction below is untouched, so training math is unchanged.
+        from verl.trainer.ppo.utils import need_critic, need_reference_policy
         from verl.utils.config import validate_config
-        from verl.trainer.ppo.utils import need_reference_policy, need_critic
 
         group_size = config.get("env", {}).get("rollout", {}).get("n", 1)
         validation_config = config
@@ -123,25 +120,56 @@ class AlphaApolloTaskRunner(TaskRunner):
         processor = hf_processor(local_path, trust_remote_code=trust, use_fast=True)
 
         # --- AlphaApollo injection: envs + traj_collector ---
-        from alphaapollo.core.environments import make_envs
-        from alphaapollo.core.generation.multi_turn_rollout import TrajectoryCollector
+        from alphaapollo.common.execution import ArtifactStore
+        from alphaapollo.common.generation import InferenceRecorder
+        from alphaapollo.learning.adapters import CORE_ROLLOUT_TENSOR_FIELDS
+        from alphaapollo.learning.environments import make_envs
         from alphaapollo.learning.on_policy.registry import trainer_class_for
+        from alphaapollo.learning.on_policy.rollout import TrajectoryCollector
+        from alphaapollo.schema import CapturePolicy, CapturePreset
 
         envs, val_envs = make_envs(config)
-        traj_collector = TrajectoryCollector(config=config, tokenizer=tokenizer, processor=processor)
+        capture_config = config.alphaapollo.get("capture", {})
+        recorder = None
+        if capture_config.get("enabled", True):
+            artifact_dir = Path(
+                str(capture_config.get("artifact_dir", "outputs/inference-captures"))
+            )
+            recorder = InferenceRecorder(
+                ArtifactStore(artifact_dir),
+                CapturePolicy(
+                    preset=CapturePreset.TRAINING,
+                    required_tensor_fields=CORE_ROLLOUT_TENSOR_FIELDS,
+                ),
+            )
+        traj_collector = TrajectoryCollector(
+            config=config,
+            tokenizer=tokenizer,
+            processor=processor,
+            recorder=recorder,
+        )
 
         # GRPO grouping is via env.rollout.n; verl rollout.n MUST be 1
-        assert config.actor_rollout_ref.rollout.n == 1, \
+        assert config.actor_rollout_ref.rollout.n == 1, (
             "GRPO 通过 env.rollout.n 实现，verl rollout.n 必须为 1"
+        )
 
         # --- datasets ---
         # Pass max_samples from config — parity with verl parent main_ppo.py:280-295.
         train_dataset = create_rl_dataset(
-            config.data.train_files, config.data, tokenizer, processor, is_train=True,
+            config.data.train_files,
+            config.data,
+            tokenizer,
+            processor,
+            is_train=True,
             max_samples=config.data.get("train_max_samples", -1),
         )
         val_dataset = create_rl_dataset(
-            config.data.val_files, config.data, tokenizer, processor, is_train=False,
+            config.data.val_files,
+            config.data,
+            tokenizer,
+            processor,
+            is_train=False,
             max_samples=config.data.get("val_max_samples", -1),
         )
         train_sampler = create_rl_sampler(config.data, train_dataset)

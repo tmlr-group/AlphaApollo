@@ -1,0 +1,104 @@
+name: Architecture foundation
+
+on:
+  push:
+    branches: [main, refactor/architecture-vnext]
+  pull_request:
+    branches: [main, refactor/architecture-vnext]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify pinned verl submodule
+        if: matrix.python-version == '3.10'
+        run: |
+          git submodule update --init --depth 1 third_party/verl
+          test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev]"
+      - run: ruff check alphaapollo tests
+      - run: ruff format --check alphaapollo tests
+      - run: python -m pytest -q
+      - run: python -m alphaapollo.schema.export
+      - run: python -m compileall -q alphaapollo tests
+
+  torch-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Initialize the pinned verl contract dependency
+        run: |
+          git submodule update --init --depth 1 third_party/verl
+          test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: python -m pip install --upgrade pip
+      - name: Install CPU torch and contract test dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install -e ".[test]" \
+            "ray>=2.10" \
+            "tensordict>=0.10,<=0.10.0" \
+            transformers \
+            "pillow>=10" \
+            packaging \
+            "omegaconf>=2.3"
+      - name: Exercise tensor capture and Learning runtime contracts
+        run: |
+          python -c "import torch; print(torch.__version__)"
+          PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" \
+            python -c "from verl.protocol import DataProto; print(DataProto.__name__)"
+          PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" python -m pytest -q \
+            tests/common/generation/test_capture.py \
+            tests/learning/test_dataproto_adapter.py \
+            tests/learning/test_real_verl_dataproto.py \
+            tests/learning/on_policy/test_runtime_contract.py
+
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: python -m pip install --upgrade build
+      - run: python -m build --wheel
+      - name: Verify packaged schemas
+        run: |
+          python -m pip install dist/*.whl
+          cd /tmp
+          python - <<'PY'
+          from importlib.resources import files
+
+          from alphaapollo.schema.export import MODELS
+
+          expected = {f"{name}.json" for name in MODELS}
+          packaged = {
+              item.name
+              for item in files("alphaapollo.schema").joinpath("json").iterdir()
+              if item.name.endswith(".json")
+          }
+          assert packaged == expected, (
+              f"packaged schema mismatch: missing={sorted(expected - packaged)}, "
+              f"unexpected={sorted(packaged - expected)}"
+          )
+          assert files("alphaapollo.learning.on_policy").joinpath(
+              "configs/ppo_trainer_sokoban.yaml"
+          ).is_file()
+          assert files("alphaapollo.learning.off_policy").joinpath(
+              "configs/sft_trainer_informal_math.yaml"
+          ).is_file()
+          PY

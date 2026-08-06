@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import ast
+import importlib
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
+_COMMON_ROOT = _PACKAGE_ROOT / "common"
+_SCHEMA_ROOT = _PACKAGE_ROOT / "schema"
+_PRODUCTS = ("reasoning", "learning", "evolving")
+_PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
+
+
+def _module_package(path: Path, package_root: Path) -> str:
+    relative = path.relative_to(package_root).with_suffix("")
+    parts = [package_root.name, *relative.parts]
+    if parts[-1] == "__init__":
+        parts.pop()
+    else:
+        parts.pop()
+    return ".".join(parts)
+
+
+def _imports(path: Path, *, package_root: Path = _PACKAGE_ROOT) -> list[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    names: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                package = _module_package(path, package_root).split(".")
+                keep = len(package) - (node.level - 1)
+                base_parts = package[:keep]
+                if node.module:
+                    base_parts.extend(node.module.split("."))
+                base = ".".join(base_parts)
+            else:
+                base = node.module or ""
+            if base:
+                names.append(base)
+                names.extend(f"{base}.{alias.name}" for alias in node.names if alias.name != "*")
+        elif isinstance(node, ast.Call):
+            function = node.func
+            is_dynamic_import = (
+                isinstance(function, ast.Name)
+                and function.id == "__import__"
+                or isinstance(function, ast.Attribute)
+                and function.attr == "import_module"
+            )
+            if (
+                is_dynamic_import
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                dynamic_name = node.args[0].value
+                if dynamic_name.startswith("."):
+                    package_name = None
+                    if len(node.args) > 1 and isinstance(node.args[1], ast.Constant):
+                        package_name = node.args[1].value
+                    for keyword in node.keywords:
+                        if keyword.arg == "package" and isinstance(keyword.value, ast.Constant):
+                            package_name = keyword.value.value
+                    if isinstance(package_name, str):
+                        dynamic_name = importlib.util.resolve_name(dynamic_name, package_name)
+                names.append(dynamic_name)
+    return names
+
+
+def _find_violations(root: Path, forbidden: set[str]) -> list[str]:
+    violations: list[str] = []
+    for path in root.rglob("*.py"):
+        for name in _imports(path):
+            if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden):
+                violations.append(f"{path.relative_to(_PACKAGE_ROOT)}: {name}")
+    return violations
+
+
+def test_target_packages_are_real_and_importable() -> None:
+    targets = (
+        "alphaapollo.reasoning",
+        "alphaapollo.learning",
+        "alphaapollo.evolving",
+        "alphaapollo.workflows",
+        "alphaapollo.common.execution.tools",
+        "alphaapollo.common.execution.sandbox",
+        "alphaapollo.common.execution.workspace",
+    )
+    for name in targets:
+        module = importlib.import_module(name)
+        assert Path(module.__file__).name == "__init__.py"
+
+
+def test_common_has_no_product_line_imports() -> None:
+    assert _find_violations(_COMMON_ROOT, _PRODUCT_PREFIXES) == []
+
+
+def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Path) -> None:
+    root = tmp_path / "alphaapollo"
+    source = root / "common" / "probe.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "\n".join(
+            [
+                "from alphaapollo import learning as le",
+                "from .. import evolving",
+                "from ..reasoning import verifier",
+                "import importlib",
+                'importlib.import_module("alphaapollo.learning.adapters")',
+                'importlib.import_module(".adapters", package="alphaapollo.learning")',
+                '__import__("alphaapollo.evolving.memory")',
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    imports = set(_imports(source, package_root=root))
+
+    assert "alphaapollo.learning" in imports
+    assert "alphaapollo.evolving" in imports
+    assert "alphaapollo.reasoning" in imports
+    assert "alphaapollo.reasoning.verifier" in imports
+    assert "alphaapollo.learning.adapters" in imports
+    assert "alphaapollo.evolving.memory" in imports
+
+
+def test_schema_has_no_common_product_or_runtime_imports() -> None:
+    forbidden = {
+        "alphaapollo.common",
+        *_PRODUCT_PREFIXES,
+        "alphaapollo.workflows",
+        "verl",
+        "torch",
+        "ray",
+        "vllm",
+        "sglang",
+    }
+    assert _find_violations(_SCHEMA_ROOT, forbidden) == []
+
+
+def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
+    for product in _PRODUCTS:
+        forbidden = {prefix for prefix in _PRODUCT_PREFIXES if prefix != f"alphaapollo.{product}"}
+        forbidden.add("alphaapollo.workflows")
+        assert _find_violations(_PACKAGE_ROOT / product, forbidden) == []
+
+
+def test_lower_layers_do_not_import_workflows() -> None:
+    for root in (_SCHEMA_ROOT, _COMMON_ROOT, *(_PACKAGE_ROOT / name for name in _PRODUCTS)):
+        assert _find_violations(root, {"alphaapollo.workflows"}) == []
+
+
+def test_common_imports_without_gpu_or_provider_packages() -> None:
+    script = """
+import sys
+for name in ('openai', 'torch', 'ray', 'verl', 'vllm', 'sglang'):
+    sys.modules[name] = None
+import alphaapollo.common
+import alphaapollo.common.environment
+import alphaapollo.common.execution
+import alphaapollo.common.generation
+import alphaapollo.common.trajectory
+import alphaapollo.schema
+print('OK')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "OK"

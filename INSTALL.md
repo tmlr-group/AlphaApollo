@@ -1,39 +1,31 @@
 # Installation
 
-AlphaApollo v3 depends on **verl**, which is vendored as a **pinned, read-only git
-submodule** at `third_party/verl` (verl 0.9.x). verl is intentionally **NOT** a PyPI
-dependency: a naive `pip install -e .` must never silently pull the unrelated public
-`verl` package (0.x) from PyPI, because that breaks behavioral parity and reintroduces
-exactly the fork-vs-submodule confusion this migration exists to eliminate.
-
-## Required install order
-
-The submodule must be installed editable **before** AlphaApollo:
+The clean foundation is CPU-installable on Python 3.10+. Its only mandatory
+non-stdlib dependency is Pydantic v2 for compatible serialized contracts.
 
 ```bash
-# 1. Clone with submodules (or initialize them after cloning)
-git clone --recurse-submodules <alphaapollo-repo-url>
-cd apollo-v3-dev
-# If you already cloned without --recurse-submodules:
-git submodule update --init --recursive
-
-# 2. Install the pinned verl submodule editable, WITHOUT its transitive deps.
-#    This makes `import verl` resolve to the pinned submodule, not PyPI.
-pip install -e third_party/verl --no-deps
-
-# 3. Install AlphaApollo (and its extras as needed).
-pip install -e .
-# e.g. with the vLLM rollout extra:
-# pip install -e ".[vllm]"
+python -m pip install -e .
 ```
 
-The verl-0.9 environment matrix (tensordict, vllm, transformers, ...) is recorded in
-`requirements-verl.txt` and the submodule SHA is recorded in `VERSIONS.md`.
+Install only the capability you are working on:
 
-## Why this order matters
+```bash
+python -m pip install -e ".[api]"   # OpenAI-compatible API transport
+python -m pip install -e ".[test]"  # Contract/Common test suite
+python -m pip install -e ".[dev]"   # API + tests + Ruff
+```
 
-Step 2 registers `verl` in the environment from the local submodule. Because
-AlphaApollo's `pyproject.toml` / `setup.py` declare **no** `verl` PyPI dependency,
-step 3 will not attempt to resolve `verl` from PyPI. If you skip step 2, `import verl`
-will fail loudly (ModuleNotFoundError) instead of silently importing a wrong, public
-verl release.
+The Learning runtime is tested against the repository's pinned verl submodule.
+Use Python 3.10 for the training environment and keep the submodule unchanged:
+
+```bash
+git submodule update --init third_party/verl
+test "$(git -C third_party/verl rev-parse HEAD)" = \
+  "74cebc50d424d91a0de967291cf070907c05a47b"
+python -m pip install -e ".[learning]"
+python -m pip install -e third_party/verl
+```
+
+GPU rollout engines such as vLLM or SGLang still follow verl's platform-specific
+installation guide. They remain optional and are imported only on the Learning
+runtime path.

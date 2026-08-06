@@ -13,27 +13,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Trainer factory: select the trainer class by ``algorithm.adv_estimator``.
+"""Trainer factory for algorithms that need fit-loop hooks.
 
 The base ``AlphaApolloRayPPOTrainer`` runs verl-native GRPO (and any estimator that
 needs no fit()-loop hooks). Algorithms that need loop hooks ship a trainer subclass in
 ``algorithms/<algo>/`` and register here. Adding a new algorithm = new subclass + one
 line below; the fit() loop and task_runner never change.
 
-The subclass import is lazy (inside the branch) so importing the estimator's package —
-and firing its ``@register_adv_est`` registration side-effect — only happens when that
-estimator is actually selected.
+Algorithm PRs add their own lazy route here. The shared fallback remains verl-native.
 """
 
 from __future__ import annotations
 
-from alphaapollo.learning.on_policy.trainer import AlphaApolloRayPPOTrainer
+from typing import Any
 
 
-def trainer_class_for(adv_estimator) -> type[AlphaApolloRayPPOTrainer]:
+def trainer_class_for(adv_estimator) -> type[Any]:
     """Return the trainer class for the given advantage estimator."""
-    name = str(adv_estimator)
-    if name == "codapo":
-        from alphaapollo.learning.on_policy.algorithms.codapo import CoDaPOTrainer
-        return CoDaPOTrainer
+    del adv_estimator
+    from alphaapollo.learning.on_policy.trainer import AlphaApolloRayPPOTrainer
+
     return AlphaApolloRayPPOTrainer

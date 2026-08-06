@@ -2,12 +2,11 @@
   "$defs": {
     "Budget": {
       "additionalProperties": false,
-      "description": "\u00a73.8 fixed compute budget B. Negative caps rejected (SCHEMA-04).\n\nCROSS-PLAN CONTRACT (consumed by 01-04 OQ-2): ``per_branch_caps`` is a flexible\n``dict`` able to express per-branch token caps AND a branch count, because the\nstandard B (\"8 branches x 4k tokens\") has no direct token/branch field. Do NOT\nover-constrain it to a scalar; do NOT add new top-level Budget fields (frozen).",
       "properties": {
         "max_dollars": {
           "anyOf": [
             {
-              "minimum": 0,
+              "minimum": 0.0,
               "type": "number"
             },
             {
@@ -20,7 +19,7 @@
         "max_gpu_s": {
           "anyOf": [
             {
-              "minimum": 0,
+              "minimum": 0.0,
               "type": "number"
             },
             {
@@ -46,7 +45,7 @@
         "max_wall_clock": {
           "anyOf": [
             {
-              "minimum": 0,
+              "minimum": 0.0,
               "type": "number"
             },
             {
@@ -66,7 +65,6 @@
       "type": "object"
     },
     "Domain": {
-      "description": "ProblemSpec domain tag (\u00a73.2: math/physics/bio/code/...).",
       "enum": [
         "math",
         "physics",
@@ -80,7 +78,6 @@
       "type": "string"
     },
     "VerifierComposition": {
-      "description": "VerifierGraphConfig composition mode (\u00a73.4 \u2014 AND/OR/weighted only, D-13).\n\nPhase 1 encodes ONLY the composition mode. Layer routing (which layer judges\nwhich problem) is deferred to Phase 2 (VERIFY-*) per D-13.",
       "enum": [
         "and",
         "or",
@@ -91,7 +88,6 @@
     },
     "VerifierGraphConfig": {
       "additionalProperties": false,
-      "description": "\u00a73.4 minimal verifier-graph config \u2014 composition mode ONLY (D-13).\n\nLayer routing (which layer judges which problem) is Phase 2 (VERIFY-*).\nPhase 1 leaves this minimally populated.",
       "properties": {
         "composition": {
           "$ref": "#/$defs/VerifierComposition",
@@ -110,7 +106,6 @@
     }
   },
   "additionalProperties": false,
-  "description": "\u00a73.2 problem definition.",
   "properties": {
     "allowed_tools": {
       "items": {

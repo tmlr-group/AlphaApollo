@@ -1,67 +1,41 @@
-"""alphaapollo.reasoning — the Phase-3 model seam + propose-evaluate-revise package.
+"""Reasoning-owned Solver, Verifier, and loop policy."""
 
-Public surface barrel (mirrors ``alphaapollo/verifiers/__init__.py``). This Wave-1
-plan (03-03) ships the model seam — the injectable ``SessionLLM`` client and the
-static ``ModelRouter`` — that keeps every loop/replay test GPU/vLLM-free and is
-the D-05 record/replay seam. Later plans extend this barrel:
-
-  - 03-04: the ``Orchestrator`` (lifecycle ``emit()`` dispatcher).
-  - 03-06: the ``ProposeEvaluateReviseLoop`` + the ``JudgeClient`` adapter
-    (which reuses this exact ``SessionLLM`` seam, D-17e).
-
-Import direction: this package imports stdlib + ``alphaapollo`` only. NO verl
-import (XCUT-02); ``openai``/vLLM is lazy-imported inside ``OpenAISessionLLM``
-(D-08) so importing this barrel never pulls a heavy GPU/inference dependency.
-
-NOTE for 03-04/03-06: keep ``__all__`` easy to append — add new names, do not
-import not-yet-existing modules here.
-"""
-
-from __future__ import annotations
-
-from alphaapollo.reasoning.loop import (
-    AimeBoxedStrategy,
-    AnswerExtractStrategy,
-    LoopError,
-    LoopResult,
-    ProposeEvaluateReviseLoop,
-    RoundRecord,
-    SessionLLMJudgeAdapter,
-    replay_session,
+from alphaapollo.reasoning.answers import extract_boxed_answer
+from alphaapollo.reasoning.loop import LoopContractError, LoopResult, SingleBranchLoop
+from alphaapollo.reasoning.protocols import Solver, Verifier, repair_feedback
+from alphaapollo.reasoning.rundir import RunDirLayout
+from alphaapollo.reasoning.session import (
+    ProblemSession,
+    SolveOutcome,
+    build_store,
+    score_answer,
 )
-from alphaapollo.reasoning.model_router import ModelRouter, ModelRouterError
-from alphaapollo.reasoning.orchestrator import (
-    STEP_EVENT_ORDER,
-    Orchestrator,
-    OrchestratorError,
+from alphaapollo.reasoning.solver import GenerationSolver
+from alphaapollo.reasoning.telemetry import (
+    GenerationTelemetry,
+    InMemoryTelemetrySink,
+    TelemetrySink,
+    to_cost_delta,
 )
-from alphaapollo.reasoning.session_llm import (
-    OpenAISessionLLM,
-    RecordedSessionLLM,
-    SessionLLM,
-    SessionLLMError,
-)
+from alphaapollo.reasoning.workflow import ReasoningWorkflow
 
 __all__ = [
-    # model seam (SessionLLM)
-    "SessionLLM",
-    "OpenAISessionLLM",
-    "RecordedSessionLLM",
-    "SessionLLMError",
-    # routing seam (ModelRouter)
-    "ModelRouter",
-    "ModelRouterError",
-    # lifecycle dispatcher (Orchestrator)
-    "Orchestrator",
-    "OrchestratorError",
-    "STEP_EVENT_ORDER",
-    # propose-evaluate-revise loop (ProposeEvaluateReviseLoop)
-    "ProposeEvaluateReviseLoop",
-    "replay_session",
-    "LoopError",
+    "GenerationSolver",
+    "GenerationTelemetry",
+    "InMemoryTelemetrySink",
+    "LoopContractError",
     "LoopResult",
-    "RoundRecord",
-    "AnswerExtractStrategy",
-    "AimeBoxedStrategy",
-    "SessionLLMJudgeAdapter",
+    "ProblemSession",
+    "ReasoningWorkflow",
+    "RunDirLayout",
+    "SingleBranchLoop",
+    "SolveOutcome",
+    "Solver",
+    "TelemetrySink",
+    "Verifier",
+    "build_store",
+    "extract_boxed_answer",
+    "repair_feedback",
+    "score_answer",
+    "to_cost_delta",
 ]
