@@ -130,9 +130,7 @@ class Lean4Config:
             or not isinstance(self.solver_max_tokens, int)
             or self.solver_max_tokens < 1
         ):
-            raise WorkflowConfigError(
-                "verifier.lean4.solver_max_tokens must be a positive integer"
-            )
+            raise WorkflowConfigError("verifier.lean4.solver_max_tokens must be a positive integer")
 
 
 @dataclass(frozen=True, slots=True)
