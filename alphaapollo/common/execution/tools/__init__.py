@@ -2,11 +2,15 @@
 
 from alphaapollo.common.execution.tools.bash import BashTool
 from alphaapollo.common.execution.tools.catalog import ToolCatalog
+from alphaapollo.common.execution.tools.edit import EditTool
+from alphaapollo.common.execution.tools.find import FindTool
+from alphaapollo.common.execution.tools.grep import GrepTool
 from alphaapollo.common.execution.tools.ingress import (
     ToolNormalizationResult,
     normalize,
     normalize_tool_input,
 )
+from alphaapollo.common.execution.tools.ls import LsTool
 from alphaapollo.common.execution.tools.policy import ExecutionPolicy
 from alphaapollo.common.execution.tools.preflight import (
     ToolPreflightResult,
@@ -18,6 +22,7 @@ from alphaapollo.common.execution.tools.python import (
     build_python_command,
     wrap_v2_python_code,
 )
+from alphaapollo.common.execution.tools.read import ReadTool
 from alphaapollo.common.execution.tools.specs import (
     INTERNAL_PYTHON_TOOL_ID,
     PI_SOURCE,
@@ -33,6 +38,7 @@ from alphaapollo.common.execution.tools.tool_response import (
     format_tool_response_payload,
     tool_response_payload,
 )
+from alphaapollo.common.execution.tools.write import WriteTool
 
 __all__ = [
     "INTERNAL_PYTHON_TOOL_ID",
@@ -41,8 +47,13 @@ __all__ = [
     "PUBLIC_TOOL_IDS",
     "ExecutionPolicy",
     "BashTool",
+    "EditTool",
+    "FindTool",
+    "GrepTool",
+    "LsTool",
     "PythonCompatibilityTool",
     "PythonTool",
+    "ReadTool",
     "ToolCatalog",
     "ToolNormalizationResult",
     "ToolPreflightResult",
@@ -58,4 +69,5 @@ __all__ = [
     "build_python_command",
     "tool_response_payload",
     "wrap_v2_python_code",
+    "WriteTool",
 ]

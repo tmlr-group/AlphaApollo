@@ -72,13 +72,8 @@ jobs:
       - name: Install CPU torch and contract test dependencies
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install -e ".[test]" \
-            "ray>=2.10" \
-            "tensordict>=0.10,<=0.10.0" \
-            transformers \
-            packaging \
-            "omegaconf>=2.3"
-      - name: Exercise tensor capture and DataProto restore contracts
+          python -m pip install -e ".[learning,test]" packaging
+      - name: Exercise tensor capture and Learning runtime contracts
         run: |
           python -c "import torch; print(torch.__version__)"
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" \
@@ -86,7 +81,8 @@ jobs:
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" python -m pytest -q \
             tests/common/generation/test_capture.py \
             tests/learning/test_dataproto_adapter.py \
-            tests/learning/test_real_verl_dataproto.py
+            tests/learning/test_real_verl_dataproto.py \
+            tests/learning/on_policy/test_runtime_contract.py
 
   wheel:
     runs-on: ubuntu-latest
@@ -116,4 +112,10 @@ jobs:
               f"packaged schema mismatch: missing={sorted(expected - packaged)}, "
               f"unexpected={sorted(packaged - expected)}"
           )
+          assert files("alphaapollo.learning.on_policy").joinpath(
+              "configs/ppo_trainer_sokoban.yaml"
+          ).is_file()
+          assert files("alphaapollo.learning.off_policy").joinpath(
+              "configs/sft_trainer_informal_math.yaml"
+          ).is_file()
           PY
