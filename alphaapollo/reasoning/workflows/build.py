@@ -130,6 +130,8 @@ def build_vanilla_workflow(
     verifier_has_tools = condition == "python_code" and bool(config.tools.verifier)
     solver_schemas = _tool_schemas(config, "solver", solver_has_tools)
     verifier_schemas = _tool_schemas(config, "verifier", verifier_has_tools)
+    solver_tool_ids = config.tools.runtime_tools("solver") if solver_has_tools else ()
+    verifier_tool_ids = config.tools.runtime_tools("verifier") if verifier_has_tools else ()
 
     solver_backend = solver_backend or _backend_for(config.solver, _DEFAULT_FAKE_SOLVER)
     verifier_backend = verifier_backend or _backend_for(config.verifier, _DEFAULT_FAKE_VERIFIER)
@@ -149,6 +151,7 @@ def build_vanilla_workflow(
         backend_is_fake=config.solver.backend == "fake",
         seed=seed,
         tool_schemas=solver_schemas,
+        allowed_tool_ids=solver_tool_ids,
     )
     verifier_runtime = _runtime(
         verifier_backend,
@@ -165,6 +168,7 @@ def build_vanilla_workflow(
         backend_is_fake=config.verifier.backend == "fake",
         seed=seed,
         tool_schemas=verifier_schemas,
+        allowed_tool_ids=verifier_tool_ids,
     )
 
     solver_system = config.solver.system_prompt or (
@@ -322,6 +326,7 @@ def _runtime(
     backend_is_fake: bool,
     seed: int | None,
     tool_schemas: tuple[dict[str, object], ...] = (),
+    allowed_tool_ids: tuple[str, ...] = (),
 ) -> AgentRuntime:
     if not has_tools:
 
@@ -347,12 +352,21 @@ def _runtime(
 
         def env_factory(round_index: int = 0):
             context = ExecutionContext(session_id=session_id, actor=actor, timeout_s=timeout_s)
-            return PythonToolEnvironment(executor_factory(), context, max_tool_calls=max_tool_calls)
+            return PythonToolEnvironment(
+                executor_factory(),
+                context,
+                max_tool_calls=max_tool_calls,
+                allowed_tool_ids=allowed_tool_ids,
+            )
     else:
         # Real backend: the production Tool stack through an isolated sandbox.
         def env_factory(round_index: int = 0):
             gateway = ToolGateway(runtime=ExecutionRuntime())
-            bridge = GatewayToolBridge(gateway, max_tool_calls=max_tool_calls)
+            bridge = GatewayToolBridge(
+                gateway,
+                max_tool_calls=max_tool_calls,
+                allowed_tool_ids=allowed_tool_ids,
+            )
             return _production_env(
                 bridge,
                 store=store,

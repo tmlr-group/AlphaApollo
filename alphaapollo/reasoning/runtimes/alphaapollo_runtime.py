@@ -207,11 +207,10 @@ def _feedback_messages(
     ``tool`` message keyed by the provider's own ``tool_call_id``, so the model
     sees the answer to *that* call rather than an unattributed user turn.
 
-    A call that was refused before execution (malformed JSON, several calls in
-    one turn, a policy denial) deliberately does **not** echo ``tool_calls``: a
-    declared call with no matching ``tool`` message is an invalid transcript, and
-    some servers reject it. Those turns fall back to the plain-text feedback path,
-    which is also the path v2 ``<python_code>`` keeps using.
+    A normalized structured call that is rejected before execution (for example,
+    by policy) still has its provider call id, so it is echoed with a matching
+    ``tool`` error message. Parse failures without a usable call id fall back to
+    plain-text feedback, which is also the path v2 ``<python_code>`` keeps using.
     """
     executed = metadata.get(ENV_META_TOOL_REQUEST)
     call_id = executed.get("call_id") if isinstance(executed, Mapping) else None

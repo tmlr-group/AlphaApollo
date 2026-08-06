@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.execution.tools import PUBLIC_TOOL_IDS
+from alphaapollo.common.execution.tools import INTERNAL_PYTHON_TOOL_ID, PUBLIC_TOOL_IDS
 from alphaapollo.common.generation import GenerationRequest, GenerationResponse
 from alphaapollo.reasoning.session import build_store
 from alphaapollo.reasoning.workflows import (
@@ -88,6 +88,13 @@ def test_public_tools_come_back_in_catalog_order() -> None:
     assert tools.public_tools("solver") == tuple(
         tool_id for tool_id in PUBLIC_TOOL_IDS if tool_id in {"ls", "bash", "read"}
     )
+
+
+def test_runtime_tools_map_the_compatibility_grant_to_its_internal_id() -> None:
+    tools = ToolConfig(solver=("read", "python_code", "bash"), verifier=("ls",))
+
+    assert tools.runtime_tools("solver") == (INTERNAL_PYTHON_TOOL_ID, "read", "bash")
+    assert tools.runtime_tools("verifier") == ("ls",)
 
 
 def test_an_unknown_tool_name_is_still_refused() -> None:

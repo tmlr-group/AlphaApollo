@@ -35,7 +35,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.tools import PUBLIC_TOOL_IDS
+from alphaapollo.common.execution.tools import INTERNAL_PYTHON_TOOL_ID, PUBLIC_TOOL_IDS
 
 __all__ = [
     "CONFIG_VERSION",
@@ -133,6 +133,16 @@ class ToolConfig:
         """Return the public tool ids granted to ``role``, in catalog order."""
         granted = set(self.solver if role == "solver" else self.verifier)
         return tuple(tool_id for tool_id in PUBLIC_TOOL_IDS if tool_id in granted)
+
+    def runtime_tools(self, role: str) -> tuple[str, ...]:
+        """Return the canonical execution ids granted to ``role``.
+
+        ``python_code`` is a config-level compatibility name; ingress normalizes it
+        to the internal ``python`` tool id before authorization.
+        """
+        granted = self.solver if role == "solver" else self.verifier
+        internal = (INTERNAL_PYTHON_TOOL_ID,) if "python_code" in granted else ()
+        return internal + self.public_tools(role)
 
 
 @dataclass(frozen=True, slots=True)

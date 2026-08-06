@@ -89,10 +89,15 @@ def _runtime(
     *,
     actor: str,
     tools: tuple[dict[str, Any], ...],
+    allowed_tool_ids: tuple[str, ...],
 ) -> AlphaApolloAgentRuntime:
     def env_factory(round_index: int = 0) -> AgentRuntimeEnvironmentAdapter:
         gateway = ToolGateway(runtime=ExecutionRuntime())
-        bridge = GatewayToolBridge(gateway, max_tool_calls=args.max_tool_calls)
+        bridge = GatewayToolBridge(
+            gateway,
+            max_tool_calls=args.max_tool_calls,
+            allowed_tool_ids=allowed_tool_ids,
+        )
         env = AgentEnvironment(
             tool_bridge=bridge,
             event_sink=TrajectoryEnvironmentEventSink(store),
@@ -200,7 +205,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.tag_regression:
             for actor in ("solver", "verifier"):
-                runtime = _runtime(backend, args, store, actor=actor, tools=())
+                runtime = _runtime(
+                    backend,
+                    args,
+                    store,
+                    actor=actor,
+                    tools=(),
+                    allowed_tool_ids=("python",),
+                )
                 result = runtime.run(
                     AgentTask(
                         system=_TAG_SYSTEM,
@@ -210,10 +222,18 @@ def main(argv: list[str] | None = None) -> int:
                 _report(f"v2 <python_code> regression: {actor}", result, schemas=())
         else:
             schemas = (get_tool_spec("bash").to_openai_tool(),)
-            runtime = _runtime(backend, args, store, actor="solver", tools=schemas)
+            runtime = _runtime(
+                backend,
+                args,
+                store,
+                actor="solver",
+                tools=schemas,
+                allowed_tool_ids=("bash",),
+            )
             result = runtime.run(AgentTask(system=_SOLVER_SYSTEM, prompt=args.prompt))
             _report("structured bash call", result, schemas=schemas)
             if result.tool_calls == 0:
+                consumed = False
                 print(
                     "\nNOTE: the model answered without calling a tool. "
                     "Re-run or adjust --prompt; this is a model-behavior result, "

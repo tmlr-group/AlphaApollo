@@ -34,6 +34,7 @@ change to the runtime or the workflow.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from alphaapollo.common.environment.base import Env, EnvStepOutput
@@ -87,19 +88,29 @@ class PythonToolEnvironment(Env[str, str]):
         context: ExecutionContext,
         *,
         max_tool_calls: int = 4,
+        allowed_tool_ids: Iterable[str] | None = None,
     ) -> None:
         if max_tool_calls < 1:
             raise ValueError("max_tool_calls must be at least one")
         self._executor = executor
         self._context = context
         self._max_tool_calls = int(max_tool_calls)
+        if isinstance(allowed_tool_ids, (str, bytes)):
+            raise TypeError("allowed_tool_ids must be an iterable of tool ids")
+        if allowed_tool_ids is None:
+            self._allowed_tool_ids: frozenset[str] | None = None
+        else:
+            tool_ids = frozenset(allowed_tool_ids)
+            if any(not isinstance(tool_id, str) or not tool_id.strip() for tool_id in tool_ids):
+                raise ValueError("allowed_tool_ids must contain only non-empty strings")
+            self._allowed_tool_ids = tool_ids
         self._tool_calls = 0
 
     def init(self, *args: Any, **kwargs: Any) -> tuple[str, dict[str, Any]]:
         self._tool_calls = 0
         return "", {}
 
-    def step(self, action: str) -> EnvStepOutput:
+    def step(self, action: Any) -> EnvStepOutput:
         parsed = normalize(action)
         if parsed is None:
             # No tool call in this turn -- the action is the final answer.
@@ -142,6 +153,19 @@ class PythonToolEnvironment(Env[str, str]):
                 "reward": 0.0,
                 "done": False,
                 "metadata": metadata,
+            }
+
+        if self._allowed_tool_ids is not None and parsed.tool_id not in self._allowed_tool_ids:
+            note = f"tool {parsed.tool_id!r} is not granted to this role"
+            return {
+                "observations": format_tool_response(f"tool call rejected at policy: {note}")
+                + suffix,
+                "reward": 0.0,
+                "done": False,
+                "metadata": {
+                    ENV_META_TOOL_REQUEST: _request_to_json(parsed),
+                    ENV_META_TOOL_ERROR: note,
+                },
             }
 
         response = self._executor.execute(parsed, self._context)
