@@ -37,7 +37,9 @@ from typing import Any
 
 __all__ = [
     "CONFIG_VERSION",
+    "DEFAULT_TEMPLATE_ANGLES",
     "EvaluationConfig",
+    "PLAN_MODES",
     "RoleConfig",
     "ToolConfig",
     "WorkflowConfig",
@@ -52,6 +54,21 @@ CONFIG_VERSION = 1
 _KINDS = frozenset({"vanilla"})
 _BACKENDS = frozenset({"fake", "openai_compatible"})
 _CONDITIONS = frozenset({"no_tool", "python_code"})
+
+# Plan modes (#160): the model proposes content, code owns structure. "vanilla" is
+# the unchanged single propose->verify->revise run; "template" is a code-fixed
+# N-branch + one-synthesis topology; "consensus" is N independent vanilla runs
+# combined by a deterministic majority vote (no LLM judge).
+PLAN_MODES = frozenset({"vanilla", "template", "consensus"})
+_MAX_CONSENSUS_N = 32
+
+# Generic default branch angles for template mode. Code fixes the topology; these
+# only specialize each branch's problem text.
+DEFAULT_TEMPLATE_ANGLES = (
+    "direct computation",
+    "algebraic manipulation",
+    "verification by estimation",
+)
 
 
 class WorkflowConfigError(ValueError):
@@ -155,6 +172,9 @@ class WorkflowConfig:
     kind: str = "vanilla"
     max_rounds: int = 2
     output_dir: str = "runs/vanilla"
+    plan_mode: str = "vanilla"
+    consensus_n: int = 5
+    template_angles: tuple[str, ...] = DEFAULT_TEMPLATE_ANGLES
     solver: RoleConfig = field(default_factory=RoleConfig)
     verifier: RoleConfig = field(default_factory=RoleConfig)
     tools: ToolConfig = field(default_factory=ToolConfig)
@@ -171,6 +191,40 @@ class WorkflowConfig:
             )
         if self.max_rounds < 1:
             raise WorkflowConfigError("max_rounds must be at least one")
+        if not isinstance(self.plan_mode, str) or self.plan_mode not in PLAN_MODES:
+            raise WorkflowConfigError(
+                f"unknown plan_mode {self.plan_mode!r}; expected one of {sorted(PLAN_MODES)}"
+            )
+        # Type-check before comparing: a float or bool passes the range test and then
+        # detonates at ``range(consensus_n)`` inside the runner -- i.e. after a batch
+        # has already started. Config time is the only honest place to fail.
+        if isinstance(self.consensus_n, bool) or not isinstance(self.consensus_n, int):
+            raise WorkflowConfigError(
+                f"consensus_n must be an int, got {type(self.consensus_n).__name__}"
+            )
+        if not 1 <= self.consensus_n <= _MAX_CONSENSUS_N:
+            raise WorkflowConfigError(
+                f"consensus_n must be between 1 and {_MAX_CONSENSUS_N}, got {self.consensus_n}"
+            )
+        # template_angles decides the branch count, so a Mapping must not slip through
+        # and silently set it from the key count; a non-iterable must not escape as a
+        # raw TypeError past the caller's WorkflowConfigError guard.
+        if not isinstance(self.template_angles, (list, tuple)):
+            raise WorkflowConfigError(
+                "template_angles must be a list of non-empty strings, got "
+                f"{type(self.template_angles).__name__}"
+            )
+        if not self.template_angles or not all(
+            isinstance(angle, str) and angle.strip() for angle in self.template_angles
+        ):
+            raise WorkflowConfigError(
+                "template_angles must be a non-empty list of non-empty strings"
+            )
+        if len(self.template_angles) > _MAX_CONSENSUS_N:
+            raise WorkflowConfigError(
+                f"template_angles must not exceed {_MAX_CONSENSUS_N} branches, "
+                f"got {len(self.template_angles)}"
+            )
         # Fail loud on the one footgun the honesty rule can't catch: a python_code
         # condition that grants no tools to any role runs a byte-identical experiment
         # to no_tool and reports an honest-looking delta of exactly zero.
@@ -205,6 +259,8 @@ def parse_config(raw: Mapping[str, Any]) -> WorkflowConfig:
     """Build a validated ``WorkflowConfig`` from a plain mapping, fail-loud."""
 
     top = dict(raw)
+    if "template_angles" in top:
+        top["template_angles"] = _as_tuple(top["template_angles"])
     solver = _role(top.pop("solver", {}), "solver")
     verifier = _role(top.pop("verifier", {}), "verifier")
     tools = _tools(top.pop("tools", {}))
@@ -289,6 +345,19 @@ def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
         data[role].pop("base_url", None)
     data["evaluation"].pop("concurrency", None)
     data["evaluation"].pop("limit", None)
+    # Plan-mode keys enter the digest only when they change the experiment. A default
+    # ("vanilla") run must keep the exact pre-#160 digest so existing completed runs
+    # still resume; likewise template ignores consensus_n and consensus ignores
+    # template_angles, so an irrelevant knob never invalidates a cache.
+    plan_mode = data.get("plan_mode", "vanilla")
+    if plan_mode == "vanilla":
+        data.pop("plan_mode", None)
+        data.pop("consensus_n", None)
+        data.pop("template_angles", None)
+    elif plan_mode == "template":
+        data.pop("consensus_n", None)
+    elif plan_mode == "consensus":
+        data.pop("template_angles", None)
     return data
 
 
