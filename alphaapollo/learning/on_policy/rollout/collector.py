@@ -40,6 +40,29 @@ from alphaapollo.learning.on_policy.rollout.utils import (
 )
 
 
+def _attach_action_validity_signals(batch, infos, batch_size: int) -> None:
+    """Preserve split validity signals while keeping the legacy combined flag."""
+
+    if len(infos) != batch_size:
+        raise ValueError(f"Expected {batch_size} environment infos, received {len(infos)}")
+
+    detail_keys = ("is_response_format_valid", "is_env_action_valid")
+    for key in detail_keys:
+        if all(key in info for info in infos):
+            batch.non_tensor_batch[key] = np.asarray([info[key] for info in infos], dtype=bool)
+
+    if all("is_action_valid" in info for info in infos):
+        combined = np.asarray([info["is_action_valid"] for info in infos], dtype=bool)
+    elif all(key in batch.non_tensor_batch for key in detail_keys):
+        combined = np.logical_and(
+            batch.non_tensor_batch["is_response_format_valid"],
+            batch.non_tensor_batch["is_env_action_valid"],
+        )
+    else:
+        combined = np.ones(batch_size, dtype=bool)
+    batch.non_tensor_batch["is_action_valid"] = combined
+
+
 # ============================================================================
 # TokenOutput -> DataProto 组装（E 核心，已实现，非 TODO）
 # 约定（verl 文本）：prompt 左填充、response 右填充；position_ids 由 attention_mask 推。
@@ -462,6 +485,12 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             DataProto: Collected and organized trajectory data
         """
         batch_size = len(total_batch_list)
+        trajectory_success = np.asarray(success["success_rate"]).reshape(-1)
+        if len(trajectory_success) != batch_size:
+            raise ValueError(
+                "Per-trajectory success count does not match rollout batch size: "
+                f"{len(trajectory_success)} != {batch_size}"
+            )
 
         success_rate = {}
         for key, value in success.items():
@@ -507,6 +536,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
 
                     # tool_callings
                     data["tool_callings"] = tool_callings[bs]
+                    # Preserve the terminal task outcome for this trajectory.
+                    # ``success_rate`` below remains the batch aggregate for logging.
+                    data["is_success_terminal"] = trajectory_success[bs]
                     # success_rate
                     for key, value in success_rate.items():
                         data[key] = value
@@ -614,12 +646,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                 # dones is numpy, delete a dimension
                 dones = dones.squeeze(1)
 
-            if "is_action_valid" in infos[0]:
-                batch.non_tensor_batch["is_action_valid"] = np.array(
-                    [info["is_action_valid"] for info in infos], dtype=bool
-                )
-            else:
-                batch.non_tensor_batch["is_action_valid"] = np.ones(batch_size, dtype=bool)
+            _attach_action_validity_signals(batch, infos, batch_size)
 
             tool_calling_values = []
             for info in infos:

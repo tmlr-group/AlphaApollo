@@ -167,3 +167,72 @@ def test_sokoban_config_resolves_against_pinned_verl() -> None:
     assert result.returncode == 0, combined[:4000]
     assert "env_name: sokoban" in combined
     assert "inference-captures" in combined
+
+
+def test_split_validity_signals_survive_rollout_collection() -> None:
+    batch = SimpleNamespace(non_tensor_batch={})
+    infos = [
+        {
+            "is_action_valid": 0,
+            "is_response_format_valid": 0,
+            "is_env_action_valid": 1,
+        },
+        {
+            "is_action_valid": 0,
+            "is_response_format_valid": 1,
+            "is_env_action_valid": 0,
+        },
+    ]
+
+    collector_module._attach_action_validity_signals(batch, infos, batch_size=2)
+
+    np.testing.assert_array_equal(batch.non_tensor_batch["is_action_valid"], [0, 0])
+    np.testing.assert_array_equal(batch.non_tensor_batch["is_response_format_valid"], [0, 1])
+    np.testing.assert_array_equal(batch.non_tensor_batch["is_env_action_valid"], [1, 0])
+
+
+def test_legacy_environment_keeps_combined_validity_default() -> None:
+    batch = SimpleNamespace(non_tensor_batch={})
+
+    collector_module._attach_action_validity_signals(batch, [{}, {}], batch_size=2)
+
+    np.testing.assert_array_equal(batch.non_tensor_batch["is_action_valid"], [1, 1])
+    assert "is_response_format_valid" not in batch.non_tensor_batch
+    assert "is_env_action_valid" not in batch.non_tensor_batch
+
+
+def _rollout_row(traj_uid: str) -> dict:
+    return {
+        "active_masks": True,
+        "traj_uid": traj_uid,
+        "prompts": torch.tensor([1, 2], dtype=torch.long),
+        "attention_mask": torch.tensor([1, 1, 1], dtype=torch.long),
+        "rm_scores": torch.zeros(1),
+    }
+
+
+def test_gather_preserves_per_trajectory_success_separately_from_batch_rate() -> None:
+    collector = object.__new__(TrajectoryCollector)
+    collector.config = {"alphaapollo": {"normalize_by_length": False}}
+    trajectories = [
+        [_rollout_row("success"), _rollout_row("success")],
+        [_rollout_row("failure")],
+    ]
+
+    output = collector.gather_rollout_data(
+        total_batch_list=trajectories,
+        episode_rewards=np.array([1.0, 0.7]),
+        episode_lengths=np.array([2.0, 1.0]),
+        success={"success_rate": np.array([1.0, 0.0])},
+        traj_uid=np.array(["success", "failure"], dtype=object),
+        tool_callings=np.zeros(2),
+    )
+
+    np.testing.assert_array_equal(
+        output.non_tensor_batch["is_success_terminal"],
+        [1.0, 1.0, 0.0],
+    )
+    np.testing.assert_array_equal(
+        output.non_tensor_batch["success_rate"],
+        [0.5, 0.5, 0.5],
+    )
