@@ -58,6 +58,7 @@ def test_parse_lean4_verifier_config() -> None:
                     "workdir": "/formal",
                     "timeout_s": 12,
                     "proof_placeholder": "__PROOF__",
+                    "solver_max_tokens": 256_000,
                 },
             },
         }
@@ -65,6 +66,7 @@ def test_parse_lean4_verifier_config() -> None:
     assert config.verifier.kind == "lean4"
     assert config.verifier.lean4.command == ("lake", "env", "lean")
     assert config.verifier.lean4.proof_placeholder == "__PROOF__"
+    assert config.verifier.lean4.solver_max_tokens == 256_000
 
 
 def test_unknown_verifier_kind_rejected() -> None:
@@ -78,6 +80,19 @@ def test_invalid_lean4_timeout_rejected() -> None:
             {
                 **_MINIMAL,
                 "verifier": {"kind": "lean4", "lean4": {"timeout_s": 0}},
+            }
+        )
+
+
+def test_invalid_lean4_solver_max_tokens_rejected() -> None:
+    with pytest.raises(WorkflowConfigError, match="lean4.solver_max_tokens"):
+        parse_config(
+            {
+                **_MINIMAL,
+                "verifier": {
+                    "kind": "lean4",
+                    "lean4": {"solver_max_tokens": 0},
+                },
             }
         )
 

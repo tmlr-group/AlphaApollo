@@ -18,11 +18,15 @@ verifier:
     workdir: /workspace
     timeout_s: 300
     proof_placeholder: "{{proof}}"
+    solver_max_tokens: 256000
 ```
 
-The image, compiler command, working directory, timeout, and placeholder are
-operator-owned configuration. Candidate text is base64-encoded before it enters a
-fixed shell command; the container runs without network or host mounts.
+The image, compiler command, working directory, timeout, placeholder, and formal
+solver output budget are operator-owned configuration. Lean4 mode defaults to a
+256,000-token completion budget so long formal proofs are not truncated at the
+boxed-answer default; `llm_as_judge` continues to use `solver.max_tokens` unchanged.
+Candidate text is base64-encoded before it enters a fixed shell command; the
+container runs without network or host mounts.
 
 ## Formal-dataset seam
 
@@ -41,7 +45,9 @@ compilation. A dataset with a different representation can inject another
 The verifier rejects `sorry`, `admit`, `axiom`, `opaque`, `unsafe`, direct
 `sorryAx`, and attempts to disable warning-as-error. Compiler stdout/stderr, source
 hashes, exit status, checker identity, and the complete candidate fingerprint are
-stored in the deterministic witness.
+stored in the deterministic witness. The Lean4 witness explicitly records
+`producer=execution_sandbox/lean4_kernel`; its artifact producer and provenance are
+the fixed deterministic Lean4 kernel checker, never the model.
 
 The model and formal-math dataset experiment are intentionally not selected here;
 their adapter/config can be added once the dataset contract is available.

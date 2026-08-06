@@ -103,6 +103,9 @@ class Lean4Config:
     workdir: str = "/workspace"
     timeout_s: float = 300.0
     proof_placeholder: str = "{{proof}}"
+    # Formal proofs can be much longer than boxed-answer completions. Keep a
+    # small amount of headroom inside Qwen3.5's 262,144-token context window.
+    solver_max_tokens: int = 256_000
 
     def __post_init__(self) -> None:
         if not isinstance(self.image, str) or not self.image.strip():
@@ -122,6 +125,14 @@ class Lean4Config:
             raise WorkflowConfigError("verifier.lean4.timeout_s must be a finite positive number")
         if not isinstance(self.proof_placeholder, str) or not self.proof_placeholder:
             raise WorkflowConfigError("verifier.lean4.proof_placeholder must be non-empty")
+        if (
+            isinstance(self.solver_max_tokens, bool)
+            or not isinstance(self.solver_max_tokens, int)
+            or self.solver_max_tokens < 1
+        ):
+            raise WorkflowConfigError(
+                "verifier.lean4.solver_max_tokens must be a positive integer"
+            )
 
 
 @dataclass(frozen=True, slots=True)

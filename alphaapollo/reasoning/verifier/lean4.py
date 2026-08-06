@@ -195,6 +195,7 @@ class Lean4Verifier:
             else diagnostics or f"Lean4 exited with code {record.exit_code}"
         )
         log = [
+            "producer=execution_sandbox/lean4_kernel",
             f"source_sha256={_sha256(built.source)}",
             f"template_sha256={built.template_sha256}",
             f"proof_sha256={built.proof_sha256}",
@@ -212,6 +213,10 @@ class Lean4Verifier:
             false_positive_risk=0.0,
             details={
                 "checker": "lean4",
+                "producer": {
+                    "kind": "execution_sandbox",
+                    "kernel": "lean4",
+                },
                 "exit_code": record.exit_code,
                 "source_sha256": _sha256(built.source),
                 "template_sha256": built.template_sha256,

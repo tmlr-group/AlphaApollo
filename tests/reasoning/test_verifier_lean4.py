@@ -6,6 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.common.generation.types import (
+    GenerationCandidate,
+    GenerationRequest,
+    GenerationResponse,
+)
 from alphaapollo.reasoning.session import build_store
 from alphaapollo.reasoning.verifier import (
     Lean4Verifier,
@@ -81,6 +86,16 @@ class ScriptedLean4Runner:
             stderr=self.stderr,
             sandbox={"kind": "lean", "network": False},
         )
+
+
+class RecordingGenerationBackend:
+    def __init__(self, content: str) -> None:
+        self.content = content
+        self.requests: list[GenerationRequest] = []
+
+    def generate(self, request: GenerationRequest) -> GenerationResponse:
+        self.requests.append(request)
+        return GenerationResponse(candidates=(GenerationCandidate(content=self.content),))
 
 
 def _submission(proof: str = "by decide") -> CandidateSubmission:
@@ -177,8 +192,17 @@ def test_lean4_pass_certifies_and_persists_candidate_bound_witness() -> None:
     witness = report.results[0].witness
     assert witness is not None
     document = verifier.checker.recorder.read(witness, submission=candidate)
+    assert document["producer_kind"] == "deterministic_checker"
     assert document["details"]["checker"] == "lean4"
+    assert document["details"]["producer"] == {
+        "kind": "execution_sandbox",
+        "kernel": "lean4",
+    }
+    assert document["recompute_log"][0] == "producer=execution_sandbox/lean4_kernel"
     assert document["result"]["false_positive_risk"] == 0.0
+    assert witness.created_by == "reasoning.verifier.deterministic:reasoning.lean4.kernel"
+    assert witness.provenance == ProvenanceRef(id="reasoning.lean4.kernel", version="1")
+    assert "model" not in witness.created_by
     assert "set_option warningAsError true" in runner.sources[0]
 
 
@@ -285,9 +309,49 @@ def test_vanilla_workflow_selects_lean4_and_surfaces_certification(tmp_path: Pat
     assert result.certified is True
     assert result.final_answer is None  # formal proof runs do not require a boxed AIME answer
     events = [json.loads(line) for line in (tmp_path / "traj.jsonl").read_text().splitlines()]
+    understood = next(event for event in events if event["type"] == "ProblemUnderstood")
+    assert understood["payload"]["config_snapshot"]["solver"]["max_tokens"] == 256_000
+    assert (
+        understood["payload"]["config_snapshot"]["verifier"]["lean4"]["solver_max_tokens"]
+        == 256_000
+    )
     verifier_event = next(event for event in events if event["type"] == "VerifierPassed")
     assert verifier_event["payload"]["certified"] is True
     assert len(verifier_event["artifact_refs"]) == 2  # witness + report
+
+
+def test_lean4_workflow_sends_256k_solver_budget(tmp_path: Path) -> None:
+    config = WorkflowConfig(
+        solver=RoleConfig(backend="fake", max_tokens=4096),
+        verifier=VerifierConfig(
+            backend="fake",
+            kind="lean4",
+            lean4=Lean4Config(command=("lean",)),
+        ),
+        tools=ToolConfig(solver=(), verifier=()),
+        evaluation=EvaluationConfig(conditions=("no_tool",), k=1),
+        max_rounds=1,
+    )
+    solver = RecordingGenerationBackend("by decide")
+    store = build_store(tmp_path / "traj.jsonl", tmp_path / "artifacts")
+    workflow = build_vanilla_workflow(
+        config,
+        condition="no_tool",
+        session_id="formal-256k",
+        store=store,
+        solver_backend=solver,
+        lean4_runner=ScriptedLean4Runner(),
+    )
+
+    workflow.run(
+        ProblemView(
+            statement="theorem alphaapollo_add : 2 + 2 = 4 := {{proof}}",
+            domain=Domain.MATH,
+        )
+    )
+    store.close()
+
+    assert solver.requests[0].sampling.max_tokens == 256_000
 
 
 def test_lean4_solver_prompt_requires_one_proof_only_fence_and_formal_revision(

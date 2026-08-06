@@ -25,6 +25,7 @@ permissions; otherwise it gets a minimal text Environment.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 from alphaapollo.common.environment import (
     AgentEnvironment,
@@ -148,11 +149,18 @@ def build_vanilla_workflow(
         and "python_code" in config.tools.verifier
     )
 
-    solver_backend = solver_backend or _backend_for(config.solver, _DEFAULT_FAKE_SOLVER)
+    solver_role = config.solver
+    if config.verifier.kind == "lean4":
+        solver_role = replace(
+            config.solver,
+            max_tokens=config.verifier.lean4.solver_max_tokens,
+        )
+
+    solver_backend = solver_backend or _backend_for(solver_role, _DEFAULT_FAKE_SOLVER)
 
     solver_runtime = _runtime(
         solver_backend,
-        config.solver,
+        solver_role,
         session_id=session_id,
         actor="solver",
         branch_id=branch_id,
@@ -162,7 +170,7 @@ def build_vanilla_workflow(
         timeout_s=config.tools.timeout_s,
         tool_executor_factory=tool_executor_factory,
         tool_bridge_factory=tool_bridge_factory,
-        backend_is_fake=config.solver.backend == "fake",
+        backend_is_fake=solver_role.backend == "fake",
         seed=seed,
     )
     verifier_runtime: AgentRuntime | None = None
@@ -229,7 +237,13 @@ def build_vanilla_workflow(
             verifier_has_tools, config.verifier.backend == "fake", tool_bridge_factory
         )
     )
-    snapshot = _config_snapshot(config, condition, solver_system, verifier_system)
+    snapshot = _config_snapshot(
+        config,
+        condition,
+        solver_system,
+        verifier_system,
+        solver_role=solver_role,
+    )
 
     return VanillaWorkflow(
         solver_runtime=solver_runtime,
@@ -273,6 +287,8 @@ def _config_snapshot(
     condition: str,
     solver_system: str,
     verifier_system: str | None,
+    *,
+    solver_role: RoleConfig,
 ) -> dict:
     """A redacted, full config snapshot for the trajectory (#158): resolved prompts,
     decoding, tool grants, rounds, dataset, seeds -- but never api_key / base_url."""
@@ -304,6 +320,7 @@ def _config_snapshot(
                 "workdir": lean4.workdir,
                 "timeout_s": lean4.timeout_s,
                 "proof_placeholder": lean4.proof_placeholder,
+                "solver_max_tokens": lean4.solver_max_tokens,
             },
         }
 
@@ -311,7 +328,7 @@ def _config_snapshot(
         "kind": config.kind,
         "condition": condition,
         "max_rounds": config.max_rounds,
-        "solver": role(config.solver, solver_system),
+        "solver": role(solver_role, solver_system),
         "verifier": verifier_snapshot,
         "tools": {
             "solver": list(config.tools.solver),
