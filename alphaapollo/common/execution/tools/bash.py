@@ -26,6 +26,15 @@ class BashTool:
 
     tool_id: str = "bash"
 
+    def validate_request(self, request: ToolRequest) -> str | None:
+        command = request.arguments.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return "bash command must be a non-empty string"
+        return None
+
+    def requested_timeout_s(self, request: ToolRequest) -> float | None:
+        return request.arguments.get("timeout")
+
     def execute(
         self,
         backend: SandboxBackend,
