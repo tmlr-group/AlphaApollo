@@ -323,7 +323,12 @@ def _strip_lean_comments_and_strings(source: str) -> str:
 
 
 def _enable_warning_as_error(source: str) -> str:
-    """Insert the option after leading imports, which Lean requires to come first."""
+    """Insert strict options after leading imports, which Lean requires to come first.
+
+    Redundant theorem hypotheses are common in formal benchmarks and do not weaken
+    kernel checking, so disable only that style linter before promoting every other
+    warning (notably ``declaration uses 'sorry'``) to an error.
+    """
 
     original_lines = source.splitlines(keepends=True)
     active_lines = _strip_lean_comments_and_strings(source).splitlines(keepends=True)
@@ -338,7 +343,10 @@ def _enable_warning_as_error(source: str) -> str:
     suffix = "".join(original_lines[insert_at:])
     if prefix and not prefix.endswith(("\n", "\r")):
         prefix += "\n"
-    return f"{prefix}set_option warningAsError true\n{suffix.rstrip()}\n"
+    return (
+        f"{prefix}set_option linter.unusedVariables false\n"
+        f"set_option warningAsError true\n{suffix.rstrip()}\n"
+    )
 
 
 def _sha256(value: str) -> str:

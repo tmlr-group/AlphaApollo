@@ -102,7 +102,9 @@ def test_template_builder_binds_fenced_proof_to_trusted_statement() -> None:
 
     built = TemplateLean4SourceBuilder().build(candidate)
 
-    assert built.source.startswith("set_option warningAsError true\n")
+    assert built.source.startswith(
+        "set_option linter.unusedVariables false\nset_option warningAsError true\n"
+    )
     assert "theorem alphaapollo_add : 2 + 2 = 4 := by decide" in built.source
     assert "Explanation" not in built.source
     assert (
@@ -126,6 +128,10 @@ def test_template_builder_keeps_imports_before_warning_option() -> None:
 
     source = TemplateLean4SourceBuilder().build(candidate).source
 
+    assert source.index("import Mathlib") < source.index("set_option linter.unusedVariables false")
+    assert source.index("set_option linter.unusedVariables false") < source.index(
+        "set_option warningAsError true"
+    )
     assert source.index("import Mathlib") < source.index("set_option warningAsError true")
     assert source.index("set_option warningAsError true") < source.index("theorem")
 
