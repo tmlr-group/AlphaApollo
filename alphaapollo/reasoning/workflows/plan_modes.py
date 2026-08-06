@@ -759,7 +759,13 @@ def _plan_payload(raw: str) -> tuple[Any, str | None]:
             continue
         try:
             return json.loads(candidate), None
-        except ValueError:  # JSONDecodeError is a ValueError
+        # JSONDecodeError is a ValueError, but deeply nested input (``[[[[...``) blows
+        # the C parser's stack and raises RecursionError, which is a RuntimeError. A
+        # planner emitting that must be REJECTED like any other malformed plan -- if it
+        # escaped, ``validate_plan``'s "never raises" contract would break and a hostile
+        # or merely broken planner could turn every cell of a batch into an error row
+        # instead of taking the documented vanilla fallback.
+        except (ValueError, RecursionError):
             continue
     return None, "plan is not well-formed JSON; emit a JSON list of tasks and nothing else"
 

@@ -456,13 +456,21 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome) -> _Metrics:
             completion_tokens=outcome.usage.completion_tokens,
         )
 
-    steps = list(outcome.branch_results)
+    # Planner and repair attempts are real model calls -- each is a full solver +
+    # verifier round -- so they belong in the cost columns even though they produce no
+    # branch and no answer. Leaving them out would make `dynamic` look systematically
+    # cheaper than it is in exactly the paired token comparison this table feeds, and
+    # a rejected-then-fallback run would report the cost of one vanilla run after
+    # paying for three.
+    steps = [*outcome.planner_results, *outcome.branch_results]
     if outcome.synthesis_result is not None:
         steps.append(outcome.synthesis_result)
     # Cost-shaped columns (tool calls, failures, tokens) SUM over every step: the cell
     # really did spend all of it. Shape-shaped columns (verdict, rounds, termination)
     # come from the one step that produced the final answer -- summing rounds would
     # report every multi-branch run as "revised", which is not what happened.
+    # ``n_branches`` deliberately stays len(branch_results): planners are overhead,
+    # not branches, and conflating them would misreport the topology.
     lead = _lead_step(outcome)
     return _Metrics(
         final_answer=outcome.final_answer,

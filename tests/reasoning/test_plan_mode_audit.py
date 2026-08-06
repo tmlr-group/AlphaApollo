@@ -250,3 +250,42 @@ def test_dynamic_records_why_a_rejected_plan_fell_back(tmp_path: Path) -> None:
     # The reason is on record, not just the refusal.
     assert any("at most 2 are allowed" in err for err in payload["attempts"][0]["errors"])
     assert outcome.final_answer == "4"  # the fallback still answered
+
+
+# ------------------------------------------------------------------- cost honesty
+
+
+def test_dynamic_cost_columns_include_the_planner_calls(tmp_path: Path) -> None:
+    """A planner attempt is a real solver+verifier round; excluding it would make
+    ``dynamic`` look systematically cheaper than it is in the paired token
+    comparison, and a rejected-then-fallback run would report one vanilla run's cost
+    after paying for three."""
+
+    from alphaapollo.reasoning.eval.batch import _metrics
+    from alphaapollo.reasoning.workflows.plan_modes import run_dynamic_workflow
+
+    over_cap = json.dumps([{"id": f"t{i}", "task": "x", "depends_on": []} for i in range(9)])
+    config = _config(plan_mode="dynamic", dynamic_max_agents=2, dynamic_max_depth=2)
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    outcome = run_dynamic_workflow(
+        config,
+        _view(),
+        condition="no_tool",
+        session_id="p0",
+        store=store,
+        # Both attempts rejected: two planner runs are paid for, then the fallback.
+        solver_backend_factory=lambda i: ScriptedBackend(over_cap if i in (0, 1) else "\\boxed{4}"),
+        verifier_backend_factory=_pass_verifier,
+        seed=0,
+    )
+    store.close()
+
+    assert len(outcome.planner_results) == 2
+    metrics = _metrics(outcome)
+    paid = sum(
+        r.usage.prompt_tokens + r.usage.completion_tokens
+        for r in (*outcome.planner_results, *outcome.branch_results)
+    )
+    assert metrics.prompt_tokens + metrics.completion_tokens == paid
+    # The planner runs are overhead, not branches: the topology stays honest too.
+    assert metrics.n_branches == len(outcome.branch_results) == 1
