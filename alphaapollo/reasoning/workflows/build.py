@@ -25,6 +25,7 @@ permissions; otherwise it gets a minimal text Environment.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 from alphaapollo.common.environment import (
     AgentEnvironment,
@@ -226,10 +227,25 @@ def _config_snapshot(
             "system_prompt": system,
         }
 
+    # plan_mode is the one structural decision code makes on the run's behalf, so a
+    # branch's snapshot must say which topology produced it -- otherwise a template
+    # branch and a plain vanilla run are indistinguishable in the trajectory except
+    # by branch_id convention. Mode-specific knobs ride along only when they apply,
+    # which keeps a vanilla snapshot byte-identical to pre-#160 runs.
+    plan_mode_snapshot: dict[str, Any] = {"plan_mode": config.plan_mode}
+    if config.plan_mode == "consensus":
+        plan_mode_snapshot["consensus_n"] = config.consensus_n
+    elif config.plan_mode == "template":
+        plan_mode_snapshot["template_angles"] = list(config.template_angles)
+    elif config.plan_mode == "dynamic":
+        plan_mode_snapshot["dynamic_max_agents"] = config.dynamic_max_agents
+        plan_mode_snapshot["dynamic_max_depth"] = config.dynamic_max_depth
+
     return {
         "kind": config.kind,
         "condition": condition,
         "max_rounds": config.max_rounds,
+        **plan_mode_snapshot,
         "solver": role(config.solver, solver_system),
         "verifier": role(config.verifier, verifier_system),
         "tools": {

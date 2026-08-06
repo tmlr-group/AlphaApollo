@@ -166,7 +166,10 @@ def test_template_topology_is_fixed_regardless_of_model_output(tmp_path: Path) -
     assert len(outcome.branch_results) == len(config.template_angles) == 3
     assert outcome.synthesis_result is not None
     assert outcome.final_answer == "4"  # synthesis answer is the combined answer
+    # "plan" carries the code-owned structural decision (#160 A3 audit trail); the
+    # branch set is otherwise exactly the angles plus one synthesis.
     assert set(_branch_ids(tmp_path / "t.jsonl")) == {
+        "plan",
         "branch-0",
         "branch-1",
         "branch-2",
@@ -188,7 +191,12 @@ def test_template_branch_count_follows_template_angles(tmp_path: Path) -> None:
     )
     store.close()
     assert len(outcome.branch_results) == 2
-    assert set(_branch_ids(tmp_path / "t.jsonl")) == {"branch-0", "branch-1", "synthesis"}
+    assert set(_branch_ids(tmp_path / "t.jsonl")) == {
+        "plan",
+        "branch-0",
+        "branch-1",
+        "synthesis",
+    }
 
 
 def test_template_angles_specialize_branches_and_synthesis_sees_results(
@@ -297,7 +305,7 @@ def test_consensus_majority_wins_and_branches_are_independent(tmp_path: Path) ->
     assert outcome.final_answer == "7"
     assert outcome.vote is not None and outcome.vote["winner"] == "7"
     # Every run is recorded under its own branch, no shared branch state.
-    assert set(_branch_ids(tmp_path / "t.jsonl")) == {f"branch-{i}" for i in range(5)}
+    assert set(_branch_ids(tmp_path / "t.jsonl")) == {f"branch-{i}" for i in range(5)} | {"plan"}
 
 
 @requires_equivalence

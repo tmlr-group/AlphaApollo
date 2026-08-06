@@ -31,6 +31,13 @@ workflow.
 Data boundary: ``traj.jsonl`` is the Learning/Evolving-facing trajectory and is
 GT-free. ``result.json`` is the eval ledger (sibling file) and may carry the gold
 answer and score; downstream consumers read ``traj.jsonl``, not ``result.json``.
+
+Plan modes (#160): a cell is one *run* under ``config.plan_mode``, not necessarily
+one VanillaWorkflow call. ``vanilla`` is the unchanged single call; ``template``
+and ``consensus`` delegate the cell to the code-owned topologies in
+``workflows.plan_modes`` (N branches into one combined answer) writing into the
+same run dir, under the same run id. The matrix, the run ids, the per-run layout,
+and resume are identical in every mode -- only what happens inside a cell differs.
 """
 
 from __future__ import annotations
@@ -42,6 +49,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from alphaapollo.common.generation.protocol import GenerationBackend
 from alphaapollo.reasoning.eval.aime import (
@@ -57,13 +65,37 @@ from alphaapollo.reasoning.workflows.build import (
     build_vanilla_workflow,
 )
 from alphaapollo.reasoning.workflows.config import WorkflowConfig, config_digest
+from alphaapollo.reasoning.workflows.plan_modes import (
+    PlanModeOutcome,
+    run_consensus_workflow,
+    run_dynamic_workflow,
+    run_template_workflow,
+)
+from alphaapollo.reasoning.workflows.result import WorkflowResult
 from alphaapollo.schema import Domain, ProblemView
 
-__all__ = ["RunRecord", "run_batch"]
+__all__ = ["RunRecord", "run_batch", "supported_plan_modes"]
 
 ProgressFn = Callable[["RunRecord"], None]
 
 _SUPPORTED_DATASETS = frozenset(DATASETS)
+
+# The single seam for wiring a plan mode into the batch matrix: one entry here makes
+# a mode runnable through run_batch AND through scripts/run_vanilla_workflow.py (the
+# CLI derives its accepted set from supported_plan_modes(), so it needs no list of
+# its own). A mode that parses in the config but has no entry here is refused loudly
+# rather than silently degrading to a vanilla experiment under a non-vanilla label.
+_PLAN_MODE_RUNNERS: dict[str, Callable[..., PlanModeOutcome]] = {
+    "template": run_template_workflow,
+    "consensus": run_consensus_workflow,
+    "dynamic": run_dynamic_workflow,
+}
+
+
+def supported_plan_modes() -> frozenset[str]:
+    """Plan modes this batch runner can actually execute (``vanilla`` + wired modes)."""
+
+    return frozenset({"vanilla", *_PLAN_MODE_RUNNERS})
 
 
 def _problem_fingerprint(problem: AimeProblem) -> str:
@@ -99,10 +131,25 @@ class RunRecord:
     wall_seconds: float
     trajectory_location: str
     resumed: bool
+    # Plan-mode columns (#160), unset for vanilla. ``plan_mode`` is the mode this run
+    # executed under, ``n_branches`` the code-owned branch count, ``vote`` the audit
+    # dict from majority_vote (consensus only: winner, groups, counts, abstentions).
+    plan_mode: str | None = None
+    n_branches: int | None = None
+    vote: dict[str, Any] | None = None
 
     def to_json(self) -> dict:
         data = {k: getattr(self, k) for k in self.__slots__ if k != "resumed"}
+        # Unset plan-mode columns are OMITTED, not written as null: a vanilla run's
+        # result.json must stay byte-identical to the pre-#160 ledger, so an existing
+        # workdir keeps resuming and the vanilla report shape never moves.
+        for key in _PLAN_MODE_FIELDS:
+            if data.get(key) is None:
+                data.pop(key, None)
         return data
+
+
+_PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote")
 
 
 def run_batch(
@@ -134,6 +181,14 @@ def run_batch(
         raise ValueError(
             f"unknown evaluation.dataset {config.evaluation.dataset!r}; "
             f"supported: {sorted(_SUPPORTED_DATASETS)}"
+        )
+    # Same fail-loud rule for plan modes: a mode the config accepts but this runner
+    # cannot execute must stop the batch before any cell runs, never quietly run
+    # vanilla cells that a report would then label with the requested mode.
+    if config.plan_mode not in supported_plan_modes():
+        raise ValueError(
+            f"plan_mode {config.plan_mode!r} is not wired into the batch runner; "
+            f"supported: {sorted(supported_plan_modes())}"
         )
     tasks = problems if problems is not None else load_dataset(config.evaluation.dataset)
     if config.evaluation.limit is not None:
@@ -217,13 +272,26 @@ def _run_cell(
     solver_backend: GenerationBackend | None = None,
     verifier_backend: GenerationBackend | None = None,
 ) -> RunRecord:
+    # Run id / addressing is plan-mode independent: the same (condition, problem,
+    # seed) cell lives at the same path with the same session_id in every mode, so
+    # resume, sharding and downstream addressing are unchanged by #160.
     run_dir = root / cell.condition / f"p{cell.problem_index:04d}" / f"sample-{cell.seed:03d}"
     result_path = run_dir / "result.json"
     traj_path = run_dir / "traj.jsonl"
     fingerprint = _problem_fingerprint(cell.problem)
+    # None for vanilla, so a pre-#160 result.json (which has no plan_mode key) still
+    # resumes byte-for-byte; non-vanilla runs must match the mode they were made under.
+    expected_plan_mode = None if config.plan_mode == "vanilla" else config.plan_mode
 
     if resume and result_path.exists():
-        cached = _load_record(result_path, cell, expected_digest, fingerprint, traj_path)
+        cached = _load_record(
+            result_path,
+            cell,
+            expected_digest,
+            fingerprint,
+            traj_path,
+            expected_plan_mode,
+        )
         if cached is not None:
             return cached
 
@@ -241,7 +309,12 @@ def _run_cell(
     # tool executor) is a deterministic setup mistake and must crash loudly, not turn
     # into 1,920 plausible-looking "error" records overnight. Only workflow.run -- where
     # transient backend errors actually live -- gets the typed-failure treatment.
+    plan_runner = _PLAN_MODE_RUNNERS.get(config.plan_mode)
     try:
+        # Built here even under a plan mode, where the runner builds its own workflow
+        # per branch: this probe keeps a deterministic setup mistake (unknown
+        # condition, unbuildable backend) loud and immediate instead of letting it
+        # become N plausible-looking "error" records per cell across the whole matrix.
         workflow = build_vanilla_workflow(
             config,
             condition=cell.condition,
@@ -261,27 +334,45 @@ def _run_cell(
 
     start = time.perf_counter()
     try:
-        result = workflow.run(view)
+        if plan_runner is None:
+            outcome: WorkflowResult | PlanModeOutcome = workflow.run(view)
+        else:
+            # One cell = one plan-mode run: N branches (+ synthesis) into ONE combined
+            # answer, all appended to this cell's store under its own branch_id. The
+            # shared per-role backend is handed to every branch through a factory, so
+            # a real run still opens one client per role, not one per branch.
+            outcome = plan_runner(
+                config,
+                view,
+                condition=cell.condition,
+                session_id=session_id,
+                store=store,
+                seed=cell.seed,
+                solver_backend_factory=_shared_backend_factory(solver_backend),
+                verifier_backend_factory=_shared_backend_factory(verifier_backend),
+                tool_executor_factory=tool_executor_factory,
+            )
     except Exception as exc:  # noqa: BLE001 - one flaky run must not sink the batch
         # Persist a typed-failure record instead of crashing: over 1,920 live runs a
         # transient backend error is near-certain, and #154 §4.7 requires 32 completed
         # or explicitly-typed-failure runs per cell, plus resume must not lose progress.
         wall = time.perf_counter() - start
         error_msg = f"{type(exc).__name__}: {exc}"
-        record = _failure_record(cell, wall, traj_path)
+        record = _failure_record(cell, wall, traj_path, expected_plan_mode)
         _write_result(result_path, record, cell, expected_digest, fingerprint, error=error_msg)
         return record
     finally:
         store.close()
     wall = time.perf_counter() - start
 
+    metrics = _metrics(outcome)
     # Scoring runs OUTSIDE workflow.run's try, so guard it too: an evaluator error
     # (e.g. a pathological boxed answer) must produce a typed-failure record for this
     # cell, never propagate and abort the whole threaded batch.
     try:
-        correct = check_aime_answer(result.final_answer, cell.problem.gold_answer)
+        correct = check_aime_answer(metrics.final_answer, cell.problem.gold_answer)
     except Exception as exc:  # noqa: BLE001 - keep evaluator errors cell-local
-        record = _failure_record(cell, wall, traj_path)
+        record = _failure_record(cell, wall, traj_path, expected_plan_mode)
         _write_result(
             result_path,
             record,
@@ -296,28 +387,119 @@ def _run_cell(
         problem_index=cell.problem_index,
         condition=cell.condition,
         seed=cell.seed,
-        final_answer=result.final_answer,
+        final_answer=metrics.final_answer,
         correct=correct,
-        verdict=result.verdict,
-        rounds=result.rounds,
-        termination_reason=result.termination_reason,
-        solver_tool_calls=result.solver_tool_calls,
-        verifier_tool_calls=result.verifier_tool_calls,
-        solver_tool_failures=result.solver_tool_failures,
-        verifier_tool_failures=result.verifier_tool_failures,
-        prompt_tokens=result.usage.prompt_tokens,
-        completion_tokens=result.usage.completion_tokens,
+        verdict=metrics.verdict,
+        rounds=metrics.rounds,
+        termination_reason=metrics.termination_reason,
+        solver_tool_calls=metrics.solver_tool_calls,
+        verifier_tool_calls=metrics.verifier_tool_calls,
+        solver_tool_failures=metrics.solver_tool_failures,
+        verifier_tool_failures=metrics.verifier_tool_failures,
+        prompt_tokens=metrics.prompt_tokens,
+        completion_tokens=metrics.completion_tokens,
         wall_seconds=wall,
         # Normalized to the same absolute jsonl path a failure record carries, so a
         # downstream ledger resolves one consistent form for every row.
         trajectory_location=str(traj_path),
         resumed=False,
+        plan_mode=metrics.plan_mode,
+        n_branches=metrics.n_branches,
+        vote=metrics.vote,
     )
     _write_result(result_path, record, cell, expected_digest, fingerprint, error=None)
     return record
 
 
-def _failure_record(cell: _Cell, wall: float, traj_path: Path) -> RunRecord:
+def _shared_backend_factory(backend: GenerationBackend | None):
+    """Hand one already-built backend to every branch (``None`` keeps the config path).
+
+    The batch builds each *real* backend once per process; plan-mode runners take a
+    per-branch factory, so wrap the shared instance. ``None`` (the offline ``fake``
+    path) must stay ``None`` so each branch builds its own stateful ScriptedBackend.
+    """
+
+    return None if backend is None else (lambda _index: backend)
+
+
+@dataclass(frozen=True, slots=True)
+class _Metrics:
+    """The eval-side numbers of one cell, however many workflow runs produced them."""
+
+    final_answer: str | None
+    verdict: str
+    rounds: int
+    termination_reason: str
+    solver_tool_calls: int
+    verifier_tool_calls: int
+    solver_tool_failures: int
+    verifier_tool_failures: int
+    prompt_tokens: int
+    completion_tokens: int
+    plan_mode: str | None = None
+    n_branches: int | None = None
+    vote: dict[str, Any] | None = None
+
+
+def _metrics(outcome: WorkflowResult | PlanModeOutcome) -> _Metrics:
+    if not isinstance(outcome, PlanModeOutcome):
+        return _Metrics(
+            final_answer=outcome.final_answer,
+            verdict=outcome.verdict,
+            rounds=outcome.rounds,
+            termination_reason=outcome.termination_reason,
+            solver_tool_calls=outcome.solver_tool_calls,
+            verifier_tool_calls=outcome.verifier_tool_calls,
+            solver_tool_failures=outcome.solver_tool_failures,
+            verifier_tool_failures=outcome.verifier_tool_failures,
+            prompt_tokens=outcome.usage.prompt_tokens,
+            completion_tokens=outcome.usage.completion_tokens,
+        )
+
+    steps = list(outcome.branch_results)
+    if outcome.synthesis_result is not None:
+        steps.append(outcome.synthesis_result)
+    # Cost-shaped columns (tool calls, failures, tokens) SUM over every step: the cell
+    # really did spend all of it. Shape-shaped columns (verdict, rounds, termination)
+    # come from the one step that produced the final answer -- summing rounds would
+    # report every multi-branch run as "revised", which is not what happened.
+    lead = _lead_step(outcome)
+    return _Metrics(
+        final_answer=outcome.final_answer,
+        verdict=lead.verdict if lead is not None else "error",
+        rounds=lead.rounds if lead is not None else 0,
+        termination_reason=lead.termination_reason if lead is not None else "error",
+        solver_tool_calls=sum(s.solver_tool_calls for s in steps),
+        verifier_tool_calls=sum(s.verifier_tool_calls for s in steps),
+        solver_tool_failures=sum(s.solver_tool_failures for s in steps),
+        verifier_tool_failures=sum(s.verifier_tool_failures for s in steps),
+        prompt_tokens=sum(s.usage.prompt_tokens for s in steps),
+        completion_tokens=sum(s.usage.completion_tokens for s in steps),
+        plan_mode=outcome.plan_mode,
+        n_branches=len(outcome.branch_results),
+        vote=outcome.vote,
+    )
+
+
+def _lead_step(outcome: PlanModeOutcome) -> WorkflowResult | None:
+    """The step whose verdict/rounds describe this run's final answer.
+
+    Template: the synthesis step (it *is* the final answer). Consensus: the lowest
+    branch in the winning vote class -- the same deterministic tie-break the vote
+    itself uses, so the reported verdict never depends on completion order.
+    """
+
+    if outcome.synthesis_result is not None:
+        return outcome.synthesis_result
+    for group in (outcome.vote or {}).get("groups", []):
+        if group.get("answer") == outcome.final_answer and group.get("branches"):
+            return outcome.branch_results[group["branches"][0]]
+    return outcome.branch_results[0] if outcome.branch_results else None
+
+
+def _failure_record(
+    cell: _Cell, wall: float, traj_path: Path, plan_mode: str | None = None
+) -> RunRecord:
     return RunRecord(
         problem_id=cell.problem.id,
         problem_index=cell.problem_index,
@@ -339,6 +521,9 @@ def _failure_record(cell: _Cell, wall: float, traj_path: Path) -> RunRecord:
         # so consumers see one consistent form.
         trajectory_location=str(traj_path),
         resumed=False,
+        # A failed run still says which mode it failed under (unset for vanilla, so a
+        # vanilla failure ledger is unchanged); it is retried on resume either way.
+        plan_mode=plan_mode,
     )
 
 
@@ -368,6 +553,7 @@ def _load_record(
     expected_digest: str,
     fingerprint: str,
     traj_path: Path,
+    expected_plan_mode: str | None = None,
 ) -> RunRecord | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -387,6 +573,11 @@ def _load_record(
     # index, the old score must not be silently reused. A legacy record without a
     # fingerprint is rerun rather than trusted.
     if data.get("problem_fingerprint") != fingerprint:
+        return None
+    # Belt and braces on top of config_digest (which already carries plan_mode for a
+    # non-vanilla run): a cached row is only "done" for the mode it was produced under,
+    # so a template result can never be resumed into a consensus run or vice versa.
+    if data.get("plan_mode") != expected_plan_mode:
         return None
     # A cached score is only complete if its trajectory evidence still exists and is
     # non-empty: after a deleted/emptied traj.jsonl the cell must be recreated, not
@@ -418,6 +609,11 @@ def _load_record(
             wall_seconds=data["wall_seconds"],
             trajectory_location=data["trajectory_location"],
             resumed=True,
+            # Optional by construction: absent in a vanilla ledger (and in any
+            # pre-#160 one), so read them leniently rather than failing the resume.
+            plan_mode=data.get("plan_mode"),
+            n_branches=data.get("n_branches"),
+            vote=data.get("vote"),
         )
     except KeyError:
         return None

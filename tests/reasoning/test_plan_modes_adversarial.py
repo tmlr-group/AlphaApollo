@@ -333,7 +333,10 @@ def test_template_branch_count_is_exactly_the_angle_count(tmp_path: Path) -> Non
 
     assert len(outcome.branch_results) == 12
     assert spy.built == list(range(13))
-    assert _branch_ids(tmp_path / "t.jsonl") == {f"branch-{i}" for i in range(12)} | {"synthesis"}
+    assert _branch_ids(tmp_path / "t.jsonl") == {f"branch-{i}" for i in range(12)} | {
+        "synthesis",
+        "plan",
+    }
 
 
 def test_template_duplicate_angles_still_run_as_distinct_branches(tmp_path: Path) -> None:
@@ -880,9 +883,14 @@ def test_spelling_out_plan_mode_defaults_changes_nothing(tmp_path: Path) -> None
     assert results[0] == results[1]
 
 
-def test_batch_cli_refuses_a_non_vanilla_plan_mode(tmp_path: Path, capsys: Any) -> None:
-    """The batch CLI must not silently run a vanilla experiment under a
-    template/consensus label -- mislabeled results are worse than no results."""
+def test_batch_cli_refuses_an_unwired_plan_mode(tmp_path: Path, capsys: Any) -> None:
+    """The batch CLI must not silently run a vanilla experiment under a non-vanilla
+    label -- mislabeled results are worse than no results.
+
+    ``template`` and ``consensus`` are wired into the batch runner (#160 A3), so the
+    rule now bites on a mode the config accepts but the runner has no entry for: it
+    must be refused before any work, never degraded to vanilla cells.
+    """
 
     cli_path = Path(__file__).resolve().parents[2] / "scripts" / "run_vanilla_workflow.py"
     spec = importlib.util.spec_from_file_location("_run_vanilla_workflow_cli", cli_path)
@@ -890,19 +898,22 @@ def test_batch_cli_refuses_a_non_vanilla_plan_mode(tmp_path: Path, capsys: Any) 
     cli = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cli)
 
+    config = parse_config(
+        {
+            **_MINIMAL,
+            "plan_mode": "consensus",
+            "consensus_n": 2,
+            "evaluation": {"conditions": ["no_tool"], "k": 1, "limit": 1},
+        }
+    )
+    # Stand in for a mode that parses but has no runner: bypass the frozen dataclass
+    # validator rather than depend on which modes the config enum happens to allow.
+    object.__setattr__(config, "plan_mode", "not_wired_yet")
+    cli.parse_config = lambda _raw: config
+
     config_path = tmp_path / "config.json"
     workdir = tmp_path / "workdir"
-    config_path.write_text(
-        json.dumps(
-            {
-                **_MINIMAL,
-                "plan_mode": "consensus",
-                "consensus_n": 2,
-                "evaluation": {"conditions": ["no_tool"], "k": 1, "limit": 1},
-            }
-        ),
-        encoding="utf-8",
-    )
+    config_path.write_text(json.dumps(_MINIMAL), encoding="utf-8")
 
     code = cli.main(["--config", str(config_path), "--workdir", str(workdir)])
     assert code == 2

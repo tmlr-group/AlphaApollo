@@ -58,9 +58,14 @@ _CONDITIONS = frozenset({"no_tool", "python_code"})
 # Plan modes (#160): the model proposes content, code owns structure. "vanilla" is
 # the unchanged single propose->verify->revise run; "template" is a code-fixed
 # N-branch + one-synthesis topology; "consensus" is N independent vanilla runs
-# combined by a deterministic majority vote (no LLM judge).
-PLAN_MODES = frozenset({"vanilla", "template", "consensus"})
+# combined by a deterministic majority vote (no LLM judge); "dynamic" lets the model
+# propose a plan as *data* which code validates (caps, references, acyclicity) and
+# then executes -- a rejected plan never runs, so the model still owns no control flow.
+PLAN_MODES = frozenset({"vanilla", "template", "consensus", "dynamic"})
 _MAX_CONSENSUS_N = 32
+# Hard ceiling on the dynamic plan's dependency depth. Depth is what turns a plan into
+# a chain of sequential runs, so it is bounded independently of the task count.
+_MAX_PLAN_DEPTH = 8
 
 # Generic default branch angles for template mode. Code fixes the topology; these
 # only specialize each branch's problem text.
@@ -175,6 +180,10 @@ class WorkflowConfig:
     plan_mode: str = "vanilla"
     consensus_n: int = 5
     template_angles: tuple[str, ...] = DEFAULT_TEMPLATE_ANGLES
+    # Caps for plan_mode "dynamic". These are the code-owned bounds a model-proposed
+    # plan is validated against; nothing a model emits can raise them.
+    dynamic_max_agents: int = 8
+    dynamic_max_depth: int = 2
     solver: RoleConfig = field(default_factory=RoleConfig)
     verifier: RoleConfig = field(default_factory=RoleConfig)
     tools: ToolConfig = field(default_factory=ToolConfig)
@@ -198,14 +207,13 @@ class WorkflowConfig:
         # Type-check before comparing: a float or bool passes the range test and then
         # detonates at ``range(consensus_n)`` inside the runner -- i.e. after a batch
         # has already started. Config time is the only honest place to fail.
-        if isinstance(self.consensus_n, bool) or not isinstance(self.consensus_n, int):
-            raise WorkflowConfigError(
-                f"consensus_n must be an int, got {type(self.consensus_n).__name__}"
-            )
-        if not 1 <= self.consensus_n <= _MAX_CONSENSUS_N:
-            raise WorkflowConfigError(
-                f"consensus_n must be between 1 and {_MAX_CONSENSUS_N}, got {self.consensus_n}"
-            )
+        _bounded_int(self.consensus_n, "consensus_n", _MAX_CONSENSUS_N)
+        # Same rule for the dynamic caps, and here the stakes are higher: these two
+        # numbers ARE the ceiling a model-proposed plan is validated against, so a cap
+        # that is silently a float (``8.0``) or a bool (``True`` == 1) is a cap that
+        # does not mean what the config says it means.
+        _bounded_int(self.dynamic_max_agents, "dynamic_max_agents", _MAX_CONSENSUS_N)
+        _bounded_int(self.dynamic_max_depth, "dynamic_max_depth", _MAX_PLAN_DEPTH)
         # template_angles decides the branch count, so a Mapping must not slip through
         # and silently set it from the key count; a non-iterable must not escape as a
         # raw TypeError past the caller's WorkflowConfigError guard.
@@ -236,6 +244,19 @@ class WorkflowConfig:
                 "add python_code to tools.solver and/or tools.verifier, "
                 "or drop 'python_code' from evaluation.conditions"
             )
+
+
+def _bounded_int(value: Any, name: str, upper: int) -> None:
+    """Fail loud unless ``value`` is a true int in ``1..upper``.
+
+    ``bool`` is excluded explicitly: it is a subclass of ``int``, so ``True`` would
+    otherwise pass as a count of 1 and a cap of ``False`` would read as 0.
+    """
+
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise WorkflowConfigError(f"{name} must be an int, got {type(value).__name__}")
+    if not 1 <= value <= upper:
+        raise WorkflowConfigError(f"{name} must be between 1 and {upper}, got {value}")
 
 
 def read_config_mapping(path: str | Path) -> dict[str, Any]:
@@ -350,6 +371,11 @@ def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
     # still resume; likewise template ignores consensus_n and consensus ignores
     # template_angles, so an irrelevant knob never invalidates a cache.
     plan_mode = data.get("plan_mode", "vanilla")
+    # The dynamic caps are inert for every other mode, and dropping them is what keeps
+    # the pre-#160 vanilla digest byte-identical after these two fields were added.
+    if plan_mode != "dynamic":
+        data.pop("dynamic_max_agents", None)
+        data.pop("dynamic_max_depth", None)
     if plan_mode == "vanilla":
         data.pop("plan_mode", None)
         data.pop("consensus_n", None)
@@ -357,6 +383,9 @@ def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
     elif plan_mode == "template":
         data.pop("consensus_n", None)
     elif plan_mode == "consensus":
+        data.pop("template_angles", None)
+    elif plan_mode == "dynamic":
+        data.pop("consensus_n", None)
         data.pop("template_angles", None)
     return data
 
