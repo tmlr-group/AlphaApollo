@@ -4,12 +4,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from functools import partial
 
 from omegaconf import OmegaConf
 
 from alphaapollo.learning.environments.config_utils import (
     finite_float,
+    integer,
     string_choice,
     value_or_default,
 )
@@ -23,6 +25,93 @@ def make_envs(config):  # noqa: ANN001, ANN201
     group_n = config.env.rollout.n if config.env.rollout.n > 0 else 1
     resources = OmegaConf.to_container(config.env.resources_per_worker, resolve=True)
     name = str(config.env.env_name).lower()
+
+    if "search" in name:
+        from alphaapollo.learning.environments.search import (
+            SearchEnvironmentManager,
+            build_search_envs,
+            search_projection,
+        )
+
+        train_raw = build_search_envs(
+            seed=config.env.seed,
+            env_num=config.data.train_batch_size,
+            group_n=group_n,
+            is_train=True,
+            env_config=config.env,
+        )
+        val_raw = build_search_envs(
+            seed=config.env.seed + 1000,
+            env_num=config.data.val_batch_size,
+            group_n=1,
+            is_train=False,
+            env_config=config.env,
+        )
+        projection = partial(search_projection)
+        return (
+            SearchEnvironmentManager(train_raw, projection, config),
+            SearchEnvironmentManager(val_raw, projection, config),
+        )
+
+    if "sokoban" in name:
+        from alphaapollo.learning.environments.sokoban import (
+            SokobanEnvironmentManager,
+            build_sokoban_envs,
+            sokoban_projection,
+        )
+
+        mode = string_choice(
+            value_or_default(OmegaConf.select(config, "env.sokoban.mode"), "tiny_rgb_array"),
+            name="env.sokoban.mode",
+            choices={"tiny_rgb_array", "list", "state", "rgb_array"},
+        )
+        raw_dimensions = value_or_default(OmegaConf.select(config, "env.sokoban.dim_room"), [6, 6])
+        if (
+            not isinstance(raw_dimensions, Sequence)
+            or isinstance(raw_dimensions, (str, bytes))
+            or len(raw_dimensions) != 2
+        ):
+            raise ValueError("env.sokoban.dim_room must contain two positive integers")
+        dimensions = tuple(
+            integer(value, name="env.sokoban.dim_room", minimum=1) for value in raw_dimensions
+        )
+        env_kwargs = {
+            "dim_room": dimensions,
+            "num_boxes": integer(
+                value_or_default(OmegaConf.select(config, "env.sokoban.num_boxes"), 1),
+                name="env.sokoban.num_boxes",
+                minimum=1,
+            ),
+            "max_steps": integer(config.env.max_steps, name="env.max_steps", minimum=1),
+            "search_depth": integer(
+                value_or_default(OmegaConf.select(config, "env.sokoban.search_depth"), 30),
+                name="env.sokoban.search_depth",
+                minimum=1,
+            ),
+        }
+        train_raw = build_sokoban_envs(
+            seed=config.env.seed,
+            env_num=config.data.train_batch_size,
+            group_n=group_n,
+            mode=mode,
+            resources_per_worker=resources,
+            is_train=True,
+            env_kwargs=env_kwargs,
+        )
+        val_raw = build_sokoban_envs(
+            seed=config.env.seed + 1000,
+            env_num=config.data.val_batch_size,
+            group_n=1,
+            mode=mode,
+            resources_per_worker=resources,
+            is_train=False,
+            env_kwargs=env_kwargs,
+        )
+        projection = partial(sokoban_projection)
+        return (
+            SokobanEnvironmentManager(train_raw, projection, config),
+            SokobanEnvironmentManager(val_raw, projection, config),
+        )
 
     if "alfworld" in name:
         from alphaapollo.learning.environments.alfworld import (
