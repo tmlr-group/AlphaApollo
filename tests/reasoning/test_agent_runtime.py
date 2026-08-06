@@ -47,6 +47,29 @@ def test_no_tool_env_is_single_turn() -> None:
     assert result.usage.total_tokens > 0
 
 
+def test_runtime_uses_nonempty_environment_initial_observation() -> None:
+    seen: dict[str, str] = {}
+
+    class BenchmarkEnv(TextEnvironment):
+        def init(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            return "benchmark-generated prompt", {"data_source": "benchmark"}
+
+    def respond(messages):  # noqa: ANN001
+        seen["prompt"] = messages[-1]["content"]
+        return "done"
+
+    runtime = AlphaApolloAgentRuntime(
+        ScriptedBackend(respond),
+        model="local",
+        env_factory=lambda round_index=0: BenchmarkEnv(),
+    )
+
+    result = runtime.run(_task())
+
+    assert seen["prompt"] == "benchmark-generated prompt"
+    assert result.final_text == "done"
+
+
 def test_python_code_env_runs_tool_then_finalizes() -> None:
     turns = iter(
         [

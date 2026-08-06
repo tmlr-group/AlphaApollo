@@ -110,12 +110,14 @@ class AlphaApolloAgentRuntime:
         final_text = ""
         reason = "max_turns"
         try:
-            # The Env owns episode state; init returns the first observation, which
-            # the runtime does not need because the seed transcript is the task text.
-            env.init(task.system, task.prompt)
+            # The Env owns episode state and may provide a benchmark-generated first
+            # observation. Tool/text Environments return an empty string and retain
+            # the task prompt, preserving the original #159 behavior.
+            initial_observation, _ = env.init(task.system, task.prompt)
+            user_prompt = str(initial_observation) if initial_observation else task.prompt
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": task.system},
-                {"role": "user", "content": task.prompt},
+                {"role": "user", "content": user_prompt},
             ]
             for index in range(self._max_turns):
                 # Snapshot the exact input to this turn before mutating the transcript,
