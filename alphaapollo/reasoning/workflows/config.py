@@ -35,6 +35,8 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.tools import INTERNAL_PYTHON_TOOL_ID, PUBLIC_TOOL_IDS
+
 __all__ = [
     "CONFIG_VERSION",
     "EvaluationConfig",
@@ -96,8 +98,15 @@ class ToolConfig:
 
     ``max_tool_calls`` bounds one Environment episode. The active tool set for a
     run is chosen by the *condition* (``no_tool`` grants none, ``python_code``
-    grants ``python_code`` to whichever roles list it here), so both conditions
+    grants the listed tools to whichever roles list them), so both conditions
     read from the same config.
+
+    A grant names either ``python_code`` -- the internal v2 tag path -- or a
+    public tool from :data:`PUBLIC_TOOL_IDS`. A public grant is what makes the
+    role's schema reach the model as an OpenAI-compatible structured tool call
+    (#143 M3-Z); it never enables the tag path, and the tag path never sends a
+    schema. A role granted only ``python_code`` therefore behaves exactly as it
+    did before structured calls existed.
     """
 
     # Default grants python_code to both roles so a bare config's default
@@ -109,15 +118,31 @@ class ToolConfig:
     timeout_s: float = 30.0
 
     def __post_init__(self) -> None:
+        allowed = {"python_code", *PUBLIC_TOOL_IDS}
         for name in (*self.solver, *self.verifier):
-            if name != "python_code":
+            if name not in allowed:
                 raise WorkflowConfigError(
-                    f"unknown tool {name!r}; the two-day slice supports only 'python_code'"
+                    f"unknown tool {name!r}; expected one of {sorted(allowed)}"
                 )
         if self.max_tool_calls < 1:
             raise WorkflowConfigError("max_tool_calls must be at least one")
         if self.timeout_s <= 0:
             raise WorkflowConfigError("tools.timeout_s must be positive")
+
+    def public_tools(self, role: str) -> tuple[str, ...]:
+        """Return the public tool ids granted to ``role``, in catalog order."""
+        granted = set(self.solver if role == "solver" else self.verifier)
+        return tuple(tool_id for tool_id in PUBLIC_TOOL_IDS if tool_id in granted)
+
+    def runtime_tools(self, role: str) -> tuple[str, ...]:
+        """Return the canonical execution ids granted to ``role``.
+
+        ``python_code`` is a config-level compatibility name; ingress normalizes it
+        to the internal ``python`` tool id before authorization.
+        """
+        granted = self.solver if role == "solver" else self.verifier
+        internal = (INTERNAL_PYTHON_TOOL_ID,) if "python_code" in granted else ()
+        return internal + self.public_tools(role)
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,7 +204,7 @@ class WorkflowConfig:
         ):
             raise WorkflowConfigError(
                 "the 'python_code' condition grants no tools to any role; "
-                "add python_code to tools.solver and/or tools.verifier, "
+                "add a tool to tools.solver and/or tools.verifier, "
                 "or drop 'python_code' from evaluation.conditions"
             )
 
