@@ -1,0 +1,36 @@
+alphaapollo:
+  learning:
+    text_opt:
+      optimizer: textgrad
+      steps: 1
+      batch_size: 2
+      seed_text: >-
+        Solve the mathematical problem carefully and rigorously. End your response
+        with the final answer as a plain decimal integer between 0 and 999 on its
+        own line. Do not use LaTeX delimiters around the final answer, and put
+        nothing after that integer.
+      endpoint: &endpoint
+        base_url: http://127.0.0.1:18901/v1
+        api_key: EMPTY
+        model: qwen3.5-27b
+        model_source: Qwen/Qwen3.5-27B
+        server_implementation: vllm
+        temperature: 0.0
+        enable_thinking: true
+        request_timeout_s: 7200
+      reflection_endpoint: *endpoint
+      budget:
+        task_calls: 20
+        reflection_calls: 10
+        verify_calls: 20
+        max_tokens: 24576
+        wall_time_s: 7200
+        seed: 0
+      optimizer_config:
+        role_description: AIME solver system prompt
+      data:
+        train: &slice
+          path: ../../../alphaapollo/reasoning/eval/data/aime2024_30.jsonl
+          start: 7
+          stop: 12
+        val: *slice

@@ -10,9 +10,9 @@ alphaapollo:
         own line. Do not use LaTeX delimiters around the final answer, and put
         nothing after that integer.
       endpoint: &endpoint
-        base_url: http://127.0.0.1:8300/v1
+        base_url: http://127.0.0.1:18901/v1
         api_key: EMPTY
-        model: qwen/qwen3.5-27b
+        model: qwen3.5-27b
         model_source: Qwen/Qwen3.5-27B
         server_implementation: vllm
         temperature: 0.0
