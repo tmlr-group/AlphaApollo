@@ -86,7 +86,7 @@ class TemplateLean4SourceBuilder:
         completed = template.replace(self.placeholder, proof)
         # ``sorry`` normally emits only a warning.  Promote warnings to errors and
         # reject candidate attempts to override this option before invoking Lean.
-        source = f"set_option warningAsError true\n{completed.rstrip()}\n"
+        source = _enable_warning_as_error(completed)
         return Lean4Source(
             source=source,
             template_sha256=_sha256(template),
@@ -320,6 +320,25 @@ def _strip_lean_comments_and_strings(source: str) -> str:
             out.append(char)
             index += 1
     return "".join(out)
+
+
+def _enable_warning_as_error(source: str) -> str:
+    """Insert the option after leading imports, which Lean requires to come first."""
+
+    original_lines = source.splitlines(keepends=True)
+    active_lines = _strip_lean_comments_and_strings(source).splitlines(keepends=True)
+    insert_at = 0
+    for index, active_line in enumerate(active_lines):
+        stripped = active_line.strip()
+        if not stripped or re.match(r"(?:public\s+)?import\b", stripped):
+            insert_at = index + 1
+            continue
+        break
+    prefix = "".join(original_lines[:insert_at])
+    suffix = "".join(original_lines[insert_at:])
+    if prefix and not prefix.endswith(("\n", "\r")):
+        prefix += "\n"
+    return f"{prefix}set_option warningAsError true\n{suffix.rstrip()}\n"
 
 
 def _sha256(value: str) -> str:

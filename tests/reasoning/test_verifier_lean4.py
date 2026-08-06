@@ -111,6 +111,25 @@ def test_template_builder_binds_fenced_proof_to_trusted_statement() -> None:
     )
 
 
+def test_template_builder_keeps_imports_before_warning_option() -> None:
+    candidate = _submission().model_copy(
+        update={
+            "problem_view": ProblemView(
+                statement=(
+                    "import Mathlib.Data.Real.Basic\n\n"
+                    "theorem alphaapollo_add : 2 + 2 = 4 := {{proof}}"
+                ),
+                domain=Domain.MATH,
+            )
+        }
+    )
+
+    source = TemplateLean4SourceBuilder().build(candidate).source
+
+    assert source.index("import Mathlib") < source.index("set_option warningAsError true")
+    assert source.index("set_option warningAsError true") < source.index("theorem")
+
+
 @pytest.mark.parametrize(
     "proof",
     [
