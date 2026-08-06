@@ -47,7 +47,7 @@ from __future__ import annotations
 import random
 import statistics
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import textgrad as tg
@@ -62,7 +62,7 @@ from alphaapollo.learning.text_opt.budget import (
     MeteredLLM,
     MeteredTaskSampler,
 )
-from alphaapollo.learning.text_opt.fitness import DataInst, ScoreFn, assert_no_ground_truth
+from alphaapollo.learning.text_opt.fitness import DataInst, ScoreFn, validate_score_result
 from alphaapollo.learning.text_opt.sampling import (
     MessageLLM,
     TaskSampler,
@@ -116,9 +116,10 @@ def _score_completion(
     try:
         score, feedback = score_fn(inst, completion)
     except Exception as exc:  # noqa: BLE001 - per-example isolation by design
-        return 0.0, f"SCORING-ERROR: {type(exc).__name__} (item skipped)"
-    assert_no_ground_truth(feedback, inst)
-    return score, feedback
+        score = 0.0
+        feedback = f"SCORING-ERROR: {type(exc).__name__} (item skipped)"
+    meter.check_wall_time()
+    return validate_score_result(score, feedback, inst)
 
 
 def _score_one(
@@ -174,23 +175,33 @@ def optimize_text(
     batch_size: int = 3,
     role_description: str = "agent harness system prompt",
     optimizer_config: dict[str, Any] | None = None,
+    run_identity: Mapping[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Greedy TGD with our keep-best outer loop under an enforced budget.
 
     Returns ``(best_text, extras)`` where ``extras`` carries the val history, the
     stop reason, and the metered call counts.
     """
+    del run_identity
+    if isinstance(steps, bool) or not isinstance(steps, int):
+        raise TypeError("steps must be an integer")
     if steps < 0:
         raise ValueError("steps must be non-negative")
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+        raise TypeError("batch_size must be an integer")
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
     if steps and not trainset:
         raise ValueError("trainset must not be empty when steps are requested")
+    if optimizer_config is not None and not isinstance(optimizer_config, Mapping):
+        raise TypeError("TextGrad optimizer_config must be a mapping")
     options = dict(optimizer_config or {})
     unknown = set(options) - {"role_description"}
     if unknown:
         raise ValueError(f"unknown TextGrad optimizer_config fields: {sorted(unknown)}")
-    role_description = str(options.get("role_description", role_description))
+    role_description = options.get("role_description", role_description)
+    if not isinstance(role_description, str) or not role_description.strip():
+        raise TypeError("TextGrad role_description must be a non-empty string")
 
     budget = budget or Budget()
     rng = random.Random(budget.seed)

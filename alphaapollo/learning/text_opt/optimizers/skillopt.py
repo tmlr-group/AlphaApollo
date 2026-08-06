@@ -29,7 +29,7 @@ import math
 import random
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -44,8 +44,9 @@ from alphaapollo.learning.text_opt.budget import (
 from alphaapollo.learning.text_opt.fitness import (
     DataInst,
     ScoreFn,
-    assert_no_ground_truth,
+    validate_score_result,
 )
+from alphaapollo.learning.text_opt.run_state import build_run_manifest, prepare_run_directory
 from alphaapollo.learning.text_opt.sampling import (
     MessageLLM,
     TaskSampler,
@@ -144,16 +145,97 @@ def _score_completion(
     try:
         score, feedback = score_fn(inst, completion)
     except Exception as exc:  # noqa: BLE001 - isolate one bad example
-        return 0.0, f"SCORING-ERROR: {type(exc).__name__} (item skipped)"
-    score = float(score)
-    if not math.isfinite(score) or not 0.0 <= score <= 1.0:
-        raise ValueError(
-            "SkillOpt requires ScoreFn values in [0, 1]; "
-            f"got {score!r}. Normalize the score instead of silently clipping it."
-        )
-    assert_no_ground_truth(feedback, inst)
+        score = 0.0
+        feedback = f"SCORING-ERROR: {type(exc).__name__} (item skipped)"
     meter.check_wall_time()
-    return score, feedback
+    try:
+        return validate_score_result(score, feedback, inst, minimum=0.0, maximum=1.0)
+    except ValueError as exc:
+        raise ValueError(f"SkillOpt requires ScoreFn values in [0, 1]: {exc}") from exc
+
+
+def _read_runtime_state(out_root: Path, *, required: bool) -> dict[str, Any] | None:
+    state_path = out_root / "runtime_state.json"
+    if not state_path.is_file():
+        if required:
+            raise ValueError("SkillOpt resume state is missing runtime_state.json")
+        return None
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        if required:
+            raise ValueError("SkillOpt runtime_state.json is unreadable") from None
+        return None
+    if not isinstance(state, dict):
+        if required:
+            raise ValueError("SkillOpt runtime_state.json is incomplete")
+        return None
+    return state
+
+
+def _recover_interrupted_summary(out_root: Path, summary: dict[str, Any]) -> None:
+    """Recover authoritative best metrics persisted before a budget abort."""
+
+    state = _read_runtime_state(out_root, required=False)
+    if state is None:
+        return
+    best_score = state.get("best_score")
+    if isinstance(best_score, bool) or not isinstance(best_score, (int, float)):
+        return
+    best_score = float(best_score)
+    if not math.isfinite(best_score):
+        return
+    summary.setdefault("best_selection_hard", best_score)
+    if state.get("last_completed_step") == 0:
+        summary.setdefault("baseline_selection_hard", best_score)
+    summary["recovered_runtime_state"] = True
+
+
+def _validate_resume_state(out_root: Path) -> None:
+    """Require the complete state written by the pinned SkillOpt trainer."""
+
+    state = _read_runtime_state(out_root, required=True)
+    assert state is not None
+    required = {
+        "last_completed_step",
+        "current_skill_path",
+        "current_score",
+        "best_skill_path",
+        "best_score",
+        "best_step",
+    }
+    if not required.issubset(state):
+        raise ValueError("SkillOpt runtime_state.json is incomplete")
+    last_step = state["last_completed_step"]
+    best_step = state["best_step"]
+    if (
+        isinstance(last_step, bool)
+        or not isinstance(last_step, int)
+        or last_step < 0
+        or isinstance(best_step, bool)
+        or not isinstance(best_step, int)
+        or not 0 <= best_step <= last_step
+    ):
+        raise ValueError("SkillOpt runtime_state.json has invalid step indices")
+    for name in ("current_score", "best_score"):
+        value = state[name]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or not 0.0 <= float(value) <= 1.0
+        ):
+            raise ValueError(f"SkillOpt runtime_state.json has invalid {name}")
+    current_skill = state["current_skill_path"]
+    best_skill = state["best_skill_path"]
+    if not isinstance(current_skill, str) or not isinstance(best_skill, str):
+        raise ValueError("SkillOpt runtime_state.json has invalid skill paths")
+    current_path = Path(current_skill).expanduser().resolve()
+    expected_current = out_root / "skills" / f"skill_v{last_step:04d}.md"
+    if current_path != expected_current or not current_path.is_file():
+        raise ValueError("SkillOpt resume state has no readable current skill")
+    if Path(best_skill).expanduser().resolve() != out_root / "best_skill.md":
+        raise ValueError("SkillOpt runtime_state.json has invalid best_skill_path")
 
 
 def _run(
@@ -387,10 +469,10 @@ def _run(
     try:
         with _BRIDGE_LOCK, _bridge_optimizer_model(reflection):
             summary = ReflACTTrainer(cfg, adapter).train()
-    except _SkillOptBudgetAbort as exc:
-        stop_reason = f"budget_exceeded: {exc.error}"
-    except BudgetExceeded as exc:
-        stop_reason = f"budget_exceeded: {exc}"
+    except (_SkillOptBudgetAbort, BudgetExceeded) as exc:
+        error = exc.error if isinstance(exc, _SkillOptBudgetAbort) else exc
+        stop_reason = f"budget_exceeded: {error}"
+        _recover_interrupted_summary(out_root, summary)
 
     best_path = out_root / "best_skill.md"
     best_text = best_path.read_text(encoding="utf-8") if best_path.exists() else seed_text
@@ -410,37 +492,66 @@ def optimize_text(
     steps: int = 4,
     batch_size: int = 3,
     optimizer_config: dict[str, Any] | None = None,
+    run_identity: Mapping[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Optimize one skill/system prompt with official SkillOpt ReflACT."""
+    if isinstance(steps, bool) or not isinstance(steps, int):
+        raise TypeError("steps must be an integer")
     if steps < 0:
         raise ValueError("steps must be non-negative")
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+        raise TypeError("batch_size must be an integer")
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
     if steps and not trainset:
         raise ValueError("trainset must not be empty when steps are requested")
 
+    if optimizer_config is not None and not isinstance(optimizer_config, Mapping):
+        raise TypeError("SkillOpt optimizer_config must be a mapping")
     options = dict(optimizer_config or {})
     unknown = set(options) - {"resume", "run_dir"}
     if unknown:
         raise ValueError(f"unknown SkillOpt optimizer_config fields: {sorted(unknown)}")
+    if "resume" in options and not isinstance(options["resume"], bool):
+        raise TypeError("SkillOpt optimizer_config.resume must be a boolean")
+    if options.get("resume", False) and options.get("run_dir") is None:
+        raise ValueError("SkillOpt optimizer_config.resume=true requires run_dir")
     budget = budget or Budget()
     configured_run_dir = options.get("run_dir")
     persisted_run_dir: str | None = None
 
     if configured_run_dir is not None:
+        if not run_identity:
+            raise ValueError("SkillOpt persisted run_dir requires a non-empty run_identity")
+        if not isinstance(configured_run_dir, (str, Path)):
+            raise TypeError("SkillOpt optimizer_config.run_dir must be a path")
         raw_run_dir = str(configured_run_dir).strip()
         if not raw_run_dir:
             raise ValueError("SkillOpt optimizer_config.run_dir must not be empty")
         out_root = Path(raw_run_dir).expanduser().resolve()
-        if out_root.exists() and not out_root.is_dir():
-            raise ValueError(f"SkillOpt optimizer_config.run_dir is not a directory: {out_root}")
-        has_existing_artifacts = out_root.is_dir() and any(out_root.iterdir())
-        if has_existing_artifacts and not bool(options.get("resume", False)):
-            raise ValueError(
-                f"SkillOpt run_dir is not empty and may contain resumable "
-                f"optimizer artifacts: {out_root}. "
-                "Use a fresh directory or set optimizer_config.resume=true."
-            )
+        resume = options.get("resume", False)
+        manifest = build_run_manifest(
+            backend="SkillOpt",
+            backend_version="0.2.0@e4ea6a6771e797ef820cdd8bfea64c57e0481065",
+            seed_text=seed_text,
+            trainset=trainset,
+            valset=valset,
+            task_llm=task_llm,
+            reflection_llm=reflection_llm,
+            score_fn=score_fn,
+            budget=budget,
+            batch_size=batch_size,
+            optimizer_options={},
+            run_identity=run_identity,
+        )
+        prepare_run_directory(
+            out_root,
+            backend="SkillOpt",
+            resume=resume,
+            manifest=manifest,
+        )
+        if resume:
+            _validate_resume_state(out_root)
         persisted_run_dir = str(out_root)
         best_text, summary, meter, stop_reason = _run(
             out_root=out_root,

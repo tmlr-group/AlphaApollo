@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.learning.text_opt.budget import Budget
+from alphaapollo.learning.text_opt.budget import Budget, BudgetExceeded, Meter
 from alphaapollo.learning.text_opt.fitness import DataInst
 from alphaapollo.workflows.text_opt import aime_score_fn
 
@@ -73,6 +73,37 @@ class RecordingReflectionLLM:
     def propose(self, messages: list[dict[str, str]]) -> str:
         self.seen.append(" ".join(m["content"] for m in messages))
         return f"<IMPROVED_VARIABLE>{_IMPROVED}</IMPROVED_VARIABLE>"
+
+
+def test_score_completed_after_deadline_raises_budget_error() -> None:
+    from alphaapollo.learning.text_opt.optimizers.textgrad import _score_completion
+
+    clock = {"now": 0.0}
+    meter = Meter(Budget(verify_calls=1, wall_time_s=1.0), now=lambda: clock["now"])
+
+    def late_score(inst, completion):  # noqa: ARG001
+        clock["now"] = 2.0
+        return 1.0, "feedback"
+
+    with pytest.raises(BudgetExceeded, match="wall-time"):
+        _score_completion(late_score, meter, {"problem": "p", "gold": "g"}, "c")
+
+
+def test_rejects_coerced_role_description() -> None:
+    from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+
+    with pytest.raises(TypeError, match="role_description"):
+        optimize_text(
+            seed_text="seed",
+            trainset=[{"problem": "question", "gold": "answer"}],
+            valset=[],
+            task_llm=ScriptedTaskLLM(),
+            reflection_llm=RecordingReflectionLLM(),
+            score_fn=aime_score_fn,
+            steps=1,
+            batch_size=1,
+            optimizer_config={"role_description": 1},
+        )
 
 
 def _val_sum(prompt: str) -> float:

@@ -25,7 +25,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alphaapollo.learning.text_opt.main_text_opt import _load_split, _resolve_seed_text
+from alphaapollo.learning.text_opt.main_text_opt import _cfg, _load_split, _resolve_seed_text
+from alphaapollo.learning.text_opt.run_state import _callable_descriptor
 
 
 def test_load_split_accepts_canonical_aime_answer_field(tmp_path) -> None:
@@ -209,6 +210,40 @@ def test_seed_preset_is_resolved_by_the_composition_root() -> None:
 def test_load_split_rejects_rows_missing_required_fields(row, missing) -> None:
     with pytest.raises(ValueError, match=missing):
         _load_split([row])
+
+
+def test_load_split_rejects_boolean_slice_bounds(tmp_path) -> None:
+    path = tmp_path / "rows.jsonl"
+    path.write_text('{"problem":"p","gold":"g"}\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="integers"):
+        _load_split({"path": str(path), "start": False, "stop": True})
+
+
+def test_config_rejects_unknown_text_opt_fields() -> None:
+    with pytest.raises(ValueError, match="batch_szie"):
+        _cfg(
+            {
+                "alphaapollo": {
+                    "learning": {
+                        "text_opt": {
+                            "seed_text": "seed",
+                            "batch_szie": 1,
+                        }
+                    }
+                }
+            }
+        )
+
+
+def test_scorer_fingerprint_is_independent_of_install_path() -> None:
+    source = 'def score(inst, completion):\n    return 0.0, "feedback"\n'
+    first: dict = {}
+    second: dict = {}
+    exec(compile(source, "/install/a/scorer.py", "exec"), first)
+    exec(compile(source, "/install/b/scorer.py", "exec"), second)
+
+    assert _callable_descriptor(first["score"]) == _callable_descriptor(second["score"])
 
 
 def test_main_entry_rejects_empty_validation_before_constructing_models(

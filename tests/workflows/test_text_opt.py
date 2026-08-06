@@ -103,6 +103,48 @@ def test_runtime_sampler_persists_and_reads_clean_result(tmp_path: Path) -> None
         store.close()
 
 
+def test_runtime_sampler_rejects_final_text_not_bound_to_persisted_turn(
+    tmp_path: Path,
+) -> None:
+    original = _result()
+    result = AgentResult(
+        final_text="different",
+        turns=original.turns,
+        termination_reason=original.termination_reason,
+        usage=original.usage,
+    )
+    sampler = RuntimeTaskSampler(
+        runtime_factory=lambda _session_id, _store, _timeout_s: _Runtime(result, []),
+        trajectory_root=tmp_path,
+    )
+
+    with pytest.raises(UnscorableTaskSample, match="incomplete_trajectory"):
+        sampler.sample("candidate prompt", "public problem")
+
+
+def test_runtime_failure_preserves_exception_and_exposes_trajectory(tmp_path: Path) -> None:
+    class FailingRuntime:
+        def run(self, task):  # noqa: ARG002
+            raise RuntimeError("endpoint failed")
+
+    sampler = RuntimeTaskSampler(
+        runtime_factory=lambda _session_id, _store, _timeout_s: FailingRuntime(),
+        trajectory_root=tmp_path,
+    )
+
+    with pytest.raises(RuntimeError, match="endpoint failed") as captured:
+        sampler.sample("candidate prompt", "public problem")
+
+    location = Path(captured.value.trajectory_location)
+    assert location.is_file()
+    store = build_store(location, location.parent / "artifacts")
+    try:
+        events = store.read_events()
+        assert any(event.payload.get("capture_kind") == "runtime_failure" for event in events)
+    finally:
+        store.close()
+
+
 def test_runtime_sampler_uses_readable_environment_capture_contract(tmp_path: Path) -> None:
     class Backend:
         def generate(self, request):  # noqa: ARG002
@@ -361,6 +403,50 @@ def test_production_backend_rejects_invalid_request_timeout(value) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "spec, message",
+    [
+        ({"enable_thinking": "false"}, "enable_thinking"),
+        ({"temperature": True}, "temperature"),
+        ({"temperature": float("nan")}, "temperature"),
+        ({"enable_thnking": False}, "unknown"),
+        ({"model_source": 27}, "model_source"),
+    ],
+)
+def test_production_endpoint_rejects_coerced_values(spec, message) -> None:
+    import alphaapollo.workflows.text_opt as workflow
+
+    endpoint = {"base_url": "http://localhost:1/v1", "model": "model", **spec}
+    with pytest.raises((TypeError, ValueError), match=message):
+        workflow._validate_endpoint(endpoint, name="endpoint")
+
+
+def test_workflow_rejects_empty_reflection_endpoint(tmp_path) -> None:
+    import alphaapollo.workflows.text_opt as workflow
+
+    config = {
+        "alphaapollo": {
+            "learning": {
+                "text_opt": {
+                    "seed_text": "seed",
+                    "steps": 0,
+                    "endpoint": {
+                        "base_url": "http://localhost:1/v1",
+                        "model": "model",
+                    },
+                    "reflection_endpoint": {},
+                    "data": {"train": [], "val": []},
+                }
+            }
+        }
+    }
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="reflection_endpoint.base_url"):
+        workflow.main_entry(str(path), workdir=tmp_path / "run")
+
+
 INST = {"problem": "Compute 31 * 4.", "gold": 124}
 
 
@@ -450,5 +536,7 @@ def test_workflow_builds_runtime_and_reflection_from_endpoint_config(
     assert received["task_llm"] is task_sampler
     assert received["reflection_llm"] is reflection_llm
     assert received["score_fn"] is aime_score_fn
+    assert received["run_identity"]["task_endpoint"]["model"] == "task-model"
+    assert "api_key" not in received["run_identity"]["task_endpoint"]
     assert received["seed_preset_resolver"]("alphaapollo_solver")
     assert result["trajectory_root"] == str(tmp_path / "run" / "trajectories")

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -34,13 +34,31 @@ from alphaapollo.learning.text_opt.sampling import MessageLLM, TaskSampler
 
 SeedPresetResolver = Callable[[str], str | None]
 
+_CONFIG_FIELDS = {
+    "optimizer",
+    "optimizer_config",
+    "steps",
+    "batch_size",
+    "seed_text",
+    "seed_preset",
+    "endpoint",
+    "reflection_endpoint",
+    "budget",
+    "data",
+}
+
 
 def _cfg(root: dict[str, Any]) -> dict[str, Any]:
     node = root
     for key in ("alphaapollo", "learning", "text_opt"):
+        if not isinstance(node, dict):
+            raise ValueError("config has no alphaapollo.learning.text_opt.* block")
         node = node.get(key, {})
-    if not node:
+    if not isinstance(node, dict) or not node:
         raise ValueError("config has no alphaapollo.learning.text_opt.* block")
+    unknown = set(node) - _CONFIG_FIELDS
+    if unknown:
+        raise ValueError(f"unknown text_opt config fields: {sorted(unknown)}")
     return node
 
 
@@ -87,7 +105,12 @@ def _load_split(spec: Any, *, base_dir: Path | None = None) -> list[dict[str, An
     if slice_start is not None or slice_stop is not None:
         start = 0 if slice_start is None else slice_start
         stop = len(rows) if slice_stop is None else slice_stop
-        if not isinstance(start, int) or not isinstance(stop, int):
+        if (
+            isinstance(start, bool)
+            or not isinstance(start, int)
+            or isinstance(stop, bool)
+            or not isinstance(stop, int)
+        ):
             raise ValueError("data split start/stop must be integers")
         if start < 0 or stop < start or stop > len(rows):
             raise ValueError(f"invalid data split range [{start}, {stop}) for {len(rows)} rows")
@@ -146,6 +169,7 @@ def main_entry(
     reflection_llm: MessageLLM,
     score_fn: ScoreFn,
     seed_preset_resolver: SeedPresetResolver | None = None,
+    run_identity: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one configured optimizer with all cross-product seams injected."""
 
@@ -160,21 +184,42 @@ def main_entry(
     cfg = _cfg(root)
 
     optimizer_name = cfg.get("optimizer", "textgrad")
+    if not isinstance(optimizer_name, str):
+        raise TypeError("optimizer must be a string")
     budget = Budget.from_config(cfg.get("budget"))
     seed_text, seed_source = _resolve_seed_text(
         cfg,
         preset_resolver=seed_preset_resolver,
     )
     data = cfg["data"]
+    if not isinstance(data, dict):
+        raise TypeError("data must be a mapping")
+    unknown_data = set(data) - {"train", "val"}
+    if unknown_data:
+        raise ValueError(f"unknown data fields: {sorted(unknown_data)}")
+    missing_data = {"train", "val"} - set(data)
+    if missing_data:
+        raise ValueError(f"missing data fields: {sorted(missing_data)}")
     trainset = _load_split(data["train"], base_dir=config_file.parent)
     valset = _load_split(data["val"], base_dir=config_file.parent)
     steps = cfg.get("steps", 4)
+    if isinstance(steps, bool) or not isinstance(steps, int):
+        raise TypeError("steps must be an integer")
+    if steps < 0:
+        raise ValueError("steps must be non-negative")
+    batch_size = cfg.get("batch_size", 3)
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+        raise TypeError("batch_size must be an integer")
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
     if steps > 0 and not valset:
         raise ValueError("validation set must not be empty when steps are requested")
 
     optimize_text = _optimizer(optimizer_name)
     endpoint = cfg["endpoint"]
-    reflection_endpoint = cfg.get("reflection_endpoint") or endpoint
+    reflection_endpoint = cfg.get("reflection_endpoint")
+    if reflection_endpoint is None:
+        reflection_endpoint = endpoint
     started = time.time()
     best_text, extras = optimize_text(
         seed_text=seed_text,
@@ -185,8 +230,9 @@ def main_entry(
         score_fn=score_fn,
         budget=budget,
         steps=steps,
-        batch_size=cfg.get("batch_size", 3),
+        batch_size=batch_size,
         optimizer_config=cfg.get("optimizer_config"),
+        run_identity=run_identity,
     )
     return {
         "optimizer": optimizer_name,

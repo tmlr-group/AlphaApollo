@@ -23,6 +23,7 @@ from alphaapollo.learning.text_opt.fitness import (
     GroundTruthLeak,
     assert_no_ground_truth,
     redact,
+    validate_score_result,
 )
 
 INST = {"problem": "Compute 31 * 4.", "gold": 124}
@@ -35,3 +36,14 @@ def test_redact_strips_gold() -> None:
 def test_assert_no_ground_truth_raises_on_leak() -> None:
     with pytest.raises(GroundTruthLeak):
         assert_no_ground_truth("the gold answer is 124", INST)
+
+
+@pytest.mark.parametrize("score", [True, "1", float("nan"), float("inf")])
+def test_score_boundary_rejects_non_numeric_or_nonfinite_values(score) -> None:
+    with pytest.raises((TypeError, ValueError)):
+        validate_score_result(score, "feedback", INST)
+
+
+def test_score_boundary_rejects_non_string_feedback() -> None:
+    with pytest.raises(TypeError, match="feedback"):
+        validate_score_result(1.0, None, INST)

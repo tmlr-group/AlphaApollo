@@ -37,6 +37,7 @@ learning-tree owner before F4 lands.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -70,3 +71,28 @@ def assert_no_ground_truth(text: str, inst: DataInst) -> None:
     gold = str(inst.get("gold", "")).strip()
     if gold and gold in text:
         raise GroundTruthLeak(f"ground-truth answer leaked into reflection-bound text: {text!r}")
+
+
+def validate_score_result(
+    score: Any,
+    feedback: Any,
+    inst: DataInst,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> tuple[float, str]:
+    """Validate the shared scorer boundary before optimizer state sees it."""
+
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        raise TypeError("ScoreFn score must be a real number")
+    normalized = float(score)
+    if not math.isfinite(normalized):
+        raise ValueError("ScoreFn score must be finite")
+    if minimum is not None and normalized < minimum:
+        raise ValueError(f"ScoreFn score must be >= {minimum}")
+    if maximum is not None and normalized > maximum:
+        raise ValueError(f"ScoreFn score must be <= {maximum}")
+    if not isinstance(feedback, str):
+        raise TypeError("ScoreFn feedback must be a string")
+    assert_no_ground_truth(feedback, inst)
+    return normalized, feedback

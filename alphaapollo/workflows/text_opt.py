@@ -48,6 +48,7 @@ from alphaapollo.reasoning.runtimes import (
     AgentResult,
     AgentRuntime,
     AgentTask,
+    AgentTurn,
     AlphaApolloAgentRuntime,
 )
 from alphaapollo.reasoning.session import build_store
@@ -156,6 +157,7 @@ class RuntimeTaskSampler:
         trajectory_path = run_dir / "traj.jsonl"
         store = build_store(trajectory_path, run_dir / "artifacts")
         validation_error: _PersistedResultError | None = None
+        persisted_completion: str | None = None
         try:
             runtime = self._runtime_factory(session_id, store, timeout_s)
             task = AgentTask(
@@ -180,6 +182,13 @@ class RuntimeTaskSampler:
                         "error_type": type(exc).__name__,
                     },
                 )
+                # Preserve the provider/runtime exception type while making
+                # the durable failure trajectory discoverable by the metered
+                # optimizer boundary.
+                try:
+                    exc.trajectory_location = str(trajectory_path)
+                except (AttributeError, TypeError):
+                    pass
                 raise
             _persist_result(
                 store,
@@ -188,7 +197,7 @@ class RuntimeTaskSampler:
                 result=result,
             )
             try:
-                _validate_persisted_result(store, session_id, len(result.turns))
+                persisted_completion = _validate_persisted_result(store, session_id, result)
             except _PersistedResultError as exc:
                 validation_error = exc
         finally:
@@ -199,6 +208,8 @@ class RuntimeTaskSampler:
             raise UnscorableTaskSample(validation_error.reason, location)
         if result.termination_reason != "final":
             raise UnscorableTaskSample(result.termination_reason, location)
+        if persisted_completion is None:
+            raise UnscorableTaskSample("incomplete_trajectory", location)
         tools = tuple(
             {
                 "request": dict(turn.tool.request),
@@ -210,7 +221,7 @@ class RuntimeTaskSampler:
             if turn.tool is not None
         )
         return TaskSample(
-            completion=result.final_text,
+            completion=persisted_completion,
             termination_reason=result.termination_reason,
             trajectory_location=location,
             usage={
@@ -230,30 +241,7 @@ def _persist_result(
     result: AgentResult,
 ) -> None:
     for turn in result.turns:
-        interaction = {
-            "role": "text_opt_task",
-            "round": 0,
-            "turn": turn.index,
-            "model_input": [dict(message) for message in turn.model_input],
-            "model_output": turn.model_output,
-            "finish_reason": turn.finish_reason,
-            "usage": {
-                "prompt_tokens": turn.usage.prompt_tokens,
-                "completion_tokens": turn.usage.completion_tokens,
-            },
-            "tool": (
-                None
-                if turn.tool is None
-                else {
-                    "request": dict(turn.tool.request),
-                    "response": (
-                        dict(turn.tool.response) if turn.tool.response is not None else None
-                    ),
-                    "ok": turn.tool.ok,
-                    "error": turn.tool.error,
-                }
-            ),
-        }
+        interaction = _interaction_record(turn)
         blob = store.put_blob(
             json.dumps(interaction, ensure_ascii=False).encode("utf-8"),
             type_="application/vnd.alphaapollo.model-interaction+json",
@@ -293,6 +281,33 @@ def _persist_result(
     )
 
 
+def _interaction_record(turn: AgentTurn) -> dict[str, Any]:
+    """Return the canonical persisted representation of one runtime turn."""
+
+    return {
+        "role": "text_opt_task",
+        "round": 0,
+        "turn": turn.index,
+        "model_input": [dict(message) for message in turn.model_input],
+        "model_output": turn.model_output,
+        "finish_reason": turn.finish_reason,
+        "usage": {
+            "prompt_tokens": turn.usage.prompt_tokens,
+            "completion_tokens": turn.usage.completion_tokens,
+        },
+        "tool": (
+            None
+            if turn.tool is None
+            else {
+                "request": dict(turn.tool.request),
+                "response": dict(turn.tool.response) if turn.tool.response is not None else None,
+                "ok": turn.tool.ok,
+                "error": turn.tool.error,
+            }
+        ),
+    }
+
+
 def _append_event(
     store: TrajectoryStore,
     *,
@@ -318,8 +333,9 @@ def _append_event(
 def _validate_persisted_result(
     store: TrajectoryStore,
     session_id: str,
-    expected_turns: int,
-) -> None:
+    result: AgentResult,
+) -> str:
+    expected_turns = len(result.turns)
     if expected_turns <= 0:
         raise _PersistedResultError("incomplete_trajectory")
     query = TrajectoryQuery(session_id=session_id)
@@ -340,12 +356,18 @@ def _validate_persisted_result(
     ]
     if len(interaction_events) != expected_turns or len(result_events) != 1:
         raise _PersistedResultError("incomplete_trajectory")
-    if {event.payload.get("turn") for event in interaction_events} != set(range(expected_turns)):
+    if [event.payload.get("turn") for event in interaction_events] != list(range(expected_turns)):
         raise _PersistedResultError("incomplete_trajectory")
     result_payload = result_events[0].payload
-    if result_payload.get("turns") != expected_turns or not isinstance(
-        result_payload.get("termination_reason"), str
-    ):
+    expected_result_payload = {
+        "termination_reason": result.termination_reason,
+        "turns": expected_turns,
+        "prompt_tokens": result.usage.prompt_tokens,
+        "completion_tokens": result.usage.completion_tokens,
+        "tool_calls": result.tool_calls,
+        "tool_failures": result.tool_failures,
+    }
+    if any(result_payload.get(key) != value for key, value in expected_result_payload.items()):
         raise _PersistedResultError("incomplete_trajectory")
 
     required_interaction_fields = {
@@ -354,7 +376,8 @@ def _validate_persisted_result(
         "finish_reason",
         "usage",
     }
-    for event in interaction_events:
+    persisted_outputs: list[str] = []
+    for event, turn in zip(interaction_events, result.turns, strict=True):
         if len(event.artifact_refs) != 1:
             raise _PersistedResultError("incomplete_trajectory")
         ref = event.artifact_refs[0]
@@ -372,6 +395,22 @@ def _validate_persisted_result(
             or not isinstance(interaction["usage"], Mapping)
         ):
             raise _PersistedResultError("incomplete_trajectory")
+        expected_interaction = _interaction_record(turn)
+        if dict(interaction) != expected_interaction:
+            raise _PersistedResultError("incomplete_trajectory")
+        expected_event_payload = {
+            "turn": turn.index,
+            "finish_reason": turn.finish_reason,
+            "prompt_tokens": turn.usage.prompt_tokens,
+            "completion_tokens": turn.usage.completion_tokens,
+            "has_tool_call": turn.tool is not None,
+        }
+        if any(event.payload.get(key) != value for key, value in expected_event_payload.items()):
+            raise _PersistedResultError("incomplete_trajectory")
+        persisted_outputs.append(interaction["model_output"])
+    if result.final_text != persisted_outputs[-1]:
+        raise _PersistedResultError("incomplete_trajectory")
+    return persisted_outputs[-1]
 
 
 def aime_score_fn(inst: DataInst, completion: str) -> tuple[float, str]:
@@ -397,7 +436,9 @@ def aime_score_fn(inst: DataInst, completion: str) -> tuple[float, str]:
 def _provider_options(spec: dict[str, Any]) -> dict[str, Any]:
     return {
         "extra_body": {
-            "chat_template_kwargs": {"enable_thinking": bool(spec.get("enable_thinking", False))}
+            "chat_template_kwargs": {
+                "enable_thinking": _strict_bool(spec, "enable_thinking", False)
+            }
         }
     }
 
@@ -412,6 +453,67 @@ def _request_timeout(spec: Mapping[str, Any]) -> float:
     ):
         raise ValueError("endpoint.request_timeout_s must be finite and positive")
     return float(value)
+
+
+def _strict_bool(spec: Mapping[str, Any], key: str, default: bool) -> bool:
+    value = spec.get(key, default)
+    if not isinstance(value, bool):
+        raise TypeError(f"endpoint.{key} must be a boolean")
+    return value
+
+
+def _temperature(spec: Mapping[str, Any]) -> float:
+    value = spec.get("temperature", 0.0)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError("endpoint.temperature must be finite and non-negative")
+    return float(value)
+
+
+def _validate_endpoint(spec: Any, *, name: str) -> dict[str, Any]:
+    if not isinstance(spec, dict):
+        raise TypeError(f"{name} must be a mapping")
+    allowed = {
+        "base_url",
+        "model",
+        "api_key",
+        "temperature",
+        "enable_thinking",
+        "request_timeout_s",
+        "model_source",
+        "server_implementation",
+    }
+    unknown = set(spec) - allowed
+    if unknown:
+        raise ValueError(f"unknown {name} fields: {sorted(unknown)}")
+    for field in ("base_url", "model"):
+        if not isinstance(spec.get(field), str) or not spec[field].strip():
+            raise ValueError(f"{name}.{field} must be a non-empty string")
+    if "api_key" in spec and not isinstance(spec["api_key"], str):
+        raise TypeError(f"{name}.api_key must be a string")
+    for field in ("model_source", "server_implementation"):
+        if field in spec and not isinstance(spec[field], str):
+            raise TypeError(f"{name}.{field} must be a string")
+    _strict_bool(spec, "enable_thinking", False)
+    _temperature(spec)
+    _request_timeout(spec)
+    return spec
+
+
+def _endpoint_identity(spec: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "base_url": spec["base_url"],
+        "model": spec["model"],
+        "model_source": spec.get("model_source"),
+        "server_implementation": spec.get("server_implementation"),
+        "temperature": _temperature(spec),
+        "enable_thinking": _strict_bool(spec, "enable_thinking", False),
+        "request_timeout_s": _request_timeout(spec),
+    }
 
 
 def _build_backend(
@@ -455,7 +557,7 @@ def _build_task_sampler(
                 branch_id="text-opt",
                 round_index=round_index,
             ),
-            temperature=float(spec.get("temperature", 0.0)),
+            temperature=_temperature(spec),
             max_tokens=max_tokens,
             max_turns=1,
         )
@@ -470,10 +572,10 @@ def _build_reflection_llm(spec: dict[str, Any], *, max_tokens: int):
     return GenerationMessageLLM(
         _build_backend(spec),
         model=spec["model"],
-        temperature=float(spec.get("temperature", 0.0)),
+        temperature=_temperature(spec),
         max_tokens=max_tokens,
         provider_options=_provider_options(spec),
-        strip_inline_thinking=bool(spec.get("enable_thinking", False)),
+        strip_inline_thinking=_strict_bool(spec, "enable_thinking", False),
         request_timeout_s=_request_timeout(spec),
     )
 
@@ -491,8 +593,14 @@ def main_entry(
         raise ValueError("config root must be a mapping")
     cfg = _cfg(root)
     budget = Budget.from_config(cfg.get("budget"))
-    endpoint = cfg["endpoint"]
-    reflection_endpoint = cfg.get("reflection_endpoint") or endpoint
+    endpoint = _validate_endpoint(cfg["endpoint"], name="endpoint")
+    reflection_spec = cfg.get("reflection_endpoint")
+    if reflection_spec is None:
+        reflection_spec = endpoint
+    reflection_endpoint = _validate_endpoint(
+        reflection_spec,
+        name="reflection_endpoint",
+    )
     run_root = (
         Path(workdir).expanduser().resolve()
         if workdir is not None
@@ -515,6 +623,11 @@ def main_entry(
         seed_preset_resolver=lambda name: (
             default_solver_system_prompt() if name == "alphaapollo_solver" else None
         ),
+        run_identity={
+            "task_endpoint": _endpoint_identity(endpoint),
+            "reflection_endpoint": _endpoint_identity(reflection_endpoint),
+            "score_fn": "alphaapollo.workflows.text_opt.aime_score_fn:v1",
+        },
     )
     result["trajectory_root"] = str(run_root / "trajectories")
     return result

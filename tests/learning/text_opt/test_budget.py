@@ -152,6 +152,24 @@ def test_metered_task_sampler_forwards_remaining_wall_time() -> None:
     assert inner.timeout_s == pytest.approx(9.0)
 
 
+def test_timed_out_task_retains_failure_trajectory_location() -> None:
+    clock = {"t": 0.0}
+    meter = Meter(Budget(task_calls=1, wall_time_s=10.0), now=lambda: clock["t"])
+
+    class TimedOutSampler:
+        def sample_with_timeout(self, system_prompt, problem, *, timeout_s):  # noqa: ARG002
+            clock["t"] = 11.0
+            error = RuntimeError("endpoint timeout")
+            error.trajectory_location = "/tmp/failed-traj.jsonl"
+            raise error
+
+    sampler = MeteredTaskSampler(TimedOutSampler(), meter)
+
+    with pytest.raises(BudgetExceeded, match="wall-time"):
+        sampler.sample("system", "problem")
+    assert sampler.trajectory_locations == ["/tmp/failed-traj.jsonl"]
+
+
 def test_generation_message_llm_caps_per_request_timeout() -> None:
     class Backend:
         def __init__(self) -> None:

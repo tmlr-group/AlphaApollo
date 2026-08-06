@@ -11,6 +11,8 @@ import pytest
 from alphaapollo.learning.text_opt.budget import Budget
 from alphaapollo.learning.text_opt.sampling import UnscorableTaskSample
 
+RUN_IDENTITY = {"test_endpoint": "fake-gepa"}
+
 
 class RecordingLLM:
     def __init__(self, response: str) -> None:
@@ -171,19 +173,83 @@ def test_existing_run_state_requires_explicit_resume(monkeypatch, tmp_path) -> N
             steps=1,
             batch_size=1,
             optimizer_config={"run_dir": str(tmp_path)},
+            run_identity=RUN_IDENTITY,
         )
 
 
-def test_any_existing_run_artifact_requires_explicit_resume(
-    monkeypatch,
-    tmp_path,
-) -> None:
+def test_resume_rejects_legacy_state_without_manifest(monkeypatch, tmp_path) -> None:
     _install_fake_gepa(monkeypatch)
-    (tmp_path / "gepa.stop").write_text("", encoding="utf-8")
-
+    (tmp_path / "gepa_state.bin").write_bytes(b"legacy")
     from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
 
-    with pytest.raises(ValueError, match="resume=true"):
+    with pytest.raises(ValueError, match="no AlphaApollo run manifest"):
+        optimize_text(
+            seed_text="seed",
+            trainset=[{"problem": "question", "gold": "answer"}],
+            valset=[{"problem": "validation", "gold": "answer"}],
+            task_llm=RecordingLLM("completion"),
+            reflection_llm=RecordingLLM("candidate"),
+            score_fn=lambda inst, completion: (0.0, "feedback"),
+            steps=1,
+            batch_size=1,
+            optimizer_config={"run_dir": str(tmp_path), "resume": True},
+            run_identity=RUN_IDENTITY,
+        )
+
+
+def test_resume_rejects_state_from_different_run_identity(monkeypatch, tmp_path) -> None:
+    _install_fake_gepa(monkeypatch)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    common = {
+        "trainset": [{"problem": "question", "gold": "answer"}],
+        "valset": [{"problem": "validation", "gold": "answer"}],
+        "task_llm": RecordingLLM("completion"),
+        "reflection_llm": RecordingLLM("candidate"),
+        "score_fn": lambda inst, completion: (0.0, "feedback"),
+        "steps": 1,
+        "batch_size": 1,
+    }
+    optimize_text(
+        seed_text="old seed",
+        optimizer_config={"run_dir": str(tmp_path)},
+        run_identity=RUN_IDENTITY,
+        **common,
+    )
+    (tmp_path / "gepa_state.bin").write_bytes(b"state")
+
+    with pytest.raises(ValueError, match="run identity"):
+        optimize_text(
+            seed_text="new seed",
+            optimizer_config={"run_dir": str(tmp_path), "resume": True},
+            run_identity=RUN_IDENTITY,
+            **common,
+        )
+
+
+def test_gepa_resume_requires_run_dir(monkeypatch) -> None:
+    _install_fake_gepa(monkeypatch)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    with pytest.raises(ValueError, match="requires run_dir"):
+        optimize_text(
+            seed_text="seed",
+            trainset=[{"problem": "question", "gold": "answer"}],
+            valset=[],
+            task_llm=RecordingLLM("completion"),
+            reflection_llm=RecordingLLM("candidate"),
+            score_fn=lambda inst, completion: (0.0, "feedback"),
+            steps=1,
+            batch_size=1,
+            optimizer_config={"resume": True},
+        )
+
+
+def test_gepa_persisted_run_requires_identity(monkeypatch, tmp_path) -> None:
+    _install_fake_gepa(monkeypatch)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    with pytest.raises(ValueError, match="run_identity"):
         optimize_text(
             seed_text="seed",
             trainset=[{"problem": "question", "gold": "answer"}],
@@ -194,6 +260,52 @@ def test_any_existing_run_artifact_requires_explicit_resume(
             steps=1,
             batch_size=1,
             optimizer_config={"run_dir": str(tmp_path)},
+        )
+
+
+@pytest.mark.parametrize(
+    "optimizer_config",
+    [
+        {"run_dir": False},
+        {"resume": "false"},
+        {"objective": 1},
+        {"background": []},
+        {"candidate_selection_strategy": ""},
+    ],
+)
+def test_gepa_rejects_coerced_option_values(monkeypatch, optimizer_config) -> None:
+    _install_fake_gepa(monkeypatch)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    with pytest.raises(TypeError):
+        optimize_text(
+            seed_text="seed",
+            trainset=[{"problem": "question", "gold": "answer"}],
+            valset=[],
+            task_llm=RecordingLLM("completion"),
+            reflection_llm=RecordingLLM("candidate"),
+            score_fn=lambda inst, completion: (0.0, "feedback"),
+            steps=1,
+            batch_size=1,
+            optimizer_config=optimizer_config,
+            run_identity=RUN_IDENTITY,
+        )
+
+
+def test_gepa_rejects_nonfinite_score(monkeypatch) -> None:
+    _install_fake_gepa(monkeypatch, evaluate_twice=False)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    with pytest.raises(ValueError, match="finite"):
+        optimize_text(
+            seed_text="seed",
+            trainset=[{"problem": "question", "gold": "answer"}],
+            valset=[{"problem": "validation", "gold": "answer"}],
+            task_llm=RecordingLLM("completion"),
+            reflection_llm=RecordingLLM("candidate"),
+            score_fn=lambda inst, completion: (float("nan"), "feedback"),
+            steps=1,
+            batch_size=1,
         )
 
 

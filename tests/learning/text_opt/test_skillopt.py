@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.learning.text_opt.budget import Budget
+from alphaapollo.learning.text_opt.budget import Budget, BudgetExceeded, Meter
+
+RUN_IDENTITY = {"test_endpoint": "fake-skillopt"}
 
 
 class RecordingLLM:
@@ -189,6 +191,7 @@ def test_calls_official_reflact_trainer_with_metered_gold_free_adapter(
         steps=1,
         batch_size=1,
         optimizer_config={"run_dir": str(tmp_path / "skillopt-run")},
+        run_identity=RUN_IDENTITY,
     )
 
     assert captured["trainer_init"] is True
@@ -227,6 +230,7 @@ def test_restores_skillopt_model_bridge_after_training(monkeypatch, tmp_path) ->
         steps=1,
         batch_size=1,
         optimizer_config={"run_dir": str(tmp_path / "restore-run")},
+        run_identity=RUN_IDENTITY,
     )
 
     assert sys.modules["skillopt.gradient.reflect"].chat_optimizer is original_reflect
@@ -255,6 +259,7 @@ def test_rejects_scores_outside_skillopt_normalized_contract(
             steps=1,
             batch_size=1,
             optimizer_config={"run_dir": str(tmp_path / "score-run")},
+            run_identity=RUN_IDENTITY,
         )
 
 
@@ -277,22 +282,15 @@ def test_existing_run_state_requires_explicit_resume(monkeypatch, tmp_path) -> N
             steps=1,
             batch_size=1,
             optimizer_config={"run_dir": str(run_dir)},
+            run_identity=RUN_IDENTITY,
         )
 
 
-def test_partial_step_artifacts_also_require_explicit_resume(
-    monkeypatch,
-    tmp_path,
-) -> None:
+def test_skillopt_rejects_non_path_run_dir(monkeypatch) -> None:
     _install_fake_skillopt(monkeypatch)
-    run_dir = tmp_path / "crashed-run"
-    patch_dir = run_dir / "steps" / "step_0001" / "patches"
-    patch_dir.mkdir(parents=True)
-    (patch_dir / "minibatch_fail_000.json").write_text("{}", encoding="utf-8")
-
     from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
 
-    with pytest.raises(ValueError, match="resume=true"):
+    with pytest.raises(TypeError, match="run_dir"):
         optimize_text(
             seed_text="seed",
             trainset=[{"problem": "question", "gold": "answer"}],
@@ -302,5 +300,142 @@ def test_partial_step_artifacts_also_require_explicit_resume(
             score_fn=lambda inst, completion: (0.0, "feedback"),
             steps=1,
             batch_size=1,
-            optimizer_config={"run_dir": str(run_dir)},
+            optimizer_config={"run_dir": False},
+            run_identity=RUN_IDENTITY,
         )
+
+
+def test_skillopt_persisted_run_requires_identity(monkeypatch, tmp_path) -> None:
+    _install_fake_skillopt(monkeypatch)
+    from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
+
+    with pytest.raises(ValueError, match="run_identity"):
+        optimize_text(
+            seed_text="seed",
+            trainset=[{"problem": "question", "gold": "answer"}],
+            valset=[],
+            task_llm=RecordingLLM("completion"),
+            reflection_llm=RecordingLLM("candidate"),
+            score_fn=lambda inst, completion: (0.0, "feedback"),
+            steps=1,
+            batch_size=1,
+            optimizer_config={"run_dir": str(tmp_path)},
+        )
+
+
+def test_resume_rejects_state_from_different_seed(monkeypatch, tmp_path) -> None:
+    _install_fake_skillopt(monkeypatch)
+    from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
+
+    run_dir = tmp_path / "resume-run"
+    common = {
+        "trainset": [{"problem": "question", "gold": "answer"}],
+        "valset": [],
+        "task_llm": RecordingLLM("completion"),
+        "reflection_llm": RecordingLLM(
+            '{"patch":{"skill_candidates":[{"new_skill":"candidate"}]}}'
+        ),
+        "score_fn": lambda inst, completion: (0.0, "feedback"),
+        "steps": 1,
+        "batch_size": 1,
+    }
+    optimize_text(
+        seed_text="old seed",
+        optimizer_config={"run_dir": str(run_dir)},
+        run_identity=RUN_IDENTITY,
+        **common,
+    )
+    (run_dir / "runtime_state.json").write_text('{"last_completed_step":1}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="run identity"):
+        optimize_text(
+            seed_text="new seed",
+            optimizer_config={"run_dir": str(run_dir), "resume": True},
+            run_identity=RUN_IDENTITY,
+            **common,
+        )
+
+
+def test_skillopt_resume_requires_run_dir(monkeypatch) -> None:
+    _install_fake_skillopt(monkeypatch)
+    from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
+
+    with pytest.raises(ValueError, match="requires run_dir"):
+        optimize_text(
+            seed_text="seed",
+            trainset=[{"problem": "question", "gold": "answer"}],
+            valset=[],
+            task_llm=RecordingLLM("completion"),
+            reflection_llm=RecordingLLM("candidate"),
+            score_fn=lambda inst, completion: (0.0, "feedback"),
+            steps=1,
+            batch_size=1,
+            optimizer_config={"resume": True},
+        )
+
+
+def test_skillopt_resume_rejects_empty_history_without_runtime_state(monkeypatch, tmp_path) -> None:
+    _install_fake_skillopt(monkeypatch)
+    from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
+
+    run_dir = tmp_path / "empty-history"
+    common = {
+        "seed_text": "seed",
+        "trainset": [{"problem": "question", "gold": "answer"}],
+        "valset": [],
+        "task_llm": RecordingLLM("completion"),
+        "reflection_llm": RecordingLLM(
+            '{"patch":{"skill_candidates":[{"new_skill":"candidate"}]}}'
+        ),
+        "score_fn": lambda inst, completion: (0.0, "feedback"),
+        "steps": 1,
+        "batch_size": 1,
+        "run_identity": RUN_IDENTITY,
+    }
+    optimize_text(optimizer_config={"run_dir": str(run_dir)}, **common)
+    (run_dir / "history.json").write_text("[]", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="runtime_state.json"):
+        optimize_text(
+            optimizer_config={"run_dir": str(run_dir), "resume": True},
+            **common,
+        )
+
+
+def test_interrupted_summary_recovers_persisted_best_score(tmp_path) -> None:
+    from alphaapollo.learning.text_opt.optimizers.skillopt import (
+        _recover_interrupted_summary,
+    )
+
+    (tmp_path / "runtime_state.json").write_text(
+        json.dumps(
+            {
+                "last_completed_step": 0,
+                "current_score": 1.0,
+                "best_score": 1.0,
+                "best_step": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    summary: dict = {}
+
+    _recover_interrupted_summary(tmp_path, summary)
+
+    assert summary["baseline_selection_hard"] == 1.0
+    assert summary["best_selection_hard"] == 1.0
+    assert summary["recovered_runtime_state"] is True
+
+
+def test_scoring_error_completed_after_deadline_raises_budget_error() -> None:
+    from alphaapollo.learning.text_opt.optimizers.skillopt import _score_completion
+
+    clock = {"now": 0.0}
+    meter = Meter(Budget(verify_calls=1, wall_time_s=1.0), now=lambda: clock["now"])
+
+    def late_error(inst, completion):  # noqa: ARG001
+        clock["now"] = 2.0
+        raise RuntimeError("late")
+
+    with pytest.raises(BudgetExceeded, match="wall-time"):
+        _score_completion(late_error, meter, {"problem": "p", "gold": "g"}, "c")

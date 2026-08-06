@@ -23,6 +23,7 @@ private source row inside this adapter.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -36,8 +37,9 @@ from alphaapollo.learning.text_opt.budget import (
 from alphaapollo.learning.text_opt.fitness import (
     DataInst,
     ScoreFn,
-    assert_no_ground_truth,
+    validate_score_result,
 )
+from alphaapollo.learning.text_opt.run_state import build_run_manifest, prepare_run_directory
 from alphaapollo.learning.text_opt.sampling import (
     MessageLLM,
     TaskSampler,
@@ -96,6 +98,16 @@ class _BestObserver:
             self.best_text = _candidate_text(event["candidate"])
 
 
+def _load_persisted_result(run_dir: str | None) -> Any | None:
+    if run_dir is None or not (Path(run_dir) / "gepa_state.bin").is_file():
+        return None
+    from gepa.core.result import GEPAResult
+    from gepa.core.state import GEPAState
+
+    state = GEPAState.load(run_dir)
+    return GEPAResult.from_state(state, run_dir=run_dir)
+
+
 def _score_one(
     *,
     candidate: str,
@@ -123,10 +135,10 @@ def _score_one(
     except Exception as exc:  # noqa: BLE001 - isolate one bad example
         score = 0.0
         feedback = f"SCORING-ERROR: {type(exc).__name__} (item skipped)"
-    assert_no_ground_truth(feedback, inst)
+    score, feedback = validate_score_result(score, feedback, inst)
     meter.check_wall_time()
-    return float(score), {
-        "scores": {"fitness": float(score)},
+    return score, {
+        "scores": {"fitness": score},
         "Input": str(inst["problem"]),
         "Output": completion,
         "Feedback": feedback,
@@ -145,15 +157,22 @@ def optimize_text(
     steps: int = 4,
     batch_size: int = 3,
     optimizer_config: dict[str, Any] | None = None,
+    run_identity: Mapping[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Optimize one system prompt with official GEPA under AlphaApollo caps."""
+    if isinstance(steps, bool) or not isinstance(steps, int):
+        raise TypeError("steps must be an integer")
     if steps < 0:
         raise ValueError("steps must be non-negative")
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+        raise TypeError("batch_size must be an integer")
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
     if steps and not trainset:
         raise ValueError("trainset must not be empty when steps are requested")
 
+    if optimizer_config is not None and not isinstance(optimizer_config, Mapping):
+        raise TypeError("GEPA optimizer_config must be a mapping")
     options = dict(optimizer_config or {})
     allowed = {
         "background",
@@ -167,6 +186,23 @@ def optimize_text(
     unknown = set(options) - allowed
     if unknown:
         raise ValueError(f"unknown GEPA optimizer_config fields: {sorted(unknown)}")
+    for name in ("cache_evaluation", "resume"):
+        if name in options and not isinstance(options[name], bool):
+            raise TypeError(f"GEPA optimizer_config.{name} must be a boolean")
+    for name in ("objective", "candidate_selection_strategy"):
+        if name in options and (not isinstance(options[name], str) or not options[name].strip()):
+            raise TypeError(f"GEPA optimizer_config.{name} must be a non-empty string")
+    if "background" in options and not isinstance(options["background"], str):
+        raise TypeError("GEPA optimizer_config.background must be a string")
+    reflection_minibatch_size = options.get("reflection_minibatch_size", batch_size)
+    if isinstance(reflection_minibatch_size, bool) or not isinstance(
+        reflection_minibatch_size, int
+    ):
+        raise TypeError("GEPA reflection_minibatch_size must be an integer")
+    if reflection_minibatch_size <= 0:
+        raise ValueError("GEPA reflection_minibatch_size must be positive")
+    if options.get("resume", False) and options.get("run_dir") is None:
+        raise ValueError("GEPA optimizer_config.resume=true requires run_dir")
 
     try:
         from gepa.optimize_anything import (
@@ -185,19 +221,39 @@ def optimize_text(
     budget = budget or Budget()
     run_dir: str | None = None
     if options.get("run_dir") is not None:
+        if not run_identity:
+            raise ValueError("GEPA persisted run_dir requires a non-empty run_identity")
+        if not isinstance(options["run_dir"], (str, Path)):
+            raise TypeError("GEPA optimizer_config.run_dir must be a path")
         raw_run_dir = str(options["run_dir"]).strip()
         if not raw_run_dir:
             raise ValueError("GEPA optimizer_config.run_dir must not be empty")
         run_path = Path(raw_run_dir).expanduser().resolve()
-        if run_path.exists() and not run_path.is_dir():
-            raise ValueError(f"GEPA optimizer_config.run_dir is not a directory: {run_path}")
-        has_existing_artifacts = run_path.is_dir() and any(run_path.iterdir())
-        if has_existing_artifacts and not bool(options.get("resume", False)):
-            raise ValueError(
-                f"GEPA run_dir is not empty and may contain resumable "
-                f"optimizer artifacts: {run_path}. "
-                "Use a fresh directory or set optimizer_config.resume=true."
-            )
+        resume = options.get("resume", False)
+        manifest = build_run_manifest(
+            backend="GEPA",
+            backend_version="0.1.3",
+            seed_text=seed_text,
+            trainset=trainset,
+            valset=valset,
+            task_llm=task_llm,
+            reflection_llm=reflection_llm,
+            score_fn=score_fn,
+            budget=budget,
+            batch_size=batch_size,
+            optimizer_options={
+                key: value for key, value in options.items() if key not in {"resume", "run_dir"}
+            },
+            run_identity=run_identity,
+        )
+        prepare_run_directory(
+            run_path,
+            backend="GEPA",
+            resume=resume,
+            manifest=manifest,
+        )
+        if resume and not (run_path / "gepa_state.bin").is_file():
+            raise ValueError("GEPA resume state is missing gepa_state.bin")
         run_dir = str(run_path)
     meter = Meter(budget)
     task = MeteredTaskSampler(as_task_sampler(task_llm), meter)
@@ -255,11 +311,11 @@ def optimize_text(
             "pareto",
         ),
         parallel=False,
-        cache_evaluation=bool(options.get("cache_evaluation", False)),
+        cache_evaluation=options.get("cache_evaluation", False),
     )
     reflection_config = ReflectionConfig(
         reflection_lm=reflection_model,
-        reflection_minibatch_size=int(options.get("reflection_minibatch_size", batch_size)),
+        reflection_minibatch_size=reflection_minibatch_size,
     )
     config = GEPAConfig(
         engine=engine,
@@ -281,12 +337,13 @@ def optimize_text(
             config=config,
         )
         best_text = _candidate_text(result.best_candidate)
-    except _GEPABudgetAbort as exc:
-        stop_reason = f"budget_exceeded: {exc.error}"
-        best_text = observer.best_text
-    except BudgetExceeded as exc:
-        stop_reason = f"budget_exceeded: {exc}"
-        best_text = observer.best_text
+    except (_GEPABudgetAbort, BudgetExceeded) as exc:
+        error = exc.error if isinstance(exc, _GEPABudgetAbort) else exc
+        stop_reason = f"budget_exceeded: {error}"
+        result = _load_persisted_result(run_dir)
+        best_text = (
+            _candidate_text(result.best_candidate) if result is not None else observer.best_text
+        )
 
     if result is not None:
         history = [float(score) for score in result.val_aggregate_scores]
