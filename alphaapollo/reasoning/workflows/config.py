@@ -242,12 +242,16 @@ class WorkflowConfig:
         # Fail loud on the one footgun the honesty rule can't catch: a python_code
         # condition that grants no tools to any role runs a byte-identical experiment
         # to no_tool and reports an honest-looking delta of exactly zero.
+        solver_has_tools = bool(self.tools.solver)
+        verifier_has_tools = self.verifier.kind == "llm_as_judge" and bool(self.tools.verifier)
         if "python_code" in self.evaluation.conditions and not (
-            self.tools.solver or self.tools.verifier
+            solver_has_tools or verifier_has_tools
         ):
             raise WorkflowConfigError(
                 "the 'python_code' condition grants no tools to any role; "
-                "add python_code to tools.solver and/or tools.verifier, "
+                "Lean4 verifier tool grants are ineffective; "
+                "add python_code to tools.solver (or to tools.verifier when "
+                "verifier.kind is 'llm_as_judge'), "
                 "or drop 'python_code' from evaluation.conditions"
             )
 

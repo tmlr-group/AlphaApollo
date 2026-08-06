@@ -145,6 +145,20 @@ def test_python_code_condition_without_tools_fails_loud() -> None:
         )
 
 
+def test_python_code_condition_rejects_lean4_only_verifier_tools() -> None:
+    # Lean4 runs in its kernel sandbox and cannot receive an LLM tool grant.  With
+    # no solver grant, python_code would otherwise be identical to no_tool.
+    with pytest.raises(WorkflowConfigError, match="Lean4 verifier tool grants are ineffective"):
+        parse_config(
+            {
+                **_MINIMAL,
+                "verifier": {"kind": "lean4"},
+                "tools": {"solver": [], "verifier": ["python_code"]},
+                "evaluation": {"conditions": ["no_tool", "python_code"]},
+            }
+        )
+
+
 def test_scalar_tool_grant_is_wrapped() -> None:
     # A single `--set tools.solver=python_code` arrives as a bare string; it must not
     # be iterated character by character.
