@@ -151,12 +151,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--session-id", default="m3z-demo")
     parser.add_argument("--output-dir", default="runs/m3z_demo")
+    # The task is deliberately one the model cannot answer from memory and one
+    # that no other tool would serve better: the final answer is evidence that
+    # the tool result actually came back and was read. Listing a directory would
+    # prove neither -- an empty workspace answers "0", which is guessable, and
+    # `ls` is its own tool.
     parser.add_argument(
         "--prompt",
         default=(
-            "How many files are in /workspace? Use the bash tool to check, then "
-            "answer with the number."
+            "What is 987654321 * 123456789? Use the bash tool to compute it "
+            "exactly, then give the number."
         ),
+    )
+    parser.add_argument(
+        "--expect",
+        default="121932631112635269",
+        help="string the final answer must contain; empty disables the check",
     )
     parser.add_argument(
         "--tag-regression",
@@ -186,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
+    consumed = True
     try:
         if args.tag_regression:
             for actor in ("solver", "verifier"):
@@ -209,13 +220,22 @@ def main(argv: list[str] | None = None) -> int:
                     "not a transport failure.",
                     file=sys.stderr,
                 )
+            if args.expect:
+                # The expected value is not derivable without running the command,
+                # so a correct final answer is evidence the result reached the model.
+                consumed = args.expect in result.final_text
+                print(
+                    f"\nresult consumed by the model: "
+                    f"{'yes' if consumed else 'NO'} (expected {args.expect!r} "
+                    f"in the final answer)"
+                )
     finally:
         store.close()
 
     leaked = _apollo_containers() - containers_before
-    print(f"\ncontainer cleanup: {'clean' if not leaked else f'LEAKED {sorted(leaked)}'}")
+    print(f"container cleanup: {'clean' if not leaked else f'LEAKED {sorted(leaked)}'}")
     print(f"trajectory: {output / 'trajectory.jsonl'}")
-    return 0 if not leaked else 1
+    return 0 if not leaked and consumed else 1
 
 
 if __name__ == "__main__":
