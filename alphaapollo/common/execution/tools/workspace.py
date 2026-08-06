@@ -341,12 +341,25 @@ def tool_edit(args):
             fail("invalid_arguments", f"edits[{index}].newText must be a string")
         normalized_old = old.replace("\r\n", "\n").replace("\r", "\n")
         normalized_new = new.replace("\r\n", "\n").replace("\r", "\n")
-        count = normalized_content.count(normalized_old)
-        if count == 0:
+        # ``str.count`` ignores overlapping occurrences (for example ``aa`` in
+        # ``aaa``), but the edit contract requires one unique textual match.
+        # Advance by one character so every possible start position is counted.
+        match_starts = []
+        cursor = 0
+        while True:
+            match_start = normalized_content.find(normalized_old, cursor)
+            if match_start < 0:
+                break
+            match_starts.append(match_start)
+            cursor = match_start + 1
+        if not match_starts:
             fail("edit_no_match", f"edits[{index}].oldText did not match the file")
-        if count != 1:
-            fail("edit_not_unique", f"edits[{index}].oldText matched {count} locations")
-        start = normalized_content.index(normalized_old)
+        if len(match_starts) != 1:
+            fail(
+                "edit_not_unique",
+                f"edits[{index}].oldText matched {len(match_starts)} locations",
+            )
+        start = match_starts[0]
         spans.append((start, start + len(normalized_old), normalized_new, index))
     ordered = sorted(spans, key=lambda item: (item[0], item[1]))
     for previous, current in zip(ordered, ordered[1:]):

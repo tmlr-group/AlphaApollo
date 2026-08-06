@@ -222,6 +222,23 @@ def test_edit_matches_lf_input_against_bom_crlf_file(tmp_path: Path) -> None:
     assert path.read_bytes() == "\ufeffone\r\ntwo\r\n".encode()
 
 
+def test_edit_rejects_overlapping_occurrences_as_non_unique(tmp_path: Path) -> None:
+    path = tmp_path / "overlapping.txt"
+    path.write_text("aaa")
+
+    record = _execute(
+        EditTool(_workspace_root=str(tmp_path)),
+        _request(
+            "edit",
+            path="overlapping.txt",
+            edits=[{"oldText": "aa", "newText": "x"}],
+        ),
+    )
+
+    _assert_tool_error(record, "edit_not_unique")
+    assert path.read_text() == "aaa"
+
+
 @pytest.mark.parametrize(
     ("edits", "code"),
     [
