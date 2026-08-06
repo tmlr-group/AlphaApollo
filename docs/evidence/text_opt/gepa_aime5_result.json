@@ -5,6 +5,7 @@
   "working_directory": "/data/zongze/pr140-evidence-ca4bafda",
   "command": "PYTHONPATH=. /data/zongze/envs/pr140-real-20260805/bin/python -m alphaapollo.workflows.text_opt --config docs/evidence/text_opt/gepa_aime5.resolved.yaml --out text_opt_runs/evidence/gepa/result.json --workdir text_opt_runs/evidence/gepa/runtime",
   "checked_in_config": "docs/evidence/text_opt/gepa_aime5.yaml",
+  "sanitized_resolved_config": "docs/evidence/text_opt/gepa_aime5.resolved.yaml",
   "resolved_config_note": "All non-secret fields equal the checked-in config. The actual resolved file changed only the credential below.",
   "resolved_config_delta": {
     "endpoint.api_key": "<redacted nonempty credential>"
@@ -39,7 +40,7 @@
     "before": [
       {"id": "67", "termination_reason": "final", "finish_reason": "stop", "prompt_tokens": 117, "completion_tokens": 8906, "clean": true, "scored": true, "score": 0.0},
       {"id": "68", "termination_reason": "final", "finish_reason": "stop", "prompt_tokens": 166, "completion_tokens": 9688, "clean": true, "scored": true, "score": 0.0},
-      {"id": "69", "termination_reason": "final", "finish_reason": "length", "prompt_tokens": 192, "completion_tokens": 24576, "clean": true, "scored": false, "score": 0.0},
+      {"id": "69", "termination_reason": "truncated", "finish_reason": "length", "prompt_tokens": 192, "completion_tokens": 24576, "clean": true, "scored": false, "score": 0.0},
       {"id": "70", "termination_reason": "final", "finish_reason": "stop", "prompt_tokens": 145, "completion_tokens": 18000, "clean": true, "scored": true, "score": 0.0},
       {"id": "71", "termination_reason": "final", "finish_reason": "stop", "prompt_tokens": 122, "completion_tokens": 12888, "clean": true, "scored": true, "score": 0.0}
     ],

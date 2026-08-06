@@ -26,9 +26,11 @@ python -m alphaapollo.workflows.text_opt \
 ```
 
 The endpoint URL is the loopback address used on the evidence host. No API
-credential is committed. `api_key: EMPTY` is suitable for an unauthenticated
-local vLLM server; change only that secret-bearing field when authentication is
-required, and record the resolved config with the value redacted.
+credential is committed. The `*.resolved.yaml` launch records preserve every
+resolved setting from the cited runs while replacing only the credential with
+`REDACTED`; substitute the endpoint credential before replaying them. The
+shorter configs use `api_key: EMPTY` and are directly runnable against an
+unauthenticated local vLLM server.
 
 The accompanying `*_result.json` records are bound to an exact Git commit.
 They contain per-example termination and fitness summaries, aggregate call

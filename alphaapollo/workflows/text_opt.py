@@ -18,7 +18,7 @@ import json
 import math
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,7 @@ from alphaapollo.common.environment import (
 )
 from alphaapollo.common.execution import ExecutionContext
 from alphaapollo.common.generation import OpenAICompatibleBackend
-from alphaapollo.common.trajectory import TrajectoryQuery, TrajectoryReader, TrajectoryStore
+from alphaapollo.common.trajectory import TrajectoryQuery, TrajectoryStore
 from alphaapollo.learning.text_opt.budget import Budget
 from alphaapollo.learning.text_opt.fitness import DataInst, redact
 from alphaapollo.learning.text_opt.main_text_opt import _cfg
@@ -316,13 +316,15 @@ def _append_event(
 
 
 def _validate_persisted_result(
-    reader: TrajectoryReader,
+    store: TrajectoryStore,
     session_id: str,
     expected_turns: int,
 ) -> None:
+    if expected_turns <= 0:
+        raise _PersistedResultError("incomplete_trajectory")
     query = TrajectoryQuery(session_id=session_id)
-    events = reader.read_events(query)
-    clean_events = reader.read_events(
+    events = store.read_events(query)
+    clean_events = store.read_events(
         TrajectoryQuery(session_id=session_id, exclude_contaminated=True)
     )
     if [event.event_id for event in clean_events] != [event.event_id for event in events]:
@@ -338,6 +340,38 @@ def _validate_persisted_result(
     ]
     if len(interaction_events) != expected_turns or len(result_events) != 1:
         raise _PersistedResultError("incomplete_trajectory")
+    if {event.payload.get("turn") for event in interaction_events} != set(range(expected_turns)):
+        raise _PersistedResultError("incomplete_trajectory")
+    result_payload = result_events[0].payload
+    if result_payload.get("turns") != expected_turns or not isinstance(
+        result_payload.get("termination_reason"), str
+    ):
+        raise _PersistedResultError("incomplete_trajectory")
+
+    required_interaction_fields = {
+        "model_input",
+        "model_output",
+        "finish_reason",
+        "usage",
+    }
+    for event in interaction_events:
+        if len(event.artifact_refs) != 1:
+            raise _PersistedResultError("incomplete_trajectory")
+        ref = event.artifact_refs[0]
+        if event.payload.get("interaction_ref") != ref.model_dump(mode="json"):
+            raise _PersistedResultError("incomplete_trajectory")
+        try:
+            interaction = json.loads(store.get_blob(ref))
+        except (OSError, TypeError, ValueError):
+            raise _PersistedResultError("incomplete_trajectory") from None
+        if (
+            not isinstance(interaction, Mapping)
+            or not required_interaction_fields.issubset(interaction)
+            or not isinstance(interaction["model_input"], list)
+            or not isinstance(interaction["model_output"], str)
+            or not isinstance(interaction["usage"], Mapping)
+        ):
+            raise _PersistedResultError("incomplete_trajectory")
 
 
 def aime_score_fn(inst: DataInst, completion: str) -> tuple[float, str]:
@@ -368,18 +402,31 @@ def _provider_options(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _request_timeout(spec: Mapping[str, Any]) -> float:
+    value = spec.get("request_timeout_s", 300.0)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError("endpoint.request_timeout_s must be finite and positive")
+    return float(value)
+
+
 def _build_backend(
     spec: dict[str, Any],
     *,
     timeout_s: float | None = None,
 ) -> OpenAICompatibleBackend:
-    configured_timeout = float(spec.get("request_timeout_s", 300.0))
+    configured_timeout = _request_timeout(spec)
     effective_timeout = (
         configured_timeout if timeout_s is None else min(configured_timeout, timeout_s)
     )
     return OpenAICompatibleBackend(
         base_url=spec["base_url"],
         api_key=spec.get("api_key", "EMPTY"),
+        max_retries=0,
         timeout=effective_timeout,
     )
 
@@ -427,7 +474,7 @@ def _build_reflection_llm(spec: dict[str, Any], *, max_tokens: int):
         max_tokens=max_tokens,
         provider_options=_provider_options(spec),
         strip_inline_thinking=bool(spec.get("enable_thinking", False)),
-        request_timeout_s=float(spec.get("request_timeout_s", 300.0)),
+        request_timeout_s=_request_timeout(spec),
     )
 
 

@@ -23,9 +23,11 @@ from alphaapollo.reasoning.runtimes import (
     ToolExchange,
 )
 from alphaapollo.reasoning.session import build_store
+from alphaapollo.schema import ArtifactRef
 from alphaapollo.workflows.text_opt import (
     RuntimeTaskSampler,
     _append_event,
+    _build_backend,
     _build_task_sampler,
     _capturing_text_environment,
     aime_score_fn,
@@ -212,6 +214,70 @@ def test_final_contaminated_trajectory_is_rejected_before_scoring(tmp_path: Path
     assert meter.counts["verify"] == 0
 
 
+def test_final_trajectory_with_unavailable_interaction_artifact_is_rejected_before_scoring(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    import alphaapollo.workflows.text_opt as workflow
+
+    score_calls = 0
+
+    def persist_without_artifact(store, *, session_id, branch_id, result):
+        missing_ref = ArtifactRef(
+            id="0" * 64,
+            location="00/" + "0" * 64,
+            hash="0" * 64,
+            type="application/vnd.alphaapollo.model-interaction+json",
+            created_by="test",
+        )
+        _append_event(
+            store,
+            session_id=session_id,
+            branch_id=branch_id,
+            payload={
+                "capture_kind": "model_interaction",
+                "turn": 0,
+                "interaction_ref": missing_ref.model_dump(mode="json"),
+            },
+            artifacts=[missing_ref],
+        )
+        _append_event(
+            store,
+            session_id=session_id,
+            branch_id=branch_id,
+            payload={
+                "capture_kind": "runtime_result",
+                "termination_reason": result.termination_reason,
+                "turns": len(result.turns),
+            },
+        )
+
+    monkeypatch.setattr(workflow, "_persist_result", persist_without_artifact)
+    sampler = RuntimeTaskSampler(
+        runtime_factory=lambda _session_id, _store, _timeout_s: _Runtime(_result(), []),
+        trajectory_root=tmp_path,
+    )
+
+    def score_fn(inst, completion):  # noqa: ARG001
+        nonlocal score_calls
+        score_calls += 1
+        return 1.0, "unexpected"
+
+    meter = Meter(Budget(task_calls=1, verify_calls=1, wall_time_s=1e9))
+    score, evidence = _gepa_score_one(
+        candidate="candidate prompt",
+        inst={"problem": "public problem", "gold": 7},
+        task=MeteredTaskSampler(sampler, meter),
+        score_fn=score_fn,
+        meter=meter,
+    )
+
+    assert score == 0.0
+    assert evidence["Feedback"].startswith("SAMPLE-INVALID: incomplete_trajectory")
+    assert score_calls == 0
+    assert meter.counts["verify"] == 0
+
+
 def test_production_task_sampler_caps_transport_timeout_by_remaining_budget(
     monkeypatch,
     tmp_path: Path,
@@ -249,6 +315,50 @@ def test_production_task_sampler_caps_transport_timeout_by_remaining_budget(
 
     assert sample.completion.endswith("\\boxed{7}")
     assert constructed_timeouts == [pytest.approx(12.0)]
+
+
+def test_production_backend_disables_retries_and_caps_configured_timeout(
+    monkeypatch,
+) -> None:
+    import alphaapollo.workflows.text_opt as workflow
+
+    constructed: list[dict] = []
+
+    class Backend:
+        def __init__(self, **kwargs):
+            constructed.append(kwargs)
+
+    monkeypatch.setattr(workflow, "OpenAICompatibleBackend", Backend)
+
+    backend = _build_backend(
+        {
+            "base_url": "http://localhost:1/v1",
+            "api_key": "secret",
+            "request_timeout_s": 7200,
+        },
+        timeout_s=12.0,
+    )
+
+    assert isinstance(backend, Backend)
+    assert constructed == [
+        {
+            "base_url": "http://localhost:1/v1",
+            "api_key": "secret",
+            "max_retries": 0,
+            "timeout": 12.0,
+        }
+    ]
+
+
+@pytest.mark.parametrize("value", [True, "30", 0, -1, float("inf"), float("nan")])
+def test_production_backend_rejects_invalid_request_timeout(value) -> None:
+    with pytest.raises(ValueError, match="request_timeout_s"):
+        _build_backend(
+            {
+                "base_url": "http://localhost:1/v1",
+                "request_timeout_s": value,
+            }
+        )
 
 
 INST = {"problem": "Compute 31 * 4.", "gold": 124}
