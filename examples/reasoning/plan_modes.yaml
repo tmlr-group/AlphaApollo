@@ -1,0 +1,80 @@
+# Plan modes (#160) — one config, four topologies, selected by `plan_mode`.
+#
+# Offline (no server, deterministic fake backends), one problem:
+#
+#   PYTHONPATH=. python scripts/run_vanilla_workflow.py \
+#       --config examples/reasoning/plan_modes.yaml
+#
+# Against a real OpenAI-compatible endpoint — credentials stay OUT of this file:
+#
+#   set -a; source /path/to/.env; set +a
+#   PYTHONPATH=. python scripts/run_vanilla_workflow.py \
+#       --config examples/reasoning/plan_modes.yaml \
+#       --set plan_mode=consensus \
+#       --set solver.backend=openai_compatible   --set solver.model=deepseek-chat \
+#       --set solver.base_url="$OPENAI_BASE_URL" --set solver.api_key="$OPENAI_API_KEY" \
+#       --set verifier.backend=openai_compatible --set verifier.model=deepseek-chat \
+#       --set verifier.base_url="$OPENAI_BASE_URL" --set verifier.api_key="$OPENAI_API_KEY"
+#
+# The four modes, all reading this same file:
+#
+#   plan_mode: vanilla    one propose -> verify -> revise run          (current MVP)
+#   plan_mode: template   N angle branches + ONE synthesis step        (N = template_angles)
+#   plan_mode: consensus  N independent runs + deterministic vote      (N = consensus_n)
+#   plan_mode: dynamic    the model proposes a plan; code validates
+#                         it against the caps below and executes it,
+#                         or falls back to one vanilla run
+#
+# Structure is owned by code in every mode: nothing a model emits can add a branch,
+# deepen the plan, or change how the answer is combined.
+
+version: 1
+kind: vanilla
+max_rounds: 2
+output_dir: runs/plan_modes
+
+plan_mode: consensus
+
+# --- consensus -------------------------------------------------------------
+consensus_n: 3            # independent runs; the majority vote picks the answer
+
+# --- template --------------------------------------------------------------
+template_angles:          # one branch per angle, then one synthesis step
+  - direct computation
+  - algebraic manipulation
+  - verification by estimation
+
+# --- dynamic ---------------------------------------------------------------
+dynamic_max_agents: 4     # hard cap: an over-cap proposal is REJECTED, not trimmed
+dynamic_max_depth: 2      # hard cap on the dependency chain
+
+# --- roles -----------------------------------------------------------------
+# One config per ROLE, shared by every branch. Per-NODE model/prompt/tools and an
+# author-written DAG are the next milestone (A4, `agents:`); today the branch
+# count is configurable but the branches are homogeneous.
+solver:
+  backend: fake           # fake | openai_compatible
+  model: local
+  temperature: 1.0        # >0 so consensus branches genuinely differ
+  max_tokens: 1200
+  max_turns: 2
+
+verifier:
+  backend: fake
+  model: local
+  temperature: 0.3
+  max_tokens: 600
+  max_turns: 2
+
+tools:
+  solver: []              # granted only under the python_code condition
+  verifier: []
+  max_tool_calls: 4
+
+evaluation:
+  dataset: aime2024_30
+  conditions: [no_tool]
+  k: 1
+  seed_base: 0
+  limit: 1                # null = all 30 problems
+  concurrency: 1
