@@ -45,11 +45,12 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from alphaapollo.common.generation.protocol import GenerationBackend
 from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.runtimes.agent_runtime import AgentResult, AgentTask
 from alphaapollo.reasoning.workflows.build import (
@@ -62,14 +63,6 @@ from alphaapollo.reasoning.workflows.config import (
     RetryPolicy,
     WorkflowConfig,
     config_digest,
-)
-from alphaapollo.reasoning.workflows.plan_modes import (
-    BackendFactory,
-    PlanModeOutcome,
-    _branch_seed,
-    _depths,
-    _emit_plan_decision,
-    _topological_order,
 )
 from alphaapollo.reasoning.workflows.result import WorkflowResult
 
@@ -114,6 +107,7 @@ _CONSUMER_ROLES = frozenset({"verifier", "synthesis"})
 _KNOWN_TOOLS = frozenset({"python_code"})
 
 _GRAPH_PROVENANCE = ProvenanceRef(id="reasoning.agent_graph", version="1")
+BackendFactory = Callable[[int], GenerationBackend]
 
 _SOLVER_NODE_INSTRUCTIONS = (
     "You are ONE agent in a multi-agent graph working on the problem above. Do only "
@@ -196,6 +190,19 @@ class GraphValidation:
 
 
 @dataclass(frozen=True, slots=True)
+class PlanModeOutcome:
+    """Common shape consumed by batch reporting for multi-agent workflows."""
+
+    plan_mode: str
+    final_answer: str | None
+    branch_results: tuple[WorkflowResult, ...]
+    synthesis_result: WorkflowResult | None = None
+    vote: dict[str, Any] | None = None
+    planner_results: tuple[WorkflowResult, ...] = ()
+    plan_audit: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class GraphOutcome(PlanModeOutcome):
     """A :class:`PlanModeOutcome` that also carries the executed topology.
 
@@ -219,6 +226,62 @@ class _NodeRun:
     result: AgentResult
     answer: str | None
     verdict: _Verdict | None
+
+
+def _branch_seed(seed: int | None, index: int) -> int | None:
+    return None if seed is None else seed + index
+
+
+def _depths(nodes: Sequence[AgentNode]) -> dict[str, int]:
+    depths: dict[str, int] = {}
+    for node in nodes:
+        depths[node.id] = 1 + max((depths[dep] for dep in node.depends_on), default=0)
+    return depths
+
+
+def _topological_order(
+    nodes: Sequence[AgentNode],
+) -> tuple[list[AgentNode], list[str]]:
+    by_id = {node.id: node for node in nodes}
+    remaining = {node.id: len(node.depends_on) for node in nodes}
+    dependents: dict[str, list[str]] = {node.id: [] for node in nodes}
+    for node in nodes:
+        for dependency in node.depends_on:
+            dependents[dependency].append(node.id)
+    ready = [node.id for node in nodes if remaining[node.id] == 0]
+    ordered: list[AgentNode] = []
+    while ready:
+        current = ready.pop(0)
+        ordered.append(by_id[current])
+        for dependent in dependents[current]:
+            remaining[dependent] -= 1
+            if remaining[dependent] == 0:
+                ready.append(dependent)
+    placed = {node.id for node in ordered}
+    return ordered, [node.id for node in nodes if node.id not in placed]
+
+
+def _emit_plan_decision(
+    store: TrajectoryStore,
+    session_id: str,
+    *,
+    plan_mode: str,
+    payload: dict[str, Any],
+) -> None:
+    store.append(
+        TrajectoryEvent(
+            type=TrajectoryEventType.PROBLEM_DECOMPOSED,
+            event_id=str(uuid.uuid4()),
+            session_id=session_id,
+            branch_id="plan",
+            timestamp=datetime.now(timezone.utc),
+            payload=TrajectoryStore.stamp_payload(
+                {"workflow_mode": plan_mode, **payload}, source_flags=[]
+            ),
+            provenance=_GRAPH_PROVENANCE,
+            artifact_refs=[],
+        )
+    )
 
 
 def validate_graph(
@@ -338,8 +401,8 @@ def run_agent_graph(
 
     validation = validate_graph(
         nodes,
-        max_agents=config.dynamic_max_agents if max_agents is None else max_agents,
-        max_depth=config.dynamic_max_depth if max_depth is None else max_depth,
+        max_agents=config.workflow.max_agents if max_agents is None else max_agents,
+        max_depth=config.workflow.max_depth if max_depth is None else max_depth,
     )
     if not validation.ok:
         raise ValueError("invalid agent graph: " + "; ".join(validation.errors))
@@ -353,8 +416,8 @@ def run_agent_graph(
     audit: dict[str, Any] = {
         "topology": "agent_graph",
         "n_nodes": len(ordered),
-        "max_agents": config.dynamic_max_agents if max_agents is None else max_agents,
-        "max_depth": config.dynamic_max_depth if max_depth is None else max_depth,
+        "max_agents": config.workflow.max_agents if max_agents is None else max_agents,
+        "max_depth": config.workflow.max_depth if max_depth is None else max_depth,
         "answer_node": answer_node.id,
         "answer_branch_id": branch_ids[answer_node.id],
         # Branch ids are code-minted (``node-<position>``), never the author's id
@@ -390,7 +453,7 @@ def run_agent_graph(
     # The recorded mode is the CONFIG's mode, not a private name for this executor.
     # A reader filtering trajectories by the plan_mode they wrote in the YAML must
     # find them; "graph" would have been a second vocabulary for the same thing.
-    _emit_plan_decision(store, session_id, plan_mode=config.plan_mode, payload=dict(audit))
+    _emit_plan_decision(store, session_id, plan_mode=config.workflow.mode, payload=dict(audit))
 
     positions = {node.id: index for index, node in enumerate(ordered)}
 
@@ -452,7 +515,7 @@ def run_agent_graph(
             _emit_plan_decision(
                 store,
                 session_id,
-                plan_mode=config.plan_mode,
+                plan_mode=config.workflow.mode,
                 payload={"step": "retry", **record},
             )
             for target in replay:
@@ -484,12 +547,12 @@ def run_agent_graph(
     _emit_graph_summary(
         store,
         session_id,
-        plan_mode=config.plan_mode,
+        plan_mode=config.workflow.mode,
         audit=audit,
         runs=[runs[n.id] for n in ordered],
     )
     return GraphOutcome(
-        plan_mode=config.plan_mode,
+        plan_mode=config.workflow.mode,
         final_answer=answer_run.answer,
         branch_results=results,
         synthesis_result=(

@@ -1,4 +1,4 @@
-"""Resumable CLI for the VanillaWorkflow AIME experiment (issue #154).
+"""Resumable CLI for preset, custom, and auto AIME workflows.
 
 One command runs the whole matrix (problems x conditions x k), resumably, and
 writes a paired report:
@@ -9,13 +9,6 @@ Offline (default `fake` backends) it needs no server. For a real run, override t
 backends to a local OpenAI-compatible endpoint with ``--set`` (see the config
 header). ``--set a.b=c`` applies dotted overrides before validation; re-running the
 same ``--workdir`` resumes and skips completed runs.
-
-``plan_mode`` (#160) selects what one matrix cell runs: ``vanilla`` (one workflow
-run), ``template`` (N angle branches + one synthesis), or ``consensus`` (N
-independent runs combined by a deterministic majority vote). The matrix, the run
-ids, the on-disk layout and resume are identical in every mode; the report gains a
-``plan_mode`` block (with per-run votes for consensus). Try it with
-``--set plan_mode=consensus --set consensus_n=3``.
 
 Outputs, under ``--workdir`` (default: the config's ``output_dir``):
     <condition>/pNNNN/sample-SSS/{traj.jsonl, artifacts/, result.json}
@@ -33,7 +26,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.eval.batch import RunRecord, run_batch, supported_plan_modes
+from alphaapollo.reasoning.eval.batch import RunRecord, run_batch
 from alphaapollo.reasoning.eval.report import build_report, format_report_markdown
 from alphaapollo.reasoning.workflows.config import (
     WorkflowConfigError,
@@ -44,7 +37,7 @@ from alphaapollo.reasoning.workflows.config import (
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run the VanillaWorkflow AIME experiment.")
+    parser = argparse.ArgumentParser(description="Run a configured AIME workflow.")
     parser.add_argument("--config", required=True, help="Path to a versioned workflow config.")
     parser.add_argument("--workdir", default=None, help="Output dir (default: config.output_dir).")
     parser.add_argument(
@@ -78,19 +71,6 @@ def main(argv: list[str] | None = None) -> int:
         config = parse_config(raw)
     except WorkflowConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
-        return 2
-
-    # Plan modes (#160): dispatch is data, not branching. The batch runner owns the
-    # mode -> runner table and exposes what it can execute; wiring a further mode is
-    # one entry THERE and nothing here. A mode the config accepts but the runner has
-    # no entry for is refused before any work, rather than silently running a vanilla
-    # experiment that the report would then label with the requested mode.
-    if config.plan_mode not in supported_plan_modes():
-        print(
-            f"config error: plan_mode {config.plan_mode!r} is not wired into this batch "
-            f"runner yet; supported: {sorted(supported_plan_modes())}",
-            file=sys.stderr,
-        )
         return 2
 
     shard: tuple[int, int] | None = None
@@ -173,10 +153,21 @@ def _apply_overrides(raw: dict[str, Any], overrides: list[str]) -> None:
 # Keys whose values are free-form strings: never number/bool/list-coerced, so a model
 # name like "3.5" stays a string and a base_url with a comma is not split into a list.
 _STRING_KEYS = frozenset(
-    {"model", "base_url", "api_key", "system_prompt", "dataset", "kind", "output_dir", "plan_mode"}
+    {
+        "model",
+        "base_url",
+        "api_key",
+        "system_prompt",
+        "dataset",
+        "kind",
+        "output_dir",
+        "mode",
+        "preset",
+        "combine",
+    }
 )
 # Keys whose values are lists: split on comma (a lone value becomes a one-item list).
-_LIST_KEYS = frozenset({"conditions", "solver", "verifier", "template_angles"})
+_LIST_KEYS = frozenset({"conditions", "solver", "verifier", "angles"})
 
 
 def _coerce(key: str, value: str) -> Any:

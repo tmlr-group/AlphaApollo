@@ -59,23 +59,23 @@ from alphaapollo.reasoning.eval.aime import (
     load_dataset,
 )
 from alphaapollo.reasoning.session import build_store
+from alphaapollo.reasoning.workflows.auto import run_auto_workflow
 from alphaapollo.reasoning.workflows.build import (
     ToolExecutorFactory,
     backend_for_role,
     build_vanilla_workflow,
 )
 from alphaapollo.reasoning.workflows.config import (
-    MAX_STATIC_DEPTH,
-    MAX_STATIC_NODES,
+    MAX_CUSTOM_DEPTH,
+    MAX_CUSTOM_NODES,
     WorkflowConfig,
     config_digest,
 )
-from alphaapollo.reasoning.workflows.graph import nodes_from_specs, run_agent_graph
-from alphaapollo.reasoning.workflows.plan_modes import (
+from alphaapollo.reasoning.workflows.ensemble import WorkflowOutcome, run_ensemble_workflow
+from alphaapollo.reasoning.workflows.graph import (
     PlanModeOutcome,
-    run_consensus_workflow,
-    run_dynamic_workflow,
-    run_template_workflow,
+    nodes_from_specs,
+    run_agent_graph,
 )
 from alphaapollo.reasoning.workflows.result import WorkflowResult
 from alphaapollo.schema import Domain, ProblemView
@@ -92,8 +92,8 @@ _SUPPORTED_DATASETS = frozenset(DATASETS)
 # CLI derives its accepted set from supported_plan_modes(), so it needs no list of
 # its own). A mode that parses in the config but has no entry here is refused loudly
 # rather than silently degrading to a vanilla experiment under a non-vanilla label.
-def _run_static(config: WorkflowConfig, problem: ProblemView, **kwargs: Any) -> PlanModeOutcome:
-    """Run the author-written topology from ``config.agents``.
+def _run_custom(config: WorkflowConfig, problem: ProblemView, **kwargs: Any) -> PlanModeOutcome:
+    """Run the user-authored topology from ``workflow.agents``.
 
     Runs the graph executor (``validate_graph`` / ``run_agent_graph``), which shares
     its DAG machinery -- topological order, depth computation, plan-decision events --
@@ -105,7 +105,7 @@ def _run_static(config: WorkflowConfig, problem: ProblemView, **kwargs: Any) -> 
     safety properties of one as automatically holding for the other.
     """
 
-    nodes = nodes_from_specs(config.agents)
+    nodes = nodes_from_specs(config.workflow.agents)
     # NOT the dynamic caps. Those bound an untrusted *proposal* -- how much a model
     # may ask for. An author-written graph is trusted input: it still has to be
     # well-formed (acyclic, resolvable, known roles, one sink), but throttling it to
@@ -116,24 +116,27 @@ def _run_static(config: WorkflowConfig, problem: ProblemView, **kwargs: Any) -> 
         config,
         problem,
         nodes=nodes,
-        max_agents=MAX_STATIC_NODES,
-        max_depth=MAX_STATIC_DEPTH,
+        max_agents=MAX_CUSTOM_NODES,
+        max_depth=MAX_CUSTOM_DEPTH,
         **kwargs,
     )
 
 
-_PLAN_MODE_RUNNERS: dict[str, Callable[..., PlanModeOutcome]] = {
-    "static": _run_static,
-    "template": run_template_workflow,
-    "consensus": run_consensus_workflow,
-    "dynamic": run_dynamic_workflow,
+_PLAN_MODE_RUNNERS: dict[str, Callable[..., PlanModeOutcome | WorkflowOutcome]] = {
+    "ensemble": run_ensemble_workflow,
+    "custom": _run_custom,
+    "auto": run_auto_workflow,
 }
 
 
 def supported_plan_modes() -> frozenset[str]:
-    """Plan modes this batch runner can actually execute (``vanilla`` + wired modes)."""
+    """Workflow selections this batch runner can execute."""
 
-    return frozenset({"vanilla", *_PLAN_MODE_RUNNERS})
+    return frozenset({"single", *_PLAN_MODE_RUNNERS})
+
+
+def _workflow_selection(config: WorkflowConfig) -> str:
+    return config.workflow.preset if config.workflow.mode == "preset" else config.workflow.mode
 
 
 def _problem_fingerprint(problem: AimeProblem) -> str:
@@ -229,9 +232,10 @@ def run_batch(
     # Same fail-loud rule for plan modes: a mode the config accepts but this runner
     # cannot execute must stop the batch before any cell runs, never quietly run
     # vanilla cells that a report would then label with the requested mode.
-    if config.plan_mode not in supported_plan_modes():
+    selection = _workflow_selection(config)
+    if selection not in supported_plan_modes():
         raise ValueError(
-            f"plan_mode {config.plan_mode!r} is not wired into the batch runner; "
+            f"workflow selection {selection!r} is not wired into the batch runner; "
             f"supported: {sorted(supported_plan_modes())}"
         )
     tasks = problems if problems is not None else load_dataset(config.evaluation.dataset)
@@ -325,7 +329,8 @@ def _run_cell(
     fingerprint = _problem_fingerprint(cell.problem)
     # None for vanilla, so a pre-#160 result.json (which has no plan_mode key) still
     # resumes byte-for-byte; non-vanilla runs must match the mode they were made under.
-    expected_plan_mode = None if config.plan_mode == "vanilla" else config.plan_mode
+    selection = _workflow_selection(config)
+    expected_plan_mode = None if selection == "single" else selection
 
     if resume and result_path.exists():
         cached = _load_record(
@@ -353,7 +358,7 @@ def _run_cell(
     # tool executor) is a deterministic setup mistake and must crash loudly, not turn
     # into 1,920 plausible-looking "error" records overnight. Only workflow.run -- where
     # transient backend errors actually live -- gets the typed-failure treatment.
-    plan_runner = _PLAN_MODE_RUNNERS.get(config.plan_mode)
+    plan_runner = _PLAN_MODE_RUNNERS.get(selection)
     try:
         # Built here even under a plan mode, where the runner builds its own workflow
         # per branch: this probe keeps a deterministic setup mistake (unknown
@@ -379,7 +384,7 @@ def _run_cell(
     start = time.perf_counter()
     try:
         if plan_runner is None:
-            outcome: WorkflowResult | PlanModeOutcome = workflow.run(view)
+            outcome: WorkflowResult | PlanModeOutcome | WorkflowOutcome = workflow.run(view)
         else:
             # One cell = one plan-mode run: N branches (+ synthesis) into ONE combined
             # answer, all appended to this cell's store under its own branch_id. The
@@ -487,8 +492,8 @@ class _Metrics:
     retries_exhausted: tuple[str, ...] | None = None
 
 
-def _metrics(outcome: WorkflowResult | PlanModeOutcome) -> _Metrics:
-    if not isinstance(outcome, PlanModeOutcome):
+def _metrics(outcome: WorkflowResult | PlanModeOutcome | WorkflowOutcome) -> _Metrics:
+    if isinstance(outcome, WorkflowResult):
         return _Metrics(
             final_answer=outcome.final_answer,
             verdict=outcome.verdict,
@@ -508,7 +513,7 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome) -> _Metrics:
     # cheaper than it is in exactly the paired token comparison this table feeds, and
     # a rejected-then-fallback run would report the cost of one vanilla run after
     # paying for three.
-    steps = [*outcome.planner_results, *outcome.branch_results]
+    steps = [*getattr(outcome, "planner_results", ()), *outcome.branch_results]
     # For template/dynamic the synthesis step is a separate run; for a graph it is one
     # of the nodes, so ``synthesis_result`` ALIASES an entry of ``branch_results``.
     # Appending it unconditionally would bill that node twice -- silently, and in the
@@ -535,7 +540,7 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome) -> _Metrics:
         verifier_tool_failures=sum(s.verifier_tool_failures for s in steps),
         prompt_tokens=sum(s.usage.prompt_tokens for s in steps),
         completion_tokens=sum(s.usage.completion_tokens for s in steps),
-        plan_mode=outcome.plan_mode,
+        plan_mode=(outcome.mode if isinstance(outcome, WorkflowOutcome) else outcome.plan_mode),
         n_branches=len(outcome.branch_results),
         vote=outcome.vote,
         retries_exhausted=(
@@ -545,7 +550,7 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome) -> _Metrics:
     )
 
 
-def _lead_step(outcome: PlanModeOutcome) -> WorkflowResult | None:
+def _lead_step(outcome: PlanModeOutcome | WorkflowOutcome) -> WorkflowResult | None:
     """The step whose verdict/rounds describe this run's final answer.
 
     Template: the synthesis step (it *is* the final answer). Consensus: the lowest
@@ -571,7 +576,7 @@ def _lead_step(outcome: PlanModeOutcome) -> WorkflowResult | None:
     return outcome.branch_results[0] if outcome.branch_results else None
 
 
-def _graph_answer_index(outcome: PlanModeOutcome) -> int | None:
+def _graph_answer_index(outcome: PlanModeOutcome | WorkflowOutcome) -> int | None:
     """Position of the answer node, for an agent-graph outcome; ``None`` otherwise.
 
     Read from the plan audit rather than by re-deriving the sink: the audit is what

@@ -19,7 +19,7 @@ The successor to the v2 ``terminal_informal_math_training.py`` demo, which drove
 single agent through an Environment and printed each step. That demo's substrate
 (``alphaapollo.core.environments``) was removed by the architecture reset, and the
 unit it showed -- one agent, one env loop -- is no longer the interesting one: a
-run is now a *topology* of branches chosen by ``plan_mode``.
+run is now a topology selected by ``workflow.mode``.
 
 So this streams the trajectory instead. Every branch, model turn, tool call,
 verdict, and the plan layer's structural decision arrive as ``TrajectoryEvent``s,
@@ -31,13 +31,13 @@ missing from the screen it is genuinely missing from the audit trail.
 Offline (deterministic fakes, no server):
 
     PYTHONPATH=. python scripts/terminal_workflow.py \\
-        --config examples/reasoning/plan_modes.yaml
+        --config examples/reasoning/workflow_preset.yaml
 
 Against a real OpenAI-compatible endpoint (credentials stay out of the config):
 
     set -a; source /path/to/.env; set +a
     PYTHONPATH=. python scripts/terminal_workflow.py \\
-        --config examples/reasoning/plan_modes.yaml --live --plan-mode consensus
+        --config examples/reasoning/workflow_auto.yaml --live
 
 ``--problem`` selects by AIME id (default: the first in the dataset).
 """
@@ -55,15 +55,12 @@ from typing import Any
 from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.common.trajectory.store import TrajectoryStoreError
 from alphaapollo.reasoning.eval.aime import AimeProblem, check_aime_answer, load_dataset
-from alphaapollo.reasoning.eval.batch import _run_static
+from alphaapollo.reasoning.eval.batch import _run_custom
 from alphaapollo.reasoning.session import build_store
+from alphaapollo.reasoning.workflows.auto import run_auto_workflow
 from alphaapollo.reasoning.workflows.build import build_vanilla_workflow
 from alphaapollo.reasoning.workflows.config import WorkflowConfig, load_config
-from alphaapollo.reasoning.workflows.plan_modes import (
-    run_consensus_workflow,
-    run_dynamic_workflow,
-    run_template_workflow,
-)
+from alphaapollo.reasoning.workflows.ensemble import run_ensemble_workflow
 from alphaapollo.reasoning.workflows.view import (
     dynamic_diagram,
     fixed_diagram,
@@ -84,12 +81,15 @@ _COLOURS = {
     "fail": "\033[91m",  # red
 }
 
-_PLAN_RUNNERS = {
-    "static": _run_static,
-    "template": run_template_workflow,
-    "consensus": run_consensus_workflow,
-    "dynamic": run_dynamic_workflow,
+_WORKFLOW_RUNNERS = {
+    "ensemble": run_ensemble_workflow,
+    "custom": _run_custom,
+    "auto": run_auto_workflow,
 }
+
+
+def _selection(config: WorkflowConfig) -> str:
+    return config.workflow.preset if config.workflow.mode == "preset" else config.workflow.mode
 
 
 def _colour(name: str, text: str, *, enabled: bool) -> str:
@@ -172,7 +172,7 @@ class StreamingStore:
         """The plan layer's structural decision -- the thing code, not the model, chose."""
 
         tag = _colour("plan", "PLAN", enabled=self._colour)
-        mode = payload.get("plan_mode")
+        mode = payload.get("workflow_mode", payload.get("plan_mode"))
         if payload.get("step") == "combine":
             vote = payload.get("vote") or {}
             tally = (
@@ -267,7 +267,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--config", required=True, type=Path, help="WorkflowConfig YAML/JSON")
     parser.add_argument("--problem", default=None, help="AIME problem id (default: first)")
-    parser.add_argument("--plan-mode", default=None, help="override config plan_mode")
+    parser.add_argument(
+        "--mode", choices=("preset", "custom", "auto"), help="override workflow.mode"
+    )
+    parser.add_argument("--preset", choices=("single", "ensemble"), help="override workflow.preset")
     parser.add_argument(
         "--live", action="store_true", help="use the endpoint from OPENAI_BASE_URL/OPENAI_API_KEY"
     )
@@ -293,8 +296,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     config = load_config(args.config)
-    if args.plan_mode:
-        config = replace(config, plan_mode=args.plan_mode)
+    if args.mode or args.preset:
+        config = replace(
+            config,
+            workflow=replace(
+                config.workflow,
+                mode=args.mode or config.workflow.mode,
+                preset=args.preset or config.workflow.preset,
+            ),
+        )
     if args.live:
         config = _apply_live(config, args.model)
 
@@ -312,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"{_BOLD}config{_RESET}   {args.config}")
     print(
-        f"{_BOLD}mode{_RESET}     {config.plan_mode}   condition={condition}   "
+        f"{_BOLD}mode{_RESET}     {_selection(config)}   condition={condition}   "
         f"backend={config.solver.backend}   model={config.solver.model}"
     )
     print(f"{_BOLD}problem{_RESET}  {problem.id} (gold is withheld from the run)")
@@ -333,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     view = ProblemView(statement=problem.problem, domain=Domain.MATH)
     started = time.monotonic()
     try:
-        runner = _PLAN_RUNNERS.get(config.plan_mode)
+        runner = _WORKFLOW_RUNNERS.get(_selection(config))
         if runner is None:
             workflow = build_vanilla_workflow(
                 config, condition=condition, session_id=str(problem.id), store=store, seed=args.seed

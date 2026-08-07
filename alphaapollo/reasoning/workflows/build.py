@@ -352,14 +352,12 @@ def _config_snapshot(
     # branch and a plain vanilla run are indistinguishable in the trajectory except
     # by branch_id convention. Mode-specific knobs ride along only when they apply,
     # which keeps a vanilla snapshot byte-identical to pre-#160 runs.
-    plan_mode_snapshot: dict[str, Any] = {"plan_mode": config.plan_mode}
-    if config.plan_mode == "consensus":
-        plan_mode_snapshot["consensus_n"] = config.consensus_n
-    elif config.plan_mode == "template":
-        plan_mode_snapshot["template_angles"] = list(config.template_angles)
-    elif config.plan_mode == "dynamic":
-        plan_mode_snapshot["dynamic_max_agents"] = config.dynamic_max_agents
-        plan_mode_snapshot["dynamic_max_depth"] = config.dynamic_max_depth
+    plan_mode_snapshot: dict[str, Any] = {}
+    if not (config.workflow.mode == "preset" and config.workflow.preset == "single"):
+        plan_mode_snapshot["workflow"] = {
+            "mode": config.workflow.mode,
+            "preset": config.workflow.preset if config.workflow.mode == "preset" else None,
+        }
 
     return {
         "kind": config.kind,

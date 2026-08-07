@@ -35,7 +35,7 @@ from alphaapollo.reasoning.workflows.config import (
     parse_config,
 )
 from alphaapollo.reasoning.workflows.graph import AgentNode, run_agent_graph, validate_graph
-from tests.reasoning.test_plan_modes import ScriptedBackend, _config, _view, build_store
+from tests.reasoning.workflow_test_support import ScriptedBackend, _config, _view, build_store
 
 _MINIMAL = {"version": 1, "kind": "vanilla"}
 
@@ -269,8 +269,10 @@ def test_only_a_verifier_may_retry() -> None:
         parse_config(
             {
                 **_MINIMAL,
-                "plan_mode": "static",
-                "agents": [{"id": "a", "role": "solver", "on_fail": {"retry": ["a"]}}],
+                "workflow": {
+                    "mode": "custom",
+                    "agents": [{"id": "a", "role": "solver", "on_fail": {"retry": ["a"]}}],
+                },
             }
         )
 
@@ -330,24 +332,30 @@ def _exhausting_config():
     return parse_config(
         {
             **_MINIMAL,
-            "plan_mode": "static",
-            "agents": [
-                {"id": "attempt", "role": "solver"},
-                {
-                    "id": "audit",
-                    "role": "verifier",
-                    "depends_on": ["attempt"],
-                    "on_fail": {"retry": ["attempt"], "max_iterations": 2},
-                },
-                {"id": "final", "role": "synthesis", "depends_on": ["attempt", "audit"]},
-            ],
+            "workflow": {
+                "mode": "custom",
+                "agents": [
+                    {"id": "attempt", "role": "solver"},
+                    {
+                        "id": "audit",
+                        "role": "verifier",
+                        "depends_on": ["attempt"],
+                        "on_fail": {"retry": ["attempt"], "max_iterations": 2},
+                    },
+                    {
+                        "id": "final",
+                        "role": "synthesis",
+                        "depends_on": ["attempt", "audit"],
+                    },
+                ],
+            },
             "evaluation": {"dataset": "aime2024_30", "conditions": ["no_tool"], "k": 1},
         }
     )
 
 
 def _exhausted_outcome(tmp_path: Path):
-    from alphaapollo.reasoning.eval.batch import _run_static
+    from alphaapollo.reasoning.eval.batch import _run_custom as _run_static
 
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
     try:

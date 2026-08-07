@@ -52,6 +52,26 @@ class SamplingOptions:
 
 
 @dataclass(frozen=True)
+class RequestContext:
+    """Optional per-request routing metadata a fleet-aware backend may use.
+
+    Plain single-endpoint backends ignore it. ``capabilities`` drives model
+    selection, ``priority`` biases replica choice under load, ``routing_key``
+    enables session affinity, and ``task_id`` labels telemetry. All fields are
+    advisory: a request without context routes to the fleet's default model.
+    """
+
+    capabilities: Sequence[str] = ()
+    priority: int = 0
+    routing_key: str = ""
+    task_id: str = ""
+
+    def __post_init__(self) -> None:
+        if isinstance(self.priority, bool) or not isinstance(self.priority, int):
+            raise TypeError("priority must be an int")
+
+
+@dataclass(frozen=True)
 class ToolCallRequest:
     """One structured tool call a model asked for, kept provider-neutral.
 
@@ -95,6 +115,8 @@ class GenerationRequest:
 
     ``provider_options`` is an explicit escape hatch for API extensions such as
     vLLM chat-template kwargs. It cannot override the standard request keys.
+    ``context`` carries optional routing metadata; backends that are not
+    fleet-aware ignore it, so adding it is behaviour-preserving.
     """
 
     model: str
@@ -103,6 +125,7 @@ class GenerationRequest:
     tools: Sequence[Mapping[str, Any]] = field(default_factory=tuple)
     tool_choice: str | None = None
     provider_options: Mapping[str, Any] = field(default_factory=dict)
+    context: RequestContext | None = None
 
     def __post_init__(self) -> None:
         if not self.model.strip():
@@ -169,6 +192,7 @@ __all__ = [
     "GenerationCandidate",
     "GenerationRequest",
     "GenerationResponse",
+    "RequestContext",
     "SamplingOptions",
     "ToolCallRequest",
 ]

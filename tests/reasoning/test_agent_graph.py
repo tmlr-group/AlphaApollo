@@ -43,7 +43,7 @@ from alphaapollo.reasoning.workflows.graph import (
     run_agent_graph,
     validate_graph,
 )
-from tests.reasoning.test_plan_modes import _config, _view, build_store
+from tests.reasoning.workflow_test_support import _config, _view, build_store
 
 
 class RequestSpy:
@@ -582,7 +582,7 @@ def test_audit_carries_the_validated_graph(tmp_path: Path) -> None:
     payload = [e for e in events if e["type"] == "ProblemDecomposed"][0]["payload"]
     # The config's own mode, not a private name for this executor: a reader filtering
     # trajectories by the plan_mode they wrote in the YAML has to find them.
-    assert payload["plan_mode"] == "static"
+    assert payload["workflow_mode"] == "custom"
     assert payload["decided_by"] == "code"
     assert payload["n_nodes"] == 4
     assert payload["answer_node"] == "s"

@@ -61,20 +61,17 @@ from rich.text import Text
 
 from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.eval.aime import AimeProblem, check_aime_answer, load_dataset
-from alphaapollo.reasoning.eval.batch import _run_static
+from alphaapollo.reasoning.eval.batch import _run_custom
 from alphaapollo.reasoning.session import build_store
+from alphaapollo.reasoning.workflows.auto import run_auto_workflow
 from alphaapollo.reasoning.workflows.build import build_vanilla_workflow
 from alphaapollo.reasoning.workflows.config import (
-    PLAN_MODES,
+    WORKFLOW_MODES,
     WorkflowConfig,
     WorkflowConfigError,
     load_config,
 )
-from alphaapollo.reasoning.workflows.plan_modes import (
-    run_consensus_workflow,
-    run_dynamic_workflow,
-    run_template_workflow,
-)
+from alphaapollo.reasoning.workflows.ensemble import run_ensemble_workflow
 from alphaapollo.reasoning.workflows.view import (
     dynamic_diagram,
     fixed_diagram,
@@ -85,15 +82,18 @@ from alphaapollo.reasoning.workflows.view import (
 from alphaapollo.schema import Domain, ProblemView, TrajectoryEvent
 
 _RUNNERS = {
-    "static": _run_static,
-    "template": run_template_workflow,
-    "consensus": run_consensus_workflow,
-    "dynamic": run_dynamic_workflow,
+    "ensemble": run_ensemble_workflow,
+    "custom": _run_custom,
+    "auto": run_auto_workflow,
 }
 
 _ROLE_STYLE = {"solver": "cyan", "verifier": "yellow", "synthesis": "green"}
 
 _COMMANDS = ("/mode", "/set", "/config", "/live", "/graph", "/last", "/help", "/quit")
+
+
+def _selection(config: WorkflowConfig) -> str:
+    return config.workflow.preset if config.workflow.mode == "preset" else config.workflow.mode
 
 
 class Session:
@@ -247,14 +247,14 @@ def _run(session: Session, problem: AimeProblem, seed: int) -> None:
 
     session.console.print(
         Text(f"\n▸ problem {problem.id}", style="bold")
-        .append(f"  {config.plan_mode}", style="magenta")
+        .append(f"  {_selection(config)}", style="magenta")
         .append(f"  {condition}  {config.solver.model}", style="dim")
     )
     inner = build_store(out / "traj.jsonl", out / "artifacts")
     store = LiveStore(inner, session)
     started = time.monotonic()
     try:
-        runner = _RUNNERS.get(config.plan_mode)
+        runner = _RUNNERS.get(_selection(config))
         if runner is None:
             workflow = build_vanilla_workflow(
                 config, condition=condition, session_id=str(problem.id), store=store, seed=seed
@@ -349,8 +349,8 @@ def _help(console: Console) -> None:
     table = Table(show_header=False, box=None, padding=(0, 2))
     for command, what in [
         ("<id>", "run that AIME problem under the current settings"),
-        ("/mode <name>", f"plan mode: {', '.join(sorted(PLAN_MODES))}"),
-        ("/set k=v", "override a config field, e.g. consensus_n=5, solver.temperature=1.0"),
+        ("/mode <name>", f"workflow mode: {', '.join(sorted(WORKFLOW_MODES))}"),
+        ("/set k=v", "override a field, e.g. workflow.ensemble.n=5"),
         ("/config <path>", "load a different YAML config"),
         ("/live [model]", "use OPENAI_BASE_URL / OPENAI_API_KEY (default deepseek-chat)"),
         ("/graph", "draw the topology without running anything"),
@@ -364,13 +364,13 @@ def _help(console: Console) -> None:
 def _status(session: Session) -> Text:
     config = session.config
     line = Text()
-    line.append(config.plan_mode, style="magenta")
+    line.append(_selection(config), style="magenta")
     line.append(f" · {config.solver.backend}:{config.solver.model}", style="dim")
     line.append(f" · {config.evaluation.conditions[0]}", style="dim")
-    if config.plan_mode == "consensus":
-        line.append(f" · n={config.consensus_n}", style="dim")
-    elif config.plan_mode == "static":
-        line.append(f" · {len(config.agents)} agents", style="dim")
+    if _selection(config) == "ensemble":
+        line.append(f" · n={config.workflow.ensemble.branch_count()}", style="dim")
+    elif config.workflow.mode == "custom":
+        line.append(f" · {len(config.workflow.agents)} agents", style="dim")
     return line
 
 
@@ -398,9 +398,13 @@ def _dispatch(session: Session, line: str, problems: list[AimeProblem], seed: in
         if command == "/help":
             _help(console)
         elif command == "/mode":
-            if rest not in PLAN_MODES:
-                raise WorkflowConfigError(f"unknown mode {rest!r}; expected {sorted(PLAN_MODES)}")
-            session.config = replace(session.config, plan_mode=rest)
+            if rest not in WORKFLOW_MODES:
+                raise WorkflowConfigError(
+                    f"unknown mode {rest!r}; expected {sorted(WORKFLOW_MODES)}"
+                )
+            session.config = replace(
+                session.config, workflow=replace(session.config.workflow, mode=rest)
+            )
             console.print(_status(session))
         elif command == "/set":
             session.config = _set_field(session.config, rest)
@@ -431,16 +435,15 @@ def _dispatch(session: Session, line: str, problems: list[AimeProblem], seed: in
 def _dry_topology(session: Session, problems: list[AimeProblem], seed: int) -> None:
     """Show the topology a run *would* use, without spending a model call.
 
-    Only ``static`` can answer this offline -- it is the one mode whose shape is
-    fully known before anything runs. ``dynamic`` has to ask the model, and the
-    fixed modes are described by their counts.
+    Only ``custom`` has a complete authored topology before the run. ``auto`` must
+    ask the model; presets are described by their configured counts.
     """
 
     config = session.config
-    if config.plan_mode == "static":
+    if config.workflow.mode == "custom":
         # Same conversion, caps, depths and answer rule the executor uses -- a preview
         # that computed any of them its own way would be a drawing of a different run.
-        from alphaapollo.reasoning.workflows.config import MAX_STATIC_DEPTH, MAX_STATIC_NODES
+        from alphaapollo.reasoning.workflows.config import MAX_CUSTOM_DEPTH, MAX_CUSTOM_NODES
         from alphaapollo.reasoning.workflows.graph import (
             _answer_node,
             _depths,
@@ -448,10 +451,8 @@ def _dry_topology(session: Session, problems: list[AimeProblem], seed: int) -> N
             validate_graph,
         )
 
-        nodes = nodes_from_specs(config.agents)
-        result = validate_graph(
-            nodes, max_agents=MAX_STATIC_NODES, max_depth=MAX_STATIC_DEPTH
-        )
+        nodes = nodes_from_specs(config.workflow.agents)
+        result = validate_graph(nodes, max_agents=MAX_CUSTOM_NODES, max_depth=MAX_CUSTOM_DEPTH)
         if not result.ok:
             session.console.print("[red]invalid graph:[/red] " + "; ".join(result.errors))
             return
@@ -462,7 +463,7 @@ def _dry_topology(session: Session, problems: list[AimeProblem], seed: int) -> N
             len(result.nodes) - 1,
         )
         payload = {
-            "plan_mode": "static",
+            "workflow_mode": "custom",
             "n_nodes": len(result.nodes),
             "answer_node": result.nodes[answer_index].id,
             "answer_branch_id": f"node-{answer_index}",
@@ -492,14 +493,15 @@ def _dry_topology(session: Session, problems: list[AimeProblem], seed: int) -> N
         _print_topology(session.console, payload)
         return
     session.console.print(
-        f"[dim]{config.plan_mode}: shape is only known at run time "
-        f"(dynamic asks the model; the fixed modes are described by their counts)[/dim]"
+        f"[dim]{_selection(config)}: shape is only known at run time or by preset[/dim]"
     )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Interactive reasoning-workflow shell")
-    parser.add_argument("--config", type=Path, default=Path("examples/reasoning/plan_modes.yaml"))
+    parser.add_argument(
+        "--config", type=Path, default=Path("examples/reasoning/workflow_preset.yaml")
+    )
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--model", default="deepseek-chat")
     parser.add_argument("--seed", type=int, default=0)
