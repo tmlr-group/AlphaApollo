@@ -166,6 +166,7 @@ class GatewayToolBridge:
         gateway: ToolGateway,
         *,
         max_tool_calls: int | None = None,
+        allowed_tool_ids: Iterable[str] | None = None,
     ) -> None:
         if not isinstance(gateway, ToolGateway):
             raise TypeError("GatewayToolBridge requires a resolved ToolGateway")
@@ -177,6 +178,15 @@ class GatewayToolBridge:
             raise ValueError("max_tool_calls must be a positive integer when provided")
         self._gateway = gateway
         self._max_tool_calls = max_tool_calls
+        if isinstance(allowed_tool_ids, (str, bytes)):
+            raise TypeError("allowed_tool_ids must be an iterable of tool ids")
+        if allowed_tool_ids is None:
+            self._allowed_tool_ids: frozenset[str] | None = None
+        else:
+            tool_ids = frozenset(allowed_tool_ids)
+            if any(not isinstance(tool_id, str) or not tool_id.strip() for tool_id in tool_ids):
+                raise ValueError("allowed_tool_ids must contain only non-empty strings")
+            self._allowed_tool_ids = tool_ids
         self._tool_calls = 0
         self._session: ToolGatewaySession | None = None
         self._closed = False
@@ -199,6 +209,17 @@ class GatewayToolBridge:
             )
         if isinstance(normalized, ToolError):
             return ToolBridgeResult(error=normalized)
+        if self._allowed_tool_ids is not None and normalized.tool_id not in self._allowed_tool_ids:
+            return ToolBridgeResult(
+                request=normalized,
+                error=ToolError(
+                    stage="policy",
+                    code="tool_not_granted",
+                    message=f"tool {normalized.tool_id!r} is not granted to this role",
+                    call_id=normalized.call_id,
+                    tool_id=normalized.tool_id,
+                ),
+            )
 
         if self._session is None:
             self._session = self._gateway.open_session(context)

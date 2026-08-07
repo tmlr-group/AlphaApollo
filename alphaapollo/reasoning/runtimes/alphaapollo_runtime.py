@@ -38,12 +38,13 @@ injected Environment's, per #154.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from alphaapollo.common.environment.base import Env
 from alphaapollo.common.generation import (
     GenerationBackend,
+    GenerationCandidate,
     GenerationRequest,
     SamplingOptions,
 )
@@ -86,6 +87,7 @@ class AlphaApolloAgentRuntime:
         max_tokens: int = 4096,
         max_turns: int = 6,
         seed: int | None = None,
+        tools: Sequence[Mapping[str, Any]] = (),
     ) -> None:
         if not model.strip():
             raise ValueError("model must be non-empty")
@@ -97,6 +99,9 @@ class AlphaApolloAgentRuntime:
         self._sampling = SamplingOptions(temperature=float(temperature), max_tokens=int(max_tokens))
         self._max_turns = int(max_turns)
         self._seed = seed
+        # Empty unless the composing workflow granted this role tools. The runtime
+        # never decides the permission and never picks the tool set.
+        self._tools = tuple(dict(tool) for tool in tools)
 
     def run(self, task: AgentTask) -> AgentResult:
         round_index = _round_of(task)
@@ -110,7 +115,7 @@ class AlphaApolloAgentRuntime:
             # the task prompt, preserving the original #159 behavior.
             initial_observation, _ = env.init(task.system, task.prompt)
             user_prompt = str(initial_observation) if initial_observation else task.prompt
-            messages: list[dict[str, str]] = [
+            messages: list[dict[str, Any]] = [
                 {"role": "system", "content": task.system},
                 {"role": "user", "content": user_prompt},
             ]
@@ -123,14 +128,21 @@ class AlphaApolloAgentRuntime:
                         model=self._model,
                         messages=messages,
                         sampling=self._sampling,
+                        tools=self._tools,
                         provider_options=self._provider_options(),
                     )
                 )
-                output = response.first.content
-                finish_reason = getattr(response.first, "finish_reason", None)
+                candidate = response.first
+                output = candidate.content
+                finish_reason = getattr(candidate, "finish_reason", None)
                 usage = _usage_from(response.usage)
 
-                step = env.step(output)
+                # A structured call is handed to the Env as the provider's own
+                # message so the tool ingress reads the real call id, name, and
+                # argument JSON. Text output keeps the M2.5 path untouched, which
+                # is what carries <python_code>.
+                action: Any = _assistant_message(candidate) if candidate.tool_calls else output
+                step = env.step(action)
                 metadata = step.get("metadata") or {}
                 exchange = _tool_exchange(metadata)
                 turns.append(
@@ -153,8 +165,8 @@ class AlphaApolloAgentRuntime:
                     break
                 # Not done: the Env asked for another turn (a tool ran). Feed the
                 # assistant output and the observation (tool response text) back.
-                messages.append({"role": "assistant", "content": output})
-                messages.append({"role": "user", "content": str(step.get("observations") or "")})
+                observation = str(step.get("observations") or "")
+                messages.extend(_feedback_messages(candidate, metadata, observation))
             if reason == "max_turns":
                 terminate = getattr(env, "terminate", None)
                 if callable(terminate):
@@ -174,6 +186,48 @@ class AlphaApolloAgentRuntime:
 
     def _provider_options(self) -> Mapping[str, Any]:
         return {} if self._seed is None else {"seed": self._seed}
+
+
+def _assistant_message(candidate: GenerationCandidate) -> dict[str, Any]:
+    """Render one model turn back in the wire shape the provider expects."""
+    message: dict[str, Any] = {"role": "assistant", "content": candidate.content}
+    if candidate.tool_calls:
+        message["tool_calls"] = [call.to_openai_tool_call() for call in candidate.tool_calls]
+    return message
+
+
+def _feedback_messages(
+    candidate: GenerationCandidate,
+    metadata: Mapping[str, Any],
+    observation: str,
+) -> list[dict[str, Any]]:
+    """Return the transcript entries that carry one tool result back to the model.
+
+    When a structured call actually executed, the result is returned as a
+    ``tool`` message keyed by the provider's own ``tool_call_id``, so the model
+    sees the answer to *that* call rather than an unattributed user turn.
+
+    A normalized structured call that is rejected before execution (for example,
+    by policy) still has its provider call id, so it is echoed with a matching
+    ``tool`` error message. Parse failures without a usable call id fall back to
+    plain-text feedback, which is also the path v2 ``<python_code>`` keeps using.
+    """
+    executed = metadata.get(ENV_META_TOOL_REQUEST)
+    call_id = executed.get("call_id") if isinstance(executed, Mapping) else None
+    matching = [call for call in candidate.tool_calls if call.id == call_id]
+    if not matching:
+        return [
+            {"role": "assistant", "content": candidate.content},
+            {"role": "user", "content": observation},
+        ]
+    return [
+        {
+            "role": "assistant",
+            "content": candidate.content,
+            "tool_calls": [call.to_openai_tool_call() for call in matching],
+        },
+        {"role": "tool", "tool_call_id": matching[0].id, "content": observation},
+    ]
 
 
 def _round_of(task: AgentTask) -> int:

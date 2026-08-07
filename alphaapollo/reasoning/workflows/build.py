@@ -37,13 +37,20 @@ from alphaapollo.common.environment import (
 )
 from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
 from alphaapollo.common.execution.protocols import ExecutionContext, ToolExecutor
+from alphaapollo.common.execution.tools import get_tool_spec
 from alphaapollo.common.generation import OpenAICompatibleBackend
 from alphaapollo.common.generation.protocol import GenerationBackend
 from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.runtimes.agent_runtime import AgentRuntime
 from alphaapollo.reasoning.runtimes.alphaapollo_runtime import AlphaApolloAgentRuntime
 from alphaapollo.reasoning.runtimes.environments import PythonToolEnvironment, TextEnvironment
-from alphaapollo.reasoning.workflows.config import RoleConfig, WorkflowConfig, config_digest
+from alphaapollo.reasoning.workflows.config import (
+    RoleConfig,
+    WorkflowConfig,
+    config_digest,
+    public_tools_for,
+    runtime_tools_for,
+)
 from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
 from alphaapollo.reasoning.workflows.vanilla import VanillaWorkflow
 
@@ -160,7 +167,12 @@ def build_role_runtime(
     granted = config.tools.solver if role == "solver" else config.tools.verifier
     if tools is not None:
         granted = tuple(tools)
-    has_tools = condition == "python_code" and "python_code" in granted
+    # A role has tools when the tool condition is active and it was granted any tool:
+    # the internal ``python_code`` tag path, a public tool the model calls as a
+    # structured tool_call, or both (#162).
+    has_tools = condition == "python_code" and bool(granted)
+    schemas = _tool_schemas_for(granted, has_tools)
+    tool_ids = runtime_tools_for(granted) if has_tools else ()
 
     backend = backend or _backend_for(
         role_config, _DEFAULT_FAKE_SOLVER if role == "solver" else _DEFAULT_FAKE_VERIFIER
@@ -188,6 +200,8 @@ def build_role_runtime(
         tool_bridge_factory=tool_bridge_factory,
         backend_is_fake=role_config.backend == "fake",
         seed=seed,
+        tool_schemas=schemas,
+        allowed_tool_ids=tool_ids,
     )
     return RoleRuntime(
         runtime=runtime,
@@ -277,6 +291,25 @@ def build_vanilla_workflow(
         config_snapshot=snapshot,
         env_records_tools=env_records_tools,
     )
+
+
+def _tool_schemas_for(
+    granted: tuple[str, ...],
+    has_tools: bool,
+) -> tuple[dict[str, object], ...]:
+    """Return the OpenAI schemas this role may see, in catalog order.
+
+    Empty unless the tool condition is active and the role was granted a public
+    tool. ``python_code`` is deliberately excluded: it is the internal v2 tag
+    path, is not model-visible, and advertising it as a function would give the
+    model two ways to ask for the same thing.
+
+    The schema list is the tool advertisement; the role prompt is left as #158
+    wrote it so the matched-condition wording stays comparable.
+    """
+    if not has_tools:
+        return ()
+    return tuple(get_tool_spec(tool_id).to_openai_tool() for tool_id in public_tools_for(granted))
 
 
 def _uses_store_sink(
@@ -394,6 +427,8 @@ def _runtime(
     tool_bridge_factory: ToolBridgeFactory | None,
     backend_is_fake: bool,
     seed: int | None,
+    tool_schemas: tuple[dict[str, object], ...] = (),
+    allowed_tool_ids: tuple[str, ...] = (),
 ) -> AgentRuntime:
     if not has_tools:
 
@@ -419,12 +454,21 @@ def _runtime(
 
         def env_factory(round_index: int = 0):
             context = ExecutionContext(session_id=session_id, actor=actor, timeout_s=timeout_s)
-            return PythonToolEnvironment(executor_factory(), context, max_tool_calls=max_tool_calls)
+            return PythonToolEnvironment(
+                executor_factory(),
+                context,
+                max_tool_calls=max_tool_calls,
+                allowed_tool_ids=allowed_tool_ids,
+            )
     else:
         # Real backend: the production Tool stack through an isolated sandbox.
         def env_factory(round_index: int = 0):
             gateway = ToolGateway(runtime=ExecutionRuntime())
-            bridge = GatewayToolBridge(gateway, max_tool_calls=max_tool_calls)
+            bridge = GatewayToolBridge(
+                gateway,
+                max_tool_calls=max_tool_calls,
+                allowed_tool_ids=allowed_tool_ids,
+            )
             return _production_env(
                 bridge,
                 store=store,
@@ -443,6 +487,7 @@ def _runtime(
         max_tokens=role.max_tokens,
         max_turns=role.max_turns if has_tools else 1,
         seed=seed,
+        tools=tool_schemas,
     )
 
 

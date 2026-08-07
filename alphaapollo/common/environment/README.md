@@ -38,6 +38,7 @@ Environment is created. Environment receives only narrow runtime dependencies:
 bridge = GatewayToolBridge(
     resolved_tool_gateway,
     max_tool_calls=resolved_tool_budget,
+    allowed_tool_ids=resolved_tool_ids,
 )
 environment = AgentEnvironment(
     tool_bridge=bridge,
