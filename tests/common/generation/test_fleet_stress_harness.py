@@ -26,6 +26,7 @@ import asyncio
 import importlib.util
 import sys
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -168,17 +169,60 @@ def test_a_layered_soak_completes_every_task_with_no_residual_in_flight():
 
 
 def test_layers_are_barriers_not_a_smooth_stream():
-    """Concurrency must never exceed one wave: the bursts are the point."""
-    fleet = _RecordingFleet()
-    backend = _backend(fleet)
-    specs = stress.build_task_specs(count=64, layers=8, agents=16)
-    width = max(Counter(spec.layer for spec in specs).values())
+    """Two layers must never be in flight at once -- the bursts are the point.
+
+    A fleet fed one smooth stream is the easy case; this harness exists to
+    produce the bursty one, so losing the per-layer barrier would quietly turn
+    every soak run into a gentler experiment that still looked clean.
+
+    Measured by holding each call open long enough that overlapping layers
+    would be observed if they occurred. Under a working barrier the overlap is
+    impossible by construction, so this cannot flake in the passing direction.
+    A peak-concurrency check does not work here: the fake answers instantly, so
+    a broken barrier still shows a low peak.
+    """
+
+    class _LayerTracker(_RecordingFleet):
+        def __init__(self) -> None:
+            super().__init__()
+            self.active: Counter[int] = Counter()
+            self.max_distinct_active = 0
+
+        def factory(self, endpoint: str):
+            outer = self
+
+            def create(**kwargs):
+                layer = int(kwargs["messages"][0]["content"].split("layer-")[1][:2])
+                with outer._lock:
+                    outer.active[layer] += 1
+                    outer.max_distinct_active = max(outer.max_distinct_active, len(outer.active))
+                try:
+                    time.sleep(0.02)
+                    message = SimpleNamespace(content="ANSWER: ok", reasoning_content=None)
+                    return SimpleNamespace(
+                        choices=[SimpleNamespace(message=message, finish_reason="stop")],
+                        usage=None,
+                    )
+                finally:
+                    with outer._lock:
+                        outer.active[layer] -= 1
+                        if not outer.active[layer]:
+                            del outer.active[layer]
+
+            return SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+            )
+
+    fleet = _LayerTracker()
+    specs = stress.build_task_specs(count=32, layers=4, agents=8)
 
     asyncio.run(
-        stress.run_waves(backend, specs, model="qwen3_4b_inst", concurrency=64, max_tokens=8)
+        stress.run_waves(
+            _backend(fleet), specs, model="qwen3_4b_inst", concurrency=32, max_tokens=8
+        )
     )
 
-    assert fleet.peak_in_flight <= width
+    assert fleet.max_distinct_active == 1
 
 
 def test_a_failing_endpoint_is_reported_not_swallowed():
