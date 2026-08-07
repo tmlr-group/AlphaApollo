@@ -57,7 +57,12 @@ from alphaapollo.reasoning.workflows.build import (
     ToolExecutorFactory,
     build_role_runtime,
 )
-from alphaapollo.reasoning.workflows.config import RetryPolicy, WorkflowConfig, config_digest
+from alphaapollo.reasoning.workflows.config import (
+    AgentSpec,
+    RetryPolicy,
+    WorkflowConfig,
+    config_digest,
+)
 from alphaapollo.reasoning.workflows.plan_modes import (
     BackendFactory,
     PlanModeOutcome,
@@ -150,6 +155,29 @@ class AgentNode:
     task: str = ""
     # Bounded replay on FAIL. Never a graph edge -- see RetryPolicy in config.py.
     on_fail: RetryPolicy | None = None
+
+
+def nodes_from_specs(specs: Sequence[AgentSpec]) -> tuple[AgentNode, ...]:
+    """Lift the config layer's ``AgentSpec`` list into executable ``AgentNode``s.
+
+    One copy on purpose. Every caller that wants to validate or draw a written
+    topology needs this conversion, and a hand-rolled second copy silently drops
+    whichever field was added to ``AgentSpec`` after it was written.
+    """
+
+    return tuple(
+        AgentNode(
+            id=spec.id,
+            role=spec.role,
+            depends_on=tuple(spec.depends_on),
+            model=spec.model,
+            system_prompt=spec.system_prompt,
+            tools=None if spec.tools is None else tuple(spec.tools),
+            task=spec.task,
+            on_fail=spec.on_fail,
+        )
+        for spec in specs
+    )
 
 
 @dataclass(frozen=True, slots=True)

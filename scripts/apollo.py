@@ -438,38 +438,41 @@ def _dry_topology(session: Session, problems: list[AimeProblem], seed: int) -> N
 
     config = session.config
     if config.plan_mode == "static":
-        from alphaapollo.reasoning.eval.batch import _run_static as _  # noqa: F401
-        from alphaapollo.reasoning.workflows.graph import AgentNode, validate_graph
+        # Same conversion, caps, depths and answer rule the executor uses -- a preview
+        # that computed any of them its own way would be a drawing of a different run.
+        from alphaapollo.reasoning.workflows.config import MAX_STATIC_DEPTH, MAX_STATIC_NODES
+        from alphaapollo.reasoning.workflows.graph import (
+            _answer_node,
+            _depths,
+            nodes_from_specs,
+            validate_graph,
+        )
 
-        nodes = [
-            AgentNode(
-                id=s.id,
-                role=s.role,
-                depends_on=tuple(s.depends_on),
-                model=s.model,
-                system_prompt=s.system_prompt,
-                tools=None if s.tools is None else tuple(s.tools),
-                task=s.task,
-                on_fail=s.on_fail,
-            )
-            for s in config.agents
-        ]
-        result = validate_graph(nodes, max_agents=32, max_depth=8)
+        nodes = nodes_from_specs(config.agents)
+        result = validate_graph(
+            nodes, max_agents=MAX_STATIC_NODES, max_depth=MAX_STATIC_DEPTH
+        )
         if not result.ok:
             session.console.print("[red]invalid graph:[/red] " + "; ".join(result.errors))
             return
+        depths = _depths(result.nodes)
+        answer = _answer_node(result.nodes)
+        answer_index = next(
+            (i for i, n in enumerate(result.nodes) if answer is not None and n.id == answer.id),
+            len(result.nodes) - 1,
+        )
         payload = {
             "plan_mode": "static",
             "n_nodes": len(result.nodes),
-            "answer_node": result.nodes[-1].id,
-            "answer_branch_id": f"node-{len(result.nodes) - 1}",
+            "answer_node": result.nodes[answer_index].id,
+            "answer_branch_id": f"node-{answer_index}",
             "nodes": [
                 {
                     "branch_id": f"node-{i}",
                     "id": n.id,
                     "role": n.role,
                     "depends_on": list(n.depends_on),
-                    "depth": 1,
+                    "depth": depths[n.id],
                     "model": n.model or config.solver.model,
                     "tools": None if n.tools is None else list(n.tools),
                     "system_prompt_override": n.system_prompt is not None,

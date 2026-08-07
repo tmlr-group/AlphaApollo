@@ -70,7 +70,7 @@ from alphaapollo.reasoning.workflows.config import (
     WorkflowConfig,
     config_digest,
 )
-from alphaapollo.reasoning.workflows.graph import AgentNode, run_agent_graph
+from alphaapollo.reasoning.workflows.graph import nodes_from_specs, run_agent_graph
 from alphaapollo.reasoning.workflows.plan_modes import (
     PlanModeOutcome,
     run_consensus_workflow,
@@ -105,19 +105,7 @@ def _run_static(config: WorkflowConfig, problem: ProblemView, **kwargs: Any) -> 
     safety properties of one as automatically holding for the other.
     """
 
-    nodes = tuple(
-        AgentNode(
-            id=spec.id,
-            role=spec.role,
-            depends_on=tuple(spec.depends_on),
-            model=spec.model,
-            system_prompt=spec.system_prompt,
-            tools=None if spec.tools is None else tuple(spec.tools),
-            task=spec.task,
-            on_fail=spec.on_fail,
-        )
-        for spec in config.agents
-    )
+    nodes = nodes_from_specs(config.agents)
     # NOT the dynamic caps. Those bound an untrusted *proposal* -- how much a model
     # may ask for. An author-written graph is trusted input: it still has to be
     # well-formed (acyclic, resolvable, known roles, one sink), but throttling it to
