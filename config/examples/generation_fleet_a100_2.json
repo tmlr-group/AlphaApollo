@@ -1,0 +1,27 @@
+{
+  "default_model": "qwen3_4b_inst",
+  "session_affinity": true,
+  "failover": true,
+  "models": [
+    {
+      "name": "qwen3_4b_inst",
+      "endpoint": "http://127.0.0.1:18200/v1",
+      "capabilities": ["fast", "draft", "code"],
+      "weight": 1,
+      "replicas": [
+        "http://127.0.0.1:18100/v1",
+        "http://127.0.0.1:18101/v1"
+      ]
+    },
+    {
+      "name": "qwen3_8b_reasoning",
+      "endpoint": "http://127.0.0.1:18201/v1",
+      "capabilities": ["reasoning", "verify", "hard"],
+      "weight": 2,
+      "replicas": [
+        "http://127.0.0.1:18110/v1",
+        "http://127.0.0.1:18111/v1"
+      ]
+    }
+  ]
+}
