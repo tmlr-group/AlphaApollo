@@ -323,7 +323,7 @@ def test_the_diagram_resolves_an_edge_by_author_id_not_by_the_string_it_mimics()
             },
         ],
     }
-    body = "\n".join(module._graph_diagram(payload))
+    body = "\n".join(module.graph_diagram(payload))
     # The synthesis node depends on the node whose AUTHOR id is "node-0" -- that is
     # branch node-1. Rendering "◀── node-0" would point a reader at the wrong node.
     assert "◀── node-1" in body

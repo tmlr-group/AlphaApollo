@@ -12,9 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The terminal view must show the topology that RAN, not the one configured.
+"""The rendered view must show the topology that RAN, not the one configured.
 
-``scripts/terminal_workflow.py`` renders from ``ProblemDecomposed`` payloads —
+``workflows/view.py`` renders from ``ProblemDecomposed`` payloads —
 the plan layer's own audit record — rather than from the config. That is the
 property worth pinning: a diagram derived from the config could stay plausible
 while the executed topology drifted, and the display would quietly lie.
@@ -32,7 +32,9 @@ from typing import Any
 
 import pytest
 
+from alphaapollo.reasoning import workflows as _workflows  # noqa: F401
 from alphaapollo.reasoning.session import build_store
+from alphaapollo.reasoning.workflows import view
 from alphaapollo.reasoning.workflows.plan_modes import run_consensus_workflow
 from tests.reasoning.test_plan_modes import ScriptedBackend, _config, _view
 
@@ -56,7 +58,7 @@ tw = _load_module()
 
 
 def test_consensus_diagram_fans_n_branches_into_one_combiner() -> None:
-    lines = tw._fixed_diagram({"plan_mode": "consensus", "n_branches": 3})
+    lines = view.fixed_diagram({"plan_mode": "consensus", "n_branches": 3})
     body = "\n".join(lines)
     assert [line for line in lines if "branch-" in line] != []
     for index in range(3):
@@ -68,7 +70,7 @@ def test_consensus_diagram_fans_n_branches_into_one_combiner() -> None:
 
 
 def test_template_diagram_labels_each_branch_with_its_angle() -> None:
-    lines = tw._fixed_diagram(
+    lines = view.fixed_diagram(
         {"plan_mode": "template", "n_branches": 2, "angles": ["casework", "invariants"]}
     )
     body = "\n".join(lines)
@@ -84,12 +86,12 @@ def test_branch_count_comes_from_the_record_not_the_angle_list() -> None:
     must follow the record.
     """
 
-    lines = tw._fixed_diagram({"plan_mode": "template", "n_branches": 4, "angles": ["a", "b"]})
+    lines = view.fixed_diagram({"plan_mode": "template", "n_branches": 4, "angles": ["a", "b"]})
     assert len([line for line in lines if "branch-" in line]) == 4
 
 
 def test_no_branches_draws_nothing() -> None:
-    assert tw._fixed_diagram({"plan_mode": "consensus", "n_branches": 0}) == []
+    assert view.fixed_diagram({"plan_mode": "consensus", "n_branches": 0}) == []
 
 
 # ------------------------------------------------------------------- dynamic DAGs
@@ -109,7 +111,7 @@ def _plan(*tasks: tuple[str, list[str], int]) -> dict[str, Any]:
 
 
 def test_dynamic_diagram_shows_every_edge() -> None:
-    lines = tw._dynamic_diagram(
+    lines = view.dynamic_diagram(
         _plan(("setup", [], 0), ("speeds", [], 0), ("solve", ["setup", "speeds"], 1))
     )
     body = "\n".join(lines)
@@ -120,7 +122,7 @@ def test_dynamic_diagram_shows_every_edge() -> None:
 
 
 def test_dynamic_diagram_indents_by_dependency_depth() -> None:
-    lines = tw._dynamic_diagram(_plan(("a", [], 0), ("b", ["a"], 1), ("c", ["b"], 2)))
+    lines = view.dynamic_diagram(_plan(("a", [], 0), ("b", ["a"], 1), ("c", ["b"], 2)))
     rows = [line for line in lines if "task-" in line]
     indents = [len(row) - len(row.lstrip()) for row in rows]
     assert indents == sorted(indents) and len(set(indents)) == 3
@@ -130,7 +132,7 @@ def test_rejected_plan_draws_no_graph_and_says_nothing_ran() -> None:
     """The whole point of a rejection is that no task executed; the picture must
     not imply otherwise."""
 
-    lines = tw._dynamic_diagram(
+    lines = view.dynamic_diagram(
         {"plan_mode": "dynamic", "outcome": "fallback", "tasks": [], "attempts": []}
     )
     body = "\n".join(lines)
@@ -142,7 +144,7 @@ def test_rejected_plan_draws_no_graph_and_says_nothing_ran() -> None:
 def test_dynamic_diagram_uses_code_minted_branch_ids_not_model_ids() -> None:
     """A hostile proposed id must appear only as quoted data, never as a node label."""
 
-    lines = tw._dynamic_diagram(_plan(("../../etc/passwd", [], 0)))
+    lines = view.dynamic_diagram(_plan(("../../etc/passwd", [], 0)))
     body = "\n".join(lines)
     assert "task-0" in body
     assert "id='../../etc/passwd'" in body  # quoted, as data
@@ -243,7 +245,7 @@ def test_graph_diagram_names_each_node_role() -> None:
     """Roles matter here in a way they do not in the fixed modes: a verifier is a
     node with its own edges, so the picture has to say which node checks which."""
 
-    lines = tw._graph_diagram(
+    lines = view.graph_diagram(
         _graph_payload(
             _node("node-0", "algebra", "solver", [], 1),
             _node("node-1", "check", "verifier", ["algebra"], 2),
@@ -257,7 +259,7 @@ def test_graph_diagram_names_each_node_role() -> None:
 
 
 def test_graph_diagram_marks_only_the_sink_as_the_answer() -> None:
-    lines = tw._graph_diagram(
+    lines = view.graph_diagram(
         _graph_payload(
             _node("node-0", "a", "solver", [], 1),
             _node("node-1", "b", "synthesis", ["a"], 2),
@@ -267,7 +269,7 @@ def test_graph_diagram_marks_only_the_sink_as_the_answer() -> None:
 
 
 def test_graph_diagram_shows_per_node_overrides() -> None:
-    lines = tw._graph_diagram(
+    lines = view.graph_diagram(
         _graph_payload(
             _node(
                 "node-0",
@@ -291,7 +293,7 @@ def test_graph_diagram_shows_per_node_overrides() -> None:
 def test_graph_diagram_uses_code_minted_ids_for_edges_not_author_ids() -> None:
     """An author id is data; only code-minted branch ids address a node."""
 
-    lines = tw._graph_diagram(
+    lines = view.graph_diagram(
         _graph_payload(
             _node("node-0", "../../etc/passwd", "solver", [], 1),
             _node("node-1", "final", "synthesis", ["../../etc/passwd"], 2),
@@ -303,7 +305,7 @@ def test_graph_diagram_uses_code_minted_ids_for_edges_not_author_ids() -> None:
 
 
 def test_empty_graph_draws_nothing() -> None:
-    assert tw._graph_diagram({"plan_mode": "graph", "nodes": []}) == []
+    assert view.graph_diagram({"plan_mode": "graph", "nodes": []}) == []
 
 
 # ----------------------------------------------------------------------- mermaid
@@ -312,7 +314,7 @@ def test_empty_graph_draws_nothing() -> None:
 def test_mermaid_shape_carries_the_role() -> None:
     """Shape, not a legend: a box computes, a hexagon judges, a stadium answers."""
 
-    diagram = tw._mermaid(
+    diagram = view.mermaid(
         _graph_payload(
             _node("node-0", "a", "solver", [], 1),
             _node("node-1", "v", "verifier", ["a"], 2),
@@ -326,7 +328,7 @@ def test_mermaid_shape_carries_the_role() -> None:
 
 
 def test_mermaid_draws_every_edge_and_roots_from_the_problem() -> None:
-    diagram = tw._mermaid(
+    diagram = view.mermaid(
         _graph_payload(
             _node("node-0", "a", "solver", [], 1),
             _node("node-1", "b", "solver", [], 1),
@@ -347,7 +349,7 @@ def test_a_retry_is_drawn_dashed_because_it_is_not_a_graph_edge() -> None:
         _node("node-2", "final", "synthesis", ["check"], 3),
     )
     payload["retry_policies"] = [{"verifier": "check", "retry": ["draft"], "max_iterations": 2}]
-    diagram = tw._mermaid(payload)
+    diagram = view.mermaid(payload)
     assert "node_1 -.on FAIL x2.-> node_0" in diagram
     assert "node_1 --> node_0" not in diagram  # never solid
 
@@ -355,14 +357,14 @@ def test_a_retry_is_drawn_dashed_because_it_is_not_a_graph_edge() -> None:
 def test_mermaid_node_keys_survive_a_retry_suffix() -> None:
     """``node-0~1`` is a valid branch id but not a valid Mermaid key."""
 
-    assert tw._mermaid_key("node-0~1") == "node_0_r1"
-    assert "~" not in tw._mermaid_key("node-0~1")
+    assert view.mermaid_key("node-0~1") == "node_0_r1"
+    assert "~" not in view.mermaid_key("node-0~1")
 
 
 def test_mermaid_escapes_a_hostile_author_id() -> None:
     """Author ids are untrusted input and land in a quoted label."""
 
-    diagram = tw._mermaid(
+    diagram = view.mermaid(
         _graph_payload(
             _node("node-0", 'evil" <script>', "solver", [], 1),
             _node("node-1", "s", "synthesis", ['evil" <script>'], 2),
@@ -375,14 +377,14 @@ def test_mermaid_escapes_a_hostile_author_id() -> None:
 def test_mermaid_falls_back_to_the_fixed_topology_shape() -> None:
     """Consensus/template carry no node list; the diagram still has to render."""
 
-    diagram = tw._mermaid({"plan_mode": "consensus", "n_branches": 3})
+    diagram = view.mermaid({"plan_mode": "consensus", "n_branches": 3})
     assert diagram.count("problem --> b") == 3
     assert "majority_vote" in diagram
     assert "class combine answer;" in diagram
 
 
 def test_mermaid_shows_a_nodes_tool_grant() -> None:
-    diagram = tw._mermaid(
+    diagram = view.mermaid(
         _graph_payload(
             _node("node-0", "a", "solver", [], 1, tools=["python_code"]),
             _node("node-1", "b", "solver", [], 1, tools=[]),
