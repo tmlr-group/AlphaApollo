@@ -300,6 +300,18 @@ class FleetBackend:
             raise last_error
         raise RuntimeError(f"no endpoint available for model {primary.name!r}")
 
+    def reset_stats(self) -> None:
+        """Drop accumulated counters, latencies, and circuit state.
+
+        For benchmark harnesses that warm caches before measuring: warm-up
+        traffic should not appear in the reported p50/p95. Call this only
+        between phases with no calls in flight -- it clears the in-flight
+        counters too, so a concurrent call would decrement below zero.
+        """
+        with self._lock:
+            self._load.clear()
+            self._metrics.clear()
+
     def stats(self) -> dict[str, dict[str, int | float]]:
         """Return a thread-safe snapshot of per-endpoint routing metrics."""
         configured_urls = {
