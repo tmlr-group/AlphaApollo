@@ -25,6 +25,7 @@ permissions; otherwise it gets a minimal text Environment.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any
 
 from alphaapollo.common.environment import (
@@ -43,14 +44,22 @@ from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.runtimes.agent_runtime import AgentRuntime
 from alphaapollo.reasoning.runtimes.alphaapollo_runtime import AlphaApolloAgentRuntime
 from alphaapollo.reasoning.runtimes.environments import PythonToolEnvironment, TextEnvironment
-from alphaapollo.reasoning.workflows.config import RoleConfig, WorkflowConfig, config_digest
+from alphaapollo.reasoning.workflows.config import (
+    RoleConfig,
+    WorkflowConfig,
+    config_digest,
+    public_tools_for,
+    runtime_tools_for,
+)
 from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
 from alphaapollo.reasoning.workflows.vanilla import VanillaWorkflow
 
 __all__ = [
+    "RoleRuntime",
     "ToolBridgeFactory",
     "ToolExecutorFactory",
     "backend_for_role",
+    "build_role_runtime",
     "build_vanilla_workflow",
 ]
 
@@ -92,6 +101,117 @@ _VERIFIER_TOOL = _VERIFIER_BASE + _VERIFIER_TOOL_SUFFIX
 _DEFAULT_FAKE_SOLVER = "Working through it.\n\\boxed{0}"
 _DEFAULT_FAKE_VERIFIER = "Checked the solution.\nVERDICT: PASS"
 
+_ROLES = ("solver", "verifier")
+
+
+@dataclass(frozen=True, slots=True)
+class RoleRuntime:
+    """One role's assembled runtime plus the facts the caller cannot re-derive.
+
+    ``system_prompt`` is the *resolved* prompt (config override, else the
+    condition-matched default), because the caller has to record it and hand it to
+    the runtime. ``env_records_tools`` says whether this role's Environment already
+    writes tool events to the store, so exactly one layer emits each tool round-trip.
+    """
+
+    runtime: AgentRuntime
+    system_prompt: str
+    has_tools: bool
+    env_records_tools: bool
+
+
+def build_role_runtime(
+    config: WorkflowConfig,
+    *,
+    role: str,
+    condition: str,
+    session_id: str,
+    store: TrajectoryStore,
+    branch_id: str = "main",
+    seed: int | None = None,
+    backend: GenerationBackend | None = None,
+    model: str | None = None,
+    system_prompt: str | None = None,
+    tools: tuple[str, ...] | None = None,
+    tool_executor_factory: ToolExecutorFactory | None = None,
+    tool_bridge_factory: ToolBridgeFactory | None = None,
+) -> RoleRuntime:
+    """Assemble ONE role's runtime, optionally overriding model / prompt / tools.
+
+    This is the seam ``build_vanilla_workflow`` is built from, exposed so a caller
+    that composes roles into some other topology (the agent graph of #160 A4, where
+    a verifier is its own DAG node rather than a step inside every branch) reuses the
+    exact backend / Environment / tool wiring instead of reimplementing it.
+
+    ``model``, ``system_prompt`` and ``tools`` are per-call overrides of the role's
+    config: ``None`` inherits ``config.<role>``, and ``tools`` inherits
+    ``config.tools.<role>`` (pass ``()`` for an explicit "no tools" grant). Whatever
+    the grant says, a role only gets a tool Environment under the ``python_code``
+    condition -- the condition still owns tool availability, exactly as in vanilla.
+    """
+
+    if role not in _ROLES:
+        raise ValueError(f"unknown role {role!r}; expected one of {list(_ROLES)}")
+    if condition not in config.evaluation.conditions:
+        raise ValueError(
+            f"condition {condition!r} not in config conditions {config.evaluation.conditions}"
+        )
+
+    base = config.solver if role == "solver" else config.verifier
+    role_config = base
+    if model is not None:
+        role_config = replace(role_config, model=model)
+    if system_prompt is not None:
+        role_config = replace(role_config, system_prompt=system_prompt)
+
+    granted = config.tools.solver if role == "solver" else config.tools.verifier
+    if tools is not None:
+        granted = tuple(tools)
+    # A role has tools when the tool condition is active and it was granted any tool:
+    # the internal ``python_code`` tag path, a public tool the model calls as a
+    # structured tool_call, or both (#162).
+    has_tools = condition == "python_code" and bool(granted)
+    schemas = _tool_schemas_for(granted, has_tools)
+    tool_ids = runtime_tools_for(granted) if has_tools else ()
+
+    backend = backend or _backend_for(
+        role_config, _DEFAULT_FAKE_SOLVER if role == "solver" else _DEFAULT_FAKE_VERIFIER
+    )
+    if role == "solver":
+        resolved_prompt = role_config.system_prompt or (
+            _SOLVER_TOOL if has_tools else _SOLVER_NOTOOL
+        )
+    else:
+        resolved_prompt = role_config.system_prompt or (
+            _VERIFIER_TOOL if has_tools else _VERIFIER_NOTOOL
+        )
+
+    runtime = _runtime(
+        backend,
+        role_config,
+        session_id=session_id,
+        actor=role,
+        branch_id=branch_id,
+        store=store,
+        has_tools=has_tools,
+        max_tool_calls=config.tools.max_tool_calls,
+        timeout_s=config.tools.timeout_s,
+        tool_executor_factory=tool_executor_factory,
+        tool_bridge_factory=tool_bridge_factory,
+        backend_is_fake=role_config.backend == "fake",
+        seed=seed,
+        tool_schemas=schemas,
+        allowed_tool_ids=tool_ids,
+    )
+    return RoleRuntime(
+        runtime=runtime,
+        system_prompt=resolved_prompt,
+        has_tools=has_tools,
+        env_records_tools=_uses_store_sink(
+            has_tools, role_config.backend == "fake", tool_bridge_factory
+        ),
+    )
+
 
 def build_vanilla_workflow(
     config: WorkflowConfig,
@@ -124,73 +244,42 @@ def build_vanilla_workflow(
             f"condition {condition!r} not in config conditions {config.evaluation.conditions}"
         )
 
-    # A role has tools when the tool condition is active and it was granted any
-    # tool: the internal ``python_code`` tag path, a public tool the model calls
-    # as a structured tool_call, or both.
-    solver_has_tools = condition == "python_code" and bool(config.tools.solver)
-    verifier_has_tools = condition == "python_code" and bool(config.tools.verifier)
-    solver_schemas = _tool_schemas(config, "solver", solver_has_tools)
-    verifier_schemas = _tool_schemas(config, "verifier", verifier_has_tools)
-    solver_tool_ids = config.tools.runtime_tools("solver") if solver_has_tools else ()
-    verifier_tool_ids = config.tools.runtime_tools("verifier") if verifier_has_tools else ()
-
-    solver_backend = solver_backend or _backend_for(config.solver, _DEFAULT_FAKE_SOLVER)
-    verifier_backend = verifier_backend or _backend_for(config.verifier, _DEFAULT_FAKE_VERIFIER)
-
-    solver_runtime = _runtime(
-        solver_backend,
-        config.solver,
+    solver = build_role_runtime(
+        config,
+        role="solver",
+        condition=condition,
         session_id=session_id,
-        actor="solver",
-        branch_id=branch_id,
         store=store,
-        has_tools=solver_has_tools,
-        max_tool_calls=config.tools.max_tool_calls,
-        timeout_s=config.tools.timeout_s,
+        branch_id=branch_id,
+        seed=seed,
+        backend=solver_backend,
         tool_executor_factory=tool_executor_factory,
         tool_bridge_factory=tool_bridge_factory,
-        backend_is_fake=config.solver.backend == "fake",
-        seed=seed,
-        tool_schemas=solver_schemas,
-        allowed_tool_ids=solver_tool_ids,
     )
-    verifier_runtime = _runtime(
-        verifier_backend,
-        config.verifier,
+    verifier = build_role_runtime(
+        config,
+        role="verifier",
+        condition=condition,
         session_id=session_id,
-        actor="verifier",
-        branch_id=branch_id,
         store=store,
-        has_tools=verifier_has_tools,
-        max_tool_calls=config.tools.max_tool_calls,
-        timeout_s=config.tools.timeout_s,
+        branch_id=branch_id,
+        seed=seed,
+        backend=verifier_backend,
         tool_executor_factory=tool_executor_factory,
         tool_bridge_factory=tool_bridge_factory,
-        backend_is_fake=config.verifier.backend == "fake",
-        seed=seed,
-        tool_schemas=verifier_schemas,
-        allowed_tool_ids=verifier_tool_ids,
     )
 
-    solver_system = config.solver.system_prompt or (
-        _SOLVER_TOOL if solver_has_tools else _SOLVER_NOTOOL
-    )
-    verifier_system = config.verifier.system_prompt or (
-        _VERIFIER_TOOL if verifier_has_tools else _VERIFIER_NOTOOL
-    )
+    solver_system = solver.system_prompt
+    verifier_system = verifier.system_prompt
     # The production Environment writes tool events to the store via its sink; the
     # offline reference Environments do not. Tell the workflow which, so exactly one
     # layer emits each tool round-trip (no duplicate TOOL_CALLED).
-    env_records_tools = _uses_store_sink(
-        solver_has_tools, config.solver.backend == "fake", tool_bridge_factory
-    ) or _uses_store_sink(
-        verifier_has_tools, config.verifier.backend == "fake", tool_bridge_factory
-    )
+    env_records_tools = solver.env_records_tools or verifier.env_records_tools
     snapshot = _config_snapshot(config, condition, solver_system, verifier_system)
 
     return VanillaWorkflow(
-        solver_runtime=solver_runtime,
-        verifier_runtime=verifier_runtime,
+        solver_runtime=solver.runtime,
+        verifier_runtime=verifier.runtime,
         trajectory=store,
         session_id=session_id,
         condition=condition,
@@ -204,9 +293,8 @@ def build_vanilla_workflow(
     )
 
 
-def _tool_schemas(
-    config: WorkflowConfig,
-    role: str,
+def _tool_schemas_for(
+    granted: tuple[str, ...],
     has_tools: bool,
 ) -> tuple[dict[str, object], ...]:
     """Return the OpenAI schemas this role may see, in catalog order.
@@ -221,9 +309,7 @@ def _tool_schemas(
     """
     if not has_tools:
         return ()
-    return tuple(
-        get_tool_spec(tool_id).to_openai_tool() for tool_id in config.tools.public_tools(role)
-    )
+    return tuple(get_tool_spec(tool_id).to_openai_tool() for tool_id in public_tools_for(granted))
 
 
 def _uses_store_sink(
@@ -266,14 +352,12 @@ def _config_snapshot(
     # branch and a plain vanilla run are indistinguishable in the trajectory except
     # by branch_id convention. Mode-specific knobs ride along only when they apply,
     # which keeps a vanilla snapshot byte-identical to pre-#160 runs.
-    plan_mode_snapshot: dict[str, Any] = {"plan_mode": config.plan_mode}
-    if config.plan_mode == "consensus":
-        plan_mode_snapshot["consensus_n"] = config.consensus_n
-    elif config.plan_mode == "template":
-        plan_mode_snapshot["template_angles"] = list(config.template_angles)
-    elif config.plan_mode == "dynamic":
-        plan_mode_snapshot["dynamic_max_agents"] = config.dynamic_max_agents
-        plan_mode_snapshot["dynamic_max_depth"] = config.dynamic_max_depth
+    plan_mode_snapshot: dict[str, Any] = {}
+    if not (config.workflow.mode == "preset" and config.workflow.preset == "single"):
+        plan_mode_snapshot["workflow"] = {
+            "mode": config.workflow.mode,
+            "preset": config.workflow.preset if config.workflow.mode == "preset" else None,
+        }
 
     return {
         "kind": config.kind,

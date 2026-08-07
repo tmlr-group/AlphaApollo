@@ -20,54 +20,76 @@ alone. This package is a fresh, narrowed successor to the workflow-engine branch
 it drops the general DAG plan (a #154 non-goal) and keeps only the vanilla shape.
 """
 
+from alphaapollo.reasoning.workflows.auto import (
+    PlanTask,
+    PlanValidation,
+    run_auto_workflow,
+    validate_plan,
+)
 from alphaapollo.reasoning.workflows.build import build_vanilla_workflow
 from alphaapollo.reasoning.workflows.config import (
     CONFIG_VERSION,
+    AgentSpec,
+    EnsembleConfig,
     EvaluationConfig,
+    RetryPolicy,
     RoleConfig,
     ToolConfig,
     WorkflowConfig,
     WorkflowConfigError,
+    WorkflowSpec,
     config_digest,
     load_config,
     parse_config,
 )
-from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
-from alphaapollo.reasoning.workflows.plan_modes import (
-    PlanModeOutcome,
-    PlanTask,
-    PlanValidation,
+from alphaapollo.reasoning.workflows.ensemble import (
+    WorkflowOutcome,
     majority_vote,
-    run_consensus_workflow,
-    run_dynamic_workflow,
-    run_template_workflow,
-    validate_plan,
+    run_ensemble_workflow,
+)
+from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
+from alphaapollo.reasoning.workflows.graph import (
+    AgentNode,
+    GraphOutcome,
+    GraphValidation,
+    nodes_from_specs,
+    run_agent_graph,
+    validate_graph,
 )
 from alphaapollo.reasoning.workflows.result import WorkflowResult
 from alphaapollo.reasoning.workflows.vanilla import VanillaWorkflow, parse_verdict
 
 __all__ = [
     "CONFIG_VERSION",
+    "AgentNode",
+    "AgentSpec",
+    "EnsembleConfig",
     "EvaluationConfig",
     "FakeToolExecutor",
-    "PlanModeOutcome",
+    "GraphOutcome",
+    "GraphValidation",
     "PlanTask",
     "PlanValidation",
     "RoleConfig",
+    "RetryPolicy",
     "ScriptedBackend",
     "ToolConfig",
     "VanillaWorkflow",
     "WorkflowConfig",
     "WorkflowConfigError",
+    "WorkflowOutcome",
     "WorkflowResult",
+    "WorkflowSpec",
     "build_vanilla_workflow",
     "config_digest",
     "load_config",
     "majority_vote",
+    "nodes_from_specs",
     "parse_config",
     "parse_verdict",
-    "run_consensus_workflow",
-    "run_dynamic_workflow",
-    "run_template_workflow",
+    "run_ensemble_workflow",
+    "run_agent_graph",
+    "run_auto_workflow",
+    "validate_graph",
     "validate_plan",
 ]

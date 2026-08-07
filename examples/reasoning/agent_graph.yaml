@@ -1,0 +1,92 @@
+# An author-written multi-agent topology (#160 A4) — `plan_mode: static`.
+#
+# Unlike template/consensus (code fixes the SHAPE, you choose N) and dynamic (the
+# model proposes the shape and code validates it), here YOU write the graph: which
+# agents exist, what each may use, and who feeds whom. `verifier` is a real node
+# with its own edges, not something each branch carries internally.
+#
+# Offline (deterministic fakes, no server):
+#
+#   PYTHONPATH=. python scripts/terminal_workflow.py \
+#       --config examples/reasoning/agent_graph.yaml
+#
+# Against a real endpoint:
+#
+#   set -a; source /path/to/.env; set +a
+#   PYTHONPATH=. python scripts/terminal_workflow.py \
+#       --config examples/reasoning/agent_graph.yaml --live --clip 0
+#
+# A written graph and a model-proposed plan (`plan_mode: dynamic`) share the DAG
+# machinery — cycle check, topological order, code-minted branch ids, the audit
+# record — but run through separate validators, because only a written node carries
+# a role and per-node model/prompt/tools.
+
+version: 1
+kind: vanilla
+max_rounds: 1
+output_dir: runs/agent_graph
+
+plan_mode: static
+
+agents:
+  # Two independent attacks on the problem, each with its own instruction. They
+  # have no edges between them, so neither sees the other's work.
+  - id: algebra
+    role: solver
+    system_prompt: "You are a careful algebraist. Set up and solve equations symbolically."
+    task: "Set up the equations from the problem statement and solve them symbolically."
+    tools: []                # explicit refusal; omit the key to inherit `tools.solver`
+    depends_on: []
+
+  - id: numeric
+    role: solver
+    system_prompt: "You are a careful numerical analyst. Prefer arithmetic to symbol pushing."
+    task: "Work the problem numerically, checking units and magnitudes as you go."
+    depends_on: []
+
+  # A verifier as a graph NODE: it depends on both solvers, so it sees both
+  # answers and can say whether they agree. Its verdict is recorded; it never
+  # becomes the run's answer.
+  - id: cross_check
+    role: verifier
+    task: "Compare the two attempts above. Do they agree? Name any error you find."
+    depends_on: [algebra, numeric]
+
+  # The sink: one node produces the run's answer.
+  # Depends on both solvers AND the check: the sink needs the attempts themselves,
+  # not only the verifier's prose about them.
+  - id: final
+    role: synthesis
+    task: "Using the attempts and the check above, give the single final answer."
+    depends_on: [algebra, numeric, cross_check]
+
+# Per-node `model` / `system_prompt` / `tools` override these role defaults; a node
+# that omits a key inherits it. Note `tools: []` is NOT the same as omitting `tools`:
+# the empty list is an explicit refusal, so a node that writes it stays tool-free even
+# under the python_code condition.
+solver:
+  backend: fake
+  model: local
+  temperature: 1.0
+  max_tokens: 1200
+  max_turns: 2
+
+verifier:
+  backend: fake
+  model: local
+  temperature: 0.3
+  max_tokens: 800
+  max_turns: 2
+
+tools:
+  solver: []
+  verifier: []
+  max_tool_calls: 4
+
+evaluation:
+  dataset: aime2024_30
+  conditions: [no_tool]
+  k: 1
+  seed_base: 0
+  limit: 1
+  concurrency: 1
