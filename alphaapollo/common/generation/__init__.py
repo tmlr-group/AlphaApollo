@@ -41,6 +41,7 @@ from alphaapollo.common.generation.types import (
     GenerationResponse,
     RequestContext,
     SamplingOptions,
+    ToolCallRequest,
 )
 
 __all__ = [
@@ -62,6 +63,7 @@ __all__ = [
     "RolloutExecutionError",
     "SamplingOptions",
     "StoredInferenceCapture",
+    "ToolCallRequest",
     "UnsafeCaptureValue",
     "load_registry",
 ]
