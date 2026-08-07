@@ -130,6 +130,25 @@ def test_malformed_tool_call_is_recorded_as_failure() -> None:
     assert result.turns[0].tool.ok is False
 
 
+def test_reference_environment_rejects_an_ungranted_python_tag() -> None:
+    def must_not_execute(_request):  # noqa: ANN001
+        raise AssertionError("ungranted tool reached the executor")
+
+    env = PythonToolEnvironment(
+        FakeToolExecutor(must_not_execute),
+        ExecutionContext(session_id="restricted", actor="solver"),
+        allowed_tool_ids={"bash"},
+    )
+    env.init()
+
+    result = env.step("<python_code>print(2+2)</python_code>")
+
+    assert result["done"] is False
+    assert result["metadata"]["tool_request"]["tool_id"] == "python"
+    assert "not granted" in result["metadata"]["tool_error"]
+    assert "rejected at policy" in result["observations"]
+
+
 def test_max_turns_terminates_without_final() -> None:
     # A model that never stops emitting tool calls still terminates on the budget.
     terminated = {"reason": None}

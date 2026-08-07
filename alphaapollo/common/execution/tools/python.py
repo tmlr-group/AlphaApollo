@@ -132,6 +132,15 @@ class PythonTool:
     tool_id: str = INTERNAL_PYTHON_TOOL_ID
     _bash_tool: BashTool = field(default_factory=BashTool, repr=False)
 
+    def validate_request(self, request: ToolRequest) -> str | None:
+        code = request.arguments.get("code")
+        if not isinstance(code, str) or not code.strip():
+            return "python code must be a non-empty string"
+        return None
+
+    def requested_timeout_s(self, request: ToolRequest) -> float | None:
+        return None
+
     def execute(
         self,
         backend: SandboxBackend,
