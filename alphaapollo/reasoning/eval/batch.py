@@ -64,7 +64,13 @@ from alphaapollo.reasoning.workflows.build import (
     backend_for_role,
     build_vanilla_workflow,
 )
-from alphaapollo.reasoning.workflows.config import WorkflowConfig, config_digest
+from alphaapollo.reasoning.workflows.config import (
+    MAX_STATIC_DEPTH,
+    MAX_STATIC_NODES,
+    WorkflowConfig,
+    config_digest,
+)
+from alphaapollo.reasoning.workflows.graph import AgentNode, run_agent_graph
 from alphaapollo.reasoning.workflows.plan_modes import (
     PlanModeOutcome,
     run_consensus_workflow,
@@ -80,12 +86,56 @@ ProgressFn = Callable[["RunRecord"], None]
 
 _SUPPORTED_DATASETS = frozenset(DATASETS)
 
+
 # The single seam for wiring a plan mode into the batch matrix: one entry here makes
 # a mode runnable through run_batch AND through scripts/run_vanilla_workflow.py (the
 # CLI derives its accepted set from supported_plan_modes(), so it needs no list of
 # its own). A mode that parses in the config but has no entry here is refused loudly
 # rather than silently degrading to a vanilla experiment under a non-vanilla label.
+def _run_static(config: WorkflowConfig, problem: ProblemView, **kwargs: Any) -> PlanModeOutcome:
+    """Run the author-written topology from ``config.agents``.
+
+    Runs the graph executor (``validate_graph`` / ``run_agent_graph``), which shares
+    its DAG machinery -- topological order, depth computation, plan-decision events --
+    with ``dynamic`` but is a separate validator and executor over a richer node type:
+    an ``AgentNode`` carries a role and per-node model/prompt/tools, a ``PlanTask``
+    does not, and the two mint different branch ids (``node-N`` vs ``task-N``).
+    Consolidating them is a live option -- a solver-only graph plus a synthesis sink
+    is exactly dynamic's plan shape -- but it has not happened, so do not read the
+    safety properties of one as automatically holding for the other.
+    """
+
+    nodes = tuple(
+        AgentNode(
+            id=spec.id,
+            role=spec.role,
+            depends_on=tuple(spec.depends_on),
+            model=spec.model,
+            system_prompt=spec.system_prompt,
+            tools=None if spec.tools is None else tuple(spec.tools),
+            task=spec.task,
+            on_fail=spec.on_fail,
+        )
+        for spec in config.agents
+    )
+    # NOT the dynamic caps. Those bound an untrusted *proposal* -- how much a model
+    # may ask for. An author-written graph is trusted input: it still has to be
+    # well-formed (acyclic, resolvable, known roles, one sink), but throttling it to
+    # the proposal budget would reject a perfectly sensible four-stage pipeline
+    # because a model is not allowed to invent one. The ceilings here are the config
+    # layer's own, which also bound how much sequential work one cell can request.
+    return run_agent_graph(
+        config,
+        problem,
+        nodes=nodes,
+        max_agents=MAX_STATIC_NODES,
+        max_depth=MAX_STATIC_DEPTH,
+        **kwargs,
+    )
+
+
 _PLAN_MODE_RUNNERS: dict[str, Callable[..., PlanModeOutcome]] = {
+    "static": _run_static,
     "template": run_template_workflow,
     "consensus": run_consensus_workflow,
     "dynamic": run_dynamic_workflow,
@@ -137,6 +187,12 @@ class RunRecord:
     plan_mode: str | None = None
     n_branches: int | None = None
     vote: dict[str, Any] | None = None
+    # Verifier nodes that spent every retry and still FAILed. The run answered anyway
+    # -- that is the documented degrade -- but a row where this is set is NOT a clean
+    # solve, and a solve-rate that cannot tell the two apart is optimistic by however
+    # often it happens. A separate column rather than a doctored verdict: the answer
+    # node's own verdict stays what it was.
+    retries_exhausted: tuple[str, ...] | None = None
 
     def to_json(self) -> dict:
         data = {k: getattr(self, k) for k in self.__slots__ if k != "resumed"}
@@ -149,7 +205,7 @@ class RunRecord:
         return data
 
 
-_PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote")
+_PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
 def run_batch(
@@ -406,6 +462,7 @@ def _run_cell(
         plan_mode=metrics.plan_mode,
         n_branches=metrics.n_branches,
         vote=metrics.vote,
+        retries_exhausted=metrics.retries_exhausted,
     )
     _write_result(result_path, record, cell, expected_digest, fingerprint, error=None)
     return record
@@ -439,6 +496,7 @@ class _Metrics:
     plan_mode: str | None = None
     n_branches: int | None = None
     vote: dict[str, Any] | None = None
+    retries_exhausted: tuple[str, ...] | None = None
 
 
 def _metrics(outcome: WorkflowResult | PlanModeOutcome) -> _Metrics:
@@ -463,7 +521,13 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome) -> _Metrics:
     # a rejected-then-fallback run would report the cost of one vanilla run after
     # paying for three.
     steps = [*outcome.planner_results, *outcome.branch_results]
-    if outcome.synthesis_result is not None:
+    # For template/dynamic the synthesis step is a separate run; for a graph it is one
+    # of the nodes, so ``synthesis_result`` ALIASES an entry of ``branch_results``.
+    # Appending it unconditionally would bill that node twice -- silently, and in the
+    # exact token column the paired comparison reads.
+    if outcome.synthesis_result is not None and not any(
+        step is outcome.synthesis_result for step in steps
+    ):
         steps.append(outcome.synthesis_result)
     # Cost-shaped columns (tool calls, failures, tokens) SUM over every step: the cell
     # really did spend all of it. Shape-shaped columns (verdict, rounds, termination)
@@ -486,6 +550,10 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome) -> _Metrics:
         plan_mode=outcome.plan_mode,
         n_branches=len(outcome.branch_results),
         vote=outcome.vote,
+        retries_exhausted=(
+            tuple((getattr(outcome, "plan_audit", None) or {}).get("retries_exhausted") or ())
+            or None
+        ),
     )
 
 
@@ -494,15 +562,49 @@ def _lead_step(outcome: PlanModeOutcome) -> WorkflowResult | None:
 
     Template: the synthesis step (it *is* the final answer). Consensus: the lowest
     branch in the winning vote class -- the same deterministic tie-break the vote
-    itself uses, so the reported verdict never depends on completion order.
+    itself uses, so the reported verdict never depends on completion order. Graph:
+    the answer node, which the plan audit names.
+
+    The graph case has to be explicit. A graph whose sink is a plain solver has no
+    ``synthesis_result`` and no vote, and falling through to ``branch_results[0]``
+    would report the FIRST node in topological order -- so a verifier node that
+    FAILed the answer-producing node vanishes from the eval table, and rounds and
+    termination are attributed to an unrelated node.
     """
 
+    answer_index = _graph_answer_index(outcome)
+    if answer_index is not None:
+        return outcome.branch_results[answer_index]
     if outcome.synthesis_result is not None:
         return outcome.synthesis_result
     for group in (outcome.vote or {}).get("groups", []):
         if group.get("answer") == outcome.final_answer and group.get("branches"):
             return outcome.branch_results[group["branches"][0]]
     return outcome.branch_results[0] if outcome.branch_results else None
+
+
+def _graph_answer_index(outcome: PlanModeOutcome) -> int | None:
+    """Position of the answer node, for an agent-graph outcome; ``None`` otherwise.
+
+    Read from the plan audit rather than by re-deriving the sink: the audit is what
+    was recorded, so the eval table and the trajectory cannot disagree about which
+    node answered.
+    """
+
+    audit = getattr(outcome, "plan_audit", None) or {}
+    branch_id = audit.get("answer_branch_id")
+    if not branch_id:
+        return None
+    for node in audit.get("nodes") or []:
+        if node.get("branch_id") == branch_id:
+            index = int(node.get("position", -1)) if "position" in node else None
+            break
+    else:
+        return None
+    if index is None:
+        # branch ids are minted as node-<position>, so the position is recoverable.
+        index = int(str(branch_id).rsplit("-", 1)[-1])
+    return index if 0 <= index < len(outcome.branch_results) else None
 
 
 def _failure_record(
@@ -622,6 +724,9 @@ def _load_record(
             plan_mode=data.get("plan_mode"),
             n_branches=data.get("n_branches"),
             vote=data.get("vote"),
+            retries_exhausted=(
+                tuple(data["retries_exhausted"]) if data.get("retries_exhausted") else None
+            ),
         )
     except KeyError:
         return None

@@ -134,6 +134,31 @@ def _plan_mode_summary(records: Sequence[RunRecord]) -> dict[str, Any] | None:
             "n_with_abstentions": sum(1 for row in rows if row["abstained"]),
             "runs": rows,
         }
+
+    # A run whose verifier spent every retry and still FAILed produces an answer -- the
+    # documented degrade -- but it is NOT a clean solve. Reported separately so a
+    # solve-rate over static graphs can be read honestly: without this, four failed
+    # attempts and a first-time pass are the same row.
+    exhausted = [r for r in tagged if r.retries_exhausted]
+    if exhausted:
+        summary["retries_exhausted"] = {
+            "n_runs": len(exhausted),
+            "n_correct": sum(1 for r in exhausted if r.correct is True),
+            "runs": sorted(
+                (
+                    {
+                        "problem_id": r.problem_id,
+                        "condition": r.condition,
+                        "seed": r.seed,
+                        "verifiers": list(r.retries_exhausted or ()),
+                        "final_answer": r.final_answer,
+                        "correct": r.correct,
+                    }
+                    for r in exhausted
+                ),
+                key=lambda row: (row["condition"], row["problem_id"], row["seed"]),
+            ),
+        }
     return summary
 
 
@@ -427,6 +452,15 @@ def _plan_mode_markdown(plan_mode: dict[str, Any] | None) -> list[str]:
         f"- runs by mode: {modes}  | vanilla runs: {plan_mode['n_vanilla_runs']}",
         f"- branches per run: {branches}  | total branch runs: {plan_mode['total_branches']}",
     ]
+    exhausted = plan_mode.get("retries_exhausted")
+    if exhausted:
+        # Stated in the summary, not buried in the JSON: a reader scanning the report
+        # has to see that some answers came out of a verifier that never passed.
+        lines.append(
+            f"- **retries exhausted: {exhausted['n_runs']} run(s)** answered without ever "
+            f"passing their verifier ({exhausted['n_correct']} still correct) — these are "
+            "not clean solves"
+        )
     consensus = plan_mode.get("consensus")
     if not consensus:
         return lines

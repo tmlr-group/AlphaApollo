@@ -36,7 +36,9 @@ from alphaapollo.reasoning.eval.batch import RunRecord, run_batch, supported_pla
 from alphaapollo.reasoning.eval.report import build_report, format_report_markdown
 from alphaapollo.reasoning.workflows.config import (
     PLAN_MODES,
+    AgentSpec,
     EvaluationConfig,
+    RetryPolicy,
     RoleConfig,
     ToolConfig,
     WorkflowConfig,
@@ -285,7 +287,7 @@ def test_supported_plan_modes_is_the_single_seam() -> None:
     # only when a batch is launched. Pinned against PLAN_MODES rather than a literal
     # so adding a mode to the config enum without wiring it fails here.
     assert supported_plan_modes() == set(PLAN_MODES)
-    assert supported_plan_modes() == {"vanilla", "template", "consensus", "dynamic"}
+    assert supported_plan_modes() == {"vanilla", "template", "consensus", "dynamic", "static"}
 
 
 def test_batch_refuses_an_unwired_plan_mode(tmp_path: Path) -> None:
@@ -497,3 +499,65 @@ def test_end_to_end_cli_consensus_run(tmp_path: Path) -> None:
     before = {p: p.read_bytes() for p in workdir.glob("*/p*/sample-*/traj.jsonl")}
     assert cli.main(["--config", str(config_path), "--workdir", str(workdir), "--quiet"]) == 0
     assert {p: p.read_bytes() for p in workdir.glob("*/p*/sample-*/traj.jsonl")} == before
+
+
+def test_a_batch_row_carries_an_exhausted_retry_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The middle of the chain, which the unit tests on either side do not cover.
+
+    A verifier that never passes still yields an answer -- the documented degrade --
+    so the cell's row has to say so, or a solve-rate over static graphs counts four
+    failed attempts as a clean solve. Exercises run_batch itself: outcome ->
+    _metrics -> RunRecord -> result.json -> report.
+    """
+
+    from alphaapollo.common.generation.types import GenerationCandidate, GenerationResponse
+    from alphaapollo.reasoning.eval import batch as batch_module
+
+    class _AlwaysFail:
+        def generate(self, request):
+            return GenerationResponse(
+                candidates=(GenerationCandidate(content="VERDICT: FAIL\nFEEDBACK: never"),)
+            )
+
+    original = batch_module._run_static
+
+    def failing_static(config, problem, **kwargs):
+        # The offline fake verifier passes, so the failing path needs a scripted one.
+        kwargs["verifier_backend_factory"] = lambda _i: _AlwaysFail()
+        return original(config, problem, **kwargs)
+
+    monkeypatch.setitem(batch_module._PLAN_MODE_RUNNERS, "static", failing_static)
+
+    config = WorkflowConfig(
+        solver=RoleConfig(backend="fake"),
+        verifier=RoleConfig(backend="fake"),
+        tools=ToolConfig(solver=(), verifier=()),
+        evaluation=EvaluationConfig(conditions=("no_tool",), k=1, limit=1, concurrency=1),
+        max_rounds=1,
+        plan_mode="static",
+        agents=(
+            AgentSpec(id="attempt", role="solver"),
+            AgentSpec(
+                id="audit",
+                role="verifier",
+                depends_on=("attempt",),
+                on_fail=RetryPolicy(retry=("attempt",), max_iterations=1),
+            ),
+            AgentSpec(id="final", role="synthesis", depends_on=("attempt", "audit")),
+        ),
+    )
+    records = run_batch(config, workdir=tmp_path, problems=_problems()[:1])
+
+    assert len(records) == 1
+    record = records[0]
+    assert record.final_answer is not None  # it still answered
+    assert record.retries_exhausted == ("audit",)
+
+    written = json.loads(_result_paths(tmp_path)[0].read_text())
+    assert written["retries_exhausted"] == ["audit"]
+
+    report = build_report(records, model="fake", config_digest="d", seed_base=0, k=1)
+    assert report["plan_mode"]["retries_exhausted"]["n_runs"] == 1
+    assert "retries exhausted: 1 run(s)" in format_report_markdown(report)

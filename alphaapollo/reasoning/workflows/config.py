@@ -37,6 +37,11 @@ from typing import Any
 
 __all__ = [
     "CONFIG_VERSION",
+    "MAX_RETRY_ITERATIONS",
+    "MAX_STATIC_DEPTH",
+    "MAX_STATIC_NODES",
+    "AgentSpec",
+    "RetryPolicy",
     "DEFAULT_TEMPLATE_ANGLES",
     "EvaluationConfig",
     "PLAN_MODES",
@@ -61,8 +66,17 @@ _CONDITIONS = frozenset({"no_tool", "python_code"})
 # combined by a deterministic majority vote (no LLM judge); "dynamic" lets the model
 # propose a plan as *data* which code validates (caps, references, acyclicity) and
 # then executes -- a rejected plan never runs, so the model still owns no control flow.
-PLAN_MODES = frozenset({"vanilla", "template", "consensus", "dynamic"})
+PLAN_MODES = frozenset({"vanilla", "template", "consensus", "dynamic", "static"})
+# Roles an author may give a node in a written topology. "verifier" is a real graph
+# node here -- it depends on the solvers it checks -- rather than something every
+# branch carries internally as it does in vanilla/template/consensus.
+_AGENT_ROLES = frozenset({"solver", "verifier", "synthesis"})
 _MAX_CONSENSUS_N = 32
+# Ceilings for an author-written topology (plan_mode "static"). Deliberately looser
+# than the dynamic caps: those bound what an untrusted model may PROPOSE, while these
+# only bound how much sequential work one cell may be asked to do.
+MAX_STATIC_NODES = 32
+MAX_STATIC_DEPTH = 8
 # Hard ceiling on the dynamic plan's dependency depth. Depth is what turns a plan into
 # a chain of sequential runs, so it is bounded independently of the task count.
 _MAX_PLAN_DEPTH = 8
@@ -142,6 +156,119 @@ class ToolConfig:
             raise WorkflowConfigError("tools.timeout_s must be positive")
 
 
+MAX_RETRY_ITERATIONS = 5
+
+
+@dataclass(frozen=True, slots=True)
+class RetryPolicy:
+    """What a verifier node does when it FAILs: re-run some upstream work, bounded.
+
+    A DAG cannot contain a cycle, and the cycle check is the ground every other
+    safety property here stands on -- so this is deliberately NOT a graph edge. It is
+    a replay instruction for the executor: on FAIL, re-run ``retry`` (and everything
+    between it and this verifier) with the verdict's feedback, at most
+    ``max_iterations`` extra times. The graph stays acyclic, the cost stays bounded
+    before the run starts, and each attempt leaves its own nodes in the trajectory.
+    """
+
+    retry: tuple[str, ...]
+    max_iterations: int = 1
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.retry, (list, tuple)) or not self.retry:
+            raise WorkflowConfigError("on_fail.retry must be a non-empty list of node ids")
+        for node_id in self.retry:
+            if not isinstance(node_id, str) or not node_id.strip():
+                raise WorkflowConfigError("on_fail.retry entries must be node ids")
+        if isinstance(self.max_iterations, bool) or not isinstance(self.max_iterations, int):
+            raise WorkflowConfigError(
+                f"on_fail.max_iterations must be an int, got {type(self.max_iterations).__name__}"
+            )
+        if not 1 <= self.max_iterations <= MAX_RETRY_ITERATIONS:
+            raise WorkflowConfigError(
+                f"on_fail.max_iterations must be between 1 and {MAX_RETRY_ITERATIONS}, "
+                f"got {self.max_iterations}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class AgentSpec:
+    """One node of an author-written topology, as it appears in the config.
+
+    Deliberately a *config-side* type: the execution-side ``AgentNode`` lives in
+    ``graph.py``, which imports this module, so the dependency cannot point back.
+    The two carry the same fields and the runner converts between them -- that is
+    one cheap conversion in exchange for the config layer staying free of any
+    execution import.
+
+    ``model`` / ``system_prompt`` / ``tools`` of ``None`` inherit the role's config;
+    an explicit ``tools: []`` grants nothing. The distinction matters: with ``()`` as
+    the default, an author who writes a ``python_code`` arm and never mentions tools
+    gets a tool-free run that still reports ``condition=python_code`` -- an honest
+    -looking delta of exactly zero. The condition still governs availability, so a
+    node granted ``python_code`` gets nothing under the ``no_tool`` condition.
+    """
+
+    id: str
+    role: str
+    depends_on: tuple[str, ...] = ()
+    model: str | None = None
+    system_prompt: str | None = None
+    tools: tuple[str, ...] | None = None
+    task: str = ""
+    on_fail: RetryPolicy | None = None
+
+    def __post_init__(self) -> None:
+        if self.on_fail is not None:
+            if self.role != "verifier":
+                raise WorkflowConfigError(
+                    f"agent {self.id!r}: on_fail is only meaningful on a verifier node "
+                    f"(this one is a {self.role!r}); only a verdict can fail"
+                )
+            if not isinstance(self.on_fail, RetryPolicy):
+                raise WorkflowConfigError(f"agent {self.id!r}: on_fail must be a mapping")
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise WorkflowConfigError("agent id must be a non-empty string")
+        if self.role not in _AGENT_ROLES:
+            raise WorkflowConfigError(
+                f"agent {self.id!r}: unknown role {self.role!r}; expected {sorted(_AGENT_ROLES)}"
+            )
+        # Container and free-text types too, not just their contents: `depends_on: 5`
+        # would otherwise raise a bare TypeError past the loader's contract, and a
+        # non-string `model` reaches the runtime and dies inside the batch's
+        # per-cell `except Exception` -- one plausible-looking error record per cell
+        # across the whole matrix, for what is a deterministic config typo.
+        if not isinstance(self.depends_on, (list, tuple)):
+            raise WorkflowConfigError(
+                f"agent {self.id!r}: depends_on must be a list of ids, got "
+                f"{type(self.depends_on).__name__}"
+            )
+        for dep in self.depends_on:
+            if not isinstance(dep, str) or not dep.strip():
+                raise WorkflowConfigError(f"agent {self.id!r}: depends_on entries must be ids")
+        if self.tools is not None and not isinstance(self.tools, (list, tuple)):
+            raise WorkflowConfigError(
+                f"agent {self.id!r}: tools must be a list of tool names or omitted, got "
+                f"{type(self.tools).__name__}"
+            )
+        for field_name in ("model", "system_prompt"):
+            value = getattr(self, field_name)
+            if value is not None and not isinstance(value, str):
+                raise WorkflowConfigError(
+                    f"agent {self.id!r}: {field_name} must be a string or omitted, got "
+                    f"{type(value).__name__}"
+                )
+        if not isinstance(self.task, str):
+            raise WorkflowConfigError(
+                f"agent {self.id!r}: task must be a string, got {type(self.task).__name__}"
+            )
+        for tool in self.tools or ():
+            if tool != "python_code":
+                raise WorkflowConfigError(
+                    f"agent {self.id!r}: unknown tool {tool!r}; only 'python_code' is supported"
+                )
+
+
 @dataclass(frozen=True, slots=True)
 class EvaluationConfig:
     """The batch matrix: dataset, conditions, samples, seeds, concurrency."""
@@ -184,6 +311,8 @@ class WorkflowConfig:
     # plan is validated against; nothing a model emits can raise them.
     dynamic_max_agents: int = 8
     dynamic_max_depth: int = 2
+    # The author-written topology for plan_mode "static". Empty for every other mode.
+    agents: tuple[AgentSpec, ...] = ()
     solver: RoleConfig = field(default_factory=RoleConfig)
     verifier: RoleConfig = field(default_factory=RoleConfig)
     tools: ToolConfig = field(default_factory=ToolConfig)
@@ -227,6 +356,24 @@ class WorkflowConfig:
         ):
             raise WorkflowConfigError(
                 "template_angles must be a non-empty list of non-empty strings"
+            )
+        # A written topology and the mode that runs it must agree: agents present
+        # under another mode would silently never run, and "static" without agents
+        # has nothing to execute. Both are config mistakes, not defaults.
+        if not isinstance(self.agents, tuple) or any(
+            not isinstance(a, AgentSpec) for a in self.agents
+        ):
+            raise WorkflowConfigError("agents must be a list of agent mappings")
+        if self.plan_mode == "static" and not self.agents:
+            raise WorkflowConfigError("plan_mode 'static' requires a non-empty `agents:` list")
+        if self.plan_mode != "static" and self.agents:
+            raise WorkflowConfigError(
+                f"`agents:` is only used by plan_mode 'static', but plan_mode is "
+                f"{self.plan_mode!r}; the topology would never run"
+            )
+        if len(self.agents) > MAX_STATIC_NODES:
+            raise WorkflowConfigError(
+                f"agents must not exceed {MAX_STATIC_NODES} nodes, got {len(self.agents)}"
             )
         if len(self.template_angles) > _MAX_CONSENSUS_N:
             raise WorkflowConfigError(
@@ -282,6 +429,8 @@ def parse_config(raw: Mapping[str, Any]) -> WorkflowConfig:
     top = dict(raw)
     if "template_angles" in top:
         top["template_angles"] = _as_tuple(top["template_angles"])
+    if "agents" in top:
+        top["agents"] = _agents(top["agents"])
     solver = _role(top.pop("solver", {}), "solver")
     verifier = _role(top.pop("verifier", {}), "verifier")
     tools = _tools(top.pop("tools", {}))
@@ -301,6 +450,41 @@ def config_digest(config: WorkflowConfig) -> str:
 
     payload = json.dumps(_to_jsonable(config), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _agents(raw: Any) -> tuple[AgentSpec, ...]:
+    """Parse the `agents:` list. A mapping must not slip through: it would silently
+    set the node count from its keys, and node count is topology."""
+
+    if not isinstance(raw, (list, tuple)):
+        raise WorkflowConfigError(
+            f"agents must be a list of agent mappings, got {type(raw).__name__}"
+        )
+    specs: list[AgentSpec] = []
+    for index, entry in enumerate(raw):
+        data = _mapping(entry, f"agents[{index}]")
+        _reject_unknown(data, AgentSpec, where=f"agents[{index}]")
+        # AgentSpec(**data) would raise a bare TypeError for a missing required key,
+        # escaping the loader's WorkflowConfigError contract and the CLI's handler --
+        # and `- ` alone in YAML (a commented-out node body) parses to None, which is
+        # the single most likely typo here.
+        missing = [key for key in ("id", "role") if key not in data]
+        if missing:
+            raise WorkflowConfigError(
+                f"agents[{index}] is missing required key(s): {', '.join(missing)}"
+            )
+        if "depends_on" in data:
+            data["depends_on"] = _as_tuple(data["depends_on"])
+        if "tools" in data and data["tools"] is not None:
+            data["tools"] = _as_tuple(data["tools"])
+        if data.get("on_fail") is not None:
+            policy = _mapping(data["on_fail"], f"agents[{index}].on_fail")
+            _reject_unknown(policy, RetryPolicy, where=f"agents[{index}].on_fail")
+            if "retry" in policy:
+                policy["retry"] = _as_tuple(policy["retry"])
+            data["on_fail"] = RetryPolicy(**policy)
+        specs.append(AgentSpec(**data))
+    return tuple(specs)
 
 
 def _role(raw: Any, where: str) -> RoleConfig:
@@ -376,6 +560,10 @@ def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
     if plan_mode != "dynamic":
         data.pop("dynamic_max_agents", None)
         data.pop("dynamic_max_depth", None)
+    # The written topology IS the experiment under "static", and is empty (so inert)
+    # under every other mode -- dropping it there keeps every pre-A4 digest identical.
+    if plan_mode != "static":
+        data.pop("agents", None)
     if plan_mode == "vanilla":
         data.pop("plan_mode", None)
         data.pop("consensus_n", None)
@@ -385,6 +573,9 @@ def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
     elif plan_mode == "consensus":
         data.pop("template_angles", None)
     elif plan_mode == "dynamic":
+        data.pop("consensus_n", None)
+        data.pop("template_angles", None)
+    elif plan_mode == "static":
         data.pop("consensus_n", None)
         data.pop("template_angles", None)
     return data

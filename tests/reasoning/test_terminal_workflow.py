@@ -210,3 +210,184 @@ def test_clip_zero_never_truncates() -> None:
     long_text = "x" * 5000
     assert tw._clip(long_text, 0) == long_text
     assert "[4900 more chars]" in tw._clip(long_text, 100)
+
+
+# ------------------------------------------------------ author-written topologies
+
+
+def _graph_payload(*nodes: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "plan_mode": "graph",
+        "topology": "agent_graph",
+        "n_nodes": len(nodes),
+        "answer_node": nodes[-1]["id"],
+        "answer_branch_id": nodes[-1]["branch_id"],
+        "nodes": list(nodes),
+    }
+
+
+def _node(branch: str, node_id: str, role: str, deps: list[str], depth: int, **extra: Any):
+    return {
+        "branch_id": branch,
+        "id": node_id,
+        "role": role,
+        "depends_on": deps,
+        "depth": depth,
+        "model": extra.get("model"),
+        "tools": extra.get("tools", []),
+        "system_prompt_override": extra.get("own_prompt", False),
+    }
+
+
+def test_graph_diagram_names_each_node_role() -> None:
+    """Roles matter here in a way they do not in the fixed modes: a verifier is a
+    node with its own edges, so the picture has to say which node checks which."""
+
+    lines = tw._graph_diagram(
+        _graph_payload(
+            _node("node-0", "algebra", "solver", [], 1),
+            _node("node-1", "check", "verifier", ["algebra"], 2),
+            _node("node-2", "final", "synthesis", ["check"], 3),
+        )
+    )
+    body = "\n".join(lines)
+    assert "[solver]" in body and "[verifier]" in body and "[synthesis]" in body
+    assert "◀── node-0" in body  # the verifier's edge, by code-minted id
+    assert "◀ ANSWER" in body
+
+
+def test_graph_diagram_marks_only_the_sink_as_the_answer() -> None:
+    lines = tw._graph_diagram(
+        _graph_payload(
+            _node("node-0", "a", "solver", [], 1),
+            _node("node-1", "b", "synthesis", ["a"], 2),
+        )
+    )
+    assert sum("◀ ANSWER" in line for line in lines) == 1
+
+
+def test_graph_diagram_shows_per_node_overrides() -> None:
+    lines = tw._graph_diagram(
+        _graph_payload(
+            _node(
+                "node-0",
+                "coder",
+                "solver",
+                [],
+                1,
+                model="qwen3coder",
+                tools=["python_code"],
+                own_prompt=True,
+            ),
+            _node("node-1", "final", "synthesis", ["coder"], 2),
+        )
+    )
+    body = "\n".join(lines)
+    assert "qwen3coder" in body
+    assert "tools=python_code" in body
+    assert "own prompt" in body
+
+
+def test_graph_diagram_uses_code_minted_ids_for_edges_not_author_ids() -> None:
+    """An author id is data; only code-minted branch ids address a node."""
+
+    lines = tw._graph_diagram(
+        _graph_payload(
+            _node("node-0", "../../etc/passwd", "solver", [], 1),
+            _node("node-1", "final", "synthesis", ["../../etc/passwd"], 2),
+        )
+    )
+    body = "\n".join(lines)
+    assert "◀── node-0" in body
+    assert not any(line.strip().startswith("../../") for line in lines)
+
+
+def test_empty_graph_draws_nothing() -> None:
+    assert tw._graph_diagram({"plan_mode": "graph", "nodes": []}) == []
+
+
+# ----------------------------------------------------------------------- mermaid
+
+
+def test_mermaid_shape_carries_the_role() -> None:
+    """Shape, not a legend: a box computes, a hexagon judges, a stadium answers."""
+
+    diagram = tw._mermaid(
+        _graph_payload(
+            _node("node-0", "a", "solver", [], 1),
+            _node("node-1", "v", "verifier", ["a"], 2),
+            _node("node-2", "s", "synthesis", ["v"], 3),
+        )
+    )
+    assert 'node_0["' in diagram  # solver: box
+    assert "node_1{{" in diagram  # verifier: hexagon
+    assert 'node_2(["' in diagram  # synthesis: stadium
+    assert "class node_2 answer;" in diagram
+
+
+def test_mermaid_draws_every_edge_and_roots_from_the_problem() -> None:
+    diagram = tw._mermaid(
+        _graph_payload(
+            _node("node-0", "a", "solver", [], 1),
+            _node("node-1", "b", "solver", [], 1),
+            _node("node-2", "s", "synthesis", ["a", "b"], 2),
+        )
+    )
+    assert diagram.count("problem --> ") == 2  # both roots
+    assert "node_0 --> node_2" in diagram
+    assert "node_1 --> node_2" in diagram
+
+
+def test_a_retry_is_drawn_dashed_because_it_is_not_a_graph_edge() -> None:
+    """Drawing a replay as a solid edge would say the DAG has a cycle it does not."""
+
+    payload = _graph_payload(
+        _node("node-0", "draft", "solver", [], 1),
+        _node("node-1", "check", "verifier", ["draft"], 2),
+        _node("node-2", "final", "synthesis", ["check"], 3),
+    )
+    payload["retry_policies"] = [{"verifier": "check", "retry": ["draft"], "max_iterations": 2}]
+    diagram = tw._mermaid(payload)
+    assert "node_1 -.on FAIL x2.-> node_0" in diagram
+    assert "node_1 --> node_0" not in diagram  # never solid
+
+
+def test_mermaid_node_keys_survive_a_retry_suffix() -> None:
+    """``node-0~1`` is a valid branch id but not a valid Mermaid key."""
+
+    assert tw._mermaid_key("node-0~1") == "node_0_r1"
+    assert "~" not in tw._mermaid_key("node-0~1")
+
+
+def test_mermaid_escapes_a_hostile_author_id() -> None:
+    """Author ids are untrusted input and land in a quoted label."""
+
+    diagram = tw._mermaid(
+        _graph_payload(
+            _node("node-0", 'evil" <script>', "solver", [], 1),
+            _node("node-1", "s", "synthesis", ['evil" <script>'], 2),
+        )
+    )
+    assert "&quot;" in diagram and "&lt;script&gt;" in diagram
+    assert "<script>" not in diagram
+
+
+def test_mermaid_falls_back_to_the_fixed_topology_shape() -> None:
+    """Consensus/template carry no node list; the diagram still has to render."""
+
+    diagram = tw._mermaid({"plan_mode": "consensus", "n_branches": 3})
+    assert diagram.count("problem --> b") == 3
+    assert "majority_vote" in diagram
+    assert "class combine answer;" in diagram
+
+
+def test_mermaid_shows_a_nodes_tool_grant() -> None:
+    diagram = tw._mermaid(
+        _graph_payload(
+            _node("node-0", "a", "solver", [], 1, tools=["python_code"]),
+            _node("node-1", "b", "solver", [], 1, tools=[]),
+            _node("node-2", "s", "synthesis", ["a", "b"], 2),
+        )
+    )
+    assert "tools: python_code" in diagram
+    assert "tools: none" in diagram  # explicit refusal is not the same as unset

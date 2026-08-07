@@ -20,7 +20,11 @@ alone. This package is a fresh, narrowed successor to the workflow-engine branch
 it drops the general DAG plan (a #154 non-goal) and keeps only the vanilla shape.
 """
 
-from alphaapollo.reasoning.workflows.build import build_vanilla_workflow
+from alphaapollo.reasoning.workflows.build import (
+    RoleRuntime,
+    build_role_runtime,
+    build_vanilla_workflow,
+)
 from alphaapollo.reasoning.workflows.config import (
     CONFIG_VERSION,
     EvaluationConfig,
@@ -33,6 +37,13 @@ from alphaapollo.reasoning.workflows.config import (
     parse_config,
 )
 from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
+from alphaapollo.reasoning.workflows.graph import (
+    AgentNode,
+    GraphOutcome,
+    GraphValidation,
+    run_agent_graph,
+    validate_graph,
+)
 from alphaapollo.reasoning.workflows.plan_modes import (
     PlanModeOutcome,
     PlanTask,
@@ -48,26 +59,33 @@ from alphaapollo.reasoning.workflows.vanilla import VanillaWorkflow, parse_verdi
 
 __all__ = [
     "CONFIG_VERSION",
+    "AgentNode",
     "EvaluationConfig",
     "FakeToolExecutor",
+    "GraphOutcome",
+    "GraphValidation",
     "PlanModeOutcome",
     "PlanTask",
     "PlanValidation",
     "RoleConfig",
+    "RoleRuntime",
     "ScriptedBackend",
     "ToolConfig",
     "VanillaWorkflow",
     "WorkflowConfig",
     "WorkflowConfigError",
     "WorkflowResult",
+    "build_role_runtime",
     "build_vanilla_workflow",
     "config_digest",
     "load_config",
     "majority_vote",
     "parse_config",
     "parse_verdict",
+    "run_agent_graph",
     "run_consensus_workflow",
     "run_dynamic_workflow",
     "run_template_workflow",
+    "validate_graph",
     "validate_plan",
 ]
