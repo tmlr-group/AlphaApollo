@@ -137,6 +137,42 @@ def test_runtime_dispatches_tagged_python_through_python_tool() -> None:
     assert backend.released is True
 
 
+@pytest.mark.parametrize(
+    ("tool_id", "arguments"),
+    [
+        ("read", {"path": "README.md"}),
+        ("write", {"path": "notes.txt", "content": "hello"}),
+        (
+            "edit",
+            {
+                "path": "notes.txt",
+                "edits": [{"oldText": "hello", "newText": "goodbye"}],
+            },
+        ),
+        ("grep", {"pattern": "ToolGateway", "path": "."}),
+        ("find", {"pattern": "**/*.py", "path": "."}),
+        ("ls", {"path": "."}),
+    ],
+)
+def test_runtime_dispatches_public_workspace_adapters(
+    tool_id: str,
+    arguments: dict[str, object],
+) -> None:
+    backend = RecordingBackend(ToolCallRecord(tool_id="podman", stdout="done"))
+    manager = RecordingManager(backend)
+    request = ToolRequest(call_id=f"call-{tool_id}", tool_id=tool_id, arguments=arguments)
+
+    result = _runtime(manager).invoke(request, _context())
+
+    assert isinstance(result, ToolCallRecord)
+    assert result.tool_id == tool_id
+    assert result.args == arguments
+    assert len(backend.commands) == 1
+    assert backend.commands[0].startswith("python -c ")
+    assert manager.calls[0][1]["tool_id"] == tool_id
+    assert backend.released is True
+
+
 @pytest.mark.parametrize("source", ["direct", "openai_tool_call"])
 def test_runtime_rejects_non_tag_internal_python_before_acquire(source: str) -> None:
     manager = RecordingManager()
@@ -341,11 +377,11 @@ def test_runtime_logs_safe_exception_types_without_leaking_messages(
             ToolRequest(
                 call_id="read",
                 tool_id="read",
-                arguments={"path": "README.md"},
+                arguments={"path": "README.md", "offset": 0},
             ),
             _context(),
             "catalog",
-            "tool_not_implemented",
+            "invalid_arguments",
         ),
         (
             ToolRequest(call_id="blank", tool_id="bash", arguments={"command": " \t"}),

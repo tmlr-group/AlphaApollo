@@ -20,8 +20,14 @@ from alphaapollo.common.execution.sandbox.protocols import (
 )
 from alphaapollo.common.execution.tools.bash import BashTool
 from alphaapollo.common.execution.tools.catalog import ToolCatalog
+from alphaapollo.common.execution.tools.edit import EditTool
+from alphaapollo.common.execution.tools.find import FindTool
+from alphaapollo.common.execution.tools.grep import GrepTool
+from alphaapollo.common.execution.tools.ls import LsTool
 from alphaapollo.common.execution.tools.policy import ExecutionPolicy
 from alphaapollo.common.execution.tools.python import PythonTool
+from alphaapollo.common.execution.tools.read import ReadTool
+from alphaapollo.common.execution.tools.write import WriteTool
 from alphaapollo.schema.models import ToolCallRecord
 
 ToolInvocationResult = ToolCallRecord | ToolError
@@ -40,6 +46,24 @@ class _SandboxAcquirer(Protocol):
         network: bool | None = None,
         **kwargs: Any,
     ) -> SandboxBackend: ...
+
+
+class _ToolAdapter(Protocol):
+    tool_id: str
+
+    def validate_request(self, request: ToolRequest) -> str | None: ...
+
+    def requested_timeout_s(self, request: ToolRequest) -> float | None: ...
+
+    def execute(
+        self,
+        backend: SandboxBackend,
+        request: ToolRequest,
+        *,
+        artifact_store: ArtifactStore | None = None,
+        on_output: OutputSink | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> ToolCallRecord: ...
 
 
 class _BorrowedSandboxBackend:
@@ -137,14 +161,14 @@ class _SessionSandboxManager:
 
 @dataclass(slots=True)
 class ExecutionRuntime:
-    """Run preflighted Bash or internal Python requests in rootless Podman.
+    """Run preflighted coding-agent tool requests in rootless Podman.
 
     M2.5 adds the v2 ``<python_code>`` compatibility adapter while keeping M2's
     per-call lifecycle as the default. ``open_session`` adds an explicit, opt-in
     lifecycle that reuses one isolated backend across an Environment episode.
-    Other catalogued tools remain unavailable until their adapters land. Catalog
-    and policy checks are repeated here so direct callers cannot bypass the M1
-    safety boundary.
+    The seven public workspace tools plus internal v2 Python all share one
+    adapter-dispatch seam and one isolated workspace lifecycle. Catalog and policy
+    checks are repeated here so direct callers cannot bypass the M1 safety boundary.
     """
 
     sandbox_manager: _SandboxAcquirer = field(default_factory=SandboxManager)
@@ -152,12 +176,33 @@ class ExecutionRuntime:
     policy: ExecutionPolicy = field(default_factory=ExecutionPolicy)
     bash_tool: BashTool = field(default_factory=BashTool)
     python_tool: PythonTool = field(default_factory=PythonTool)
+    read_tool: ReadTool = field(default_factory=ReadTool)
+    write_tool: WriteTool = field(default_factory=WriteTool)
+    edit_tool: EditTool = field(default_factory=EditTool)
+    grep_tool: GrepTool = field(default_factory=GrepTool)
+    find_tool: FindTool = field(default_factory=FindTool)
+    ls_tool: LsTool = field(default_factory=LsTool)
     artifact_store: ArtifactStore | None = None
     sandbox_kind: str = _M2_SANDBOX_KIND
+    _tools_by_id: dict[str, _ToolAdapter] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.sandbox_kind != _M2_SANDBOX_KIND:
             raise ValueError("execution runtime only permits the isolated podman backend")
+        adapters: tuple[_ToolAdapter, ...] = (
+            self.read_tool,
+            self.bash_tool,
+            self.edit_tool,
+            self.write_tool,
+            self.grep_tool,
+            self.find_tool,
+            self.ls_tool,
+            self.python_tool,
+        )
+        by_id = {tool.tool_id: tool for tool in adapters}
+        if len(by_id) != len(adapters):
+            raise ValueError("execution runtime tool adapters must have unique ids")
+        self._tools_by_id = by_id
 
     def open_session(self, context: ExecutionContext) -> ExecutionRuntimeSession:
         """Create a lazy, workspace-persistent execution session for one actor."""
@@ -183,37 +228,24 @@ class ExecutionRuntime:
         denial = self.policy.authorize(request, context, spec)
         if denial is not None:
             return denial
-        if request.tool_id == self.bash_tool.tool_id:
-            tool = self.bash_tool
-            command = request.arguments["command"]
-            if not command.strip():
-                return _runtime_error(
-                    request,
-                    stage="catalog",
-                    code="invalid_arguments",
-                    message="bash command must be a non-empty string",
-                )
-        elif request.tool_id == self.python_tool.tool_id:
-            tool = self.python_tool
-            code = request.arguments["code"]
-            if not code.strip():
-                return _runtime_error(
-                    request,
-                    stage="catalog",
-                    code="invalid_arguments",
-                    message="python code must be a non-empty string",
-                )
-        else:
+        tool = self._tools_by_id.get(request.tool_id)
+        if tool is None:
             return _runtime_error(
                 request,
                 stage="catalog",
                 code="tool_not_implemented",
                 message=f"tool {request.tool_id!r} has no execution adapter",
             )
+        problem = tool.validate_request(request)
+        if problem is not None:
+            return _runtime_error(
+                request,
+                stage="catalog",
+                code="invalid_arguments",
+                message=problem,
+            )
 
-        requested_timeout = (
-            request.arguments.get("timeout") if request.tool_id == self.bash_tool.tool_id else None
-        )
+        requested_timeout = tool.requested_timeout_s(request)
         try:
             effective_timeout = context.effective_timeout_s(requested_timeout)
         except ValueError:
@@ -291,6 +323,12 @@ class ExecutionRuntimeSession:
             policy=runtime.policy,
             bash_tool=runtime.bash_tool,
             python_tool=runtime.python_tool,
+            read_tool=runtime.read_tool,
+            write_tool=runtime.write_tool,
+            edit_tool=runtime.edit_tool,
+            grep_tool=runtime.grep_tool,
+            find_tool=runtime.find_tool,
+            ls_tool=runtime.ls_tool,
             artifact_store=runtime.artifact_store,
             sandbox_kind=runtime.sandbox_kind,
         )
