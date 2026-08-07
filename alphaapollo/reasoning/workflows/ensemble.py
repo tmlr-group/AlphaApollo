@@ -12,28 +12,29 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Plan modes (#160): code-owned multi-branch topologies over VanillaWorkflow.
+"""The `ensemble` preset (#160): N independent branches + one combine step.
 
 Design invariant: **the model proposes content, code owns structure.** Nothing a
-model emits can change how many branches run, whether synthesis runs, or how the
-final answer is combined.
+model emits can change how many branches run, whether a combine step runs, or how
+the final answer is chosen.
 
-* ``template``: a fixed N-branch topology (N = ``len(config.template_angles)``).
-  Each branch is one ordinary VanillaWorkflow run whose *problem text* is
-  specialized with the branch's angle (the system prompt and its condition-matched
-  tool suffix are deliberately left untouched, so tool semantics per condition are
-  identical to vanilla). Then exactly ONE synthesis step -- a final solver-style
-  VanillaWorkflow run with ``max_rounds=1`` whose problem text carries the branch
-  results -- produces the combined answer.
-* ``consensus``: N (= ``config.consensus_n``) fully independent VanillaWorkflow
-  runs -- no shared reasoning state, each under its own ``branch_id`` -- combined
-  by the deterministic :func:`majority_vote`. No LLM judge. Ties break to the
-  lowest branch index; abstentions (``None``/empty answers) never vote; if every
-  branch abstains there is no answer.
+One preset, two knobs (see ``EnsembleConfig``):
 
-Both runners reuse ``build_vanilla_workflow`` (the composition root) per branch,
+* ``angles`` -- optional. When set, each branch's *problem text* is specialized
+  with its angle (the system prompt and its condition-matched tool suffix are
+  deliberately left untouched, so tool semantics per condition are identical to
+  the single-run workflow) and the branch count is ``len(angles)``. When unset,
+  the branches are N fully independent runs of the original problem under their
+  own seeds.
+* ``combine: vote`` -- the deterministic :func:`majority_vote`. No LLM judge.
+  Ties break to the lowest branch index; abstentions (``None``/empty answers)
+  never vote; if every branch abstains there is no answer.
+* ``combine: synthesis`` -- exactly ONE synthesis step: a final solver-style
+  run with ``max_rounds=1`` whose problem text carries the branch results.
+
+The runner reuses ``build_vanilla_workflow`` (the composition root) per branch,
 so backends, environments, prompts, and trajectory capture are byte-for-byte the
-vanilla machinery; only the code-owned topology around it differs.
+single-run machinery; only the code-owned topology around it differs.
 """
 
 from __future__ import annotations
@@ -57,36 +58,36 @@ from alphaapollo.schema import ProblemView
 
 __all__ = [
     "BackendFactory",
-    "PlanModeOutcome",
+    "WorkflowOutcome",
     "majority_vote",
-    "run_consensus_workflow",
-    "run_template_workflow",
+    "run_ensemble_workflow",
 ]
 
 # Per-branch backend injection for tests and pre-built real backends: called with
-# the branch index (0..N-1; the template synthesis step uses index N). ``None``
-# falls back to whatever ``build_vanilla_workflow`` builds from the config.
+# the branch index (0..N-1; the synthesis step uses index N). ``None`` falls back
+# to whatever ``build_vanilla_workflow`` builds from the config.
 BackendFactory = Callable[[int], GenerationBackend]
 
 _SYNTHESIS_INSTRUCTIONS = (
-    "Several independent solution attempts for the problem above are given below, "
-    "each following a different angle. Synthesize them: reconcile disagreements, "
-    "reuse whatever partial work is correct, and produce one final solution with "
-    "the final answer in \\boxed{...}."
+    "Several independent solution attempts for the problem above are given below. "
+    "Synthesize them: reconcile disagreements, reuse whatever partial work is "
+    "correct, and produce one final solution with the final answer in \\boxed{...}."
 )
 
 
 @dataclass(frozen=True, slots=True)
-class PlanModeOutcome:
-    """The combined outcome of one template or consensus run.
+class WorkflowOutcome:
+    """The combined outcome of one multi-branch workflow run.
 
-    ``final_answer`` is the code-owned combination (synthesis answer for template,
-    majority-vote winner for consensus). ``branch_results`` are the N underlying
-    VanillaWorkflow results in branch order; ``synthesis_result`` is set only for
-    template, ``vote`` only for consensus (the audit dict from ``majority_vote``).
+    ``mode`` identifies which workflow ran (``"ensemble"`` here; the `custom` and
+    `auto` modes of later slices reuse this type). ``final_answer`` is the
+    code-owned combination: the majority-vote winner under ``combine: vote`` (the
+    audit dict lands in ``vote``), or the synthesis answer under
+    ``combine: synthesis`` (the synthesis run lands in ``synthesis_result``).
+    ``branch_results`` are the N underlying runs in branch order.
     """
 
-    plan_mode: str
+    mode: str
     final_answer: str | None
     branch_results: tuple[WorkflowResult, ...]
     synthesis_result: WorkflowResult | None = None
@@ -181,7 +182,7 @@ def majority_vote(answers: Sequence[str | None]) -> tuple[str | None, dict[str, 
     return winner, details
 
 
-def run_template_workflow(
+def run_ensemble_workflow(
     config: WorkflowConfig,
     problem: ProblemView,
     *,
@@ -193,18 +194,22 @@ def run_template_workflow(
     verifier_backend_factory: BackendFactory | None = None,
     tool_executor_factory: ToolExecutorFactory | None = None,
     tool_bridge_factory: ToolBridgeFactory | None = None,
-) -> PlanModeOutcome:
-    """Run the fixed template topology: N angle branches, then ONE synthesis step.
+) -> WorkflowOutcome:
+    """Run the ensemble preset: N independent branches, then one combine step.
 
-    The branch count is ``len(config.template_angles)`` and is decided here, by
-    code, before any model output exists; nothing a branch emits can add, drop, or
-    reorder steps. The synthesis step is a final solver-style call realized as a
-    ``max_rounds=1`` VanillaWorkflow run over the branch results.
+    The branch count is ``config.workflow.ensemble.branch_count()`` and is decided
+    here, by code, before any model output exists; nothing a branch emits can add,
+    drop, or reorder steps. Each branch is one ordinary single-run workflow under
+    its own ``branch_id`` and per-branch seed -- no shared reasoning state. The
+    combine step is either the deterministic :func:`majority_vote` or exactly one
+    ``max_rounds=1`` synthesis run over the branch results, per
+    ``config.workflow.ensemble.combine``.
     """
 
-    angles = config.template_angles
+    spec = config.workflow.ensemble
+    angles = spec.angles
     branch_results: list[WorkflowResult] = []
-    for index, angle in enumerate(angles):
+    for index in range(spec.branch_count()):
         workflow = build_vanilla_workflow(
             config,
             condition=condition,
@@ -217,9 +222,19 @@ def run_template_workflow(
             tool_bridge_factory=tool_bridge_factory,
             branch_id=f"branch-{index}",
         )
-        branch_results.append(workflow.run(_angled_problem(problem, angle)))
+        branch_problem = _angled_problem(problem, angles[index]) if angles else problem
+        branch_results.append(workflow.run(branch_problem))
 
-    synthesis_index = len(angles)
+    if spec.combine == "vote":
+        winner, details = majority_vote([result.final_answer for result in branch_results])
+        return WorkflowOutcome(
+            mode="ensemble",
+            final_answer=winner,
+            branch_results=tuple(branch_results),
+            vote=details,
+        )
+
+    synthesis_index = spec.branch_count()
     synthesis_workflow = build_vanilla_workflow(
         # One synthesis step by construction: a single solver round, no revision.
         replace(config, max_rounds=1),
@@ -234,56 +249,11 @@ def run_template_workflow(
         branch_id="synthesis",
     )
     synthesis_result = synthesis_workflow.run(_synthesis_problem(problem, angles, branch_results))
-    return PlanModeOutcome(
-        plan_mode="template",
+    return WorkflowOutcome(
+        mode="ensemble",
         final_answer=synthesis_result.final_answer,
         branch_results=tuple(branch_results),
         synthesis_result=synthesis_result,
-    )
-
-
-def run_consensus_workflow(
-    config: WorkflowConfig,
-    problem: ProblemView,
-    *,
-    condition: str,
-    session_id: str,
-    store: TrajectoryStore,
-    seed: int | None = None,
-    solver_backend_factory: BackendFactory | None = None,
-    verifier_backend_factory: BackendFactory | None = None,
-    tool_executor_factory: ToolExecutorFactory | None = None,
-    tool_bridge_factory: ToolBridgeFactory | None = None,
-) -> PlanModeOutcome:
-    """Run N independent vanilla runs and combine them by deterministic vote.
-
-    Each branch is an unmodified VanillaWorkflow run of the *original* problem
-    with its own runtimes and ``branch_id`` -- no shared reasoning state between
-    branches -- and the combination is :func:`majority_vote`, never a model call.
-    """
-
-    branch_results: list[WorkflowResult] = []
-    for index in range(config.consensus_n):
-        workflow = build_vanilla_workflow(
-            config,
-            condition=condition,
-            session_id=session_id,
-            store=store,
-            seed=_branch_seed(seed, index),
-            solver_backend=_backend(solver_backend_factory, index),
-            verifier_backend=_backend(verifier_backend_factory, index),
-            tool_executor_factory=tool_executor_factory,
-            tool_bridge_factory=tool_bridge_factory,
-            branch_id=f"branch-{index}",
-        )
-        branch_results.append(workflow.run(problem))
-
-    winner, details = majority_vote([result.final_answer for result in branch_results])
-    return PlanModeOutcome(
-        plan_mode="consensus",
-        final_answer=winner,
-        branch_results=tuple(branch_results),
-        vote=details,
     )
 
 
@@ -300,7 +270,8 @@ def _branch_seed(seed: int | None, index: int) -> int | None:
 def _angled_problem(problem: ProblemView, angle: str) -> ProblemView:
     # Specialize the branch through the problem text, not the system prompt: the
     # condition-matched system prompt (and its tool-availability suffix) must stay
-    # identical to vanilla so tool access is never confounded with the angle.
+    # identical to the single-run workflow so tool access is never confounded with
+    # the angle.
     statement = (
         f"{problem.statement}\n\nFor this attempt, approach the problem primarily via: {angle}."
     )
@@ -313,10 +284,11 @@ def _synthesis_problem(
     branch_results: Sequence[WorkflowResult],
 ) -> ProblemView:
     sections = []
-    for index, (angle, result) in enumerate(zip(angles, branch_results, strict=True)):
+    for index, result in enumerate(branch_results):
         answer = result.final_answer if result.final_answer else "(no extractable answer)"
+        label = f"angle: {angles[index]}; " if angles else ""
         sections.append(
-            f"--- Attempt {index + 1} (angle: {angle}; final answer: {answer}) ---\n"
+            f"--- Attempt {index + 1} ({label}final answer: {answer}) ---\n"
             f"{result.final_solution.strip() or '(empty)'}"
         )
     statement = f"{problem.statement}\n\n{_SYNTHESIS_INSTRUCTIONS}\n\n" + "\n\n".join(sections)

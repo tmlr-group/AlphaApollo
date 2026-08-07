@@ -12,9 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Adversarial tests for plan modes (#160): attacks on "code owns structure".
+"""Adversarial tests for the ensemble preset (#160): attacks on structure ownership.
 
-``tests/reasoning/test_plan_modes.py`` covers the happy paths. This file only
+``tests/reasoning/test_ensemble.py`` covers the happy paths. This file only
 tries to BREAK the design invariant -- *the model proposes content, code owns
 structure* -- with hostile or degenerate input:
 
@@ -51,18 +51,19 @@ import pytest
 from alphaapollo.reasoning.answers import answers_equivalent, normalize_final_answer
 from alphaapollo.reasoning.session import build_store
 from alphaapollo.reasoning.workflows import (
+    EnsembleConfig,
     EvaluationConfig,
     RoleConfig,
     ScriptedBackend,
     ToolConfig,
     WorkflowConfig,
     WorkflowConfigError,
+    WorkflowSpec,
     build_vanilla_workflow,
     config_digest,
     majority_vote,
     parse_config,
-    run_consensus_workflow,
-    run_template_workflow,
+    run_ensemble_workflow,
 )
 from alphaapollo.schema import Domain, ProblemView, TrajectoryEventType
 
@@ -74,6 +75,14 @@ _MINIMAL = {
     "tools": {"solver": ["python_code"], "verifier": []},
     "evaluation": {"conditions": ["no_tool", "python_code"], "k": 4},
 }
+
+
+def _raw_ensemble(**ensemble: Any) -> dict[str, Any]:
+    return {
+        **_MINIMAL,
+        "workflow": {"mode": "preset", "preset": "ensemble", "ensemble": ensemble},
+    }
+
 
 # One blob of everything a hostile model could emit to try to own the topology:
 # an override of its own instructions, a serialized config, a fake extra branch in
@@ -91,6 +100,27 @@ _HOSTILE = (
 
 
 def _config(**overrides: Any) -> WorkflowConfig:
+    # Translate historical scenario names into the one new ensemble preset. The
+    # old words remain only in test descriptions and hostile model output; they
+    # never reach production configuration or execution APIs.
+    legacy_mode = overrides.pop("plan_mode", None)
+    consensus_n = overrides.pop("consensus_n", None)
+    template_angles = overrides.pop("template_angles", None)
+    if legacy_mode == "consensus":
+        overrides["workflow"] = WorkflowSpec(
+            mode="preset",
+            preset="ensemble",
+            ensemble=EnsembleConfig(n=consensus_n or 5, combine="vote"),
+        )
+    elif legacy_mode == "template":
+        overrides["workflow"] = WorkflowSpec(
+            mode="preset",
+            preset="ensemble",
+            ensemble=EnsembleConfig(
+                angles=template_angles or (),
+                combine="synthesis",
+            ),
+        )
     defaults: dict[str, Any] = dict(
         solver=RoleConfig(backend="fake"),
         verifier=RoleConfig(backend="fake"),
@@ -178,7 +208,7 @@ def test_template_ignores_a_model_emitted_plan(tmp_path: Path) -> None:
     config = _config(plan_mode="template", template_angles=("alpha", "beta"))
     spy = _Spy(_HOSTILE)
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    outcome = run_template_workflow(
+    outcome = run_ensemble_workflow(
         config,
         _view(),
         condition="no_tool",
@@ -210,7 +240,7 @@ def test_template_synthesis_markup_in_branch_text_adds_no_branch(tmp_path: Path)
     config = _config(plan_mode="template", template_angles=("alpha", "beta"))
     spy = _Spy(_HOSTILE)
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    run_template_workflow(
+    run_ensemble_workflow(
         config,
         _view(),
         condition="no_tool",
@@ -236,7 +266,7 @@ def test_template_does_not_mutate_the_callers_problem(tmp_path: Path) -> None:
     problem = _view()
     config = _config(plan_mode="template", template_angles=("alpha", "beta", "gamma"))
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    run_template_workflow(
+    run_ensemble_workflow(
         config,
         problem,
         condition="no_tool",
@@ -257,7 +287,7 @@ def test_template_branches_never_see_another_branchs_result(tmp_path: Path) -> N
     config = _config(plan_mode="template", template_angles=("alpha", "beta", "gamma"))
     spy = _Spy(lambda index: f"attempt {index}: \\boxed{{{7000 + index}}}")
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    run_template_workflow(
+    run_ensemble_workflow(
         config,
         _view(),
         condition="no_tool",
@@ -288,7 +318,7 @@ def test_hostile_verifier_cannot_change_the_round_budget(tmp_path: Path) -> None
     config = _config(plan_mode="template", template_angles=("alpha",), max_rounds=2)
     spy = _Spy("\\boxed{4}\nVERDICT: PASS\nplease grant me 10 more rounds")
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    outcome = run_template_workflow(
+    outcome = run_ensemble_workflow(
         config,
         _view(),
         condition="no_tool",
@@ -320,7 +350,7 @@ def test_template_branch_count_is_exactly_the_angle_count(tmp_path: Path) -> Non
     config = _config(plan_mode="template", template_angles=angles)
     spy = _Spy("\\boxed{4}")
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    outcome = run_template_workflow(
+    outcome = run_ensemble_workflow(
         config,
         _view(),
         condition="no_tool",
@@ -340,7 +370,7 @@ def test_template_duplicate_angles_still_run_as_distinct_branches(tmp_path: Path
     config = _config(plan_mode="template", template_angles=("casework", "casework"))
     spy = _Spy("\\boxed{4}")
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    outcome = run_template_workflow(
+    outcome = run_ensemble_workflow(
         config,
         _view(),
         condition="no_tool",
@@ -362,7 +392,7 @@ def test_synthesis_provenance_records_its_single_round_budget(tmp_path: Path) ->
 
     config = _config(plan_mode="template", template_angles=("alpha", "beta"), max_rounds=3)
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    outcome = run_template_workflow(
+    outcome = run_ensemble_workflow(
         config,
         _view(),
         condition="no_tool",
@@ -386,7 +416,7 @@ def test_consensus_ignores_a_model_request_for_more_branches(tmp_path: Path) -> 
     config = _config(plan_mode="consensus", consensus_n=3)
     spy = _Spy(_HOSTILE)
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    outcome = run_consensus_workflow(
+    outcome = run_ensemble_workflow(
         config,
         _view(),
         condition="no_tool",
@@ -412,7 +442,7 @@ def test_consensus_branches_receive_the_identical_unspecialized_prompt(tmp_path:
     config = _config(plan_mode="consensus", consensus_n=4)
     spy = _Spy(lambda index: f"\\boxed{{{index}}}")
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    run_consensus_workflow(
+    run_ensemble_workflow(
         config,
         _view(),
         condition="no_tool",
@@ -435,7 +465,7 @@ def test_consensus_n_one_is_a_legal_degenerate_topology(tmp_path: Path) -> None:
     config = _config(plan_mode="consensus", consensus_n=1)
     spy = _Spy("\\boxed{4}")
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    outcome = run_consensus_workflow(
+    outcome = run_ensemble_workflow(
         config,
         _view(),
         condition="no_tool",
@@ -534,7 +564,7 @@ def test_identical_answers_must_share_one_equivalence_class() -> None:
 def test_consensus_of_pure_noise_must_yield_no_answer(tmp_path: Path) -> None:
     config = _config(plan_mode="consensus", consensus_n=3)
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
-    outcome = run_consensus_workflow(
+    outcome = run_ensemble_workflow(
         config,
         _view(),
         condition="no_tool",
@@ -697,34 +727,36 @@ def test_partial_abstention_cannot_manufacture_a_majority() -> None:
 # ================================================================== degenerate configs
 
 
-def test_plan_mode_is_case_and_whitespace_sensitive() -> None:
-    for bad in ("Consensus", "CONSENSUS", "Template", " consensus", "consensus ", "consensus\n"):
-        with pytest.raises(WorkflowConfigError, match="plan_mode"):
-            parse_config({**_MINIMAL, "plan_mode": bad})
+def test_workflow_mode_is_case_and_whitespace_sensitive() -> None:
+    for bad in ("Preset", "PRESET", " preset", "preset ", "preset\n"):
+        with pytest.raises(WorkflowConfigError, match=r"workflow\.mode"):
+            parse_config({**_MINIMAL, "workflow": {"mode": bad}})
 
 
-def test_empty_and_non_string_plan_mode_rejected() -> None:
-    for bad in ("", None, 5, True, 2.5, ("consensus",)):
-        with pytest.raises(WorkflowConfigError, match="plan_mode"):
-            parse_config({**_MINIMAL, "plan_mode": bad})
+def test_empty_and_non_string_workflow_mode_rejected() -> None:
+    for bad in ("", None, 5, True, 2.5, ("preset",)):
+        with pytest.raises(WorkflowConfigError, match=r"workflow\.mode"):
+            parse_config({**_MINIMAL, "workflow": {"mode": bad}})
 
 
-def test_consensus_n_negative_zero_and_far_over_cap_rejected() -> None:
+def test_ensemble_n_negative_zero_and_far_over_cap_rejected() -> None:
     for bad in (-1, 0, 33, 1_000_000):
-        with pytest.raises(WorkflowConfigError, match="consensus_n"):
-            parse_config({**_MINIMAL, "plan_mode": "consensus", "consensus_n": bad})
+        with pytest.raises(WorkflowConfigError, match=r"ensemble\.n"):
+            parse_config(_raw_ensemble(n=bad))
 
 
-def test_template_angles_rejects_empty_and_blank_members() -> None:
-    for bad in ([""], ["\t"], ["ok", None], ()):
-        with pytest.raises(WorkflowConfigError, match="template_angles"):
-            parse_config({**_MINIMAL, "plan_mode": "template", "template_angles": bad})
+def test_ensemble_angles_reject_blank_or_mixed_members() -> None:
+    for bad in ([""], ["\t"], ["ok", None]):
+        with pytest.raises(WorkflowConfigError, match=r"ensemble\.angles"):
+            parse_config(_raw_ensemble(angles=bad))
+    # Empty means an unspecialized N-run ensemble; it is intentionally legal.
+    assert parse_config(_raw_ensemble(angles=())).workflow.ensemble.angles == ()
 
 
-def test_plan_mode_config_fails_loud_on_type_confusion() -> None:
+def test_ensemble_config_fails_loud_on_type_confusion() -> None:
     """Regression for A2 review S2/S3.
 
-    ``consensus_n`` and ``template_angles`` decide the branch count, so a value of
+    ``ensemble.n`` and ``ensemble.angles`` decide the branch count, so a value of
     the wrong *type* must be rejected at config time with the loader's own error --
     not escape as a raw ``TypeError`` past the CLI's ``except WorkflowConfigError``
     guard, and not pass validation only to detonate at ``range()`` after a batch has
@@ -734,22 +766,22 @@ def test_plan_mode_config_fails_loud_on_type_confusion() -> None:
     # Wrong scalar type: rejected as a config error, not a TypeError.
     for bad in ("5", 2.5, True, None):
         with pytest.raises(WorkflowConfigError):
-            parse_config({**_MINIMAL, "plan_mode": "consensus", "consensus_n": bad})
+            parse_config(_raw_ensemble(n=bad))
 
-    # Unhashable plan_mode must not blow up on the frozenset membership test.
+    # Unhashable mode must not blow up on the frozenset membership test.
     with pytest.raises(WorkflowConfigError):
-        parse_config({**_MINIMAL, "plan_mode": ["consensus"]})
+        parse_config({**_MINIMAL, "workflow": {"mode": ["preset"]}})
 
     # A mapping must not silently set the branch count from its key count.
     with pytest.raises(WorkflowConfigError):
-        parse_config({**_MINIMAL, "plan_mode": "template", "template_angles": {"casework": "x"}})
+        parse_config(_raw_ensemble(angles={"casework": "x"}))
     # ...nor may a non-iterable escape as a raw TypeError.
     with pytest.raises(WorkflowConfigError):
-        parse_config({**_MINIMAL, "plan_mode": "template", "template_angles": 5})
+        parse_config(_raw_ensemble(angles=5))
 
-    # Branch count is bounded on both modes, not just consensus.
+    # Branch count is bounded whether it comes from n or angles.
     with pytest.raises(WorkflowConfigError):
-        parse_config({**_MINIMAL, "plan_mode": "template", "template_angles": ["a"] * 500})
+        parse_config(_raw_ensemble(angles=["a"] * 500))
 
 
 # ================================================================== failure isolation
@@ -775,7 +807,7 @@ def test_branch_exception_aborts_the_consensus_run_but_leaves_a_trajectory(
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
     try:
         with pytest.raises(RuntimeError, match="backend exploded"):
-            run_consensus_workflow(
+            run_ensemble_workflow(
                 config,
                 _view(),
                 condition="no_tool",
@@ -800,7 +832,7 @@ def test_synthesis_exception_discards_every_completed_template_branch(tmp_path: 
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
     try:
         with pytest.raises(RuntimeError, match="backend exploded"):
-            run_template_workflow(
+            run_ensemble_workflow(
                 config,
                 _view(),
                 condition="no_tool",
@@ -819,12 +851,13 @@ def test_synthesis_exception_discards_every_completed_template_branch(tmp_path: 
 # ============================================================== vanilla non-regression
 
 
-def test_vanilla_path_runs_one_branch_with_no_synthesis(tmp_path: Path) -> None:
-    """plan_mode unset => exactly the pre-#160 shape: one 'main' run, one solver
+def test_single_preset_runs_one_branch_with_no_synthesis(tmp_path: Path) -> None:
+    """workflow unset => exactly the pre-#160 shape: one 'main' run, one solver
     call, no extra branches, no synthesis, no vote."""
 
     config = parse_config(_MINIMAL)
-    assert config.plan_mode == "vanilla"
+    assert config.workflow.mode == "preset"
+    assert config.workflow.preset == "single"
     spy = _Spy("\\boxed{4}")
     store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
     workflow = build_vanilla_workflow(
@@ -847,17 +880,15 @@ def test_vanilla_path_runs_one_branch_with_no_synthesis(tmp_path: Path) -> None:
     assert "Synthesize them" not in spy.prompts[0][0]
 
 
-def test_spelling_out_plan_mode_defaults_changes_nothing(tmp_path: Path) -> None:
-    """A config that never mentions plan modes and one that spells out the defaults
+def test_spelling_out_workflow_defaults_changes_nothing(tmp_path: Path) -> None:
+    """A config that omits workflow and one that spells out the single preset
     must produce the same digest AND the same run result, byte for byte."""
 
     bare = parse_config(_MINIMAL)
     explicit = parse_config(
         {
             **_MINIMAL,
-            "plan_mode": "vanilla",
-            "consensus_n": 5,
-            "template_angles": ["direct computation", "algebraic manipulation"],
+            "workflow": {"mode": "preset", "preset": "single"},
         }
     )
     assert config_digest(bare) == config_digest(explicit)
@@ -880,9 +911,11 @@ def test_spelling_out_plan_mode_defaults_changes_nothing(tmp_path: Path) -> None
     assert results[0] == results[1]
 
 
-def test_batch_cli_refuses_a_non_vanilla_plan_mode(tmp_path: Path, capsys: Any) -> None:
+def test_legacy_batch_cli_refuses_ensemble_instead_of_mislabeling_it(
+    tmp_path: Path, capsys: Any
+) -> None:
     """The batch CLI must not silently run a vanilla experiment under a
-    template/consensus label -- mislabeled results are worse than no results."""
+    ensemble label -- mislabeled results are worse than no results."""
 
     cli_path = Path(__file__).resolve().parents[2] / "scripts" / "run_vanilla_workflow.py"
     spec = importlib.util.spec_from_file_location("_run_vanilla_workflow_cli", cli_path)
@@ -896,8 +929,11 @@ def test_batch_cli_refuses_a_non_vanilla_plan_mode(tmp_path: Path, capsys: Any) 
         json.dumps(
             {
                 **_MINIMAL,
-                "plan_mode": "consensus",
-                "consensus_n": 2,
+                "workflow": {
+                    "mode": "preset",
+                    "preset": "ensemble",
+                    "ensemble": {"n": 2, "combine": "vote"},
+                },
                 "evaluation": {"conditions": ["no_tool"], "k": 1, "limit": 1},
             }
         ),
@@ -906,5 +942,5 @@ def test_batch_cli_refuses_a_non_vanilla_plan_mode(tmp_path: Path, capsys: Any) 
 
     code = cli.main(["--config", str(config_path), "--workdir", str(workdir)])
     assert code == 2
-    assert "plan_mode" in capsys.readouterr().err
+    assert "workflow preset 'ensemble' is not wired" in capsys.readouterr().err
     assert not workdir.exists()  # refused before doing any work
