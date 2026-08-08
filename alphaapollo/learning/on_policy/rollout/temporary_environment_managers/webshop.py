@@ -1,4 +1,8 @@
-"""AlphaApollo manager shared by local and service-backed WebShop sessions."""
+"""TEMPORARY COMPATIBILITY WebShop manager.
+
+TODO(#174): remove when Learning consumes RolloutBatch and no longer calls
+envs.reset()/envs.step().
+"""
 
 from __future__ import annotations
 
@@ -8,17 +12,20 @@ from typing import Any
 
 from omegaconf import OmegaConf
 
-from alphaapollo.learning.environments.base import EnvironmentManagerBase, to_numpy
-from alphaapollo.learning.environments.config_utils import boolean, integer, value_or_default
-from alphaapollo.learning.environments.memory import SimpleMemory
-from alphaapollo.learning.environments.prompts.webshop import (
+from alphaapollo.common.environment.config_utils import boolean, integer, value_or_default
+from alphaapollo.common.environment.webshop.projection import available_action_strings
+from alphaapollo.common.environment.webshop.prompts import (
     WEBSHOP_TEMPLATE,
     WEBSHOP_TEMPLATE_NO_HIS,
 )
-from alphaapollo.learning.environments.webshop.projection import available_action_strings
+from alphaapollo.learning.on_policy.rollout.temporary_environment_batch_adapter import (
+    TemporaryEnvironmentManagerBase,
+    to_numpy,
+)
+from alphaapollo.learning.on_policy.rollout.temporary_environment_memory import SimpleMemory
 
 
-class WebShopEnvironmentManager(EnvironmentManagerBase):
+class TemporaryWebShopEnvironmentManager(TemporaryEnvironmentManagerBase):
     """Build bounded-history prompts and metrics for WebShop."""
 
     def __init__(self, envs, projection_f, config):

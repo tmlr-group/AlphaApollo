@@ -2,7 +2,11 @@
 # and the verl-agent team.
 # Licensed under the Apache License, Version 2.0.
 
-"""AlphaApollo manager for Sokoban."""
+"""TEMPORARY COMPATIBILITY Sokoban manager.
+
+TODO(#174): remove when Learning consumes RolloutBatch and no longer calls
+envs.reset()/envs.step().
+"""
 
 from __future__ import annotations
 
@@ -12,16 +16,19 @@ from collections.abc import Sequence
 import numpy as np
 from omegaconf import OmegaConf
 
-from alphaapollo.learning.environments.base import EnvironmentManagerBase, to_numpy
-from alphaapollo.learning.environments.memory import SimpleMemory
-from alphaapollo.learning.environments.prompts.sokoban import (
+from alphaapollo.common.environment.sokoban.prompts import (
     SOKOBAN_TEMPLATE,
     SOKOBAN_TEMPLATE_NO_HIS,
     SOKOBAN_VISUAL_TEMPLATE,
 )
+from alphaapollo.learning.on_policy.rollout.temporary_environment_batch_adapter import (
+    TemporaryEnvironmentManagerBase,
+    to_numpy,
+)
+from alphaapollo.learning.on_policy.rollout.temporary_environment_memory import SimpleMemory
 
 
-class SokobanEnvironmentManager(EnvironmentManagerBase):
+class TemporarySokobanEnvironmentManager(TemporaryEnvironmentManagerBase):
     ACTION_LOOKUP = {0: "Still", 1: "Up", 2: "Down", 3: "Left", 4: "Right"}
 
     def __init__(self, envs, projection_f, config):

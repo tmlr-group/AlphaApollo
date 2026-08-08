@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import pytest
-
 from alphaapollo.common.environment import (
-    AgentEnvironment,
-    AgentRuntimeEnvironmentAdapter,
+    DefaultEnvironment,
     EnvironmentEventKind,
-    EnvironmentLifecycleError,
     FakeToolBridge,
     RecordingEnvironmentEventSink,
+    RuntimeEnvironmentAdapter,
     ToolBridgeResult,
 )
 from alphaapollo.common.execution import ToolRequest, ToolResponse
@@ -39,11 +36,11 @@ def _tool_result() -> ToolBridgeResult:
 
 def test_runtime_adapter_binds_resolved_identity_and_positional_init() -> None:
     events = RecordingEnvironmentEventSink()
-    environment = AgentEnvironment(
+    environment = DefaultEnvironment(
         tool_bridge=FakeToolBridge([ToolBridgeResult(model_output="FINAL-42")]),
         event_sink=events,
     )
-    adapter = AgentRuntimeEnvironmentAdapter(
+    adapter = RuntimeEnvironmentAdapter(
         environment,
         session_id="aime-60-solver",
         actor="solver",
@@ -70,10 +67,10 @@ def test_runtime_adapter_binds_resolved_identity_and_positional_init() -> None:
 
 
 def test_runtime_adapter_exposes_canonical_tool_exchange_metadata() -> None:
-    environment = AgentEnvironment(
+    environment = DefaultEnvironment(
         tool_bridge=FakeToolBridge([_tool_result(), ToolBridgeResult(model_output="FINAL-42")])
     )
-    adapter = AgentRuntimeEnvironmentAdapter(
+    adapter = RuntimeEnvironmentAdapter(
         environment,
         session_id="tool-loop",
         actor="verifier",
@@ -92,32 +89,33 @@ def test_runtime_adapter_exposes_canonical_tool_exchange_metadata() -> None:
     assert final_step["observations"] == ""
 
 
-def test_runtime_adapter_fails_loud_on_non_final_environment_termination() -> None:
-    environment = AgentEnvironment(
+def test_runtime_adapter_preserves_environment_owned_non_final_termination() -> None:
+    environment = DefaultEnvironment(
         tool_bridge=FakeToolBridge([_tool_result()]),
         max_steps=1,
     )
-    adapter = AgentRuntimeEnvironmentAdapter(
+    adapter = RuntimeEnvironmentAdapter(
         environment,
         session_id="step-limit",
         actor="solver",
     )
     adapter.init("Solve.", "Problem.")
 
-    with pytest.raises(EnvironmentLifecycleError, match="max_steps"):
-        adapter.step("<python_code>6 * 7</python_code>")
+    result = adapter.step("<python_code>6 * 7</python_code>")
 
+    assert result["done"] is True
+    assert result["metadata"]["termination_reason"] == "max_steps"
     assert environment.session is not None
     assert environment.session.termination_reason == "max_steps"
 
 
 def test_runtime_adapter_persists_runtime_termination_before_close() -> None:
     events = RecordingEnvironmentEventSink()
-    environment = AgentEnvironment(
+    environment = DefaultEnvironment(
         tool_bridge=FakeToolBridge([]),
         event_sink=events,
     )
-    adapter = AgentRuntimeEnvironmentAdapter(
+    adapter = RuntimeEnvironmentAdapter(
         environment,
         session_id="turn-limit",
         actor="solver",

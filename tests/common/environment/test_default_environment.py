@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.environment import (
-    AgentEnvironment,
+    DefaultEnvironment,
     EnvironmentEventKind,
     EnvironmentLifecycleError,
     EnvironmentState,
@@ -60,7 +60,7 @@ class _ClosableBridge(FakeToolBridge):
 def test_fake_agent_runtime_can_continue_after_tool_and_finish() -> None:
     executor = _PythonExecutor()
     events = RecordingEnvironmentEventSink()
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(executor),
         event_sink=events,
         max_steps=3,
@@ -112,7 +112,7 @@ def test_fake_agent_runtime_can_continue_after_tool_and_finish() -> None:
 
 
 def test_preflight_failure_is_structured_and_not_attempted() -> None:
-    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(_PythonExecutor()))
+    env = DefaultEnvironment(tool_bridge=CanonicalTestToolBridge(_PythonExecutor()))
     env.init(session_id="bad-call", actor="solver")
 
     result = env.step("<python_code></python_code>")
@@ -149,7 +149,7 @@ def test_sandbox_acquisition_failure_is_structured_and_not_attempted() -> None:
             )
         ]
     )
-    env = AgentEnvironment(tool_bridge=bridge)
+    env = DefaultEnvironment(tool_bridge=bridge)
     env.init(session_id="acquire-failure", actor="solver")
 
     result = env.step("<python_code>print(1)</python_code>")
@@ -163,7 +163,7 @@ def test_sandbox_acquisition_failure_is_structured_and_not_attempted() -> None:
 
 def test_tool_budget_refusal_continues_without_counting_as_failure() -> None:
     events = RecordingEnvironmentEventSink()
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=FakeToolBridge(
             [
                 ToolBridgeResult(
@@ -213,7 +213,7 @@ def test_nonzero_execution_is_structured() -> None:
             ),
         ),
     ]
-    env = AgentEnvironment(tool_bridge=FakeToolBridge(cases))
+    env = DefaultEnvironment(tool_bridge=FakeToolBridge(cases))
     env.init(session_id="failure", actor="verifier")
 
     result = env.step("ignored by deterministic fake")
@@ -239,7 +239,7 @@ def test_timeout_is_structured_and_does_not_expose_exception_detail() -> None:
         ) -> ToolResponse:
             raise TimeoutError("host path /secret/answer-key")
 
-    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(_TimeoutExecutor()))
+    env = DefaultEnvironment(tool_bridge=CanonicalTestToolBridge(_TimeoutExecutor()))
     env.init(session_id="timeout", actor="solver")
 
     result = env.step("<python_code>while True: pass</python_code>")
@@ -261,7 +261,7 @@ def test_cancellation_is_structured_and_retains_attempt_record() -> None:
         arguments={"code": "print(1)"},
         source="python_code",
     )
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=FakeToolBridge(
             [
                 ToolBridgeResult(
@@ -308,7 +308,7 @@ def test_executor_response_identity_mismatch_fails_closed() -> None:
                 stdout="untrusted output",
             )
 
-    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(_MismatchedExecutor()))
+    env = DefaultEnvironment(tool_bridge=CanonicalTestToolBridge(_MismatchedExecutor()))
     env.init(session_id="mismatch", actor="solver")
 
     result = env.step("<python_code>print(204)</python_code>")
@@ -325,7 +325,7 @@ def test_executor_response_identity_mismatch_fails_closed() -> None:
 
 def test_no_tool_episode_terminates_without_calling_executor() -> None:
     executor = _PythonExecutor()
-    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(executor))
+    env = DefaultEnvironment(tool_bridge=CanonicalTestToolBridge(executor))
     env.init(session_id="no-tool", actor="verifier")
 
     result = env.step("PASS")
@@ -337,7 +337,7 @@ def test_no_tool_episode_terminates_without_calling_executor() -> None:
 
 def test_openai_compatible_final_response_returns_message_content() -> None:
     executor = _PythonExecutor()
-    env = AgentEnvironment(tool_bridge=CanonicalTestToolBridge(executor))
+    env = DefaultEnvironment(tool_bridge=CanonicalTestToolBridge(executor))
     env.init(session_id="provider-final", actor="solver")
     response = {
         "choices": [
@@ -363,7 +363,7 @@ def test_cleanup_failure_is_recorded_and_close_is_idempotent() -> None:
     def fail_cleanup(session: Any) -> None:
         raise RuntimeError("release failed")
 
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=FakeToolBridge([]),
         event_sink=events,
         cleanup=fail_cleanup,
@@ -381,7 +381,7 @@ def test_cleanup_failure_is_recorded_and_close_is_idempotent() -> None:
 
 def test_environment_close_releases_optional_tool_bridge_lifecycle() -> None:
     bridge = _ClosableBridge()
-    env = AgentEnvironment(tool_bridge=bridge)
+    env = DefaultEnvironment(tool_bridge=bridge)
     env.init(session_id="bridge-cleanup", actor="solver")
 
     env.close()
@@ -392,8 +392,8 @@ def test_environment_close_releases_optional_tool_bridge_lifecycle() -> None:
 
 
 def test_solver_and_verifier_sessions_are_isolated() -> None:
-    solver = AgentEnvironment(tool_bridge=FakeToolBridge([]))
-    verifier = AgentEnvironment(tool_bridge=FakeToolBridge([]))
+    solver = DefaultEnvironment(tool_bridge=FakeToolBridge([]))
+    verifier = DefaultEnvironment(tool_bridge=FakeToolBridge([]))
     solver.init(
         session_id="solver-session",
         actor="solver",
@@ -416,7 +416,7 @@ def test_trajectory_sink_preserves_order_and_omits_action_content(tmp_path: Path
         jsonl_path=tmp_path / "events.jsonl",
         artifacts=ArtifactStore(tmp_path / "artifacts"),
     )
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_PythonExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
@@ -434,7 +434,7 @@ def test_trajectory_sink_preserves_order_and_omits_action_content(tmp_path: Path
 
 
 def test_lifecycle_rejects_step_before_init_and_reinit() -> None:
-    env = AgentEnvironment(tool_bridge=FakeToolBridge([]))
+    env = DefaultEnvironment(tool_bridge=FakeToolBridge([]))
     with pytest.raises(EnvironmentLifecycleError):
         env.step("answer")
     env.init(session_id="once", actor="solver")

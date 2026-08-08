@@ -3,7 +3,11 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Learning-owned benchmark environment contracts and MVP runtime adapter."""
+"""TEMPORARY COMPATIBILITY for Learning's legacy batch Environment API.
+
+TODO(#174): remove when Learning consumes RolloutBatch and no longer calls
+envs.reset()/envs.step(). This module is deliberately not a public API.
+"""
 
 from __future__ import annotations
 
@@ -28,8 +32,8 @@ def to_numpy(data: Any) -> np.ndarray:
     raise ValueError(f"unsupported array value: {type(data)!r}")
 
 
-class EnvironmentManagerBase:
-    """Legacy vector-manager surface retained inside the Learning owner boundary."""
+class TemporaryEnvironmentManagerBase:
+    """TEMPORARY COMPATIBILITY vector-manager surface inside Learning."""
 
     def __init__(self, envs: Any, projection_f: Any, config: Any) -> None:
         self.envs = envs
@@ -78,15 +82,20 @@ _SENSITIVE_INFO_KEYS = {
 }
 
 
-class BenchmarkEnvironmentAdapter(Env[str, str]):
-    """Expose one vector-manager slot through #159's canonical ``Env`` seam.
+class TemporaryEnvironmentBatchAdapter(Env[str, str]):
+    """TEMPORARY COMPATIBILITY bridge for one legacy vector-manager slot.
 
     The manager remains the source of benchmark reward, validity, and termination
     semantics. This adapter only translates the batch-of-one representation into
     ``init/step/close``. Hidden evaluator labels are stripped from runtime metadata.
     """
 
-    def __init__(self, manager: EnvironmentManagerBase, *, reset_kwargs: Any = None) -> None:
+    def __init__(
+        self,
+        manager: TemporaryEnvironmentManagerBase,
+        *,
+        reset_kwargs: Any = None,
+    ) -> None:
         self._manager = manager
         self._reset_kwargs = reset_kwargs
         self._initialized = False
@@ -146,4 +155,4 @@ def _safe_metadata(info: Any) -> dict[str, Any]:
     }
 
 
-__all__ = ["BenchmarkEnvironmentAdapter", "EnvironmentManagerBase", "to_numpy"]
+# Intentionally no __all__: temporary compatibility code is not public API.

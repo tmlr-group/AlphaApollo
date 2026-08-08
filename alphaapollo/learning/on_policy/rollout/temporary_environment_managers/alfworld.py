@@ -1,4 +1,8 @@
-"""AlphaApollo manager for ALFWorld TextWorld environments."""
+"""TEMPORARY COMPATIBILITY ALFWorld manager.
+
+TODO(#174): remove when Learning consumes RolloutBatch and no longer calls
+envs.reset()/envs.step().
+"""
 
 from __future__ import annotations
 
@@ -8,16 +12,19 @@ from typing import Any
 
 from omegaconf import OmegaConf
 
-from alphaapollo.learning.environments.base import EnvironmentManagerBase, to_numpy
-from alphaapollo.learning.environments.config_utils import boolean, value_or_default
-from alphaapollo.learning.environments.memory import SimpleMemory
-from alphaapollo.learning.environments.prompts.alfworld import (
+from alphaapollo.common.environment.alfworld.prompts import (
     ALFWORLD_TEMPLATE,
     ALFWORLD_TEMPLATE_NO_HIS,
 )
+from alphaapollo.common.environment.config_utils import boolean, value_or_default
+from alphaapollo.learning.on_policy.rollout.temporary_environment_batch_adapter import (
+    TemporaryEnvironmentManagerBase,
+    to_numpy,
+)
+from alphaapollo.learning.on_policy.rollout.temporary_environment_memory import SimpleMemory
 
 
-class AlfWorldEnvironmentManager(EnvironmentManagerBase):
+class TemporaryAlfWorldEnvironmentManager(TemporaryEnvironmentManagerBase):
     """Build prompts, bounded memory, and metrics around a vector ALFWorld env."""
 
     def __init__(self, envs, projection_f, config):

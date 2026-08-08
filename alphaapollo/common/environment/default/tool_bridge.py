@@ -23,6 +23,7 @@ from typing import Any, Protocol, runtime_checkable
 from alphaapollo.common.execution import (
     ExecutionContext,
     ToolError,
+    ToolExecutor,
     ToolGateway,
     ToolGatewayResult,
     ToolGatewaySession,
@@ -276,6 +277,91 @@ class FakeToolBridge:
             raise RuntimeError("FakeToolBridge has no result for this action") from exc
 
 
+class TextOnlyToolBridge:
+    """Treat every model action as final output without exposing any tools."""
+
+    def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+        del context
+        return ToolBridgeResult(model_output=_extract_text_output(action))
+
+
+class ExecutorToolBridge:
+    """Adapt an injected atomic ToolExecutor to the canonical Environment bridge.
+
+    This keeps hermetic/offline AlphaApollo-managed runs on DefaultEnvironment.
+    Production sandbox runs should use GatewayToolBridge.
+    """
+
+    def __init__(
+        self,
+        executor: ToolExecutor,
+        *,
+        max_tool_calls: int | None = None,
+        allowed_tool_ids: Iterable[str] | None = None,
+    ) -> None:
+        if not isinstance(executor, ToolExecutor):
+            raise TypeError("ExecutorToolBridge requires ToolExecutor")
+        if max_tool_calls is not None and (
+            isinstance(max_tool_calls, bool)
+            or not isinstance(max_tool_calls, int)
+            or max_tool_calls < 1
+        ):
+            raise ValueError("max_tool_calls must be positive when provided")
+        if isinstance(allowed_tool_ids, (str, bytes)):
+            raise TypeError("allowed_tool_ids must be an iterable of tool ids")
+        self._executor = executor
+        self._max_tool_calls = max_tool_calls
+        self._allowed_tool_ids = None if allowed_tool_ids is None else frozenset(allowed_tool_ids)
+        if self._allowed_tool_ids is not None and any(
+            not isinstance(tool_id, str) or not tool_id.strip()
+            for tool_id in self._allowed_tool_ids
+        ):
+            raise ValueError("allowed_tool_ids must contain only non-empty strings")
+        self._tool_calls = 0
+
+    def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+        parsed = normalize(action)
+        if parsed is None:
+            return ToolBridgeResult(model_output=_extract_text_output(action))
+        self._tool_calls += 1
+        if self._max_tool_calls is not None and self._tool_calls > self._max_tool_calls:
+            return ToolBridgeResult(
+                refusal_code="budget_exhausted",
+                refusal_message="tool budget exhausted; provide your final answer now",
+            )
+        if isinstance(parsed, ToolError):
+            return ToolBridgeResult(error=parsed)
+        if self._allowed_tool_ids is not None and parsed.tool_id not in self._allowed_tool_ids:
+            return ToolBridgeResult(
+                error=ToolError(
+                    stage="policy",
+                    code="tool_not_allowed",
+                    message=f"tool {parsed.tool_id!r} is not granted to this role",
+                    call_id=parsed.call_id,
+                    tool_id=parsed.tool_id,
+                )
+            )
+        response = self._executor.execute(parsed, context)
+        if not isinstance(response, ToolResponse):
+            raise TypeError("ToolExecutor must return ToolResponse")
+        if response.call_id != parsed.call_id or response.tool_id != parsed.tool_id:
+            raise ValueError("ToolExecutor response identity must match its request")
+        record = ToolCallRecord(
+            tool_id=response.tool_id,
+            args=parsed.arguments,
+            stdout=response.stdout,
+            stderr=response.stderr,
+            exit_code=response.exit_code,
+            artifacts=list(response.artifacts),
+        )
+        return ToolBridgeResult(request=parsed, response=response, record=record)
+
+    def close(self) -> None:
+        close = getattr(self._executor, "close", None)
+        if callable(close):
+            close()
+
+
 def _extract_text_output(action: Any) -> str:
     if isinstance(action, str):
         return action
@@ -305,8 +391,10 @@ def _extract_text_output(action: Any) -> str:
 
 
 __all__ = [
+    "ExecutorToolBridge",
     "FakeToolBridge",
     "GatewayToolBridge",
+    "TextOnlyToolBridge",
     "ToolBridge",
     "ToolBridgeResult",
 ]

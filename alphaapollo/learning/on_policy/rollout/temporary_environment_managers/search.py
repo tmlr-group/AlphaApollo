@@ -2,7 +2,11 @@
 # and the verl-agent team.
 # Licensed under the Apache License, Version 2.0.
 
-"""AlphaApollo manager for Search-R1-style environments."""
+"""TEMPORARY COMPATIBILITY Search manager.
+
+TODO(#174): remove when Learning consumes RolloutBatch and no longer calls
+envs.reset()/envs.step().
+"""
 
 from __future__ import annotations
 
@@ -10,12 +14,15 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from alphaapollo.learning.environments.base import EnvironmentManagerBase, to_numpy
-from alphaapollo.learning.environments.memory import SearchMemory
-from alphaapollo.learning.environments.prompts.search import SEARCH_TEMPLATE, SEARCH_TEMPLATE_NO_HIS
+from alphaapollo.common.environment.search.prompts import SEARCH_TEMPLATE, SEARCH_TEMPLATE_NO_HIS
+from alphaapollo.learning.on_policy.rollout.temporary_environment_batch_adapter import (
+    TemporaryEnvironmentManagerBase,
+    to_numpy,
+)
+from alphaapollo.learning.on_policy.rollout.temporary_environment_memory import SearchMemory
 
 
-class SearchEnvironmentManager(EnvironmentManagerBase):
+class TemporarySearchEnvironmentManager(TemporaryEnvironmentManagerBase):
     def __init__(self, envs, projection_f, config):
         self.memory = SearchMemory()
         self.tasks: list[str] = []

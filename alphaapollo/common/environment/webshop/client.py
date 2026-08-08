@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from alphaapollo.learning.environments.config_utils import finite_float
+from alphaapollo.common.environment.config_utils import finite_float
 
 Transport = Callable[[str, str, dict[str, Any] | None], dict[str, Any]]
 

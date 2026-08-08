@@ -24,7 +24,14 @@ memory, tensor, DataProto, or registry policy.
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from typing import Any, Generic, SupportsFloat, TypedDict, TypeVar
+
+from alphaapollo.common.environment.types import (
+    EnvironmentContext,
+    EnvironmentInitResult,
+    EnvironmentTransition,
+)
 
 ObsType = TypeVar("ObsType")
 ActType = TypeVar("ActType")
@@ -78,4 +85,31 @@ class Env(Generic[ObsType, ActType]):
         return False
 
 
-__all__ = ["ActType", "Env", "EnvStepOutput", "ObsType"]
+class BaseEnvironment(Env[ObsType, ActType], ABC):
+    """Canonical contract for one task-agnostic, single-episode environment.
+
+    Environment implementations own action interpretation and termination.
+    They return raw task reward and validity signals; batching, model decoding,
+    credit assignment, and parameter updates live outside this layer.
+    """
+
+    @abstractmethod
+    def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
+        """Initialize exactly one episode from resolved runtime context."""
+
+    @abstractmethod
+    def step(self, action: ActType) -> EnvironmentTransition:
+        """Apply one model action; the concrete environment decides ``done``."""
+
+    def terminate(self, reason: str = "runtime_requested") -> None:
+        """Allow a runtime to stop an active episode before task termination."""
+
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("termination reason must be non-empty")
+
+    @abstractmethod
+    def close(self) -> None:
+        """Release resources; repeated calls must be harmless."""
+
+
+__all__ = ["ActType", "BaseEnvironment", "Env", "EnvStepOutput", "ObsType"]

@@ -21,7 +21,11 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from alphaapollo.common.environment.base import Env, EnvStepOutput
+from alphaapollo.common.environment.base import BaseEnvironment
+from alphaapollo.common.environment.default.tool_bridge import (
+    ToolBridge,
+    ToolBridgeResult,
+)
 from alphaapollo.common.environment.events import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
@@ -37,9 +41,10 @@ from alphaapollo.common.environment.state import (
     EnvironmentObservation,
     EnvironmentState,
 )
-from alphaapollo.common.environment.tool_bridge import (
-    ToolBridge,
-    ToolBridgeResult,
+from alphaapollo.common.environment.types import (
+    EnvironmentContext,
+    EnvironmentInitResult,
+    EnvironmentTransition,
 )
 from alphaapollo.common.environment.workspace import WorkspaceLease, WorkspaceProvider
 from alphaapollo.common.execution import ToolError
@@ -49,7 +54,7 @@ logger = logging.getLogger(__name__)
 Cleanup = Callable[[EnvironmentSession], None]
 
 
-class AgentEnvironment(Env[str, Any]):
+class DefaultEnvironment(BaseEnvironment[str, Any]):
     """One policy-free episode between an agent runtime and atomic tools.
 
     Ordinary model output is returned as a terminal candidate. Tool calls are
@@ -108,15 +113,41 @@ class AgentEnvironment(Env[str, Any]):
 
     def init(
         self,
+        context: EnvironmentContext | None = None,
         *,
-        session_id: str,
-        actor: str,
+        session_id: str | None = None,
+        actor: str | None = None,
         branch_id: str = "main",
         round_index: int = 0,
         initial_observation: str = "",
         workspace_snapshot_ref: str | None = None,
         episode_context: dict[str, Any] | None = None,
-    ) -> tuple[str, dict[str, Any]]:
+    ) -> EnvironmentInitResult:
+        if context is not None:
+            if session_id is not None or actor is not None:
+                raise TypeError("pass either EnvironmentContext or legacy init keywords")
+            session_id = context.session_id
+            actor = context.actor
+            branch_id = context.branch_id
+            round_index = context.round_index
+            initial_observation = context.user_prompt
+            workspace_snapshot_ref = context.metadata.get("workspace_snapshot_ref")
+            episode_context = {
+                key: value
+                for key, value in context.metadata.items()
+                if key != "workspace_snapshot_ref"
+            }
+            episode_context["system_prompt"] = context.system_prompt
+            if context.task_id is not None:
+                episode_context["task_id"] = context.task_id
+            if context.seed is not None:
+                episode_context["seed"] = context.seed
+            if context.task_payload:
+                episode_context["task_payload"] = context.task_payload
+            if context.environment_config:
+                episode_context["environment_config"] = context.environment_config
+        if session_id is None or actor is None:
+            raise TypeError("session_id and actor are required")
         if self._session is not None or self._closed_without_session:
             raise EnvironmentLifecycleError(f"init requires created state, got {self.state.value}")
         if not isinstance(initial_observation, str):
@@ -178,9 +209,12 @@ class AgentEnvironment(Env[str, Any]):
                 self._workspace_lease.close()
                 self._workspace_lease = None
             raise
-        return initial_observation, {"session": session.snapshot()}
+        return EnvironmentInitResult(
+            observation=initial_observation,
+            metadata={"session": session.snapshot()},
+        )
 
-    def step(self, action: Any) -> EnvStepOutput:
+    def step(self, action: Any) -> EnvironmentTransition:
         session = self._require_session()
         session.require_active()
         session.advance()
@@ -479,7 +513,7 @@ class AgentEnvironment(Env[str, Any]):
             contamination_flags=contamination_flags,
         )
 
-    def _internal_failure(self, exc: Exception) -> EnvStepOutput:
+    def _internal_failure(self, exc: Exception) -> EnvironmentTransition:
         session = self._require_session()
         logger.error(
             "environment step failed for session %s with %s",
@@ -510,19 +544,22 @@ class AgentEnvironment(Env[str, Any]):
         *,
         done: bool,
         tool_result: ToolBridgeResult | None = None,
-    ) -> EnvStepOutput:
+    ) -> EnvironmentTransition:
         metadata: dict[str, Any] = {
             "observation": observation.to_dict(),
             "session": self._require_session().snapshot(),
         }
         if tool_result is not None:
             metadata.update(_runtime_tool_metadata(tool_result))
-        return {
-            "observations": observation.content,
-            "reward": 0.0,
-            "done": done,
-            "metadata": metadata,
-        }
+        session = self._require_session()
+        return EnvironmentTransition(
+            observation=observation.content,
+            reward=0.0,
+            done=done,
+            success=None,
+            termination_reason=session.termination_reason if done else None,
+            metadata=metadata,
+        )
 
 
 def _capture_model_action(action: Any) -> dict[str, Any]:
@@ -610,4 +647,4 @@ def _runtime_tool_metadata(result: ToolBridgeResult) -> dict[str, Any]:
     return metadata
 
 
-__all__ = ["AgentEnvironment", "Cleanup"]
+__all__ = ["Cleanup", "DefaultEnvironment"]

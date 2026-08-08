@@ -15,13 +15,13 @@ from typing import Any
 
 import numpy as np
 
-from alphaapollo.learning.environments.config_utils import (
+from alphaapollo.common.environment.config_utils import (
     boolean,
     finite_float,
     integer,
     string_choice,
 )
-from alphaapollo.learning.environments.webshop.success import (
+from alphaapollo.common.environment.webshop.success import (
     adapt_webshop_outcome,
     resolve_success_threshold,
 )

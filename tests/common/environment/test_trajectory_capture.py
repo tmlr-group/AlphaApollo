@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.common.environment import (
-    AgentEnvironment,
+    DefaultEnvironment,
     EnvironmentCapture,
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
@@ -49,7 +49,7 @@ def _store(tmp_path: Path) -> TrajectoryStore:
 
 def test_full_interaction_capture_is_resolvable_and_replayable(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_CaptureExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
@@ -134,7 +134,7 @@ def test_full_interaction_capture_is_resolvable_and_replayable(tmp_path: Path) -
 
 def test_sensitive_initial_input_fails_before_model_loop(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_CaptureExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
@@ -165,7 +165,7 @@ def test_heuristic_terms_in_problem_text_are_redacted_not_rejected(
     tmp_path: Path,
 ) -> None:
     store = _store(tmp_path)
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_CaptureExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
@@ -221,7 +221,7 @@ def test_nested_ground_truth_and_credentials_are_redacted_from_artifacts(
     canary = "expected_answer=204"
     credential = "api_key=sk-test-value"
     store = _store(tmp_path)
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_CaptureExecutor(stdout=f"{canary}\n{credential}\n")),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
@@ -296,7 +296,7 @@ def test_timeout_error_and_observation_are_captured(tmp_path: Path) -> None:
             raise TimeoutError("private host detail")
 
     store = _store(tmp_path)
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_TimeoutExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
@@ -326,11 +326,11 @@ def test_timeout_error_and_observation_are_captured(tmp_path: Path) -> None:
 def test_solver_and_verifier_capture_views_remain_isolated(tmp_path: Path) -> None:
     store = _store(tmp_path)
     sink = TrajectoryEnvironmentEventSink(store)
-    solver = AgentEnvironment(
+    solver = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_CaptureExecutor()),
         event_sink=sink,
     )
-    verifier = AgentEnvironment(
+    verifier = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_CaptureExecutor()),
         event_sink=sink,
     )
@@ -363,7 +363,7 @@ def test_solver_and_verifier_capture_views_remain_isolated(tmp_path: Path) -> No
 
 def test_raw_provider_response_and_usage_are_preserved(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_CaptureExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
@@ -428,7 +428,7 @@ def test_tool_artifact_refs_are_attached_to_execution_event(tmp_path: Path) -> N
                 artifacts=(output_ref,),
             )
 
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_ArtifactExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )

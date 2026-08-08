@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 from omegaconf import OmegaConf
 
-from alphaapollo.learning.environments.config_utils import (
+from alphaapollo.common.environment.config_utils import (
     boolean,
     finite_float,
     integer,
@@ -18,8 +18,8 @@ from alphaapollo.learning.environments.config_utils import (
     string_choice,
     value_or_default,
 )
-from alphaapollo.learning.environments.webshop.client import WebShopClient
-from alphaapollo.learning.environments.webshop.success import (
+from alphaapollo.common.environment.webshop.client import WebShopClient
+from alphaapollo.common.environment.webshop.success import (
     adapt_webshop_outcome,
     resolve_success_threshold,
 )
@@ -269,7 +269,7 @@ def build_webshop_envs(
             is_train=is_train,
             env_config=env_config,
         )
-    from alphaapollo.learning.environments.webshop.local_envs import (
+    from alphaapollo.common.environment.webshop.local_envs import (
         VENDORED_WEBSHOP_ROOT,
         build_local_webshop_envs,
     )

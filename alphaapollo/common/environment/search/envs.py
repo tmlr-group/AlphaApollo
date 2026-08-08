@@ -17,7 +17,7 @@ from typing import Any
 import requests
 from omegaconf import OmegaConf
 
-from alphaapollo.learning.environments.config_utils import (
+from alphaapollo.common.environment.config_utils import (
     boolean,
     finite_float,
     integer,

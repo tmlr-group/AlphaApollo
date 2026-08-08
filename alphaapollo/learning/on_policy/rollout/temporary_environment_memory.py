@@ -1,6 +1,10 @@
 # Copyright 2026 TMLR Group
 
-"""Small per-environment histories used by Learning benchmark managers."""
+"""TEMPORARY COMPATIBILITY memories for legacy Learning environment managers.
+
+TODO(#174): remove when Learning consumes RolloutBatch and no longer calls
+envs.reset()/envs.step(). This module is deliberately not a public API.
+"""
 
 from __future__ import annotations
 

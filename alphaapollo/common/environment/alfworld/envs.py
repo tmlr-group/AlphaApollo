@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from alphaapollo.learning.environments.config_utils import finite_float
+from alphaapollo.common.environment.config_utils import finite_float
 
 
 def _first(value: Any) -> Any:

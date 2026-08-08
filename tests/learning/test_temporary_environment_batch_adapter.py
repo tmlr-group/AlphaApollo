@@ -5,7 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from alphaapollo.learning.environments import BenchmarkEnvironmentAdapter
+from alphaapollo.learning.on_policy.rollout.temporary_environment_batch_adapter import (
+    TemporaryEnvironmentBatchAdapter,
+)
 
 
 class _VectorEnvironment:
@@ -41,10 +43,10 @@ class _Manager:
         self.envs.close()
 
 
-def _adapter() -> tuple[BenchmarkEnvironmentAdapter, _Manager]:
+def _adapter() -> tuple[TemporaryEnvironmentBatchAdapter, _Manager]:
     manager = _Manager()
     return (
-        BenchmarkEnvironmentAdapter(
+        TemporaryEnvironmentBatchAdapter(
             manager,
             reset_kwargs=[{"question": "visible", "ground_truth": "hidden"}],
         ),
@@ -84,7 +86,7 @@ def test_adapter_rejects_vector_batches() -> None:
         def reset(self, kwargs):  # noqa: ANN001
             return {"text": ["one", "two"]}, [{}, {}]
 
-    adapter = BenchmarkEnvironmentAdapter(TwoSlotManager())
+    adapter = TemporaryEnvironmentBatchAdapter(TwoSlotManager())
 
     with pytest.raises(ValueError, match="batch size 1"):
         adapter.init("system", "prompt")

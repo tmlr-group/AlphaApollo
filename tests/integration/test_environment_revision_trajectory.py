@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from alphaapollo.common.environment import (
-    AgentEnvironment,
+    DefaultEnvironment,
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
     TrajectoryEnvironmentEventSink,
@@ -36,7 +36,7 @@ def _run_no_tool_episode(
     initial: str,
     output: str,
 ) -> None:
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_UnusedExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
