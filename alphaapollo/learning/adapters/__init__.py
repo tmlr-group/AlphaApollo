@@ -6,10 +6,12 @@ from alphaapollo.learning.adapters.dataproto import (
     DataProtoAdapter,
     DataProtoRestoreError,
 )
+from alphaapollo.learning.adapters.rollout_dataproto import RolloutDataProtoAdapter
 
 __all__ = [
     "CORE_ROLLOUT_TENSOR_FIELDS",
     "DataProtoAdapter",
     "DataProtoRestoreError",
     "OUTPUT_TO_INPUT_TENSOR_FIELD",
+    "RolloutDataProtoAdapter",
 ]

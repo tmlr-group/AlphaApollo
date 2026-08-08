@@ -136,6 +136,36 @@ def test_episode_reward_and_invalid_action_penalty_handle_empty_response() -> No
     assert result_metrics == {"episode/valid_action_ratio": 0.0}
 
 
+def test_reward_and_penalty_prefer_canonical_explicit_signals() -> None:
+    data = DataProto.from_single_dict(
+        {
+            "prompts": torch.tensor([[1, 2]], dtype=torch.long),
+            "responses": torch.tensor([[3, 0]], dtype=torch.long),
+            "attention_mask": torch.tensor([[1, 1, 1, 0]]),
+            "episode_reward": np.array([2.0]),
+            "episode_length": np.array([4.0]),
+            "episode_rewards": np.array([99.0]),
+            "episode_lengths": np.array([1.0]),
+            "data_source": _object_array("test"),
+        }
+    )
+    manager = EpisodeRewardManager(
+        tokenizer=SimpleNamespace(), num_examine=0, normalize_by_length=True
+    )
+
+    reward = manager(data)
+
+    assert reward.tolist() == [[0.5, 0.0]]
+
+    data.batch["token_level_scores"] = reward.clone()
+    data.non_tensor_batch["is_response_format_valid"] = np.array([True])
+    data.non_tensor_batch["is_env_action_valid"] = np.array([False])
+    penalized, metrics = penalty_module.apply_invalid_action_penalty(data, 0.1)
+
+    assert penalized.batch["token_level_scores"][0, 0].item() == pytest.approx(0.4)
+    assert metrics == {"episode/valid_action_ratio": 0.0}
+
+
 def test_sokoban_config_resolves_against_pinned_verl() -> None:
     repository = Path(__file__).parents[3]
     env = {
@@ -201,12 +231,16 @@ def test_legacy_environment_keeps_combined_validity_default() -> None:
     assert "is_env_action_valid" not in batch.non_tensor_batch
 
 
-def _rollout_row(traj_uid: str) -> dict:
+def _rollout_row(traj_uid: str, *, active: bool = True, response_id: int = 3) -> dict:
     return {
-        "active_masks": True,
+        "active_masks": active,
         "traj_uid": traj_uid,
         "prompts": torch.tensor([1, 2], dtype=torch.long),
+        "responses": torch.tensor([response_id], dtype=torch.long),
+        "input_ids": torch.tensor([1, 2, response_id], dtype=torch.long),
         "attention_mask": torch.tensor([1, 1, 1], dtype=torch.long),
+        "position_ids": torch.tensor([0, 1, 2], dtype=torch.long),
+        "rollout_log_probs": torch.tensor([-0.2]),
         "rm_scores": torch.zeros(1),
     }
 
@@ -226,6 +260,7 @@ def test_gather_preserves_per_trajectory_success_separately_from_batch_rate() ->
         success={"success_rate": np.array([1.0, 0.0])},
         traj_uid=np.array(["success", "failure"], dtype=object),
         tool_callings=np.zeros(2),
+        meta_info={"policy_version": "policy-7", "code_sha": "abc123"},
     )
 
     np.testing.assert_array_equal(
@@ -236,3 +271,35 @@ def test_gather_preserves_per_trajectory_success_separately_from_batch_rate() ->
         output.non_tensor_batch["success_rate"],
         [0.5, 0.5, 0.5],
     )
+    np.testing.assert_array_equal(
+        output.non_tensor_batch["episode_reward"],
+        output.non_tensor_batch["episode_rewards"],
+    )
+    np.testing.assert_array_equal(
+        output.non_tensor_batch["episode_length"],
+        output.non_tensor_batch["episode_lengths"],
+    )
+    assert output.meta_info == {"policy_version": "policy-7", "code_sha": "abc123"}
+
+
+def test_gather_drops_noop_rows_without_shifting_original_step_credit() -> None:
+    collector = object.__new__(TrajectoryCollector)
+    collector.config = {"alphaapollo": {"normalize_by_length": False}}
+    kept_first = _rollout_row("trajectory", response_id=10)
+    rejected_noop = _rollout_row("trajectory", active=False, response_id=11)
+    kept_last = _rollout_row("trajectory", response_id=12)
+    for original_step, row in enumerate((kept_first, rejected_noop, kept_last)):
+        row["original_step_index"] = original_step
+
+    output = collector.gather_rollout_data(
+        total_batch_list=[[kept_first, rejected_noop, kept_last]],
+        episode_rewards=np.array([1.0]),
+        episode_lengths=np.array([2.0]),
+        success={"success_rate": np.array([1.0])},
+        traj_uid=np.array(["trajectory"], dtype=object),
+        tool_callings=np.zeros(1),
+    )
+
+    assert output.non_tensor_batch["original_step_index"].tolist() == [0, 2]
+    assert output.batch["responses"].squeeze(-1).tolist() == [10, 12]
+    assert output.batch["rm_scores"].squeeze(-1).tolist() == [1.0, 1.0]

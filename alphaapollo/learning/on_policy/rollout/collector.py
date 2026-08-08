@@ -31,12 +31,14 @@ from verl.utils.dataset.rl_dataset import collate_fn
 from verl.utils.model import compute_position_id_with_mask
 from verl.utils.ray_utils import get_event_loop
 
+from alphaapollo.learning.adapters import RolloutDataProtoAdapter
 from alphaapollo.learning.on_policy.rollout.utils import (
     filter_group_data,
     process_image,
     to_list_of_dict,
     torch_to_numpy,
 )
+from alphaapollo.learning.rollout_contract import RolloutBatch
 from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
 )
@@ -472,6 +474,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         success: dict[str, np.ndarray],
         traj_uid: np.ndarray,
         tool_callings: np.ndarray,
+        meta_info: dict[str, Any] | None = None,
     ) -> DataProto:
         """
         Collect per-step rows into the DataProto consumed by the trainer.
@@ -506,8 +509,10 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                 if data["active_masks"]:
                     # episode_rewards
                     data["episode_rewards"] = episode_rewards[bs]
+                    data["episode_reward"] = episode_rewards[bs]
                     # episode_lengths
                     data["episode_lengths"] = episode_lengths[bs]
+                    data["episode_length"] = episode_lengths[bs]
 
                     # Bake the real episode reward into the kept rm_scores slot at the
                     # last valid response token, mirroring EpisodeRewardManager attribution
@@ -549,8 +554,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
 
         # NOTE: state saver
         # Convert trajectory data to DataProto format
-        gen_batch_output = DataProto.from_single_dict(data=collate_fn(effective_batch))
-        return gen_batch_output
+        collated = collate_fn(effective_batch)
+        rollout = RolloutBatch.from_collated(collated, meta_info=meta_info)
+        return RolloutDataProtoAdapter(dataproto_class=DataProto).convert(rollout)
 
     def vanilla_multi_turn_loop(
         self,
@@ -682,6 +688,13 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                 f"got {len(rewards)} rewards for {batch_size} environments"
             )
             batch.non_tensor_batch["rewards"] = torch_to_numpy(rewards, is_object=True)
+            # TEMPORARY(#174): the Learning-owned collector remains the rollout producer
+            # until Reasoning exposes the generic concurrent runner. Keep the explicit
+            # canonical names here so the future producer can replace this loop directly.
+            batch.non_tensor_batch["raw_env_reward"] = torch_to_numpy(
+                rewards, is_object=True
+            )
+            batch.non_tensor_batch["done"] = torch_to_numpy(dones, is_object=True)
             batch.non_tensor_batch["active_masks"] = torch_to_numpy(active_masks, is_object=True)
 
             # Update episode lengths for active environments
@@ -887,6 +900,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             success=total_success,
             traj_uid=total_traj_uid,
             tool_callings=totoal_tool_callings,
+            meta_info=gen_batch.meta_info,
         )
 
         return gen_batch_output
