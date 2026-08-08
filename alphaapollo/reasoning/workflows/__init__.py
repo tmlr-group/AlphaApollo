@@ -26,14 +26,21 @@ from alphaapollo.reasoning.workflows.build import (
 )
 from alphaapollo.reasoning.workflows.config import (
     CONFIG_VERSION,
+    EnsembleConfig,
     EvaluationConfig,
     RoleConfig,
     ToolConfig,
     WorkflowConfig,
     WorkflowConfigError,
+    WorkflowSpec,
     config_digest,
     load_config,
     parse_config,
+)
+from alphaapollo.reasoning.workflows.ensemble import (
+    WorkflowOutcome,
+    majority_vote,
+    run_ensemble_workflow,
 )
 from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
 from alphaapollo.reasoning.workflows.result import WorkflowResult
@@ -41,6 +48,7 @@ from alphaapollo.reasoning.workflows.vanilla import VanillaWorkflow, parse_verdi
 
 __all__ = [
     "CONFIG_VERSION",
+    "EnsembleConfig",
     "EvaluationConfig",
     "FakeToolExecutor",
     "RoleConfig",
@@ -49,11 +57,15 @@ __all__ = [
     "VanillaWorkflow",
     "WorkflowConfig",
     "WorkflowConfigError",
+    "WorkflowOutcome",
     "WorkflowResult",
+    "WorkflowSpec",
     "build_vanilla_workflow",
     "config_digest",
     "default_solver_system_prompt",
     "load_config",
+    "majority_vote",
     "parse_config",
     "parse_verdict",
+    "run_ensemble_workflow",
 ]

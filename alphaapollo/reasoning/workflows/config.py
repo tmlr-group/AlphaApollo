@@ -39,11 +39,16 @@ from alphaapollo.common.execution.tools import INTERNAL_PYTHON_TOOL_ID, PUBLIC_T
 
 __all__ = [
     "CONFIG_VERSION",
+    "ENSEMBLE_COMBINES",
+    "EnsembleConfig",
     "EvaluationConfig",
     "RoleConfig",
     "ToolConfig",
+    "WORKFLOW_MODES",
+    "WORKFLOW_PRESETS",
     "WorkflowConfig",
     "WorkflowConfigError",
+    "WorkflowSpec",
     "config_digest",
     "load_config",
     "parse_config",
@@ -54,6 +59,20 @@ CONFIG_VERSION = 1
 _KINDS = frozenset({"vanilla"})
 _BACKENDS = frozenset({"fake", "openai_compatible"})
 _CONDITIONS = frozenset({"no_tool", "python_code"})
+
+# Workflow modes (#160): the mode names WHO WROTE the workflow, not its shape.
+#   preset -- shipped with the code; pick one by name ("single" is the unchanged
+#             propose->verify->revise run, "ensemble" is N independent branches
+#             plus one combine step).
+#   custom -- the user writes the topology (an `agents:` list); a later slice.
+#   auto   -- the model proposes the topology and code validates/caps it; a
+#             later slice.
+# Only `preset` ships here, but the vocabulary is fixed now so a config written
+# today parses identically when the other two modes arrive.
+WORKFLOW_MODES = frozenset({"preset"})
+WORKFLOW_PRESETS = frozenset({"single", "ensemble"})
+ENSEMBLE_COMBINES = frozenset({"vote", "synthesis"})
+_MAX_ENSEMBLE_N = 32
 
 
 class WorkflowConfigError(ValueError):
@@ -173,6 +192,86 @@ class EvaluationConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class EnsembleConfig:
+    """The `ensemble` preset: N independent branches + one combine step.
+
+    ``angles`` optionally specializes each branch's *problem text* with a solving
+    angle; when set, the branch count is ``len(angles)`` and ``n`` is ignored
+    (and excluded from the digest). ``combine`` decides the final answer:
+    ``vote`` is the deterministic majority vote (no LLM judge), ``synthesis`` is
+    exactly one LLM step over the branch results.
+    """
+
+    n: int = 5
+    angles: tuple[str, ...] = ()
+    combine: str = "vote"
+
+    def __post_init__(self) -> None:
+        # Type-check before comparing: a float or bool passes the range test and then
+        # detonates at ``range(n)`` inside the runner -- i.e. after a batch has
+        # already started. Config time is the only honest place to fail.
+        if isinstance(self.n, bool) or not isinstance(self.n, int):
+            raise WorkflowConfigError(f"ensemble.n must be an int, got {type(self.n).__name__}")
+        if not 1 <= self.n <= _MAX_ENSEMBLE_N:
+            raise WorkflowConfigError(
+                f"ensemble.n must be between 1 and {_MAX_ENSEMBLE_N}, got {self.n}"
+            )
+        # angles decides the branch count when present, so a Mapping must not slip
+        # through and silently set it from the key count; a non-iterable must not
+        # escape as a raw TypeError past the caller's WorkflowConfigError guard.
+        if not isinstance(self.angles, (list, tuple)):
+            raise WorkflowConfigError(
+                "ensemble.angles must be a list of non-empty strings, got "
+                f"{type(self.angles).__name__}"
+            )
+        if not all(isinstance(angle, str) and angle.strip() for angle in self.angles):
+            raise WorkflowConfigError("ensemble.angles must contain only non-empty strings")
+        if len(self.angles) > _MAX_ENSEMBLE_N:
+            raise WorkflowConfigError(
+                f"ensemble.angles must not exceed {_MAX_ENSEMBLE_N} branches, "
+                f"got {len(self.angles)}"
+            )
+        if self.combine not in ENSEMBLE_COMBINES:
+            raise WorkflowConfigError(
+                f"unknown ensemble.combine {self.combine!r}; "
+                f"expected one of {sorted(ENSEMBLE_COMBINES)}"
+            )
+
+    def branch_count(self) -> int:
+        """Branch count decided by code before any model output exists."""
+        return len(self.angles) or self.n
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowSpec:
+    """Which workflow runs, named by WHO WROTE it.
+
+    ``mode: preset`` picks a shipped workflow by name: ``single`` (one
+    propose->verify->revise run -- the default, byte-identical to the pre-#160
+    behaviour) or ``ensemble`` (see :class:`EnsembleConfig`). The reserved modes
+    ``custom`` (user-written `agents:` topology) and ``auto`` (model-proposed,
+    code-capped topology) land in later slices; naming them here fixes the
+    vocabulary so today's configs never re-parse differently.
+    """
+
+    mode: str = "preset"
+    preset: str = "single"
+    ensemble: EnsembleConfig = field(default_factory=EnsembleConfig)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, str) or self.mode not in WORKFLOW_MODES:
+            raise WorkflowConfigError(
+                f"unknown workflow.mode {self.mode!r}; expected one of "
+                f"{sorted(WORKFLOW_MODES)} ('custom' and 'auto' arrive in later slices)"
+            )
+        if not isinstance(self.preset, str) or self.preset not in WORKFLOW_PRESETS:
+            raise WorkflowConfigError(
+                f"unknown workflow.preset {self.preset!r}; "
+                f"expected one of {sorted(WORKFLOW_PRESETS)}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
 class WorkflowConfig:
     """The whole two-day run described in one versioned object."""
 
@@ -180,6 +279,7 @@ class WorkflowConfig:
     kind: str = "vanilla"
     max_rounds: int = 2
     output_dir: str = "runs/vanilla"
+    workflow: WorkflowSpec = field(default_factory=WorkflowSpec)
     solver: RoleConfig = field(default_factory=RoleConfig)
     verifier: RoleConfig = field(default_factory=RoleConfig)
     tools: ToolConfig = field(default_factory=ToolConfig)
@@ -230,12 +330,14 @@ def parse_config(raw: Mapping[str, Any]) -> WorkflowConfig:
     """Build a validated ``WorkflowConfig`` from a plain mapping, fail-loud."""
 
     top = dict(raw)
+    workflow = _workflow(top.pop("workflow", {}))
     solver = _role(top.pop("solver", {}), "solver")
     verifier = _role(top.pop("verifier", {}), "verifier")
     tools = _tools(top.pop("tools", {}))
     evaluation = _evaluation(top.pop("evaluation", {}))
     _reject_unknown(top, WorkflowConfig, where="config")
     return WorkflowConfig(
+        workflow=workflow,
         solver=solver,
         verifier=verifier,
         tools=tools,
@@ -249,6 +351,25 @@ def config_digest(config: WorkflowConfig) -> str:
 
     payload = json.dumps(_to_jsonable(config), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _workflow(raw: Any) -> WorkflowSpec:
+    data = _mapping(raw, "workflow")
+    if "ensemble" in data:
+        # An ensemble block under any other preset would silently never run; the
+        # config would look like a 5-branch vote while executing a single run.
+        if data.get("preset") != "ensemble":
+            raise WorkflowConfigError(
+                "workflow.ensemble is only used by preset 'ensemble', "
+                f"but preset is {data.get('preset', 'single')!r}"
+            )
+        ensemble = _mapping(data["ensemble"], "workflow.ensemble")
+        if "angles" in ensemble:
+            ensemble["angles"] = _as_tuple(ensemble["angles"])
+        _reject_unknown(ensemble, EnsembleConfig, where="workflow.ensemble")
+        data["ensemble"] = EnsembleConfig(**ensemble)
+    _reject_unknown(data, WorkflowSpec, where="workflow")
+    return WorkflowSpec(**data)
 
 
 def _role(raw: Any, where: str) -> RoleConfig:
@@ -314,6 +435,15 @@ def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
         data[role].pop("base_url", None)
     data["evaluation"].pop("concurrency", None)
     data["evaluation"].pop("limit", None)
+    # The workflow block enters the digest only when it changes the experiment. A
+    # default (preset:single) run must keep the exact pre-#160 digest so existing
+    # completed runs still resume; and since `angles` decides the branch count when
+    # present, `n` is then an irrelevant knob that must never invalidate a cache.
+    workflow = data.get("workflow", {})
+    if workflow.get("mode") == "preset" and workflow.get("preset") == "single":
+        data.pop("workflow", None)
+    elif workflow.get("ensemble", {}).get("angles"):
+        workflow["ensemble"].pop("n", None)
     return data
 
 

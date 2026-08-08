@@ -73,6 +73,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
 
+    # Plan modes (#160): the batch matrix runner only executes vanilla cells today.
+    # Wiring template/consensus into the resumable matrix touches the batch runner
+    # and its per-run layout, so it is a follow-up; until then, fail loud rather
+    # than silently running a vanilla experiment under a non-vanilla label.
+    if config.workflow.preset != "single":
+        print(
+            f"config error: workflow preset {config.workflow.preset!r} is not wired "
+            "into this batch CLI yet (follow-up); use "
+            "alphaapollo.reasoning.workflows.ensemble.run_ensemble_workflow, "
+            "or drop the workflow: block",
+            file=sys.stderr,
+        )
+        return 2
+
     shard: tuple[int, int] | None = None
     if args.shard is not None:
         try:
@@ -153,10 +167,21 @@ def _apply_overrides(raw: dict[str, Any], overrides: list[str]) -> None:
 # Keys whose values are free-form strings: never number/bool/list-coerced, so a model
 # name like "3.5" stays a string and a base_url with a comma is not split into a list.
 _STRING_KEYS = frozenset(
-    {"model", "base_url", "api_key", "system_prompt", "dataset", "kind", "output_dir"}
+    {
+        "model",
+        "base_url",
+        "api_key",
+        "system_prompt",
+        "dataset",
+        "kind",
+        "output_dir",
+        "mode",
+        "preset",
+        "combine",
+    }
 )
 # Keys whose values are lists: split on comma (a lone value becomes a one-item list).
-_LIST_KEYS = frozenset({"conditions", "solver", "verifier"})
+_LIST_KEYS = frozenset({"conditions", "solver", "verifier", "angles"})
 
 
 def _coerce(key: str, value: str) -> Any:
