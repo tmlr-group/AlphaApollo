@@ -16,23 +16,20 @@
 """Learning-owned configuration and dispatch for text optimization.
 
 Runtime sampling, trajectory persistence, and dataset scoring are injected by
-the product-neutral ``alphaapollo.workflows.text_opt`` composition root. This
-keeps Learning independent from Reasoning while all three optimizers continue to
-use their official package APIs.
+the Learning-owned ``alphaapollo.learning.text_opt.runtime`` entry point while
+all three optimizers continue to use their official package APIs.
 """
 
 from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from alphaapollo.learning.text_opt.fitness import ScoreFn
 from alphaapollo.learning.text_opt.sampling import MessageLLM, TaskSampler
-
-SeedPresetResolver = Callable[[str], str | None]
 
 _CONFIG_FIELDS = {
     "optimizer",
@@ -40,7 +37,6 @@ _CONFIG_FIELDS = {
     "steps",
     "batch_size",
     "seed_text",
-    "seed_preset",
     "endpoint",
     "reflection_endpoint",
     "budget",
@@ -118,25 +114,11 @@ def _load_split(spec: Any, *, base_dir: Path | None = None) -> list[dict[str, An
     return [_normalize_row(row, index) for index, row in enumerate(rows)]
 
 
-def _resolve_seed_text(
-    cfg: dict[str, Any],
-    *,
-    preset_resolver: SeedPresetResolver | None = None,
-) -> tuple[str, str]:
+def _resolve_seed_text(cfg: dict[str, Any]) -> tuple[str, str]:
     seed_text = cfg.get("seed_text")
-    seed_preset = cfg.get("seed_preset")
-    if seed_text is not None and seed_preset is not None:
-        raise ValueError("configure only one of seed_text or seed_preset")
-    if seed_text is not None:
-        if not isinstance(seed_text, str) or not seed_text.strip():
-            raise ValueError("seed_text must be a non-empty string")
-        return seed_text, "inline"
-    if seed_preset is None:
-        raise ValueError("config requires seed_text or seed_preset")
-    resolved = preset_resolver(seed_preset) if preset_resolver is not None else None
-    if isinstance(resolved, str) and resolved.strip():
-        return resolved, seed_preset
-    raise ValueError(f"unknown seed_preset '{seed_preset}'")
+    if not isinstance(seed_text, str) or not seed_text.strip():
+        raise ValueError("config requires non-empty seed_text")
+    return seed_text, "inline"
 
 
 def _optimizer(name: str):
@@ -147,8 +129,8 @@ def _optimizer(name: str):
             if exc.name != "textgrad":
                 raise
             raise ImportError(
-                "TextGrad optimizer requires the text-opt-textgrad extra: "
-                "pip install -e '.[text-opt-textgrad]'"
+                "TextGrad optimizer requires the learning extra: "
+                "pip install -e '.[learning]'"
             ) from exc
         return optimize_text
     if name == "gepa":
@@ -168,7 +150,6 @@ def main_entry(
     task_llm: TaskSampler,
     reflection_llm: MessageLLM,
     score_fn: ScoreFn,
-    seed_preset_resolver: SeedPresetResolver | None = None,
     run_identity: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one configured optimizer with all cross-product seams injected."""
@@ -187,10 +168,7 @@ def main_entry(
     if not isinstance(optimizer_name, str):
         raise TypeError("optimizer must be a string")
     budget = Budget.from_config(cfg.get("budget"))
-    seed_text, seed_source = _resolve_seed_text(
-        cfg,
-        preset_resolver=seed_preset_resolver,
-    )
+    seed_text, seed_source = _resolve_seed_text(cfg)
     data = cfg["data"]
     if not isinstance(data, dict):
         raise TypeError("data must be a mapping")
@@ -261,9 +239,7 @@ def main_entry(
 
 
 __all__ = [
-    "SeedPresetResolver",
     "_cfg",
     "_load_split",
-    "_resolve_seed_text",
     "main_entry",
 ]

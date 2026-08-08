@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alphaapollo.learning.text_opt.main_text_opt import _cfg, _load_split, _resolve_seed_text
+from alphaapollo.learning.text_opt.main_text_opt import _cfg, _load_split
 from alphaapollo.learning.text_opt.run_state import _callable_descriptor
 
 
@@ -96,25 +96,25 @@ def test_example_config_uses_bundled_disjoint_aime_splits() -> None:
     assert cfg["endpoint"]["model_source"] == "Qwen/Qwen3.5-27B"
     assert cfg["endpoint"]["enable_thinking"] is False
     assert cfg["reflection_endpoint"]["enable_thinking"] is True
+    assert cfg["seed_text"] == (
+        "You are a careful mathematician. Solve the problem step by step and put the "
+        "final answer in \\boxed{...}. Only the boxed value is graded."
+    )
 
 
-def test_text_opt_extra_uses_the_tested_official_backends() -> None:
+def test_learning_extra_installs_the_official_text_opt_backends() -> None:
     tomllib = pytest.importorskip("tomllib")
     pyproject = Path(__file__).parents[3] / "pyproject.toml"
     metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     extras = metadata["project"]["optional-dependencies"]
 
-    assert "gepa==0.1.3" in extras["text-opt-gepa"]
-    assert "gepa==0.1.3" in extras["text-opt"]
+    assert "textgrad==0.1.8" in extras["learning"]
+    assert "gepa==0.1.3" in extras["learning"]
     skillopt_requirement = (
         "skillopt @ git+https://github.com/microsoft/SkillOpt.git"
         "@e4ea6a6771e797ef820cdd8bfea64c57e0481065"
     )
-    assert skillopt_requirement in extras["text-opt-skillopt"]
-    assert skillopt_requirement in extras["text-opt"]
-    assert "textgrad==0.1.8" in extras["test"]
-    assert "gepa==0.1.3" in extras["test"]
-    assert skillopt_requirement in extras["test"]
+    assert skillopt_requirement in extras["learning"]
 
 
 @pytest.mark.parametrize("optimizer_name", ["textgrad", "gepa", "skillopt"])
@@ -188,16 +188,6 @@ def test_main_entry_dispatches_all_official_backends(
     assert received["task_llm"] is task_llm
     assert received["reflection_llm"] is reflection_llm
     assert received["score_fn"] is score_fn
-
-
-def test_seed_preset_is_resolved_by_the_composition_root() -> None:
-    seed, source = _resolve_seed_text(
-        {"seed_preset": "configured_solver"},
-        preset_resolver=lambda name: "resolved prompt" if name == "configured_solver" else None,
-    )
-
-    assert source == "configured_solver"
-    assert seed == "resolved prompt"
 
 
 @pytest.mark.parametrize(

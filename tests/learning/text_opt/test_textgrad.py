@@ -23,7 +23,7 @@ import pytest
 
 from alphaapollo.learning.text_opt.budget import Budget, BudgetExceeded, Meter
 from alphaapollo.learning.text_opt.fitness import DataInst
-from alphaapollo.workflows.text_opt import aime_score_fn
+from alphaapollo.learning.text_opt.runtime import aime_score_fn
 
 pytest.importorskip("textgrad")
 

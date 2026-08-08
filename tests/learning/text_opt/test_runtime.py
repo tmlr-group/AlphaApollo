@@ -13,6 +13,14 @@ from alphaapollo.common.environment import (
 from alphaapollo.common.generation import GenerationCandidate, GenerationResponse
 from alphaapollo.learning.text_opt.budget import Budget, Meter, MeteredTaskSampler
 from alphaapollo.learning.text_opt.optimizers.gepa import _score_one as _gepa_score_one
+from alphaapollo.learning.text_opt.runtime import (
+    RuntimeTaskSampler,
+    _append_event,
+    _build_backend,
+    _build_task_sampler,
+    _capturing_text_environment,
+    aime_score_fn,
+)
 from alphaapollo.learning.text_opt.sampling import UnscorableTaskSample
 from alphaapollo.reasoning.runtimes import (
     AgentResult,
@@ -24,14 +32,6 @@ from alphaapollo.reasoning.runtimes import (
 )
 from alphaapollo.reasoning.session import build_store
 from alphaapollo.schema import ArtifactRef
-from alphaapollo.workflows.text_opt import (
-    RuntimeTaskSampler,
-    _append_event,
-    _build_backend,
-    _build_task_sampler,
-    _capturing_text_environment,
-    aime_score_fn,
-)
 
 
 class _Runtime:
@@ -260,7 +260,7 @@ def test_final_trajectory_with_unavailable_interaction_artifact_is_rejected_befo
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    import alphaapollo.workflows.text_opt as workflow
+    import alphaapollo.learning.text_opt.runtime as workflow
 
     score_calls = 0
 
@@ -324,7 +324,7 @@ def test_production_task_sampler_caps_transport_timeout_by_remaining_budget(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    import alphaapollo.workflows.text_opt as workflow
+    import alphaapollo.learning.text_opt.runtime as workflow
 
     constructed_timeouts: list[float | None] = []
 
@@ -362,7 +362,7 @@ def test_production_task_sampler_caps_transport_timeout_by_remaining_budget(
 def test_production_backend_disables_retries_and_caps_configured_timeout(
     monkeypatch,
 ) -> None:
-    import alphaapollo.workflows.text_opt as workflow
+    import alphaapollo.learning.text_opt.runtime as workflow
 
     constructed: list[dict] = []
 
@@ -414,15 +414,15 @@ def test_production_backend_rejects_invalid_request_timeout(value) -> None:
     ],
 )
 def test_production_endpoint_rejects_coerced_values(spec, message) -> None:
-    import alphaapollo.workflows.text_opt as workflow
+    import alphaapollo.learning.text_opt.runtime as workflow
 
     endpoint = {"base_url": "http://localhost:1/v1", "model": "model", **spec}
     with pytest.raises((TypeError, ValueError), match=message):
         workflow._validate_endpoint(endpoint, name="endpoint")
 
 
-def test_workflow_rejects_empty_reflection_endpoint(tmp_path) -> None:
-    import alphaapollo.workflows.text_opt as workflow
+def test_runtime_rejects_empty_reflection_endpoint(tmp_path) -> None:
+    import alphaapollo.learning.text_opt.runtime as workflow
 
     config = {
         "alphaapollo": {
@@ -466,11 +466,11 @@ def test_aime_score_distinguishes_wrong_and_invalid_outputs() -> None:
     assert "FORMAT-INVALID" in invalid_feedback
 
 
-def test_workflow_builds_runtime_and_reflection_from_endpoint_config(
+def test_runtime_builds_task_and_reflection_models_from_endpoint_config(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    import alphaapollo.workflows.text_opt as workflow
+    import alphaapollo.learning.text_opt.runtime as workflow
 
     constructed: list[dict] = []
     task_sampler = object()
@@ -506,7 +506,7 @@ def test_workflow_builds_runtime_and_reflection_from_endpoint_config(
             "learning": {
                 "text_opt": {
                     "optimizer": "textgrad",
-                    "seed_preset": "alphaapollo_solver",
+                    "seed_text": "seed system prompt",
                     "budget": {"max_tokens": 32768},
                     "endpoint": {
                         "base_url": "http://localhost:1/v1",
@@ -538,5 +538,4 @@ def test_workflow_builds_runtime_and_reflection_from_endpoint_config(
     assert received["score_fn"] is aime_score_fn
     assert received["run_identity"]["task_endpoint"]["model"] == "task-model"
     assert "api_key" not in received["run_identity"]["task_endpoint"]
-    assert received["seed_preset_resolver"]("alphaapollo_solver")
     assert result["trajectory_root"] == str(tmp_path / "run" / "trajectories")

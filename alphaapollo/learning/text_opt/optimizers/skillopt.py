@@ -46,6 +46,9 @@ from alphaapollo.learning.text_opt.fitness import (
     ScoreFn,
     validate_score_result,
 )
+from alphaapollo.learning.text_opt.optimizers._skillopt_prompts import (
+    load_prompt as _load_packaging_fallback_prompt,
+)
 from alphaapollo.learning.text_opt.run_state import build_run_manifest, prepare_run_directory
 from alphaapollo.learning.text_opt.sampling import (
     MessageLLM,
@@ -55,7 +58,6 @@ from alphaapollo.learning.text_opt.sampling import (
 )
 
 _BRIDGE_LOCK = threading.Lock()
-_PROMPT_DIR = Path(__file__).resolve().parent.parent / "assets" / "skillopt"
 
 
 class _SkillOptBudgetAbort(BaseException):
@@ -64,14 +66,6 @@ class _SkillOptBudgetAbort(BaseException):
     def __init__(self, error: BudgetExceeded) -> None:
         super().__init__(str(error))
         self.error = error
-
-
-def _load_packaging_fallback_prompt(name: str) -> str:
-    """Load an exact upstream prompt omitted by SkillOpt 0.2.0 wheels."""
-    path = _PROMPT_DIR / f"{name}.md"
-    if not path.is_file():
-        raise FileNotFoundError(f"no packaged SkillOpt prompt fallback for {name!r}")
-    return path.read_text(encoding="utf-8")
 
 
 @contextmanager
@@ -258,8 +252,8 @@ def _run(
     except ModuleNotFoundError as exc:
         if exc.name and exc.name.split(".", 1)[0] == "skillopt":
             raise ImportError(
-                "SkillOpt optimizer requires the text-opt-skillopt extra: "
-                "pip install -e '.[text-opt-skillopt]'"
+                "SkillOpt optimizer requires the learning extra: "
+                "pip install -e '.[learning]'"
             ) from exc
         raise
 

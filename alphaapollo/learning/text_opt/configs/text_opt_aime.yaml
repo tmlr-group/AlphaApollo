@@ -1,8 +1,9 @@
 # Unified text_opt config (F3). All AA-custom knobs under
 # alphaapollo.learning.text_opt.* (the package runs outside verl, so the config
 # namespace follows the package path). Run:
-#   pip install -e '.[text-opt]'
-#   alphaapollo-text-opt --config <this file> --out results.json --workdir <run-dir>
+#   pip install -e '.[learning]'
+#   python -m alphaapollo.learning.text_opt.runtime \
+#     --config <this file> --out results.json --workdir <run-dir>
 alphaapollo:
   learning:
     text_opt:
@@ -15,7 +16,11 @@ alphaapollo:
       #   resume: false # requires state whose AlphaApollo run manifest matches
       steps: 1                       # requested candidate-update steps
       batch_size: 3                  # TextGrad paper/default prompt-optimization minibatch
-      seed_preset: alphaapollo_solver # production AGENTS.md + SOUL.md scaffold
+      # Current production no-tool solver prompt from Reasoning. It is explicit
+      # here so TextOpt does not modify or depend on the Workflow definition.
+      seed_text: >-
+        You are a careful mathematician. Solve the problem step by step and put the
+        final answer in \boxed{...}. Only the boxed value is graded.
 
       # Production task evaluation in this PR is single-turn, text-only, and
       # no-tool. It uses AgentRuntime for auditability; multi-turn/tool-capable

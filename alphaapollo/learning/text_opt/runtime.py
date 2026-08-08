@@ -1,10 +1,9 @@
-"""Composition root for TextGrad, GEPA, and SkillOpt task evaluation.
+"""Learning-owned runtime integration for TextGrad, GEPA, and SkillOpt.
 
-Learning owns prompt optimization policy. This module connects that policy to
-Reasoning's ``AgentRuntime`` and Common's trajectory store without creating a
-Learning to Reasoning product-line dependency.
+This application entry connects text optimization to Reasoning's
+``AgentRuntime`` and Common's trajectory store.
 
-This PR's production task path is deliberately single-turn, text-only, and
+The production task path is deliberately single-turn, text-only, and
 no-tool: ``_TextOnlyBridge`` plus ``max_turns=1`` provides an auditable
 ``AgentRuntime.run(AgentTask)`` replacement for direct model proposals. A
 tool-capable or multi-turn task runtime is follow-up scope, not an implied
@@ -52,10 +51,9 @@ from alphaapollo.reasoning.runtimes import (
     AlphaApolloAgentRuntime,
 )
 from alphaapollo.reasoning.session import build_store
-from alphaapollo.reasoning.workflows import default_solver_system_prompt
 from alphaapollo.schema import ProvenanceRef, TrajectoryEvent, TrajectoryEventType
 
-_PROVENANCE = ProvenanceRef(id="workflows.text_opt.task_sampler", version="1")
+_PROVENANCE = ProvenanceRef(id="learning.text_opt.runtime.task_sampler", version="1")
 
 
 RuntimeFactory = Callable[[str, TrajectoryStore, float | None], AgentRuntime]
@@ -245,7 +243,7 @@ def _persist_result(
         blob = store.put_blob(
             json.dumps(interaction, ensure_ascii=False).encode("utf-8"),
             type_="application/vnd.alphaapollo.model-interaction+json",
-            created_by="workflows.text_opt.task_sampler",
+            created_by="learning.text_opt.runtime.task_sampler",
             provenance=_PROVENANCE,
         )
         _append_event(
@@ -620,13 +618,10 @@ def main_entry(
         task_llm=sampler,
         reflection_llm=reflection,
         score_fn=aime_score_fn,
-        seed_preset_resolver=lambda name: (
-            default_solver_system_prompt() if name == "alphaapollo_solver" else None
-        ),
         run_identity={
             "task_endpoint": _endpoint_identity(endpoint),
             "reflection_endpoint": _endpoint_identity(reflection_endpoint),
-            "score_fn": "alphaapollo.workflows.text_opt.aime_score_fn:v1",
+            "score_fn": "alphaapollo.learning.text_opt.runtime.aime_score_fn:v1",
         },
     )
     result["trajectory_root"] = str(run_root / "trajectories")
