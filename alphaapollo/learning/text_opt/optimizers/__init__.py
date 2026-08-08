@@ -13,4 +13,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Text optimizers — one module per method (TextGrad / GEPA / SkillOpt). Skeleton."""
+"""Official TextGrad, GEPA, and SkillOpt adapters over shared AA seams."""
