@@ -92,7 +92,7 @@ class _ReflectionEngine(EngineLM):
 
 
 class _TaskSamplerEngine(EngineLM):
-    """TextGrad engine that evaluates candidates through ``AgentRuntime``."""
+    """TextGrad engine that evaluates candidates through the injected sampler."""
 
     def __init__(self, sampler: MeteredTaskSampler, *, before_generate: Callable[[], None]) -> None:
         self._sampler = sampler

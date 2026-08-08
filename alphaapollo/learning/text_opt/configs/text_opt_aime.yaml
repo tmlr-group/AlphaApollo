@@ -1,9 +1,7 @@
 # Unified text_opt config (F3). All AA-custom knobs under
 # alphaapollo.learning.text_opt.* (the package runs outside verl, so the config
-# namespace follows the package path). Run:
+# namespace follows the package path). Install with:
 #   pip install -e '.[learning]'
-#   python -m alphaapollo.learning.text_opt.runtime \
-#     --config <this file> --out results.json --workdir <run-dir>
 alphaapollo:
   learning:
     text_opt:
@@ -22,10 +20,8 @@ alphaapollo:
         You are a careful mathematician. Solve the problem step by step and put the
         final answer in \boxed{...}. Only the boxed value is graded.
 
-      # Production task evaluation in this PR is single-turn, text-only, and
-      # no-tool. It uses AgentRuntime for auditability; multi-turn/tool-capable
-      # evaluation is explicit follow-up scope.
-      endpoint:                      # task model (AgentRuntime target)
+      # Endpoint metadata is consumed by the caller-provided TaskSampler.
+      endpoint:
         base_url: http://127.0.0.1:10088/v1
         model: Qwen3.5-27B-local
         model_source: Qwen/Qwen3.5-27B

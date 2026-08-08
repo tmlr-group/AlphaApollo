@@ -23,7 +23,6 @@ import pytest
 
 from alphaapollo.learning.text_opt.budget import Budget, BudgetExceeded, Meter
 from alphaapollo.learning.text_opt.fitness import DataInst
-from alphaapollo.learning.text_opt.runtime import aime_score_fn
 
 pytest.importorskip("textgrad")
 
@@ -41,6 +40,17 @@ _IMPROVED = (
     "Solve the problem, then end your reply with the final integer answer as "
     "\\boxed{N}, N in [0, 999], with nothing after the box."
 )
+
+
+def aime_score_fn(inst: DataInst, completion: str) -> tuple[float, str]:
+    """Small gold-free AIME-style scorer used only by this adapter test."""
+
+    expected = f"\\boxed{{{inst['gold']}}}"
+    if expected in completion:
+        return 1.0, "CORRECT: the boxed answer matches the reference."
+    if "\\boxed{" in completion:
+        return 0.0, "WRONG: the boxed answer does not match the reference."
+    return 0.0, "FORMAT-INVALID: no boxed integer answer was found."
 
 
 class ScriptedTaskLLM:

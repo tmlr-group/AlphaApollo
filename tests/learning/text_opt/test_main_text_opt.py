@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Input normalization for the text-opt command-line entry point."""
+"""Input normalization and dispatch for the Learning text-opt API."""
 
 from __future__ import annotations
 

@@ -15,8 +15,7 @@
 
 """Learning-owned configuration and dispatch for text optimization.
 
-Runtime sampling, trajectory persistence, and dataset scoring are injected by
-the Learning-owned ``alphaapollo.learning.text_opt.runtime`` entry point while
+Callers inject task sampling, reflection, and scoring implementations while
 all three optimizers continue to use their official package APIs.
 """
 
@@ -129,8 +128,7 @@ def _optimizer(name: str):
             if exc.name != "textgrad":
                 raise
             raise ImportError(
-                "TextGrad optimizer requires the learning extra: "
-                "pip install -e '.[learning]'"
+                "TextGrad optimizer requires the learning extra: pip install -e '.[learning]'"
             ) from exc
         return optimize_text
     if name == "gepa":
