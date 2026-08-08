@@ -21,11 +21,11 @@ from alphaapollo.common.environment.sokoban.prompts import (
     SOKOBAN_TEMPLATE_NO_HIS,
     SOKOBAN_VISUAL_TEMPLATE,
 )
-from alphaapollo.learning.on_policy.rollout.temporary_environment_batch_adapter import (
+from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
     to_numpy,
 )
-from alphaapollo.learning.on_policy.rollout.temporary_environment_memory import SimpleMemory
+from alphaapollo.learning.temporary_environment.memory import SimpleMemory
 
 
 class TemporarySokobanEnvironmentManager(TemporaryEnvironmentManagerBase):

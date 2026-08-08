@@ -20,10 +20,10 @@ from alphaapollo.common.environment.webshop import (
     resolve_success_threshold,
     webshop_projection,
 )
-from alphaapollo.learning.on_policy.rollout.temporary_environment_managers.alfworld import (
+from alphaapollo.learning.temporary_environment.managers.alfworld import (
     TemporaryAlfWorldEnvironmentManager,
 )
-from alphaapollo.learning.on_policy.rollout.temporary_environment_managers.webshop import (
+from alphaapollo.learning.temporary_environment.managers.webshop import (
     TemporaryWebShopEnvironmentManager,
 )
 
@@ -706,7 +706,7 @@ def test_webshop_local_builder_rejects_validation_overlap(monkeypatch):
 
 
 def test_alfworld_make_envs_honors_zero_reward_scale(monkeypatch):
-    from alphaapollo.learning.on_policy.rollout.temporary_environment_registry import make_envs
+    from alphaapollo.learning.temporary_environment.registry import make_envs
 
     package = importlib.import_module("alphaapollo.common.environment.alfworld")
     calls = []
@@ -732,7 +732,7 @@ def test_alfworld_make_envs_honors_zero_reward_scale(monkeypatch):
     ],
 )
 def test_alfworld_make_envs_rejects_invalid_falsy_config(monkeypatch, key, value):
-    from alphaapollo.learning.on_policy.rollout.temporary_environment_registry import make_envs
+    from alphaapollo.learning.temporary_environment.registry import make_envs
 
     package = importlib.import_module("alphaapollo.common.environment.alfworld")
     monkeypatch.setattr(package, "build_alfworld_envs", lambda *args, **kwargs: object())
@@ -757,7 +757,7 @@ def test_make_envs_dispatches_new_registrations(
     builder_name,
     manager_type,
 ):
-    from alphaapollo.learning.on_policy.rollout.temporary_environment_registry import make_envs
+    from alphaapollo.learning.temporary_environment.registry import make_envs
 
     package = importlib.import_module(f"alphaapollo.common.environment.{package_name}")
     calls = []

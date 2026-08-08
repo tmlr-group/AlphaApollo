@@ -17,11 +17,11 @@ from alphaapollo.common.environment.alfworld.prompts import (
     ALFWORLD_TEMPLATE_NO_HIS,
 )
 from alphaapollo.common.environment.config_utils import boolean, value_or_default
-from alphaapollo.learning.on_policy.rollout.temporary_environment_batch_adapter import (
+from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
     to_numpy,
 )
-from alphaapollo.learning.on_policy.rollout.temporary_environment_memory import SimpleMemory
+from alphaapollo.learning.temporary_environment.memory import SimpleMemory
 
 
 class TemporaryAlfWorldEnvironmentManager(TemporaryEnvironmentManagerBase):

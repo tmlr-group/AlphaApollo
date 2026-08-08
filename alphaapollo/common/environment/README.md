@@ -61,7 +61,7 @@ single-episode wrappers and remain independently testable.
 
 Until #174 provides a task-agnostic concurrent rollout producer, the existing
 Learning collector still consumes vector managers. That code is isolated under
-`alphaapollo.learning.on_policy.rollout.temporary_environment_*` and marked with:
+`alphaapollo.learning.temporary_environment` and marked with:
 
 ```text
 TEMPORARY COMPATIBILITY

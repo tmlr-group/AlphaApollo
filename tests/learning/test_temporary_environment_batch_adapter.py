@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from alphaapollo.learning.on_policy.rollout.temporary_environment_batch_adapter import (
+from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentBatchAdapter,
 )
 

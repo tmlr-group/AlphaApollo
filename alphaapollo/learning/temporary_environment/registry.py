@@ -32,7 +32,7 @@ def make_envs(config):  # noqa: ANN001, ANN201
 
     if "search" in name:
         from alphaapollo.common.environment.search import build_search_envs, search_projection
-        from alphaapollo.learning.on_policy.rollout.temporary_environment_managers.search import (
+        from alphaapollo.learning.temporary_environment.managers.search import (
             TemporarySearchEnvironmentManager,
         )
 
@@ -58,7 +58,7 @@ def make_envs(config):  # noqa: ANN001, ANN201
 
     if "sokoban" in name:
         from alphaapollo.common.environment.sokoban import build_sokoban_envs, sokoban_projection
-        from alphaapollo.learning.on_policy.rollout.temporary_environment_managers.sokoban import (
+        from alphaapollo.learning.temporary_environment.managers.sokoban import (
             TemporarySokobanEnvironmentManager,
         )
 
@@ -117,7 +117,7 @@ def make_envs(config):  # noqa: ANN001, ANN201
 
     if "alfworld" in name:
         from alphaapollo.common.environment.alfworld import alfworld_projection, build_alfworld_envs
-        from alphaapollo.learning.on_policy.rollout.temporary_environment_managers.alfworld import (
+        from alphaapollo.learning.temporary_environment.managers.alfworld import (
             TemporaryAlfWorldEnvironmentManager,
         )
 
@@ -172,7 +172,7 @@ def make_envs(config):  # noqa: ANN001, ANN201
 
     if "webshop" in name:
         from alphaapollo.common.environment.webshop import build_webshop_envs, webshop_projection
-        from alphaapollo.learning.on_policy.rollout.temporary_environment_managers.webshop import (
+        from alphaapollo.learning.temporary_environment.managers.webshop import (
             TemporaryWebShopEnvironmentManager,
         )
 

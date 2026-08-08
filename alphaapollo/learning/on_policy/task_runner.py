@@ -125,7 +125,7 @@ class AlphaApolloTaskRunner(TaskRunner):
         from alphaapollo.learning.adapters import CORE_ROLLOUT_TENSOR_FIELDS
         from alphaapollo.learning.on_policy.registry import trainer_class_for
         from alphaapollo.learning.on_policy.rollout import TrajectoryCollector
-        from alphaapollo.learning.on_policy.rollout.temporary_environment_registry import make_envs
+        from alphaapollo.learning.temporary_environment.registry import make_envs
         from alphaapollo.schema import CapturePolicy, CapturePreset
 
         envs, val_envs = make_envs(config)

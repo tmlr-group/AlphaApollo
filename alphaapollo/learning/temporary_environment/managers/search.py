@@ -15,11 +15,11 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from alphaapollo.common.environment.search.prompts import SEARCH_TEMPLATE, SEARCH_TEMPLATE_NO_HIS
-from alphaapollo.learning.on_policy.rollout.temporary_environment_batch_adapter import (
+from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
     to_numpy,
 )
-from alphaapollo.learning.on_policy.rollout.temporary_environment_memory import SearchMemory
+from alphaapollo.learning.temporary_environment.memory import SearchMemory
 
 
 class TemporarySearchEnvironmentManager(TemporaryEnvironmentManagerBase):

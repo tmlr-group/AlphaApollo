@@ -31,14 +31,14 @@ from verl.utils.dataset.rl_dataset import collate_fn
 from verl.utils.model import compute_position_id_with_mask
 from verl.utils.ray_utils import get_event_loop
 
-from alphaapollo.learning.on_policy.rollout.temporary_environment_batch_adapter import (
-    TemporaryEnvironmentManagerBase,
-)
 from alphaapollo.learning.on_policy.rollout.utils import (
     filter_group_data,
     process_image,
     to_list_of_dict,
     torch_to_numpy,
+)
+from alphaapollo.learning.temporary_environment.batch_adapter import (
+    TemporaryEnvironmentManagerBase,
 )
 
 

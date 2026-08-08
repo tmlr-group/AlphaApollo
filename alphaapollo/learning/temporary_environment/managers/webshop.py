@@ -18,11 +18,11 @@ from alphaapollo.common.environment.webshop.prompts import (
     WEBSHOP_TEMPLATE,
     WEBSHOP_TEMPLATE_NO_HIS,
 )
-from alphaapollo.learning.on_policy.rollout.temporary_environment_batch_adapter import (
+from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
     to_numpy,
 )
-from alphaapollo.learning.on_policy.rollout.temporary_environment_memory import SimpleMemory
+from alphaapollo.learning.temporary_environment.memory import SimpleMemory
 
 
 class TemporaryWebShopEnvironmentManager(TemporaryEnvironmentManagerBase):

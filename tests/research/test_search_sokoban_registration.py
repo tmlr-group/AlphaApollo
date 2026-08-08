@@ -13,10 +13,10 @@ from alphaapollo.common.environment.search import SearchSession, search_projecti
 from alphaapollo.common.environment.search.envs import _exact_match
 from alphaapollo.common.environment.sokoban import sokoban_projection
 from alphaapollo.common.environment.sokoban.envs import SokobanWorker
-from alphaapollo.learning.on_policy.rollout.temporary_environment_managers.search import (
+from alphaapollo.learning.temporary_environment.managers.search import (
     TemporarySearchEnvironmentManager,
 )
-from alphaapollo.learning.on_policy.rollout.temporary_environment_managers.sokoban import (
+from alphaapollo.learning.temporary_environment.managers.sokoban import (
     TemporarySokobanEnvironmentManager,
 )
 
@@ -280,7 +280,7 @@ def test_search_manager_builds_history_prompt():
 
 
 def test_make_envs_dispatches_search_and_sokoban(monkeypatch):
-    from alphaapollo.learning.on_policy.rollout.temporary_environment_registry import make_envs
+    from alphaapollo.learning.temporary_environment.registry import make_envs
 
     cases = [
         ("search", "build_search_envs", TemporarySearchEnvironmentManager),
