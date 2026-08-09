@@ -28,17 +28,26 @@ from alphaapollo.common.generation.capture import (
     StoredInferenceCapture,
     UnsafeCaptureValue,
 )
+from alphaapollo.common.generation.fleet import (
+    ModelEndpoint,
+    ModelRegistry,
+    load_registry,
+)
 from alphaapollo.common.generation.protocol import GenerationBackend
+from alphaapollo.common.generation.routing import FleetBackend
 from alphaapollo.common.generation.types import (
     GenerationCandidate,
     GenerationRequest,
     GenerationResponse,
+    RequestContext,
     SamplingOptions,
+    ToolCallRequest,
 )
 
 __all__ = [
     "CaptureCompletenessError",
     "CaptureError",
+    "FleetBackend",
     "GenerationBackend",
     "GenerationCandidate",
     "GenerationError",
@@ -46,10 +55,15 @@ __all__ = [
     "GenerationResponse",
     "InferenceCaptureInput",
     "InferenceRecorder",
+    "ModelEndpoint",
+    "ModelRegistry",
     "OpenAICompatibleBackend",
+    "RequestContext",
     "RolloutAlignmentError",
     "RolloutExecutionError",
     "SamplingOptions",
     "StoredInferenceCapture",
+    "ToolCallRequest",
     "UnsafeCaptureValue",
+    "load_registry",
 ]

@@ -310,23 +310,28 @@ def test_vanilla_workflow_selects_lean4_and_surfaces_certification(tmp_path: Pat
     assert result.final_answer is None  # formal proof runs do not require a boxed AIME answer
     events = [json.loads(line) for line in (tmp_path / "traj.jsonl").read_text().splitlines()]
     understood = next(event for event in events if event["type"] == "ProblemUnderstood")
-    assert understood["payload"]["config_snapshot"]["solver"]["max_tokens"] == 256_000
+    assert understood["payload"]["config_snapshot"]["solver"]["max_tokens"] == 4096
     assert (
-        understood["payload"]["config_snapshot"]["verifier"]["lean4"]["solver_max_tokens"]
-        == 256_000
+        understood["payload"]["config_snapshot"]["verifier"]["lean4"]["solver_max_tokens"] is None
     )
     verifier_event = next(event for event in events if event["type"] == "VerifierPassed")
     assert verifier_event["payload"]["certified"] is True
     assert len(verifier_event["artifact_refs"]) == 2  # witness + report
 
 
-def test_lean4_workflow_sends_256k_solver_budget(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [(None, 4096), (256_000, 256_000)],
+)
+def test_lean4_workflow_only_overrides_explicit_solver_budget(
+    tmp_path: Path, override: int | None, expected: int
+) -> None:
     config = WorkflowConfig(
         solver=RoleConfig(backend="fake", max_tokens=4096),
         verifier=VerifierConfig(
             backend="fake",
             kind="lean4",
-            lean4=Lean4Config(command=("lean",)),
+            lean4=Lean4Config(command=("lean",), solver_max_tokens=override),
         ),
         tools=ToolConfig(solver=(), verifier=()),
         evaluation=EvaluationConfig(conditions=("no_tool",), k=1),
@@ -351,7 +356,7 @@ def test_lean4_workflow_sends_256k_solver_budget(tmp_path: Path) -> None:
     )
     store.close()
 
-    assert solver.requests[0].sampling.max_tokens == 256_000
+    assert solver.requests[0].sampling.max_tokens == expected
 
 
 def test_lean4_solver_prompt_requires_one_proof_only_fence_and_formal_revision(

@@ -84,6 +84,39 @@ def test_gateway_bridge_returns_parse_error_without_invocation() -> None:
     assert runtime.requests == []
 
 
+def test_gateway_bridge_rejects_an_ungranted_tool_before_opening_a_session() -> None:
+    runtime = _Runtime(ToolCallRecord(tool_id="bash"))
+    bridge = GatewayToolBridge(
+        ToolGateway(runtime=runtime),  # type: ignore[arg-type]
+        allowed_tool_ids={"read"},
+    )
+
+    result = bridge.dispatch(
+        {
+            "tool_calls": [
+                {
+                    "id": "call-ungranted",
+                    "type": "function",
+                    "function": {
+                        "name": "bash",
+                        "arguments": '{"command": "echo should-not-run"}',
+                    },
+                }
+            ]
+        },
+        ExecutionContext(session_id="ungranted"),
+    )
+
+    assert result.request is not None
+    assert result.error is not None
+    assert result.error.stage == "policy"
+    assert result.error.code == "tool_not_granted"
+    assert result.error.call_id == "call-ungranted"
+    assert result.attempted is False
+    assert runtime.open_contexts == []
+    assert runtime.requests == []
+
+
 def test_gateway_bridge_preserves_request_response_and_audit_record() -> None:
     record = ToolCallRecord(
         tool_id="python",

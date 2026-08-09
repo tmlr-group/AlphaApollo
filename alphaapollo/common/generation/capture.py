@@ -706,7 +706,21 @@ def _semantic_request(value: GenerationRequest | Mapping[str, Any] | None) -> di
                 "max_tokens": value.sampling.max_tokens,
                 "n": value.sampling.n,
             },
+            # The tool surface offered to the model is part of what produced the
+            # response, so an audit that omitted it could not explain a tool call.
+            "tools": [dict(tool) for tool in value.tools],
+            "tool_choice": value.tool_choice,
             "provider_options": dict(value.provider_options),
+            "context": (
+                None
+                if value.context is None
+                else {
+                    "capabilities": list(value.context.capabilities),
+                    "priority": value.context.priority,
+                    "routing_key": value.context.routing_key,
+                    "task_id": value.context.task_id,
+                }
+            ),
         }
     return dict(value)
 
@@ -723,6 +737,7 @@ def _semantic_response(
                     "content": candidate.content,
                     "reasoning_content": candidate.reasoning_content,
                     "finish_reason": candidate.finish_reason,
+                    "tool_calls": [call.to_openai_tool_call() for call in candidate.tool_calls],
                 }
                 for candidate in value.candidates
             ],

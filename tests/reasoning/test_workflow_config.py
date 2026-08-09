@@ -44,6 +44,7 @@ def test_parse_minimal_ok() -> None:
     assert config.tools.solver == ("python_code",)
     assert config.evaluation.k == 4
     assert config.verifier.kind == "llm_as_judge"
+    assert config.verifier.lean4.solver_max_tokens is None
 
 
 def test_parse_lean4_verifier_config() -> None:
@@ -185,6 +186,23 @@ def test_digest_is_stable_and_key_independent() -> None:
     assert config_digest(a) == config_digest(b)
     c = parse_config({**_MINIMAL, "max_rounds": 3})
     assert config_digest(a) != config_digest(c)
+
+
+def test_digest_ignores_dormant_lean_config_but_tracks_lean_selection() -> None:
+    llm = parse_config(_MINIMAL)
+    llm_with_dormant_lean = parse_config(
+        {
+            **_MINIMAL,
+            "verifier": {
+                "backend": "fake",
+                "lean4": {"image": "ignored:latest", "solver_max_tokens": 1234},
+            },
+        }
+    )
+    lean = parse_config({**_MINIMAL, "verifier": {"kind": "lean4"}})
+
+    assert config_digest(llm_with_dormant_lean) == config_digest(llm)
+    assert config_digest(lean) != config_digest(llm)
 
 
 def test_load_json_and_yaml_roundtrip(tmp_path: Path) -> None:

@@ -23,6 +23,7 @@ it drops the general DAG plan (a #154 non-goal) and keeps only the vanilla shape
 from alphaapollo.reasoning.workflows.build import build_vanilla_workflow
 from alphaapollo.reasoning.workflows.config import (
     CONFIG_VERSION,
+    EnsembleConfig,
     EvaluationConfig,
     Lean4Config,
     RoleConfig,
@@ -30,9 +31,15 @@ from alphaapollo.reasoning.workflows.config import (
     VerifierConfig,
     WorkflowConfig,
     WorkflowConfigError,
+    WorkflowSpec,
     config_digest,
     load_config,
     parse_config,
+)
+from alphaapollo.reasoning.workflows.ensemble import (
+    WorkflowOutcome,
+    majority_vote,
+    run_ensemble_workflow,
 )
 from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
 from alphaapollo.reasoning.workflows.result import WorkflowResult
@@ -40,6 +47,7 @@ from alphaapollo.reasoning.workflows.vanilla import VanillaWorkflow, parse_verdi
 
 __all__ = [
     "CONFIG_VERSION",
+    "EnsembleConfig",
     "EvaluationConfig",
     "FakeToolExecutor",
     "Lean4Config",
@@ -50,10 +58,14 @@ __all__ = [
     "VerifierConfig",
     "WorkflowConfig",
     "WorkflowConfigError",
+    "WorkflowOutcome",
     "WorkflowResult",
+    "WorkflowSpec",
     "build_vanilla_workflow",
     "config_digest",
     "load_config",
+    "majority_vote",
     "parse_config",
     "parse_verdict",
+    "run_ensemble_workflow",
 ]

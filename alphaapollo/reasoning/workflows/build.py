@@ -36,6 +36,7 @@ from alphaapollo.common.environment import (
 )
 from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
 from alphaapollo.common.execution.protocols import ExecutionContext, ToolExecutor
+from alphaapollo.common.execution.tools import get_tool_spec
 from alphaapollo.common.generation import OpenAICompatibleBackend
 from alphaapollo.common.generation.protocol import GenerationBackend
 from alphaapollo.common.trajectory import TrajectoryStore
@@ -142,15 +143,22 @@ def build_vanilla_workflow(
             f"condition {condition!r} not in config conditions {config.evaluation.conditions}"
         )
 
-    solver_has_tools = condition == "python_code" and "python_code" in config.tools.solver
+    # A role has tools when the tool condition is active and it was granted any
+    # internal tag-path or public structured-call tool. Lean4 itself never receives
+    # model tools, so verifier grants are effective only for the LLM judge.
+    solver_has_tools = condition == "python_code" and bool(config.tools.solver)
     verifier_has_tools = (
         config.verifier.kind == "llm_as_judge"
         and condition == "python_code"
-        and "python_code" in config.tools.verifier
+        and bool(config.tools.verifier)
     )
+    solver_schemas = _tool_schemas(config, "solver", solver_has_tools)
+    verifier_schemas = _tool_schemas(config, "verifier", verifier_has_tools)
+    solver_tool_ids = config.tools.runtime_tools("solver") if solver_has_tools else ()
+    verifier_tool_ids = config.tools.runtime_tools("verifier") if verifier_has_tools else ()
 
     solver_role = config.solver
-    if config.verifier.kind == "lean4":
+    if config.verifier.kind == "lean4" and config.verifier.lean4.solver_max_tokens is not None:
         solver_role = replace(
             config.solver,
             max_tokens=config.verifier.lean4.solver_max_tokens,
@@ -172,6 +180,8 @@ def build_vanilla_workflow(
         tool_bridge_factory=tool_bridge_factory,
         backend_is_fake=solver_role.backend == "fake",
         seed=seed,
+        tool_schemas=solver_schemas,
+        allowed_tool_ids=solver_tool_ids,
     )
     verifier_runtime: AgentRuntime | None = None
     configured_verifier: Lean4Verifier | None = None
@@ -193,6 +203,8 @@ def build_vanilla_workflow(
             tool_bridge_factory=tool_bridge_factory,
             backend_is_fake=config.verifier.backend == "fake",
             seed=seed,
+            tool_schemas=verifier_schemas,
+            allowed_tool_ids=verifier_tool_ids,
         )
     else:
         if verifier_backend is not None:
@@ -260,6 +272,28 @@ def build_vanilla_workflow(
         max_rounds=config.max_rounds,
         config_snapshot=snapshot,
         env_records_tools=env_records_tools,
+    )
+
+
+def _tool_schemas(
+    config: WorkflowConfig,
+    role: str,
+    has_tools: bool,
+) -> tuple[dict[str, object], ...]:
+    """Return the OpenAI schemas this role may see, in catalog order.
+
+    Empty unless the tool condition is active and the role was granted a public
+    tool. ``python_code`` is deliberately excluded: it is the internal v2 tag
+    path, is not model-visible, and advertising it as a function would give the
+    model two ways to ask for the same thing.
+
+    The schema list is the tool advertisement; the role prompt is left as #158
+    wrote it so the matched-condition wording stays comparable.
+    """
+    if not has_tools:
+        return ()
+    return tuple(
+        get_tool_spec(tool_id).to_openai_tool() for tool_id in config.tools.public_tools(role)
     )
 
 
@@ -389,6 +423,8 @@ def _runtime(
     tool_bridge_factory: ToolBridgeFactory | None,
     backend_is_fake: bool,
     seed: int | None,
+    tool_schemas: tuple[dict[str, object], ...] = (),
+    allowed_tool_ids: tuple[str, ...] = (),
 ) -> AgentRuntime:
     if not has_tools:
 
@@ -414,12 +450,21 @@ def _runtime(
 
         def env_factory(round_index: int = 0):
             context = ExecutionContext(session_id=session_id, actor=actor, timeout_s=timeout_s)
-            return PythonToolEnvironment(executor_factory(), context, max_tool_calls=max_tool_calls)
+            return PythonToolEnvironment(
+                executor_factory(),
+                context,
+                max_tool_calls=max_tool_calls,
+                allowed_tool_ids=allowed_tool_ids,
+            )
     else:
         # Real backend: the production Tool stack through an isolated sandbox.
         def env_factory(round_index: int = 0):
             gateway = ToolGateway(runtime=ExecutionRuntime())
-            bridge = GatewayToolBridge(gateway, max_tool_calls=max_tool_calls)
+            bridge = GatewayToolBridge(
+                gateway,
+                max_tool_calls=max_tool_calls,
+                allowed_tool_ids=allowed_tool_ids,
+            )
             return _production_env(
                 bridge,
                 store=store,
@@ -438,6 +483,7 @@ def _runtime(
         max_tokens=role.max_tokens,
         max_turns=role.max_turns if has_tools else 1,
         seed=seed,
+        tools=tool_schemas,
     )
 
 

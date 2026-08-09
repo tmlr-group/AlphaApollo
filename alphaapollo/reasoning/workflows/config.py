@@ -36,15 +36,22 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.tools import INTERNAL_PYTHON_TOOL_ID, PUBLIC_TOOL_IDS
+
 __all__ = [
     "CONFIG_VERSION",
+    "ENSEMBLE_COMBINES",
+    "EnsembleConfig",
     "EvaluationConfig",
     "Lean4Config",
     "RoleConfig",
     "ToolConfig",
     "VerifierConfig",
+    "WORKFLOW_MODES",
+    "WORKFLOW_PRESETS",
     "WorkflowConfig",
     "WorkflowConfigError",
+    "WorkflowSpec",
     "config_digest",
     "load_config",
     "parse_config",
@@ -56,6 +63,20 @@ _KINDS = frozenset({"vanilla"})
 _BACKENDS = frozenset({"fake", "openai_compatible"})
 _CONDITIONS = frozenset({"no_tool", "python_code"})
 _VERIFIER_KINDS = frozenset({"lean4", "llm_as_judge"})
+
+# Workflow modes (#160): the mode names WHO WROTE the workflow, not its shape.
+#   preset -- shipped with the code; pick one by name ("single" is the unchanged
+#             propose->verify->revise run, "ensemble" is N independent branches
+#             plus one combine step).
+#   custom -- the user writes the topology (an `agents:` list); a later slice.
+#   auto   -- the model proposes the topology and code validates/caps it; a
+#             later slice.
+# Only `preset` ships here, but the vocabulary is fixed now so a config written
+# today parses identically when the other two modes arrive.
+WORKFLOW_MODES = frozenset({"preset"})
+WORKFLOW_PRESETS = frozenset({"single", "ensemble"})
+ENSEMBLE_COMBINES = frozenset({"vote", "synthesis"})
+_MAX_ENSEMBLE_N = 32
 
 
 class WorkflowConfigError(ValueError):
@@ -103,9 +124,11 @@ class Lean4Config:
     workdir: str = "/workspace"
     timeout_s: float = 300.0
     proof_placeholder: str = "{{proof}}"
-    # Formal proofs can be much longer than boxed-answer completions. Keep a
-    # small amount of headroom inside Qwen3.5's 262,144-token context window.
-    solver_max_tokens: int = 256_000
+    # Formal proofs may need a larger budget than boxed-answer completions, but a
+    # universal 256k default can exceed a backend's context window once the prompt
+    # is included. Preserve solver.max_tokens unless the operator explicitly opts
+    # into a Lean-specific override.
+    solver_max_tokens: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.image, str) or not self.image.strip():
@@ -125,7 +148,7 @@ class Lean4Config:
             raise WorkflowConfigError("verifier.lean4.timeout_s must be a finite positive number")
         if not isinstance(self.proof_placeholder, str) or not self.proof_placeholder:
             raise WorkflowConfigError("verifier.lean4.proof_placeholder must be non-empty")
-        if (
+        if self.solver_max_tokens is not None and (
             isinstance(self.solver_max_tokens, bool)
             or not isinstance(self.solver_max_tokens, int)
             or self.solver_max_tokens < 1
@@ -158,8 +181,15 @@ class ToolConfig:
 
     ``max_tool_calls`` bounds one Environment episode. The active tool set for a
     run is chosen by the *condition* (``no_tool`` grants none, ``python_code``
-    grants ``python_code`` to whichever roles list it here), so both conditions
+    grants the listed tools to whichever roles list them), so both conditions
     read from the same config.
+
+    A grant names either ``python_code`` -- the internal v2 tag path -- or a
+    public tool from :data:`PUBLIC_TOOL_IDS`. A public grant is what makes the
+    role's schema reach the model as an OpenAI-compatible structured tool call
+    (#143 M3-Z); it never enables the tag path, and the tag path never sends a
+    schema. A role granted only ``python_code`` therefore behaves exactly as it
+    did before structured calls existed.
     """
 
     # Default grants python_code to both roles so a bare config's default
@@ -171,15 +201,31 @@ class ToolConfig:
     timeout_s: float = 30.0
 
     def __post_init__(self) -> None:
+        allowed = {"python_code", *PUBLIC_TOOL_IDS}
         for name in (*self.solver, *self.verifier):
-            if name != "python_code":
+            if name not in allowed:
                 raise WorkflowConfigError(
-                    f"unknown tool {name!r}; the two-day slice supports only 'python_code'"
+                    f"unknown tool {name!r}; expected one of {sorted(allowed)}"
                 )
         if self.max_tool_calls < 1:
             raise WorkflowConfigError("max_tool_calls must be at least one")
         if self.timeout_s <= 0:
             raise WorkflowConfigError("tools.timeout_s must be positive")
+
+    def public_tools(self, role: str) -> tuple[str, ...]:
+        """Return the public tool ids granted to ``role``, in catalog order."""
+        granted = set(self.solver if role == "solver" else self.verifier)
+        return tuple(tool_id for tool_id in PUBLIC_TOOL_IDS if tool_id in granted)
+
+    def runtime_tools(self, role: str) -> tuple[str, ...]:
+        """Return the canonical execution ids granted to ``role``.
+
+        ``python_code`` is a config-level compatibility name; ingress normalizes it
+        to the internal ``python`` tool id before authorization.
+        """
+        granted = self.solver if role == "solver" else self.verifier
+        internal = (INTERNAL_PYTHON_TOOL_ID,) if "python_code" in granted else ()
+        return internal + self.public_tools(role)
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +256,86 @@ class EvaluationConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class EnsembleConfig:
+    """The `ensemble` preset: N independent branches + one combine step.
+
+    ``angles`` optionally specializes each branch's *problem text* with a solving
+    angle; when set, the branch count is ``len(angles)`` and ``n`` is ignored
+    (and excluded from the digest). ``combine`` decides the final answer:
+    ``vote`` is the deterministic majority vote (no LLM judge), ``synthesis`` is
+    exactly one LLM step over the branch results.
+    """
+
+    n: int = 5
+    angles: tuple[str, ...] = ()
+    combine: str = "vote"
+
+    def __post_init__(self) -> None:
+        # Type-check before comparing: a float or bool passes the range test and then
+        # detonates at ``range(n)`` inside the runner -- i.e. after a batch has
+        # already started. Config time is the only honest place to fail.
+        if isinstance(self.n, bool) or not isinstance(self.n, int):
+            raise WorkflowConfigError(f"ensemble.n must be an int, got {type(self.n).__name__}")
+        if not 1 <= self.n <= _MAX_ENSEMBLE_N:
+            raise WorkflowConfigError(
+                f"ensemble.n must be between 1 and {_MAX_ENSEMBLE_N}, got {self.n}"
+            )
+        # angles decides the branch count when present, so a Mapping must not slip
+        # through and silently set it from the key count; a non-iterable must not
+        # escape as a raw TypeError past the caller's WorkflowConfigError guard.
+        if not isinstance(self.angles, (list, tuple)):
+            raise WorkflowConfigError(
+                "ensemble.angles must be a list of non-empty strings, got "
+                f"{type(self.angles).__name__}"
+            )
+        if not all(isinstance(angle, str) and angle.strip() for angle in self.angles):
+            raise WorkflowConfigError("ensemble.angles must contain only non-empty strings")
+        if len(self.angles) > _MAX_ENSEMBLE_N:
+            raise WorkflowConfigError(
+                f"ensemble.angles must not exceed {_MAX_ENSEMBLE_N} branches, "
+                f"got {len(self.angles)}"
+            )
+        if self.combine not in ENSEMBLE_COMBINES:
+            raise WorkflowConfigError(
+                f"unknown ensemble.combine {self.combine!r}; "
+                f"expected one of {sorted(ENSEMBLE_COMBINES)}"
+            )
+
+    def branch_count(self) -> int:
+        """Branch count decided by code before any model output exists."""
+        return len(self.angles) or self.n
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowSpec:
+    """Which workflow runs, named by WHO WROTE it.
+
+    ``mode: preset`` picks a shipped workflow by name: ``single`` (one
+    propose->verify->revise run -- the default, byte-identical to the pre-#160
+    behaviour) or ``ensemble`` (see :class:`EnsembleConfig`). The reserved modes
+    ``custom`` (user-written `agents:` topology) and ``auto`` (model-proposed,
+    code-capped topology) land in later slices; naming them here fixes the
+    vocabulary so today's configs never re-parse differently.
+    """
+
+    mode: str = "preset"
+    preset: str = "single"
+    ensemble: EnsembleConfig = field(default_factory=EnsembleConfig)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, str) or self.mode not in WORKFLOW_MODES:
+            raise WorkflowConfigError(
+                f"unknown workflow.mode {self.mode!r}; expected one of "
+                f"{sorted(WORKFLOW_MODES)} ('custom' and 'auto' arrive in later slices)"
+            )
+        if not isinstance(self.preset, str) or self.preset not in WORKFLOW_PRESETS:
+            raise WorkflowConfigError(
+                f"unknown workflow.preset {self.preset!r}; "
+                f"expected one of {sorted(WORKFLOW_PRESETS)}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
 class WorkflowConfig:
     """The whole two-day run described in one versioned object."""
 
@@ -217,6 +343,7 @@ class WorkflowConfig:
     kind: str = "vanilla"
     max_rounds: int = 2
     output_dir: str = "runs/vanilla"
+    workflow: WorkflowSpec = field(default_factory=WorkflowSpec)
     solver: RoleConfig = field(default_factory=RoleConfig)
     verifier: VerifierConfig = field(default_factory=VerifierConfig)
     tools: ToolConfig = field(default_factory=ToolConfig)
@@ -250,7 +377,7 @@ class WorkflowConfig:
             raise WorkflowConfigError(
                 "the 'python_code' condition grants no tools to any role; "
                 "Lean4 verifier tool grants are ineffective; "
-                "add python_code to tools.solver (or to tools.verifier when "
+                "add a tool to tools.solver (or to tools.verifier when "
                 "verifier.kind is 'llm_as_judge'), "
                 "or drop 'python_code' from evaluation.conditions"
             )
@@ -277,12 +404,14 @@ def parse_config(raw: Mapping[str, Any]) -> WorkflowConfig:
     """Build a validated ``WorkflowConfig`` from a plain mapping, fail-loud."""
 
     top = dict(raw)
+    workflow = _workflow(top.pop("workflow", {}))
     solver = _role(top.pop("solver", {}), "solver")
     verifier = _verifier(top.pop("verifier", {}))
     tools = _tools(top.pop("tools", {}))
     evaluation = _evaluation(top.pop("evaluation", {}))
     _reject_unknown(top, WorkflowConfig, where="config")
     return WorkflowConfig(
+        workflow=workflow,
         solver=solver,
         verifier=verifier,
         tools=tools,
@@ -296,6 +425,25 @@ def config_digest(config: WorkflowConfig) -> str:
 
     payload = json.dumps(_to_jsonable(config), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _workflow(raw: Any) -> WorkflowSpec:
+    data = _mapping(raw, "workflow")
+    if "ensemble" in data:
+        # An ensemble block under any other preset would silently never run; the
+        # config would look like a 5-branch vote while executing a single run.
+        if data.get("preset") != "ensemble":
+            raise WorkflowConfigError(
+                "workflow.ensemble is only used by preset 'ensemble', "
+                f"but preset is {data.get('preset', 'single')!r}"
+            )
+        ensemble = _mapping(data["ensemble"], "workflow.ensemble")
+        if "angles" in ensemble:
+            ensemble["angles"] = _as_tuple(ensemble["angles"])
+        _reject_unknown(ensemble, EnsembleConfig, where="workflow.ensemble")
+        data["ensemble"] = EnsembleConfig(**ensemble)
+    _reject_unknown(data, WorkflowSpec, where="workflow")
+    return WorkflowSpec(**data)
 
 
 def _role(raw: Any, where: str) -> RoleConfig:
@@ -364,6 +512,13 @@ def _reject_unknown(data: Mapping[str, Any], cls: type, *, where: str) -> None:
 
 def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
     data = asdict(config)
+    # ``llm_as_judge`` is the backward-compatible verifier default. Its kind tag
+    # and dormant Lean settings do not change behavior, so omit them to preserve
+    # the pre-Lean experiment identity and existing resume caches.
+    verifier = data["verifier"]
+    if verifier.get("kind") == "llm_as_judge":
+        verifier.pop("kind", None)
+        verifier.pop("lean4", None)
     # config_digest is the run's *experiment identity* and its resume key. It must
     # depend only on what changes the result, not on infra or scheduling knobs:
     #   - api_key / base_url: infra endpoints (a rotated key or a different vLLM port
@@ -376,6 +531,15 @@ def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
         data[role].pop("base_url", None)
     data["evaluation"].pop("concurrency", None)
     data["evaluation"].pop("limit", None)
+    # The workflow block enters the digest only when it changes the experiment. A
+    # default (preset:single) run must keep the exact pre-#160 digest so existing
+    # completed runs still resume; and since `angles` decides the branch count when
+    # present, `n` is then an irrelevant knob that must never invalidate a cache.
+    workflow = data.get("workflow", {})
+    if workflow.get("mode") == "preset" and workflow.get("preset") == "single":
+        data.pop("workflow", None)
+    elif workflow.get("ensemble", {}).get("angles"):
+        workflow["ensemble"].pop("n", None)
     return data
 
 

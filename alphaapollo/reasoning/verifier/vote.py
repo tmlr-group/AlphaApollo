@@ -150,7 +150,7 @@ class MajorityVerifier:
             if (
                 self._early_stop_after
                 and len(outcomes) >= self._early_stop_after
-                and len({item.verdict for item in outcomes}) == 1
+                and _leading_verdict_is_unbeatable(outcomes, self._n_runs)
             ):
                 break
         return aggregate_verifier_judgments(
@@ -161,6 +161,19 @@ class MajorityVerifier:
             verifier_id=self.verifier_id,
             verifier_errors=errors,
         )
+
+
+def _leading_verdict_is_unbeatable(
+    outcomes: list[VerifierRunOutcome], runs_configured: int
+) -> bool:
+    """Whether no allocation of the remaining votes can tie or beat the leader."""
+
+    counts = Counter(item.verdict for item in outcomes)
+    ranked = counts.most_common()
+    leader = ranked[0][1]
+    runner_up = ranked[1][1] if len(ranked) > 1 else 0
+    remaining = runs_configured - len(outcomes)
+    return leader > runner_up + remaining
 
 
 def aggregate_verifier_judgments(

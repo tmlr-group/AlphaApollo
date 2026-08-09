@@ -67,8 +67,9 @@ __all__ = [
 # Environment owner (Module 2) and this runtime agree without a second protocol.
 ENV_CONTRACT = (
     "AlphaApolloAgentRuntime drives Env as follows. init(system, prompt) starts one "
-    "episode and returns (observation, metadata); the runtime seeds its first model "
-    "turn from `prompt`. step(action_text) consumes the model's raw output for one "
+    "episode and returns (observation, metadata); a non-empty initial observation "
+    "becomes the first user turn, otherwise the runtime uses `prompt`. step(action) "
+    "consumes the model's text or structured output for one "
     "turn and returns EnvStepOutput. When the action contains a tool call, the Env "
     "parses it (ingress), executes it (ToolExecutor/sandbox), sets observations to the "
     "tool-response text, done=False, and records the canonical ToolRequest/ToolResponse "
@@ -137,7 +138,7 @@ class AgentTurn:
     """
 
     index: int
-    model_input: tuple[Mapping[str, str], ...]
+    model_input: tuple[Mapping[str, Any], ...]
     model_output: str
     tool: ToolExchange | None
     usage: TokenUsage

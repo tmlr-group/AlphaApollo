@@ -144,6 +144,24 @@ def test_candidate_verdict_injection_cannot_flip_deterministic_recompute() -> No
     assert report.results[0].witness is not None
 
 
+def test_recompute_mapping_string_false_fails_closed() -> None:
+    checker = PersistedDeterministicChecker(
+        lambda _candidate: {
+            "passed": "false",
+            "recompute_log": ["checker returned a non-boolean pass field"],
+            "trust_level": 2,
+            "false_positive_risk": 0.0,
+        },
+        store=MemoryWitnessStore(),
+        checker_id="test.strict-boolean",
+    )
+
+    report = DeterministicVerifier(checker).verify(submission())
+
+    assert report.verdict is Verdict.FAIL
+    assert report.is_solve is False
+
+
 def test_witness_recorder_rejects_wrong_producer() -> None:
     store = MemoryWitnessStore()
     recorder = WitnessRecorder(store, checker_id="test.recorder")

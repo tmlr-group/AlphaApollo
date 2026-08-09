@@ -268,7 +268,7 @@ def _coerce_check(value: object) -> DeterministicCheck:
         return DeterministicCheck(passed=value)
     if isinstance(value, Mapping):
         return DeterministicCheck(
-            passed=bool(value.get("passed", value.get("pass", False))),
+            passed=_mapping_passed(value),
             feedback=str(value.get("feedback", "")),
             witness=value.get("witness"),
             trust_level=int(value.get("trust_level", 0)),
@@ -288,6 +288,13 @@ def _coerce_check(value: object) -> DeterministicCheck:
             },
         )
     raise TypeError("check_fn must return DeterministicCheck, bool, or a mapping")
+
+
+def _mapping_passed(value: Mapping[str, object]) -> bool:
+    """Accept only an actual JSON/Python boolean and otherwise fail closed."""
+
+    raw = value.get("passed", value.get("pass", False))
+    return raw if isinstance(raw, bool) else False
 
 
 def _escape_prompt_data(payload: Mapping[str, object]) -> str:

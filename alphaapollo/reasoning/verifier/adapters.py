@@ -9,6 +9,7 @@ from alphaapollo.reasoning.protocols import Verifier
 from alphaapollo.reasoning.verifier.core import (
     DeterministicCheck,
     SingleAgentVerifier,
+    _mapping_passed,
     _usage_value,
 )
 from alphaapollo.reasoning.verifier.vote import (
@@ -121,7 +122,7 @@ def _coerce_recompute_result(value: object) -> RecomputeResult:
         if isinstance(log, str):
             log = (log,)
         return RecomputeResult(
-            passed=bool(value.get("passed", value.get("pass", False))),
+            passed=_mapping_passed(value),
             recompute_log=tuple(str(line) for line in log or ()),
             feedback=str(value.get("feedback", "")),
             trust_level=int(value.get("trust_level", 0)),

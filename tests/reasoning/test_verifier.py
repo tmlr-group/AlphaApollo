@@ -143,6 +143,21 @@ def test_majority_vote_caps_llm_trust_and_early_stops() -> None:
     assert report.details["early_stopped"] is True
 
 
+def test_majority_does_not_stop_before_remaining_votes_can_overturn_leader() -> None:
+    verdicts = iter([Verdict.PASS] * 3 + [Verdict.FAIL] * 4)
+    calls: list[int] = []
+
+    def run(_submission, _context, _cache, index):
+        calls.append(index)
+        return VerifierRunOutcome(verdict=next(verdicts))
+
+    report = MajorityVerifier(run, n_runs=7, early_stop_after=3).verify(submission())
+
+    assert calls == list(range(7))
+    assert report.verdict is Verdict.FAIL
+    assert report.details["early_stopped"] is False
+
+
 def test_majority_context_override_does_not_leak_between_calls() -> None:
     seen: list[object] = []
 
@@ -225,6 +240,20 @@ def test_implicit_deterministic_defaults_cannot_certify() -> None:
         assert report.trust_level == 0
         assert report.details["fp_risk"] == 1.0
         assert report.is_solve is False
+
+
+def test_deterministic_mapping_string_false_fails_closed() -> None:
+    report = DeterministicVerifier(
+        lambda _candidate: {
+            "passed": "false",
+            "trust_level": 2,
+            "false_positive_risk": 0.0,
+            "witness": ArtifactRef(id="witness-1", hash="a" * 64),
+        }
+    ).verify(submission())
+
+    assert report.verdict is Verdict.FAIL
+    assert report.is_solve is False
 
 
 def test_nonzero_false_positive_risk_cannot_certify() -> None:
