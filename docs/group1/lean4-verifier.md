@@ -18,13 +18,16 @@ verifier:
     workdir: /workspace
     timeout_s: 300
     proof_placeholder: "{{proof}}"
-    solver_max_tokens: 256000
+    # Optional: omit to preserve solver.max_tokens. Set only when the backend
+    # has enough context capacity for both the prompt and requested completion.
+    # solver_max_tokens: 16384
 ```
 
 The image, compiler command, working directory, timeout, placeholder, and formal
-solver output budget are operator-owned configuration. Lean4 mode defaults to a
-256,000-token completion budget so long formal proofs are not truncated at the
-boxed-answer default; `llm_as_judge` continues to use `solver.max_tokens` unchanged.
+solver output budget are operator-owned configuration. Lean4 mode preserves
+`solver.max_tokens` unless `verifier.lean4.solver_max_tokens` is explicitly set.
+An explicit override must leave room for the input prompt within the backend's
+context window. `llm_as_judge` also uses `solver.max_tokens` unchanged.
 Candidate text is base64-encoded before it enters a fixed shell command; the
 container runs without network or host mounts.
 
