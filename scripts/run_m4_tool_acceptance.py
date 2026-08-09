@@ -19,7 +19,7 @@ import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -567,14 +567,14 @@ def main(argv: list[str] | None = None) -> int:
     if not selected:
         parser.error("at least one case is required")
 
-    run_id = args.run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    run_id = args.run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     output = Path(args.output_dir) / run_id
     output.mkdir(parents=True, exist_ok=False)
     delegate = OpenAICompatibleBackend(base_url=args.base_url, api_key=args.api_key)
     manifest = {
         "issue": 143,
         "milestone": "M4.2",
-        "created_at": datetime.now(UTC).isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
         "git_commit": _git_commit(),
         "command": shlex.join(_redacted_argv([sys.executable, *sys.argv])),
         "model": args.model,
