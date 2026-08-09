@@ -183,6 +183,17 @@ def test_python_code_condition_rejects_lean4_only_verifier_tools() -> None:
         )
 
 
+def test_python_feedback_condition_rejects_public_tools_without_python() -> None:
+    with pytest.raises(WorkflowConfigError, match="grants no Python tool"):
+        parse_config(
+            {
+                **_MINIMAL,
+                "tools": {"solver": ["bash"], "verifier": []},
+                "evaluation": {"conditions": ["python_code_generic_feedback"]},
+            }
+        )
+
+
 def test_scalar_tool_grant_is_wrapped() -> None:
     # A single `--set tools.solver=python_code` arrives as a bare string; it must not
     # be iterated character by character.

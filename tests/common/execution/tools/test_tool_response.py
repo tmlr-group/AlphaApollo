@@ -159,6 +159,37 @@ def test_feedback_ablation_redacts_attempted_failure_details() -> None:
     assert "secret host path" not in json.dumps(missing)
 
 
+@pytest.mark.parametrize("feedback_mode", ["generic", "missing"])
+def test_python_feedback_ablation_does_not_redact_other_tool_failures(
+    feedback_mode: str,
+) -> None:
+    response = ToolResponse(
+        call_id="bash-call",
+        tool_id="bash",
+        stdout="partial output",
+        stderr="bash: command not found",
+        exit_code=127,
+    )
+
+    payload = tool_response_payload(response, feedback_mode=feedback_mode)  # type: ignore[arg-type]
+
+    assert payload == {
+        "ok": False,
+        "call_id": "bash-call",
+        "tool_id": "bash",
+        "stdout": "partial output",
+        "stderr": "bash: command not found",
+        "exit_code": 127,
+        "artifacts": [],
+        "status": "failed",
+        "error": {
+            "stage": "execute",
+            "code": "nonzero_exit",
+            "attempted": True,
+        },
+    }
+
+
 def test_payload_formatter_rejects_non_mapping_input() -> None:
     with pytest.raises(TypeError, match="must be a dict"):
         format_tool_response_payload([])  # type: ignore[arg-type]

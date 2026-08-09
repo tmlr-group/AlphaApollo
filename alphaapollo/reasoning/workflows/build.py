@@ -155,9 +155,7 @@ def build_vanilla_workflow(
     # for the LLM judge.
     solver_has_tools = tool_condition and bool(config.tools.solver)
     verifier_has_tools = (
-        config.verifier.kind == "llm_as_judge"
-        and tool_condition
-        and bool(config.tools.verifier)
+        config.verifier.kind == "llm_as_judge" and tool_condition and bool(config.tools.verifier)
     )
     solver_schemas = _tool_schemas(config, "solver", solver_has_tools)
     verifier_schemas = _tool_schemas(config, "verifier", verifier_has_tools)

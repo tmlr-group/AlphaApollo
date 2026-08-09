@@ -88,6 +88,7 @@ def feedback_mode_for_condition(condition: str) -> str:
         return "differentiated"
     raise WorkflowConfigError(f"unknown condition {condition!r}; expected {sorted(_CONDITIONS)}")
 
+
 _VERIFIER_KINDS = frozenset({"lean4", "llm_as_judge"})
 
 # Workflow modes (#160): the mode names WHO WROTE the workflow, not its shape.
@@ -392,18 +393,36 @@ class WorkflowConfig:
             )
         if self.max_rounds < 1:
             raise WorkflowConfigError("max_rounds must be at least one")
-        # Every Python-feedback arm must grant Python to at least one effective LLM
-        # role. Public tools alone would make the named Python ablation misleading.
-        active_feedback_conditions = FEEDBACK_CONDITIONS.intersection(self.evaluation.conditions)
-        solver_has_python = INTERNAL_PYTHON_TOOL_ID in self.tools.solver
+        # Preserve the existing generic tool-condition behavior: ``python_code``
+        # may activate public structured tools even when the compatibility tag is
+        # not granted, but it must still activate at least one effective role.
+        solver_has_tools = bool(self.tools.solver)
+        verifier_has_tools = self.verifier.kind == "llm_as_judge" and bool(self.tools.verifier)
+        if "python_code" in self.evaluation.conditions and not (
+            solver_has_tools or verifier_has_tools
+        ):
+            raise WorkflowConfigError(
+                "the 'python_code' condition grants no tools to any role; "
+                "Lean4 verifier tool grants are ineffective; "
+                "add a tool to tools.solver (or to tools.verifier when "
+                "verifier.kind is 'llm_as_judge'), "
+                "or drop 'python_code' from evaluation.conditions"
+            )
+
+        # The redacted #170 controls are specifically Python experiments. Public
+        # tools alone would make generic/missing feedback arms misleading.
+        redacted_feedback_conditions = {
+            "python_code_generic_feedback",
+            "python_code_missing_feedback",
+        }.intersection(self.evaluation.conditions)
+        solver_has_python = "python_code" in self.tools.solver
         verifier_has_python = (
-            self.verifier.kind == "llm_as_judge"
-            and INTERNAL_PYTHON_TOOL_ID in self.tools.verifier
+            self.verifier.kind == "llm_as_judge" and "python_code" in self.tools.verifier
         )
-        if active_feedback_conditions and not (solver_has_python or verifier_has_python):
+        if redacted_feedback_conditions and not (solver_has_python or verifier_has_python):
             raise WorkflowConfigError(
                 "the Python feedback condition set grants no Python tool to an effective role; "
-                f"active conditions: {sorted(active_feedback_conditions)}; "
+                f"active conditions: {sorted(redacted_feedback_conditions)}; "
                 "add 'python_code' to tools.solver (or to tools.verifier when "
                 "verifier.kind is 'llm_as_judge'), "
                 "or drop the Python feedback conditions from evaluation.conditions"

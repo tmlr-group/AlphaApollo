@@ -1,9 +1,11 @@
 # Python tool error feedback and code repair (Issue #170)
 
-This document records the v2 comparison, the v3 model-facing contract, and the
-evaluation plan for restoring the Python code-repair loop.
+This document records the v2 comparison, the standardized v3 model-facing
+contract, and the evaluation plan for issue #170. It does not claim that this
+change has already improved repair quality; that conclusion requires the matched
+real-model experiment described below.
 
-## V2 behavior reviewed
+## V2 and pre-change V3 behavior reviewed
 
 AlphaApollo v2's `execute_python_code()` returns `stdout`, `stderr`,
 `returncode`, and `run_status` (`Finished`, `Timeout`, or `Error`). The tool
@@ -14,12 +16,20 @@ second attempt.
 
 The v2 implementation also has known ambiguities: timeout uses `returncode=-1`,
 syntax errors can be classified as forbidden imports, and the outer exception
-path does not preserve the full result schema. V3 therefore adopts the behavior
-of model-visible differentiated feedback without copying those ambiguities.
+path does not preserve the full result schema.
+
+Before this change, v3 already forwarded a canonical Python `ToolResponse` with
+raw `stdout`, `stderr`, and `exit_code`, and a failed result could already be sent
+back to the model for another turn. The gap was narrower: production and offline
+formatting did not expose one stable model-facing failure classification, there
+were no matched generic/missing feedback controls, and reports could not
+distinguish a successful next tool attempt from abandoning the tool and later
+answering correctly. This change standardizes those pieces; it does not describe
+the previous v3 behavior as a wholly missing repair loop.
 
 ## V3 contract
 
-The default `differentiated` feedback payload contains:
+The shared production-default `differentiated` payload contains:
 
 ```json
 {
@@ -48,12 +58,21 @@ The stable attempted-failure codes are:
 | `parse` / `policy` / `acquire` | existing typed code | The call was rejected before execution |
 
 The observation is non-terminal. The runtime sends it to the next model turn,
-while the audit metadata retains the complete canonical response. Host exception
-details are sanitized by the existing Environment capture boundary.
+while the audit metadata retains the complete canonical response. Production and
+offline Python Environments use the same serializer, and host exception details
+remain sanitized by the existing Environment capture boundary.
+
+The `generic` and `missing` modes are experimental Python-only projections of
+that canonical result. They never relabel or redact Bash, read, or another public
+tool's failure; those tools retain the production `differentiated` payload in all
+three Python feedback arms. Configuration also rejects a Python feedback arm
+with `generic` or `missing` redaction unless an effective solver or LLM-verifier
+role is actually granted the internal `python_code` tool.
 
 ## Retry policy
 
-`tools.max_tool_calls` is the per-episode Python attempt budget. It counts valid
+`tools.max_tool_calls` is the per-role, per-episode tool-attempt budget. In the
+Python-only experiment it is therefore the Python attempt budget. It counts valid
 and malformed tool calls, but not an over-budget refusal. A failed call does not
 automatically execute the same code again: the model must revise the code in the
 next turn. This keeps backend retry behavior separate from model repair behavior.
@@ -64,9 +83,10 @@ The same tool, prompt, timeout, and attempt budget can be run under three
 feedback conditions:
 
 - `python_code`: differentiated feedback (production default)
-- `python_code_generic_feedback`: a generic failure message with details redacted
+- `python_code_generic_feedback`: Python failure details are redacted and replaced
+  by the fixed message `Python execution failed`
 - `python_code_missing_feedback`: the failure identity is retained but actionable
-  details are withheld
+  Python failure details are withheld
 
 `no_tool` is not a feedback ablation: it removes the tool and is therefore a
 separate capability baseline. For the feedback experiment, use identical model,
@@ -83,8 +103,9 @@ must be configured separately and is not silently simulated by the runtime.
 
 1. **V2/V3 review:** documented above and linked to the v2 tool, wrapper, and
    Environment path.
-2. **Model-visible failures:** implemented by the shared tool-response payload
-   and used by both production and offline Python Environments.
+2. **Failure-feedback definition:** existing raw model-visible fields are
+   standardized with `status`, `stage`, `code`, and `attempted` by a shared
+   serializer used by production and offline Python Environments.
 3. **Usefulness evaluation:** the three feedback arms are now expressible by
    configuration; a real model run is required before claiming a measured gain.
 4. **Scope and tests:** taxonomy, budget semantics, sanitization boundary, unit
