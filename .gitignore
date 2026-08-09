@@ -31,7 +31,6 @@ ENV/
 # Local agent/planning state
 .claude/
 .planning/
-AGENTS.md
 CLAUDE.md
 
 # Runtime output
