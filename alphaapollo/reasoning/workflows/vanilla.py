@@ -14,16 +14,15 @@
 
 """VanillaWorkflow: Problem -> Solver -> Verifier -> Revise -> Final Result.
 
-This is the two-day vertical slice (#154 §3). It composes two ``AgentRuntime``
-roles -- a Solver and a Verifier -- and a shared ``TrajectoryStore``, and drives
-the minimal control flow:
+This is the two-day vertical slice (#154 §3). It composes a Solver runtime, a
+pluggable Verifier (the existing LLM-as-judge runtime or a deterministic verifier),
+and a shared ``TrajectoryStore``, then drives the minimal control flow:
 
     propose -> verify -> (on FAIL: revise once) -> final
 
-Termination differs from the certifying ``SingleBranchLoop`` on purpose. An LLM
-Verifier is **non-certifying** (issue §3), so ``is_solve`` never trips and there is
-no FP=0 gate here. Instead the workflow returns immediately on a verifier PASS and
-sends structured feedback back for one revision on FAIL, bounded by ``max_rounds``.
+An LLM Verifier is non-certifying and only controls revise/stop. A deterministic
+Verifier may additionally return a witnessed ``is_solve`` report; the workflow
+persists and resolves that witness before exposing the certification bit.
 
 Invariants it preserves:
 
@@ -49,6 +48,7 @@ from typing import Any
 
 from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.answers import extract_boxed_answer, extract_final_answer
+from alphaapollo.reasoning.protocols import Verifier, repair_feedback
 from alphaapollo.reasoning.runtimes.agent_runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.workflows.result import WorkflowResult
 from alphaapollo.schema import (
@@ -74,6 +74,11 @@ _NO_ANSWER_FEEDBACK = (
     "No extractable final answer was found. State your final result on its own "
     "line as \\boxed{<integer>}."
 )
+_LEAN4_REVISE_REQUEST = (
+    "Return a corrected Lean4 proof term only. Follow the system message's exact output "
+    "contract: one labelled Lean4 code fence and no theorem statement, imports, "
+    "explanation, or other text."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,13 +94,15 @@ class VanillaWorkflow:
         self,
         *,
         solver_runtime: AgentRuntime,
-        verifier_runtime: AgentRuntime,
+        verifier_runtime: AgentRuntime | None = None,
+        verifier: Verifier | None = None,
         trajectory: TrajectoryStore,
         session_id: str,
         condition: str,
         config_digest: str,
         solver_system: str,
-        verifier_system: str,
+        verifier_system: str | None = None,
+        verifier_kind: str = "llm_as_judge",
         branch_id: str = "main",
         max_rounds: int = 2,
         config_snapshot: Mapping[str, Any] | None = None,
@@ -105,14 +112,20 @@ class VanillaWorkflow:
             raise ValueError("max_rounds must be at least one")
         if not session_id.strip() or not branch_id.strip():
             raise ValueError("session_id and branch_id must be non-empty")
+        if (verifier_runtime is None) == (verifier is None):
+            raise ValueError("provide exactly one of verifier_runtime or verifier")
+        if verifier_runtime is not None and not (verifier_system or "").strip():
+            raise ValueError("LLM verifier_runtime requires verifier_system")
         self._solver = solver_runtime
-        self._verifier = verifier_runtime
+        self._verifier_runtime = verifier_runtime
+        self._verifier = verifier
         self._store = trajectory
         self._session_id = session_id
         self._condition = condition
         self._config_digest = config_digest
         self._solver_system = solver_system
         self._verifier_system = verifier_system
+        self._verifier_kind = verifier_kind
         self._branch_id = branch_id
         self._max_rounds = max_rounds
         # A redacted, full config snapshot (prompts, decoding, tools, seeds, ...) for
@@ -139,11 +152,12 @@ class VanillaWorkflow:
         )
 
         solver_results: list[AgentResult] = []
-        verifier_results: list[AgentResult] = []
+        verifier_agent_results: list[AgentResult] = []
         solution = ""
         final_answer: str | None = None
         verdict = _Verdict(Verdict.FAIL, ())
         termination = "max_rounds"
+        certified = False
         parent_id: str | None = None
 
         for round_index in range(self._max_rounds):
@@ -179,17 +193,29 @@ class VanillaWorkflow:
             if not self._env_records_tools:
                 self._emit_tool_events("solver", solver_result, round_index)
 
-            verifier_result = self._verifier.run(self._verify_task(problem, solution, round_index))
-            verifier_results.append(verifier_result)
-            verdict = parse_verdict(verifier_result.final_text)
+            report, verifier_result, verdict = self._verify_candidate(
+                candidate, problem, solution, round_index
+            )
+            if verifier_result is not None:
+                verifier_agent_results.append(verifier_result)
             # Strictness: a PASS on a solution with no extractable final answer
             # would terminate the run "solved" yet leave it unscoreable. Downgrade
             # to FAIL so the solver gets a revision round to actually box an answer;
             # the recorded verdict reflects this effective decision. ``not
             # final_answer`` also catches an empty ``\boxed{}`` (extracts to "").
-            if verdict.verdict is Verdict.PASS and not final_answer:
+            if (
+                self._verifier_kind == "llm_as_judge"
+                and verdict.verdict is Verdict.PASS
+                and not final_answer
+            ):
                 verdict = _Verdict(Verdict.FAIL, (*verdict.feedback, _NO_ANSWER_FEEDBACK))
-            report = self._report(verdict)
+                report = self._report(verdict)
+            report = report.model_copy(deep=True)
+            self._validate_report(report)
+            report_artifacts = _report_artifacts(report)
+            for ref in report_artifacts:
+                self._store.get_blob(ref)
+            certified = report.is_solve
             report_ref = self._store.put_blob(
                 report.model_dump_json().encode("utf-8"),
                 type_="application/vnd.alphaapollo.verification-report+json",
@@ -208,13 +234,15 @@ class VanillaWorkflow:
                     "verdict": verdict.verdict.value,
                     "feedback": list(verdict.feedback),
                     "report_ref": report_ref.model_dump(mode="json"),
-                    "tool_calls": verifier_result.tool_calls,
+                    "tool_calls": verifier_result.tool_calls if verifier_result else 0,
+                    "certified": certified,
                 },
-                artifacts=[report_ref],
+                artifacts=[*report_artifacts, report_ref],
             )
-            self._emit_model_turns("verifier", verifier_result, round_index)
-            if not self._env_records_tools:
-                self._emit_tool_events("verifier", verifier_result, round_index)
+            if verifier_result is not None:
+                self._emit_model_turns("verifier", verifier_result, round_index)
+                if not self._env_records_tools:
+                    self._emit_tool_events("verifier", verifier_result, round_index)
 
             if verdict.verdict is Verdict.PASS:
                 termination = "verifier_pass"
@@ -227,7 +255,8 @@ class VanillaWorkflow:
             verdict=verdict,
             termination=termination,
             solver_results=solver_results,
-            verifier_results=verifier_results,
+            verifier_results=verifier_agent_results,
+            certified=certified,
         )
         self._emit(
             TrajectoryEventType.SOLUTION_PACKAGED,
@@ -235,10 +264,15 @@ class VanillaWorkflow:
                 "final_answer": result.final_answer,
                 "verdict": result.verdict,
                 "verifier_passed": result.verifier_passed,
+                "certified": result.certified,
                 "rounds": result.rounds,
                 "termination_reason": result.termination_reason,
                 "usage": result.usage.total_tokens,
-                "note": "non-certifying: LLM verifier, no FP=0 certification",
+                "note": (
+                    "certifying: deterministic verifier witness resolved"
+                    if result.certified
+                    else "non-certifying or verifier did not certify"
+                ),
             },
         )
         return result
@@ -252,6 +286,7 @@ class VanillaWorkflow:
         termination: str,
         solver_results: list[AgentResult],
         verifier_results: list[AgentResult],
+        certified: bool,
     ) -> WorkflowResult:
         usage = sum((r.usage for r in (*solver_results, *verifier_results)), _zero_usage())
         return WorkflowResult(
@@ -261,6 +296,7 @@ class VanillaWorkflow:
             final_solution=solution,
             verdict=verdict.verdict.value,
             verifier_passed=verdict.verdict is Verdict.PASS,
+            certified=certified,
             rounds=len(solver_results),
             termination_reason=termination,
             usage=usage,
@@ -273,6 +309,42 @@ class VanillaWorkflow:
             trajectory_location=str(self._store.trajectory_ref().location),
             config_digest=self._config_digest,
         )
+
+    def _verify_candidate(
+        self,
+        candidate: CandidateSubmission,
+        problem: ProblemView,
+        solution: str,
+        round_index: int,
+    ) -> tuple[VerificationReport, AgentResult | None, _Verdict]:
+        if self._verifier is not None:
+            report = self._verifier.verify(candidate.model_copy(deep=True))
+            if not isinstance(report, VerificationReport):
+                raise TypeError("Verifier must return VerificationReport")
+            verdict = _Verdict(report.verdict, repair_feedback(report))
+            return report, None, verdict
+
+        assert self._verifier_runtime is not None
+        verifier_result = self._verifier_runtime.run(
+            self._verify_task(problem, solution, round_index)
+        )
+        verdict = parse_verdict(verifier_result.final_text)
+        return self._report(verdict), verifier_result, verdict
+
+    @staticmethod
+    def _validate_report(report: VerificationReport) -> None:
+        if not report.is_solve:
+            return
+        certifying = [
+            result
+            for result in report.results
+            if result.verdict is Verdict.PASS
+            and result.trust_level >= 2
+            and result.witness is not None
+            and result.false_positive_risk == 0.0
+        ]
+        if report.verdict is not Verdict.PASS or report.trust_level < 2 or not certifying:
+            raise ValueError("certifying verifier report does not satisfy the FP=0 gate")
 
     def _candidate(
         self,
@@ -404,11 +476,16 @@ class VanillaWorkflow:
         self, problem: ProblemView, solution: str, feedback: Iterable[str], round_index: int
     ) -> AgentTask:
         gaps = "\n".join(f"- {item}" for item in feedback) or "- (no specific feedback given)"
+        request = (
+            _LEAN4_REVISE_REQUEST
+            if self._verifier_kind == "lean4"
+            else "Produce a corrected solution with the final answer in \\boxed{...}."
+        )
         prompt = (
             f"{_problem_text(problem)}\n\n"
             f"Your previous solution was:\n{solution}\n\n"
             f"A verifier rejected it. Issues to fix:\n{gaps}\n\n"
-            "Produce a corrected solution with the final answer in \\boxed{...}."
+            f"{request}"
         )
         return AgentTask(
             system=self._solver_system,
@@ -422,6 +499,7 @@ class VanillaWorkflow:
             f"Candidate solution to check:\n{solution}\n\n"
             "Decide whether the final answer is correct and the reasoning is sound."
         )
+        assert self._verifier_system is not None
         return AgentTask(
             system=self._verifier_system,
             prompt=prompt,
@@ -480,6 +558,19 @@ def _zero_usage():
     from alphaapollo.reasoning.runtimes.agent_runtime import TokenUsage
 
     return TokenUsage()
+
+
+def _report_artifacts(report: VerificationReport) -> list:
+    refs = [result.witness for result in report.results if result.witness is not None]
+    refs.extend(failure.evidence for failure in report.failures if failure.evidence is not None)
+    seen: set[tuple[str, str | None]] = set()
+    unique = []
+    for ref in refs:
+        key = (ref.id, ref.hash)
+        if key not in seen:
+            seen.add(key)
+            unique.append(ref)
+    return unique
 
 
 def parse_verdict(text: str) -> _Verdict:

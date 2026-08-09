@@ -25,6 +25,7 @@ otherwise it gets a minimal text Environment.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 from alphaapollo.common.environment import (
     AgentEnvironment,
@@ -42,6 +43,13 @@ from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.runtimes.agent_runtime import AgentRuntime
 from alphaapollo.reasoning.runtimes.alphaapollo_runtime import AlphaApolloAgentRuntime
 from alphaapollo.reasoning.runtimes.environments import PythonToolEnvironment, TextEnvironment
+from alphaapollo.reasoning.verifier.lean4 import (
+    Lean4Runner,
+    Lean4SourceBuilder,
+    Lean4Verifier,
+    SandboxLean4Runner,
+    TemplateLean4SourceBuilder,
+)
 from alphaapollo.reasoning.workflows.config import (
     RoleConfig,
     WorkflowConfig,
@@ -75,6 +83,16 @@ _SOLVER_TOOL_SUFFIX = (
     "result returns as <tool_response>...</tool_response> and you then continue before "
     "giving the boxed answer."
 )
+_LEAN4_SOLVER_BASE = (
+    "You are completing a trusted Lean 4 theorem template. The theorem statement is "
+    "fixed by the verifier; only fill the configured proof placeholder. Return exactly "
+    "one labelled Lean4 code block containing only the proof term, in this form:\n"
+    "```lean4\nby\n  aesop\n```\n"
+    "The example shows the required output format only; solve the supplied theorem. "
+    "Do not include analysis, explanation, imports, declarations, the theorem statement, "
+    "text outside the fence, or additional code fences. Do not use sorry, admit, axioms, "
+    "opaque declarations, unsafe escapes, or warning-setting overrides."
+)
 _VERIFIER_BASE = (
     "You are a rigorous verifier. Check whether the candidate solution's final answer "
     "is correct and its reasoning is sound. Do not solve from scratch unless needed to "
@@ -104,6 +122,8 @@ def build_vanilla_workflow(
     seed: int | None = None,
     solver_backend: GenerationBackend | None = None,
     verifier_backend: GenerationBackend | None = None,
+    lean4_runner: Lean4Runner | None = None,
+    lean4_source_builder: Lean4SourceBuilder | None = None,
     tool_executor_factory: ToolExecutorFactory | None = None,
     tool_bridge_factory: ToolBridgeFactory | None = None,
     branch_id: str = "main",
@@ -129,22 +149,33 @@ def build_vanilla_workflow(
     feedback_mode = feedback_mode_for_condition(condition)
     tool_condition = condition != "no_tool"
 
-    # A role has tools when the tool condition is active and it was granted any
-    # tool: the internal ``python_code`` tag path, a public tool the model calls
-    # as a structured tool_call, or both.
+    # A role has tools when a tool condition is active and it was granted either
+    # the internal ``python_code`` tag path, a public structured-call tool, or both.
+    # Lean4 itself never receives model tools, so verifier grants are effective only
+    # for the LLM judge.
     solver_has_tools = tool_condition and bool(config.tools.solver)
-    verifier_has_tools = tool_condition and bool(config.tools.verifier)
+    verifier_has_tools = (
+        config.verifier.kind == "llm_as_judge"
+        and tool_condition
+        and bool(config.tools.verifier)
+    )
     solver_schemas = _tool_schemas(config, "solver", solver_has_tools)
     verifier_schemas = _tool_schemas(config, "verifier", verifier_has_tools)
     solver_tool_ids = config.tools.runtime_tools("solver") if solver_has_tools else ()
     verifier_tool_ids = config.tools.runtime_tools("verifier") if verifier_has_tools else ()
 
-    solver_backend = solver_backend or _backend_for(config.solver, _DEFAULT_FAKE_SOLVER)
-    verifier_backend = verifier_backend or _backend_for(config.verifier, _DEFAULT_FAKE_VERIFIER)
+    solver_role = config.solver
+    if config.verifier.kind == "lean4" and config.verifier.lean4.solver_max_tokens is not None:
+        solver_role = replace(
+            config.solver,
+            max_tokens=config.verifier.lean4.solver_max_tokens,
+        )
+
+    solver_backend = solver_backend or _backend_for(solver_role, _DEFAULT_FAKE_SOLVER)
 
     solver_runtime = _runtime(
         solver_backend,
-        config.solver,
+        solver_role,
         session_id=session_id,
         actor="solver",
         branch_id=branch_id,
@@ -154,58 +185,99 @@ def build_vanilla_workflow(
         timeout_s=config.tools.timeout_s,
         tool_executor_factory=tool_executor_factory,
         tool_bridge_factory=tool_bridge_factory,
-        backend_is_fake=config.solver.backend == "fake",
+        backend_is_fake=solver_role.backend == "fake",
         seed=seed,
         tool_schemas=solver_schemas,
         allowed_tool_ids=solver_tool_ids,
         feedback_mode=feedback_mode,
     )
-    verifier_runtime = _runtime(
-        verifier_backend,
-        config.verifier,
-        session_id=session_id,
-        actor="verifier",
-        branch_id=branch_id,
-        store=store,
-        has_tools=verifier_has_tools,
-        max_tool_calls=config.tools.max_tool_calls,
-        timeout_s=config.tools.timeout_s,
-        tool_executor_factory=tool_executor_factory,
-        tool_bridge_factory=tool_bridge_factory,
-        backend_is_fake=config.verifier.backend == "fake",
-        seed=seed,
-        tool_schemas=verifier_schemas,
-        allowed_tool_ids=verifier_tool_ids,
-        feedback_mode=feedback_mode,
-    )
+    verifier_runtime: AgentRuntime | None = None
+    configured_verifier: Lean4Verifier | None = None
+    if config.verifier.kind == "llm_as_judge":
+        if lean4_runner is not None or lean4_source_builder is not None:
+            raise ValueError("Lean4 injections require verifier.kind='lean4'")
+        verifier_backend = verifier_backend or _backend_for(config.verifier, _DEFAULT_FAKE_VERIFIER)
+        verifier_runtime = _runtime(
+            verifier_backend,
+            config.verifier,
+            session_id=session_id,
+            actor="verifier",
+            branch_id=branch_id,
+            store=store,
+            has_tools=verifier_has_tools,
+            max_tool_calls=config.tools.max_tool_calls,
+            timeout_s=config.tools.timeout_s,
+            tool_executor_factory=tool_executor_factory,
+            tool_bridge_factory=tool_bridge_factory,
+            backend_is_fake=config.verifier.backend == "fake",
+            seed=seed,
+            tool_schemas=verifier_schemas,
+            allowed_tool_ids=verifier_tool_ids,
+            feedback_mode=feedback_mode,
+        )
+    else:
+        if verifier_backend is not None:
+            raise ValueError("verifier_backend is only valid for llm_as_judge")
+        lean4 = config.verifier.lean4
+        runner = lean4_runner or SandboxLean4Runner(
+            image=lean4.image,
+            command=lean4.command,
+            workdir=lean4.workdir,
+            timeout_s=lean4.timeout_s,
+        )
+        source_builder = lean4_source_builder or TemplateLean4SourceBuilder(
+            placeholder=lean4.proof_placeholder
+        )
+        configured_verifier = Lean4Verifier(
+            runner,
+            store=store,
+            source_builder=source_builder,
+        )
 
+    solver_base = _SOLVER_BASE
+    if config.verifier.kind == "lean4":
+        solver_base = (
+            f"{_LEAN4_SOLVER_BASE} The placeholder is {config.verifier.lean4.proof_placeholder!r}."
+        )
     solver_system = config.solver.system_prompt or (
-        _SOLVER_TOOL if solver_has_tools else _SOLVER_NOTOOL
+        solver_base + _SOLVER_TOOL_SUFFIX if solver_has_tools else solver_base
     )
-    verifier_system = config.verifier.system_prompt or (
-        _VERIFIER_TOOL if verifier_has_tools else _VERIFIER_NOTOOL
-    )
+    verifier_system = None
+    if config.verifier.kind == "llm_as_judge":
+        verifier_system = config.verifier.system_prompt or (
+            _VERIFIER_TOOL if verifier_has_tools else _VERIFIER_NOTOOL
+        )
     # The production Environment writes tool events to the store via its sink; the
     # offline reference Environments do not. Tell the workflow which, so exactly one
     # layer emits each tool round-trip (no duplicate TOOL_CALLED).
     env_records_tools = _uses_store_sink(
         solver_has_tools, config.solver.backend == "fake", tool_bridge_factory
-    ) or _uses_store_sink(
-        verifier_has_tools, config.verifier.backend == "fake", tool_bridge_factory
+    ) or (
+        config.verifier.kind == "llm_as_judge"
+        and _uses_store_sink(
+            verifier_has_tools, config.verifier.backend == "fake", tool_bridge_factory
+        )
     )
     snapshot = _config_snapshot(
-        config, condition, solver_system, verifier_system, feedback_mode=feedback_mode
+        config,
+        condition,
+        solver_system,
+        verifier_system,
+        solver_role=solver_role,
+        feedback_mode=feedback_mode,
     )
 
     return VanillaWorkflow(
         solver_runtime=solver_runtime,
         verifier_runtime=verifier_runtime,
+        verifier=configured_verifier,
         trajectory=store,
         session_id=session_id,
         condition=condition,
         config_digest=config_digest(config),
         solver_system=solver_system,
         verifier_system=verifier_system,
+        verifier_kind=config.verifier.kind,
         branch_id=branch_id,
         max_rounds=config.max_rounds,
         config_snapshot=snapshot,
@@ -258,8 +330,9 @@ def _config_snapshot(
     config: WorkflowConfig,
     condition: str,
     solver_system: str,
-    verifier_system: str,
+    verifier_system: str | None,
     *,
+    solver_role: RoleConfig,
     feedback_mode: str,
 ) -> dict:
     """A redacted, full config snapshot for the trajectory (#158): resolved prompts,
@@ -275,13 +348,34 @@ def _config_snapshot(
             "system_prompt": system,
         }
 
+    verifier_snapshot: dict[str, object]
+    if config.verifier.kind == "llm_as_judge":
+        assert verifier_system is not None
+        verifier_snapshot = {
+            "kind": config.verifier.kind,
+            **role(config.verifier, verifier_system),
+        }
+    else:
+        lean4 = config.verifier.lean4
+        verifier_snapshot = {
+            "kind": config.verifier.kind,
+            "lean4": {
+                "image": lean4.image,
+                "command": list(lean4.command),
+                "workdir": lean4.workdir,
+                "timeout_s": lean4.timeout_s,
+                "proof_placeholder": lean4.proof_placeholder,
+                "solver_max_tokens": lean4.solver_max_tokens,
+            },
+        }
+
     return {
         "kind": config.kind,
         "condition": condition,
         "feedback_mode": feedback_mode,
         "max_rounds": config.max_rounds,
-        "solver": role(config.solver, solver_system),
-        "verifier": role(config.verifier, verifier_system),
+        "solver": role(solver_role, solver_system),
+        "verifier": verifier_snapshot,
         "tools": {
             "solver": list(config.tools.solver),
             "verifier": list(config.tools.verifier),

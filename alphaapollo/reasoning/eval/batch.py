@@ -152,7 +152,7 @@ def run_batch(
     shared_verifier: GenerationBackend | None = None
     if config.solver.backend != "fake":
         shared_solver = backend_for_role(config.solver)
-    if config.verifier.backend != "fake":
+    if config.verifier.kind == "llm_as_judge" and config.verifier.backend != "fake":
         shared_verifier = backend_for_role(config.verifier)
 
     cells = [

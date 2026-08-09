@@ -44,6 +44,59 @@ def test_parse_minimal_ok() -> None:
     assert config.kind == "vanilla"
     assert config.tools.solver == ("python_code",)
     assert config.evaluation.k == 4
+    assert config.verifier.kind == "llm_as_judge"
+    assert config.verifier.lean4.solver_max_tokens is None
+
+
+def test_parse_lean4_verifier_config() -> None:
+    config = parse_config(
+        {
+            **_MINIMAL,
+            "verifier": {
+                "kind": "lean4",
+                "lean4": {
+                    "image": "lean:test",
+                    "command": ["lake", "env", "lean"],
+                    "workdir": "/formal",
+                    "timeout_s": 12,
+                    "proof_placeholder": "__PROOF__",
+                    "solver_max_tokens": 256_000,
+                },
+            },
+        }
+    )
+    assert config.verifier.kind == "lean4"
+    assert config.verifier.lean4.command == ("lake", "env", "lean")
+    assert config.verifier.lean4.proof_placeholder == "__PROOF__"
+    assert config.verifier.lean4.solver_max_tokens == 256_000
+
+
+def test_unknown_verifier_kind_rejected() -> None:
+    with pytest.raises(WorkflowConfigError, match="verifier kind"):
+        parse_config({**_MINIMAL, "verifier": {"kind": "oracle"}})
+
+
+def test_invalid_lean4_timeout_rejected() -> None:
+    with pytest.raises(WorkflowConfigError, match="lean4.timeout_s"):
+        parse_config(
+            {
+                **_MINIMAL,
+                "verifier": {"kind": "lean4", "lean4": {"timeout_s": 0}},
+            }
+        )
+
+
+def test_invalid_lean4_solver_max_tokens_rejected() -> None:
+    with pytest.raises(WorkflowConfigError, match="lean4.solver_max_tokens"):
+        parse_config(
+            {
+                **_MINIMAL,
+                "verifier": {
+                    "kind": "lean4",
+                    "lean4": {"solver_max_tokens": 0},
+                },
+            }
+        )
 
 
 def test_unknown_version_rejected() -> None:
@@ -116,6 +169,20 @@ def test_python_code_condition_without_tools_fails_loud() -> None:
         )
 
 
+def test_python_code_condition_rejects_lean4_only_verifier_tools() -> None:
+    # Lean4 runs in its kernel sandbox and cannot receive an LLM tool grant.  With
+    # no solver grant, python_code would otherwise be identical to no_tool.
+    with pytest.raises(WorkflowConfigError, match="Lean4 verifier tool grants are ineffective"):
+        parse_config(
+            {
+                **_MINIMAL,
+                "verifier": {"kind": "lean4"},
+                "tools": {"solver": [], "verifier": ["python_code"]},
+                "evaluation": {"conditions": ["no_tool", "python_code"]},
+            }
+        )
+
+
 def test_scalar_tool_grant_is_wrapped() -> None:
     # A single `--set tools.solver=python_code` arrives as a bare string; it must not
     # be iterated character by character.
@@ -142,6 +209,23 @@ def test_digest_is_stable_and_key_independent() -> None:
     assert config_digest(a) == config_digest(b)
     c = parse_config({**_MINIMAL, "max_rounds": 3})
     assert config_digest(a) != config_digest(c)
+
+
+def test_digest_ignores_dormant_lean_config_but_tracks_lean_selection() -> None:
+    llm = parse_config(_MINIMAL)
+    llm_with_dormant_lean = parse_config(
+        {
+            **_MINIMAL,
+            "verifier": {
+                "backend": "fake",
+                "lean4": {"image": "ignored:latest", "solver_max_tokens": 1234},
+            },
+        }
+    )
+    lean = parse_config({**_MINIMAL, "verifier": {"kind": "lean4"}})
+
+    assert config_digest(llm_with_dormant_lean) == config_digest(llm)
+    assert config_digest(lean) != config_digest(llm)
 
 
 def test_load_json_and_yaml_roundtrip(tmp_path: Path) -> None:
