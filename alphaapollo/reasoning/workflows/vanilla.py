@@ -268,6 +268,8 @@ class VanillaWorkflow:
             verifier_tool_calls=sum(r.tool_calls for r in verifier_results),
             solver_tool_failures=sum(r.tool_failures for r in solver_results),
             verifier_tool_failures=sum(r.tool_failures for r in verifier_results),
+            solver_tool_repairs=sum(r.tool_repairs for r in solver_results),
+            verifier_tool_repairs=sum(r.tool_repairs for r in verifier_results),
             trajectory_location=str(self._store.trajectory_ref().location),
             config_digest=self._config_digest,
         )

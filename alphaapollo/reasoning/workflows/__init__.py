@@ -15,14 +15,15 @@
 """VanillaWorkflow: the config-driven two-day vertical slice (issue #154).
 
 ``Problem -> Solver -> Verifier -> Revise -> Final Result``, driven by a versioned
-``WorkflowConfig`` and run in ``no_tool`` / ``python_code`` conditions by config
-alone. This package is a fresh, narrowed successor to the workflow-engine branch:
+``WorkflowConfig`` and run in no-tool or Python feedback conditions by config alone.
+This package is a fresh, narrowed successor to the workflow-engine branch:
 it drops the general DAG plan (a #154 non-goal) and keeps only the vanilla shape.
 """
 
 from alphaapollo.reasoning.workflows.build import build_vanilla_workflow
 from alphaapollo.reasoning.workflows.config import (
     CONFIG_VERSION,
+    FEEDBACK_CONDITIONS,
     EnsembleConfig,
     EvaluationConfig,
     RoleConfig,
@@ -31,6 +32,7 @@ from alphaapollo.reasoning.workflows.config import (
     WorkflowConfigError,
     WorkflowSpec,
     config_digest,
+    feedback_mode_for_condition,
     load_config,
     parse_config,
 )
@@ -47,6 +49,7 @@ __all__ = [
     "CONFIG_VERSION",
     "EnsembleConfig",
     "EvaluationConfig",
+    "FEEDBACK_CONDITIONS",
     "FakeToolExecutor",
     "RoleConfig",
     "ScriptedBackend",
@@ -59,6 +62,7 @@ __all__ = [
     "WorkflowSpec",
     "build_vanilla_workflow",
     "config_digest",
+    "feedback_mode_for_condition",
     "load_config",
     "majority_vote",
     "parse_config",

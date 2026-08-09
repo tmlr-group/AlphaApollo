@@ -45,6 +45,12 @@ from alphaapollo.common.execution.protocols import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.tools import (
+    FEEDBACK_MODES,
+    FeedbackMode,
+    format_tool_response_payload,
+    tool_response_payload,
+)
 from alphaapollo.common.execution.tools.ingress import normalize
 from alphaapollo.reasoning.runtimes.agent_runtime import (
     ENV_META_TOOL_ERROR,
@@ -89,12 +95,18 @@ class PythonToolEnvironment(Env[str, str]):
         *,
         max_tool_calls: int = 4,
         allowed_tool_ids: Iterable[str] | None = None,
+        feedback_mode: FeedbackMode = "differentiated",
     ) -> None:
         if max_tool_calls < 1:
             raise ValueError("max_tool_calls must be at least one")
+        if feedback_mode not in FEEDBACK_MODES:
+            raise ValueError(
+                f"unknown feedback_mode {feedback_mode!r}; expected one of {sorted(FEEDBACK_MODES)}"
+            )
         self._executor = executor
         self._context = context
         self._max_tool_calls = int(max_tool_calls)
+        self._feedback_mode = feedback_mode
         if isinstance(allowed_tool_ids, (str, bytes)):
             raise TypeError("allowed_tool_ids must be an iterable of tool ids")
         if allowed_tool_ids is None:
@@ -139,7 +151,6 @@ class PythonToolEnvironment(Env[str, str]):
         if isinstance(parsed, ToolError):
             # Malformed tool call: surface the typed failure so the model can correct,
             # and record it as an attempted (failed) tool turn.
-            note = f"tool call rejected at {parsed.stage}: {parsed.message}"
             metadata: dict[str, Any] = {
                 ENV_META_TOOL_REQUEST: {
                     "source": "python_code",
@@ -149,7 +160,13 @@ class PythonToolEnvironment(Env[str, str]):
                 ENV_META_TOOL_ERROR: parsed.message,
             }
             return {
-                "observations": format_tool_response(note) + suffix,
+                "observations": format_tool_response_payload(
+                    tool_response_payload(
+                        parsed,
+                        feedback_mode=self._feedback_mode,
+                    )
+                )
+                + suffix,
                 "reward": 0.0,
                 "done": False,
                 "metadata": metadata,
@@ -169,7 +186,12 @@ class PythonToolEnvironment(Env[str, str]):
             }
 
         response = self._executor.execute(parsed, self._context)
-        observation = format_tool_response(_response_text(response)) + suffix
+        observation = (
+            format_tool_response_payload(
+                tool_response_payload(response, feedback_mode=self._feedback_mode)
+            )
+            + suffix
+        )
         metadata: dict[str, Any] = {
             ENV_META_TOOL_REQUEST: _request_to_json(parsed),
             ENV_META_TOOL_RESPONSE: _response_to_json(response),
@@ -201,17 +223,6 @@ def format_tool_response(body: str) -> str:
 
     encoded = body.replace("<", "\\u003c").replace(">", "\\u003e")
     return f"<tool_response>\n{encoded}\n</tool_response>"
-
-
-def _response_text(response: ToolResponse) -> str:
-    parts = []
-    if response.stdout:
-        parts.append(response.stdout.rstrip("\n"))
-    if response.stderr:
-        parts.append(f"[stderr]\n{response.stderr.rstrip(chr(10))}")
-    if response.exit_code != 0:
-        parts.append(f"[exit_code] {response.exit_code}")
-    return "\n".join(parts) if parts else "(no output)"
 
 
 def _request_to_json(request: ToolRequest) -> dict[str, Any]:

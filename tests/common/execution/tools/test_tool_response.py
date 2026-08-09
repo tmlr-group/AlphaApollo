@@ -67,7 +67,13 @@ def test_attempted_failures_remain_responses_with_exit_status(
     assert payload["ok"] is False
     assert payload["exit_code"] == exit_code
     assert payload["stderr"] == stderr
-    assert "error" not in payload
+    assert payload["status"] == ("timeout" if exit_code == 124 else "failed")
+    assert payload["error"]["attempted"] is True
+    assert payload["error"]["code"] in {
+        "nonzero_exit",
+        "execution_timeout",
+        "execution_cancelled",
+    }
 
 
 def test_pre_execution_error_uses_request_identity_without_claiming_an_attempt() -> None:
@@ -89,6 +95,7 @@ def test_pre_execution_error_uses_request_identity_without_claiming_an_attempt()
         "ok": False,
         "call_id": "python-call",
         "tool_id": "python",
+        "status": "rejected",
         "error": {
             "stage": "acquire",
             "code": "sandbox_unavailable",
@@ -114,6 +121,42 @@ def test_formatter_escapes_model_visible_stdout_and_stderr_as_json() -> None:
     assert payload["stderr"] == "错误\n"
     assert observation.count("</tool_response>") == 1
     assert "\\u003c/tool_response\\u003e" in observation
+
+
+def test_feedback_ablation_redacts_attempted_failure_details() -> None:
+    response = ToolResponse(
+        call_id="python-call",
+        tool_id="python",
+        stdout="partial output",
+        stderr="Traceback: secret host path",
+        exit_code=1,
+    )
+
+    generic = tool_response_payload(response, feedback_mode="generic")
+    assert generic == {
+        "ok": False,
+        "call_id": "python-call",
+        "tool_id": "python",
+        "artifacts": [],
+        "status": "failed",
+        "error": {
+            "stage": "execute",
+            "code": "generic_failure",
+            "message": "Python execution failed",
+            "attempted": True,
+        },
+    }
+
+    missing = tool_response_payload(response, feedback_mode="missing")
+    assert missing == {
+        "ok": False,
+        "call_id": "python-call",
+        "tool_id": "python",
+        "artifacts": [],
+        "attempted": True,
+    }
+    assert "secret host path" not in json.dumps(generic)
+    assert "secret host path" not in json.dumps(missing)
 
 
 def test_payload_formatter_rejects_non_mapping_input() -> None:

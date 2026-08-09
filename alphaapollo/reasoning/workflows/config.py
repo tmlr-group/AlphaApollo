@@ -42,6 +42,8 @@ __all__ = [
     "ENSEMBLE_COMBINES",
     "EnsembleConfig",
     "EvaluationConfig",
+    "FEEDBACK_CONDITIONS",
+    "feedback_mode_for_condition",
     "RoleConfig",
     "ToolConfig",
     "WORKFLOW_MODES",
@@ -58,7 +60,31 @@ __all__ = [
 CONFIG_VERSION = 1
 _KINDS = frozenset({"vanilla"})
 _BACKENDS = frozenset({"fake", "openai_compatible"})
-_CONDITIONS = frozenset({"no_tool", "python_code"})
+_CONDITIONS = frozenset(
+    {
+        "no_tool",
+        "python_code",
+        "python_code_generic_feedback",
+        "python_code_missing_feedback",
+    }
+)
+FEEDBACK_CONDITIONS = frozenset(
+    {"python_code", "python_code_generic_feedback", "python_code_missing_feedback"}
+)
+
+
+def feedback_mode_for_condition(condition: str) -> str:
+    """Resolve an evaluation condition to its model-visible feedback arm."""
+    if condition == "python_code_generic_feedback":
+        return "generic"
+    if condition == "python_code_missing_feedback":
+        return "missing"
+    if condition == "python_code":
+        return "differentiated"
+    if condition == "no_tool":
+        return "differentiated"
+    raise WorkflowConfigError(f"unknown condition {condition!r}; expected {sorted(_CONDITIONS)}")
+
 
 # Workflow modes (#160): the mode names WHO WROTE the workflow, not its shape.
 #   preset -- shipped with the code; pick one by name ("single" is the unchanged
@@ -296,16 +322,16 @@ class WorkflowConfig:
             )
         if self.max_rounds < 1:
             raise WorkflowConfigError("max_rounds must be at least one")
-        # Fail loud on the one footgun the honesty rule can't catch: a python_code
-        # condition that grants no tools to any role runs a byte-identical experiment
-        # to no_tool and reports an honest-looking delta of exactly zero.
-        if "python_code" in self.evaluation.conditions and not (
-            self.tools.solver or self.tools.verifier
-        ):
+        # Fail loud on the one footgun the honesty rule can't catch: a Python
+        # feedback condition that grants no tools to any role runs a byte-identical
+        # experiment to no_tool and reports an honest-looking delta of exactly zero.
+        active_feedback_conditions = FEEDBACK_CONDITIONS.intersection(self.evaluation.conditions)
+        if active_feedback_conditions and not (self.tools.solver or self.tools.verifier):
             raise WorkflowConfigError(
-                "the 'python_code' condition grants no tools to any role; "
+                "the Python feedback condition set grants no tools to any role; "
+                f"active conditions: {sorted(active_feedback_conditions)}; "
                 "add a tool to tools.solver and/or tools.verifier, "
-                "or drop 'python_code' from evaluation.conditions"
+                "or drop the Python feedback conditions from evaluation.conditions"
             )
 
 

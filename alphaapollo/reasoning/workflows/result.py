@@ -48,6 +48,8 @@ class WorkflowResult:
     verifier_tool_calls: int
     solver_tool_failures: int
     verifier_tool_failures: int
+    solver_tool_repairs: int
+    verifier_tool_repairs: int
     trajectory_location: str
     config_digest: str
 
@@ -70,6 +72,8 @@ class WorkflowResult:
             "verifier_tool_calls": self.verifier_tool_calls,
             "solver_tool_failures": self.solver_tool_failures,
             "verifier_tool_failures": self.verifier_tool_failures,
+            "solver_tool_repairs": self.solver_tool_repairs,
+            "verifier_tool_repairs": self.verifier_tool_repairs,
             "trajectory_location": self.trajectory_location,
             "config_digest": self.config_digest,
         }

@@ -191,6 +191,21 @@ class AgentResult:
     def tool_failures(self) -> int:
         return sum(1 for turn in self.turns if turn.tool is not None and not turn.tool.ok)
 
+    @property
+    def tool_repairs(self) -> int:
+        """Count failed calls whose next tool attempt succeeds.
+
+        A final answer after a failure is not itself a code repair. Requiring the
+        next tool interaction to succeed keeps the evaluation signal tied to an
+        observed failed-code -> revised-code execution sequence.
+        """
+        interactions = [turn.tool for turn in self.turns if turn.tool is not None]
+        return sum(
+            1
+            for current, following in zip(interactions, interactions[1:], strict=False)
+            if not current.ok and following.ok
+        )
+
 
 @runtime_checkable
 class AgentRuntime(Protocol):

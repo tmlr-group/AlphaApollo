@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Resumable AIME batch runner for the VanillaWorkflow two-condition experiment.
+"""Resumable AIME batch runner for VanillaWorkflow condition matrices.
 
-The matrix is ``problems x conditions x k`` independent VanillaWorkflow runs
-(30 x 2 x 32 = 1,920 for the full AIME slice). Each run:
+The matrix is ``problems x conditions x k`` independent VanillaWorkflow runs.
+For example, the legacy two-condition AIME slice is 30 x 2 x 32 = 1,920 runs.
 
 * builds a GT-free ``ProblemView`` (gold never enters the workflow);
 * runs VanillaWorkflow to a final answer;
@@ -94,6 +94,8 @@ class RunRecord:
     verifier_tool_calls: int
     solver_tool_failures: int
     verifier_tool_failures: int
+    solver_tool_repairs: int
+    verifier_tool_repairs: int
     prompt_tokens: int
     completion_tokens: int
     wall_seconds: float
@@ -305,6 +307,8 @@ def _run_cell(
         verifier_tool_calls=result.verifier_tool_calls,
         solver_tool_failures=result.solver_tool_failures,
         verifier_tool_failures=result.verifier_tool_failures,
+        solver_tool_repairs=result.solver_tool_repairs,
+        verifier_tool_repairs=result.verifier_tool_repairs,
         prompt_tokens=result.usage.prompt_tokens,
         completion_tokens=result.usage.completion_tokens,
         wall_seconds=wall,
@@ -332,6 +336,8 @@ def _failure_record(cell: _Cell, wall: float, traj_path: Path) -> RunRecord:
         verifier_tool_calls=0,
         solver_tool_failures=0,
         verifier_tool_failures=0,
+        solver_tool_repairs=0,
+        verifier_tool_repairs=0,
         prompt_tokens=0,
         completion_tokens=0,
         wall_seconds=wall,
@@ -413,6 +419,8 @@ def _load_record(
             verifier_tool_calls=data["verifier_tool_calls"],
             solver_tool_failures=data["solver_tool_failures"],
             verifier_tool_failures=data["verifier_tool_failures"],
+            solver_tool_repairs=data["solver_tool_repairs"],
+            verifier_tool_repairs=data["verifier_tool_repairs"],
             prompt_tokens=data["prompt_tokens"],
             completion_tokens=data["completion_tokens"],
             wall_seconds=data["wall_seconds"],
