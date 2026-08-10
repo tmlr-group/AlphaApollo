@@ -297,7 +297,7 @@ class TrajectoryEnvironmentEventSink:
                 timestamp=datetime.now(timezone.utc),
                 payload=body,
                 provenance=ProvenanceRef(
-                    id="common.environment.agent_environment",
+                    id="common.environment.default_environment",
                     version="1",
                 ),
                 artifact_refs=artifact_refs,

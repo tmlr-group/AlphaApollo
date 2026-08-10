@@ -31,12 +31,14 @@ from verl.utils.dataset.rl_dataset import collate_fn
 from verl.utils.model import compute_position_id_with_mask
 from verl.utils.ray_utils import get_event_loop
 
-from alphaapollo.learning.environments import EnvironmentManagerBase
 from alphaapollo.learning.on_policy.rollout.utils import (
     filter_group_data,
     process_image,
     to_list_of_dict,
     torch_to_numpy,
+)
+from alphaapollo.learning.temporary_environment.batch_adapter import (
+    TemporaryEnvironmentManagerBase,
 )
 
 
@@ -553,7 +555,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
     def vanilla_multi_turn_loop(
         self,
         gen_batch: DataProto,
-        envs: EnvironmentManagerBase,
+        envs: TemporaryEnvironmentManagerBase,
         actor_rollout_wg=None,
         group_size: int = 1,
     ) -> DataProto:
@@ -562,7 +564,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         Parameters:
             gen_batch (DataProto): Initial batch with prompts to start the agent_loop
             actor_rollout_wg (WorkerGroup): Actor worker group (compatibility argument).
-            envs (EnvironmentManagerBase): Parallel environment manager.
+            envs (TemporaryEnvironmentManagerBase): Parallel environment manager.
 
         Returns:
             total_batch_list (List[Dict]): List of trajectory data for each environment
@@ -713,7 +715,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
     def dynamic_multi_turn_loop(
         self,
         gen_batch: DataProto,
-        envs: EnvironmentManagerBase,
+        envs: TemporaryEnvironmentManagerBase,
         actor_rollout_wg=None,
     ) -> DataProto:
         """
@@ -724,7 +726,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         Args:
             gen_batch (DataProto): Initial batch for rollout.
             actor_rollout_wg: Actor model workers for generating responses.
-            envs (EnvironmentManagerBase): Environment manager instance.
+            envs (TemporaryEnvironmentManagerBase): Environment manager instance.
 
         Returns:
             total_batch_list (List[Dict]): Complete set of rollout steps.
@@ -815,7 +817,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
     def multi_turn_loop(
         self,
         gen_batch: DataProto,
-        envs: EnvironmentManagerBase,
+        envs: TemporaryEnvironmentManagerBase,
         actor_rollout_wg=None,
         is_train: bool = True,
     ) -> DataProto:
@@ -825,7 +827,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         Args:
             gen_batch (DataProto): Initial prompt batch.
             actor_rollout_wg: Actor model workers.
-            envs (EnvironmentManagerBase): Environment manager for interaction.
+            envs (TemporaryEnvironmentManagerBase): Environment manager for interaction.
             is_train (bool): Whether in training mode (affects dynamic sampling).
 
         Returns:

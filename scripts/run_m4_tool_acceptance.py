@@ -29,9 +29,9 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from alphaapollo.common.environment import (
-    AgentEnvironment,
-    AgentRuntimeEnvironmentAdapter,
+    DefaultEnvironment,
     GatewayToolBridge,
+    RuntimeEnvironmentAdapter,
     ToolBridgeResult,
     TrajectoryEnvironmentEventSink,
 )
@@ -227,7 +227,7 @@ def _runtime(
     schemas: tuple[dict[str, Any], ...],
     allowed_tool_ids: tuple[str, ...],
 ) -> AlphaApolloAgentRuntime:
-    def env_factory(round_index: int = 0) -> AgentRuntimeEnvironmentAdapter:
+    def env_factory(round_index: int = 0) -> RuntimeEnvironmentAdapter:
         bridge = RecordingBridge(
             GatewayToolBridge(
                 ToolGateway(runtime=ExecutionRuntime()),
@@ -236,13 +236,13 @@ def _runtime(
             )
         )
         bridge.results = recorded
-        env = AgentEnvironment(
+        env = DefaultEnvironment(
             tool_bridge=bridge,
             event_sink=TrajectoryEnvironmentEventSink(store),
             execution_mode="isolated",
             tool_timeout_s=args.timeout_s,
         )
-        return AgentRuntimeEnvironmentAdapter(
+        return RuntimeEnvironmentAdapter(
             env,
             session_id=session_id,
             actor=actor,

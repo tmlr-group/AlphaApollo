@@ -14,8 +14,22 @@
 
 """Backend-neutral environment lifecycle contracts and composition seams."""
 
-from alphaapollo.common.environment.agent_environment import AgentEnvironment, Cleanup
-from alphaapollo.common.environment.base import ActType, Env, EnvStepOutput, ObsType
+from alphaapollo.common.environment.base import (
+    ActType,
+    BaseEnvironment,
+    Env,
+    EnvStepOutput,
+    ObsType,
+)
+from alphaapollo.common.environment.default import Cleanup, DefaultEnvironment
+from alphaapollo.common.environment.default.tool_bridge import (
+    ExecutorToolBridge,
+    FakeToolBridge,
+    GatewayToolBridge,
+    TextOnlyToolBridge,
+    ToolBridge,
+    ToolBridgeResult,
+)
 from alphaapollo.common.environment.events import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
@@ -31,18 +45,21 @@ from alphaapollo.common.environment.events import (
     ensure_safe_environment_input,
     sanitize_capture_value,
 )
-from alphaapollo.common.environment.runtime_adapter import AgentRuntimeEnvironmentAdapter
+from alphaapollo.common.environment.registry import (
+    available_environments,
+    create_environment,
+    get_environment_factory,
+    register_environment,
+)
+from alphaapollo.common.environment.runtime_adapter import (
+    EnvironmentRuntimeError,
+    RuntimeEnvironmentAdapter,
+)
 from alphaapollo.common.environment.session import EnvironmentSession
 from alphaapollo.common.environment.state import (
     EnvironmentLifecycleError,
     EnvironmentObservation,
     EnvironmentState,
-)
-from alphaapollo.common.environment.tool_bridge import (
-    FakeToolBridge,
-    GatewayToolBridge,
-    ToolBridge,
-    ToolBridgeResult,
 )
 from alphaapollo.common.environment.trajectory import (
     EnvironmentCaptureRecord,
@@ -51,28 +68,39 @@ from alphaapollo.common.environment.trajectory import (
     EnvironmentTrajectoryReader,
     EnvironmentTrajectoryView,
 )
+from alphaapollo.common.environment.types import (
+    EnvironmentContext,
+    EnvironmentInitResult,
+    EnvironmentTransition,
+)
 from alphaapollo.common.environment.workspace import WorkspaceLease, WorkspaceProvider
 
 __all__ = [
     "ActType",
-    "AgentEnvironment",
-    "AgentRuntimeEnvironmentAdapter",
+    "BaseEnvironment",
+    "DefaultEnvironment",
+    "RuntimeEnvironmentAdapter",
     "Cleanup",
     "Env",
     "EnvironmentCapture",
     "EnvironmentCaptureKind",
     "EnvironmentCaptureRecord",
+    "EnvironmentContext",
     "EnvironmentEventKind",
     "EnvironmentEventSink",
     "EnvironmentLifecycleError",
+    "EnvironmentInitResult",
     "EnvironmentObservation",
     "EnvironmentReplayStep",
+    "EnvironmentRuntimeError",
     "EnvironmentSession",
     "EnvironmentState",
     "EnvironmentTrajectoryError",
     "EnvironmentTrajectoryReader",
     "EnvironmentTrajectoryView",
+    "EnvironmentTransition",
     "EnvStepOutput",
+    "ExecutorToolBridge",
     "FakeToolBridge",
     "GatewayToolBridge",
     "NullEnvironmentEventSink",
@@ -80,6 +108,7 @@ __all__ = [
     "RecordedEnvironmentEvent",
     "RecordingEnvironmentEventSink",
     "SensitiveEnvironmentInputError",
+    "TextOnlyToolBridge",
     "ToolBridge",
     "ToolBridgeResult",
     "TrajectoryCaptureReader",
@@ -87,6 +116,10 @@ __all__ = [
     "TrajectoryEnvironmentEventSink",
     "WorkspaceLease",
     "WorkspaceProvider",
+    "available_environments",
+    "create_environment",
     "ensure_safe_environment_input",
+    "get_environment_factory",
+    "register_environment",
     "sanitize_capture_value",
 ]

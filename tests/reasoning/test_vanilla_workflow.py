@@ -306,7 +306,7 @@ def test_over_budget_refusal_is_not_a_tool_failure(tmp_path: Path) -> None:
 
 def test_python_code_through_production_environment_stack(tmp_path: Path) -> None:
     # Hermetic Stage-3 wiring proof: drive the PRODUCTION path
-    # AlphaApolloAgentRuntime -> AgentRuntimeEnvironmentAdapter -> AgentEnvironment ->
+    # AlphaApolloAgentRuntime -> RuntimeEnvironmentAdapter -> DefaultEnvironment ->
     # GatewayToolBridge (real ingress/normalize) with an in-process executor (no
     # Podman). This exercises the real Environment stack, not the reference env.
     from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor

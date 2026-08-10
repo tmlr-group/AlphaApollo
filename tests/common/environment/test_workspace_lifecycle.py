@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.environment import (
-    AgentEnvironment,
+    DefaultEnvironment,
     FakeToolBridge,
     RecordingEnvironmentEventSink,
     SensitiveEnvironmentInputError,
@@ -35,11 +35,11 @@ class _ToyWorkspaceProvider:
 
 def test_solver_and_verifier_get_distinct_leases_and_independent_cleanup() -> None:
     workspaces = _ToyWorkspaceProvider()
-    solver = AgentEnvironment(
+    solver = DefaultEnvironment(
         tool_bridge=FakeToolBridge([]),
         workspace_provider=workspaces,
     )
-    verifier = AgentEnvironment(
+    verifier = DefaultEnvironment(
         tool_bridge=FakeToolBridge([]),
         workspace_provider=workspaces,
     )
@@ -68,7 +68,7 @@ def test_solver_and_verifier_get_distinct_leases_and_independent_cleanup() -> No
 
 def test_explicit_resolved_workspace_ref_bypasses_provider() -> None:
     workspaces = _ToyWorkspaceProvider()
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=FakeToolBridge([]),
         workspace_provider=workspaces,
     )
@@ -104,7 +104,7 @@ class _SensitiveWorkspaceProvider:
 
 def test_sensitive_acquired_workspace_is_released_before_init_fails() -> None:
     workspaces = _SensitiveWorkspaceProvider()
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=FakeToolBridge([]),
         workspace_provider=workspaces,
     )
@@ -118,7 +118,7 @@ def test_sensitive_acquired_workspace_is_released_before_init_fails() -> None:
 
 def test_acquired_workspace_is_released_when_session_validation_fails() -> None:
     workspaces = _ToyWorkspaceProvider()
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=FakeToolBridge([]),
         workspace_provider=workspaces,
     )
@@ -137,7 +137,7 @@ class _FailingInitSink(RecordingEnvironmentEventSink):
 
 def test_event_persistence_failure_is_nonfatal_observable_and_cleanup_still_runs() -> None:
     workspaces = _ToyWorkspaceProvider()
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=FakeToolBridge([]),
         workspace_provider=workspaces,
         event_sink=_FailingInitSink(),
@@ -157,7 +157,7 @@ def test_event_persistence_failure_is_nonfatal_observable_and_cleanup_still_runs
 
 
 def test_event_failures_during_step_are_returned_in_session_metadata() -> None:
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=FakeToolBridge([ToolBridgeResult(model_output="final")]),
         event_sink=_FailingInitSink(),
     )
@@ -184,7 +184,7 @@ def test_event_failures_do_not_change_a_tool_observation() -> None:
         tool_id="toy",
         arguments={"value": 42},
     )
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=FakeToolBridge(
             [
                 ToolBridgeResult(
@@ -240,7 +240,7 @@ def test_workspace_cleanup_failure_is_observable_and_retried_until_released() ->
         ) -> WorkspaceLease:
             return WorkspaceLease("workspace-with-broken-release", fail_release)
 
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=FakeToolBridge([ToolBridgeResult(model_output="done")]),
         workspace_provider=_Provider(),
     )
@@ -258,7 +258,7 @@ def test_workspace_cleanup_failure_is_observable_and_retried_until_released() ->
 
 def test_execution_mode_and_timeout_are_resolved_inputs_not_env_config() -> None:
     bridge = FakeToolBridge([ToolBridgeResult(model_output="done")])
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=bridge,
         execution_mode="isolated",
         tool_timeout_s=17,
@@ -274,7 +274,7 @@ def test_execution_mode_and_timeout_are_resolved_inputs_not_env_config() -> None
 
 def test_workspace_is_released_after_internal_step_failure() -> None:
     workspaces = _ToyWorkspaceProvider()
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=FakeToolBridge([]),
         workspace_provider=workspaces,
     )
@@ -291,7 +291,7 @@ def test_workspace_is_released_after_internal_step_failure() -> None:
 def test_context_manager_releases_workspace() -> None:
     workspaces = _ToyWorkspaceProvider()
 
-    with AgentEnvironment(
+    with DefaultEnvironment(
         tool_bridge=FakeToolBridge([]),
         workspace_provider=workspaces,
     ) as env:

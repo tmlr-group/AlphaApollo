@@ -29,21 +29,22 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from alphaapollo.common.environment import (
-    AgentEnvironment,
-    AgentRuntimeEnvironmentAdapter,
+    DefaultEnvironment,
+    ExecutorToolBridge,
     GatewayToolBridge,
+    RuntimeEnvironmentAdapter,
+    TextOnlyToolBridge,
     ToolBridge,
     TrajectoryEnvironmentEventSink,
 )
 from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
-from alphaapollo.common.execution.protocols import ExecutionContext, ToolExecutor
+from alphaapollo.common.execution.protocols import ToolExecutor
 from alphaapollo.common.execution.tools import get_tool_spec
 from alphaapollo.common.generation import OpenAICompatibleBackend
 from alphaapollo.common.generation.protocol import GenerationBackend
 from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.runtimes.agent_runtime import AgentRuntime
 from alphaapollo.reasoning.runtimes.alphaapollo_runtime import AlphaApolloAgentRuntime
-from alphaapollo.reasoning.runtimes.environments import PythonToolEnvironment, TextEnvironment
 from alphaapollo.reasoning.verifier.lean4 import (
     Lean4Runner,
     Lean4SourceBuilder,
@@ -226,9 +227,7 @@ def build_role_runtime(
         runtime=runtime,
         system_prompt=resolved_prompt,
         has_tools=has_tools,
-        env_records_tools=_uses_store_sink(
-            has_tools, role_config.backend == "fake", tool_bridge_factory
-        ),
+        env_records_tools=has_tools,
     )
 
 
@@ -250,14 +249,13 @@ def build_vanilla_workflow(
     """Assemble a runnable VanillaWorkflow for one problem run.
 
     The Python-tool path is composed against the **production** Environment
-    stack: ``ToolGateway -> GatewayToolBridge -> AgentEnvironment ->
-    AgentRuntimeEnvironmentAdapter``, with Environment tool captures written to the
+    stack: ``ToolGateway -> GatewayToolBridge -> DefaultEnvironment ->
+    RuntimeEnvironmentAdapter``, with Environment tool captures written to the
     same ``store``. A ``tool_bridge_factory`` may be injected (a ``FakeToolBridge``
     for hermetic tests, or a pre-composed real bridge); a real backend with no
-    injection builds a real ``GatewayToolBridge``. Only the offline ``fake`` backend
-    with no injection falls back to the self-contained reference
-    ``PythonToolEnvironment`` so CI needs no sandbox. ``condition`` must be one the
-    config's evaluation block allows.
+    injection builds a real ``GatewayToolBridge``. Offline fake backends use an
+    ``ExecutorToolBridge`` with a deterministic in-process executor so CI needs no
+    sandbox. ``condition`` must be one the config's evaluation block allows.
     """
 
     if condition not in config.evaluation.conditions:
@@ -364,17 +362,9 @@ def build_vanilla_workflow(
         verifier_system = config.verifier.system_prompt or (
             _VERIFIER_TOOL if verifier_has_tools else _VERIFIER_NOTOOL
         )
-    # The production Environment writes tool events to the store via its sink; the
-    # offline reference Environments do not. Tell the workflow which, so exactly one
-    # layer emits each tool round-trip (no duplicate TOOL_CALLED).
-    env_records_tools = _uses_store_sink(
-        solver_has_tools, config.solver.backend == "fake", tool_bridge_factory
-    ) or (
-        config.verifier.kind == "llm_as_judge"
-        and _uses_store_sink(
-            verifier_has_tools, config.verifier.backend == "fake", tool_bridge_factory
-        )
-    )
+    # Every managed tool path now uses DefaultEnvironment with its trajectory sink.
+    # Tell the workflow so exactly one layer emits each tool round-trip.
+    env_records_tools = solver_has_tools or verifier_has_tools
     snapshot = _config_snapshot(
         config,
         condition,
@@ -419,25 +409,6 @@ def _tool_schemas_for(
     if not has_tools:
         return ()
     return tuple(get_tool_spec(tool_id).to_openai_tool() for tool_id in public_tools_for(granted))
-
-
-def _uses_store_sink(
-    role_has_tools: bool,
-    backend_is_fake: bool,
-    tool_bridge_factory: ToolBridgeFactory | None,
-) -> bool:
-    """Whether this role's Environment writes tool events to the trajectory store.
-
-    Mirrors :func:`_runtime`'s env selection: only the production AgentEnvironment
-    (injected bridge, or a real backend) carries a store sink; the offline reference
-    ``PythonToolEnvironment`` / ``TextEnvironment`` do not.
-    """
-
-    if not role_has_tools:
-        return False
-    if tool_bridge_factory is not None:
-        return True
-    return not backend_is_fake
 
 
 def _config_snapshot(
@@ -569,11 +540,20 @@ def _runtime(
 ) -> AgentRuntime:
     if not has_tools:
 
-        def env_factory(round_index: int = 0):  # no tools: round is irrelevant
-            return TextEnvironment()
+        def env_factory(round_index: int = 0):
+            return _production_env(
+                TextOnlyToolBridge(),
+                store=store,
+                session_id=session_id,
+                actor=actor,
+                branch_id=branch_id,
+                timeout_s=timeout_s,
+                round_index=round_index,
+                record_events=False,
+            )
     elif tool_bridge_factory is not None:
         # Injected bridge (a FakeToolBridge for hermetic tests, or a pre-composed
-        # real bridge): drive it through the production AgentEnvironment + adapter.
+        # real bridge): drive it through the production DefaultEnvironment + adapter.
         def env_factory(round_index: int = 0):
             return _production_env(
                 tool_bridge_factory(),
@@ -586,17 +566,24 @@ def _runtime(
                 feedback_mode=feedback_mode,
             )
     elif backend_is_fake:
-        # Offline CI only: the self-contained reference Environment executes real
-        # <python_code> parsing against a fake (or injected) executor with no sandbox.
+        # Offline CI still uses the shared DefaultEnvironment. Only the lower-level
+        # atomic executor is replaced with a deterministic in-process fake.
         executor_factory = tool_executor_factory or FakeToolExecutor
 
         def env_factory(round_index: int = 0):
-            context = ExecutionContext(session_id=session_id, actor=actor, timeout_s=timeout_s)
-            return PythonToolEnvironment(
+            bridge = ExecutorToolBridge(
                 executor_factory(),
-                context,
                 max_tool_calls=max_tool_calls,
                 allowed_tool_ids=allowed_tool_ids,
+            )
+            return _production_env(
+                bridge,
+                store=store,
+                session_id=session_id,
+                actor=actor,
+                branch_id=branch_id,
+                timeout_s=timeout_s,
+                round_index=round_index,
                 feedback_mode=feedback_mode,
             )
     else:
@@ -640,22 +627,23 @@ def _production_env(
     branch_id: str,
     timeout_s: float,
     round_index: int = 0,
+    record_events: bool = True,
     feedback_mode: str = "differentiated",
-) -> AgentRuntimeEnvironmentAdapter:
+) -> RuntimeEnvironmentAdapter:
     # Environment owns tag parsing and episode state; it writes its granular tool
     # captures to the same run trajectory store. The adapter binds resolved identity
-    # to the runtime's positional init(system, prompt) and fails loud if the episode
-    # ends on a tool turn, so a tool call can never be scored as a final answer.
+    # to the runtime's positional init(system, prompt). The concrete Environment
+    # remains the sole owner of task termination semantics.
     # round_index is propagated so a Solver revision / later Verifier round is recorded
     # under its real round, not the adapter's default 0.
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=bridge,
-        event_sink=TrajectoryEnvironmentEventSink(store),
+        event_sink=TrajectoryEnvironmentEventSink(store) if record_events else None,
         execution_mode="isolated",
         tool_timeout_s=timeout_s,
         feedback_mode=feedback_mode,
     )
-    return AgentRuntimeEnvironmentAdapter(
+    return RuntimeEnvironmentAdapter(
         env,
         session_id=session_id,
         actor=actor,

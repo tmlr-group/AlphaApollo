@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Episode-local state owned by an :class:`AgentEnvironment`."""
+"""Episode-local state owned by a :class:`DefaultEnvironment`."""
 
 from __future__ import annotations
 
