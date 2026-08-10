@@ -220,6 +220,112 @@ def test_generate_sync_slices_response_at_max_p_not_prompt_len():
     assert results[1].token_ids == [100, 101, 102]
 
 
+def test_generate_sync_trims_pad_tail_at_first_eos():
+    """Teeth-check for round-5 F3. HF pads early-stopped rows to max_new_tokens, so a fixed-width
+    slice returns [tok, eos, pad, pad, ...]; verl then builds an all-ones response_mask, so the pad
+    tail would contaminate loss/reward/length. _generate_sync must trim each row at its first EOS
+    (incl. EOS) and report stop_reason. Without the trim, results[0].token_ids == [50, 99, 0, 0, 0]
+    (pads) and the assertion fails."""
+    import torch
+    from alphaapollo.learning.on_policy.hf_rollout_worker import _first_eos_index
+
+    # _first_eos_index: int eos, list eos, None.
+    assert _first_eos_index([50, 99, 0, 0], 99) == 1
+    assert _first_eos_index([50, 2, 3, 4], [2, 3]) == 1          # first of the multi-eos set
+    assert _first_eos_index([50, 51, 52], 99) is None            # no eos -> None
+    assert _first_eos_index([50, 51], None) is None              # eos disabled
+
+    actor = HFServerActor.__new__(HFServerActor)  # skip __init__ (no model load)
+    actor.model = MagicMock()
+    actor.model.get_input_embeddings.return_value.weight.device = torch.device("cpu")
+    # max_p=2, max_tokens=5, eos=99, pad=0.
+    #   row0: [prompt, prompt, 50, 99, 0, 0, 0]   -> early EOS at resp idx 1 -> [50, 99], pads trimmed
+    #   row1: [prompt, prompt, 50, 51, 52, 53, 54] -> no eos -> full 5 tokens, stop=length
+    seqs = torch.tensor([
+        [7, 7, 50, 99, 0, 0, 0],
+        [7, 7, 50, 51, 52, 53, 54],
+    ])
+    fake_out = MagicMock()
+    fake_out.sequences = seqs
+    actor.model.generate.return_value = fake_out
+    sp = {"temperature": 0.0, "top_p": 1.0, "top_k": 50, "max_tokens": 5,
+          "do_sample": False, "eos": 99, "pad": 0}
+    batch = [
+        _Req(request_id="0", prompt_ids=[7, 7], sp=sp, prompt_len=2, future=None),
+        _Req(request_id="1", prompt_ids=[7, 7], sp=sp, prompt_len=2, future=None),
+    ]
+    results = actor._generate_sync(batch)
+    assert results[0].token_ids == [50, 99], \
+        f"early-EOS row not trimmed at EOS (round-5 F3): {results[0].token_ids}"
+    assert results[0].stop_reason == "eos"
+    assert results[1].token_ids == [50, 51, 52, 53, 54], "full-length row should be untrimmed"
+    assert results[1].stop_reason == "length"
+
+
+# --------------------------------------------------------------------------- #
+# round-5 F4: real multi-node detection + node affinity for the HF server actor
+# --------------------------------------------------------------------------- #
+def _replica_for_launch(node_ids):
+    """Build an HFReplica whose mock workers report the given Ray node ids, plus a captured-options
+    fake ray.remote so launch_servers' scheduling_strategy can be inspected without Ray/GPU."""
+    replica = HFReplica.__new__(HFReplica)  # skip __init__
+    replica.config = SimpleNamespace(
+        name="hf", response_length=16, engine_kwargs={}, max_num_seqs=16)
+    replica.model_config = {"path": "m", "trust_remote_code": True}
+    replica.replica_rank = 0
+    replica.gpus_per_replica_node = 1
+    replica.gpus_per_node = 1
+    async def _ret_node(nid):           # coroutine (loop-agnostic), not a pre-bound Future
+        return nid
+
+    workers = []
+    for nid in node_ids:
+        w = MagicMock()
+        # __ray_call__ is a custom dunder — MagicMock won't auto-create it, so set it explicitly.
+        w.__ray_call__ = MagicMock()
+        w.__ray_call__.remote.return_value = _ret_node(nid)
+        workers.append(w)
+    replica.workers = workers
+    return replica
+
+
+def test_hf_launch_rejects_multi_node_workers(monkeypatch):
+    """round-5 F4: workers spanning >1 distinct Ray node must raise (CUDA-IPC weight push is
+    node-local). The old ``nnodes>1`` guard never fired because nnodes is per-replica logical."""
+    from alphaapollo.learning.on_policy import hf_rollout_worker as mod
+
+    fake_server = MagicMock()
+    monkeypatch.setattr(mod.ray, "remote", lambda cls: MagicMock(
+        options=lambda **kw: MagicMock(remote=lambda **a: fake_server)))
+    replica = _replica_for_launch(["a" * 56, "a" * 56, "b" * 56])  # 2 distinct nodes
+
+    with pytest.raises(NotImplementedError, match="multi-node"):
+        asyncio.run(replica.launch_servers())
+
+
+def test_hf_launch_pins_server_to_workers_node(monkeypatch):
+    """round-5 F4: single-node workers -> the server actor is created with
+    NodeAffinitySchedulingStrategy(node_id=<the workers' node>, soft=False)."""
+    from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
+    from alphaapollo.learning.on_policy import hf_rollout_worker as mod
+
+    captured = {}
+    fake_server = MagicMock()
+
+    def fake_options(**kw):
+        captured["opts"] = kw
+        return MagicMock(remote=lambda **a: fake_server)
+
+    monkeypatch.setattr(mod.ray, "remote", lambda cls: MagicMock(options=fake_options))
+    replica = _replica_for_launch(["a" * 56, "a" * 56, "a" * 56])  # all one node
+
+    asyncio.run(replica.launch_servers())
+    strat = captured["opts"].get("scheduling_strategy")
+    assert isinstance(strat, NodeAffinitySchedulingStrategy), \
+        "server actor must use NodeAffinitySchedulingStrategy (round-5 F4)"
+    assert strat.node_id == "a" * 56 and strat.soft is False
+
+
 # --------------------------------------------------------------------------- #
 # Stage-2 bucketing by full sampling-param signature (review issue #5)
 # --------------------------------------------------------------------------- #

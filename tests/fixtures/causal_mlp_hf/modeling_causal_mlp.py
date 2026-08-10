@@ -10,7 +10,7 @@ from typing import Optional
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers import PretrainedConfig, PreTrainedModel
+from transformers import PretrainedConfig, PreTrainedModel, GenerationMixin
 from transformers.modeling_outputs import CausalLMOutputWithPast
 
 
@@ -70,13 +70,21 @@ class CausalMLPLayer(nn.Module):
         self.norm2 = nn.LayerNorm(cfg.hidden_size, eps=cfg.layer_norm_eps)
         self.mlp = GLUMLP(cfg.hidden_size, cfg.intermediate_size)
 
-    def forward(self, x):
+    def forward(self, x, attention_mask=None):
         x = x + self.conv(self.norm1(x))
         x = x + self.mlp(self.norm2(x))
+        # Re-zero padding positions AFTER the layer. The causal Conv1d has a bias, so even with pad
+        # zeroed at the layer input, conv(norm(pad)) == bias makes pad positions non-zero again;
+        # a later layer's causal conv would then fold that non-zero pad into neighbouring real
+        # tokens -> batched (left-padded) generation differs from unbatched. Re-masking each layer
+        # keeps pad at 0 at every conv input, so a real token's conv window sees only real tokens
+        # (pad neighbours contribute 0) == unbatched (causal left-pad is also 0). (round-5 review F2)
+        if attention_mask is not None:
+            x = x * attention_mask.unsqueeze(-1).to(x.dtype)
         return x
 
 
-class CausalMLPForCausalLM(PreTrainedModel):
+class CausalMLPForCausalLM(PreTrainedModel, GenerationMixin):
     config_class = CausalMLPConfig
     _no_split_modules = ["CausalMLPLayer"]
     supports_gradient_checkpointing = False
@@ -122,7 +130,7 @@ class CausalMLPForCausalLM(PreTrainedModel):
             # use_remove_padding=false; without it, conv-based arches mix samples.
             h = h * attention_mask.unsqueeze(-1).to(h.dtype)
         for layer in self.layers:
-            h = layer(h)
+            h = layer(h, attention_mask)
         h = self.final_norm(h)
         logits = self.lm_head(h)
         loss = None
@@ -137,7 +145,11 @@ class CausalMLPForCausalLM(PreTrainedModel):
 
     def prepare_inputs_for_generation(self, input_ids, past_key_values=None, attention_mask=None,
                                       **kwargs):
-        return {"input_ids": input_ids}
+        # Propagate attention_mask into forward during generation. Dropping it here (the prior
+        # version returned only input_ids) meant generate() forwarded with attention_mask=None, so
+        # the pad-zeroing in forward never ran -> padded batch generation leaked across samples.
+        # (round-5 review F2)
+        return {"input_ids": input_ids, "attention_mask": attention_mask}
 
     def _reorder_cache(self, past, beam_idx):
         return past

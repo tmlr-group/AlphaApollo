@@ -15,7 +15,9 @@ so ``--forward causal_lm`` is reused unchanged.
 
 Reaching RL with this arch is the hard part: vLLM cannot load it, so RL must use
 ``rollout.name=hf``; and the HF side needs a matching ``modeling_causal_mlp.py``
-(trust_remote_code) plus a dedicated mcore->HF converter. See those artifacts alongside this.
+(trust_remote_code) plus the dedicated mcore->HF converter at
+``alphaapollo.learning.off_policy.pretrain.converters.causal_mlp`` (select with ``--converter
+causal_mlp``). The checked-in HF mirror lives at ``tests/fixtures/causal_mlp_hf/``.
 """
 from __future__ import annotations
 

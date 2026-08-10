@@ -79,6 +79,27 @@ class _Req:
     future: Any       # asyncio.Future resolving to TokenOutput
 
 
+def _first_eos_index(tokens, eos_ids):
+    """Index of the first EOS token in ``tokens`` (inclusive stop), or ``None``.
+
+    ``eos_ids`` may be an int, a list/tuple of ints (HF configs with multiple eos tokens, e.g. some
+    Qwen/Gemma), or ``None`` (no eos configured -> never stops on eos). Used by ``_generate_sync`` to
+    trim each generated row at its first EOS so HF's per-row pad tail does not leak into the response
+    (round-5 review F3)."""
+    if eos_ids is None:
+        return None
+    if isinstance(eos_ids, (list, tuple)):
+        eos_set = set(eos_ids)
+        for i, t in enumerate(tokens):
+            if t in eos_set:
+                return i
+    else:
+        for i, t in enumerate(tokens):
+            if t == eos_ids:
+                return i
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # Standalone HF server actor (vLLM-HttpServer-shaped). Plain class → ray.remote().
 # --------------------------------------------------------------------------- #
@@ -335,7 +356,18 @@ class HFServerActor:
             # (review issue #3). max_p+max_tokens never overruns: HF pads out.sequences to
             # max_p + max_new_tokens (= max_tokens here) with pad_token_id for early-stopped rows.
             resp = row[max_p: max_p + max_tokens]
-            results.append(TokenOutput(token_ids=resp, stop_reason="completed"))
+            # Trim at the first EOS (incl.): HF pads early-stopped rows out to max_new_tokens, so a
+            # fixed-width slice would return [tok, eos, pad, pad, ...]. verl's agent loop builds an
+            # all-ones response_mask over the returned tokens (single_turn_agent_loop.py:71), so pad
+            # tail tokens would contaminate log-probs/loss/reward/response_length. Trim so only the
+            # real response remains; report eos vs length. (round-5 review F3)
+            eos_idx = _first_eos_index(resp, sp["eos"])
+            if eos_idx is not None:
+                resp = resp[: eos_idx + 1]
+                stop_reason = "eos"
+            else:
+                stop_reason = "length"
+            results.append(TokenOutput(token_ids=resp, stop_reason=stop_reason))
         return results
 
     async def load_weights(self, state_dict, global_steps=None):
@@ -440,15 +472,34 @@ class HFReplica(RolloutReplica):
         device_map = self._resolve_device_map(ek)
         max_batch = int(ek.get("max_batch_size", 16))
         max_wait = float(ek.get("max_wait_ms", 5.0))
-        # Pin the server to THIS replica's GPU (review #2). Single-node packed placement: replica r
-        # owns GPUs [r*gpus_per_replica_node, ...); the single-GPU fast path loads on the replica's
-        # base GPU so replicas don't pile on cuda:0. Multi-node needs per-node CUDA_VISIBLE_DEVICES +
-        # node affinity (CUDA-IPC weight transfer is unsafe across nodes) — reject clearly until wired.
-        if int(getattr(self, "nnodes", 1)) > 1:
-            raise NotImplementedError(
-                "HF-rollout multi-node not supported: per-node CUDA_VISIBLE_DEVICES + node affinity "
-                "for the HFServerActor are not wired (CUDA-IPC weight push would be unsafe across "
-                "nodes). Use single-node, or implement explicit device_map (review #2).")
+        # Multi-node detection via the replica's workers' REAL Ray node ids (round-5 review F4).
+        # The old ``self.nnodes > 1`` guard never fired: RolloutReplica.nnodes = world_size //
+        # gpus_per_replica_node is a PER-REPLICA logical count (always 1 when TP=DP=PP=1), NOT the
+        # number of physical Ray nodes — so a multi-node trainer slipped past it, and the server
+        # actor (no node affinity) could land on a different node than the worker that pushes weights
+        # -> CUDA-IPC hang/failure. Query the workers' node ids (as sglang/vLLM do): if they span
+        # >1 node, the HF path can't safely do node-local CUDA-IPC weight push -> reject; otherwise
+        # pin the server actor to that single node (NodeAffinitySchedulingStrategy below) so Ray
+        # co-locates it with the workers.
+        workers = list(getattr(self, "workers", None) or [])
+        if workers:
+            node_ids = await asyncio.gather(*[
+                w.__ray_call__.remote(lambda _self: ray.get_runtime_context().get_node_id())
+                for w in workers
+            ])
+            distinct_nodes = set(node_ids)
+            if len(distinct_nodes) > 1:
+                raise NotImplementedError(
+                    "HF-rollout multi-node replicas are not supported: CUDA-IPC weight push is "
+                    f"node-local, but this replica's workers span {len(distinct_nodes)} Ray nodes. "
+                    "Use single-node replicas, or implement cross-node weight transfer. (round-5 F4)")
+            server_node_id = node_ids[0]
+        else:
+            # No worker handles (not hybrid mode): bind to this process's node as the best available
+            # co-location; we couldn't run the multi-node check, so log it.
+            server_node_id = ray.get_runtime_context().get_node_id()
+            logger.warning("HFReplica: self.workers empty; binding server to this node (%s) without "
+                           "a multi-node check.", server_node_id)
         # Stage-3 device_map + multi-replica: accelerate's "auto" does NOT know replica boundaries,
         # so multiple replicas would each span ALL visible GPUs → OOM pile-on. Reject clearly until
         # CUDA_VISIBLE_DEVICES is restricted per replica (round-2 correctness #1).
@@ -462,8 +513,14 @@ class HFReplica(RolloutReplica):
         if device_map in (None, False):
             gprn = int(getattr(self, "gpus_per_replica_node", 1))
             device = self.replica_rank * gprn
+        from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
         server = ray.remote(HFServerActor).options(
             name=name,
+            # Pin the server actor to the replica's node (round-5 F4): without affinity, Ray could
+            # schedule it on a different node than the worker that pushes weights, and the CUDA-IPC
+            # weight push (load_weights_from_ipc) would fail/hang across nodes. soft=False so Ray
+            # honors the placement instead of falling back to any node.
+            scheduling_strategy=NodeAffinitySchedulingStrategy(node_id=server_node_id, soft=False),
             # Inherit the parent's CUDA_VISIBLE_DEVICES (like vLLMHttpServer) so the server shares
             # the actor worker's GPUs instead of being GPU-isolated by Ray.
             runtime_env={"env_vars": {"RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": "1"}},

@@ -218,3 +218,206 @@ def test_qwen2_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
     assert cfg["num_hidden_layers"] == 3, "qwen2 export used the caller's num_layers (round-4 #2)"
     assert _exported_layer_ids(out) == {0, 1, 2}
 
+
+# --------------------------------------------------------------------------- #
+# round-5 F2: CausalMLP generation must be padding-isolated (batched == unbatched)
+# --------------------------------------------------------------------------- #
+def test_causal_mlp_generation_is_padding_independent():
+    """Teeth-check for round-5 F2. The causal Conv1d has a bias, so pad positions become non-zero
+    after a conv layer and leak into neighbouring real tokens' causal conv windows -> the same
+    prompt yields a different greedy decode when run alone vs left-padded in a batch. Per-layer
+    re-masking (pad -> 0 at every conv input) makes batched == unbatched. Without the fix, the
+    assert fails (solo != batched)."""
+    import importlib
+    import os
+    import sys
+
+    import torch
+
+    fixture_dir = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf"))
+    if fixture_dir not in sys.path:
+        sys.path.insert(0, fixture_dir)
+    modeling = importlib.import_module("modeling_causal_mlp")
+
+    torch.manual_seed(0)
+    cfg = modeling.CausalMLPConfig(vocab_size=64, hidden_size=24, num_hidden_layers=4,
+                                   intermediate_size=48, conv_kernel=4, eos_token_id=63, pad_token_id=0)
+    model = modeling.CausalMLPForCausalLM(cfg).eval()
+
+    prompt_a = [5, 6, 7]
+    prompt_b = [10, 11, 12, 13, 14]
+    max_p = max(len(prompt_a), len(prompt_b))   # 5
+    new = 6
+
+    # Unbatched A (no padding).
+    solo = model.generate(
+        input_ids=torch.tensor([prompt_a]),
+        attention_mask=torch.ones(1, len(prompt_a), dtype=torch.long),
+        max_new_tokens=new, do_sample=False, use_cache=False,
+    )[0].tolist()
+    resp_solo = solo[len(prompt_a):]
+
+    # Batched: A left-padded to max_p alongside B; A's real tokens are NOT at the sequence start.
+    def left_pad(ids):
+        return [0] * (max_p - len(ids)) + ids
+
+    batch = model.generate(
+        input_ids=torch.tensor([left_pad(prompt_a), prompt_b]),
+        attention_mask=torch.tensor([[0, 0, 1, 1, 1], [1, 1, 1, 1, 1]], dtype=torch.long),
+        max_new_tokens=new, do_sample=False, use_cache=False,
+    )
+    resp_batched = batch[0].tolist()[max_p:]
+
+    assert resp_solo == resp_batched, \
+        f"CausalMLP generation is NOT padding-isolated (round-5 F2): solo={resp_solo} batched={resp_batched}"
+
+
+# --------------------------------------------------------------------------- #
+# round-5 F1: RMSNorm eps must default to the mcore training default (1e-5), not 1e-6
+# --------------------------------------------------------------------------- #
+def test_decoder_export_default_eps_is_mcore_default(tmp_path, monkeypatch):
+    """round-5 F1: the exported ``rms_norm_eps`` must default to 1e-5 (mcore ``layernorm_epsilon``
+    default), NOT the stale hard-coded 1e-6 — and an explicit value must be honored. Without this,
+    a ckpt trained via the documented command (mcore default 1e-5) is exported with 1e-6 -> HF logits
+    drift. Reverting to 1e-6 fails the first assertion."""
+    import json
+    from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
+
+    monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
+    monkeypatch.setattr(_dec, "_layernorm_epsilon_from_ckpt", lambda d: None)  # synth ckpt has no args
+
+    out = str(tmp_path)
+    _dec.DecoderConverter().export(out, out, num_layers=3, hidden_size=4,
+                                   num_attention_heads=2, num_query_groups=1, ffn_hidden_size=3)
+    cfg = json.load(open(tmp_path / "config.json"))
+    assert cfg["rms_norm_eps"] == 1e-5, \
+        f"default rms_norm_eps must be the mcore default 1e-5, got {cfg['rms_norm_eps']}"
+
+    out2 = str(tmp_path / "o2")
+    _dec.DecoderConverter().export(out2, out2, num_layers=3, hidden_size=4,
+                                   num_attention_heads=2, num_query_groups=1, ffn_hidden_size=3,
+                                   rms_norm_eps=1e-6)
+    cfg2 = json.load(open(tmp_path / "o2" / "config.json"))
+    assert cfg2["rms_norm_eps"] == 1e-6, "explicit rms_norm_eps override not honored"
+
+
+def test_normalization_eps_materially_changes_logits():
+    """round-5 F1 demonstration: normalization eps is NOT weight-preserved — identical weights with
+    eps=1e-5 vs 1e-6 yield DIFFERENT logits. Hence the converter must emit the TRAINING eps, not a
+    hard-coded constant. (Uses the CausalMLP fixture's LayerNorm; the principle is identical for the
+    RMSNorm in the qwen2/decoder targets.)"""
+    import importlib
+    import os
+    import sys
+
+    import torch
+
+    fixture_dir = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf"))
+    if fixture_dir not in sys.path:
+        sys.path.insert(0, fixture_dir)
+    modeling = importlib.import_module("modeling_causal_mlp")
+
+    def build(eps):
+        torch.manual_seed(1)
+        cfg = modeling.CausalMLPConfig(vocab_size=64, hidden_size=24, num_hidden_layers=3,
+                                       intermediate_size=48, conv_kernel=4)
+        cfg.layer_norm_eps = eps
+        return modeling.CausalMLPForCausalLM(cfg).eval()
+
+    m5, m6 = build(1e-5), build(1e-6)
+    m6.load_state_dict(m5.state_dict(), strict=False)   # identical weights; only eps differs
+    ids = torch.tensor([[5, 6, 7, 8]])
+    with torch.no_grad():
+        logits_5 = m5(ids).logits
+        logits_6 = m6(ids).logits
+    assert not torch.allclose(logits_5, logits_6, atol=1e-5), \
+        "normalization eps did not change logits — then the F1 fix would be a no-op"
+
+
+# --------------------------------------------------------------------------- #
+# round-5 F5: CausalMLP converter exists + export path round-trips
+# --------------------------------------------------------------------------- #
+def test_causal_mlp_converter_round_trip(tmp_path, monkeypatch):
+    """round-5 F5: the CausalMLP converter must (a) be registered, and (b) export a torch_dist
+    checkpoint to an HF dir whose weights reload cleanly and reproduce logits. The old parity gate
+    loaded an in-memory mcore state_dict DIRECTLY into the HF fixture, bypassing the export path
+    entirely; this drives the converter's real read->map->write (``_load_mcore_state_dict`` is fed a
+    synthetic CausalMLP sd; producing a real training torch_dist ckpt needs Megatron parallel_state
+    init and is a manual GPU step, like the bridge converter)."""
+    import importlib
+    import os
+    import sys
+
+    import torch
+    from safetensors.torch import load_file
+
+    from alphaapollo.learning.off_policy.pretrain.converters import causal_mlp as _cm
+    from alphaapollo.learning.off_policy.pretrain.converters import get_converter
+
+    # (a) registered
+    assert get_converter("causal_mlp").name == "causal_mlp"
+
+    # Build a real HF fixture model; its state_dict stands in for the (synthetic) torch_dist sd.
+    fixture_dir = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf"))
+    if fixture_dir not in sys.path:
+        sys.path.insert(0, fixture_dir)
+    modeling = importlib.import_module("modeling_causal_mlp")
+
+    torch.manual_seed(0)
+    cfg = modeling.CausalMLPConfig(vocab_size=64, hidden_size=24, num_hidden_layers=3,
+                                   intermediate_size=48, conv_kernel=4)
+    cfg.layer_norm_eps = 1e-5
+    src = modeling.CausalMLPForCausalLM(cfg).eval()
+    synth_sd = {k: v.detach().clone() for k, v in src.state_dict().items()}
+
+    monkeypatch.setattr(_cm, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_cm, "_load_mcore_state_dict", lambda d: synth_sd)
+
+    out = str(tmp_path)
+    _cm.CausalMLPConverter().export(out, out, hidden_size=24, ffn_size=48, conv_kernel=4)
+
+    # (b) exported safetensors reload cleanly into a fresh model and reproduce logits (bf16 rountr-trip).
+    exported = load_file(os.path.join(out, "model.safetensors"))
+    fresh = modeling.CausalMLPForCausalLM(cfg).eval()
+    missing, unexpected = fresh.load_state_dict(exported, strict=False)
+    assert not missing, f"missing keys after export: {missing[:5]}"
+    assert not unexpected, f"unexpected keys after export: {unexpected[:5]}"
+
+    ids = torch.tensor([[5, 6, 7, 8]])
+    with torch.no_grad():
+        src_logits = src(ids).logits.float()
+        fresh_logits = fresh(ids).logits.float()
+    assert torch.allclose(src_logits, fresh_logits, atol=1e-2), \
+        "CausalMLP converter export did not round-trip logits (round-5 F5)"
+
+
+def test_causal_mlp_converter_strips_prefix(tmp_path, monkeypatch):
+    """round-5 F5: if Megatron saved the CausalMLP tensors under a top-level prefix (e.g.
+    ``model.``), the converter must strip it so the keys match the HF mirror."""
+    import os
+
+    import torch
+
+    from alphaapollo.learning.off_policy.pretrain.converters import causal_mlp as _cm
+
+    synth = {
+        "model.embed.weight": torch.zeros(8, 4),
+        "model.layers.0.norm1.weight": torch.zeros(4),
+        "model.layers.0.norm1.bias": torch.zeros(4),
+        "model.final_norm.weight": torch.zeros(4),
+        "model.lm_head.weight": torch.zeros(8, 4),
+    }
+    monkeypatch.setattr(_cm, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_cm, "_load_mcore_state_dict", lambda d: synth)
+    out = str(tmp_path)
+    _cm.CausalMLPConverter().export(out, out, hidden_size=4, ffn_size=8, conv_kernel=4, vocab_size=8)
+    from safetensors.torch import load_file
+    keys = set(load_file(os.path.join(out, "model.safetensors")).keys())
+    assert "embed.weight" in keys and "layers.0.norm1.weight" in keys, \
+        f"prefix not stripped (round-5 F5): {sorted(keys)}"
+    assert all(not k.startswith("model.") for k in keys), "model. prefix leaked into export"
+

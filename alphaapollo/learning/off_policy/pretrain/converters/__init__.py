@@ -39,6 +39,7 @@ def get_converter(name: str) -> BaseCheckpointConverter:
 # Side-effect registration — MUST follow the CONVERTERS definition above.
 from alphaapollo.learning.off_policy.pretrain.converters import (  # noqa: E402,F401
     bridge,
+    causal_mlp,
     decoder,
     mapping,
     qwen2,

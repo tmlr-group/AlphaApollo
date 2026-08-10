@@ -111,6 +111,27 @@ def _num_layers_from_ckpt(sd) -> int:
     return int(sd["decoder.layers.self_attention.linear_qkv.weight"].shape[0])
 
 
+def _layernorm_epsilon_from_ckpt(mcore_ckpt_dir):
+    """Best-effort: read the training ``layernorm_epsilon`` from the checkpoint's saved Megatron
+    args (round-5 review F1). The HF config's ``rms_norm_eps`` MUST equal the eps the model trained
+    with — RMSNorm eps is NOT weight-preserved, so a mismatch (e.g. converter hard-coded 1e-6 while
+    mcore trained with its default 1e-5) silently shifts HF logits even when every weight matches.
+    Returns the float eps, or ``None`` if the args can't be read (the caller then falls back to its
+    explicit parameter / the mcore default 1e-5). Lazy + fully defensive: never raises — args
+    loading is heavy and may be unavailable for some ckpt formats."""
+    try:
+        from types import SimpleNamespace
+        from megatron.training.checkpointing import load_args_from_checkpoint
+        fake_args = SimpleNamespace(
+            load=mcore_ckpt_dir, ckpt_format="torch_dist",
+            rank0=True, no_load_optim=True, finetune=False, use_checkpoint_args=False)
+        loaded = load_args_from_checkpoint(fake_args)
+        eps = getattr(loaded, "layernorm_epsilon", None)
+        return float(eps) if eps is not None else None
+    except Exception:
+        return None
+
+
 def _mcore_to_qwen2(
     sd: dict, num_layers=28, hidden=896, num_heads=14, num_kv_groups=2, ffn_hidden=4864
 ) -> dict:
@@ -162,13 +183,13 @@ def _mcore_to_qwen2(
 
 def _qwen2_config(num_layers=28, hidden=896, num_heads=14, num_kv_groups=2,
                   ffn_hidden=4864, vocab_size=151936, rope_theta=1_000_000,
-                  max_position_embeddings=32_768) -> dict:
+                  max_position_embeddings=32_768, rms_norm_eps=1e-5) -> dict:
     return {
         "architectures": ["Qwen2ForCausalLM"], "model_type": "qwen2",
         "hidden_size": hidden, "num_hidden_layers": num_layers,
         "num_attention_heads": num_heads, "num_key_value_heads": num_kv_groups,
         "intermediate_size": ffn_hidden, "vocab_size": vocab_size,
-        "hidden_act": "silu", "rms_norm_eps": 1e-6,
+        "hidden_act": "silu", "rms_norm_eps": rms_norm_eps,
         "rope_theta": rope_theta, "max_position_embeddings": max_position_embeddings,
         "tie_word_embeddings": True, "attention_bias": True,
         "torch_dtype": "bfloat16", "use_cache": True,
@@ -186,6 +207,7 @@ class Qwen2Converter(BaseCheckpointConverter):
         num_layers: int = 28, hidden_size: int = 896, num_attention_heads: int = 14,
         num_query_groups: int = 2, ffn_hidden_size: int = 4864, vocab_size: int = 151936,
         rope_theta: float = 1_000_000, max_position_embeddings: int = 32_768,
+        rms_norm_eps: float = None,
     ) -> str:
         """Convert a Megatron-LM Qwen-arch dist-checkpoint to HuggingFace Qwen2."""
         from safetensors.torch import save_file
@@ -203,6 +225,11 @@ class Qwen2Converter(BaseCheckpointConverter):
         if num_layers != actual_layers:
             print(f"[qwen2] WARNING: num_layers={num_layers} but checkpoint has {actual_layers} "
                   f"layers; using the checkpoint's count (round-4 #2 — prevents silent truncation).")
+        # RMSNorm eps must match the training eps or HF logits drift (round-5 review F1). Prefer the
+        # caller's explicit value; else try to read it from the ckpt's saved args; else the mcore
+        # default 1e-5 (NOT 1e-6 — the old hard-code was wrong for the documented training path).
+        actual_eps = (rms_norm_eps if rms_norm_eps is not None
+                      else _layernorm_epsilon_from_ckpt(mcore_ckpt_dir) or 1e-5)
         qwen2 = _mcore_to_qwen2(
             sd, actual_layers, hidden_size, num_attention_heads, num_query_groups, ffn_hidden_size
         )
@@ -213,7 +240,8 @@ class Qwen2Converter(BaseCheckpointConverter):
         save_file(qwen2, os.path.join(hf_out_dir, "model.safetensors"), metadata={"format": "pt"})
         with open(os.path.join(hf_out_dir, "config.json"), "w") as f:
             json.dump(_qwen2_config(actual_layers, hidden_size, num_attention_heads, num_query_groups,
-                                    ffn_hidden_size, actual_vocab, rope_theta, max_position_embeddings), f, indent=2)
+                                    ffn_hidden_size, actual_vocab, rope_theta, max_position_embeddings,
+                                    rms_norm_eps=actual_eps), f, indent=2)
         print(f"[checkpoint_bridge] exported {len(qwen2)} tensors -> {hf_out_dir} "
               f"(layers={actual_layers}, vocab={actual_vocab})")
         return hf_out_dir

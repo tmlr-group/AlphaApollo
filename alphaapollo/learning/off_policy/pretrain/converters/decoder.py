@@ -29,6 +29,7 @@ from alphaapollo.learning.off_policy.pretrain.base import BaseCheckpointConverte
 from alphaapollo.learning.off_policy.pretrain.converters import CONVERTERS
 from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (
     _latest_iter_dir,
+    _layernorm_epsilon_from_ckpt,
     _load_mcore_state_dict,
     _num_layers_from_ckpt,
     _split_qkv_grouped,
@@ -103,14 +104,14 @@ def _mcore_to_decoder(sd, num_layers, hidden, num_heads, num_kv_groups, ffn_hidd
 
 def _decoder_config(hf_model_type, num_layers, hidden, num_heads, num_kv_groups,
                     ffn_hidden, vocab_size, rope_theta, max_position_embeddings,
-                    attention_bias, tie_word_embeddings):
+                    attention_bias, tie_word_embeddings, rms_norm_eps=1e-5):
     arch, model_type = _HF_PRESETS.get(hf_model_type, (f"{hf_model_type.title()}ForCausalLM", hf_model_type))
     return {
         "architectures": [arch], "model_type": model_type,
         "hidden_size": hidden, "num_hidden_layers": num_layers,
         "num_attention_heads": num_heads, "num_key_value_heads": num_kv_groups,
         "intermediate_size": ffn_hidden, "vocab_size": vocab_size,
-        "hidden_act": "silu", "rms_norm_eps": 1e-6,
+        "hidden_act": "silu", "rms_norm_eps": rms_norm_eps,
         "rope_theta": rope_theta, "max_position_embeddings": max_position_embeddings,
         "tie_word_embeddings": tie_word_embeddings, "attention_bias": attention_bias,
         "torch_dtype": "bfloat16", "use_cache": True,
@@ -129,7 +130,7 @@ class DecoderConverter(BaseCheckpointConverter):
         num_layers: int = 28, hidden_size: int = 896, num_attention_heads: int = 14,
         num_query_groups: int = 2, ffn_hidden_size: int = 4864, vocab_size: int = 151936,
         rope_theta: float = 1_000_000, max_position_embeddings: int = 32_768,
-        hf_model_type: str = "qwen2",
+        hf_model_type: str = "qwen2", rms_norm_eps: float = None,
     ) -> str:
         """Convert a Megatron-LM decoder dist-checkpoint to a HuggingFace decoder-only LM dir.
 
@@ -149,6 +150,11 @@ class DecoderConverter(BaseCheckpointConverter):
                   f"layers; using the checkpoint's count (round-4 #2 — prevents silent truncation).")
         has_bias = "decoder.layers.self_attention.linear_qkv.bias" in sd
         tied = "output_layer.weight" not in sd  # no separate output layer -> embeddings tied
+        # RMSNorm eps must match the training eps or HF logits drift (round-5 review F1). Prefer the
+        # caller's explicit value; else the ckpt's saved args; else the mcore default 1e-5 (NOT the
+        # old hard-coded 1e-6, which was wrong for the documented training path).
+        actual_eps = (rms_norm_eps if rms_norm_eps is not None
+                      else _layernorm_epsilon_from_ckpt(mcore_ckpt_dir) or 1e-5)
 
         hf = _mcore_to_decoder(
             sd, actual_layers, hidden_size, num_attention_heads, num_query_groups, ffn_hidden_size,
@@ -163,7 +169,7 @@ class DecoderConverter(BaseCheckpointConverter):
             json.dump(_decoder_config(
                 hf_model_type, actual_layers, hidden_size, num_attention_heads, num_query_groups,
                 ffn_hidden_size, actual_vocab, rope_theta, max_position_embeddings,
-                attention_bias=has_bias, tie_word_embeddings=tied,
+                attention_bias=has_bias, tie_word_embeddings=tied, rms_norm_eps=actual_eps,
             ), f, indent=2)
         print(f"[decoder] exported {len(hf)} tensors -> {hf_out_dir} "
               f"(hf={hf_model_type}, layers={actual_layers}, vocab={actual_vocab}, "
