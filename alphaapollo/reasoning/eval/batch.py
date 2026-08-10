@@ -81,7 +81,7 @@ from alphaapollo.reasoning.workflows.graph import (
 from alphaapollo.reasoning.workflows.result import WorkflowResult
 from alphaapollo.schema import Domain, ProblemView
 
-__all__ = ["RunRecord", "run_batch", "supported_plan_modes"]
+__all__ = ["RESULT_SCHEMA_VERSION", "RunRecord", "run_batch", "supported_plan_modes"]
 
 ProgressFn = Callable[["RunRecord"], None]
 
@@ -90,7 +90,9 @@ _SUPPORTED_DATASETS = frozenset(DATASETS)
 # ``result.json`` did not carry Python-specific repair counters before #170.
 # A missing/different version is intentionally rerun: treating unavailable
 # counters as zero would silently bias the feedback ablation.
-_RESULT_SCHEMA_VERSION = 1
+# Public so authoritative report consumers can enforce the same cache boundary as
+# the resumable batch loader instead of silently interpreting an older row as zero.
+RESULT_SCHEMA_VERSION = 1
 
 
 # The single seam for wiring a plan mode into the batch matrix: one entry here makes
@@ -673,7 +675,7 @@ def _write_result(
 ) -> None:
     payload = {
         **record.to_json(),
-        "result_schema_version": _RESULT_SCHEMA_VERSION,
+        "result_schema_version": RESULT_SCHEMA_VERSION,
         "gold_answer": cell.problem.gold_answer,  # eval-side bookkeeping, out of loop
         "config_digest": expected_digest,
         "problem_fingerprint": fingerprint,  # content hash: statement + gold
@@ -727,7 +729,7 @@ def _load_record(
         return None
     # Pre-#170 records have no Python-only repair counters. This explicit schema
     # boundary prevents their absence from being silently interpreted as zero.
-    if data.get("result_schema_version") != _RESULT_SCHEMA_VERSION:
+    if data.get("result_schema_version") != RESULT_SCHEMA_VERSION:
         return None
     try:
         return RunRecord(

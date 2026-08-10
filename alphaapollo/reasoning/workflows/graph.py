@@ -1020,6 +1020,10 @@ def _node_result(
         verifier_tool_calls=run.result.tool_calls if is_verifier else 0,
         solver_tool_failures=0 if is_verifier else run.result.tool_failures,
         verifier_tool_failures=run.result.tool_failures if is_verifier else 0,
+        solver_python_tool_failures=0 if is_verifier else run.result.python_tool_failures,
+        verifier_python_tool_failures=run.result.python_tool_failures if is_verifier else 0,
+        solver_python_tool_repairs=0 if is_verifier else run.result.python_tool_repairs,
+        verifier_python_tool_repairs=run.result.python_tool_repairs if is_verifier else 0,
         trajectory_location=location,
         config_digest=digest,
     )

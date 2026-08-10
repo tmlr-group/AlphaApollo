@@ -14,7 +14,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from alphaapollo.reasoning.eval.batch import RunRecord
+from alphaapollo.reasoning.eval.batch import RESULT_SCHEMA_VERSION, RunRecord
 from alphaapollo.reasoning.eval.report import build_report, format_report_markdown
 
 root = Path(sys.argv[1])
@@ -68,10 +68,17 @@ records = []
 digests = Counter()
 model = "?"
 seed_min, seed_max = None, None
+schema_mismatches: list[Path] = []
 for rp in sorted(root.glob("*/p*/sample-*/result.json")):
     try:
         d = json.loads(rp.read_text())
     except (OSError, ValueError):
+        continue
+    # Keep the report's disk boundary identical to batch resume. A pre-#170 row
+    # has no Python-specific counters, so accepting it would either fail with a
+    # KeyError or, worse, turn missing values into zero and bias repair metrics.
+    if d.get("result_schema_version") != RESULT_SCHEMA_VERSION:
+        schema_mismatches.append(rp)
         continue
     _scan_traj(rp.parent / "traj.jsonl")
     digests[d.get("config_digest", "?")] += 1
@@ -93,13 +100,36 @@ for rp in sorted(root.glob("*/p*/sample-*/result.json")):
             verifier_tool_calls=d["verifier_tool_calls"],
             solver_tool_failures=d["solver_tool_failures"],
             verifier_tool_failures=d["verifier_tool_failures"],
+            solver_python_tool_failures=d["solver_python_tool_failures"],
+            verifier_python_tool_failures=d["verifier_python_tool_failures"],
+            solver_python_tool_repairs=d["solver_python_tool_repairs"],
+            verifier_python_tool_repairs=d["verifier_python_tool_repairs"],
             prompt_tokens=d["prompt_tokens"],
             completion_tokens=d["completion_tokens"],
             wall_seconds=d["wall_seconds"],
             trajectory_location=d["trajectory_location"],
             resumed=True,
+            plan_mode=d.get("plan_mode"),
+            n_branches=d.get("n_branches"),
+            vote=d.get("vote"),
+            retries_exhausted=(
+                tuple(d["retries_exhausted"]) if d.get("retries_exhausted") else None
+            ),
         )
     )
+
+if schema_mismatches:
+    print(
+        f"refusing to mix {len(schema_mismatches)} incompatible result.json file(s); "
+        f"expected result_schema_version={RESULT_SCHEMA_VERSION}",
+        file=sys.stderr,
+    )
+    for path in schema_mismatches[:10]:
+        print(f"- {path}", file=sys.stderr)
+    if len(schema_mismatches) > 10:
+        print(f"- ... and {len(schema_mismatches) - 10} more", file=sys.stderr)
+    print("rerun those cells with the current batch schema before reporting", file=sys.stderr)
+    sys.exit(2)
 
 if not records:
     print("no completed cells yet")
