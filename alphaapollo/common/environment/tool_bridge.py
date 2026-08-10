@@ -30,6 +30,8 @@ from alphaapollo.common.execution import (
     ToolResponse,
 )
 from alphaapollo.common.execution.tools import (
+    FEEDBACK_MODES,
+    FeedbackMode,
     format_tool_response_payload,
     normalize,
     tool_response_payload,
@@ -118,8 +120,14 @@ class ToolBridgeResult:
     def refused(self) -> bool:
         return self.refusal_code is not None
 
-    def observation_payload(self) -> dict[str, Any]:
+    def observation_payload(
+        self, *, feedback_mode: FeedbackMode = "differentiated"
+    ) -> dict[str, Any]:
         """Return the canonical Tool-owned model observation payload."""
+        if feedback_mode not in FEEDBACK_MODES:
+            raise ValueError(
+                f"unknown feedback_mode {feedback_mode!r}; expected one of {sorted(FEEDBACK_MODES)}"
+            )
         if not self.is_tool_call:
             raise ValueError("ordinary model output has no tool observation")
         if self.refusal_code is not None:
@@ -136,15 +144,15 @@ class ToolBridgeResult:
             }
         outcome = self.response if self.response is not None else self.error
         assert outcome is not None
-        return tool_response_payload(outcome, request=self.request)
+        return tool_response_payload(outcome, request=self.request, feedback_mode=feedback_mode)
 
     @staticmethod
     def format_observation(payload: dict[str, Any]) -> str:
         """Use the Tool layer's injection-safe canonical response formatter."""
         return format_tool_response_payload(payload)
 
-    def observation_text(self) -> str:
-        return self.format_observation(self.observation_payload())
+    def observation_text(self, *, feedback_mode: FeedbackMode = "differentiated") -> str:
+        return self.format_observation(self.observation_payload(feedback_mode=feedback_mode))
 
 
 @runtime_checkable

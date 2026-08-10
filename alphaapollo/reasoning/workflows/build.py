@@ -16,10 +16,10 @@
 
 This is the only place that knows how to translate config strings into concrete
 objects -- backends, Environments, runtimes, prompts. The workflow itself stays
-policy-only and object-injected. The ``no_tool`` / ``python_code`` distinction is
-realized here purely from config: a role gets a tool Environment only when the
-condition is ``python_code`` *and* that role lists ``python_code`` in its tool
-permissions; otherwise it gets a minimal text Environment.
+policy-only and object-injected. The no-tool and Python feedback conditions are
+realized here purely from config: a role gets a tool Environment only when a
+Python condition is active and that role lists ``python_code`` in its permissions;
+otherwise it gets a minimal text Environment.
 """
 
 from __future__ import annotations
@@ -52,9 +52,11 @@ from alphaapollo.reasoning.verifier.lean4 import (
     TemplateLean4SourceBuilder,
 )
 from alphaapollo.reasoning.workflows.config import (
+    FEEDBACK_CONDITIONS,
     RoleConfig,
     WorkflowConfig,
     config_digest,
+    feedback_mode_for_condition,
     public_tools_for,
     runtime_tools_for,
 )
@@ -74,12 +76,10 @@ __all__ = [
 ToolExecutorFactory = Callable[[], ToolExecutor]
 ToolBridgeFactory = Callable[[], ToolBridge]
 
-# Matched-condition prompts (#158): the no_tool and python_code conditions share one
-# identical BASE prompt, and the tool condition only APPENDS a single availability
-# sentence. Tool access is therefore the sole treatment difference between conditions
-# -- no restructured wording -- so a measured delta is attributable to the tool, not
-# the prompt. (A run may still override the whole prompt via config.<role>.system_prompt,
-# in which case the same override is used for both conditions.)
+# Matched-condition prompts (#158): the no_tool and all Python feedback conditions share
+# one identical BASE prompt, and Python conditions only append one availability sentence.
+# No prompt wording changes across the feedback ablation. A run may still override the
+# whole prompt via config.<role>.system_prompt.
 _SOLVER_BASE = (
     "You are a careful mathematician. Solve the problem step by step and put the "
     "final answer in \\boxed{...}. Only the boxed value is graded."
@@ -163,7 +163,7 @@ def build_role_runtime(
     ``model``, ``system_prompt`` and ``tools`` are per-call overrides of the role's
     config: ``None`` inherits ``config.<role>``, and ``tools`` inherits
     ``config.tools.<role>`` (pass ``()`` for an explicit "no tools" grant). Whatever
-    the grant says, a role only gets a tool Environment under the ``python_code``
+    the grant says, a role only gets a tool Environment under a Python feedback
     condition -- the condition still owns tool availability, exactly as in vanilla.
     """
 
@@ -187,7 +187,8 @@ def build_role_runtime(
     # A role has tools when the tool condition is active and it was granted any tool:
     # the internal ``python_code`` tag path, a public tool the model calls as a
     # structured tool_call, or both (#162).
-    has_tools = condition == "python_code" and bool(granted)
+    feedback_mode = feedback_mode_for_condition(condition)
+    has_tools = condition in FEEDBACK_CONDITIONS and bool(granted)
     schemas = _tool_schemas_for(granted, has_tools)
     tool_ids = runtime_tools_for(granted) if has_tools else ()
 
@@ -219,6 +220,7 @@ def build_role_runtime(
         seed=seed,
         tool_schemas=schemas,
         allowed_tool_ids=tool_ids,
+        feedback_mode=feedback_mode,
     )
     return RoleRuntime(
         runtime=runtime,
@@ -247,7 +249,7 @@ def build_vanilla_workflow(
 ) -> VanillaWorkflow:
     """Assemble a runnable VanillaWorkflow for one problem run.
 
-    The ``python_code`` path is composed against the **production** Environment
+    The Python-tool path is composed against the **production** Environment
     stack: ``ToolGateway -> GatewayToolBridge -> AgentEnvironment ->
     AgentRuntimeEnvironmentAdapter``, with Environment tool captures written to the
     same ``store``. A ``tool_bridge_factory`` may be injected (a ``FakeToolBridge``
@@ -263,14 +265,16 @@ def build_vanilla_workflow(
             f"condition {condition!r} not in config conditions {config.evaluation.conditions}"
         )
 
-    # A role has tools when the tool condition is active and it was granted any
-    # internal tag-path or public structured-call tool. Lean4 itself never receives
-    # model tools, so verifier grants are effective only for the LLM judge.
-    solver_has_tools = condition == "python_code" and bool(config.tools.solver)
+    feedback_mode = feedback_mode_for_condition(condition)
+    tool_condition = condition != "no_tool"
+
+    # A role has tools when a tool condition is active and it was granted either
+    # the internal ``python_code`` tag path, a public structured-call tool, or both.
+    # Lean4 itself never receives model tools, so verifier grants are effective only
+    # for the LLM judge.
+    solver_has_tools = tool_condition and bool(config.tools.solver)
     verifier_has_tools = (
-        config.verifier.kind == "llm_as_judge"
-        and condition == "python_code"
-        and bool(config.tools.verifier)
+        config.verifier.kind == "llm_as_judge" and tool_condition and bool(config.tools.verifier)
     )
     solver_schemas = _tool_schemas_for(config.tools.solver, solver_has_tools)
     verifier_schemas = _tool_schemas_for(config.tools.verifier, verifier_has_tools)
@@ -302,6 +306,7 @@ def build_vanilla_workflow(
         seed=seed,
         tool_schemas=solver_schemas,
         allowed_tool_ids=solver_tool_ids,
+        feedback_mode=feedback_mode,
     )
     verifier_runtime: AgentRuntime | None = None
     configured_verifier: Lean4Verifier | None = None
@@ -325,6 +330,7 @@ def build_vanilla_workflow(
             seed=seed,
             tool_schemas=verifier_schemas,
             allowed_tool_ids=verifier_tool_ids,
+            feedback_mode=feedback_mode,
         )
     else:
         if verifier_backend is not None:
@@ -375,6 +381,7 @@ def build_vanilla_workflow(
         solver_system,
         verifier_system,
         solver_role=solver_role,
+        feedback_mode=feedback_mode,
     )
 
     return VanillaWorkflow(
@@ -440,6 +447,7 @@ def _config_snapshot(
     verifier_system: str | None,
     *,
     solver_role: RoleConfig,
+    feedback_mode: str,
 ) -> dict:
     """A redacted, full config snapshot for the trajectory (#158): resolved prompts,
     decoding, tool grants, rounds, dataset, seeds -- but never api_key / base_url."""
@@ -491,6 +499,7 @@ def _config_snapshot(
     return {
         "kind": config.kind,
         "condition": condition,
+        "feedback_mode": feedback_mode,
         "max_rounds": config.max_rounds,
         **plan_mode_snapshot,
         "solver": role(solver_role, solver_system),
@@ -556,6 +565,7 @@ def _runtime(
     seed: int | None,
     tool_schemas: tuple[dict[str, object], ...] = (),
     allowed_tool_ids: tuple[str, ...] = (),
+    feedback_mode: str = "differentiated",
 ) -> AgentRuntime:
     if not has_tools:
 
@@ -573,6 +583,7 @@ def _runtime(
                 branch_id=branch_id,
                 timeout_s=timeout_s,
                 round_index=round_index,
+                feedback_mode=feedback_mode,
             )
     elif backend_is_fake:
         # Offline CI only: the self-contained reference Environment executes real
@@ -586,6 +597,7 @@ def _runtime(
                 context,
                 max_tool_calls=max_tool_calls,
                 allowed_tool_ids=allowed_tool_ids,
+                feedback_mode=feedback_mode,
             )
     else:
         # Real backend: the production Tool stack through an isolated sandbox.
@@ -604,6 +616,7 @@ def _runtime(
                 branch_id=branch_id,
                 timeout_s=timeout_s,
                 round_index=round_index,
+                feedback_mode=feedback_mode,
             )
 
     return AlphaApolloAgentRuntime(
@@ -627,6 +640,7 @@ def _production_env(
     branch_id: str,
     timeout_s: float,
     round_index: int = 0,
+    feedback_mode: str = "differentiated",
 ) -> AgentRuntimeEnvironmentAdapter:
     # Environment owns tag parsing and episode state; it writes its granular tool
     # captures to the same run trajectory store. The adapter binds resolved identity
@@ -639,6 +653,7 @@ def _production_env(
         event_sink=TrajectoryEnvironmentEventSink(store),
         execution_mode="isolated",
         tool_timeout_s=timeout_s,
+        feedback_mode=feedback_mode,
     )
     return AgentRuntimeEnvironmentAdapter(
         env,

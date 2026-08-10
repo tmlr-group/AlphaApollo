@@ -24,6 +24,7 @@ import pytest
 from alphaapollo.reasoning.workflows.config import (
     WorkflowConfigError,
     config_digest,
+    feedback_mode_for_condition,
     load_config,
     parse_config,
 )
@@ -128,6 +129,28 @@ def test_unknown_condition_rejected() -> None:
         parse_config({**_MINIMAL, "evaluation": {"conditions": ["telepathy"]}})
 
 
+def test_feedback_ablation_conditions_are_valid_and_resolve_modes() -> None:
+    config = parse_config(
+        {
+            **_MINIMAL,
+            "evaluation": {
+                "conditions": [
+                    "python_code",
+                    "python_code_generic_feedback",
+                    "python_code_missing_feedback",
+                ]
+            },
+        }
+    )
+    assert config.evaluation.conditions[-2:] == (
+        "python_code_generic_feedback",
+        "python_code_missing_feedback",
+    )
+    assert feedback_mode_for_condition("python_code") == "differentiated"
+    assert feedback_mode_for_condition("python_code_generic_feedback") == "generic"
+    assert feedback_mode_for_condition("python_code_missing_feedback") == "missing"
+
+
 def test_unknown_tool_rejected() -> None:
     with pytest.raises(WorkflowConfigError, match="unknown tool"):
         parse_config({**_MINIMAL, "tools": {"solver": ["rm_rf"]}})
@@ -156,6 +179,17 @@ def test_python_code_condition_rejects_lean4_only_verifier_tools() -> None:
                 "verifier": {"kind": "lean4"},
                 "tools": {"solver": [], "verifier": ["python_code"]},
                 "evaluation": {"conditions": ["no_tool", "python_code"]},
+            }
+        )
+
+
+def test_python_feedback_condition_rejects_public_tools_without_python() -> None:
+    with pytest.raises(WorkflowConfigError, match="grants no Python tool"):
+        parse_config(
+            {
+                **_MINIMAL,
+                "tools": {"solver": ["bash"], "verifier": []},
+                "evaluation": {"conditions": ["python_code_generic_feedback"]},
             }
         )
 

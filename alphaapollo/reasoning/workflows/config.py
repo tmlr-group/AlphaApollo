@@ -44,6 +44,8 @@ __all__ = [
     "EnsembleConfig",
     "AgentSpec",
     "EvaluationConfig",
+    "FEEDBACK_CONDITIONS",
+    "feedback_mode_for_condition",
     "Lean4Config",
     "RoleConfig",
     "RetryPolicy",
@@ -65,7 +67,32 @@ __all__ = [
 CONFIG_VERSION = 1
 _KINDS = frozenset({"vanilla"})
 _BACKENDS = frozenset({"fake", "openai_compatible"})
-_CONDITIONS = frozenset({"no_tool", "python_code"})
+_CONDITIONS = frozenset(
+    {
+        "no_tool",
+        "python_code",
+        "python_code_generic_feedback",
+        "python_code_missing_feedback",
+    }
+)
+FEEDBACK_CONDITIONS = frozenset(
+    {"python_code", "python_code_generic_feedback", "python_code_missing_feedback"}
+)
+
+
+def feedback_mode_for_condition(condition: str) -> str:
+    """Resolve an evaluation condition to its model-visible feedback arm."""
+    if condition == "python_code_generic_feedback":
+        return "generic"
+    if condition == "python_code_missing_feedback":
+        return "missing"
+    if condition == "python_code":
+        return "differentiated"
+    if condition == "no_tool":
+        return "differentiated"
+    raise WorkflowConfigError(f"unknown condition {condition!r}; expected {sorted(_CONDITIONS)}")
+
+
 _VERIFIER_KINDS = frozenset({"lean4", "llm_as_judge"})
 
 # Workflow modes (#160): the mode names WHO WROTE the workflow, not its shape.
@@ -479,9 +506,9 @@ class WorkflowConfig:
             )
         if self.max_rounds < 1:
             raise WorkflowConfigError("max_rounds must be at least one")
-        # Fail loud on the one footgun the honesty rule can't catch: a python_code
-        # condition that grants no tools to any role runs a byte-identical experiment
-        # to no_tool and reports an honest-looking delta of exactly zero.
+        # Preserve the existing generic tool-condition behavior: ``python_code``
+        # may activate public structured tools even when the compatibility tag is
+        # not granted, but it must still activate at least one effective role.
         solver_has_tools = bool(self.tools.solver)
         verifier_has_tools = self.verifier.kind == "llm_as_judge" and bool(self.tools.verifier)
         if "python_code" in self.evaluation.conditions and not (
@@ -493,6 +520,25 @@ class WorkflowConfig:
                 "add a tool to tools.solver (or to tools.verifier when "
                 "verifier.kind is 'llm_as_judge'), "
                 "or drop 'python_code' from evaluation.conditions"
+            )
+
+        # The redacted #170 controls are specifically Python experiments. Public
+        # tools alone would make generic/missing feedback arms misleading.
+        redacted_feedback_conditions = {
+            "python_code_generic_feedback",
+            "python_code_missing_feedback",
+        }.intersection(self.evaluation.conditions)
+        solver_has_python = "python_code" in self.tools.solver
+        verifier_has_python = (
+            self.verifier.kind == "llm_as_judge" and "python_code" in self.tools.verifier
+        )
+        if redacted_feedback_conditions and not (solver_has_python or verifier_has_python):
+            raise WorkflowConfigError(
+                "the Python feedback condition set grants no Python tool to an effective role; "
+                f"active conditions: {sorted(redacted_feedback_conditions)}; "
+                "add 'python_code' to tools.solver (or to tools.verifier when "
+                "verifier.kind is 'llm_as_judge'), "
+                "or drop the Python feedback conditions from evaluation.conditions"
             )
 
 

@@ -12,13 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Paired aggregation report for the two-condition VanillaWorkflow experiment.
+"""Aggregation report for VanillaWorkflow capability and feedback experiments.
 
 Turns the flat ``RunRecord`` list from the batch runner into the report #154/#158
 require: pass@1 (sample accuracy), pass@k, per-problem correct counts, paired
 per-problem and aggregate deltas between ``python_code`` and ``no_tool``, an exact
 McNemar test over seed-paired trials, per-role Python-call rates, tool success
-rates and typed-failure counts, token/time totals, and provenance.
+rates and typed-failure counts, token/time totals, and provenance. When all three
+Python feedback arms are present, it also reports code-repair success after a
+failed tool execution.
 
 Honesty rule (#154 §4.2): the report preserves the measured result. If Python does
 not help, the numbers say so -- this module never drops problems or reselects seeds.
@@ -89,6 +91,23 @@ def build_report(
 
     if "python_code" in per_condition and "no_tool" in per_condition:
         report["paired"] = _paired(records)
+    feedback_conditions = {
+        "differentiated": "python_code",
+        "generic": "python_code_generic_feedback",
+        "missing": "python_code_missing_feedback",
+    }
+    if all(condition in per_condition for condition in feedback_conditions.values()):
+        feedback_ablation = {
+            "primary_metric": "repair_success_rate",
+            "definition": "failed tool calls whose next tool attempt succeeds",
+        }
+        feedback_ablation.update(
+            {
+                mode: per_condition[condition]["tool"]["repair_success_rate"]
+                for mode, condition in feedback_conditions.items()
+            }
+        )
+        report["feedback_ablation"] = feedback_ablation
     return report
 
 
@@ -223,8 +242,16 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
     verifier_calls = sum(r.verifier_tool_calls for r in records)
     solver_fail = sum(r.solver_tool_failures for r in records)
     verifier_fail = sum(r.verifier_tool_failures for r in records)
+    solver_repairs = sum(r.solver_tool_repairs for r in records)
+    verifier_repairs = sum(r.verifier_tool_repairs for r in records)
     solver_runs_with_call = sum(1 for r in records if r.solver_tool_calls > 0)
     verifier_runs_with_call = sum(1 for r in records if r.verifier_tool_calls > 0)
+    repair_opportunities = solver_fail + verifier_fail
+    repair_successes = solver_repairs + verifier_repairs
+    runs_with_failure = [
+        r for r in records if (r.solver_tool_failures + r.verifier_tool_failures) > 0
+    ]
+    correct_after_failure = sum(1 for r in runs_with_failure if r.correct is True)
 
     return {
         "n_runs": n,
@@ -255,6 +282,12 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
             "verifier_calls_per_run": _rate(verifier_calls, n),
             "solver_runs_with_call_frac": _rate(solver_runs_with_call, n),
             "verifier_runs_with_call_frac": _rate(verifier_runs_with_call, n),
+            "repair_opportunities": repair_opportunities,
+            "repair_successes": repair_successes,
+            "repair_success_rate": _rate(repair_successes, repair_opportunities),
+            "runs_with_failure": len(runs_with_failure),
+            "correct_after_failure": correct_after_failure,
+            "correct_after_failure_rate": _rate(correct_after_failure, len(runs_with_failure)),
         },
         "tokens": {
             "prompt": sum(r.prompt_tokens for r in records),

@@ -227,7 +227,53 @@ def test_nonzero_execution_is_structured() -> None:
     assert result["metadata"]["tool_error"]["code"] == "nonzero_exit"
     assert result["metadata"]["tool_error"]["attempted"] is True
     assert result["metadata"]["tool_record"]["exit_code"] == 1
+    assert '"code": "nonzero_exit"' in result["observations"]
+    assert '"stage": "execute"' in result["observations"]
+    assert '"stderr": "boom"' in result["observations"]
     assert result["done"] is False
+
+
+@pytest.mark.parametrize("feedback_mode", ["generic", "missing"])
+def test_feedback_ablation_keeps_failed_tool_turn_non_terminal(
+    feedback_mode: str,
+) -> None:
+    request = ToolRequest(
+        call_id="call-ablation",
+        tool_id="python",
+        arguments={"code": "raise RuntimeError"},
+        source="python_code",
+    )
+    result = ToolBridgeResult(
+        request=request,
+        response=ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stderr="secret host detail",
+            exit_code=1,
+        ),
+        record=ToolCallRecord(
+            tool_id=request.tool_id,
+            args=request.arguments,
+            stderr="secret host detail",
+            exit_code=1,
+        ),
+    )
+    env = AgentEnvironment(
+        tool_bridge=FakeToolBridge([result]),
+        feedback_mode=feedback_mode,  # type: ignore[arg-type]
+    )
+    env.init(session_id=f"feedback-{feedback_mode}", actor="solver")
+
+    step = env.step("<python_code>raise RuntimeError</python_code>")
+
+    assert step["done"] is False
+    assert step["metadata"]["observation"]["kind"] == "tool_error"
+    assert "secret host detail" not in step["observations"]
+    if feedback_mode == "generic":
+        assert "generic_failure" in step["observations"]
+    else:
+        assert '"attempted": true' in step["observations"]
+        assert "nonzero_exit" not in step["observations"]
 
 
 def test_timeout_is_structured_and_does_not_expose_exception_detail() -> None:

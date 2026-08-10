@@ -34,6 +34,9 @@ from alphaapollo.common.execution.tools.specs import (
     list_tool_specs,
 )
 from alphaapollo.common.execution.tools.tool_response import (
+    FEEDBACK_MODES,
+    FeedbackMode,
+    execution_failure,
     format_tool_response,
     format_tool_response_payload,
     tool_response_payload,
@@ -46,6 +49,8 @@ __all__ = [
     "PI_SOURCE_COMMIT",
     "PUBLIC_TOOL_IDS",
     "ExecutionPolicy",
+    "FEEDBACK_MODES",
+    "FeedbackMode",
     "BashTool",
     "EditTool",
     "FindTool",
@@ -59,6 +64,7 @@ __all__ = [
     "ToolPreflightResult",
     "ToolSpec",
     "export_openai_tools",
+    "execution_failure",
     "format_tool_response",
     "format_tool_response_payload",
     "get_tool_spec",

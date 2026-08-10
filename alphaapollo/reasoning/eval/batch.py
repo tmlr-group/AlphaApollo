@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Resumable AIME batch runner for the VanillaWorkflow two-condition experiment.
+"""Resumable AIME batch runner for VanillaWorkflow condition matrices.
 
-The matrix is ``problems x conditions x k`` independent VanillaWorkflow runs
-(30 x 2 x 32 = 1,920 for the full AIME slice). Each run:
+The matrix is ``problems x conditions x k`` independent VanillaWorkflow runs.
+For example, the legacy two-condition AIME slice is 30 x 2 x 32 = 1,920 runs.
 
 * builds a GT-free ``ProblemView`` (gold never enters the workflow);
 * runs VanillaWorkflow to a final answer;
@@ -48,7 +48,7 @@ import json
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -168,6 +168,10 @@ class RunRecord:
     verifier_tool_calls: int
     solver_tool_failures: int
     verifier_tool_failures: int
+    # Keyword-only defaults preserve compatibility with main's graph/custom rows.
+    # Feedback-aware runs still pass the measured counters explicitly.
+    solver_tool_repairs: int = field(default=0, kw_only=True)
+    verifier_tool_repairs: int = field(default=0, kw_only=True)
     prompt_tokens: int
     completion_tokens: int
     wall_seconds: float
@@ -446,6 +450,8 @@ def _run_cell(
         verifier_tool_calls=metrics.verifier_tool_calls,
         solver_tool_failures=metrics.solver_tool_failures,
         verifier_tool_failures=metrics.verifier_tool_failures,
+        solver_tool_repairs=metrics.solver_tool_repairs,
+        verifier_tool_repairs=metrics.verifier_tool_repairs,
         prompt_tokens=metrics.prompt_tokens,
         completion_tokens=metrics.completion_tokens,
         wall_seconds=wall,
@@ -485,6 +491,8 @@ class _Metrics:
     verifier_tool_calls: int
     solver_tool_failures: int
     verifier_tool_failures: int
+    solver_tool_repairs: int
+    verifier_tool_repairs: int
     prompt_tokens: int
     completion_tokens: int
     plan_mode: str | None = None
@@ -504,6 +512,8 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome | WorkflowOutcome) -> _Me
             verifier_tool_calls=outcome.verifier_tool_calls,
             solver_tool_failures=outcome.solver_tool_failures,
             verifier_tool_failures=outcome.verifier_tool_failures,
+            solver_tool_repairs=outcome.solver_tool_repairs,
+            verifier_tool_repairs=outcome.verifier_tool_repairs,
             prompt_tokens=outcome.usage.prompt_tokens,
             completion_tokens=outcome.usage.completion_tokens,
         )
@@ -539,6 +549,8 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome | WorkflowOutcome) -> _Me
         verifier_tool_calls=sum(s.verifier_tool_calls for s in steps),
         solver_tool_failures=sum(s.solver_tool_failures for s in steps),
         verifier_tool_failures=sum(s.verifier_tool_failures for s in steps),
+        solver_tool_repairs=sum(s.solver_tool_repairs for s in steps),
+        verifier_tool_repairs=sum(s.verifier_tool_repairs for s in steps),
         prompt_tokens=sum(s.usage.prompt_tokens for s in steps),
         completion_tokens=sum(s.usage.completion_tokens for s in steps),
         plan_mode=(outcome.mode if isinstance(outcome, WorkflowOutcome) else outcome.plan_mode),
@@ -618,6 +630,8 @@ def _failure_record(
         verifier_tool_calls=0,
         solver_tool_failures=0,
         verifier_tool_failures=0,
+        solver_tool_repairs=0,
+        verifier_tool_repairs=0,
         prompt_tokens=0,
         completion_tokens=0,
         wall_seconds=wall,
@@ -708,6 +722,8 @@ def _load_record(
             verifier_tool_calls=data["verifier_tool_calls"],
             solver_tool_failures=data["solver_tool_failures"],
             verifier_tool_failures=data["verifier_tool_failures"],
+            solver_tool_repairs=data["solver_tool_repairs"],
+            verifier_tool_repairs=data["verifier_tool_repairs"],
             prompt_tokens=data["prompt_tokens"],
             completion_tokens=data["completion_tokens"],
             wall_seconds=data["wall_seconds"],
