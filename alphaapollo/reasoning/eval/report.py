@@ -26,6 +26,12 @@ Unscoreable samples (``correct is None``) are reported separately as ``n_unscore
 AND, conservatively, remain in the pass@1 denominator (they count against accuracy
 rather than being silently discarded). McNemar excludes only the discordant pairs it
 is undefined on and reports how many via ``dropped_unscoreable_pairs``.
+
+Plan modes (#160) are reported additively: when runs carry a plan mode, a
+``plan_mode`` block records which mode produced them, the code-owned branch count,
+and -- for consensus -- the per-run vote (winner, group answers with their vote
+counts and member branches, abstentions). A vanilla report is byte-for-byte the
+report it was before plan modes existed: no such key, no changed field.
 """
 
 from __future__ import annotations
@@ -75,9 +81,106 @@ def build_report(
         "conditions": per_condition,
     }
 
+    # Plan modes (#160): a purely ADDITIVE block, present only when some run actually
+    # executed under a plan mode. A vanilla report keeps exactly its previous keys.
+    plan_mode = _plan_mode_summary(records)
+    if plan_mode is not None:
+        report["plan_mode"] = plan_mode
+
     if "python_code" in per_condition and "no_tool" in per_condition:
         report["paired"] = _paired(records)
     return report
+
+
+def _plan_mode_summary(records: Sequence[RunRecord]) -> dict[str, Any] | None:
+    """Which plan mode(s) produced these runs, and the per-run consensus votes.
+
+    Returns ``None`` when every record is vanilla, so the vanilla report shape is
+    untouched. Vote rows are the audit trail the honesty rule needs for a consensus
+    experiment: a reported answer must be traceable to the branch counts that chose
+    it, including the case where every branch abstained and there is no winner.
+    """
+
+    tagged = [r for r in records if r.plan_mode]
+    if not tagged:
+        return None
+
+    modes: dict[str, int] = defaultdict(int)
+    for record in tagged:
+        modes[record.plan_mode] += 1
+    branch_counts = sorted({r.n_branches for r in tagged if r.n_branches is not None})
+
+    summary: dict[str, Any] = {
+        "modes": dict(sorted(modes.items())),
+        "n_plan_mode_runs": len(tagged),
+        "n_vanilla_runs": len(records) - len(tagged),
+        "branches_per_run": branch_counts,
+        "total_branches": sum(r.n_branches or 0 for r in tagged),
+    }
+
+    voted = [r for r in tagged if r.vote]
+    if voted:
+        rows = [_vote_row(r) for r in voted]
+        rows.sort(key=lambda row: (row["condition"], row["problem_id"], row["seed"]))
+        summary["consensus"] = {
+            "n_votes": len(rows),
+            # A vote with no winner means every branch abstained: reported, never
+            # hidden, because it is an unscoreable run with a specific cause.
+            "n_no_winner": sum(1 for row in rows if row["winner"] is None),
+            "n_unanimous": sum(
+                1 for row in rows if len(row["groups"]) == 1 and not row["abstained"]
+            ),
+            "n_split": sum(1 for row in rows if len(row["groups"]) > 1),
+            "n_with_abstentions": sum(1 for row in rows if row["abstained"]),
+            "runs": rows,
+        }
+
+    # A run whose verifier spent every retry and still FAILed produces an answer -- the
+    # documented degrade -- but it is NOT a clean solve. Reported separately so a
+    # solve-rate over static graphs can be read honestly: without this, four failed
+    # attempts and a first-time pass are the same row.
+    exhausted = [r for r in tagged if r.retries_exhausted]
+    if exhausted:
+        summary["retries_exhausted"] = {
+            "n_runs": len(exhausted),
+            "n_correct": sum(1 for r in exhausted if r.correct is True),
+            "runs": sorted(
+                (
+                    {
+                        "problem_id": r.problem_id,
+                        "condition": r.condition,
+                        "seed": r.seed,
+                        "verifiers": list(r.retries_exhausted or ()),
+                        "final_answer": r.final_answer,
+                        "correct": r.correct,
+                    }
+                    for r in exhausted
+                ),
+                key=lambda row: (row["condition"], row["problem_id"], row["seed"]),
+            ),
+        }
+    return summary
+
+
+def _vote_row(record: RunRecord) -> dict[str, Any]:
+    vote = record.vote or {}
+    return {
+        "problem_id": record.problem_id,
+        "condition": record.condition,
+        "seed": record.seed,
+        "winner": vote.get("winner"),
+        "groups": [
+            {
+                "answer": group.get("answer"),
+                "count": group.get("count"),
+                "branches": list(group.get("branches", [])),
+            }
+            for group in vote.get("groups", [])
+        ],
+        "abstained": list(vote.get("abstained", [])),
+        "n_branches": record.n_branches,
+        "correct": record.correct,
+    }
 
 
 def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
@@ -297,6 +400,8 @@ def format_report_markdown(report: dict[str, Any]) -> str:
             f" {t['verifier_runs_with_call_frac']:.3f} | {t['verifier_success_rate']:.3f} |"
         )
 
+    lines += _plan_mode_markdown(report.get("plan_mode"))
+
     if "paired" in report:
         paired = report["paired"]
         mc = paired["mcnemar"]
@@ -325,6 +430,62 @@ def format_report_markdown(report: dict[str, Any]) -> str:
             py_c = py_pp.get(pid, {}).get("n_correct", 0)
             lines.append(f"| {pid} | {no_c} | {py_c} | {deltas[pid]['delta']:+.3f} |")
     return "\n".join(lines) + "\n"
+
+
+# Votes are rendered per run; a full matrix has thousands, so the table is capped and
+# points at report.json (which always carries every row) instead of being truncated
+# silently.
+_MAX_VOTE_ROWS = 20
+
+
+def _plan_mode_markdown(plan_mode: dict[str, Any] | None) -> list[str]:
+    """Render the plan-mode section; empty for a vanilla report (key absent)."""
+
+    if not plan_mode:
+        return []
+    modes = ", ".join(f"{name}={n}" for name, n in plan_mode["modes"].items())
+    branches = ", ".join(str(b) for b in plan_mode["branches_per_run"]) or "n/a"
+    lines = [
+        "",
+        "## Plan mode",
+        "",
+        f"- runs by mode: {modes}  | vanilla runs: {plan_mode['n_vanilla_runs']}",
+        f"- branches per run: {branches}  | total branch runs: {plan_mode['total_branches']}",
+    ]
+    exhausted = plan_mode.get("retries_exhausted")
+    if exhausted:
+        # Stated in the summary, not buried in the JSON: a reader scanning the report
+        # has to see that some answers came out of a verifier that never passed.
+        lines.append(
+            f"- **retries exhausted: {exhausted['n_runs']} run(s)** answered without ever "
+            f"passing their verifier ({exhausted['n_correct']} still correct) — these are "
+            "not clean solves"
+        )
+    consensus = plan_mode.get("consensus")
+    if not consensus:
+        return lines
+    lines += [
+        f"- votes: {consensus['n_votes']}  | unanimous: {consensus['n_unanimous']}"
+        f"  | split: {consensus['n_split']}  | no winner: {consensus['n_no_winner']}"
+        f"  | with abstentions: {consensus['n_with_abstentions']}",
+        "",
+        "### Consensus votes (per run)",
+        "",
+        "| condition | problem | seed | winner | groups (answer x votes) | abstained |",
+        "|---|---|---|---|---|---|",
+    ]
+    for row in consensus["runs"][:_MAX_VOTE_ROWS]:
+        groups = (
+            ", ".join(f"{group['answer']} x{group['count']}" for group in row["groups"]) or "none"
+        )
+        abstained = ",".join(str(i) for i in row["abstained"]) or "-"
+        lines.append(
+            f"| {row['condition']} | {row['problem_id']} | {row['seed']} | "
+            f"{row['winner'] if row['winner'] is not None else 'none'} | {groups} | {abstained} |"
+        )
+    if len(consensus["runs"]) > _MAX_VOTE_ROWS:
+        lines.append(f"\n_{len(consensus['runs']) - _MAX_VOTE_ROWS} further votes in report.json_")
+    return lines
 
 
 def _rate(num: int, den: int) -> float:

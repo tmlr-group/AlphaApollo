@@ -31,7 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -42,9 +42,11 @@ __all__ = [
     "CONFIG_VERSION",
     "ENSEMBLE_COMBINES",
     "EnsembleConfig",
+    "AgentSpec",
     "EvaluationConfig",
     "Lean4Config",
     "RoleConfig",
+    "RetryPolicy",
     "ToolConfig",
     "VerifierConfig",
     "WORKFLOW_MODES",
@@ -55,7 +57,9 @@ __all__ = [
     "config_digest",
     "load_config",
     "parse_config",
+    "public_tools_for",
     "read_config_mapping",
+    "runtime_tools_for",
 ]
 
 CONFIG_VERSION = 1
@@ -73,10 +77,14 @@ _VERIFIER_KINDS = frozenset({"lean4", "llm_as_judge"})
 #             later slice.
 # Only `preset` ships here, but the vocabulary is fixed now so a config written
 # today parses identically when the other two modes arrive.
-WORKFLOW_MODES = frozenset({"preset"})
+WORKFLOW_MODES = frozenset({"preset", "custom", "auto"})
 WORKFLOW_PRESETS = frozenset({"single", "ensemble"})
 ENSEMBLE_COMBINES = frozenset({"vote", "synthesis"})
 _MAX_ENSEMBLE_N = 32
+MAX_CUSTOM_NODES = 32
+MAX_CUSTOM_DEPTH = 8
+MAX_RETRY_ITERATIONS = 5
+_AGENT_ROLES = frozenset({"solver", "verifier", "synthesis"})
 
 
 class WorkflowConfigError(ValueError):
@@ -228,6 +236,18 @@ class ToolConfig:
         return internal + self.public_tools(role)
 
 
+def public_tools_for(granted: Sequence[str]) -> tuple[str, ...]:
+    """Return public tool ids in catalog order for one node's grant."""
+    granted_set = set(granted)
+    return tuple(tool_id for tool_id in PUBLIC_TOOL_IDS if tool_id in granted_set)
+
+
+def runtime_tools_for(granted: Sequence[str]) -> tuple[str, ...]:
+    """Return canonical execution ids for one node's grant."""
+    internal = (INTERNAL_PYTHON_TOOL_ID,) if "python_code" in granted else ()
+    return internal + public_tools_for(granted)
+
+
 @dataclass(frozen=True, slots=True)
 class EvaluationConfig:
     """The batch matrix: dataset, conditions, samples, seeds, concurrency."""
@@ -307,32 +327,125 @@ class EnsembleConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class RetryPolicy:
+    """Bounded replay requested by a verifier node after a FAIL verdict."""
+
+    retry: tuple[str, ...]
+    max_iterations: int = 1
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.retry, (list, tuple)) or not self.retry:
+            raise WorkflowConfigError("on_fail.retry must be a non-empty list of node ids")
+        if not all(isinstance(node_id, str) and node_id.strip() for node_id in self.retry):
+            raise WorkflowConfigError("on_fail.retry entries must be node ids")
+        if isinstance(self.max_iterations, bool) or not isinstance(self.max_iterations, int):
+            raise WorkflowConfigError("on_fail.max_iterations must be an int")
+        if not 1 <= self.max_iterations <= MAX_RETRY_ITERATIONS:
+            raise WorkflowConfigError(
+                f"on_fail.max_iterations must be between 1 and {MAX_RETRY_ITERATIONS}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class AgentSpec:
+    """One node in a user-authored ``custom`` workflow."""
+
+    id: str
+    role: str
+    depends_on: tuple[str, ...] = ()
+    model: str | None = None
+    system_prompt: str | None = None
+    tools: tuple[str, ...] | None = None
+    task: str = ""
+    on_fail: RetryPolicy | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise WorkflowConfigError("agent id must be a non-empty string")
+        if self.role not in _AGENT_ROLES:
+            raise WorkflowConfigError(
+                f"agent {self.id!r}: unknown role {self.role!r}; expected {sorted(_AGENT_ROLES)}"
+            )
+        if not isinstance(self.depends_on, (list, tuple)) or not all(
+            isinstance(dep, str) and dep.strip() for dep in self.depends_on
+        ):
+            raise WorkflowConfigError(f"agent {self.id!r}: depends_on must be a list of ids")
+        if self.tools is not None and not isinstance(self.tools, (list, tuple)):
+            raise WorkflowConfigError(f"agent {self.id!r}: tools must be a list or omitted")
+        allowed_tools = {"python_code", *PUBLIC_TOOL_IDS}
+        for tool in self.tools or ():
+            if tool not in allowed_tools:
+                raise WorkflowConfigError(
+                    f"agent {self.id!r}: unknown tool {tool!r}; "
+                    f"expected one of {sorted(allowed_tools)}"
+                )
+        for name in ("model", "system_prompt"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise WorkflowConfigError(f"agent {self.id!r}: {name} must be a string")
+        if not isinstance(self.task, str):
+            raise WorkflowConfigError(f"agent {self.id!r}: task must be a string")
+        if self.on_fail is not None:
+            if self.role != "verifier":
+                raise WorkflowConfigError(
+                    f"agent {self.id!r}: on_fail is only meaningful on a verifier node"
+                )
+            if not isinstance(self.on_fail, RetryPolicy):
+                raise WorkflowConfigError(f"agent {self.id!r}: on_fail must be a mapping")
+
+
+@dataclass(frozen=True, slots=True)
 class WorkflowSpec:
     """Which workflow runs, named by WHO WROTE it.
 
     ``mode: preset`` picks a shipped workflow by name: ``single`` (one
     propose->verify->revise run -- the default, byte-identical to the pre-#160
-    behaviour) or ``ensemble`` (see :class:`EnsembleConfig`). The reserved modes
-    ``custom`` (user-written `agents:` topology) and ``auto`` (model-proposed,
-    code-capped topology) land in later slices; naming them here fixes the
-    vocabulary so today's configs never re-parse differently.
+    behaviour) or ``ensemble`` (see :class:`EnsembleConfig`). ``mode: custom``
+    runs the user-written ``agents:`` topology (validated and executed by
+    ``workflows.graph``); ``mode: auto`` has the model propose a topology that
+    code validates against ``max_agents``/``max_depth`` and executes, falling
+    back to a single run when the proposal cannot be repaired.
     """
 
     mode: str = "preset"
     preset: str = "single"
     ensemble: EnsembleConfig = field(default_factory=EnsembleConfig)
+    agents: tuple[AgentSpec, ...] = ()
+    max_agents: int = 8
+    max_depth: int = 2
 
     def __post_init__(self) -> None:
         if not isinstance(self.mode, str) or self.mode not in WORKFLOW_MODES:
             raise WorkflowConfigError(
-                f"unknown workflow.mode {self.mode!r}; expected one of "
-                f"{sorted(WORKFLOW_MODES)} ('custom' and 'auto' arrive in later slices)"
+                f"unknown workflow.mode {self.mode!r}; expected one of {sorted(WORKFLOW_MODES)}"
             )
         if not isinstance(self.preset, str) or self.preset not in WORKFLOW_PRESETS:
             raise WorkflowConfigError(
                 f"unknown workflow.preset {self.preset!r}; "
                 f"expected one of {sorted(WORKFLOW_PRESETS)}"
             )
+        if not isinstance(self.agents, tuple) or any(
+            not isinstance(agent, AgentSpec) for agent in self.agents
+        ):
+            raise WorkflowConfigError("workflow.agents must be a list of agent mappings")
+        if self.mode == "custom" and not self.agents:
+            raise WorkflowConfigError("workflow.mode 'custom' requires workflow.agents")
+        if self.mode != "custom" and self.agents:
+            raise WorkflowConfigError(
+                f"workflow.agents is only used by mode 'custom', not {self.mode!r}"
+            )
+        if len(self.agents) > MAX_CUSTOM_NODES:
+            raise WorkflowConfigError(f"workflow.agents must not exceed {MAX_CUSTOM_NODES} nodes")
+        for name, value, maximum in (
+            ("max_agents", self.max_agents, MAX_CUSTOM_NODES),
+            ("max_depth", self.max_depth, MAX_CUSTOM_DEPTH),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise WorkflowConfigError(f"workflow.{name} must be an int")
+            if not 1 <= value <= maximum:
+                raise WorkflowConfigError(f"workflow.{name} must be between 1 and {maximum}")
+        if self.mode != "auto" and (self.max_agents != 8 or self.max_depth != 2):
+            raise WorkflowConfigError("workflow.max_agents/max_depth are only used by mode 'auto'")
 
 
 @dataclass(frozen=True, slots=True)
@@ -429,6 +542,11 @@ def config_digest(config: WorkflowConfig) -> str:
 
 def _workflow(raw: Any) -> WorkflowSpec:
     data = _mapping(raw, "workflow")
+    mode = data.get("mode", "preset")
+    if mode != "preset" and ({"preset", "ensemble"} & set(data)):
+        raise WorkflowConfigError("workflow.preset/ensemble are only used by mode 'preset'")
+    if "agents" in data:
+        data["agents"] = _agents(data["agents"])
     if "ensemble" in data:
         # An ensemble block under any other preset would silently never run; the
         # config would look like a 5-branch vote while executing a single run.
@@ -444,6 +562,32 @@ def _workflow(raw: Any) -> WorkflowSpec:
         data["ensemble"] = EnsembleConfig(**ensemble)
     _reject_unknown(data, WorkflowSpec, where="workflow")
     return WorkflowSpec(**data)
+
+
+def _agents(raw: Any) -> tuple[AgentSpec, ...]:
+    if not isinstance(raw, (list, tuple)):
+        raise WorkflowConfigError("workflow.agents must be a list of agent mappings")
+    specs: list[AgentSpec] = []
+    for index, entry in enumerate(raw):
+        data = _mapping(entry, f"workflow.agents[{index}]")
+        _reject_unknown(data, AgentSpec, where=f"workflow.agents[{index}]")
+        missing = [key for key in ("id", "role") if key not in data]
+        if missing:
+            raise WorkflowConfigError(
+                f"workflow.agents[{index}] is missing required key(s): {', '.join(missing)}"
+            )
+        if "depends_on" in data:
+            data["depends_on"] = _as_tuple(data["depends_on"])
+        if "tools" in data and data["tools"] is not None:
+            data["tools"] = _as_tuple(data["tools"])
+        if data.get("on_fail") is not None:
+            policy = _mapping(data["on_fail"], f"workflow.agents[{index}].on_fail")
+            _reject_unknown(policy, RetryPolicy, where=f"workflow.agents[{index}].on_fail")
+            if "retry" in policy:
+                policy["retry"] = _as_tuple(policy["retry"])
+            data["on_fail"] = RetryPolicy(**policy)
+        specs.append(AgentSpec(**data))
+    return tuple(specs)
 
 
 def _role(raw: Any, where: str) -> RoleConfig:
@@ -538,8 +682,21 @@ def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
     workflow = data.get("workflow", {})
     if workflow.get("mode") == "preset" and workflow.get("preset") == "single":
         data.pop("workflow", None)
-    elif workflow.get("ensemble", {}).get("angles"):
-        workflow["ensemble"].pop("n", None)
+    elif workflow.get("mode") == "preset":
+        workflow.pop("agents", None)
+        workflow.pop("max_agents", None)
+        workflow.pop("max_depth", None)
+        if workflow.get("ensemble", {}).get("angles"):
+            workflow["ensemble"].pop("n", None)
+    elif workflow.get("mode") == "custom":
+        workflow.pop("preset", None)
+        workflow.pop("ensemble", None)
+        workflow.pop("max_agents", None)
+        workflow.pop("max_depth", None)
+    elif workflow.get("mode") == "auto":
+        workflow.pop("preset", None)
+        workflow.pop("ensemble", None)
+        workflow.pop("agents", None)
     return data
 
 

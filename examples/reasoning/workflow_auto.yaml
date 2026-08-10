@@ -1,0 +1,19 @@
+version: 1
+kind: vanilla
+max_rounds: 1
+output_dir: runs/workflow-auto
+
+workflow:
+  mode: auto
+  max_agents: 4
+  max_depth: 2
+
+solver: {backend: fake, model: local, max_tokens: 512, max_turns: 2}
+verifier: {backend: fake, model: local, max_tokens: 256, max_turns: 2}
+tools: {solver: [python_code], verifier: [], max_tool_calls: 2}
+evaluation:
+  dataset: aime2024_30
+  conditions: [no_tool]
+  k: 1
+  limit: 1
+  concurrency: 1
