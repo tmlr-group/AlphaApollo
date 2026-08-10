@@ -23,6 +23,14 @@ from alphaapollo.common.environment.base import BaseEnvironment, Env, EnvStepOut
 from alphaapollo.common.environment.types import EnvironmentContext, EnvironmentTransition
 
 
+class EnvironmentRuntimeError(RuntimeError):
+    """A terminal Environment failure that must not be scored as a final answer."""
+
+    def __init__(self, termination_reason: str) -> None:
+        self.termination_reason = termination_reason
+        super().__init__(f"environment terminated with failure: {termination_reason}")
+
+
 class RuntimeEnvironmentAdapter(Env[str, str]):
     """Bind episode identity to the MVP Runtime's ``init(system, prompt)`` seam.
 
@@ -87,6 +95,8 @@ class RuntimeEnvironmentAdapter(Env[str, str]):
         transition = self._environment.step(action)
         if not isinstance(transition, EnvironmentTransition):
             raise TypeError("BaseEnvironment.step() must return EnvironmentTransition")
+        if transition.done and transition.termination_reason == "internal_error":
+            raise EnvironmentRuntimeError(transition.termination_reason)
         result = transition.to_legacy_output()
         if transition.done and transition.termination_reason == "model_output":
             # AgentRuntime already retains the raw model output as final_text.
@@ -100,4 +110,4 @@ class RuntimeEnvironmentAdapter(Env[str, str]):
         self._environment.terminate(reason)
 
 
-__all__ = ["RuntimeEnvironmentAdapter"]
+__all__ = ["EnvironmentRuntimeError", "RuntimeEnvironmentAdapter"]

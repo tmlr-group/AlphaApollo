@@ -318,8 +318,11 @@ class ExecutorToolBridge:
         ):
             raise ValueError("allowed_tool_ids must contain only non-empty strings")
         self._tool_calls = 0
+        self._closed = False
 
     def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+        if self._closed:
+            raise RuntimeError("ExecutorToolBridge is closed")
         parsed = normalize(action)
         if parsed is None:
             return ToolBridgeResult(model_output=_extract_text_output(action))
@@ -357,9 +360,12 @@ class ExecutorToolBridge:
         return ToolBridgeResult(request=parsed, response=response, record=record)
 
     def close(self) -> None:
+        if self._closed:
+            return
         close = getattr(self._executor, "close", None)
         if callable(close):
             close()
+        self._closed = True
 
 
 def _extract_text_output(action: Any) -> str:

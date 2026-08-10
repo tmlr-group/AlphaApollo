@@ -272,7 +272,12 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
                 EnvironmentEventKind.TERMINATED,
                 {"reason": session.termination_reason},
             )
-        return self._output(observation, done=done, tool_result=result)
+        return self._output(
+            observation,
+            done=done,
+            success=False if done else None,
+            tool_result=result,
+        )
 
     def terminate(self, reason: str = "runtime_requested") -> None:
         session = self._require_session()
@@ -536,13 +541,14 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             },
         )
         self._emit_observation(observation)
-        return self._output(observation, done=True)
+        return self._output(observation, done=True, success=False)
 
     def _output(
         self,
         observation: EnvironmentObservation,
         *,
         done: bool,
+        success: bool | None = None,
         tool_result: ToolBridgeResult | None = None,
     ) -> EnvironmentTransition:
         metadata: dict[str, Any] = {
@@ -552,11 +558,14 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         if tool_result is not None:
             metadata.update(_runtime_tool_metadata(tool_result))
         session = self._require_session()
+        response_format_valid, env_action_valid = _tool_validity(tool_result)
         return EnvironmentTransition(
             observation=observation.content,
             reward=0.0,
             done=done,
-            success=None,
+            success=success,
+            response_format_valid=response_format_valid,
+            env_action_valid=env_action_valid,
             termination_reason=session.termination_reason if done else None,
             metadata=metadata,
         )
@@ -590,6 +599,25 @@ def _execution_failure(exit_code: int) -> tuple[str, str] | None:
     if exit_code == 130:
         return "execute", "execution_cancelled"
     return "execute", "nonzero_exit"
+
+
+def _tool_validity(result: ToolBridgeResult | None) -> tuple[bool, bool]:
+    """Classify model-action validity separately from tool execution success."""
+
+    if result is None:
+        return True, True
+    if result.refused:
+        return True, False
+    if result.error is None:
+        return True, True
+    assert result.error is not None
+    if result.error.stage == "parse":
+        return False, False
+    if result.error.stage in {"catalog", "policy"}:
+        return True, False
+    # Resource acquisition and execution failures do not make the model action
+    # malformed or unavailable in the Environment's action space.
+    return True, True
 
 
 def _runtime_tool_metadata(result: ToolBridgeResult) -> dict[str, Any]:

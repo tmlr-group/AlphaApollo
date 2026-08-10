@@ -51,7 +51,10 @@ from alphaapollo.common.environment.registry import (
     get_environment_factory,
     register_environment,
 )
-from alphaapollo.common.environment.runtime_adapter import RuntimeEnvironmentAdapter
+from alphaapollo.common.environment.runtime_adapter import (
+    EnvironmentRuntimeError,
+    RuntimeEnvironmentAdapter,
+)
 from alphaapollo.common.environment.session import EnvironmentSession
 from alphaapollo.common.environment.state import (
     EnvironmentLifecycleError,
@@ -89,6 +92,7 @@ __all__ = [
     "EnvironmentInitResult",
     "EnvironmentObservation",
     "EnvironmentReplayStep",
+    "EnvironmentRuntimeError",
     "EnvironmentSession",
     "EnvironmentState",
     "EnvironmentTrajectoryError",

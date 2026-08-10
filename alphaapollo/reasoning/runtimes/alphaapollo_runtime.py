@@ -161,7 +161,12 @@ class AlphaApolloAgentRuntime:
                     # content filter) is NOT a clean answer. Type it so downstream can
                     # count it and _final_answer refuses to score the partial text,
                     # instead of silently reporting an unfinished turn as "final".
-                    reason = _final_reason(finish_reason)
+                    environment_reason = metadata.get("termination_reason")
+                    reason = (
+                        _final_reason(finish_reason)
+                        if environment_reason in (None, "model_output")
+                        else str(environment_reason)
+                    )
                     break
                 # Not done: the Env asked for another turn (a tool ran). Feed the
                 # assistant output and the observation (tool response text) back.
