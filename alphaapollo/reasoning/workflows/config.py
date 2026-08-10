@@ -336,10 +336,11 @@ class WorkflowSpec:
 
     ``mode: preset`` picks a shipped workflow by name: ``single`` (one
     propose->verify->revise run -- the default, byte-identical to the pre-#160
-    behaviour) or ``ensemble`` (see :class:`EnsembleConfig`). The reserved modes
-    ``custom`` (user-written `agents:` topology) and ``auto`` (model-proposed,
-    code-capped topology) land in later slices; naming them here fixes the
-    vocabulary so today's configs never re-parse differently.
+    behaviour) or ``ensemble`` (see :class:`EnsembleConfig`). ``mode: custom``
+    runs the user-written ``agents:`` topology (validated and executed by
+    ``workflows.graph``); ``mode: auto`` has the model propose a topology that
+    code validates against ``max_agents``/``max_depth`` and executes, falling
+    back to a single run when the proposal cannot be repaired.
     """
 
     mode: str = "preset"

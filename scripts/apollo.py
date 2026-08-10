@@ -205,7 +205,7 @@ class LiveStore:
 
 
 def _print_topology(console: Console, payload: dict[str, Any]) -> None:
-    mode = payload.get("plan_mode", "?")
+    mode = payload.get("workflow_mode", "?")
     if payload.get("nodes"):
         title = f"{mode} · {payload.get('n_nodes')} nodes · answer={payload.get('answer_node')!r}"
     elif "outcome" in payload:

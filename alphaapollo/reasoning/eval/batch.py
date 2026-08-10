@@ -32,12 +32,13 @@ Data boundary: ``traj.jsonl`` is the Learning/Evolving-facing trajectory and is
 GT-free. ``result.json`` is the eval ledger (sibling file) and may carry the gold
 answer and score; downstream consumers read ``traj.jsonl``, not ``result.json``.
 
-Plan modes (#160): a cell is one *run* under ``config.plan_mode``, not necessarily
-one VanillaWorkflow call. ``vanilla`` is the unchanged single call; ``template``
-and ``consensus`` delegate the cell to the code-owned topologies in
-``workflows.plan_modes`` (N branches into one combined answer) writing into the
-same run dir, under the same run id. The matrix, the run ids, the per-run layout,
-and resume are identical in every mode -- only what happens inside a cell differs.
+Workflow modes (#160): a cell is one *run* under ``config.workflow``, not
+necessarily one VanillaWorkflow call. The ``single`` preset is the unchanged
+single call; the ``ensemble`` preset delegates the cell to the code-owned
+topologies in ``workflows.ensemble`` (N branches into one combined answer), and
+``custom``/``auto`` to the graph executor, writing into the same run dir under
+the same run id. The matrix, the run ids, the per-run layout, and resume are
+identical in every mode -- only what happens inside a cell differs.
 """
 
 from __future__ import annotations

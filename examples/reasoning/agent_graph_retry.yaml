@@ -25,36 +25,36 @@ kind: vanilla
 max_rounds: 1
 output_dir: runs/agent_graph_retry
 
-plan_mode: static
+workflow:
+  mode: custom
+  agents:
+    - id: draft
+      role: solver
+      task: "Solve the problem. Show the reasoning and box the final answer."
+      depends_on: []
 
-agents:
-  - id: draft
-    role: solver
-    task: "Solve the problem. Show the reasoning and box the final answer."
-    depends_on: []
+    - id: polish
+      role: solver
+      task: "Tidy the attempt above: state the answer plainly and justify each step."
+      depends_on: [draft]
 
-  - id: polish
-    role: solver
-    task: "Tidy the attempt above: state the answer plainly and justify each step."
-    depends_on: [draft]
-
-  - id: check
-    role: verifier
-    task: >
-      Check the attempt. If anything is wrong or unjustified, FAIL and say exactly
-      what to fix; otherwise PASS.
-    depends_on: [polish]
-    on_fail:
-      retry: [draft]        # re-run from here. `polish` re-runs too — it sits between
+    - id: check
+      role: verifier
+      task: >
+        Check the attempt. If anything is wrong or unjustified, FAIL and say exactly
+        what to fix; otherwise PASS.
+      depends_on: [polish]
+      on_fail:
+        retry: [draft]      # re-run from here. `polish` re-runs too — it sits between
                             # `draft` and this verifier, and checking a fresh draft
                             # against a stale polish would compare mismatched work.
-      max_iterations: 2     # extra attempts, 1..5. The cap is the budget: 2 means at
+        max_iterations: 2   # extra attempts, 1..5. The cap is the budget: 2 means at
                             # most three drafts in total, whatever the verdict says.
 
-  - id: final
-    role: synthesis
-    task: "Give the single final answer that passed the check."
-    depends_on: [polish, check]
+    - id: final
+      role: synthesis
+      task: "Give the single final answer that passed the check."
+      depends_on: [polish, check]
                             # downstream of the verifier, so it is NOT replayed: it
                             # runs once, after the retries settle, and reads the
                             # surviving version.

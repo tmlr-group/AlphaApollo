@@ -1,4 +1,4 @@
-# Plan modes (#160) — one config, four topologies, selected by `plan_mode`.
+# Workflow modes (#160) — one config, four topologies, selected by `workflow:`.
 #
 # Offline (no server, deterministic fake backends), one problem:
 #
@@ -10,20 +10,30 @@
 #   set -a; source /path/to/.env; set +a
 #   PYTHONPATH=. python scripts/run_vanilla_workflow.py \
 #       --config examples/reasoning/plan_modes.yaml \
-#       --set plan_mode=consensus \
+#       --set workflow.ensemble.combine=vote \
 #       --set solver.backend=openai_compatible   --set solver.model=deepseek-chat \
 #       --set solver.base_url="$OPENAI_BASE_URL" --set solver.api_key="$OPENAI_API_KEY" \
 #       --set verifier.backend=openai_compatible --set verifier.model=deepseek-chat \
 #       --set verifier.base_url="$OPENAI_BASE_URL" --set verifier.api_key="$OPENAI_API_KEY"
 #
-# The four modes, all reading this same file:
+# The four topologies, all reading this same file:
 #
-#   plan_mode: vanilla    one propose -> verify -> revise run          (current MVP)
-#   plan_mode: template   N angle branches + ONE synthesis step        (N = template_angles)
-#   plan_mode: consensus  N independent runs + deterministic vote      (N = consensus_n)
-#   plan_mode: dynamic    the model proposes a plan; code validates
-#                         it against the caps below and executes it,
-#                         or falls back to one vanilla run
+#   workflow: {mode: preset, preset: single}     one propose -> verify -> revise run
+#                                                (current MVP; also the default when
+#                                                the whole block is omitted)
+#   workflow: {mode: preset, preset: ensemble}   N branches + one combine step:
+#                                                `combine: vote` is N independent runs
+#                                                + deterministic majority vote;
+#                                                `combine: synthesis` is one LLM step
+#                                                over the branch results; `angles`
+#                                                specializes each branch's problem
+#                                                text and overrides `n`
+#   workflow: {mode: custom, agents: [...]}      an author-written DAG
+#                                                (see agent_graph.yaml)
+#   workflow: {mode: auto}                       the model proposes a plan; code
+#                                                validates it against the caps below
+#                                                and executes it, or falls back to a
+#                                                single run
 #
 # Structure is owned by code in every mode: nothing a model emits can add a branch,
 # deepen the plan, or change how the answer is combined.
@@ -33,29 +43,31 @@ kind: vanilla
 max_rounds: 2
 output_dir: runs/plan_modes
 
-plan_mode: consensus
+workflow:
+  mode: preset
+  preset: ensemble
 
-# --- consensus -------------------------------------------------------------
-consensus_n: 3            # independent runs; the majority vote picks the answer
+  # --- ensemble ------------------------------------------------------------
+  ensemble:
+    n: 3                    # independent branches when `angles` is unset; the
+                            # majority vote picks the answer (ties -> lowest branch)
+    angles:                 # one branch per angle + ONE synthesis step; overrides
+                            # `n` when non-empty. Empty here, so `n: 3` + vote runs.
+      []
+    combine: vote           # vote (deterministic, no LLM judge) | synthesis
 
-# --- template --------------------------------------------------------------
-template_angles:          # one branch per angle, then one synthesis step
-  - direct computation
-  - algebraic manipulation
-  - verification by estimation
-
-# --- dynamic ---------------------------------------------------------------
-dynamic_max_agents: 4     # hard cap: an over-cap proposal is REJECTED, not trimmed
-dynamic_max_depth: 2      # hard cap on the dependency chain
+  # `max_agents`/`max_depth` belong to mode: auto and are a config error under any
+  # other mode (see workflow_auto.yaml); under auto they are hard caps — an
+  # over-cap proposal is REJECTED, not trimmed.
 
 # --- roles -----------------------------------------------------------------
-# One config per ROLE, shared by every branch. Per-NODE model/prompt/tools and an
-# author-written DAG are the next milestone (A4, `agents:`); today the branch
-# count is configurable but the branches are homogeneous.
+# One config per ROLE, shared by every branch. Per-NODE model/prompt/tools need an
+# author-written DAG (`workflow.mode: custom`, see agent_graph.yaml); under the
+# ensemble preset the branch count is configurable but the branches are homogeneous.
 solver:
-  backend: fake           # fake | openai_compatible
+  backend: fake             # fake | openai_compatible
   model: local
-  temperature: 1.0        # >0 so consensus branches genuinely differ
+  temperature: 1.0          # >0 so ensemble branches genuinely differ
   max_tokens: 1200
   max_turns: 2
 
@@ -67,7 +79,7 @@ verifier:
   max_turns: 2
 
 tools:
-  solver: []              # granted only under the python_code condition
+  solver: []                # granted only under the python_code condition
   verifier: []
   max_tool_calls: 4
 
@@ -76,5 +88,5 @@ evaluation:
   conditions: [no_tool]
   k: 1
   seed_base: 0
-  limit: 1                # null = all 30 problems
+  limit: 1                  # null = all 30 problems
   concurrency: 1

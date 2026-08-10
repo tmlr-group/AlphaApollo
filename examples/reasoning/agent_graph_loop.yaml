@@ -16,53 +16,51 @@
 #   * each round leaves its own nodes in the trajectory, so "what did round 2 change"
 #     is answerable after the fact.
 #
-# The alternative today is `plan_mode: vanilla|template|consensus`, whose branches
-# ARE full propose -> verify -> revise loops with `max_rounds` -- a real loop with a
-# real termination condition, but a topology you cannot write.
-#
-# A conditional back-edge (`on_fail: {retry: [...], max_iterations: N}`) would give
-# both; it is deliberately not implemented yet. See the discussion on #160.
+# The conditional replay (`on_fail: {retry: [...], max_iterations: N}`) gives the
+# other trade: it stops as soon as the verifier passes, at the cost of a round count
+# decided at run time (still code-capped). See `agent_graph_retry.yaml` for that
+# form; this file is the fully static alternative.
 
 version: 1
 kind: vanilla
 max_rounds: 1
 output_dir: runs/agent_graph_loop
 
-plan_mode: static
+workflow:
+  mode: custom
+  agents:
+    # --- round 1 -------------------------------------------------------------
+    - id: draft
+      role: solver
+      task: "Solve the problem. Show your reasoning and box the final answer."
+      depends_on: []
 
-agents:
-  # --- round 1 -------------------------------------------------------------
-  - id: draft
-    role: solver
-    task: "Solve the problem. Show your reasoning and box the final answer."
-    depends_on: []
+    - id: review_1
+      role: verifier
+      task: "Check the attempt above. Name every error you find, specifically."
+      depends_on: [draft]
 
-  - id: review_1
-    role: verifier
-    task: "Check the attempt above. Name every error you find, specifically."
-    depends_on: [draft]
+    # --- round 2: the unrolled revise -----------------------------------------
+    - id: revise
+      role: solver
+      task: >
+        Revise the attempt using the review's feedback. If the review found no
+        error, restate the answer unchanged rather than inventing a new approach.
+      depends_on: [review_1]
 
-  # --- round 2: the unrolled revise -----------------------------------------
-  - id: revise
-    role: solver
-    task: >
-      Revise the attempt using the review's feedback. If the review found no
-      error, restate the answer unchanged rather than inventing a new approach.
-    depends_on: [review_1]
+    - id: review_2
+      role: verifier
+      task: "Check the revised attempt. Does it fix what round 1 flagged?"
+      depends_on: [revise]
 
-  - id: review_2
-    role: verifier
-    task: "Check the revised attempt. Does it fix what round 1 flagged?"
-    depends_on: [revise]
-
-  # --- sink -----------------------------------------------------------------
-  # Depends on the revised SOLUTION as well as the review of it. A sink wired only
-  # to the verifier would see the critique but never the work being critiqued, and
-  # would have to reconstruct the answer from prose about it.
-  - id: final
-    role: synthesis
-    task: "Give the single final answer that survived both reviews."
-    depends_on: [revise, review_2]
+    # --- sink -----------------------------------------------------------------
+    # Depends on the revised SOLUTION as well as the review of it. A sink wired only
+    # to the verifier would see the critique but never the work being critiqued, and
+    # would have to reconstruct the answer from prose about it.
+    - id: final
+      role: synthesis
+      task: "Give the single final answer that survived both reviews."
+      depends_on: [revise, review_2]
 
 solver:
   backend: fake

@@ -172,7 +172,7 @@ class StreamingStore:
         """The plan layer's structural decision -- the thing code, not the model, chose."""
 
         tag = _colour("plan", "PLAN", enabled=self._colour)
-        mode = payload.get("workflow_mode", payload.get("plan_mode"))
+        mode = payload.get("workflow_mode")
         if payload.get("step") == "combine":
             vote = payload.get("vote") or {}
             tally = (
