@@ -24,6 +24,7 @@ solver:
   max_turns: 6
 
 verifier:
+  kind: llm_as_judge     # llm_as_judge | lean4
   backend: fake
   model: local
   temperature: 0.4

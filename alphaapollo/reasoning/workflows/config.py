@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -43,9 +44,11 @@ __all__ = [
     "EnsembleConfig",
     "AgentSpec",
     "EvaluationConfig",
+    "Lean4Config",
     "RoleConfig",
     "RetryPolicy",
     "ToolConfig",
+    "VerifierConfig",
     "WORKFLOW_MODES",
     "WORKFLOW_PRESETS",
     "WorkflowConfig",
@@ -63,6 +66,7 @@ CONFIG_VERSION = 1
 _KINDS = frozenset({"vanilla"})
 _BACKENDS = frozenset({"fake", "openai_compatible"})
 _CONDITIONS = frozenset({"no_tool", "python_code"})
+_VERIFIER_KINDS = frozenset({"lean4", "llm_as_judge"})
 
 # Workflow modes (#160): the mode names WHO WROTE the workflow, not its shape.
 #   preset -- shipped with the code; pick one by name ("single" is the unchanged
@@ -117,6 +121,66 @@ class RoleConfig:
             raise WorkflowConfigError("max_tokens must be at least one")
         if self.request_timeout_s <= 0:
             raise WorkflowConfigError("request_timeout_s must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class Lean4Config:
+    """Operator-owned Lean compiler/sandbox configuration."""
+
+    image: str = "alphaapollo-lean:v4.24.0"
+    command: tuple[str, ...] = ("lake", "env", "lean")
+    workdir: str = "/workspace"
+    timeout_s: float = 300.0
+    proof_placeholder: str = "{{proof}}"
+    # Formal proofs may need a larger budget than boxed-answer completions, but a
+    # universal 256k default can exceed a backend's context window once the prompt
+    # is included. Preserve solver.max_tokens unless the operator explicitly opts
+    # into a Lean-specific override.
+    solver_max_tokens: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.image, str) or not self.image.strip():
+            raise WorkflowConfigError("verifier.lean4.image must be non-empty")
+        if not self.command or any(
+            not isinstance(item, str) or not item.strip() for item in self.command
+        ):
+            raise WorkflowConfigError("verifier.lean4.command must contain non-empty strings")
+        if not isinstance(self.workdir, str) or not self.workdir.strip():
+            raise WorkflowConfigError("verifier.lean4.workdir must be non-empty")
+        if (
+            isinstance(self.timeout_s, bool)
+            or not isinstance(self.timeout_s, (int, float))
+            or not math.isfinite(self.timeout_s)
+            or self.timeout_s <= 0
+        ):
+            raise WorkflowConfigError("verifier.lean4.timeout_s must be a finite positive number")
+        if not isinstance(self.proof_placeholder, str) or not self.proof_placeholder:
+            raise WorkflowConfigError("verifier.lean4.proof_placeholder must be non-empty")
+        if self.solver_max_tokens is not None and (
+            isinstance(self.solver_max_tokens, bool)
+            or not isinstance(self.solver_max_tokens, int)
+            or self.solver_max_tokens < 1
+        ):
+            raise WorkflowConfigError("verifier.lean4.solver_max_tokens must be a positive integer")
+
+
+@dataclass(frozen=True, slots=True)
+class VerifierConfig(RoleConfig):
+    """Select either the existing LLM judge or deterministic Lean4 checking.
+
+    LLM fields stay flat for backward-compatible version-1 configs.  Lean-specific
+    settings live under ``lean4`` and are ignored unless ``kind == 'lean4'``.
+    """
+
+    kind: str = "llm_as_judge"
+    lean4: Lean4Config = field(default_factory=Lean4Config)
+
+    def __post_init__(self) -> None:
+        RoleConfig.__post_init__(self)
+        if self.kind not in _VERIFIER_KINDS:
+            raise WorkflowConfigError(
+                f"unknown verifier kind {self.kind!r}; expected one of {sorted(_VERIFIER_KINDS)}"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,11 +458,17 @@ class WorkflowConfig:
     output_dir: str = "runs/vanilla"
     workflow: WorkflowSpec = field(default_factory=WorkflowSpec)
     solver: RoleConfig = field(default_factory=RoleConfig)
-    verifier: RoleConfig = field(default_factory=RoleConfig)
+    verifier: VerifierConfig = field(default_factory=VerifierConfig)
     tools: ToolConfig = field(default_factory=ToolConfig)
     evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
 
     def __post_init__(self) -> None:
+        # Source compatibility for callers that constructed WorkflowConfig with the
+        # pre-Lean RoleConfig directly. Parsed configs already produce VerifierConfig.
+        if isinstance(self.verifier, RoleConfig) and not isinstance(self.verifier, VerifierConfig):
+            object.__setattr__(self, "verifier", VerifierConfig(**asdict(self.verifier)))
+        if not isinstance(self.verifier, VerifierConfig):
+            raise WorkflowConfigError("verifier must be a VerifierConfig")
         if self.version != CONFIG_VERSION:
             raise WorkflowConfigError(
                 f"unsupported config version {self.version!r}; expected {CONFIG_VERSION}"
@@ -412,12 +482,16 @@ class WorkflowConfig:
         # Fail loud on the one footgun the honesty rule can't catch: a python_code
         # condition that grants no tools to any role runs a byte-identical experiment
         # to no_tool and reports an honest-looking delta of exactly zero.
+        solver_has_tools = bool(self.tools.solver)
+        verifier_has_tools = self.verifier.kind == "llm_as_judge" and bool(self.tools.verifier)
         if "python_code" in self.evaluation.conditions and not (
-            self.tools.solver or self.tools.verifier
+            solver_has_tools or verifier_has_tools
         ):
             raise WorkflowConfigError(
                 "the 'python_code' condition grants no tools to any role; "
-                "add a tool to tools.solver and/or tools.verifier, "
+                "Lean4 verifier tool grants are ineffective; "
+                "add a tool to tools.solver (or to tools.verifier when "
+                "verifier.kind is 'llm_as_judge'), "
                 "or drop 'python_code' from evaluation.conditions"
             )
 
@@ -445,7 +519,7 @@ def parse_config(raw: Mapping[str, Any]) -> WorkflowConfig:
     top = dict(raw)
     workflow = _workflow(top.pop("workflow", {}))
     solver = _role(top.pop("solver", {}), "solver")
-    verifier = _role(top.pop("verifier", {}), "verifier")
+    verifier = _verifier(top.pop("verifier", {}))
     tools = _tools(top.pop("tools", {}))
     evaluation = _evaluation(top.pop("evaluation", {}))
     _reject_unknown(top, WorkflowConfig, where="config")
@@ -522,6 +596,21 @@ def _role(raw: Any, where: str) -> RoleConfig:
     return RoleConfig(**data)
 
 
+def _verifier(raw: Any) -> VerifierConfig:
+    data = _mapping(raw, "verifier")
+    lean4 = _lean4(data.pop("lean4", {}))
+    _reject_unknown(data, VerifierConfig, where="verifier")
+    return VerifierConfig(lean4=lean4, **data)
+
+
+def _lean4(raw: Any) -> Lean4Config:
+    data = _mapping(raw, "verifier.lean4")
+    if "command" in data:
+        data["command"] = _as_tuple(data["command"])
+    _reject_unknown(data, Lean4Config, where="verifier.lean4")
+    return Lean4Config(**data)
+
+
 def _tools(raw: Any) -> ToolConfig:
     data = _mapping(raw, "tools")
     for key in ("solver", "verifier"):
@@ -567,6 +656,13 @@ def _reject_unknown(data: Mapping[str, Any], cls: type, *, where: str) -> None:
 
 def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
     data = asdict(config)
+    # ``llm_as_judge`` is the backward-compatible verifier default. Its kind tag
+    # and dormant Lean settings do not change behavior, so omit them to preserve
+    # the pre-Lean experiment identity and existing resume caches.
+    verifier = data["verifier"]
+    if verifier.get("kind") == "llm_as_judge":
+        verifier.pop("kind", None)
+        verifier.pop("lean4", None)
     # config_digest is the run's *experiment identity* and its resume key. It must
     # depend only on what changes the result, not on infra or scheduling knobs:
     #   - api_key / base_url: infra endpoints (a rotated key or a different vLLM port

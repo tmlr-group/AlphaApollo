@@ -50,6 +50,7 @@ class WorkflowResult:
     verifier_tool_failures: int
     trajectory_location: str
     config_digest: str
+    certified: bool = False
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -59,6 +60,7 @@ class WorkflowResult:
             "final_solution": self.final_solution,
             "verdict": self.verdict,
             "verifier_passed": self.verifier_passed,
+            "certified": self.certified,
             "rounds": self.rounds,
             "termination_reason": self.termination_reason,
             "usage": {
