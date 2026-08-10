@@ -91,13 +91,19 @@ feedback conditions:
 `no_tool` is not a feedback ablation: it removes the tool and is therefore a
 separate capability baseline. For the feedback experiment, use identical model,
 problem, seed, decoding, and budget settings across the three Python conditions.
-Report repair success for observed failed attempts, repair success by failure
-type, attempts used, token cost, latency, and budget exhaustion. A repair success
-requires the next tool attempt after a failure to execute successfully; merely
-producing a final answer after a failure is reported separately as task correctness
-and is not counted as code repair. The supplied AIME config measures naturally
+Report Python repair success for observed failed Python attempts, repair success by
+failure type, attempts used, token cost, latency, and budget exhaustion. A Python
+repair success requires the next Python attempt after a failed Python call to execute
+successfully; an unrelated public-tool transition is not a repair. Merely producing
+a final answer after a failure is reported separately as task correctness and is not
+counted as code repair. The supplied AIME config measures naturally
 occurring failures; a benchmark that deliberately supplies broken starter code
 must be configured separately and is not silently simulated by the runtime.
+
+Batch result ledgers carry an explicit `result_schema_version`. A pre-#170
+`result.json` has no Python-only repair counters and is intentionally rerun rather
+than silently treating the missing values as zero; this boundary is covered by a
+resume regression test.
 
 ## Requirement checklist for PR #170
 

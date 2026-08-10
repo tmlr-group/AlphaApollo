@@ -20,10 +20,14 @@ import pytest
 
 from alphaapollo.common.execution.protocols import ExecutionContext, ToolResponse
 from alphaapollo.reasoning.runtimes import (
+    AgentResult,
     AgentTask,
+    AgentTurn,
     AlphaApolloAgentRuntime,
     PythonToolEnvironment,
     TextEnvironment,
+    TokenUsage,
+    ToolExchange,
 )
 from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
 
@@ -153,12 +157,52 @@ def test_failed_python_call_is_visible_and_model_repairs_on_next_turn() -> None:
     assert result.termination_reason == "final"
     assert result.tool_calls == 2
     assert result.tool_failures == 1
-    assert result.tool_repairs == 1
+    assert result.python_tool_failures == 1
+    assert result.python_tool_repairs == 1
     assert calls == 2
     assert len(seen_feedback) == 1
     assert '"stderr": "NameError: missing variable"' in seen_feedback[0]
     assert '"exit_code": 1' in seen_feedback[0]
     assert result.final_text == "fixed after feedback: \\boxed{4}"
+
+
+def test_python_repair_metric_ignores_public_tool_transitions() -> None:
+    def turn(index: int, tool_id: str, *, ok: bool) -> AgentTurn:
+        return AgentTurn(
+            index=index,
+            model_input=(),
+            model_output="",
+            tool=ToolExchange(
+                request={"tool_id": tool_id},
+                response=None,
+                ok=ok,
+            ),
+            usage=TokenUsage(),
+        )
+
+    public_only = AgentResult(
+        final_text="done",
+        turns=(turn(0, "read", ok=False), turn(1, "bash", ok=True)),
+        termination_reason="final",
+        usage=TokenUsage(),
+    )
+    mixed = AgentResult(
+        final_text="done",
+        turns=(
+            turn(0, "python", ok=False),
+            turn(1, "read", ok=True),
+            turn(2, "python", ok=True),
+        ),
+        termination_reason="final",
+        usage=TokenUsage(),
+    )
+
+    assert public_only.tool_failures == 1
+    assert public_only.python_tool_failures == 0
+    assert public_only.python_tool_repairs == 0
+    assert mixed.tool_failures == 1
+    assert mixed.python_tool_failures == 1
+    assert mixed.python_tool_repairs == 1
 
 
 def test_malformed_tool_call_is_recorded_as_failure() -> None:

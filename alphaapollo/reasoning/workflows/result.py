@@ -48,10 +48,12 @@ class WorkflowResult:
     verifier_tool_calls: int
     solver_tool_failures: int
     verifier_tool_failures: int
-    # Keyword-only defaults keep pre-#170 graph/custom result constructors valid.
-    # Vanilla still supplies the measured values explicitly.
-    solver_tool_repairs: int = field(default=0, kw_only=True)
-    verifier_tool_repairs: int = field(default=0, kw_only=True)
+    # Keyword-only defaults keep main's graph/custom result constructors valid.
+    # Vanilla supplies the Python-only counters explicitly.
+    solver_python_tool_failures: int = field(default=0, kw_only=True)
+    verifier_python_tool_failures: int = field(default=0, kw_only=True)
+    solver_python_tool_repairs: int = field(default=0, kw_only=True)
+    verifier_python_tool_repairs: int = field(default=0, kw_only=True)
     trajectory_location: str
     config_digest: str
     certified: bool = False
@@ -76,8 +78,10 @@ class WorkflowResult:
             "verifier_tool_calls": self.verifier_tool_calls,
             "solver_tool_failures": self.solver_tool_failures,
             "verifier_tool_failures": self.verifier_tool_failures,
-            "solver_tool_repairs": self.solver_tool_repairs,
-            "verifier_tool_repairs": self.verifier_tool_repairs,
+            "solver_python_tool_failures": self.solver_python_tool_failures,
+            "verifier_python_tool_failures": self.verifier_python_tool_failures,
+            "solver_python_tool_repairs": self.solver_python_tool_repairs,
+            "verifier_python_tool_repairs": self.verifier_python_tool_repairs,
             "trajectory_location": self.trajectory_location,
             "config_digest": self.config_digest,
         }

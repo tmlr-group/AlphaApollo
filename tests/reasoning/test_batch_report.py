@@ -61,6 +61,29 @@ def test_matrix_size_and_resume(tmp_path: Path) -> None:
     assert all(r.resumed for r in again)  # every cell reused from disk
 
 
+def test_pre_repair_schema_cache_is_explicitly_rerun(tmp_path: Path) -> None:
+    config = _config(k=1, limit=1)
+    run_batch(config, workdir=tmp_path, problems=_problems()[:1])
+    legacy_path = tmp_path / "no_tool" / "p0000" / "sample-000" / "result.json"
+    legacy = json.loads(legacy_path.read_text())
+    assert legacy["result_schema_version"] == 1
+    legacy.pop("result_schema_version")
+    for field in (
+        "solver_python_tool_failures",
+        "verifier_python_tool_failures",
+        "solver_python_tool_repairs",
+        "verifier_python_tool_repairs",
+    ):
+        legacy.pop(field)
+    legacy_path.write_text(json.dumps(legacy))
+
+    again = run_batch(config, workdir=tmp_path, problems=_problems()[:1])
+    by_condition = {record.condition: record for record in again}
+    assert by_condition["no_tool"].resumed is False
+    assert by_condition["python_code"].resumed is True
+    assert json.loads(legacy_path.read_text())["result_schema_version"] == 1
+
+
 def test_shards_partition_the_matrix_and_union_covers_it(tmp_path: Path) -> None:
     config = _config(k=2, limit=2)  # 2 x 2 x 2 = 8 cells
     n = 3
@@ -201,7 +224,8 @@ def _rec(
     correct: bool | None,
     *,
     tool_failures: int = 0,
-    tool_repairs: int = 0,
+    python_failures: int = 0,
+    python_repairs: int = 0,
 ) -> RunRecord:
     return RunRecord(
         problem_id=pid,
@@ -217,8 +241,10 @@ def _rec(
         verifier_tool_calls=0,
         solver_tool_failures=tool_failures,
         verifier_tool_failures=0,
-        solver_tool_repairs=tool_repairs,
-        verifier_tool_repairs=0,
+        solver_python_tool_failures=python_failures,
+        verifier_python_tool_failures=0,
+        solver_python_tool_repairs=python_repairs,
+        verifier_python_tool_repairs=0,
         prompt_tokens=10,
         completion_tokens=5,
         wall_seconds=0.1,
@@ -272,23 +298,44 @@ def test_unscoreable_counts_against_pass_at_1() -> None:
 
 def test_feedback_ablation_reports_repair_success_rate() -> None:
     records = [
-        _rec("1", "python_code", 0, True, tool_failures=1, tool_repairs=1),
-        _rec("2", "python_code", 0, False, tool_failures=1),
-        _rec("1", "python_code_generic_feedback", 0, False, tool_failures=1),
-        _rec("2", "python_code_generic_feedback", 0, False, tool_failures=1),
-        _rec("1", "python_code_missing_feedback", 0, False, tool_failures=1),
-        _rec("2", "python_code_missing_feedback", 0, None, tool_failures=1),
+        _rec("1", "python_code", 0, True, python_failures=1, python_repairs=1),
+        _rec("2", "python_code", 0, False, python_failures=1),
+        _rec("1", "python_code_generic_feedback", 0, False, python_failures=1),
+        _rec("2", "python_code_generic_feedback", 0, False, python_failures=1),
+        _rec("1", "python_code_missing_feedback", 0, False, python_failures=1),
+        _rec("2", "python_code_missing_feedback", 0, None, python_failures=1),
     ]
 
     report = build_report(records, model="fake", config_digest="d", seed_base=0, k=1)
 
     assert report["feedback_ablation"] == {
         "primary_metric": "repair_success_rate",
-        "definition": "failed tool calls whose next tool attempt succeeds",
+        "definition": "failed Python calls whose next Python attempt succeeds",
         "differentiated": pytest.approx(0.5),
         "generic": pytest.approx(0.0),
         "missing": pytest.approx(0.0),
     }
+
+
+def test_feedback_ablation_ignores_non_python_failures() -> None:
+    records = [
+        _rec("1", "python_code", 0, False, tool_failures=1),
+        _rec("1", "python_code_generic_feedback", 0, False, tool_failures=1),
+        _rec("1", "python_code_missing_feedback", 0, False, tool_failures=1),
+    ]
+
+    report = build_report(records, model="fake", config_digest="d", seed_base=0, k=1)
+
+    for condition in (
+        "python_code",
+        "python_code_generic_feedback",
+        "python_code_missing_feedback",
+    ):
+        tool = report["conditions"][condition]["tool"]
+        assert tool["solver_failures"] == 1
+        assert tool["solver_python_failures"] == 0
+        assert tool["repair_opportunities"] == 0
+        assert tool["repair_successes"] == 0
 
 
 def test_mcnemar_exact_values() -> None:

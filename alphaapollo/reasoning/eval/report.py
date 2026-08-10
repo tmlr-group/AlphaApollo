@@ -99,7 +99,7 @@ def build_report(
     if all(condition in per_condition for condition in feedback_conditions.values()):
         feedback_ablation = {
             "primary_metric": "repair_success_rate",
-            "definition": "failed tool calls whose next tool attempt succeeds",
+            "definition": "failed Python calls whose next Python attempt succeeds",
         }
         feedback_ablation.update(
             {
@@ -242,14 +242,16 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
     verifier_calls = sum(r.verifier_tool_calls for r in records)
     solver_fail = sum(r.solver_tool_failures for r in records)
     verifier_fail = sum(r.verifier_tool_failures for r in records)
-    solver_repairs = sum(r.solver_tool_repairs for r in records)
-    verifier_repairs = sum(r.verifier_tool_repairs for r in records)
+    solver_python_fail = sum(r.solver_python_tool_failures for r in records)
+    verifier_python_fail = sum(r.verifier_python_tool_failures for r in records)
+    solver_repairs = sum(r.solver_python_tool_repairs for r in records)
+    verifier_repairs = sum(r.verifier_python_tool_repairs for r in records)
     solver_runs_with_call = sum(1 for r in records if r.solver_tool_calls > 0)
     verifier_runs_with_call = sum(1 for r in records if r.verifier_tool_calls > 0)
-    repair_opportunities = solver_fail + verifier_fail
+    repair_opportunities = solver_python_fail + verifier_python_fail
     repair_successes = solver_repairs + verifier_repairs
     runs_with_failure = [
-        r for r in records if (r.solver_tool_failures + r.verifier_tool_failures) > 0
+        r for r in records if (r.solver_python_tool_failures + r.verifier_python_tool_failures) > 0
     ]
     correct_after_failure = sum(1 for r in runs_with_failure if r.correct is True)
 
@@ -274,6 +276,8 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
             "verifier_calls": verifier_calls,
             "solver_failures": solver_fail,
             "verifier_failures": verifier_fail,
+            "solver_python_failures": solver_python_fail,
+            "verifier_python_failures": verifier_python_fail,
             "solver_success_rate": _rate(solver_calls - solver_fail, solver_calls),
             "verifier_success_rate": _rate(verifier_calls - verifier_fail, verifier_calls),
             # Python-call rates (#158): calls per run and the fraction of runs in

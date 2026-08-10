@@ -87,6 +87,11 @@ ProgressFn = Callable[["RunRecord"], None]
 
 _SUPPORTED_DATASETS = frozenset(DATASETS)
 
+# ``result.json`` did not carry Python-specific repair counters before #170.
+# A missing/different version is intentionally rerun: treating unavailable
+# counters as zero would silently bias the feedback ablation.
+_RESULT_SCHEMA_VERSION = 1
+
 
 # The single seam for wiring a plan mode into the batch matrix: one entry here makes
 # a mode runnable through run_batch AND through scripts/run_vanilla_workflow.py (the
@@ -169,9 +174,11 @@ class RunRecord:
     solver_tool_failures: int
     verifier_tool_failures: int
     # Keyword-only defaults preserve compatibility with main's graph/custom rows.
-    # Feedback-aware runs still pass the measured counters explicitly.
-    solver_tool_repairs: int = field(default=0, kw_only=True)
-    verifier_tool_repairs: int = field(default=0, kw_only=True)
+    # Feedback-aware runs pass the Python-only counters explicitly.
+    solver_python_tool_failures: int = field(default=0, kw_only=True)
+    verifier_python_tool_failures: int = field(default=0, kw_only=True)
+    solver_python_tool_repairs: int = field(default=0, kw_only=True)
+    verifier_python_tool_repairs: int = field(default=0, kw_only=True)
     prompt_tokens: int
     completion_tokens: int
     wall_seconds: float
@@ -450,8 +457,10 @@ def _run_cell(
         verifier_tool_calls=metrics.verifier_tool_calls,
         solver_tool_failures=metrics.solver_tool_failures,
         verifier_tool_failures=metrics.verifier_tool_failures,
-        solver_tool_repairs=metrics.solver_tool_repairs,
-        verifier_tool_repairs=metrics.verifier_tool_repairs,
+        solver_python_tool_failures=metrics.solver_python_tool_failures,
+        verifier_python_tool_failures=metrics.verifier_python_tool_failures,
+        solver_python_tool_repairs=metrics.solver_python_tool_repairs,
+        verifier_python_tool_repairs=metrics.verifier_python_tool_repairs,
         prompt_tokens=metrics.prompt_tokens,
         completion_tokens=metrics.completion_tokens,
         wall_seconds=wall,
@@ -491,8 +500,10 @@ class _Metrics:
     verifier_tool_calls: int
     solver_tool_failures: int
     verifier_tool_failures: int
-    solver_tool_repairs: int
-    verifier_tool_repairs: int
+    solver_python_tool_failures: int
+    verifier_python_tool_failures: int
+    solver_python_tool_repairs: int
+    verifier_python_tool_repairs: int
     prompt_tokens: int
     completion_tokens: int
     plan_mode: str | None = None
@@ -512,8 +523,10 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome | WorkflowOutcome) -> _Me
             verifier_tool_calls=outcome.verifier_tool_calls,
             solver_tool_failures=outcome.solver_tool_failures,
             verifier_tool_failures=outcome.verifier_tool_failures,
-            solver_tool_repairs=outcome.solver_tool_repairs,
-            verifier_tool_repairs=outcome.verifier_tool_repairs,
+            solver_python_tool_failures=outcome.solver_python_tool_failures,
+            verifier_python_tool_failures=outcome.verifier_python_tool_failures,
+            solver_python_tool_repairs=outcome.solver_python_tool_repairs,
+            verifier_python_tool_repairs=outcome.verifier_python_tool_repairs,
             prompt_tokens=outcome.usage.prompt_tokens,
             completion_tokens=outcome.usage.completion_tokens,
         )
@@ -549,8 +562,10 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome | WorkflowOutcome) -> _Me
         verifier_tool_calls=sum(s.verifier_tool_calls for s in steps),
         solver_tool_failures=sum(s.solver_tool_failures for s in steps),
         verifier_tool_failures=sum(s.verifier_tool_failures for s in steps),
-        solver_tool_repairs=sum(s.solver_tool_repairs for s in steps),
-        verifier_tool_repairs=sum(s.verifier_tool_repairs for s in steps),
+        solver_python_tool_failures=sum(s.solver_python_tool_failures for s in steps),
+        verifier_python_tool_failures=sum(s.verifier_python_tool_failures for s in steps),
+        solver_python_tool_repairs=sum(s.solver_python_tool_repairs for s in steps),
+        verifier_python_tool_repairs=sum(s.verifier_python_tool_repairs for s in steps),
         prompt_tokens=sum(s.usage.prompt_tokens for s in steps),
         completion_tokens=sum(s.usage.completion_tokens for s in steps),
         plan_mode=(outcome.mode if isinstance(outcome, WorkflowOutcome) else outcome.plan_mode),
@@ -630,8 +645,10 @@ def _failure_record(
         verifier_tool_calls=0,
         solver_tool_failures=0,
         verifier_tool_failures=0,
-        solver_tool_repairs=0,
-        verifier_tool_repairs=0,
+        solver_python_tool_failures=0,
+        verifier_python_tool_failures=0,
+        solver_python_tool_repairs=0,
+        verifier_python_tool_repairs=0,
         prompt_tokens=0,
         completion_tokens=0,
         wall_seconds=wall,
@@ -656,6 +673,7 @@ def _write_result(
 ) -> None:
     payload = {
         **record.to_json(),
+        "result_schema_version": _RESULT_SCHEMA_VERSION,
         "gold_answer": cell.problem.gold_answer,  # eval-side bookkeeping, out of loop
         "config_digest": expected_digest,
         "problem_fingerprint": fingerprint,  # content hash: statement + gold
@@ -707,6 +725,10 @@ def _load_record(
     # permanent error that only --no-resume can clear (throwing away every good run).
     if data.get("termination_reason") == "error":
         return None
+    # Pre-#170 records have no Python-only repair counters. This explicit schema
+    # boundary prevents their absence from being silently interpreted as zero.
+    if data.get("result_schema_version") != _RESULT_SCHEMA_VERSION:
+        return None
     try:
         return RunRecord(
             problem_id=data["problem_id"],
@@ -722,8 +744,10 @@ def _load_record(
             verifier_tool_calls=data["verifier_tool_calls"],
             solver_tool_failures=data["solver_tool_failures"],
             verifier_tool_failures=data["verifier_tool_failures"],
-            solver_tool_repairs=data["solver_tool_repairs"],
-            verifier_tool_repairs=data["verifier_tool_repairs"],
+            solver_python_tool_failures=data["solver_python_tool_failures"],
+            verifier_python_tool_failures=data["verifier_python_tool_failures"],
+            solver_python_tool_repairs=data["solver_python_tool_repairs"],
+            verifier_python_tool_repairs=data["verifier_python_tool_repairs"],
             prompt_tokens=data["prompt_tokens"],
             completion_tokens=data["completion_tokens"],
             wall_seconds=data["wall_seconds"],
