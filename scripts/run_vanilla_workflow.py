@@ -1,4 +1,4 @@
-"""Resumable CLI for the VanillaWorkflow AIME experiment (issue #154).
+"""Resumable CLI for preset, custom, and auto AIME workflows.
 
 One command runs the whole matrix (problems x conditions x k), resumably, and
 writes a paired report:
@@ -37,7 +37,7 @@ from alphaapollo.reasoning.workflows.config import (
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run the VanillaWorkflow AIME experiment.")
+    parser = argparse.ArgumentParser(description="Run a configured AIME workflow.")
     parser.add_argument("--config", required=True, help="Path to a versioned workflow config.")
     parser.add_argument("--workdir", default=None, help="Output dir (default: config.output_dir).")
     parser.add_argument(
@@ -71,20 +71,6 @@ def main(argv: list[str] | None = None) -> int:
         config = parse_config(raw)
     except WorkflowConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
-        return 2
-
-    # Plan modes (#160): the batch matrix runner only executes vanilla cells today.
-    # Wiring template/consensus into the resumable matrix touches the batch runner
-    # and its per-run layout, so it is a follow-up; until then, fail loud rather
-    # than silently running a vanilla experiment under a non-vanilla label.
-    if config.workflow.preset != "single":
-        print(
-            f"config error: workflow preset {config.workflow.preset!r} is not wired "
-            "into this batch CLI yet (follow-up); use "
-            "alphaapollo.reasoning.workflows.ensemble.run_ensemble_workflow, "
-            "or drop the workflow: block",
-            file=sys.stderr,
-        )
         return 2
 
     shard: tuple[int, int] | None = None
@@ -126,17 +112,26 @@ def main(argv: list[str] | None = None) -> int:
         reverse=args.reverse,
     )
 
+    verifier_label = (
+        config.verifier.model
+        if config.verifier.kind == "llm_as_judge"
+        else f"lean4:{config.verifier.lean4.image}"
+    )
+    solver_max_tokens = config.solver.max_tokens
+    if config.verifier.kind == "lean4" and config.verifier.lean4.solver_max_tokens is not None:
+        solver_max_tokens = config.verifier.lean4.solver_max_tokens
     report = build_report(
         records,
-        model=f"solver={config.solver.model},verifier={config.verifier.model}",
+        model=f"solver={config.solver.model},verifier={verifier_label}",
         config_digest=config_digest(config),
         seed_base=config.evaluation.seed_base,
         k=config.evaluation.k,
         code_sha=_git_sha(),
         decoding={
             "temperature": config.solver.temperature,
-            "solver_max_tokens": config.solver.max_tokens,
+            "solver_max_tokens": solver_max_tokens,
             "verifier_max_tokens": config.verifier.max_tokens,
+            "verifier_kind": config.verifier.kind,
             "max_rounds": config.max_rounds,
             "solver_max_turns": config.solver.max_turns,
             "verifier_max_turns": config.verifier.max_turns,

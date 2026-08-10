@@ -61,6 +61,7 @@ def test_pass_on_first_round_returns_immediately(tmp_path: Path) -> None:
     result = wf.run(_view())
     store.close()
     assert result.verifier_passed is True
+    assert result.certified is False
     assert result.rounds == 1
     assert result.termination_reason == "verifier_pass"
     assert result.final_answer == "4"

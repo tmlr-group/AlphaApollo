@@ -194,7 +194,15 @@ def test_rerun_does_not_duplicate_trajectory(tmp_path: Path) -> None:
     assert types.count("ProblemUnderstood") == 1  # one episode, not appended
 
 
-def _rec(pid: str, condition: str, seed: int, correct: bool | None) -> RunRecord:
+def _rec(
+    pid: str,
+    condition: str,
+    seed: int,
+    correct: bool | None,
+    *,
+    tool_failures: int = 0,
+    tool_repairs: int = 0,
+) -> RunRecord:
     return RunRecord(
         problem_id=pid,
         problem_index=0,
@@ -205,10 +213,12 @@ def _rec(pid: str, condition: str, seed: int, correct: bool | None) -> RunRecord
         verdict="pass",
         rounds=1,
         termination_reason="verifier_pass",
-        solver_tool_calls=1 if condition == "python_code" else 0,
+        solver_tool_calls=1 if condition.startswith("python_code") else 0,
         verifier_tool_calls=0,
-        solver_tool_failures=0,
+        solver_tool_failures=tool_failures,
         verifier_tool_failures=0,
+        solver_tool_repairs=tool_repairs,
+        verifier_tool_repairs=0,
         prompt_tokens=10,
         completion_tokens=5,
         wall_seconds=0.1,
@@ -258,6 +268,27 @@ def test_unscoreable_counts_against_pass_at_1() -> None:
     assert summary["n_unscoreable"] == 1
     assert summary["pass_at_1"] == pytest.approx(0.5)  # 1 correct / 2 runs
     assert summary["per_problem"]["1"]["pass_at_1"] == pytest.approx(0.5)  # same denominator
+
+
+def test_feedback_ablation_reports_repair_success_rate() -> None:
+    records = [
+        _rec("1", "python_code", 0, True, tool_failures=1, tool_repairs=1),
+        _rec("2", "python_code", 0, False, tool_failures=1),
+        _rec("1", "python_code_generic_feedback", 0, False, tool_failures=1),
+        _rec("2", "python_code_generic_feedback", 0, False, tool_failures=1),
+        _rec("1", "python_code_missing_feedback", 0, False, tool_failures=1),
+        _rec("2", "python_code_missing_feedback", 0, None, tool_failures=1),
+    ]
+
+    report = build_report(records, model="fake", config_digest="d", seed_base=0, k=1)
+
+    assert report["feedback_ablation"] == {
+        "primary_metric": "repair_success_rate",
+        "definition": "failed tool calls whose next tool attempt succeeds",
+        "differentiated": pytest.approx(0.5),
+        "generic": pytest.approx(0.0),
+        "missing": pytest.approx(0.0),
+    }
 
 
 def test_mcnemar_exact_values() -> None:

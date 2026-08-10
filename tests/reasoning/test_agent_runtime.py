@@ -26,7 +26,7 @@ from alphaapollo.common.environment import (
     RuntimeEnvironmentAdapter,
     ToolBridgeResult,
 )
-from alphaapollo.common.execution.protocols import ExecutionContext, ToolError
+from alphaapollo.common.execution.protocols import ExecutionContext, ToolError, ToolResponse
 from alphaapollo.reasoning.runtimes import (
     AgentTask,
     AlphaApolloAgentRuntime,
@@ -111,6 +111,62 @@ def test_python_code_env_runs_tool_then_finalizes() -> None:
     # The second turn's input carries the tool observation fed back to the model.
     second_input = "".join(m["content"] for m in result.turns[1].model_input)
     assert "<tool_response>" in second_input
+
+
+def test_failed_python_call_is_visible_and_model_repairs_on_next_turn() -> None:
+    seen_feedback: list[str] = []
+    calls = 0
+
+    def execute(request):  # noqa: ANN001
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return ToolResponse(
+                call_id=request.call_id,
+                tool_id=request.tool_id,
+                stdout="4\n",
+                stderr="",
+                exit_code=0,
+            )
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout="",
+            stderr="NameError: missing variable",
+            exit_code=1,
+        )
+
+    def respond(messages):  # noqa: ANN001
+        joined = "\n".join(str(message.get("content", "")) for message in messages)
+        if '"stdout": "4\\n"' in joined:
+            return "fixed after feedback: \\boxed{4}"
+        if "nonzero_exit" in joined:
+            seen_feedback.append(joined)
+            return "second attempt\n<python_code>print(2 + 2)</python_code>"
+        return "first attempt\n<python_code>print(undefined)</python_code>"
+
+    runtime = AlphaApolloAgentRuntime(
+        ScriptedBackend(respond),
+        model="local",
+        env_factory=lambda round_index=0: PythonToolEnvironment(
+            FakeToolExecutor(execute),
+            ExecutionContext(session_id="repair", actor="solver"),
+            max_tool_calls=3,
+        ),
+        max_turns=4,
+    )
+
+    result = runtime.run(_task())
+
+    assert result.termination_reason == "final"
+    assert result.tool_calls == 2
+    assert result.tool_failures == 1
+    assert result.tool_repairs == 1
+    assert calls == 2
+    assert len(seen_feedback) == 1
+    assert '"stderr": "NameError: missing variable"' in seen_feedback[0]
+    assert '"exit_code": 1' in seen_feedback[0]
+    assert result.final_text == "fixed after feedback: \\boxed{4}"
 
 
 def test_malformed_tool_call_is_recorded_as_failure() -> None:

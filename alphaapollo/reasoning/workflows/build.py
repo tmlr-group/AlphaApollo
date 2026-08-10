@@ -16,15 +16,17 @@
 
 This is the only place that knows how to translate config strings into concrete
 objects -- backends, Environments, runtimes, prompts. The workflow itself stays
-policy-only and object-injected. The ``no_tool`` / ``python_code`` distinction is
-realized here purely from config: a role gets a tool Environment only when the
-condition is ``python_code`` *and* that role lists ``python_code`` in its tool
-permissions; otherwise it gets a minimal text Environment.
+policy-only and object-injected. The no-tool and Python feedback conditions are
+realized here purely from config: a role gets a tool Environment only when a
+Python condition is active and that role lists ``python_code`` in its permissions;
+otherwise it gets a minimal text Environment.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass, replace
+from typing import Any
 
 from alphaapollo.common.environment import (
     DefaultEnvironment,
@@ -43,14 +45,31 @@ from alphaapollo.common.generation.protocol import GenerationBackend
 from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.runtimes.agent_runtime import AgentRuntime
 from alphaapollo.reasoning.runtimes.alphaapollo_runtime import AlphaApolloAgentRuntime
-from alphaapollo.reasoning.workflows.config import RoleConfig, WorkflowConfig, config_digest
+from alphaapollo.reasoning.verifier.lean4 import (
+    Lean4Runner,
+    Lean4SourceBuilder,
+    Lean4Verifier,
+    SandboxLean4Runner,
+    TemplateLean4SourceBuilder,
+)
+from alphaapollo.reasoning.workflows.config import (
+    FEEDBACK_CONDITIONS,
+    RoleConfig,
+    WorkflowConfig,
+    config_digest,
+    feedback_mode_for_condition,
+    public_tools_for,
+    runtime_tools_for,
+)
 from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
 from alphaapollo.reasoning.workflows.vanilla import VanillaWorkflow
 
 __all__ = [
+    "RoleRuntime",
     "ToolBridgeFactory",
     "ToolExecutorFactory",
     "backend_for_role",
+    "build_role_runtime",
     "build_vanilla_workflow",
 ]
 
@@ -58,12 +77,10 @@ __all__ = [
 ToolExecutorFactory = Callable[[], ToolExecutor]
 ToolBridgeFactory = Callable[[], ToolBridge]
 
-# Matched-condition prompts (#158): the no_tool and python_code conditions share one
-# identical BASE prompt, and the tool condition only APPENDS a single availability
-# sentence. Tool access is therefore the sole treatment difference between conditions
-# -- no restructured wording -- so a measured delta is attributable to the tool, not
-# the prompt. (A run may still override the whole prompt via config.<role>.system_prompt,
-# in which case the same override is used for both conditions.)
+# Matched-condition prompts (#158): the no_tool and all Python feedback conditions share
+# one identical BASE prompt, and Python conditions only append one availability sentence.
+# No prompt wording changes across the feedback ablation. A run may still override the
+# whole prompt via config.<role>.system_prompt.
 _SOLVER_BASE = (
     "You are a careful mathematician. Solve the problem step by step and put the "
     "final answer in \\boxed{...}. Only the boxed value is graded."
@@ -72,6 +89,16 @@ _SOLVER_TOOL_SUFFIX = (
     " You may also run Python by emitting a <python_code>...</python_code> block; its "
     "result returns as <tool_response>...</tool_response> and you then continue before "
     "giving the boxed answer."
+)
+_LEAN4_SOLVER_BASE = (
+    "You are completing a trusted Lean 4 theorem template. The theorem statement is "
+    "fixed by the verifier; only fill the configured proof placeholder. Return exactly "
+    "one labelled Lean4 code block containing only the proof term, in this form:\n"
+    "```lean4\nby\n  aesop\n```\n"
+    "The example shows the required output format only; solve the supplied theorem. "
+    "Do not include analysis, explanation, imports, declarations, the theorem statement, "
+    "text outside the fence, or additional code fences. Do not use sorry, admit, axioms, "
+    "opaque declarations, unsafe escapes, or warning-setting overrides."
 )
 _VERIFIER_BASE = (
     "You are a rigorous verifier. Check whether the candidate solution's final answer "
@@ -92,6 +119,117 @@ _VERIFIER_TOOL = _VERIFIER_BASE + _VERIFIER_TOOL_SUFFIX
 _DEFAULT_FAKE_SOLVER = "Working through it.\n\\boxed{0}"
 _DEFAULT_FAKE_VERIFIER = "Checked the solution.\nVERDICT: PASS"
 
+_ROLES = ("solver", "verifier")
+
+
+@dataclass(frozen=True, slots=True)
+class RoleRuntime:
+    """One role's assembled runtime plus the facts the caller cannot re-derive.
+
+    ``system_prompt`` is the *resolved* prompt (config override, else the
+    condition-matched default), because the caller has to record it and hand it to
+    the runtime. ``env_records_tools`` says whether this role's Environment already
+    writes tool events to the store, so exactly one layer emits each tool round-trip.
+    """
+
+    runtime: AgentRuntime
+    system_prompt: str
+    has_tools: bool
+    env_records_tools: bool
+
+
+def build_role_runtime(
+    config: WorkflowConfig,
+    *,
+    role: str,
+    condition: str,
+    session_id: str,
+    store: TrajectoryStore,
+    branch_id: str = "main",
+    seed: int | None = None,
+    backend: GenerationBackend | None = None,
+    model: str | None = None,
+    system_prompt: str | None = None,
+    tools: tuple[str, ...] | None = None,
+    tool_executor_factory: ToolExecutorFactory | None = None,
+    tool_bridge_factory: ToolBridgeFactory | None = None,
+) -> RoleRuntime:
+    """Assemble ONE role's runtime, optionally overriding model / prompt / tools.
+
+    This is the seam ``build_vanilla_workflow`` is built from, exposed so a caller
+    that composes roles into some other topology (the agent graph of #160 A4, where
+    a verifier is its own DAG node rather than a step inside every branch) reuses the
+    exact backend / Environment / tool wiring instead of reimplementing it.
+
+    ``model``, ``system_prompt`` and ``tools`` are per-call overrides of the role's
+    config: ``None`` inherits ``config.<role>``, and ``tools`` inherits
+    ``config.tools.<role>`` (pass ``()`` for an explicit "no tools" grant). Whatever
+    the grant says, a role only gets a tool Environment under a Python feedback
+    condition -- the condition still owns tool availability, exactly as in vanilla.
+    """
+
+    if role not in _ROLES:
+        raise ValueError(f"unknown role {role!r}; expected one of {list(_ROLES)}")
+    if condition not in config.evaluation.conditions:
+        raise ValueError(
+            f"condition {condition!r} not in config conditions {config.evaluation.conditions}"
+        )
+
+    base = config.solver if role == "solver" else config.verifier
+    role_config = base
+    if model is not None:
+        role_config = replace(role_config, model=model)
+    if system_prompt is not None:
+        role_config = replace(role_config, system_prompt=system_prompt)
+
+    granted = config.tools.solver if role == "solver" else config.tools.verifier
+    if tools is not None:
+        granted = tuple(tools)
+    # A role has tools when the tool condition is active and it was granted any tool:
+    # the internal ``python_code`` tag path, a public tool the model calls as a
+    # structured tool_call, or both (#162).
+    feedback_mode = feedback_mode_for_condition(condition)
+    has_tools = condition in FEEDBACK_CONDITIONS and bool(granted)
+    schemas = _tool_schemas_for(granted, has_tools)
+    tool_ids = runtime_tools_for(granted) if has_tools else ()
+
+    backend = backend or _backend_for(
+        role_config, _DEFAULT_FAKE_SOLVER if role == "solver" else _DEFAULT_FAKE_VERIFIER
+    )
+    if role == "solver":
+        resolved_prompt = role_config.system_prompt or (
+            _SOLVER_TOOL if has_tools else _SOLVER_NOTOOL
+        )
+    else:
+        resolved_prompt = role_config.system_prompt or (
+            _VERIFIER_TOOL if has_tools else _VERIFIER_NOTOOL
+        )
+
+    runtime = _runtime(
+        backend,
+        role_config,
+        session_id=session_id,
+        actor=role,
+        branch_id=branch_id,
+        store=store,
+        has_tools=has_tools,
+        max_tool_calls=config.tools.max_tool_calls,
+        timeout_s=config.tools.timeout_s,
+        tool_executor_factory=tool_executor_factory,
+        tool_bridge_factory=tool_bridge_factory,
+        backend_is_fake=role_config.backend == "fake",
+        seed=seed,
+        tool_schemas=schemas,
+        allowed_tool_ids=tool_ids,
+        feedback_mode=feedback_mode,
+    )
+    return RoleRuntime(
+        runtime=runtime,
+        system_prompt=resolved_prompt,
+        has_tools=has_tools,
+        env_records_tools=has_tools,
+    )
+
 
 def build_vanilla_workflow(
     config: WorkflowConfig,
@@ -102,21 +240,22 @@ def build_vanilla_workflow(
     seed: int | None = None,
     solver_backend: GenerationBackend | None = None,
     verifier_backend: GenerationBackend | None = None,
+    lean4_runner: Lean4Runner | None = None,
+    lean4_source_builder: Lean4SourceBuilder | None = None,
     tool_executor_factory: ToolExecutorFactory | None = None,
     tool_bridge_factory: ToolBridgeFactory | None = None,
     branch_id: str = "main",
 ) -> VanillaWorkflow:
     """Assemble a runnable VanillaWorkflow for one problem run.
 
-    The ``python_code`` path is composed against the **production** Environment
+    The Python-tool path is composed against the **production** Environment
     stack: ``ToolGateway -> GatewayToolBridge -> DefaultEnvironment ->
     RuntimeEnvironmentAdapter``, with Environment tool captures written to the
     same ``store``. A ``tool_bridge_factory`` may be injected (a ``FakeToolBridge``
     for hermetic tests, or a pre-composed real bridge); a real backend with no
-    injection builds a real ``GatewayToolBridge``. Only the offline ``fake`` backend
-    with no injection falls back to the self-contained reference
-    ``PythonToolEnvironment`` so CI needs no sandbox. ``condition`` must be one the
-    config's evaluation block allows.
+    injection builds a real ``GatewayToolBridge``. Offline fake backends use an
+    ``ExecutorToolBridge`` with a deterministic in-process executor so CI needs no
+    sandbox. ``condition`` must be one the config's evaluation block allows.
     """
 
     if condition not in config.evaluation.conditions:
@@ -124,22 +263,34 @@ def build_vanilla_workflow(
             f"condition {condition!r} not in config conditions {config.evaluation.conditions}"
         )
 
-    # A role has tools when the tool condition is active and it was granted any
-    # tool: the internal ``python_code`` tag path, a public tool the model calls
-    # as a structured tool_call, or both.
-    solver_has_tools = condition == "python_code" and bool(config.tools.solver)
-    verifier_has_tools = condition == "python_code" and bool(config.tools.verifier)
-    solver_schemas = _tool_schemas(config, "solver", solver_has_tools)
-    verifier_schemas = _tool_schemas(config, "verifier", verifier_has_tools)
+    feedback_mode = feedback_mode_for_condition(condition)
+    tool_condition = condition != "no_tool"
+
+    # A role has tools when a tool condition is active and it was granted either
+    # the internal ``python_code`` tag path, a public structured-call tool, or both.
+    # Lean4 itself never receives model tools, so verifier grants are effective only
+    # for the LLM judge.
+    solver_has_tools = tool_condition and bool(config.tools.solver)
+    verifier_has_tools = (
+        config.verifier.kind == "llm_as_judge" and tool_condition and bool(config.tools.verifier)
+    )
+    solver_schemas = _tool_schemas_for(config.tools.solver, solver_has_tools)
+    verifier_schemas = _tool_schemas_for(config.tools.verifier, verifier_has_tools)
     solver_tool_ids = config.tools.runtime_tools("solver") if solver_has_tools else ()
     verifier_tool_ids = config.tools.runtime_tools("verifier") if verifier_has_tools else ()
 
-    solver_backend = solver_backend or _backend_for(config.solver, _DEFAULT_FAKE_SOLVER)
-    verifier_backend = verifier_backend or _backend_for(config.verifier, _DEFAULT_FAKE_VERIFIER)
+    solver_role = config.solver
+    if config.verifier.kind == "lean4" and config.verifier.lean4.solver_max_tokens is not None:
+        solver_role = replace(
+            config.solver,
+            max_tokens=config.verifier.lean4.solver_max_tokens,
+        )
+
+    solver_backend = solver_backend or _backend_for(solver_role, _DEFAULT_FAKE_SOLVER)
 
     solver_runtime = _runtime(
         solver_backend,
-        config.solver,
+        solver_role,
         session_id=session_id,
         actor="solver",
         branch_id=branch_id,
@@ -149,49 +300,91 @@ def build_vanilla_workflow(
         timeout_s=config.tools.timeout_s,
         tool_executor_factory=tool_executor_factory,
         tool_bridge_factory=tool_bridge_factory,
-        backend_is_fake=config.solver.backend == "fake",
+        backend_is_fake=solver_role.backend == "fake",
         seed=seed,
         tool_schemas=solver_schemas,
         allowed_tool_ids=solver_tool_ids,
+        feedback_mode=feedback_mode,
     )
-    verifier_runtime = _runtime(
-        verifier_backend,
-        config.verifier,
-        session_id=session_id,
-        actor="verifier",
-        branch_id=branch_id,
-        store=store,
-        has_tools=verifier_has_tools,
-        max_tool_calls=config.tools.max_tool_calls,
-        timeout_s=config.tools.timeout_s,
-        tool_executor_factory=tool_executor_factory,
-        tool_bridge_factory=tool_bridge_factory,
-        backend_is_fake=config.verifier.backend == "fake",
-        seed=seed,
-        tool_schemas=verifier_schemas,
-        allowed_tool_ids=verifier_tool_ids,
-    )
+    verifier_runtime: AgentRuntime | None = None
+    configured_verifier: Lean4Verifier | None = None
+    if config.verifier.kind == "llm_as_judge":
+        if lean4_runner is not None or lean4_source_builder is not None:
+            raise ValueError("Lean4 injections require verifier.kind='lean4'")
+        verifier_backend = verifier_backend or _backend_for(config.verifier, _DEFAULT_FAKE_VERIFIER)
+        verifier_runtime = _runtime(
+            verifier_backend,
+            config.verifier,
+            session_id=session_id,
+            actor="verifier",
+            branch_id=branch_id,
+            store=store,
+            has_tools=verifier_has_tools,
+            max_tool_calls=config.tools.max_tool_calls,
+            timeout_s=config.tools.timeout_s,
+            tool_executor_factory=tool_executor_factory,
+            tool_bridge_factory=tool_bridge_factory,
+            backend_is_fake=config.verifier.backend == "fake",
+            seed=seed,
+            tool_schemas=verifier_schemas,
+            allowed_tool_ids=verifier_tool_ids,
+            feedback_mode=feedback_mode,
+        )
+    else:
+        if verifier_backend is not None:
+            raise ValueError("verifier_backend is only valid for llm_as_judge")
+        lean4 = config.verifier.lean4
+        runner = lean4_runner or SandboxLean4Runner(
+            image=lean4.image,
+            command=lean4.command,
+            workdir=lean4.workdir,
+            timeout_s=lean4.timeout_s,
+        )
+        source_builder = lean4_source_builder or TemplateLean4SourceBuilder(
+            placeholder=lean4.proof_placeholder
+        )
+        configured_verifier = Lean4Verifier(
+            runner,
+            store=store,
+            source_builder=source_builder,
+        )
 
+    solver_base = _SOLVER_BASE
+    if config.verifier.kind == "lean4":
+        solver_base = (
+            f"{_LEAN4_SOLVER_BASE} The placeholder is {config.verifier.lean4.proof_placeholder!r}."
+        )
     solver_system = config.solver.system_prompt or (
-        _SOLVER_TOOL if solver_has_tools else _SOLVER_NOTOOL
+        solver_base + _SOLVER_TOOL_SUFFIX if solver_has_tools else solver_base
     )
-    verifier_system = config.verifier.system_prompt or (
-        _VERIFIER_TOOL if verifier_has_tools else _VERIFIER_NOTOOL
-    )
+    verifier_system = None
+    if config.verifier.kind == "llm_as_judge":
+        verifier_system = config.verifier.system_prompt or (
+            _VERIFIER_TOOL if verifier_has_tools else _VERIFIER_NOTOOL
+        )
     # Every managed tool path now uses DefaultEnvironment with its trajectory sink.
     # Tell the workflow so exactly one layer emits each tool round-trip.
     env_records_tools = solver_has_tools or verifier_has_tools
-    snapshot = _config_snapshot(config, condition, solver_system, verifier_system)
+    snapshot = _config_snapshot(
+        config,
+        condition,
+        solver_system,
+        verifier_system,
+        solver_role=solver_role,
+        feedback_mode=feedback_mode,
+    )
 
     return VanillaWorkflow(
         solver_runtime=solver_runtime,
         verifier_runtime=verifier_runtime,
+        verifier=configured_verifier,
         trajectory=store,
         session_id=session_id,
         condition=condition,
         config_digest=config_digest(config),
         solver_system=solver_system,
         verifier_system=verifier_system,
+        verifier_kind=config.verifier.kind,
         branch_id=branch_id,
         max_rounds=config.max_rounds,
         config_snapshot=snapshot,
@@ -199,9 +392,8 @@ def build_vanilla_workflow(
     )
 
 
-def _tool_schemas(
-    config: WorkflowConfig,
-    role: str,
+def _tool_schemas_for(
+    granted: tuple[str, ...],
     has_tools: bool,
 ) -> tuple[dict[str, object], ...]:
     """Return the OpenAI schemas this role may see, in catalog order.
@@ -216,13 +408,17 @@ def _tool_schemas(
     """
     if not has_tools:
         return ()
-    return tuple(
-        get_tool_spec(tool_id).to_openai_tool() for tool_id in config.tools.public_tools(role)
-    )
+    return tuple(get_tool_spec(tool_id).to_openai_tool() for tool_id in public_tools_for(granted))
 
 
 def _config_snapshot(
-    config: WorkflowConfig, condition: str, solver_system: str, verifier_system: str
+    config: WorkflowConfig,
+    condition: str,
+    solver_system: str,
+    verifier_system: str | None,
+    *,
+    solver_role: RoleConfig,
+    feedback_mode: str,
 ) -> dict:
     """A redacted, full config snapshot for the trajectory (#158): resolved prompts,
     decoding, tool grants, rounds, dataset, seeds -- but never api_key / base_url."""
@@ -237,12 +433,48 @@ def _config_snapshot(
             "system_prompt": system,
         }
 
+    # The workflow mode is the one structural decision code makes on the run's
+    # behalf, so a branch's snapshot must say which topology produced it -- otherwise
+    # an ensemble branch and a plain single run are indistinguishable in the
+    # trajectory except by branch_id convention. Mode-specific knobs ride along only
+    # when they apply, which keeps a single-preset snapshot byte-identical to
+    # pre-#160 runs.
+    plan_mode_snapshot: dict[str, Any] = {}
+    if not (config.workflow.mode == "preset" and config.workflow.preset == "single"):
+        plan_mode_snapshot["workflow"] = {
+            "mode": config.workflow.mode,
+            "preset": config.workflow.preset if config.workflow.mode == "preset" else None,
+        }
+
+    verifier_snapshot: dict[str, object]
+    if config.verifier.kind == "llm_as_judge":
+        assert verifier_system is not None
+        verifier_snapshot = {
+            "kind": config.verifier.kind,
+            **role(config.verifier, verifier_system),
+        }
+    else:
+        lean4 = config.verifier.lean4
+        verifier_snapshot = {
+            "kind": config.verifier.kind,
+            "lean4": {
+                "image": lean4.image,
+                "command": list(lean4.command),
+                "workdir": lean4.workdir,
+                "timeout_s": lean4.timeout_s,
+                "proof_placeholder": lean4.proof_placeholder,
+                "solver_max_tokens": lean4.solver_max_tokens,
+            },
+        }
+
     return {
         "kind": config.kind,
         "condition": condition,
+        "feedback_mode": feedback_mode,
         "max_rounds": config.max_rounds,
-        "solver": role(config.solver, solver_system),
-        "verifier": role(config.verifier, verifier_system),
+        **plan_mode_snapshot,
+        "solver": role(solver_role, solver_system),
+        "verifier": verifier_snapshot,
         "tools": {
             "solver": list(config.tools.solver),
             "verifier": list(config.tools.verifier),
@@ -304,6 +536,7 @@ def _runtime(
     seed: int | None,
     tool_schemas: tuple[dict[str, object], ...] = (),
     allowed_tool_ids: tuple[str, ...] = (),
+    feedback_mode: str = "differentiated",
 ) -> AgentRuntime:
     if not has_tools:
 
@@ -330,6 +563,7 @@ def _runtime(
                 branch_id=branch_id,
                 timeout_s=timeout_s,
                 round_index=round_index,
+                feedback_mode=feedback_mode,
             )
     elif backend_is_fake:
         # Offline CI still uses the shared DefaultEnvironment. Only the lower-level
@@ -350,6 +584,7 @@ def _runtime(
                 branch_id=branch_id,
                 timeout_s=timeout_s,
                 round_index=round_index,
+                feedback_mode=feedback_mode,
             )
     else:
         # Real backend: the production Tool stack through an isolated sandbox.
@@ -368,6 +603,7 @@ def _runtime(
                 branch_id=branch_id,
                 timeout_s=timeout_s,
                 round_index=round_index,
+                feedback_mode=feedback_mode,
             )
 
     return AlphaApolloAgentRuntime(
@@ -392,6 +628,7 @@ def _production_env(
     timeout_s: float,
     round_index: int = 0,
     record_events: bool = True,
+    feedback_mode: str = "differentiated",
 ) -> RuntimeEnvironmentAdapter:
     # Environment owns tag parsing and episode state; it writes its granular tool
     # captures to the same run trajectory store. The adapter binds resolved identity
@@ -404,6 +641,7 @@ def _production_env(
         event_sink=TrajectoryEnvironmentEventSink(store) if record_events else None,
         execution_mode="isolated",
         tool_timeout_s=timeout_s,
+        feedback_mode=feedback_mode,
     )
     return RuntimeEnvironmentAdapter(
         env,

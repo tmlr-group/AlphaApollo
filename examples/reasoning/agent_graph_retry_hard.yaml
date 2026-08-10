@@ -1,0 +1,102 @@
+# A retry loop that actually fires: a hard problem and a strict verifier (#160 A4).
+#
+#   set -a; source /path/to/.env; set +a
+#   PYTHONPATH=. python scripts/terminal_workflow.py \
+#       --config examples/reasoning/agent_graph_retry_hard.yaml \
+#       --live --problem 63 --clip 300
+#
+# `agent_graph_retry.yaml` shows the SHAPE of a bounded retry, but with the offline
+# fake backend the verifier always passes, so the replay never runs. This config is
+# built to make it run:
+#
+#   * problem 63 (nested absolute values, counting graph intersections) is one of the
+#     harder items in the 2024 set — a first attempt usually has a gap;
+#   * the verifier is told to be strict and to name the gap rather than wave it
+#     through, so a FAIL carries feedback the solver can act on;
+#   * `max_iterations: 3` gives it room to converge, and still bounds the spend.
+#
+# It is NOT guaranteed to fail on the first pass — that depends on the model. What
+# IS guaranteed is the budget: at most four attempts, whatever the verdict says.
+# Run it on problem 60 instead and you will likely see it pass first time, which is
+# the other half of the behaviour worth seeing.
+
+version: 1
+kind: vanilla
+max_rounds: 1
+output_dir: runs/agent_graph_retry_hard
+
+workflow:
+  mode: custom
+  agents:
+    - id: attempt
+      role: solver
+      system_prompt: >
+        You are a competition mathematician. Work carefully and show the reasoning
+        that justifies each step, not just the steps.
+      task: >
+        Solve the problem. Enumerate every case you rely on and state the final answer
+        in \boxed{}.
+      depends_on: []
+
+    - id: audit
+      role: verifier
+      # A per-node `system_prompt` REPLACES the built-in role prompt, and the built-in
+      # verifier prompt is where the output contract lives. Overriding it without
+      # restating that contract is a real footgun: the verdict then parses as "no
+      # VERDICT line", every check reads as FAIL, and the retry loop fires for a
+      # formatting reason rather than a mathematical one. (Observed on a live run
+      # before this comment existed.)
+      system_prompt: >
+        You are a strict referee. Your job is to find the flaw, not to be agreeable.
+        End your reply with a line 'VERDICT: PASS' or 'VERDICT: FAIL'. On FAIL, add one
+        'FEEDBACK: <the single most important thing to fix>' line.
+      task: >
+        Check the attempt above. FAIL it unless EVERY case is enumerated and every
+        claim is justified — an unexplained jump, an unchecked boundary case, an
+        unverified count, or an answer asserted without derivation is a FAIL. When you
+        FAIL, put the single most important thing to fix on a line starting with
+        "FEEDBACK:" so the solver knows exactly what to repair. Only PASS work you
+        could defend line by line.
+        Always end with the VERDICT line — a reply without one counts as a FAIL for a
+        formatting reason, which wastes a retry on nothing.
+      depends_on: [attempt]
+      on_fail:
+        retry: [attempt]    # send it back to the solver, with the FEEDBACK line
+        max_iterations: 3   # at most three extra attempts — the cap is the budget,
+                            # and it is spent whatever the referee keeps saying
+
+    - id: final
+      role: synthesis
+      task: >
+        Give the single final answer that survived the audit, with the reasoning that
+        supports it.
+      depends_on: [attempt, audit]
+                            # downstream of the verifier, so it is not replayed: it
+                            # runs once, reading the surviving attempt.
+
+solver:
+  backend: fake
+  model: local
+  temperature: 0.8
+  max_tokens: 3000          # a hard problem needs room to actually work
+  max_turns: 2
+
+verifier:
+  backend: fake
+  model: local
+  temperature: 0.2          # a referee should be stable
+  max_tokens: 1200
+  max_turns: 2
+
+tools:
+  solver: []
+  verifier: []
+  max_tool_calls: 4
+
+evaluation:
+  dataset: aime2024_30
+  conditions: [no_tool]
+  k: 1
+  seed_base: 0
+  limit: 30                 # the whole set, so --problem can pick any of them
+  concurrency: 1

@@ -48,6 +48,11 @@ from alphaapollo.common.environment.types import (
 )
 from alphaapollo.common.environment.workspace import WorkspaceLease, WorkspaceProvider
 from alphaapollo.common.execution import ToolError
+from alphaapollo.common.execution.tools import (
+    FEEDBACK_MODES,
+    FeedbackMode,
+    execution_failure,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +77,7 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         cleanup: Cleanup | None = None,
         execution_mode: str = "default",
         workspace_provider: WorkspaceProvider | None = None,
+        feedback_mode: FeedbackMode = "differentiated",
     ) -> None:
         if max_steps is not None and (
             isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1
@@ -86,12 +92,17 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             raise ValueError("tool_timeout_s must be finite and positive when provided")
         if not isinstance(execution_mode, str) or not execution_mode.strip():
             raise ValueError("execution_mode must be non-empty")
+        if feedback_mode not in FEEDBACK_MODES:
+            raise ValueError(
+                f"unknown feedback_mode {feedback_mode!r}; expected one of {sorted(FEEDBACK_MODES)}"
+            )
         self._tool_bridge = tool_bridge
         self._events = event_sink or NullEnvironmentEventSink()
         self._max_steps = max_steps
         self._tool_timeout_s = tool_timeout_s
         self._cleanup = cleanup
         self._execution_mode = execution_mode
+        self._feedback_mode = feedback_mode
         self._workspace_provider = workspace_provider
         self._workspace_lease: WorkspaceLease | None = None
         self._session: EnvironmentSession | None = None
@@ -492,7 +503,7 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             if failure is not None:
                 error_stage, error_code = failure
         sanitized_payload, contamination_flags, _ = sanitize_capture_value(
-            result.observation_payload()
+            result.observation_payload(feedback_mode=self._feedback_mode)
         )
         if not isinstance(sanitized_payload, dict):
             raise TypeError("sanitized tool observation payload must remain an object")
@@ -592,13 +603,7 @@ def _capture_model_action(action: Any) -> dict[str, Any]:
 
 
 def _execution_failure(exit_code: int) -> tuple[str, str] | None:
-    if exit_code == 0:
-        return None
-    if exit_code == 124:
-        return "timeout", "execution_timeout"
-    if exit_code == 130:
-        return "execute", "execution_cancelled"
-    return "execute", "nonzero_exit"
+    return execution_failure(exit_code)
 
 
 def _tool_validity(result: ToolBridgeResult | None) -> tuple[bool, bool]:

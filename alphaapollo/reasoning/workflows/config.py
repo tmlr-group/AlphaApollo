@@ -30,7 +30,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -41,9 +42,15 @@ __all__ = [
     "CONFIG_VERSION",
     "ENSEMBLE_COMBINES",
     "EnsembleConfig",
+    "AgentSpec",
     "EvaluationConfig",
+    "FEEDBACK_CONDITIONS",
+    "feedback_mode_for_condition",
+    "Lean4Config",
     "RoleConfig",
+    "RetryPolicy",
     "ToolConfig",
+    "VerifierConfig",
     "WORKFLOW_MODES",
     "WORKFLOW_PRESETS",
     "WorkflowConfig",
@@ -52,13 +59,41 @@ __all__ = [
     "config_digest",
     "load_config",
     "parse_config",
+    "public_tools_for",
     "read_config_mapping",
+    "runtime_tools_for",
 ]
 
 CONFIG_VERSION = 1
 _KINDS = frozenset({"vanilla"})
 _BACKENDS = frozenset({"fake", "openai_compatible"})
-_CONDITIONS = frozenset({"no_tool", "python_code"})
+_CONDITIONS = frozenset(
+    {
+        "no_tool",
+        "python_code",
+        "python_code_generic_feedback",
+        "python_code_missing_feedback",
+    }
+)
+FEEDBACK_CONDITIONS = frozenset(
+    {"python_code", "python_code_generic_feedback", "python_code_missing_feedback"}
+)
+
+
+def feedback_mode_for_condition(condition: str) -> str:
+    """Resolve an evaluation condition to its model-visible feedback arm."""
+    if condition == "python_code_generic_feedback":
+        return "generic"
+    if condition == "python_code_missing_feedback":
+        return "missing"
+    if condition == "python_code":
+        return "differentiated"
+    if condition == "no_tool":
+        return "differentiated"
+    raise WorkflowConfigError(f"unknown condition {condition!r}; expected {sorted(_CONDITIONS)}")
+
+
+_VERIFIER_KINDS = frozenset({"lean4", "llm_as_judge"})
 
 # Workflow modes (#160): the mode names WHO WROTE the workflow, not its shape.
 #   preset -- shipped with the code; pick one by name ("single" is the unchanged
@@ -69,10 +104,14 @@ _CONDITIONS = frozenset({"no_tool", "python_code"})
 #             later slice.
 # Only `preset` ships here, but the vocabulary is fixed now so a config written
 # today parses identically when the other two modes arrive.
-WORKFLOW_MODES = frozenset({"preset"})
+WORKFLOW_MODES = frozenset({"preset", "custom", "auto"})
 WORKFLOW_PRESETS = frozenset({"single", "ensemble"})
 ENSEMBLE_COMBINES = frozenset({"vote", "synthesis"})
 _MAX_ENSEMBLE_N = 32
+MAX_CUSTOM_NODES = 32
+MAX_CUSTOM_DEPTH = 8
+MAX_RETRY_ITERATIONS = 5
+_AGENT_ROLES = frozenset({"solver", "verifier", "synthesis"})
 
 
 class WorkflowConfigError(ValueError):
@@ -109,6 +148,66 @@ class RoleConfig:
             raise WorkflowConfigError("max_tokens must be at least one")
         if self.request_timeout_s <= 0:
             raise WorkflowConfigError("request_timeout_s must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class Lean4Config:
+    """Operator-owned Lean compiler/sandbox configuration."""
+
+    image: str = "alphaapollo-lean:v4.24.0"
+    command: tuple[str, ...] = ("lake", "env", "lean")
+    workdir: str = "/workspace"
+    timeout_s: float = 300.0
+    proof_placeholder: str = "{{proof}}"
+    # Formal proofs may need a larger budget than boxed-answer completions, but a
+    # universal 256k default can exceed a backend's context window once the prompt
+    # is included. Preserve solver.max_tokens unless the operator explicitly opts
+    # into a Lean-specific override.
+    solver_max_tokens: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.image, str) or not self.image.strip():
+            raise WorkflowConfigError("verifier.lean4.image must be non-empty")
+        if not self.command or any(
+            not isinstance(item, str) or not item.strip() for item in self.command
+        ):
+            raise WorkflowConfigError("verifier.lean4.command must contain non-empty strings")
+        if not isinstance(self.workdir, str) or not self.workdir.strip():
+            raise WorkflowConfigError("verifier.lean4.workdir must be non-empty")
+        if (
+            isinstance(self.timeout_s, bool)
+            or not isinstance(self.timeout_s, (int, float))
+            or not math.isfinite(self.timeout_s)
+            or self.timeout_s <= 0
+        ):
+            raise WorkflowConfigError("verifier.lean4.timeout_s must be a finite positive number")
+        if not isinstance(self.proof_placeholder, str) or not self.proof_placeholder:
+            raise WorkflowConfigError("verifier.lean4.proof_placeholder must be non-empty")
+        if self.solver_max_tokens is not None and (
+            isinstance(self.solver_max_tokens, bool)
+            or not isinstance(self.solver_max_tokens, int)
+            or self.solver_max_tokens < 1
+        ):
+            raise WorkflowConfigError("verifier.lean4.solver_max_tokens must be a positive integer")
+
+
+@dataclass(frozen=True, slots=True)
+class VerifierConfig(RoleConfig):
+    """Select either the existing LLM judge or deterministic Lean4 checking.
+
+    LLM fields stay flat for backward-compatible version-1 configs.  Lean-specific
+    settings live under ``lean4`` and are ignored unless ``kind == 'lean4'``.
+    """
+
+    kind: str = "llm_as_judge"
+    lean4: Lean4Config = field(default_factory=Lean4Config)
+
+    def __post_init__(self) -> None:
+        RoleConfig.__post_init__(self)
+        if self.kind not in _VERIFIER_KINDS:
+            raise WorkflowConfigError(
+                f"unknown verifier kind {self.kind!r}; expected one of {sorted(_VERIFIER_KINDS)}"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +261,18 @@ class ToolConfig:
         granted = self.solver if role == "solver" else self.verifier
         internal = (INTERNAL_PYTHON_TOOL_ID,) if "python_code" in granted else ()
         return internal + self.public_tools(role)
+
+
+def public_tools_for(granted: Sequence[str]) -> tuple[str, ...]:
+    """Return public tool ids in catalog order for one node's grant."""
+    granted_set = set(granted)
+    return tuple(tool_id for tool_id in PUBLIC_TOOL_IDS if tool_id in granted_set)
+
+
+def runtime_tools_for(granted: Sequence[str]) -> tuple[str, ...]:
+    """Return canonical execution ids for one node's grant."""
+    internal = (INTERNAL_PYTHON_TOOL_ID,) if "python_code" in granted else ()
+    return internal + public_tools_for(granted)
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,32 +354,125 @@ class EnsembleConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class RetryPolicy:
+    """Bounded replay requested by a verifier node after a FAIL verdict."""
+
+    retry: tuple[str, ...]
+    max_iterations: int = 1
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.retry, (list, tuple)) or not self.retry:
+            raise WorkflowConfigError("on_fail.retry must be a non-empty list of node ids")
+        if not all(isinstance(node_id, str) and node_id.strip() for node_id in self.retry):
+            raise WorkflowConfigError("on_fail.retry entries must be node ids")
+        if isinstance(self.max_iterations, bool) or not isinstance(self.max_iterations, int):
+            raise WorkflowConfigError("on_fail.max_iterations must be an int")
+        if not 1 <= self.max_iterations <= MAX_RETRY_ITERATIONS:
+            raise WorkflowConfigError(
+                f"on_fail.max_iterations must be between 1 and {MAX_RETRY_ITERATIONS}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class AgentSpec:
+    """One node in a user-authored ``custom`` workflow."""
+
+    id: str
+    role: str
+    depends_on: tuple[str, ...] = ()
+    model: str | None = None
+    system_prompt: str | None = None
+    tools: tuple[str, ...] | None = None
+    task: str = ""
+    on_fail: RetryPolicy | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise WorkflowConfigError("agent id must be a non-empty string")
+        if self.role not in _AGENT_ROLES:
+            raise WorkflowConfigError(
+                f"agent {self.id!r}: unknown role {self.role!r}; expected {sorted(_AGENT_ROLES)}"
+            )
+        if not isinstance(self.depends_on, (list, tuple)) or not all(
+            isinstance(dep, str) and dep.strip() for dep in self.depends_on
+        ):
+            raise WorkflowConfigError(f"agent {self.id!r}: depends_on must be a list of ids")
+        if self.tools is not None and not isinstance(self.tools, (list, tuple)):
+            raise WorkflowConfigError(f"agent {self.id!r}: tools must be a list or omitted")
+        allowed_tools = {"python_code", *PUBLIC_TOOL_IDS}
+        for tool in self.tools or ():
+            if tool not in allowed_tools:
+                raise WorkflowConfigError(
+                    f"agent {self.id!r}: unknown tool {tool!r}; "
+                    f"expected one of {sorted(allowed_tools)}"
+                )
+        for name in ("model", "system_prompt"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise WorkflowConfigError(f"agent {self.id!r}: {name} must be a string")
+        if not isinstance(self.task, str):
+            raise WorkflowConfigError(f"agent {self.id!r}: task must be a string")
+        if self.on_fail is not None:
+            if self.role != "verifier":
+                raise WorkflowConfigError(
+                    f"agent {self.id!r}: on_fail is only meaningful on a verifier node"
+                )
+            if not isinstance(self.on_fail, RetryPolicy):
+                raise WorkflowConfigError(f"agent {self.id!r}: on_fail must be a mapping")
+
+
+@dataclass(frozen=True, slots=True)
 class WorkflowSpec:
     """Which workflow runs, named by WHO WROTE it.
 
     ``mode: preset`` picks a shipped workflow by name: ``single`` (one
     propose->verify->revise run -- the default, byte-identical to the pre-#160
-    behaviour) or ``ensemble`` (see :class:`EnsembleConfig`). The reserved modes
-    ``custom`` (user-written `agents:` topology) and ``auto`` (model-proposed,
-    code-capped topology) land in later slices; naming them here fixes the
-    vocabulary so today's configs never re-parse differently.
+    behaviour) or ``ensemble`` (see :class:`EnsembleConfig`). ``mode: custom``
+    runs the user-written ``agents:`` topology (validated and executed by
+    ``workflows.graph``); ``mode: auto`` has the model propose a topology that
+    code validates against ``max_agents``/``max_depth`` and executes, falling
+    back to a single run when the proposal cannot be repaired.
     """
 
     mode: str = "preset"
     preset: str = "single"
     ensemble: EnsembleConfig = field(default_factory=EnsembleConfig)
+    agents: tuple[AgentSpec, ...] = ()
+    max_agents: int = 8
+    max_depth: int = 2
 
     def __post_init__(self) -> None:
         if not isinstance(self.mode, str) or self.mode not in WORKFLOW_MODES:
             raise WorkflowConfigError(
-                f"unknown workflow.mode {self.mode!r}; expected one of "
-                f"{sorted(WORKFLOW_MODES)} ('custom' and 'auto' arrive in later slices)"
+                f"unknown workflow.mode {self.mode!r}; expected one of {sorted(WORKFLOW_MODES)}"
             )
         if not isinstance(self.preset, str) or self.preset not in WORKFLOW_PRESETS:
             raise WorkflowConfigError(
                 f"unknown workflow.preset {self.preset!r}; "
                 f"expected one of {sorted(WORKFLOW_PRESETS)}"
             )
+        if not isinstance(self.agents, tuple) or any(
+            not isinstance(agent, AgentSpec) for agent in self.agents
+        ):
+            raise WorkflowConfigError("workflow.agents must be a list of agent mappings")
+        if self.mode == "custom" and not self.agents:
+            raise WorkflowConfigError("workflow.mode 'custom' requires workflow.agents")
+        if self.mode != "custom" and self.agents:
+            raise WorkflowConfigError(
+                f"workflow.agents is only used by mode 'custom', not {self.mode!r}"
+            )
+        if len(self.agents) > MAX_CUSTOM_NODES:
+            raise WorkflowConfigError(f"workflow.agents must not exceed {MAX_CUSTOM_NODES} nodes")
+        for name, value, maximum in (
+            ("max_agents", self.max_agents, MAX_CUSTOM_NODES),
+            ("max_depth", self.max_depth, MAX_CUSTOM_DEPTH),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise WorkflowConfigError(f"workflow.{name} must be an int")
+            if not 1 <= value <= maximum:
+                raise WorkflowConfigError(f"workflow.{name} must be between 1 and {maximum}")
+        if self.mode != "auto" and (self.max_agents != 8 or self.max_depth != 2):
+            raise WorkflowConfigError("workflow.max_agents/max_depth are only used by mode 'auto'")
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,11 +485,17 @@ class WorkflowConfig:
     output_dir: str = "runs/vanilla"
     workflow: WorkflowSpec = field(default_factory=WorkflowSpec)
     solver: RoleConfig = field(default_factory=RoleConfig)
-    verifier: RoleConfig = field(default_factory=RoleConfig)
+    verifier: VerifierConfig = field(default_factory=VerifierConfig)
     tools: ToolConfig = field(default_factory=ToolConfig)
     evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
 
     def __post_init__(self) -> None:
+        # Source compatibility for callers that constructed WorkflowConfig with the
+        # pre-Lean RoleConfig directly. Parsed configs already produce VerifierConfig.
+        if isinstance(self.verifier, RoleConfig) and not isinstance(self.verifier, VerifierConfig):
+            object.__setattr__(self, "verifier", VerifierConfig(**asdict(self.verifier)))
+        if not isinstance(self.verifier, VerifierConfig):
+            raise WorkflowConfigError("verifier must be a VerifierConfig")
         if self.version != CONFIG_VERSION:
             raise WorkflowConfigError(
                 f"unsupported config version {self.version!r}; expected {CONFIG_VERSION}"
@@ -296,16 +506,39 @@ class WorkflowConfig:
             )
         if self.max_rounds < 1:
             raise WorkflowConfigError("max_rounds must be at least one")
-        # Fail loud on the one footgun the honesty rule can't catch: a python_code
-        # condition that grants no tools to any role runs a byte-identical experiment
-        # to no_tool and reports an honest-looking delta of exactly zero.
+        # Preserve the existing generic tool-condition behavior: ``python_code``
+        # may activate public structured tools even when the compatibility tag is
+        # not granted, but it must still activate at least one effective role.
+        solver_has_tools = bool(self.tools.solver)
+        verifier_has_tools = self.verifier.kind == "llm_as_judge" and bool(self.tools.verifier)
         if "python_code" in self.evaluation.conditions and not (
-            self.tools.solver or self.tools.verifier
+            solver_has_tools or verifier_has_tools
         ):
             raise WorkflowConfigError(
                 "the 'python_code' condition grants no tools to any role; "
-                "add a tool to tools.solver and/or tools.verifier, "
+                "Lean4 verifier tool grants are ineffective; "
+                "add a tool to tools.solver (or to tools.verifier when "
+                "verifier.kind is 'llm_as_judge'), "
                 "or drop 'python_code' from evaluation.conditions"
+            )
+
+        # The redacted #170 controls are specifically Python experiments. Public
+        # tools alone would make generic/missing feedback arms misleading.
+        redacted_feedback_conditions = {
+            "python_code_generic_feedback",
+            "python_code_missing_feedback",
+        }.intersection(self.evaluation.conditions)
+        solver_has_python = "python_code" in self.tools.solver
+        verifier_has_python = (
+            self.verifier.kind == "llm_as_judge" and "python_code" in self.tools.verifier
+        )
+        if redacted_feedback_conditions and not (solver_has_python or verifier_has_python):
+            raise WorkflowConfigError(
+                "the Python feedback condition set grants no Python tool to an effective role; "
+                f"active conditions: {sorted(redacted_feedback_conditions)}; "
+                "add 'python_code' to tools.solver (or to tools.verifier when "
+                "verifier.kind is 'llm_as_judge'), "
+                "or drop the Python feedback conditions from evaluation.conditions"
             )
 
 
@@ -332,7 +565,7 @@ def parse_config(raw: Mapping[str, Any]) -> WorkflowConfig:
     top = dict(raw)
     workflow = _workflow(top.pop("workflow", {}))
     solver = _role(top.pop("solver", {}), "solver")
-    verifier = _role(top.pop("verifier", {}), "verifier")
+    verifier = _verifier(top.pop("verifier", {}))
     tools = _tools(top.pop("tools", {}))
     evaluation = _evaluation(top.pop("evaluation", {}))
     _reject_unknown(top, WorkflowConfig, where="config")
@@ -355,6 +588,11 @@ def config_digest(config: WorkflowConfig) -> str:
 
 def _workflow(raw: Any) -> WorkflowSpec:
     data = _mapping(raw, "workflow")
+    mode = data.get("mode", "preset")
+    if mode != "preset" and ({"preset", "ensemble"} & set(data)):
+        raise WorkflowConfigError("workflow.preset/ensemble are only used by mode 'preset'")
+    if "agents" in data:
+        data["agents"] = _agents(data["agents"])
     if "ensemble" in data:
         # An ensemble block under any other preset would silently never run; the
         # config would look like a 5-branch vote while executing a single run.
@@ -372,10 +610,51 @@ def _workflow(raw: Any) -> WorkflowSpec:
     return WorkflowSpec(**data)
 
 
+def _agents(raw: Any) -> tuple[AgentSpec, ...]:
+    if not isinstance(raw, (list, tuple)):
+        raise WorkflowConfigError("workflow.agents must be a list of agent mappings")
+    specs: list[AgentSpec] = []
+    for index, entry in enumerate(raw):
+        data = _mapping(entry, f"workflow.agents[{index}]")
+        _reject_unknown(data, AgentSpec, where=f"workflow.agents[{index}]")
+        missing = [key for key in ("id", "role") if key not in data]
+        if missing:
+            raise WorkflowConfigError(
+                f"workflow.agents[{index}] is missing required key(s): {', '.join(missing)}"
+            )
+        if "depends_on" in data:
+            data["depends_on"] = _as_tuple(data["depends_on"])
+        if "tools" in data and data["tools"] is not None:
+            data["tools"] = _as_tuple(data["tools"])
+        if data.get("on_fail") is not None:
+            policy = _mapping(data["on_fail"], f"workflow.agents[{index}].on_fail")
+            _reject_unknown(policy, RetryPolicy, where=f"workflow.agents[{index}].on_fail")
+            if "retry" in policy:
+                policy["retry"] = _as_tuple(policy["retry"])
+            data["on_fail"] = RetryPolicy(**policy)
+        specs.append(AgentSpec(**data))
+    return tuple(specs)
+
+
 def _role(raw: Any, where: str) -> RoleConfig:
     data = _mapping(raw, where)
     _reject_unknown(data, RoleConfig, where=where)
     return RoleConfig(**data)
+
+
+def _verifier(raw: Any) -> VerifierConfig:
+    data = _mapping(raw, "verifier")
+    lean4 = _lean4(data.pop("lean4", {}))
+    _reject_unknown(data, VerifierConfig, where="verifier")
+    return VerifierConfig(lean4=lean4, **data)
+
+
+def _lean4(raw: Any) -> Lean4Config:
+    data = _mapping(raw, "verifier.lean4")
+    if "command" in data:
+        data["command"] = _as_tuple(data["command"])
+    _reject_unknown(data, Lean4Config, where="verifier.lean4")
+    return Lean4Config(**data)
 
 
 def _tools(raw: Any) -> ToolConfig:
@@ -423,6 +702,13 @@ def _reject_unknown(data: Mapping[str, Any], cls: type, *, where: str) -> None:
 
 def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
     data = asdict(config)
+    # ``llm_as_judge`` is the backward-compatible verifier default. Its kind tag
+    # and dormant Lean settings do not change behavior, so omit them to preserve
+    # the pre-Lean experiment identity and existing resume caches.
+    verifier = data["verifier"]
+    if verifier.get("kind") == "llm_as_judge":
+        verifier.pop("kind", None)
+        verifier.pop("lean4", None)
     # config_digest is the run's *experiment identity* and its resume key. It must
     # depend only on what changes the result, not on infra or scheduling knobs:
     #   - api_key / base_url: infra endpoints (a rotated key or a different vLLM port
@@ -442,8 +728,21 @@ def _to_jsonable(config: WorkflowConfig) -> dict[str, Any]:
     workflow = data.get("workflow", {})
     if workflow.get("mode") == "preset" and workflow.get("preset") == "single":
         data.pop("workflow", None)
-    elif workflow.get("ensemble", {}).get("angles"):
-        workflow["ensemble"].pop("n", None)
+    elif workflow.get("mode") == "preset":
+        workflow.pop("agents", None)
+        workflow.pop("max_agents", None)
+        workflow.pop("max_depth", None)
+        if workflow.get("ensemble", {}).get("angles"):
+            workflow["ensemble"].pop("n", None)
+    elif workflow.get("mode") == "custom":
+        workflow.pop("preset", None)
+        workflow.pop("ensemble", None)
+        workflow.pop("max_agents", None)
+        workflow.pop("max_depth", None)
+    elif workflow.get("mode") == "auto":
+        workflow.pop("preset", None)
+        workflow.pop("ensemble", None)
+        workflow.pop("agents", None)
     return data
 
 
