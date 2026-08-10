@@ -1,4 +1,4 @@
-"""Resumable CLI for the VanillaWorkflow AIME experiment (issue #154).
+"""Resumable CLI for preset, custom, and auto AIME workflows.
 
 One command runs the whole matrix (problems x conditions x k), resumably, and
 writes a paired report:
@@ -37,7 +37,7 @@ from alphaapollo.reasoning.workflows.config import (
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run the VanillaWorkflow AIME experiment.")
+    parser = argparse.ArgumentParser(description="Run a configured AIME workflow.")
     parser.add_argument("--config", required=True, help="Path to a versioned workflow config.")
     parser.add_argument("--workdir", default=None, help="Output dir (default: config.output_dir).")
     parser.add_argument(
@@ -71,20 +71,6 @@ def main(argv: list[str] | None = None) -> int:
         config = parse_config(raw)
     except WorkflowConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
-        return 2
-
-    # Plan modes (#160): the batch matrix runner only executes vanilla cells today.
-    # Wiring template/consensus into the resumable matrix touches the batch runner
-    # and its per-run layout, so it is a follow-up; until then, fail loud rather
-    # than silently running a vanilla experiment under a non-vanilla label.
-    if config.workflow.preset != "single":
-        print(
-            f"config error: workflow preset {config.workflow.preset!r} is not wired "
-            "into this batch CLI yet (follow-up); use "
-            "alphaapollo.reasoning.workflows.ensemble.run_ensemble_workflow, "
-            "or drop the workflow: block",
-            file=sys.stderr,
-        )
         return 2
 
     shard: tuple[int, int] | None = None

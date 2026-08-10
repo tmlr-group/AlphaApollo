@@ -131,10 +131,8 @@ def test_workflow_unset_defaults_to_single_preset() -> None:
 
 
 def test_unknown_workflow_mode_rejected() -> None:
-    # 'custom' and 'auto' are reserved vocabulary for later slices, not shipped.
-    for mode in ("custom", "auto", "swarm"):
-        with pytest.raises(WorkflowConfigError, match=r"workflow\.mode"):
-            parse_config({**_MINIMAL, "workflow": {"mode": mode}})
+    with pytest.raises(WorkflowConfigError, match=r"workflow\.mode"):
+        parse_config({**_MINIMAL, "workflow": {"mode": "swarm"}})
 
 
 def test_unknown_workflow_preset_rejected() -> None:

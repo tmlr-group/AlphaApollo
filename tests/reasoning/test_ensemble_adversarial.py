@@ -911,11 +911,8 @@ def test_spelling_out_workflow_defaults_changes_nothing(tmp_path: Path) -> None:
     assert results[0] == results[1]
 
 
-def test_legacy_batch_cli_refuses_ensemble_instead_of_mislabeling_it(
-    tmp_path: Path, capsys: Any
-) -> None:
-    """The batch CLI must not silently run a vanilla experiment under a
-    ensemble label -- mislabeled results are worse than no results."""
+def test_batch_cli_executes_ensemble_and_labels_it(tmp_path: Path, capsys: Any) -> None:
+    """The unified batch CLI executes an ensemble as one correctly labelled cell."""
 
     cli_path = Path(__file__).resolve().parents[2] / "scripts" / "run_vanilla_workflow.py"
     spec = importlib.util.spec_from_file_location("_run_vanilla_workflow_cli", cli_path)
@@ -941,6 +938,8 @@ def test_legacy_batch_cli_refuses_ensemble_instead_of_mislabeling_it(
     )
 
     code = cli.main(["--config", str(config_path), "--workdir", str(workdir)])
-    assert code == 2
-    assert "workflow preset 'ensemble' is not wired" in capsys.readouterr().err
-    assert not workdir.exists()  # refused before doing any work
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "runs by mode: ensemble=1" in captured.out
+    assert "config error" not in captured.err
+    assert (workdir / "report.json").is_file()

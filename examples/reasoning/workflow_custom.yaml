@@ -1,0 +1,29 @@
+version: 1
+kind: vanilla
+max_rounds: 1
+output_dir: runs/workflow-custom
+
+workflow:
+  mode: custom
+  agents:
+    - id: solve
+      role: solver
+      task: Solve the problem carefully.
+    - id: check
+      role: verifier
+      depends_on: [solve]
+      task: Check the proposed solution.
+    - id: final
+      role: synthesis
+      depends_on: [solve, check]
+      task: Produce the final corrected answer.
+
+solver: {backend: fake, model: local, max_tokens: 512, max_turns: 2}
+verifier: {backend: fake, model: local, max_tokens: 256, max_turns: 2}
+tools: {solver: [python_code], verifier: [], max_tool_calls: 2}
+evaluation:
+  dataset: aime2024_30
+  conditions: [no_tool]
+  k: 1
+  limit: 1
+  concurrency: 1
