@@ -322,6 +322,19 @@
       "title": "Timestamp",
       "type": "string"
     },
+    "trajectory_schema_version": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Trajectory Schema Version"
+    },
     "type": {
       "$ref": "#/$defs/TrajectoryEventType"
     }

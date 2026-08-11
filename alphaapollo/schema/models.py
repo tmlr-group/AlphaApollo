@@ -280,6 +280,10 @@ class TrajectoryEvent(BaseModel):
     cost_delta: CostProgressRecord = Field(default_factory=CostProgressRecord)
     provenance: ProvenanceRef | None = None
     schema_version: str = SCHEMA_VERSION
+    # ``None`` is intentional for historical JSONL: old events stay readable but a
+    # metrics reducer cannot mistake missing evidence guarantees for the current
+    # contract. ``TrajectoryStore.append`` stamps every newly persisted event.
+    trajectory_schema_version: int | None = Field(default=None, ge=1)
     sequence: int | None = Field(default=None, ge=0)
     artifact_refs: list[ArtifactRef] = Field(default_factory=list)
 

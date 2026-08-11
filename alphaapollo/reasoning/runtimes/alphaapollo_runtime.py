@@ -65,6 +65,7 @@ __all__ = ["AlphaApolloAgentRuntime"]
 # metadata) so each Environment instance can record the correct round on its captures
 # instead of defaulting to 0. Factories that do not care may ignore the argument.
 EnvFactory = Callable[[int], Env[Any, str]]
+PartialResultObserver = Callable[[AgentTask, AgentResult], None]
 
 
 class AlphaApolloAgentRuntime:
@@ -88,6 +89,7 @@ class AlphaApolloAgentRuntime:
         max_turns: int = 6,
         seed: int | None = None,
         tools: Sequence[Mapping[str, Any]] = (),
+        partial_result_observer: PartialResultObserver | None = None,
     ) -> None:
         if not model.strip():
             raise ValueError("model must be non-empty")
@@ -99,6 +101,7 @@ class AlphaApolloAgentRuntime:
         self._sampling = SamplingOptions(temperature=float(temperature), max_tokens=int(max_tokens))
         self._max_turns = int(max_turns)
         self._seed = seed
+        self._partial_result_observer = partial_result_observer
         # Empty unless the composing workflow granted this role tools. The runtime
         # never decides the permission and never picks the tool set.
         self._tools = tuple(dict(tool) for tool in tools)
@@ -109,6 +112,34 @@ class AlphaApolloAgentRuntime:
         turns: list[AgentTurn] = []
         final_text = ""
         reason = "max_turns"
+        partial_result_persisted = False
+
+        def persist_completed_turns(error: Exception) -> None:
+            """Best-effort persistence for every response completed before an error."""
+
+            nonlocal partial_result_persisted
+            if partial_result_persisted or not turns or self._partial_result_observer is None:
+                return
+            # Set this before invoking user code so an observer failure followed by
+            # an Environment close failure cannot duplicate the same durable turns.
+            partial_result_persisted = True
+            aggregate = TokenUsage()
+            for turn in turns:
+                aggregate = aggregate + turn.usage
+            partial = AgentResult(
+                final_text=turns[-1].model_output,
+                turns=tuple(turns),
+                termination_reason="error",
+                usage=aggregate,
+            )
+            try:
+                self._partial_result_observer(task, partial)
+            except Exception as evidence_error:  # preserve the execution failure
+                error.add_note(
+                    "failed to persist completed model turns: "
+                    f"{type(evidence_error).__name__}: {evidence_error}"
+                )
+
         try:
             # The Env owns episode state and may provide a benchmark-generated first
             # observation. Tool/text Environments return an empty string and retain
@@ -142,9 +173,26 @@ class AlphaApolloAgentRuntime:
                 # argument JSON. Text output keeps the M2.5 path untouched, which
                 # is what carries <python_code>.
                 action: Any = _assistant_message(candidate) if candidate.tool_calls else output
-                step = env.step(action)
-                metadata = step.get("metadata") or {}
-                exchange = _tool_exchange(metadata)
+                try:
+                    step = env.step(action)
+                    metadata = step.get("metadata") or {}
+                    exchange = _tool_exchange(metadata)
+                except Exception:
+                    # The backend response and its usage are already real even when
+                    # Environment processing fails. Retain that completed response;
+                    # the partial-result observer durably records it before the
+                    # original exception leaves this runtime.
+                    turns.append(
+                        AgentTurn(
+                            index=index,
+                            model_input=model_input,
+                            model_output=output,
+                            tool=None,
+                            usage=usage,
+                            finish_reason=finish_reason,
+                        )
+                    )
+                    raise
                 turns.append(
                     AgentTurn(
                         index=index,
@@ -171,8 +219,18 @@ class AlphaApolloAgentRuntime:
                 terminate = getattr(env, "terminate", None)
                 if callable(terminate):
                     terminate(reason)
+        except Exception as runtime_error:
+            persist_completed_turns(runtime_error)
+            raise
         finally:
-            env.close()
+            try:
+                env.close()
+            except Exception as close_error:
+                # ``close`` runs after the loop's try/except. Without this guard, a
+                # cleanup failure after a completed response would bypass the typed-
+                # error evidence path and recreate the same zero-cost undercount.
+                persist_completed_turns(close_error)
+                raise
 
         aggregate = TokenUsage()
         for turn in turns:

@@ -39,7 +39,6 @@ Invariants it preserves:
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -50,6 +49,7 @@ from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.answers import extract_boxed_answer, extract_final_answer
 from alphaapollo.reasoning.protocols import Verifier, repair_feedback
 from alphaapollo.reasoning.runtimes.agent_runtime import AgentResult, AgentRuntime, AgentTask
+from alphaapollo.reasoning.workflows import runtime_events
 from alphaapollo.reasoning.workflows.result import WorkflowResult
 from alphaapollo.schema import (
     CandidateSubmission,
@@ -106,7 +106,8 @@ class VanillaWorkflow:
         branch_id: str = "main",
         max_rounds: int = 2,
         config_snapshot: Mapping[str, Any] | None = None,
-        env_records_tools: bool = False,
+        solver_env_records_tools: bool = False,
+        verifier_env_records_tools: bool = False,
     ) -> None:
         if max_rounds < 1:
             raise ValueError("max_rounds must be at least one")
@@ -131,12 +132,20 @@ class VanillaWorkflow:
         # A redacted, full config snapshot (prompts, decoding, tools, seeds, ...) for
         # the trajectory -- #158 requires the config snapshot, not only its digest.
         self._config_snapshot = dict(config_snapshot or {})
-        # True when the production Environment already writes tool events to the store
-        # (its TrajectoryEnvironmentEventSink is the canonical tool-event source). In
-        # that case the workflow must NOT also emit TOOL_CALLED, or one tool round-trip
-        # would be persisted twice. The offline reference Environments have no sink, so
-        # the workflow emits the tool events itself.
-        self._env_records_tools = env_records_tools
+        # True when THIS ROLE's production Environment already writes tool events to the
+        # store (its TrajectoryEnvironmentEventSink is the canonical tool-event source).
+        # In that case the workflow must NOT also emit TOOL_CALLED, or one tool
+        # round-trip would be persisted twice. The offline reference Environments have no
+        # sink, so the workflow emits the tool events itself.
+        #
+        # Tracked PER ROLE, never as one combined flag: the two roles can resolve to
+        # different Environments (e.g. a fake solver against the offline reference
+        # Environment while a real verifier runs the production stack). Collapsing them
+        # would make one role's sink suppress the other role's only writer, and since
+        # traj.jsonl is now the authoritative cost ledger that silently under-reports
+        # tool calls instead of merely thinning the trajectory.
+        self._solver_env_records_tools = solver_env_records_tools
+        self._verifier_env_records_tools = verifier_env_records_tools
 
     def run(self, problem: ProblemView) -> WorkflowResult:
         self._emit(
@@ -190,7 +199,7 @@ class VanillaWorkflow:
                 artifacts=[candidate_ref],
             )
             self._emit_model_turns("solver", solver_result, round_index)
-            if not self._env_records_tools:
+            if not self._solver_env_records_tools:
                 self._emit_tool_events("solver", solver_result, round_index)
 
             report, verifier_result, verdict = self._verify_candidate(
@@ -241,7 +250,7 @@ class VanillaWorkflow:
             )
             if verifier_result is not None:
                 self._emit_model_turns("verifier", verifier_result, round_index)
-                if not self._env_records_tools:
+                if not self._verifier_env_records_tools:
                     self._emit_tool_events("verifier", verifier_result, round_index)
 
             if verdict.verdict is Verdict.PASS:
@@ -392,80 +401,26 @@ class VanillaWorkflow:
         )
 
     def _emit_model_turns(self, role: str, result: AgentResult, round_index: int) -> None:
-        """Persist every model turn (full input transcript, output, usage, finish
-        reason, and any tool exchange) as an EVIDENCE_ADDED event.
-
-        This is emitted for BOTH conditions, so the trajectory carries the complete
-        model interactions even for ``no_tool`` (whose Environment has no capture
-        sink) -- the #158 "complete model interactions" acceptance item. The bulky
-        transcript is offloaded to a content-addressed blob; the event keeps a small,
-        queryable summary (role/round/turn/usage/finish_reason) plus the blob ref.
-        """
-
-        for turn in result.turns:
-            interaction = {
-                "role": role,
-                "round": round_index,
-                "turn": turn.index,
-                "model_input": [dict(message) for message in turn.model_input],
-                "model_output": turn.model_output,
-                "finish_reason": turn.finish_reason,
-                "usage": {
-                    "prompt_tokens": turn.usage.prompt_tokens,
-                    "completion_tokens": turn.usage.completion_tokens,
-                },
-                "tool": (
-                    None
-                    if turn.tool is None
-                    else {
-                        "request": dict(turn.tool.request),
-                        "response": dict(turn.tool.response) if turn.tool.response else None,
-                        "ok": turn.tool.ok,
-                        "error": turn.tool.error,
-                    }
-                ),
-            }
-            blob = self._store.put_blob(
-                json.dumps(interaction, ensure_ascii=False).encode("utf-8"),
-                type_="application/vnd.alphaapollo.model-interaction+json",
-                created_by="reasoning.vanilla_workflow",
-                provenance=_PROVENANCE,
-            )
-            self._emit(
-                TrajectoryEventType.EVIDENCE_ADDED,
-                {
-                    "role": role,
-                    "round": round_index,
-                    "turn": turn.index,
-                    "capture_kind": "model_interaction",
-                    "finish_reason": turn.finish_reason,
-                    "prompt_tokens": turn.usage.prompt_tokens,
-                    "completion_tokens": turn.usage.completion_tokens,
-                    "has_tool_call": turn.tool is not None,
-                    "interaction_ref": blob.model_dump(mode="json"),
-                },
-                artifacts=[blob],
-            )
+        runtime_events.emit_model_turns(
+            self._store,
+            self._session_id,
+            self._branch_id,
+            role,
+            result,
+            round_index,
+            producer=_PROVENANCE.id,
+        )
 
     def _emit_tool_events(self, role: str, result: AgentResult, round_index: int) -> None:
-        for turn in result.turns:
-            if turn.tool is None:
-                continue
-            self._emit(
-                (
-                    TrajectoryEventType.TOOL_CALLED
-                    if turn.tool.ok
-                    else TrajectoryEventType.TOOL_FAILED
-                ),
-                {
-                    "role": role,
-                    "round": round_index,
-                    "turn": turn.index,
-                    "request": dict(turn.tool.request),
-                    "response": dict(turn.tool.response) if turn.tool.response else None,
-                    "error": turn.tool.error,
-                },
-            )
+        runtime_events.emit_tool_events(
+            self._store,
+            self._session_id,
+            self._branch_id,
+            role,
+            result,
+            round_index,
+            producer=_PROVENANCE.id,
+        )
 
     def _propose_task(self, problem: ProblemView) -> AgentTask:
         return AgentTask(

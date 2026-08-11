@@ -293,3 +293,27 @@ def test_env_is_closed_even_on_backend_error() -> None:
     with pytest.raises(RuntimeError, match="backend down"):
         runtime.run(_task())
     assert closed["value"] is True
+
+
+def test_close_error_persists_completed_model_turn() -> None:
+    observed: list[AgentResult] = []
+
+    class CloseFailureEnv(TextEnvironment):
+        def close(self) -> None:
+            raise RuntimeError("close failed")
+
+    runtime = AlphaApolloAgentRuntime(
+        ScriptedBackend("the answer is \\boxed{4}"),
+        model="local",
+        env_factory=lambda round_index=0: CloseFailureEnv(),
+        partial_result_observer=lambda _task, result: observed.append(result),
+    )
+
+    with pytest.raises(RuntimeError, match="close failed"):
+        runtime.run(_task())
+
+    assert len(observed) == 1
+    assert observed[0].termination_reason == "error"
+    assert len(observed[0].turns) == 1
+    assert observed[0].turns[0].model_output == "the answer is \\boxed{4}"
+    assert observed[0].usage.total_tokens > 0

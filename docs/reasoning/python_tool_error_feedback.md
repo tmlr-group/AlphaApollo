@@ -105,6 +105,40 @@ Batch result ledgers carry an explicit `result_schema_version`. A pre-#170
 than silently treating the missing values as zero; this boundary is covered by a
 resume regression test.
 
+Cost-shaped result columns are also a materialized view of `traj.jsonl`. Every newly
+persisted trajectory event carries `trajectory_schema_version`, while `result.json`
+records that version together with a SHA-256 `trajectory_digest` and a separate
+`metrics_reducer_version`. Resume and final-report generation always re-reduce the
+digest-bound trajectory, so even a current-version `result.json` cannot silently
+override the authoritative cost metrics. If only the materialized metrics or reducer
+version are stale, Apollo repairs tool calls, failures, Python repairs, and token usage
+without calling the model. Missing/old event evidence or a digest mismatch reruns the
+cell rather than inventing unavailable measurements. Repairs are reduced within one
+branch/role/round/tool stream, so a success in another vanilla round or a separate
+graph replay remains a new invocation rather than an intra-agent Python repair.
+
+Typed-error rows use the same reducer. If a later backend call fails, every earlier
+completed model response and tool exchange is retained, and `result.json` records
+`metrics_evidence_status: partial` because the failing call has no provider usage
+response. Final-report generation still validates and re-reduces that trajectory;
+it publishes the proven costs as lower bounds. A row whose evidence cannot be reduced
+is marked `unavailable` and the final report refuses it instead of publishing zeros.
+
+Evidence loss is reported, never assumed away. `AgentEnvironment` deliberately does not
+let a trajectory write failure abort a live run -- the model work is real and must not be
+discarded -- so it records the failure on its CLOSED event instead. The reducer reads that
+signal: a run that finished cleanly over a ledger with a reported lost event is published
+as `partial` with a `metrics_evidence_gaps` list, never as `complete`, and resume reruns
+the cell rather than reusing the lower bound. For the same reason each role's Environment
+sink is tracked separately, so a production verifier can never suppress the only writer of
+an offline solver's tool events.
+
+A `ToolFailed` event without a canonical `tool_id` is accepted only when ingress
+explicitly records a pre-execution parse rejection (`stage: parse`, `attempted: false`,
+`canonicalization_status: rejected_before_resolution`). An execute-stage failure with
+no tool identity is corrupt evidence and forces a rerun/report rejection rather than
+being silently downgraded to a generic failure.
+
 ## Requirement checklist for PR #170
 
 1. **V2/V3 review:** documented above and linked to the v2 tool, wrapper, and

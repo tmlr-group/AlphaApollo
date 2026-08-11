@@ -4,6 +4,11 @@ from __future__ import annotations
 
 SCHEMA_VERSION = "1.0"
 SUPPORTED_SCHEMA_MAJOR = 1
+# Evidence contract used by reasoning/eval metric reducers. This is deliberately
+# separate from ``SCHEMA_VERSION``: the latter describes the durable event envelope,
+# while this number guarantees the branch/role/tool and per-turn usage fields needed
+# to reconstruct metrics without rerunning a model. Historical events have no marker.
+TRAJECTORY_SCHEMA_VERSION = 1
 
 
 def schema_major(version: str) -> int:
@@ -24,6 +29,7 @@ def require_supported_schema(version: str) -> None:
 __all__ = [
     "SCHEMA_VERSION",
     "SUPPORTED_SCHEMA_MAJOR",
+    "TRAJECTORY_SCHEMA_VERSION",
     "require_supported_schema",
     "schema_major",
 ]

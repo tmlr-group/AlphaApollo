@@ -100,6 +100,11 @@ def build_report(
         feedback_ablation = {
             "primary_metric": "repair_success_rate",
             "definition": "failed Python calls whose next Python attempt succeeds",
+            # An arm with no failures has no repair rate: it reports null, never 0.0,
+            # so it can never be read as "repaired nothing". The counts ship alongside
+            # because a bare ratio hides its own sample size, and any significance test
+            # over these arms needs the denominator anyway.
+            "null_rate_means": "no Python failures in this arm, so there was nothing to repair",
         }
         feedback_ablation.update(
             {
@@ -107,6 +112,13 @@ def build_report(
                 for mode, condition in feedback_conditions.items()
             }
         )
+        feedback_ablation["counts"] = {
+            mode: {
+                "repair_opportunities": per_condition[condition]["tool"]["repair_opportunities"],
+                "repair_successes": per_condition[condition]["tool"]["repair_successes"],
+            }
+            for mode, condition in feedback_conditions.items()
+        }
         report["feedback_ablation"] = feedback_ablation
     return report
 
@@ -288,10 +300,17 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
             "verifier_runs_with_call_frac": _rate(verifier_runs_with_call, n),
             "repair_opportunities": repair_opportunities,
             "repair_successes": repair_successes,
-            "repair_success_rate": _rate(repair_successes, repair_opportunities),
+            # ``null`` when nothing ever failed: an arm with no repair opportunities has
+            # no repair rate, and reporting 0.0 would score the best possible outcome
+            # (Python never failed) exactly like the worst (nothing was ever repaired).
+            "repair_success_rate": _optional_rate(repair_successes, repair_opportunities),
             "runs_with_failure": len(runs_with_failure),
             "correct_after_failure": correct_after_failure,
-            "correct_after_failure_rate": _rate(correct_after_failure, len(runs_with_failure)),
+            # ``null`` for the same reason: with no run that hit a Python failure there
+            # is no recovery rate to report, and 0.0 would read as "never recovered".
+            "correct_after_failure_rate": _optional_rate(
+                correct_after_failure, len(runs_with_failure)
+            ),
         },
         "tokens": {
             "prompt": sum(r.prompt_tokens for r in records),
@@ -527,6 +546,19 @@ def _plan_mode_markdown(plan_mode: dict[str, Any] | None) -> list[str]:
 
 def _rate(num: int, den: int) -> float:
     return num / den if den else 0.0
+
+
+def _optional_rate(num: int, den: int) -> float | None:
+    """A rate that refuses to invent a value for an empty denominator.
+
+    ``_rate``'s 0.0 fallback is fine for a descriptive column, but not for a headline
+    ratio: it makes "there was nothing to measure" indistinguishable from "measured,
+    and the outcome was the worst possible". Only used where that confusion would
+    change a conclusion; the markdown-rendered columns keep ``_rate`` because they are
+    formatted with ``:.3f`` and have no null-safe rendering.
+    """
+
+    return num / den if den else None
 
 
 def _mean(values) -> float:
