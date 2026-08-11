@@ -10,19 +10,21 @@ import numpy as np
 import pytest
 from omegaconf import OmegaConf
 
-from alphaapollo.learning.environments.alfworld import (
-    AlfWorldEnvironmentManager,
-    alfworld_projection,
-)
-from alphaapollo.learning.environments.webshop import (
+from alphaapollo.common.environment.alfworld import alfworld_projection
+from alphaapollo.common.environment.webshop import (
     WebShopClient,
-    WebShopEnvironmentManager,
     WebShopLocalVectorEnv,
     WebShopVectorEnv,
     adapt_webshop_outcome,
     build_webshop_envs,
     resolve_success_threshold,
     webshop_projection,
+)
+from alphaapollo.learning.temporary_environment.managers.alfworld import (
+    TemporaryAlfWorldEnvironmentManager,
+)
+from alphaapollo.learning.temporary_environment.managers.webshop import (
+    TemporaryWebShopEnvironmentManager,
 )
 
 
@@ -152,7 +154,7 @@ class _FakeAlfWorldEnv:
 
 
 def test_alfworld_manager_builds_prompt_and_tracks_action_validity():
-    manager = AlfWorldEnvironmentManager(
+    manager = TemporaryAlfWorldEnvironmentManager(
         _FakeAlfWorldEnv(),
         alfworld_projection,
         _config("alfworld"),
@@ -176,14 +178,14 @@ def test_alfworld_manager_builds_prompt_and_tracks_action_validity():
 def test_alfworld_manager_requires_boolean_require_think():
     config = _config("alfworld")
     config.env.alfworld.require_think = "false"
-    manager = AlfWorldEnvironmentManager(_FakeAlfWorldEnv(), alfworld_projection, config)
+    manager = TemporaryAlfWorldEnvironmentManager(_FakeAlfWorldEnv(), alfworld_projection, config)
     manager.reset()
 
     with pytest.raises(ValueError, match="require_think"):
         manager.step(["<action>open fridge 1</action>"])
 
     config.env.alfworld.require_think = False
-    manager = AlfWorldEnvironmentManager(_FakeAlfWorldEnv(), alfworld_projection, config)
+    manager = TemporaryAlfWorldEnvironmentManager(_FakeAlfWorldEnv(), alfworld_projection, config)
     manager.reset()
     _, _, _, infos = manager.step(["<action>open fridge 1</action>"])
     assert infos[0]["is_response_format_valid"] == 1
@@ -219,7 +221,7 @@ class _FakeWebShopEnv:
 
 
 def test_webshop_manager_builds_prompt_and_tracks_action_validity():
-    manager = WebShopEnvironmentManager(
+    manager = TemporaryWebShopEnvironmentManager(
         _FakeWebShopEnv(),
         webshop_projection,
         _config("webshop"),
@@ -242,14 +244,14 @@ def test_webshop_manager_builds_prompt_and_tracks_action_validity():
 def test_webshop_manager_requires_boolean_require_think():
     config = _config("webshop")
     config.env.webshop.require_think = "false"
-    manager = WebShopEnvironmentManager(_FakeWebShopEnv(), webshop_projection, config)
+    manager = TemporaryWebShopEnvironmentManager(_FakeWebShopEnv(), webshop_projection, config)
     manager.reset()
 
     with pytest.raises(ValueError, match="require_think"):
         manager.step(["<action>click[red cotton shirt]</action>"])
 
     config.env.webshop.require_think = False
-    manager = WebShopEnvironmentManager(_FakeWebShopEnv(), webshop_projection, config)
+    manager = TemporaryWebShopEnvironmentManager(_FakeWebShopEnv(), webshop_projection, config)
     manager.reset()
     _, _, _, infos = manager.step(["<action>click[red cotton shirt]</action>"])
     assert infos[0]["is_response_format_valid"] == 1
@@ -260,7 +262,7 @@ def test_webshop_manager_honors_zero_prompt_limits():
     config.env.history_length = 1
     config.env.webshop.max_observation_chars = 0
     config.env.webshop.max_history_chars = 0
-    manager = WebShopEnvironmentManager(
+    manager = TemporaryWebShopEnvironmentManager(
         _FakeWebShopEnv(),
         webshop_projection,
         config,
@@ -313,7 +315,7 @@ def test_webshop_client_implements_session_protocol():
 
 
 def test_webshop_http_transport_accepts_empty_delete_response(monkeypatch):
-    client_module = importlib.import_module("alphaapollo.learning.environments.webshop.client")
+    client_module = importlib.import_module("alphaapollo.common.environment.webshop.client")
 
     class EmptyResponse:
         def __enter__(self):
@@ -589,7 +591,7 @@ def test_webshop_vector_env_groups_goals_and_masks_completed_sessions():
 
 
 def test_webshop_builder_preserves_defaults_and_explicit_zero_settings(monkeypatch):
-    local_module = importlib.import_module("alphaapollo.learning.environments.webshop.local_envs")
+    local_module = importlib.import_module("alphaapollo.common.environment.webshop.local_envs")
     calls = []
     sentinel = object()
 
@@ -638,7 +640,7 @@ def test_webshop_builder_preserves_defaults_and_explicit_zero_settings(monkeypat
 
 
 def test_webshop_success_metrics_use_won_not_positive_episode_reward():
-    manager = WebShopEnvironmentManager(
+    manager = TemporaryWebShopEnvironmentManager(
         _FakeWebShopEnv(),
         webshop_projection,
         _config("webshop"),
@@ -671,7 +673,7 @@ def test_webshop_success_metrics_use_won_not_positive_episode_reward():
     ],
 )
 def test_webshop_local_builder_rejects_invalid_falsy_config(monkeypatch, key, value):
-    local_module = importlib.import_module("alphaapollo.learning.environments.webshop.local_envs")
+    local_module = importlib.import_module("alphaapollo.common.environment.webshop.local_envs")
     monkeypatch.setattr(local_module, "build_local_webshop_envs", lambda **kwargs: object())
     env_config = _config("webshop").env
     OmegaConf.update(env_config.webshop, key, value)
@@ -687,7 +689,7 @@ def test_webshop_local_builder_rejects_invalid_falsy_config(monkeypatch, key, va
 
 
 def test_webshop_local_builder_rejects_validation_overlap(monkeypatch):
-    local_module = importlib.import_module("alphaapollo.learning.environments.webshop.local_envs")
+    local_module = importlib.import_module("alphaapollo.common.environment.webshop.local_envs")
     monkeypatch.setattr(local_module, "build_local_webshop_envs", lambda **kwargs: object())
     env_config = _config("webshop").env
     env_config.webshop.eval_split = "validation"
@@ -704,9 +706,9 @@ def test_webshop_local_builder_rejects_validation_overlap(monkeypatch):
 
 
 def test_alfworld_make_envs_honors_zero_reward_scale(monkeypatch):
-    from alphaapollo.learning.environments import make_envs
+    from alphaapollo.learning.temporary_environment.registry import make_envs
 
-    package = importlib.import_module("alphaapollo.learning.environments.alfworld")
+    package = importlib.import_module("alphaapollo.common.environment.alfworld")
     calls = []
 
     def fake_builder(*args, **kwargs):
@@ -730,9 +732,9 @@ def test_alfworld_make_envs_honors_zero_reward_scale(monkeypatch):
     ],
 )
 def test_alfworld_make_envs_rejects_invalid_falsy_config(monkeypatch, key, value):
-    from alphaapollo.learning.environments import make_envs
+    from alphaapollo.learning.temporary_environment.registry import make_envs
 
-    package = importlib.import_module("alphaapollo.learning.environments.alfworld")
+    package = importlib.import_module("alphaapollo.common.environment.alfworld")
     monkeypatch.setattr(package, "build_alfworld_envs", lambda *args, **kwargs: object())
     config = _config("alfworld")
     OmegaConf.update(config.env.alfworld, key, value)
@@ -744,8 +746,8 @@ def test_alfworld_make_envs_rejects_invalid_falsy_config(monkeypatch, key, value
 @pytest.mark.parametrize(
     ("env_name", "package_name", "builder_name", "manager_type"),
     [
-        ("alfworld", "alfworld", "build_alfworld_envs", AlfWorldEnvironmentManager),
-        ("webshop", "webshop", "build_webshop_envs", WebShopEnvironmentManager),
+        ("alfworld", "alfworld", "build_alfworld_envs", TemporaryAlfWorldEnvironmentManager),
+        ("webshop", "webshop", "build_webshop_envs", TemporaryWebShopEnvironmentManager),
     ],
 )
 def test_make_envs_dispatches_new_registrations(
@@ -755,9 +757,9 @@ def test_make_envs_dispatches_new_registrations(
     builder_name,
     manager_type,
 ):
-    from alphaapollo.learning.environments import make_envs
+    from alphaapollo.learning.temporary_environment.registry import make_envs
 
-    package = importlib.import_module(f"alphaapollo.learning.environments.{package_name}")
+    package = importlib.import_module(f"alphaapollo.common.environment.{package_name}")
     calls = []
 
     def fake_builder(*args, **kwargs):

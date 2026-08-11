@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.environment import AgentEnvironment, TrajectoryEnvironmentEventSink
+from alphaapollo.common.environment import DefaultEnvironment, TrajectoryEnvironmentEventSink
 from alphaapollo.reasoning.eval.trajectory_metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -180,7 +180,7 @@ def test_production_environment_malformed_call_reduces_as_generic_failure(
 ) -> None:
     path = tmp_path / "traj.jsonl"
     store = build_store(path, tmp_path / "artifacts")
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(FakeToolExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )
@@ -353,7 +353,7 @@ def _environment_closed(store, branch_id: str, event_errors: list[str]) -> None:
 def test_reported_lost_event_downgrades_complete_to_partial(tmp_path: Path) -> None:
     """A run can finish cleanly and still only prove a lower bound.
 
-    ``AgentEnvironment._emit`` never lets a trajectory write failure abort a live run,
+    ``DefaultEnvironment._emit`` never lets a trajectory write failure abort a live run,
     so a dropped ToolCalled leaves a short ledger behind a successful run. Publishing
     that as ``complete`` is the under-count this module exists to prevent.
     """

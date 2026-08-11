@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.common.environment import (
-    AgentEnvironment,
+    DefaultEnvironment,
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
     GatewayToolBridge,
@@ -48,7 +48,7 @@ def test_real_environment_gateway_podman_round_trip_is_captured(tmp_path: Path) 
         artifacts=artifacts,
     )
     gateway = ToolGateway(runtime=ExecutionRuntime(artifact_store=artifacts))
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=GatewayToolBridge(gateway),
         event_sink=TrajectoryEnvironmentEventSink(store),
         execution_mode="isolated",

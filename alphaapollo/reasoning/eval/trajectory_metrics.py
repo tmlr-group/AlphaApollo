@@ -111,7 +111,7 @@ def reduce_trajectory_evidence(path: Path) -> tuple[TrajectoryMetrics, tuple[str
     execution semantics reuse the same branch id across independent retry policies.
 
     The second element is non-empty when the Environment told us it failed to record
-    something. ``AgentEnvironment._emit`` deliberately never lets a trajectory write
+    something. ``DefaultEnvironment._emit`` deliberately never lets a trajectory write
     failure abort a live run -- the model work is real and must not be thrown away --
     so it swallows the error and reports it on the CLOSED event instead. That makes
     the surviving counts a lower bound, not a complete measurement, and the reducer is

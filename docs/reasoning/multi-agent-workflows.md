@@ -296,7 +296,7 @@ Three gates decide whether a node's tool call actually executes:
    self-contained reference Environment (`PythonToolEnvironment` +
    `FakeToolExecutor`, no sandbox) so CI needs no container. With a real backend
    (or an injected bridge), the **production stack** runs:
-   `ToolGateway → GatewayToolBridge → AgentEnvironment`, executing through
+   `ToolGateway → GatewayToolBridge → DefaultEnvironment`, executing through
    `ExecutionRuntime`, which **only permits the isolated podman backend** —
    passing anything else raises. `timeout_s` rides in the `ExecutionContext` so
    a model-written infinite loop cannot pin a worker.

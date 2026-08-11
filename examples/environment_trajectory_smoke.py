@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 
 from alphaapollo.common.environment import (
-    AgentEnvironment,
+    DefaultEnvironment,
     EnvironmentTrajectoryReader,
     ToolBridgeResult,
     TrajectoryEnvironmentEventSink,
@@ -101,7 +101,7 @@ def run(output_dir: Path) -> tuple[Path, Path]:
     )
     try:
         runtime = FakeAgentRuntime()
-        env = AgentEnvironment(
+        env = DefaultEnvironment(
             tool_bridge=FakeResolvedToolBridge(),
             event_sink=TrajectoryEnvironmentEventSink(store),
             max_steps=3,

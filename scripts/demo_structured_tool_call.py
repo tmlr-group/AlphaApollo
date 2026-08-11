@@ -42,9 +42,9 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.environment import (
-    AgentEnvironment,
-    AgentRuntimeEnvironmentAdapter,
+    DefaultEnvironment,
     GatewayToolBridge,
+    RuntimeEnvironmentAdapter,
     TrajectoryEnvironmentEventSink,
 )
 from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
@@ -91,20 +91,20 @@ def _runtime(
     tools: tuple[dict[str, Any], ...],
     allowed_tool_ids: tuple[str, ...],
 ) -> AlphaApolloAgentRuntime:
-    def env_factory(round_index: int = 0) -> AgentRuntimeEnvironmentAdapter:
+    def env_factory(round_index: int = 0) -> RuntimeEnvironmentAdapter:
         gateway = ToolGateway(runtime=ExecutionRuntime())
         bridge = GatewayToolBridge(
             gateway,
             max_tool_calls=args.max_tool_calls,
             allowed_tool_ids=allowed_tool_ids,
         )
-        env = AgentEnvironment(
+        env = DefaultEnvironment(
             tool_bridge=bridge,
             event_sink=TrajectoryEnvironmentEventSink(store),
             execution_mode="isolated",
             tool_timeout_s=args.timeout_s,
         )
-        return AgentRuntimeEnvironmentAdapter(
+        return RuntimeEnvironmentAdapter(
             env,
             session_id=args.session_id,
             actor=actor,

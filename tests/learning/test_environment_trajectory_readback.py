@@ -5,7 +5,7 @@ import inspect
 from pathlib import Path
 
 from alphaapollo.common.environment import (
-    AgentEnvironment,
+    DefaultEnvironment,
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
     TrajectoryEnvironmentEventSink,
@@ -53,7 +53,7 @@ def test_learning_reads_environment_capture_without_reasoning_import(
         jsonl_path=tmp_path / "events.jsonl",
         artifacts=ArtifactStore(tmp_path / "artifacts"),
     )
-    env = AgentEnvironment(
+    env = DefaultEnvironment(
         tool_bridge=CanonicalTestToolBridge(_LearningFixtureExecutor()),
         event_sink=TrajectoryEnvironmentEventSink(store),
     )

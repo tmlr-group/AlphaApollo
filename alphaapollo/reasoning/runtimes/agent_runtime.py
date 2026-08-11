@@ -170,14 +170,13 @@ class AgentResult:
 
     ``final_text`` is the role's last model output (the candidate solution, or the
     verifier's judgment text). ``turns`` is the ordered, replayable transcript.
-    ``termination_reason`` is one of: ``"final"`` (the Environment reported done and
-    the model stopped cleanly with an answer), ``"truncated"`` (the Environment
-    reported done but the provider cut the final turn off -- e.g. ``finish_reason ==
-    "length"`` -- so the "answer" is incomplete and must NOT be scored as clean),
-    ``"stopped_<reason>"`` (any other provider stop such as a content filter), or
-    ``"max_turns"`` (the turn budget was exhausted). A backend failure is not
-    represented here: the runtime lets the exception propagate, and the batch runner
-    records it as a typed-failure run.
+    ``termination_reason`` is ``"final"`` when a normal model-output Environment
+    termination also has a clean provider stop, ``"truncated"`` / ``"stopped_<reason>"``
+    for non-clean provider stops, ``"max_turns"`` when the Runtime budget is exhausted,
+    or the concrete Environment's terminal reason (for example ``"success"``,
+    ``"task_terminated"``, or ``"max_steps"``). Internal Environment failures propagate
+    as exceptions instead of producing ``AgentResult`` so they cannot enter normal
+    scoring.
     """
 
     final_text: str

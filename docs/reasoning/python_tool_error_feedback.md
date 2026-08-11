@@ -124,7 +124,7 @@ response. Final-report generation still validates and re-reduces that trajectory
 it publishes the proven costs as lower bounds. A row whose evidence cannot be reduced
 is marked `unavailable` and the final report refuses it instead of publishing zeros.
 
-Evidence loss is reported, never assumed away. `AgentEnvironment` deliberately does not
+Evidence loss is reported, never assumed away. `DefaultEnvironment` deliberately does not
 let a trajectory write failure abort a live run -- the model work is real and must not be
 discarded -- so it records the failure on its CLOSED event instead. The reducer reads that
 signal: a run that finished cleanly over a ledger with a reported lost event is published

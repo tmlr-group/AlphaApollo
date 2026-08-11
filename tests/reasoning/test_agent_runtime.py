@@ -18,7 +18,15 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.common.execution.protocols import ExecutionContext, ToolResponse
+from alphaapollo.common.environment import (
+    DefaultEnvironment,
+    EnvironmentRuntimeError,
+    EnvironmentState,
+    FakeToolBridge,
+    RuntimeEnvironmentAdapter,
+    ToolBridgeResult,
+)
+from alphaapollo.common.execution.protocols import ExecutionContext, ToolError, ToolResponse
 from alphaapollo.reasoning.runtimes import (
     AgentResult,
     AgentTask,
@@ -317,3 +325,63 @@ def test_close_error_persists_completed_model_turn() -> None:
     assert len(observed[0].turns) == 1
     assert observed[0].turns[0].model_output == "the answer is \\boxed{4}"
     assert observed[0].usage.total_tokens > 0
+
+
+def test_environment_internal_error_is_not_returned_as_final_answer() -> None:
+    environment: DefaultEnvironment | None = None
+
+    def env_factory(round_index: int = 0) -> RuntimeEnvironmentAdapter:
+        nonlocal environment
+        environment = DefaultEnvironment(tool_bridge=FakeToolBridge([]))
+        return RuntimeEnvironmentAdapter(
+            environment,
+            session_id="runtime-internal-error",
+            actor="solver",
+            round_index=round_index,
+        )
+
+    runtime = AlphaApolloAgentRuntime(
+        ScriptedBackend("<python_code>print(42)</python_code>"),
+        model="local",
+        env_factory=env_factory,
+        max_turns=1,
+    )
+
+    with pytest.raises(EnvironmentRuntimeError, match="internal_error"):
+        runtime.run(_task())
+    assert environment is not None
+    assert environment.state is EnvironmentState.CLOSED
+
+
+def test_runtime_preserves_environment_max_steps_termination() -> None:
+    def env_factory(round_index: int = 0) -> RuntimeEnvironmentAdapter:
+        return RuntimeEnvironmentAdapter(
+            DefaultEnvironment(
+                tool_bridge=FakeToolBridge(
+                    [
+                        ToolBridgeResult(
+                            error=ToolError(
+                                stage="acquire",
+                                code="sandbox_unavailable",
+                                message="sandbox unavailable",
+                            )
+                        )
+                    ]
+                ),
+                max_steps=1,
+            ),
+            session_id="runtime-max-steps",
+            actor="solver",
+            round_index=round_index,
+        )
+
+    runtime = AlphaApolloAgentRuntime(
+        ScriptedBackend("<python_code>print(42)</python_code>"),
+        model="local",
+        env_factory=env_factory,
+        max_turns=2,
+    )
+
+    result = runtime.run(_task())
+
+    assert result.termination_reason == "max_steps"
