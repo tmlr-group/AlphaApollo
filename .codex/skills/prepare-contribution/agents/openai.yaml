@@ -1,4 +1,0 @@
-interface:
-  display_name: "Prepare Contribution"
-  short_description: "Draft and check Apollo issues and PRs"
-  default_prompt: "Use $prepare-contribution to draft or check an Apollo issue or pull request."

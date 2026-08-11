@@ -39,6 +39,8 @@ Use this checklist selectively. Spend most review effort on correctness and cont
 
 - Update documentation, examples, configuration, and migration notes for user-visible changes.
 - Confirm the PR description states motivation, scope, non-goals, validation, and risks.
+- Verify checked boxes and validation claims against the diff and observed command output.
+- Check whether the linked issue and related-work search match the implemented scope.
 - Keep unrelated refactors out of the PR or explain why they are inseparable.
 
 ## False-positive filter

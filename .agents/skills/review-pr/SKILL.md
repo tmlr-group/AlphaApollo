@@ -5,7 +5,7 @@ description: Reviews AlphaApollo pull requests and local change sets using base-
 
 # Review AlphaApollo Pull Requests
 
-Find actionable defects introduced by the change. Prioritize correctness and compatibility over summaries, formatting, and generic advice.
+Find actionable defects introduced by the change. Review the implementation independently: treat the PR description, checkboxes, CI status, and prior AI reviews as claims to verify, not substitutes for reading the code. Prioritize correctness and compatibility over summaries, formatting, and generic advice.
 
 Read [references/review-checklist.md](references/review-checklist.md) before reviewing the diff.
 
@@ -14,7 +14,7 @@ Read [references/review-checklist.md](references/review-checklist.md) before rev
 1. Read `AGENTS.md`, the PR description, linked issue, and relevant nested guidance.
 2. Determine the actual base and head revisions. Do not assume that the local checkout or `main` is current.
 3. Obtain the PR diff and changed-file list. Use GitHub metadata, a `.diff` URL, or local Git refs according to available tools.
-4. Record unavailable metadata or checks instead of silently guessing.
+4. Compare the stated scope, validation, and checklist with the actual diff. Record unavailable metadata or checks instead of silently guessing.
 
 Fetching refs is allowed during a requested review. Do not check out branches, edit files, publish comments, or approve/reject the PR unless the user explicitly requests that action.
 
@@ -25,6 +25,7 @@ Fetching refs is allowed during a requested review. Do not check out branches, e
 - Trace contracts across `common`, `schema`, `reasoning`, `learning`, `evolving`, and `workflows` when boundaries are affected.
 - Inspect changed and nearby tests. Check whether assertions can fail for the intended reason.
 - Treat generated files and vendored code as evidence, not the primary review surface.
+- Check for an overlapping open PR when the change appears to duplicate active work; report overlap as coordination context, not a code defect.
 
 For large PRs, review by risk-bearing behavior rather than file order.
 

@@ -16,11 +16,13 @@ This file applies to the whole repository. Prefer the nearest nested `AGENTS.md`
 
 ## Working agreements
 
+- Search open and closed issues and PRs before starting work. Link related or overlapping work instead of creating avoidable duplicates.
 - Keep each change focused on one issue. State explicit non-goals for broad refactors.
 - Preserve public APIs, serialized schemas, configuration defaults, and CLI behavior unless the issue approves a breaking change.
 - Put tests near the affected domain and cover failure paths, cleanup, and compatibility where relevant.
 - Use commit and PR titles such as `fix(reasoning): validate verifier tools` or `feat(workflows): add plan preset`.
 - Do not claim a command passed unless it was run in the current workspace. Record skipped checks and the reason.
+- Check a PR-template item only when its statement is true; link the governing issue or explain why none is needed.
 - Never include credentials, private data, large generated artifacts, or machine-specific paths in issues or PRs.
 
 ## Validation
@@ -47,6 +49,8 @@ Schema changes must include regenerated schema artifacts. Changes that touch opt
 ## Contribution and review
 
 - Follow the forms under `.github/ISSUE_TEMPLATE/` and `.github/PULL_REQUEST_TEMPLATE.md`.
-- Use `$prepare-contribution` to draft or check an issue or PR description.
+- Repository skills are under `.agents/skills/`, where Codex discovers project-scoped skills.
+- Use `$prepare-contribution` to search for related work and draft, check, create, or update an issue or PR.
 - Use `$review-pr` for an evidence-first PR review against the actual base branch.
-- Review correctness, contracts, compatibility, and tests before style. Report only actionable findings introduced by the change.
+- Review the diff and relevant code paths yourself; do not rely on the PR summary, checkboxes, CI, or another AI review as evidence.
+- Review correctness, contracts, compatibility, and tests before style. Report only actionable findings introduced by the change, with a concrete impact and code location.

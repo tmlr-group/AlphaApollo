@@ -22,6 +22,12 @@ body:
       required: true
 
   - type: textarea
+    id: related-work
+    attributes:
+      label: Related issues and pull requests
+      description: Link similar proposals or implementations found during your search, or state that none were found and include the search terms.
+
+  - type: textarea
     id: problem
     attributes:
       label: Problem and motivation
