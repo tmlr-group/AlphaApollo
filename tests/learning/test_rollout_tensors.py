@@ -45,7 +45,7 @@ def test_build_rollout_row_matches_hand_computed_padding() -> None:
     assert row["rm_scores"] == [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]  # reward at last real token
 
 
-def test_build_rollout_row_defaults_logprobs_and_reward_when_untrained() -> None:
+def test_build_rollout_row_does_not_invent_reward_when_untrained() -> None:
     # Absent logprobs are honest only where nothing is trained (mask all 0).
     row = build_rollout_row(
         prompt_ids=[1, 2],
@@ -60,9 +60,8 @@ def test_build_rollout_row_defaults_logprobs_and_reward_when_untrained() -> None
     assert row["prompts"] == [9, 1, 2]
     assert row["responses"] == [3, 9]
     assert row["rollout_log_probs"] == [0.0, 0.0]
-    assert row["rm_scores"] == [0.0, 0.0]
-    for field in ROLLOUT_TENSOR_FIELDS:
-        assert field in row
+    assert "rm_scores" not in row
+    assert set(row) == set(ROLLOUT_TENSOR_FIELDS) - {"rm_scores"}
 
 
 def test_build_rollout_row_rejects_absent_logprobs_at_trainable_positions() -> None:
@@ -136,4 +135,13 @@ def test_stack_to_dataproto_uses_injected_class_and_dtypes() -> None:
     assert tensors["input_ids"].shape == (2, 7)  # prompt_length + response_length
     assert tensors["input_ids"].dtype == torch.int64
     assert tensors["rollout_log_probs"].dtype == torch.float32
+    assert "rm_scores" not in tensors
     assert captured["meta_info"] == {"n": 2}
+
+
+def test_stack_to_dataproto_rejects_mixed_reward_presence() -> None:
+    rows = _two_rows()
+    rows[0]["rm_scores"] = [0.0, 1.0, 0.0]
+
+    with pytest.raises(RolloutTensorError, match="must be present in every row or none"):
+        stack_to_dataproto(rows, dataproto_class=object)

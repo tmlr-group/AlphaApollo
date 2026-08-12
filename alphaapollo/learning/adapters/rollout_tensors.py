@@ -35,7 +35,8 @@ native verl rollout for the same prompt and sampled tokens:
     padding keeps the max position (this matches the *code*, not the idealized
     doc-comment which shows zeros)
   * ``rollout_log_probs``: response logprobs right-padded with 0.0
-  * ``rm_scores``: zeros with the reward at the last real response position
+  * ``rm_scores``: emitted only when an explicit reward is supplied, with the
+    reward at the last real response position
 
 The core (:func:`build_rollout_row`) works on plain Python lists so the index
 math is unit-testable with no torch. :func:`stack_to_dataproto` is the thin edge
@@ -53,8 +54,8 @@ from typing import Any
 
 from alphaapollo.common.generation import RolloutResponse
 
-# The verl DataProto field names this builder emits, in a stable order.
-ROLLOUT_TENSOR_FIELDS = (
+# The verl DataProto field names this builder may emit, in a stable order.
+REQUIRED_ROLLOUT_TENSOR_FIELDS = (
     "prompts",
     "responses",
     "response_mask",
@@ -62,8 +63,11 @@ ROLLOUT_TENSOR_FIELDS = (
     "attention_mask",
     "position_ids",
     "rollout_log_probs",
+)
+OPTIONAL_ROLLOUT_TENSOR_FIELDS = (
     "rm_scores",
 )
+ROLLOUT_TENSOR_FIELDS = REQUIRED_ROLLOUT_TENSOR_FIELDS + OPTIONAL_ROLLOUT_TENSOR_FIELDS
 
 
 class RolloutTensorError(ValueError):
@@ -157,11 +161,12 @@ def build_rollout_row(
     else:
         row["rollout_log_probs"] = [0.0] * response_length
 
-    rm_scores = [0.0] * response_length
-    if reward_score is not None and real_resp > 0:
-        # verl places the trajectory reward at the last real response token.
-        rm_scores[real_resp - 1] = float(reward_score)
-    row["rm_scores"] = rm_scores
+    if reward_score is not None:
+        rm_scores = [0.0] * response_length
+        if real_resp > 0:
+            # verl places the trajectory reward at the last real response token.
+            rm_scores[real_resp - 1] = float(reward_score)
+        row["rm_scores"] = rm_scores
 
     return row
 
@@ -286,8 +291,19 @@ def stack_to_dataproto(
         "attention_mask",
         "position_ids",
     }
+    fields_to_stack = list(REQUIRED_ROLLOUT_TENSOR_FIELDS)
+    for field_name in OPTIONAL_ROLLOUT_TENSOR_FIELDS:
+        presence = [field_name in row for row in rows]
+        if any(presence) and not all(presence):
+            raise RolloutTensorError(
+                f"optional field {field_name!r} must be present in every row or none; "
+                "refusing to turn a missing value into a fabricated zero"
+            )
+        if all(presence):
+            fields_to_stack.append(field_name)
+
     tensors: dict[str, Any] = {}
-    for field_name in ROLLOUT_TENSOR_FIELDS:
+    for field_name in fields_to_stack:
         column = [row[field_name] for row in rows]
         if field_name in int_fields:
             tensors[field_name] = torch.tensor(column, dtype=torch.int64)
@@ -312,6 +328,8 @@ def stack_to_dataproto(
 
 
 __all__ = [
+    "OPTIONAL_ROLLOUT_TENSOR_FIELDS",
+    "REQUIRED_ROLLOUT_TENSOR_FIELDS",
     "ROLLOUT_TENSOR_FIELDS",
     "RolloutTensorError",
     "TurnSegment",
