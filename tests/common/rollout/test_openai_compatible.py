@@ -1,4 +1,4 @@
-"""OpenAI-compatible Rollout backend: text mode + trainable return_token_ids mode.
+"""OpenAI-compatible generation backend: text mode + trainable return_token_ids mode.
 
 Uses a fake OpenAI client shaped like a vLLM chat response
 (choice.token_ids, response.prompt_token_ids, logprobs.content[].logprob). Pins
@@ -14,10 +14,10 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.generation import (
-    OpenAICompatibleRolloutBackend,
+    GenerationError,
+    GenerationRequest,
+    OpenAICompatibleGenerationBackend,
     Provenance,
-    RolloutError,
-    RolloutRequest,
     SamplingOptions,
     require_trainable,
 )
@@ -71,9 +71,9 @@ def _response(
     )
 
 
-def _backend(response: Any, **kwargs: Any) -> tuple[OpenAICompatibleRolloutBackend, _Client]:
+def _backend(response: Any, **kwargs: Any) -> tuple[OpenAICompatibleGenerationBackend, _Client]:
     client = _Client(response)
-    backend = OpenAICompatibleRolloutBackend(
+    backend = OpenAICompatibleGenerationBackend(
         base_url="http://vllm:8000/v1", client_factory=lambda **_: client, **kwargs
     )
     return backend, client
@@ -90,7 +90,7 @@ def _req(request_id: str = "r0", *, group_id: str = "g", sample_id: int = 0, too
     }
     if tools is not None:
         kwargs["tools"] = tools
-    return RolloutRequest(**kwargs)
+    return GenerationRequest(**kwargs)
 
 
 # --- text mode -----------------------------------------------------------------
@@ -99,7 +99,7 @@ def _req(request_id: str = "r0", *, group_id: str = "g", sample_id: int = 0, too
 def test_text_mode_is_not_trainable_and_leaves_tokens_none() -> None:
     backend, _ = _backend(_response(content="hi"))
     assert backend.capabilities.trainable is False
-    resp = backend.rollout(_req("r0", sample_id=2))
+    resp = backend.generate(_req("r0", sample_id=2))
     assert resp.request_id == "r0" and resp.sample_id == 2
     assert resp.content == "hi"
     assert not resp.is_trainable
@@ -109,7 +109,7 @@ def test_text_mode_is_not_trainable_and_leaves_tokens_none() -> None:
 def test_tool_calls_passed_through_with_id() -> None:
     resp_obj = _response(content=None, tool_calls=[_tool_call("call_1", "python", '{"code":"x"}')])
     backend, _ = _backend(resp_obj)
-    resp = backend.rollout(_req())
+    resp = backend.generate(_req())
     assert resp.has_tool_calls
     assert resp.tool_calls[0].id == "call_1"  # provider id preserved for multi-turn echo
     assert resp.tool_calls[0].name == "python"
@@ -136,7 +136,7 @@ def test_return_token_ids_requests_extension_and_surfaces_tokens() -> None:
         weights_version="step-42",
         actor="solver",
     )
-    resp = backend.rollout(_req("r5"))
+    resp = backend.generate(_req("r5"))
 
     sent = client.chat.completions.kwargs
     assert sent["logprobs"] is True
@@ -158,16 +158,16 @@ def test_missing_ids_fail_loudly() -> None:
     backend, _ = _backend(
         _response(token_ids=None, logprobs=[-0.1], prompt_token_ids=[1]), return_token_ids=True
     )
-    with pytest.raises(RolloutError, match="no.*integer token ids"):
-        backend.rollout(_req())
+    with pytest.raises(GenerationError, match="no.*integer token ids"):
+        backend.generate(_req())
 
 
 def test_missing_prompt_ids_fail_loudly() -> None:
     backend, _ = _backend(
         _response(token_ids=[10], logprobs=[-0.1], prompt_token_ids=None), return_token_ids=True
     )
-    with pytest.raises(RolloutError, match="no prompt_token_ids"):
-        backend.rollout(_req())
+    with pytest.raises(GenerationError, match="no prompt_token_ids"):
+        backend.generate(_req())
 
 
 # --- batch semantics -----------------------------------------------------------
@@ -176,19 +176,19 @@ def test_missing_prompt_ids_fail_loudly() -> None:
 def test_batch_preserves_identity_and_order() -> None:
     backend, _ = _backend(_response(content="ok"))
     reqs = [_req("a", sample_id=0), _req("b", sample_id=1), _req("c", sample_id=2)]
-    out = backend.rollout_batch(reqs)
+    out = backend.generate_batch(reqs)
     assert [r.request_id for r in out] == ["a", "b", "c"]
     assert [r.sample_id for r in out] == [0, 1, 2]
 
 
 def test_provider_options_cannot_override_standard_keys() -> None:
     backend, _ = _backend(_response(content="hi"))
-    req = RolloutRequest(
+    req = GenerationRequest(
         request_id="r0",
         model="qwen3-0.6b",
         messages=[{"role": "user", "content": "hi"}],
         sampling=SamplingOptions(temperature=0.7, max_tokens=8),
         provider_options={"temperature": 1.5},
     )
-    with pytest.raises(RolloutError, match="cannot override standard keys"):
-        backend.rollout(req)
+    with pytest.raises(GenerationError, match="cannot override standard keys"):
+        backend.generate(req)

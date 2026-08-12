@@ -12,24 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Single-generation Rollout contract and pluggable backends (Issue #185)."""
+"""Single-generation generation contract and pluggable backends (Issue #185)."""
 
 from alphaapollo.common.generation.backends.openai_compatible import (
-    OpenAICompatibleRolloutBackend,
+    OpenAICompatibleGenerationBackend,
 )
 from alphaapollo.common.generation.backends.verl_llm_server import (
-    VerlLLMServerRolloutBackend,
+    VerlLLMServerGenerationBackend,
+    create_verl_generation_backend,
 )
 from alphaapollo.common.generation.base import (
     POLICY_SOURCE_LOCAL_ENGINE,
     POLICY_SOURCE_REMOTE_ENGINE,
     BackendCapabilities,
     CapabilityError,
+    GenerationBackend,
+    GenerationError,
+    GenerationRequest,
+    GenerationResponse,
     Provenance,
-    RolloutBackend,
-    RolloutError,
-    RolloutRequest,
-    RolloutResponse,
     SamplingOptions,
     ToolCall,
     fingerprint,
@@ -42,15 +43,16 @@ __all__ = [
     "POLICY_SOURCE_REMOTE_ENGINE",
     "BackendCapabilities",
     "CapabilityError",
-    "OpenAICompatibleRolloutBackend",
+    "OpenAICompatibleGenerationBackend",
     "Provenance",
-    "RolloutBackend",
-    "RolloutError",
-    "RolloutRequest",
-    "RolloutResponse",
+    "GenerationBackend",
+    "GenerationError",
+    "GenerationRequest",
+    "GenerationResponse",
     "SamplingOptions",
     "ToolCall",
-    "VerlLLMServerRolloutBackend",
+    "VerlLLMServerGenerationBackend",
+    "create_verl_generation_backend",
     "fingerprint",
     "require_trainable",
     "verify_batch_identity",

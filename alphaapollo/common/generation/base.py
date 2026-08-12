@@ -12,9 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The single-generation Rollout contract (Issue #185).
+"""The single-generation generation contract (Issue #185).
 
-A Rollout is exactly one model generation for one request. There is no nested
+A Generation is exactly one model generation for one request. There is no nested
 candidate list: a caller that wants ``n`` samples for one prompt issues ``n``
 requests sharing a ``group_id`` with distinct ``sample_id`` values. This keeps
 per-sample identity, provenance, and token facts unambiguous, and it matches how
@@ -51,11 +51,11 @@ POLICY_SOURCE_REMOTE_ENGINE = "remote_engine"
 _POLICY_SOURCES = frozenset({POLICY_SOURCE_LOCAL_ENGINE, POLICY_SOURCE_REMOTE_ENGINE})
 
 
-class RolloutError(RuntimeError):
+class GenerationError(RuntimeError):
     """Raised when a backend cannot return a valid, correctly-labelled response."""
 
 
-class CapabilityError(RolloutError):
+class CapabilityError(GenerationError):
     """Raised when a backend cannot deliver a capability a caller requires."""
 
 
@@ -103,11 +103,11 @@ class Provenance:
     is detectable. Fingerprints are opaque stable hashes; :func:`fingerprint` is
     the recommended way to compute one.
 
-    Rollout only guarantees these fields are *present and well-typed*; it does not
+    The contract only guarantees these fields are *present and well-typed*; it does not
     decide which are mandatory. Whether a blank field is acceptable is the
     consumer's policy -- the learning/export layer enforces the completeness it
-    needs at DataProto-assembly / TIS time, keeping Rollout neutral about
-    downstream training decisions. This is why :meth:`RolloutResponse.is_trainable`
+    needs at DataProto-assembly / TIS time, keeping the contract neutral about
+    downstream training decisions. This is why :meth:`GenerationResponse.is_trainable`
     checks that a provenance record exists, not that every field is filled.
     """
 
@@ -143,8 +143,8 @@ def fingerprint(*parts: str) -> str:
 class ToolCall:
     """A model-emitted tool call, passed through verbatim -- transport only.
 
-    NOTE (open naming point for #185, tracked with @Aboriginer): #185 says Rollout
-    must not define ``ToolCallRequest``. This is intentionally NOT that: it carries
+    NOTE: the generation contract must not define ``ToolCallRequest`` (#185). This
+    ``ToolCall`` is intentionally NOT that: it carries
     no tool semantics, does not decode ``arguments``, and does not know how to
     execute anything. It exists only so a provider that already produced a
     *structured* call (a vLLM server with a tool-call parser) can hand the
@@ -200,13 +200,13 @@ class SamplingOptions:
 
 
 @dataclass(frozen=True)
-class RolloutRequest:
+class GenerationRequest:
     """One model-generation request.
 
     ``request_id`` uniquely identifies this generation. ``group_id`` ties the
     ``n`` requests of one prompt together; ``sample_id`` distinguishes them.
     ``tools`` carries OpenAI-compatible schemas only when the calling policy
-    granted tool use; Rollout neither selects tools nor infers permission.
+    granted tool use; the generation layer neither selects tools nor infers permission.
     ``provider_options`` is an escape hatch that cannot override standard keys.
     """
 
@@ -245,7 +245,7 @@ class RolloutRequest:
 
 
 @dataclass(frozen=True)
-class RolloutResponse:
+class GenerationResponse:
     """One generation's result: correct data, honestly labelled.
 
     Echoes request identity. ``content`` is the reasoning-facing text (may be
@@ -306,8 +306,8 @@ class RolloutResponse:
         This gates on the *presence* of the trainable projection, not on the
         completeness of provenance metadata: a blank ``weights_version`` is a
         legitimate on-policy rollout, and fingerprint completeness is the
-        learning layer's concern to validate at export/TIS time, not Rollout's
-        to hard-block (Rollout stays neutral about downstream training policy).
+        learning layer's concern to validate at export/TIS time, not this
+        contract's to hard-block (it stays neutral about downstream training policy).
         """
         return (
             self.prompt_token_ids is not None
@@ -347,7 +347,7 @@ def _opt_float_tuple(value: Any, label: str) -> tuple[float, ...] | None:
     return tuple(out)
 
 
-class RolloutBackend(ABC):
+class GenerationBackend(ABC):
     """A pluggable single-generation backend. One request -> one response.
 
     Implementations own only the transport to their engine. They must preserve
@@ -363,32 +363,32 @@ class RolloutBackend(ABC):
         """What this backend can truthfully provide (drives the trainable gate)."""
 
     @abstractmethod
-    def _rollout_batch(self, requests: Sequence[RolloutRequest]) -> list[RolloutResponse]:
+    def _generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
         """Backend hook: generate one response per request, in the same order."""
 
-    def rollout_batch(self, requests: Sequence[RolloutRequest]) -> list[RolloutResponse]:
+    def generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
         """Generate one response per request, then enforce one-to-one identity.
 
         Concrete here (not abstract) so cardinality/order/identity verification
         runs for every backend, including future subclasses -- a caller cannot
-        get an unverified batch. Backends implement :meth:`_rollout_batch`.
+        get an unverified batch. Backends implement :meth:`_generate_batch`.
         """
         requests = list(requests)
         # Pre-flight: reject duplicate identities before spending provider work.
         _verify_request_identities(requests)
-        responses = list(self._rollout_batch(requests))
+        responses = list(self._generate_batch(requests))
         verify_batch_identity(requests, responses)
         return responses
 
-    def rollout(self, request: RolloutRequest) -> RolloutResponse:
-        """Batch-size-one convenience over :meth:`rollout_batch`, same semantics."""
-        responses = self.rollout_batch([request])
+    def generate(self, request: GenerationRequest) -> GenerationResponse:
+        """Batch-size-one convenience over :meth:`generate_batch`, same semantics."""
+        responses = self.generate_batch([request])
         if len(responses) != 1:
-            raise RolloutError(f"rollout() expected exactly one response, got {len(responses)}")
+            raise GenerationError(f"generate() expected exactly one response, got {len(responses)}")
         return responses[0]
 
 
-def _verify_request_identities(requests: Sequence[RolloutRequest]) -> None:
+def _verify_request_identities(requests: Sequence[GenerationRequest]) -> None:
     """Reject duplicate identities on the request side (needs no responses).
 
     ``request_id`` must be unique across the batch. ``(group_id, sample_id)`` must
@@ -400,37 +400,37 @@ def _verify_request_identities(requests: Sequence[RolloutRequest]) -> None:
     seen_sample: set[tuple[str, int]] = set()
     for req in requests:
         if req.request_id in seen_request:
-            raise RolloutError(f"duplicate request_id {req.request_id!r} in batch")
+            raise GenerationError(f"duplicate request_id {req.request_id!r} in batch")
         seen_request.add(req.request_id)
         if req.group_id:
             sample_key = (req.group_id, req.sample_id)
             if sample_key in seen_sample:
-                raise RolloutError(f"duplicate (group_id, sample_id) {sample_key!r} in batch")
+                raise GenerationError(f"duplicate (group_id, sample_id) {sample_key!r} in batch")
             seen_sample.add(sample_key)
 
 
 def verify_batch_identity(
-    requests: Sequence[RolloutRequest],
-    responses: Sequence[RolloutResponse],
+    requests: Sequence[GenerationRequest],
+    responses: Sequence[GenerationResponse],
 ) -> None:
     """Fail loudly unless responses match requests one-to-one, in order, by id."""
     if len(requests) != len(responses):
-        raise RolloutError(
+        raise GenerationError(
             f"backend returned {len(responses)} responses for {len(requests)} requests"
         )
     _verify_request_identities(requests)
     for index, (req, resp) in enumerate(zip(requests, responses, strict=True)):
         if resp.request_id != req.request_id:
-            raise RolloutError(
+            raise GenerationError(
                 f"response {index} has request_id {resp.request_id!r}, expected {req.request_id!r}"
             )
         if resp.group_id != req.group_id or resp.sample_id != req.sample_id:
-            raise RolloutError(
+            raise GenerationError(
                 f"response {index} identity does not echo request {req.request_id!r}"
             )
 
 
-def require_trainable(backend: RolloutBackend) -> BackendCapabilities:
+def require_trainable(backend: GenerationBackend) -> BackendCapabilities:
     """Fail loudly unless ``backend`` can produce trainable token-native output."""
     caps = backend.capabilities
     if not isinstance(caps, BackendCapabilities) or not caps.trainable:
@@ -447,10 +447,10 @@ __all__ = [
     "BackendCapabilities",
     "CapabilityError",
     "Provenance",
-    "RolloutBackend",
-    "RolloutError",
-    "RolloutRequest",
-    "RolloutResponse",
+    "GenerationBackend",
+    "GenerationError",
+    "GenerationRequest",
+    "GenerationResponse",
     "SamplingOptions",
     "ToolCall",
     "fingerprint",

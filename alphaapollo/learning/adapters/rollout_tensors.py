@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Assemble a Common ``RolloutResponse`` into verl-compatible rollout tensors.
+"""Assemble a Common ``GenerationResponse`` into verl-compatible rollout tensors.
 
-This is the learning-side bridge that proves the point of the whole Rollout
-seam: a neutral, framework-free :class:`~alphaapollo.common.generation.RolloutResponse`
+This is the learning-side bridge that proves the point of the whole generation
+seam: a neutral, framework-free :class:`~alphaapollo.common.generation.GenerationResponse`
 carries exactly what verl needs to build the same padded ``DataProto`` its own
 trainer would.
 
@@ -52,7 +52,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from alphaapollo.common.generation import RolloutResponse
+from alphaapollo.common.generation import GenerationResponse
 
 # The verl DataProto field names this builder may emit, in a stable order.
 REQUIRED_ROLLOUT_TENSOR_FIELDS = (
@@ -170,23 +170,23 @@ def build_rollout_row(
 
 
 def rollout_response_row(
-    response: RolloutResponse,
+    response: GenerationResponse,
     *,
     prompt_length: int,
     response_length: int,
     pad_token_id: int,
     reward_score: float | None = None,
 ) -> dict[str, list[float]]:
-    """Build one rollout row from a single-turn ``common.generation.RolloutResponse``.
+    """Build one rollout row from a single-turn ``common.generation.GenerationResponse``.
 
-    This is the connecting seam: a token-native Rollout response carries exactly
+    This is the connecting seam: a token-native Generation response carries exactly
     what verl's DataProto needs. A single generation is one turn with an all-ones
     ``response_mask`` (no tool tokens); multi-turn trajectories go through
     :func:`assemble_trajectory_row`.
     """
     if not response.is_trainable:
         raise RolloutTensorError(
-            "RolloutResponse is not trainable (no token-native projection); use a "
+            "GenerationResponse is not trainable (no token-native projection); use a "
             "token-native backend (verl LLM server, or OpenAI + return_token_ids)"
         )
     assert response.prompt_token_ids is not None  # guaranteed by is_trainable
@@ -279,16 +279,8 @@ def stack_to_dataproto(
     if not rows:
         raise RolloutTensorError("cannot stack an empty batch of rollout rows")
 
-    import torch  # lazy: torch belongs to the learning runtime, not the import path
-
-    int_fields = {
-        "prompts",
-        "responses",
-        "response_mask",
-        "input_ids",
-        "attention_mask",
-        "position_ids",
-    }
+    # Pure-list validation first (no torch): a batch must not mix presence of an
+    # optional field across rows, or a missing value would become a fabricated zero.
     fields_to_stack = list(REQUIRED_ROLLOUT_TENSOR_FIELDS)
     for field_name in OPTIONAL_ROLLOUT_TENSOR_FIELDS:
         presence = [field_name in row for row in rows]
@@ -299,6 +291,17 @@ def stack_to_dataproto(
             )
         if all(presence):
             fields_to_stack.append(field_name)
+
+    import torch  # lazy: torch belongs to the learning runtime, not the import path
+
+    int_fields = {
+        "prompts",
+        "responses",
+        "response_mask",
+        "input_ids",
+        "attention_mask",
+        "position_ids",
+    }
 
     tensors: dict[str, Any] = {}
     for field_name in fields_to_stack:

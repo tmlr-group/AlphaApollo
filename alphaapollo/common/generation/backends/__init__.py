@@ -12,4 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Concrete Rollout backends (OpenAI-compatible and pinned-verl LLM server)."""
+"""Concrete generation backends (OpenAI-compatible and pinned-verl LLM server)."""

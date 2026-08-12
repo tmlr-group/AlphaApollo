@@ -18,21 +18,23 @@ import pytest
 
 from alphaapollo.common.generation import (
     BackendCapabilities,
+    GenerationBackend,
+    GenerationError,
+    GenerationRequest,
+    GenerationResponse,
     Provenance,
-    RolloutBackend,
-    RolloutError,
-    RolloutRequest,
-    RolloutResponse,
     SamplingOptions,
-    VerlLLMServerRolloutBackend,
+    VerlLLMServerGenerationBackend,
     fingerprint,
     verify_batch_identity,
 )
-from alphaapollo.common.generation.backends.openai_compatible import OpenAICompatibleRolloutBackend
+from alphaapollo.common.generation.backends.openai_compatible import (
+    OpenAICompatibleGenerationBackend,
+)
 
 
 def _req(rid="r0", *, gid="g", sid=0):
-    return RolloutRequest(
+    return GenerationRequest(
         request_id=rid,
         model="qwen",
         messages=[{"role": "user", "content": "hi"}],
@@ -47,8 +49,8 @@ def _req(rid="r0", *, gid="g", sid=0):
 
 def test_verify_batch_rejects_duplicate_identity():
     reqs = [_req("a", sid=0), _req("a", sid=0)]  # duplicate request_id + sample
-    resps = [RolloutResponse(request_id="a", content="x", group_id="g", sample_id=0)] * 2
-    with pytest.raises(RolloutError, match="duplicate"):
+    resps = [GenerationResponse(request_id="a", content="x", group_id="g", sample_id=0)] * 2
+    with pytest.raises(GenerationError, match="duplicate"):
         verify_batch_identity(reqs, resps)
 
 
@@ -59,25 +61,25 @@ def test_default_group_batch_is_not_a_duplicate():
     client = _client(_resp(content="ans"))
     b = _backend(client)
     reqs = [
-        RolloutRequest(
+        GenerationRequest(
             request_id="a",
             model="qwen",
             messages=[{"role": "user", "content": "hi"}],
             sampling=SamplingOptions(temperature=0.7, max_tokens=8),
         ),
-        RolloutRequest(
+        GenerationRequest(
             request_id="b",
             model="qwen",
             messages=[{"role": "user", "content": "yo"}],
             sampling=SamplingOptions(temperature=0.7, max_tokens=8),
         ),
     ]
-    out = b.rollout_batch(reqs)
+    out = b.generate_batch(reqs)
     assert [r.request_id for r in out] == ["a", "b"]
 
 
 def test_empty_span_is_not_trainable():
-    resp = RolloutResponse(
+    resp = GenerationResponse(
         request_id="r0",
         content="",
         prompt_token_ids=[1, 2],
@@ -97,7 +99,7 @@ def test_sampling_rejects_bad_ranges():
 
 def test_request_rejects_non_mapping_messages():
     with pytest.raises(TypeError, match="mapping"):
-        RolloutRequest(
+        GenerationRequest(
             request_id="r0",
             model="m",
             messages="not messages",
@@ -153,14 +155,14 @@ def _resp(
 
 
 def _backend(client, **kw):
-    return OpenAICompatibleRolloutBackend(
+    return OpenAICompatibleGenerationBackend(
         base_url="http://x", client_factory=lambda **_: client, **kw
     )
 
 
 def test_openai_reasoning_and_usage_surfaced():
     b = _backend(_client(_resp(content="ans", reasoning="because")))
-    r = b.rollout(_req())
+    r = b.generate(_req())
     assert r.reasoning_content == "because"
     assert r.usage["total_tokens"] == 5
 
@@ -168,13 +170,13 @@ def test_openai_reasoning_and_usage_surfaced():
 def test_openai_provider_exception_propagates():
     b = _backend(_client(exc=RuntimeError("provider down")))
     with pytest.raises(RuntimeError, match="provider down"):
-        b.rollout(_req())
+        b.generate(_req())
 
 
 def test_openai_rejects_multiple_choices():
     b = _backend(_client(_resp(n_choices=2)))
-    with pytest.raises(RolloutError, match="expected 1 choice"):
-        b.rollout(_req())
+    with pytest.raises(GenerationError, match="expected 1 choice"):
+        b.generate(_req())
 
 
 def test_openai_rejects_non_int_token_ids():
@@ -182,28 +184,28 @@ def test_openai_rejects_non_int_token_ids():
         _client(_resp(token_ids=[2, 3.9], logprobs=[-0.1, -0.2], prompt_ids=[1])),
         return_token_ids=True,
     )
-    with pytest.raises(RolloutError, match="not an integer"):
-        b.rollout(_req())
+    with pytest.raises(GenerationError, match="not an integer"):
+        b.generate(_req())
 
 
 def test_openai_rejects_non_string_tool_args():
     tc = SimpleNamespace(id="c1", function=SimpleNamespace(name="f", arguments={"not": "str"}))
     b = _backend(_client(_resp(content=None, tool_calls=[tc])))
-    with pytest.raises(RolloutError, match="raw provider JSON string"):
-        b.rollout(_req())
+    with pytest.raises(GenerationError, match="raw provider JSON string"):
+        b.generate(_req())
 
 
 def test_provider_options_cannot_disable_return_token_ids():
     client = _client(_resp(token_ids=[10], logprobs=[-0.1], prompt_ids=[1]))
     b = _backend(client, return_token_ids=True)
-    req = RolloutRequest(
+    req = GenerationRequest(
         request_id="r0",
         model="qwen",
         messages=[{"role": "user", "content": "hi"}],
         sampling=SamplingOptions(temperature=0.7, max_tokens=8),
         provider_options={"logprobs": False, "extra_body": {}},
     )
-    b.rollout(req)
+    b.generate(req)
     assert client.chat.completions.kwargs["logprobs"] is True  # forced back on
     assert client.chat.completions.kwargs["extra_body"]["return_token_ids"] is True
 
@@ -232,7 +234,7 @@ class _Tok:
 
 
 def test_verl_finish_reason_and_fingerprint_provenance():
-    b = VerlLLMServerRolloutBackend(
+    b = VerlLLMServerGenerationBackend(
         _VClient(),
         _Tok(),
         model_name="qwen",
@@ -241,7 +243,7 @@ def test_verl_finish_reason_and_fingerprint_provenance():
         tokenizer_fingerprint=fingerprint("tok", "rev"),
         chat_template_fingerprint=fingerprint("tmpl"),
     )
-    r = b.rollout(_req())
+    r = b.generate(_req())
     assert r.finish_reason == "completed"
     assert r.provenance.weights_version == "step-9"
     assert r.provenance.tokenizer_fingerprint == fingerprint("tok", "rev")
@@ -253,9 +255,9 @@ def test_verl_rejects_non_int_tokens():
         async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):
             return _TO(token_ids=[10, 3.9], log_probs=[-0.1, -0.2])
 
-    b = VerlLLMServerRolloutBackend(_BadClient(), _Tok(), model_name="q", tokenizer_id="t")
-    with pytest.raises(RolloutError, match="not an integer"):
-        b.rollout(_req())
+    b = VerlLLMServerGenerationBackend(_BadClient(), _Tok(), model_name="q", tokenizer_id="t")
+    with pytest.raises(GenerationError, match="not an integer"):
+        b.generate(_req())
 
 
 def test_verl_rejects_bool_logprob():
@@ -263,9 +265,9 @@ def test_verl_rejects_bool_logprob():
         async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):
             return _TO(token_ids=[10, 11], log_probs=[True, -0.2])
 
-    b = VerlLLMServerRolloutBackend(_BoolLogprob(), _Tok(), model_name="q", tokenizer_id="t")
-    with pytest.raises(RolloutError, match="not a real number"):
-        b.rollout(_req())
+    b = VerlLLMServerGenerationBackend(_BoolLogprob(), _Tok(), model_name="q", tokenizer_id="t")
+    with pytest.raises(GenerationError, match="not a real number"):
+        b.generate(_req())
 
 
 def test_verl_client_exception_propagates():
@@ -273,9 +275,9 @@ def test_verl_client_exception_propagates():
         async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):
             raise RuntimeError("verl server down")
 
-    b = VerlLLMServerRolloutBackend(_Down(), _Tok(), model_name="q", tokenizer_id="t")
+    b = VerlLLMServerGenerationBackend(_Down(), _Tok(), model_name="q", tokenizer_id="t")
     with pytest.raises(RuntimeError, match="verl server down"):
-        b.rollout(_req())
+        b.generate(_req())
 
 
 def test_verl_uses_routing_key_as_transport_id():
@@ -288,15 +290,15 @@ def test_verl_uses_routing_key_as_transport_id():
             return _TO(token_ids=[10, 11], log_probs=[-0.1, -0.2])
 
     client = _Recording()
-    b = VerlLLMServerRolloutBackend(client, _Tok(), model_name="q", tokenizer_id="t")
-    req = RolloutRequest(
+    b = VerlLLMServerGenerationBackend(client, _Tok(), model_name="q", tokenizer_id="t")
+    req = GenerationRequest(
         request_id="rid",
         model="qwen",
         messages=[{"role": "user", "content": "hi"}],
         sampling=SamplingOptions(temperature=0.7, max_tokens=8),
         routing_key="sticky-key",
     )
-    b.rollout(req)
+    b.generate(req)
     assert client.seen == ["sticky-key"]  # sticky session key, not a fresh UUID
 
 
@@ -310,8 +312,8 @@ def test_verl_falls_back_to_request_id_when_no_routing_key():
             return _TO(token_ids=[10, 11], log_probs=[-0.1, -0.2])
 
     client = _Recording()
-    b = VerlLLMServerRolloutBackend(client, _Tok(), model_name="q", tokenizer_id="t")
-    b.rollout(_req("rid7"))
+    b = VerlLLMServerGenerationBackend(client, _Tok(), model_name="q", tokenizer_id="t")
+    b.generate(_req("rid7"))
     assert client.seen == ["rid7"]
 
 
@@ -320,10 +322,29 @@ def test_async_verl_batch_rejects_duplicate_identity():
         async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):
             return _TO(token_ids=[10, 11], log_probs=[-0.1, -0.2])
 
-    b = VerlLLMServerRolloutBackend(_Ok(), _Tok(), model_name="q", tokenizer_id="t")
+    b = VerlLLMServerGenerationBackend(_Ok(), _Tok(), model_name="q", tokenizer_id="t")
     reqs = [_req("dup", gid="g", sid=0), _req("dup", gid="g", sid=0)]
-    with pytest.raises(RolloutError, match="duplicate"):
-        asyncio.run(b.arollout_batch(reqs))
+    with pytest.raises(GenerationError, match="duplicate"):
+        asyncio.run(b.agenerate_batch(reqs))
+
+
+def test_async_verl_preflight_rejects_dup_before_calling_generate():
+    # #189 [P2]: the async path must reject duplicate identities BEFORE spending any
+    # generation -- generate() must not be reached for an invalid batch.
+    class _Counting:
+        def __init__(self):
+            self.calls = 0
+
+        async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):
+            self.calls += 1
+            return _TO(token_ids=[10, 11], log_probs=[-0.1, -0.2])
+
+    client = _Counting()
+    b = VerlLLMServerGenerationBackend(client, _Tok(), model_name="q", tokenizer_id="t")
+    reqs = [_req("dup", gid="g", sid=0), _req("dup", gid="g", sid=0)]
+    with pytest.raises(GenerationError, match="duplicate"):
+        asyncio.run(b.agenerate_batch(reqs))
+    assert client.calls == 0  # rejected at preflight, no inference spent
 
 
 # --- openai logprob strictness + constructor contract --------------------------
@@ -334,13 +355,13 @@ def test_openai_rejects_bool_logprob():
         _client(_resp(token_ids=[10], logprobs=[True], prompt_ids=[1])),
         return_token_ids=True,
     )
-    with pytest.raises(RolloutError, match="not a real number"):
-        b.rollout(_req())
+    with pytest.raises(GenerationError, match="not a real number"):
+        b.generate(_req())
 
 
 def test_openai_constructor_rejects_non_bool_return_token_ids():
     with pytest.raises(TypeError, match="return_token_ids must be a bool"):
-        OpenAICompatibleRolloutBackend(
+        OpenAICompatibleGenerationBackend(
             base_url="http://x", client_factory=lambda **_: _client(), return_token_ids="false"
         )
 
@@ -352,7 +373,7 @@ def test_openai_constructor_validates_bool_before_building_client():
         raise RuntimeError("factory called")
 
     with pytest.raises(TypeError, match="return_token_ids must be a bool"):
-        OpenAICompatibleRolloutBackend(
+        OpenAICompatibleGenerationBackend(
             base_url="http://x", client_factory=_boom, return_token_ids="false"
         )
 
@@ -360,14 +381,14 @@ def test_openai_constructor_validates_bool_before_building_client():
 def test_openai_rejects_none_tool_args():
     tc = SimpleNamespace(id="c1", function=SimpleNamespace(name="f", arguments=None))
     b = _backend(_client(_resp(content=None, tool_calls=[tc])))
-    with pytest.raises(RolloutError, match="raw provider JSON string"):
-        b.rollout(_req())
+    with pytest.raises(GenerationError, match="raw provider JSON string"):
+        b.generate(_req())
 
 
 # --- #185 acceptance criteria (explicit) --------------------------------------
 
 
-class _ScriptedBackend(RolloutBackend):
+class _ScriptedBackend(GenerationBackend):
     """A backend that replays scripted (content, tool_calls) per request, echoing identity."""
 
     def __init__(self, script):
@@ -381,14 +402,14 @@ class _ScriptedBackend(RolloutBackend):
             token_native=False, logprobs=False, tool_calls=True, policy_source="remote_engine"
         )
 
-    def _rollout_batch(self, requests):
+    def _generate_batch(self, requests):
         out = []
         for r in requests:
             content, tool_calls = self._script[self._i]
             self._i += 1
             self.calls += 1
             out.append(
-                RolloutResponse(
+                GenerationResponse(
                     request_id=r.request_id,
                     group_id=r.group_id,
                     sample_id=r.sample_id,
@@ -403,9 +424,9 @@ def test_ac4_n_samples_are_separate_requests_not_nested_candidates():
     # #185 AC4: n samples for one prompt = n requests sharing group_id with distinct
     # sample_id, NEVER a nested candidate list, and SamplingOptions carries no `n`.
     assert "n" not in {f.name for f in dataclasses.fields(SamplingOptions)}
-    assert not hasattr(RolloutResponse, "candidates")
+    assert not hasattr(GenerationResponse, "candidates")
     reqs = [
-        RolloutRequest(
+        GenerationRequest(
             request_id=f"g0-{i}",
             model="qwen",
             messages=[{"role": "user", "content": "hi"}],
@@ -416,7 +437,7 @@ def test_ac4_n_samples_are_separate_requests_not_nested_candidates():
         for i in range(3)
     ]
     backend = _ScriptedBackend([("s0", []), ("s1", []), ("s2", [])])
-    out = backend.rollout_batch(reqs)
+    out = backend.generate_batch(reqs)
     assert [r.sample_id for r in out] == [0, 1, 2]  # each sample is its own response
     assert all(r.group_id == "grp" for r in out)
     assert all(not hasattr(r, "candidates") for r in out)
@@ -431,10 +452,10 @@ def test_ac5_cancellation_propagates_and_is_not_swallowed():
 
     b = _backend(_client(exc=_Cancelled("request cancelled")))
     with pytest.raises(_Cancelled, match="cancelled"):
-        b.rollout(_req())
+        b.generate(_req())
 
 
-def test_ac11_two_rollouts_form_one_tool_to_final_trajectory():
+def test_ac11_two_generations_form_one_tool_to_final_trajectory():
     # #185 AC11: a fake Runtime drives the backend twice (turn 1 -> tool call, turn 2 ->
     # final) to form ONE tool->final trajectory, with no second generation loop and the
     # backend never touching an Environment.
@@ -444,7 +465,7 @@ def test_ac11_two_rollouts_form_one_tool_to_final_trajectory():
     backend = _ScriptedBackend([("", [turn1_tool]), ("The weather is sunny.", [])])
 
     class _FakeRuntime:
-        """Calls rollout(); on a tool call, appends a tool result and calls rollout() again."""
+        """Calls generate(); on a tool call, appends a tool result and calls generate() again."""
 
         def __init__(self, backend):
             self.backend = backend
@@ -455,8 +476,8 @@ def test_ac11_two_rollouts_form_one_tool_to_final_trajectory():
             turn = 0
             while True:
                 turn += 1
-                resp = self.backend.rollout(
-                    RolloutRequest(
+                resp = self.backend.generate(
+                    GenerationRequest(
                         request_id=f"turn-{turn}",
                         model="qwen",
                         messages=messages,
@@ -475,7 +496,7 @@ def test_ac11_two_rollouts_form_one_tool_to_final_trajectory():
     runtime = _FakeRuntime(backend)
     traj = runtime.run([{"role": "user", "content": "weather in SF?"}])
 
-    assert len(traj) == 2  # two Rollouts compose one Trajectory
+    assert len(traj) == 2  # two Generations compose one Trajectory
     assert traj[0].has_tool_calls and traj[0].tool_calls[0].name == "get_weather"
     assert not traj[1].has_tool_calls and traj[1].content == "The weather is sunny."
     assert backend.calls == 2  # exactly two generations, no nested/second loop

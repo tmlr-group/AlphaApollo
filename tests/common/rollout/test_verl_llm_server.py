@@ -1,4 +1,4 @@
-"""VerlLLMServerRolloutBackend: reuse verl token-in-token-out via injected client.
+"""VerlLLMServerGenerationBackend: reuse verl token-in-token-out via injected client.
 
 Fake async client shaped like verl LLMServerClient.generate + fake TokenOutput.
 No verl, no Ray, no GPU. Pins token-native trainability, provenance stamping,
@@ -13,11 +13,11 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.generation import (
+    GenerationError,
+    GenerationRequest,
     Provenance,
-    RolloutError,
-    RolloutRequest,
     SamplingOptions,
-    VerlLLMServerRolloutBackend,
+    VerlLLMServerGenerationBackend,
     require_trainable,
 )
 
@@ -47,8 +47,8 @@ class _FakeTokenizer:
         return "text:" + ",".join(str(t) for t in token_ids)
 
 
-def _backend(client: _FakeClient) -> VerlLLMServerRolloutBackend:
-    return VerlLLMServerRolloutBackend(
+def _backend(client: _FakeClient) -> VerlLLMServerGenerationBackend:
+    return VerlLLMServerGenerationBackend(
         client,
         _FakeTokenizer(),
         model_name="qwen3-0.6b",
@@ -58,7 +58,7 @@ def _backend(client: _FakeClient) -> VerlLLMServerRolloutBackend:
     )
 
 
-def _req(request_id: str = "r0", *, sample_id: int = 0, tools=None) -> RolloutRequest:
+def _req(request_id: str = "r0", *, sample_id: int = 0, tools=None) -> GenerationRequest:
     kwargs: dict[str, Any] = {
         "request_id": request_id,
         "model": "qwen3-0.6b",
@@ -69,7 +69,7 @@ def _req(request_id: str = "r0", *, sample_id: int = 0, tools=None) -> RolloutRe
     }
     if tools is not None:
         kwargs["tools"] = tools
-    return RolloutRequest(**kwargs)
+    return GenerationRequest(**kwargs)
 
 
 def test_backend_is_trainable() -> None:
@@ -79,7 +79,7 @@ def test_backend_is_trainable() -> None:
 
 def test_backend_forces_logprobs_and_stamps_provenance() -> None:
     client = _FakeClient()
-    resp = _backend(client).rollout(_req("r1"))
+    resp = _backend(client).generate(_req("r1"))
 
     assert len(client.calls) == 1
     assert client.calls[0]["prompt_ids"] == [1, 2, 3, 4]
@@ -99,7 +99,7 @@ def test_backend_forces_logprobs_and_stamps_provenance() -> None:
 def test_batch_fans_out_one_call_per_request_in_order() -> None:
     client = _FakeClient()
     reqs = [_req("a", sample_id=0), _req("b", sample_id=1), _req("c", sample_id=2)]
-    out = _backend(client).rollout_batch(reqs)
+    out = _backend(client).generate_batch(reqs)
     assert len(client.calls) == 3
     assert [r.request_id for r in out] == ["a", "b", "c"]
     assert all(r.is_trainable for r in out)
@@ -107,8 +107,8 @@ def test_batch_fans_out_one_call_per_request_in_order() -> None:
 
 def test_backend_refuses_tools() -> None:
     tools = [{"type": "function", "function": {"name": "c", "parameters": {}}}]
-    with pytest.raises(RolloutError, match="does not parse tool"):
-        _backend(_FakeClient()).rollout(_req(tools=tools))
+    with pytest.raises(GenerationError, match="does not parse tool"):
+        _backend(_FakeClient()).generate(_req(tools=tools))
 
 
 def test_span_without_logprobs_fails_loudly() -> None:
@@ -116,10 +116,10 @@ def test_span_without_logprobs_fails_loudly() -> None:
         async def generate(self, request_id, *, prompt_ids, sampling_params, **kwargs):
             return _FakeTokenOutput(token_ids=[10, 11], log_probs=None)
 
-    with pytest.raises(RolloutError, match="no log_probs"):
-        _backend(_NoLogprob()).rollout(_req())
+    with pytest.raises(GenerationError, match="no log_probs"):
+        _backend(_NoLogprob()).generate(_req())
 
 
 def test_rejects_non_client() -> None:
     with pytest.raises(TypeError, match="VerlTokenClient"):
-        VerlLLMServerRolloutBackend(object(), _FakeTokenizer(), model_name="m", tokenizer_id="t")
+        VerlLLMServerGenerationBackend(object(), _FakeTokenizer(), model_name="m", tokenizer_id="t")

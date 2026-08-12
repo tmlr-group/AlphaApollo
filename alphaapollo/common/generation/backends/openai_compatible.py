@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""OpenAI-compatible Rollout backend (Issue #185).
+"""OpenAI-compatible generation backend (Issue #185).
 
 Speaks ``chat.completions`` over HTTP. Two modes:
 
@@ -40,11 +40,11 @@ from typing import Any
 from alphaapollo.common.generation.base import (
     POLICY_SOURCE_REMOTE_ENGINE,
     BackendCapabilities,
+    GenerationBackend,
+    GenerationError,
+    GenerationRequest,
+    GenerationResponse,
     Provenance,
-    RolloutBackend,
-    RolloutError,
-    RolloutRequest,
-    RolloutResponse,
     ToolCall,
 )
 
@@ -66,7 +66,7 @@ _TOKEN_NATIVE_CAPABILITIES = BackendCapabilities(
 )
 
 
-class OpenAICompatibleRolloutBackend(RolloutBackend):
+class OpenAICompatibleGenerationBackend(GenerationBackend):
     """One generation per request over an OpenAI-compatible endpoint."""
 
     def __init__(
@@ -97,7 +97,8 @@ class OpenAICompatibleRolloutBackend(RolloutBackend):
                 from openai import OpenAI
             except ImportError as exc:  # pragma: no cover - install concern
                 raise ImportError(
-                    "openai package required for OpenAICompatibleRolloutBackend: pip install openai"
+                    "openai package required for OpenAICompatibleGenerationBackend: "
+                    "pip install openai"
                 ) from exc
             client_factory = OpenAI
         self._client = client_factory(
@@ -114,16 +115,16 @@ class OpenAICompatibleRolloutBackend(RolloutBackend):
     def capabilities(self) -> BackendCapabilities:
         return _TOKEN_NATIVE_CAPABILITIES if self._return_token_ids else _TEXT_CAPABILITIES
 
-    def _rollout_batch(self, requests: Sequence[RolloutRequest]) -> list[RolloutResponse]:
+    def _generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
         # One generation per request keeps identity and provenance unambiguous.
         # Sequential HTTP is correct; a thread pool is an optional future speedup.
         return [self._one(request) for request in requests]
 
-    def _one(self, request: RolloutRequest) -> RolloutResponse:
+    def _one(self, request: GenerationRequest) -> GenerationResponse:
         conflicts = _STANDARD_REQUEST_KEYS.intersection(request.provider_options)
         if conflicts:
             names = ", ".join(sorted(conflicts))
-            raise RolloutError(f"provider_options cannot override standard keys: {names}")
+            raise GenerationError(f"provider_options cannot override standard keys: {names}")
 
         kwargs: dict[str, Any] = {
             "model": request.model,
@@ -148,11 +149,11 @@ class OpenAICompatibleRolloutBackend(RolloutBackend):
         raw = self._client.chat.completions.create(**kwargs)
         choices = getattr(raw, "choices", None)
         if not choices:
-            raise RolloutError(f"request {request.request_id!r}: response contained no choices")
+            raise GenerationError(f"request {request.request_id!r}: response contained no choices")
         if len(choices) != 1:
             # One request is one generation; >1 choice means the provider ignored
             # that. Fail loudly rather than silently drop paid samples.
-            raise RolloutError(
+            raise GenerationError(
                 f"request {request.request_id!r}: expected 1 choice, got {len(choices)}"
             )
         choice = choices[0]
@@ -167,7 +168,7 @@ class OpenAICompatibleRolloutBackend(RolloutBackend):
         if content is None and (reasoning_content is not None or tool_calls):
             content = ""
         if not isinstance(content, str):
-            raise RolloutError(f"request {request.request_id!r}: choice carried no text content")
+            raise GenerationError(f"request {request.request_id!r}: choice carried no text content")
         finish_reason = getattr(choice, "finish_reason", None)
 
         prompt_ids: tuple[int, ...] | None = None
@@ -188,7 +189,7 @@ class OpenAICompatibleRolloutBackend(RolloutBackend):
                 actor=self._actor,
             )
 
-        return RolloutResponse(
+        return GenerationResponse(
             request_id=request.request_id,
             group_id=request.group_id,
             sample_id=request.sample_id,
@@ -214,7 +215,7 @@ def _tool_calls_of(message: Any, request_id: str) -> tuple[ToolCall, ...]:
     if raw_calls is None:
         return ()
     if isinstance(raw_calls, (str, bytes)) or not isinstance(raw_calls, Sequence):
-        raise RolloutError(f"request {request_id!r}: malformed tool_calls field")
+        raise GenerationError(f"request {request_id!r}: malformed tool_calls field")
     calls: list[ToolCall] = []
     for call in raw_calls:
         function = getattr(call, "function", None)
@@ -222,7 +223,7 @@ def _tool_calls_of(message: Any, request_id: str) -> tuple[ToolCall, ...]:
         arguments = getattr(function, "arguments", None)
         call_id = getattr(call, "id", None)
         if not isinstance(call_id, str) or not isinstance(name, str):
-            raise RolloutError(f"request {request_id!r}: tool call missing id or name")
+            raise GenerationError(f"request {request_id!r}: tool call missing id or name")
         calls.append(
             ToolCall(
                 id=call_id,
@@ -239,7 +240,7 @@ def _tool_args(arguments: Any, request_id: str) -> str:
     # standards-conforming call (arguments is always a string, "{}" for no args)
     # is the only accepted shape; anything else fails loudly rather than get rewritten.
     if not isinstance(arguments, str):
-        raise RolloutError(
+        raise GenerationError(
             f"request {request_id!r}: tool call arguments are {type(arguments).__name__}, not the "
             "raw provider JSON string; refusing to rewrite malformed transport data"
         )
@@ -250,7 +251,7 @@ def _int_tuple(ids: Any, request_id: str) -> tuple[int, ...]:
     out: list[int] = []
     for i in ids:
         if isinstance(i, bool) or not isinstance(i, int):
-            raise RolloutError(
+            raise GenerationError(
                 f"request {request_id!r}: token id {i!r} is not an integer; refusing to coerce "
                 "(a re-tokenized/float id must not pass as an engine fact)"
             )
@@ -263,7 +264,7 @@ def _prompt_token_ids_of(raw: Any, request_id: str) -> tuple[int, ...]:
     if ids is None and hasattr(raw, "model_extra"):
         ids = (raw.model_extra or {}).get("prompt_token_ids")
     if ids is None or isinstance(ids, (str, bytes)) or not isinstance(ids, Sequence):
-        raise RolloutError(
+        raise GenerationError(
             f"request {request_id!r}: return_token_ids requested but no prompt_token_ids returned"
         )
     return _int_tuple(ids, request_id)
@@ -279,7 +280,7 @@ def _choice_token_ids(choice: Any, request_id: str) -> tuple[int, ...]:
         if isinstance(provider_fields, Mapping):
             ids = provider_fields.get("token_ids")
     if ids is None or isinstance(ids, (str, bytes)) or not isinstance(ids, Sequence):
-        raise RolloutError(
+        raise GenerationError(
             f"request {request_id!r}: return_token_ids requested but the endpoint returned no "
             "integer token ids (not a vLLM server with the extension)"
         )
@@ -292,7 +293,7 @@ def _choice_logprobs(choice: Any, request_id: str) -> tuple[float, ...]:
     if content is None and isinstance(logprobs, Mapping):
         content = logprobs.get("content")
     if not isinstance(content, Sequence) or isinstance(content, (str, bytes)):
-        raise RolloutError(
+        raise GenerationError(
             f"request {request_id!r}: return_token_ids requested but no per-token logprobs returned"
         )
     values: list[float] = []
@@ -301,16 +302,16 @@ def _choice_logprobs(choice: Any, request_id: str) -> tuple[float, ...]:
         if value is None and isinstance(token, Mapping):
             value = token.get("logprob")
         if value is None:
-            raise RolloutError(f"request {request_id!r}: a logprob entry was empty")
+            raise GenerationError(f"request {request_id!r}: a logprob entry was empty")
         # A logprob is an engine fact: reject bool/non-numeric/non-finite rather
         # than coerce (float(True)==1.0 would fabricate a trainable signal).
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise RolloutError(
+            raise GenerationError(
                 f"request {request_id!r}: logprob {value!r} is not a real number; won't coerce"
             )
         as_float = float(value)
         if not math.isfinite(as_float):
-            raise RolloutError(f"request {request_id!r}: logprob {value!r} is not finite")
+            raise GenerationError(f"request {request_id!r}: logprob {value!r} is not finite")
         values.append(as_float)
     return tuple(values)
 
@@ -328,4 +329,4 @@ def _object_mapping(value: Any) -> Mapping[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
-__all__ = ["OpenAICompatibleRolloutBackend"]
+__all__ = ["OpenAICompatibleGenerationBackend"]

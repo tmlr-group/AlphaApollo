@@ -1,8 +1,8 @@
-"""Bridge from common.generation.RolloutResponse to verl rollout rows.
+"""Bridge from common.generation.GenerationResponse to verl rollout rows.
 
-Pins that the NEW Rollout contract feeds the DataProto builder (single-turn),
+Pins that the NEW Generation contract feeds the DataProto builder (single-turn),
 and that a multi-turn trajectory (assistant/tool/assistant) assembles the verl
-response_mask (1 for LLM tokens, 0 for tool tokens) -- the #185 "two rollouts
+response_mask (1 for LLM tokens, 0 for tool tokens) -- the #185 "two generations
 form one trajectory" shape at the tensor-assembly layer. Pure lists, no torch.
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.common.generation import Provenance, RolloutResponse
+from alphaapollo.common.generation import GenerationResponse, Provenance
 from alphaapollo.learning.adapters import (
     RolloutTensorError,
     TurnSegment,
@@ -19,8 +19,8 @@ from alphaapollo.learning.adapters import (
 )
 
 
-def _trainable_response() -> RolloutResponse:
-    return RolloutResponse(
+def _trainable_response() -> GenerationResponse:
+    return GenerationResponse(
         request_id="r0",
         content="hi",
         prompt_token_ids=[1, 2, 3],
@@ -42,7 +42,7 @@ def test_single_turn_rollout_response_row() -> None:
 
 
 def test_text_only_rollout_response_is_rejected() -> None:
-    text_only = RolloutResponse(request_id="r0", content="hi")
+    text_only = GenerationResponse(request_id="r0", content="hi")
     with pytest.raises(RolloutTensorError, match="not trainable"):
         rollout_response_row(text_only, prompt_length=4, response_length=3, pad_token_id=0)
 
