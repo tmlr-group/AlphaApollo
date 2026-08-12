@@ -12,7 +12,7 @@ import math
 
 import pytest
 
-from alphaapollo.common.rollout import (
+from alphaapollo.common.generation import (
     BackendCapabilities,
     CapabilityError,
     Provenance,

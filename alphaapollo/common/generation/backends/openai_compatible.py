@@ -37,7 +37,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from alphaapollo.common.rollout.base import (
+from alphaapollo.common.generation.base import (
     POLICY_SOURCE_REMOTE_ENGINE,
     BackendCapabilities,
     Provenance,

@@ -15,7 +15,7 @@
 """Assemble a Common ``RolloutResponse`` into verl-compatible rollout tensors.
 
 This is the learning-side bridge that proves the point of the whole Rollout
-seam: a neutral, framework-free :class:`~alphaapollo.common.rollout.RolloutResponse`
+seam: a neutral, framework-free :class:`~alphaapollo.common.generation.RolloutResponse`
 carries exactly what verl needs to build the same padded ``DataProto`` its own
 trainer would.
 
@@ -51,7 +51,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from alphaapollo.common.rollout import RolloutResponse
+from alphaapollo.common.generation import RolloutResponse
 
 # The verl DataProto field names this builder emits, in a stable order.
 ROLLOUT_TENSOR_FIELDS = (
@@ -174,7 +174,7 @@ def rollout_response_row(
     pad_token_id: int,
     reward_score: float | None = None,
 ) -> dict[str, list[float]]:
-    """Build one rollout row from a single-turn ``common.rollout.RolloutResponse``.
+    """Build one rollout row from a single-turn ``common.generation.RolloutResponse``.
 
     This is the connecting seam: a token-native Rollout response carries exactly
     what verl's DataProto needs. A single generation is one turn with an all-ones

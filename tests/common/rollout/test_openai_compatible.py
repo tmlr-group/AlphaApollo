@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.common.rollout import (
+from alphaapollo.common.generation import (
     OpenAICompatibleRolloutBackend,
     Provenance,
     RolloutError,

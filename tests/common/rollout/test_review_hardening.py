@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.common.rollout import (
+from alphaapollo.common.generation import (
     BackendCapabilities,
     Provenance,
     RolloutBackend,
@@ -28,7 +28,7 @@ from alphaapollo.common.rollout import (
     fingerprint,
     verify_batch_identity,
 )
-from alphaapollo.common.rollout.backends.openai_compatible import OpenAICompatibleRolloutBackend
+from alphaapollo.common.generation.backends.openai_compatible import OpenAICompatibleRolloutBackend
 
 
 def _req(rid="r0", *, gid="g", sid=0):
@@ -438,7 +438,7 @@ def test_ac11_two_rollouts_form_one_tool_to_final_trajectory():
     # #185 AC11: a fake Runtime drives the backend twice (turn 1 -> tool call, turn 2 ->
     # final) to form ONE tool->final trajectory, with no second generation loop and the
     # backend never touching an Environment.
-    from alphaapollo.common.rollout import ToolCall
+    from alphaapollo.common.generation import ToolCall
 
     turn1_tool = ToolCall(id="c1", name="get_weather", arguments='{"city":"SF"}')
     backend = _ScriptedBackend([("", [turn1_tool]), ("The weather is sunny.", [])])

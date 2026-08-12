@@ -41,7 +41,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
-from alphaapollo.common.rollout.base import (
+from alphaapollo.common.generation.base import (
     POLICY_SOURCE_REMOTE_ENGINE,
     BackendCapabilities,
     Provenance,

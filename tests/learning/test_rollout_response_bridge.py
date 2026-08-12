@@ -1,4 +1,4 @@
-"""Bridge from common.rollout.RolloutResponse to verl rollout rows.
+"""Bridge from common.generation.RolloutResponse to verl rollout rows.
 
 Pins that the NEW Rollout contract feeds the DataProto builder (single-turn),
 and that a multi-turn trajectory (assistant/tool/assistant) assembles the verl
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.common.rollout import Provenance, RolloutResponse
+from alphaapollo.common.generation import Provenance, RolloutResponse
 from alphaapollo.learning.adapters import (
     RolloutTensorError,
     TurnSegment,
