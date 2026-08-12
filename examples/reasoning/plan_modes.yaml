@@ -2,13 +2,13 @@
 #
 # Offline (no server, deterministic fake backends), one problem:
 #
-#   PYTHONPATH=. python scripts/run_vanilla_workflow.py \
+#   PYTHONPATH=. python -m alphaapollo.reasoning.eval.main \
 #       --config examples/reasoning/plan_modes.yaml
 #
 # Against a real OpenAI-compatible endpoint — credentials stay OUT of this file:
 #
 #   set -a; source /path/to/.env; set +a
-#   PYTHONPATH=. python scripts/run_vanilla_workflow.py \
+#   PYTHONPATH=. python -m alphaapollo.reasoning.eval.main \
 #       --config examples/reasoning/plan_modes.yaml \
 #       --set workflow.ensemble.combine=vote \
 #       --set solver.backend=openai_compatible   --set solver.model=deepseek-chat \

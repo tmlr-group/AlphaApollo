@@ -4,7 +4,8 @@
 # Offline default uses the deterministic `fake` backends so the wiring runs with
 # no server. For a real run, point the backends at a local vLLM endpoint, e.g.:
 #
-#   python scripts/run_vanilla_workflow.py --config examples/reasoning/vanilla_aime.yaml \
+#   python -m alphaapollo.reasoning.eval.main \
+#       --config examples/reasoning/vanilla_aime.yaml \
 #       --set solver.backend=openai_compatible \
 #       --set solver.base_url=http://127.0.0.1:18901/v1 --set solver.model=qwen3.5-27b \
 #       --set verifier.backend=openai_compatible \

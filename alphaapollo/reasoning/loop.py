@@ -57,11 +57,11 @@ class LoopResult:
 
 
 class SingleBranchLoop:
-    """The first (and, this phase, only) ``ReasoningWorkflow`` implementation.
+    """Legacy single-branch evaluation and certification loop.
 
-    A single-branch propose -> verify -> revise loop. Other workflow forms
-    (best-of-N, multi-branch fork/prune) implement the same ``run`` seam later and
-    are deferred while Branch = 1; see ``reasoning/workflow.py``.
+    Generic orchestration now lives in :mod:`alphaapollo.workflows`.  This loop
+    remains available while evaluation sessions and deterministic-certification
+    consumers are migrated without losing their persisted evidence semantics.
     """
 
     def __init__(

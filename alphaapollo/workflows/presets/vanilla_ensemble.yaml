@@ -1,0 +1,128 @@
+version: 1
+name: vanilla_ensemble
+
+# Each replica executes this same topology independently. The reducer selects
+# the earliest candidate among tied majority answers, so selection is stable.
+ensemble:
+  replicas: 5
+  strategy: majority_vote
+
+roles:
+  - id: problem_analyst
+    target: solver
+    model: default
+    tools: []
+    system_prompt: >-
+      Analyze the public problem carefully. Identify the goal, constraints, and
+      useful structure. Do not invent an official answer or refer to hidden data.
+
+  - id: proposer
+    target: solver
+    model: default
+    tools: []
+    system_prompt: >-
+      Produce a rigorous candidate solution using only the public problem and
+      the supplied analysis. Explain the reasoning and state a final answer.
+
+  - id: verifier
+    target: verifier
+    verifier_type: agent
+    model: default
+    tools: []
+    system_prompt: >-
+      Independently check the candidate against the public problem. Return only
+      one JSON object with keys verdict, feedback, and optional details. verdict
+      must be pass, fail, or inconclusive. Never use or request a gold answer.
+    input_template: |-
+      Request: {request_id}
+      Public problem:
+      {problem}
+
+      Candidate to verify:
+      {candidate}
+    output_format: json
+
+  - id: reviser
+    target: solver
+    model: default
+    tools: []
+    system_prompt: >-
+      Revise a candidate solution in response to verifier feedback. Use only the
+      public problem, candidate, and feedback; return a complete improved solution.
+
+  - id: finalizer
+    target: solver
+    model: default
+    tools: []
+    system_prompt: >-
+      Return the final self-contained solution to the public problem. Preserve
+      valid reasoning, address the verifier feedback, and clearly state the answer.
+
+steps:
+  - id: problem
+    kind: agent
+    role: problem_analyst
+    input_template: |-
+      Public problem:
+      {problem}
+
+  - id: propose
+    kind: agent
+    role: proposer
+    input_template: |-
+      Public problem:
+      {problem}
+
+      Problem analysis:
+      {candidate}
+
+  - id: verify
+    kind: verifier
+    role: verifier
+
+  - id: revise
+    kind: agent
+    role: reviser
+    input_template: |-
+      Public problem:
+      {problem}
+
+      Current candidate:
+      {candidate}
+
+      Verifier feedback:
+      {feedback}
+
+  - id: final
+    kind: agent
+    role: finalizer
+    output: true
+    input_template: |-
+      Public problem:
+      {problem}
+
+      Best current candidate:
+      {candidate}
+
+      Latest verifier feedback (if any):
+      {feedback}
+
+entry_step: problem
+
+transitions:
+  - source: problem
+    target: propose
+  - source: propose
+    target: verify
+  - source: verify
+    target: final
+    condition: passed
+  - source: verify
+    target: revise
+    condition: not_passed
+    max_iterations: 2
+  - source: verify
+    target: final
+    condition: not_passed
+  - source: revise
+    target: verify

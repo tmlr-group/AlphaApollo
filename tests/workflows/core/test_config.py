@@ -1,0 +1,310 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from alphaapollo.workflows.config import (
+    ConfigError,
+    RunConfig,
+    load_workflow_config,
+    parse_run_config,
+    parse_workflow_config,
+)
+from alphaapollo.workflows.workflow import Workflow
+
+REPOSITORY_ROOT = Path(__file__).parents[3]
+PRESETS = REPOSITORY_ROOT / "alphaapollo" / "workflows" / "presets"
+
+
+def _linear_config() -> dict[str, object]:
+    return {
+        "version": 1,
+        "name": "linear",
+        "roles": [
+            {
+                "id": "solver",
+                "target": "primary",
+                "system_prompt": "Solve the public problem.",
+            }
+        ],
+        "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
+        "entry_step": "solve",
+        "transitions": [],
+    }
+
+
+def _verifier_route_config(
+    transitions: list[dict[str, object]],
+) -> dict[str, object]:
+    return {
+        "version": 1,
+        "name": "verifier_routes",
+        "roles": [
+            {
+                "id": "judge",
+                "target": "judge",
+                "system_prompt": "judge",
+                "input_template": "{candidate}",
+                "output_format": "json",
+            },
+            {"id": "solver", "target": "runtime", "system_prompt": "finish"},
+        ],
+        "steps": [
+            {"id": "judge", "kind": "verifier", "role": "judge"},
+            {"id": "out", "kind": "agent", "role": "solver", "output": True},
+        ],
+        "entry_step": "judge",
+        "transitions": transitions,
+    }
+
+
+@pytest.mark.parametrize("name", ["vanilla_reasoning.yaml", "vanilla_ensemble.yaml"])
+def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
+    config = load_workflow_config(PRESETS / name)
+
+    assert config.version == 1
+    assert config.steps[-1].id == "final"
+    assert config.steps[-1].output is True
+    text = (PRESETS / name).read_text(encoding="utf-8")
+    for forbidden in ("dataset:", "runtimes:", "environment:", "output_dir:"):
+        assert forbidden not in text
+
+
+def test_config_is_strict_and_rejects_unknown_keys() -> None:
+    raw = _linear_config()
+    raw["python"] = "do_not_execute"
+
+    with pytest.raises(ConfigError, match="unknown workflow config keys"):
+        parse_workflow_config(raw)
+
+
+def test_config_rejects_dynamic_template_fields() -> None:
+    raw = _linear_config()
+    raw["steps"][0]["input_template"] = "{problem.__class__}"  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match="unsupported placeholder"):
+        parse_workflow_config(raw)
+
+
+@pytest.mark.parametrize("candidate_from", ["consume", "future"])
+def test_config_rejects_candidate_not_available_on_first_step_arrival(
+    candidate_from: str,
+) -> None:
+    raw = {
+        "version": 1,
+        "name": "candidate_order",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+        ],
+        "steps": [
+            {"id": "start", "kind": "agent", "role": "solver"},
+            {
+                "id": "consume",
+                "kind": "agent",
+                "role": "solver",
+                "candidate_from": candidate_from,
+            },
+            {"id": "future", "kind": "agent", "role": "solver", "output": True},
+        ],
+        "entry_step": "start",
+        "transitions": [
+            {"source": "start", "target": "consume"},
+            {"source": "consume", "target": "future"},
+        ],
+    }
+
+    with pytest.raises(ConfigError, match="guaranteed to run before"):
+        parse_workflow_config(raw)
+
+
+def test_config_rejects_branch_local_candidate_after_merge() -> None:
+    raw = {
+        "version": 1,
+        "name": "candidate_merge",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+            {
+                "id": "judge",
+                "target": "judge",
+                "system_prompt": "judge",
+                "input_template": "{candidate}",
+                "output_format": "json",
+            },
+        ],
+        "steps": [
+            {"id": "start", "kind": "agent", "role": "solver"},
+            {"id": "branch", "kind": "verifier", "role": "judge"},
+            {"id": "candidate", "kind": "agent", "role": "solver"},
+            {
+                "id": "merge",
+                "kind": "agent",
+                "role": "solver",
+                "candidate_from": "candidate",
+                "output": True,
+            },
+        ],
+        "entry_step": "start",
+        "transitions": [
+            {"source": "start", "target": "branch"},
+            {"source": "branch", "target": "candidate", "condition": "passed"},
+            {"source": "branch", "target": "merge", "condition": "not_passed"},
+            {"source": "candidate", "target": "merge"},
+        ],
+    }
+
+    with pytest.raises(ConfigError, match="guaranteed to run before"):
+        parse_workflow_config(raw)
+
+
+@pytest.mark.parametrize("condition", ["failed", "inconclusive"])
+def test_config_rejects_routes_shadowed_by_unbounded_not_passed(condition: str) -> None:
+    raw = _verifier_route_config(
+        [
+            {"source": "judge", "target": "out", "condition": "not_passed"},
+            {"source": "judge", "target": "out", "condition": condition},
+            {"source": "judge", "target": "out", "condition": "passed"},
+        ]
+    )
+
+    with pytest.raises(ConfigError, match="shadowed by earlier unbounded routes"):
+        parse_workflow_config(raw)
+
+
+def test_finite_route_does_not_permanently_shadow_fallbacks() -> None:
+    raw = _verifier_route_config(
+        [
+            {
+                "source": "judge",
+                "target": "out",
+                "condition": "not_passed",
+                "max_iterations": 1,
+            },
+            {"source": "judge", "target": "out", "condition": "failed"},
+            {"source": "judge", "target": "out", "condition": "inconclusive"},
+            {"source": "judge", "target": "out", "condition": "passed"},
+        ]
+    )
+
+    config = parse_workflow_config(raw)
+
+    assert [transition.condition for transition in config.transitions] == [
+        "not_passed",
+        "failed",
+        "inconclusive",
+        "passed",
+    ]
+
+
+def test_config_rejects_unbounded_cycle() -> None:
+    raw = {
+        "version": 1,
+        "name": "cycle",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+            {"id": "judge", "target": "judge", "system_prompt": "judge"},
+        ],
+        "steps": [
+            {"id": "a", "kind": "agent", "role": "solver"},
+            {"id": "b", "kind": "verifier", "role": "judge"},
+            {"id": "out", "kind": "agent", "role": "solver", "output": True},
+        ],
+        "entry_step": "a",
+        "transitions": [
+            {"source": "a", "target": "b"},
+            {"source": "b", "target": "out", "condition": "passed"},
+            {"source": "b", "target": "a", "condition": "not_passed"},
+        ],
+    }
+
+    with pytest.raises(ConfigError, match="cycle without an explicit"):
+        parse_workflow_config(raw)
+
+
+def test_config_requires_one_reachable_terminal_output() -> None:
+    raw = _linear_config()
+    raw["steps"][0]["output"] = False  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match="exactly one output"):
+        parse_workflow_config(raw)
+
+
+def test_workflow_plan_is_immutable_and_indexed() -> None:
+    config = parse_workflow_config(_linear_config())
+    workflow = Workflow.from_config(config)
+
+    assert workflow.get_step("solve") is config.steps[0]
+    assert workflow.output_step_id == "solve"
+    with pytest.raises((AttributeError, TypeError)):
+        workflow._steps["other"] = config.steps[0]  # type: ignore[index]
+
+
+def test_run_config_resolves_paths_and_validates_targets(tmp_path: Path) -> None:
+    preset = tmp_path / "preset.yaml"
+    preset.write_text(
+        """\
+version: 1
+name: run_target
+roles:
+  - id: solver
+    target: primary
+    system_prompt: Solve.
+steps:
+  - id: solve
+    kind: agent
+    role: solver
+    output: true
+entry_step: solve
+transitions: []
+""",
+        encoding="utf-8",
+    )
+    raw = {
+        "version": 1,
+        "workflow": "preset.yaml",
+        "dataset": {
+            "path": "data/tasks.jsonl",
+            "format": "jsonl",
+            "input_key": "question",
+            "id_key": "task_id",
+            "metadata_keys": ["source", "difficulty"],
+        },
+        "runtimes": {"primary": {"type": "fake", "options": {"seed": 7}}},
+        "verifiers": {},
+        "environment": {"type": "default", "options": {"max_steps": 4}},
+        "output": {"directory": "runs/test", "format": "jsonl"},
+    }
+
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert isinstance(config, RunConfig)
+    assert config.workflow.name == "run_target"
+    assert config.dataset.path == (tmp_path / "data" / "tasks.jsonl").resolve()
+    assert config.dataset.metadata_keys == ("source", "difficulty")
+    assert config.output.directory == (tmp_path / "runs" / "test").resolve()
+    assert config.runtimes["primary"].options["seed"] == 7
+    with pytest.raises(TypeError):
+        config.runtimes["primary"].options["seed"] = 9  # type: ignore[index]
+
+
+def test_run_config_does_not_accept_resource_fields_in_topology() -> None:
+    raw = _linear_config()
+    raw["dataset"] = {"path": "answers.jsonl"}
+
+    with pytest.raises(ConfigError, match="unknown workflow config keys"):
+        parse_workflow_config(raw)
+
+
+def test_run_config_rejects_missing_role_target(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+    }
+
+    with pytest.raises(ConfigError, match="unknown runtime 'primary'"):
+        parse_run_config(raw, base_dir=tmp_path)

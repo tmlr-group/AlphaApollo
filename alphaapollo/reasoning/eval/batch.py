@@ -116,7 +116,7 @@ RESULT_SCHEMA_VERSION = 1
 
 
 # The single seam for wiring a plan mode into the batch matrix: one entry here makes
-# a mode runnable through run_batch AND through scripts/run_vanilla_workflow.py (the
+# a mode runnable through run_batch AND through alphaapollo.reasoning.eval.main (the
 # CLI derives its accepted set from supported_plan_modes(), so it needs no list of
 # its own). A mode that parses in the config but has no entry here is refused loudly
 # rather than silently degrading to a vanilla experiment under a non-vanilla label.

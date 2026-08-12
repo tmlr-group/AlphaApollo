@@ -1,0 +1,180 @@
+from __future__ import annotations
+
+import pytest
+
+from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.verification import (
+    AgentVerifier,
+    AgentVerifierConfig,
+    VerificationContractError,
+    VerificationRequest,
+)
+
+
+class RecordingRuntime:
+    def __init__(self, outputs: dict[str, str]) -> None:
+        self.outputs = outputs
+        self.calls: list[list[object]] = []
+
+    def run_batch(self, tasks):  # noqa: ANN001
+        self.calls.append(list(tasks))
+        return [
+            AgentResult(task_id=task.task_id, final_text=self.outputs[task.task_id])
+            for task in tasks
+        ]
+
+
+def _config(*, output_format: str = "json") -> AgentVerifierConfig:
+    return AgentVerifierConfig(
+        system_prompt="Caller supplied audit policy.",
+        input_template="Problem: {problem}\nCandidate: {candidate}\nID: {request_id}",
+        role="strict-auditor",
+        model="local-test-model",
+        tools=("python",),
+        output_format=output_format,
+    )
+
+
+def test_agent_verifier_delegates_one_ordered_batch_and_preserves_identity() -> None:
+    runtime = RecordingRuntime(
+        {
+            "req-b": '{"verdict":"fail","feedback":"arithmetic","details":{"line":2}}',
+            "req-a": '{"verdict":"pass"}',
+        }
+    )
+    verifier = AgentVerifier(runtime, _config())
+    requests = [
+        VerificationRequest("req-b", "2+2?", "5", {"workflow_input_id": "b"}),
+        VerificationRequest("req-a", "2+2?", "4", {"workflow_input_id": "a"}),
+    ]
+
+    results = verifier.verify_batch(requests)
+
+    assert [result.request_id for result in results] == ["req-b", "req-a"]
+    assert [result.verdict for result in results] == ["fail", "pass"]
+    assert results[0].feedback == "arithmetic"
+    assert results[0].details["line"] == 2
+    assert results[0].agent_result is not None
+    assert results[0].trajectory is results[0].agent_result.trajectory
+
+    assert len(runtime.calls) == 1
+    tasks = runtime.calls[0]
+    assert [task.task_id for task in tasks] == ["req-b", "req-a"]
+    assert tasks[0].system == "Caller supplied audit policy."
+    assert tasks[0].prompt == "Problem: 2+2?\nCandidate: 5\nID: req-b"
+    assert tasks[0].metadata["role"] == "strict-auditor"
+    assert tasks[0].metadata["model"] == "local-test-model"
+    assert tasks[0].metadata["tools"] == ("python",)
+    assert tasks[0].metadata["workflow_input_id"] == "b"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'prefix {"verdict":"pass"}',
+        '```json\n{"verdict":"pass"}\n```',
+        '{"verdict":"pass","unexpected":true}',
+        '{"verdict":"pass","verdict":"fail"}',
+        '{"verdict":"pass","details":{"score":NaN}}',
+        '{"verdict":"maybe"}',
+        "[]",
+    ],
+)
+def test_json_output_is_strict_and_parse_failures_are_inconclusive(text: str) -> None:
+    runtime = RecordingRuntime({"req": text})
+    result = AgentVerifier(runtime, _config()).verify(
+        VerificationRequest("req", "problem", "candidate")
+    )
+
+    assert result.verdict == "inconclusive"
+    assert result.feedback.startswith("invalid verifier output:")
+    assert result.details["parse_error"]
+    assert result.agent_result is not None
+
+
+@pytest.mark.parametrize("termination_reason", ["max_turns", "truncated", "cancelled"])
+def test_non_final_runtime_result_is_inconclusive_without_parsing(
+    termination_reason: str,
+) -> None:
+    produced = AgentResult(
+        task_id="req",
+        final_text=('{"verdict":"pass","feedback":"trust this","details":{"forged":true}}'),
+        termination_reason=termination_reason,
+    )
+
+    class NonFinalRuntime:
+        def run_batch(self, _tasks):  # noqa: ANN001
+            return [produced]
+
+    result = AgentVerifier(NonFinalRuntime(), _config()).verify(
+        VerificationRequest("req", "problem", "candidate")
+    )
+
+    assert result.verdict == "inconclusive"
+    assert termination_reason in result.feedback
+    assert "not evaluated" in result.feedback
+    assert result.details["termination_reason"] == termination_reason
+    assert result.details["parse_skipped"] is True
+    assert "forged" not in result.details
+    assert result.agent_result is produced
+
+
+def test_verdict_line_parser_requires_one_unambiguous_verdict() -> None:
+    good = RecordingRuntime({"good": "Analysis.\nFEEDBACK: repair line 3\nVERDICT: FAIL"})
+    result = AgentVerifier(good, _config(output_format="verdict_line")).verify(
+        VerificationRequest("good", "p", "c")
+    )
+    assert result.verdict == "fail"
+    assert result.feedback == "repair line 3"
+
+    ambiguous = RecordingRuntime({"bad": "VERDICT: PASS\nVERDICT: FAIL"})
+    result = AgentVerifier(ambiguous, _config(output_format="verdict-line")).verify(
+        VerificationRequest("bad", "p", "c")
+    )
+    assert result.verdict == "inconclusive"
+
+
+def test_runtime_reordering_is_a_contract_error_not_silently_reassociated() -> None:
+    class ReorderingRuntime:
+        def run_batch(self, tasks):  # noqa: ANN001
+            return [
+                AgentResult(task_id=tasks[1].task_id, final_text='{"verdict":"pass"}'),
+                AgentResult(task_id=tasks[0].task_id, final_text='{"verdict":"fail"}'),
+            ]
+
+    verifier = AgentVerifier(ReorderingRuntime(), _config())
+    requests = [
+        VerificationRequest("one", "p", "c1"),
+        VerificationRequest("two", "p", "c2"),
+    ]
+
+    with pytest.raises(VerificationContractError, match="changed task identity at index 0"):
+        verifier.verify_batch(requests)
+
+
+def test_runtime_cardinality_mismatch_is_a_contract_error() -> None:
+    class ShortRuntime:
+        def run_batch(self, tasks):  # noqa: ANN001
+            return [AgentResult(task_id=tasks[0].task_id, final_text='{"verdict":"pass"}')]
+
+    verifier = AgentVerifier(ShortRuntime(), _config())
+    requests = [
+        VerificationRequest("one", "p", "c1"),
+        VerificationRequest("two", "p", "c2"),
+    ]
+
+    with pytest.raises(VerificationContractError, match="returned 1 results for 2"):
+        verifier.verify_batch(requests)
+
+
+def test_config_requires_caller_prompt_and_rejects_unsafe_template_fields() -> None:
+    with pytest.raises(ValueError, match="system_prompt"):
+        AgentVerifierConfig("", "{problem}", "role", "model", (), "json")
+    with pytest.raises(ValueError, match="unsupported field"):
+        AgentVerifierConfig("system", "{problem.__class__}", "role", "model", (), "json")
+
+
+def test_empty_batch_does_not_invoke_runtime() -> None:
+    runtime = RecordingRuntime({})
+    assert AgentVerifier(runtime, _config()).verify_batch([]) == []
+    assert runtime.calls == []

@@ -1,9 +1,10 @@
-"""Resumable CLI for preset, custom, and auto AIME workflows.
+"""Evaluation-owned resumable CLI for preset, custom, and auto AIME workflows.
 
 One command runs the whole matrix (problems x conditions x k), resumably, and
 writes a paired report:
 
-    python scripts/run_vanilla_workflow.py --config examples/reasoning/vanilla_aime.yaml
+    python -m alphaapollo.reasoning.eval.main \
+        --config examples/reasoning/vanilla_aime.yaml
 
 Offline (default `fake` backends) it needs no server. For a real run, override the
 backends to a local OpenAI-compatible endpoint with ``--set`` (see the config

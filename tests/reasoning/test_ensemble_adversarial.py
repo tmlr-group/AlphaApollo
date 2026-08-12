@@ -38,7 +38,6 @@ two singleton classes, and either could out-poll a real answer on the tie-break.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from collections.abc import Callable
 from dataclasses import replace
@@ -914,11 +913,7 @@ def test_spelling_out_workflow_defaults_changes_nothing(tmp_path: Path) -> None:
 def test_batch_cli_executes_ensemble_and_labels_it(tmp_path: Path, capsys: Any) -> None:
     """The unified batch CLI executes an ensemble as one correctly labelled cell."""
 
-    cli_path = Path(__file__).resolve().parents[2] / "scripts" / "run_vanilla_workflow.py"
-    spec = importlib.util.spec_from_file_location("_run_vanilla_workflow_cli", cli_path)
-    assert spec is not None and spec.loader is not None
-    cli = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cli)
+    from alphaapollo.reasoning.eval.main import main as run_evaluation_cli
 
     config_path = tmp_path / "config.json"
     workdir = tmp_path / "workdir"
@@ -937,7 +932,7 @@ def test_batch_cli_executes_ensemble_and_labels_it(tmp_path: Path, capsys: Any) 
         encoding="utf-8",
     )
 
-    code = cli.main(["--config", str(config_path), "--workdir", str(workdir)])
+    code = run_evaluation_cli(["--config", str(config_path), "--workdir", str(workdir)])
     assert code == 0
     captured = capsys.readouterr()
     assert "runs by mode: ensemble=1" in captured.out

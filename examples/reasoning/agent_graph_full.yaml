@@ -193,7 +193,7 @@ tools:
                             # `no_tool` a node granted python_code still gets
                             # nothing — the grant is recorded, and inert.
 
-# ── the batch matrix (used by scripts/run_vanilla_workflow.py, not by the viewer) ──
+# ── evaluation matrix (used by alphaapollo.reasoning.eval.main, not by the viewer) ──
 evaluation:
   dataset: aime2024_30      # aime2024_30 | aime2026_30.
   conditions: [no_tool]     # subset of [no_tool, python_code]. Add python_code to

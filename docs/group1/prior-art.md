@@ -16,11 +16,10 @@ the verifier's certification layer is original and is never borrowed.
 
 ## What is already done here
 
-The orchestrator is now a pluggable seam: `reasoning/workflow.py` defines
-`ReasoningWorkflow`, and `SingleBranchLoop` is its first implementation. "The loop
-is one workflow form" is realized — a best-of-N or multi-branch form is a new class
-implementing `run`, with no change to the loop core, the Solver/Verifier protocols,
-or the schema. Those other forms stay deferred while Branch = 1.
+The generic orchestrator is now `alphaapollo.workflows.Workflow`, interpreted by
+`WorkflowExecutor` from strict configuration and reusable presets. `SingleBranchLoop`
+remains an evaluation/certification compatibility path until its session and durable
+witness consumers migrate; it is no longer the public Workflow abstraction.
 
 ## Per-slice study list (study -> adapt -> acceptance)
 
@@ -59,13 +58,11 @@ or the schema. Those other forms stay deferred while Branch = 1.
   a hard guardrail on the certify path); pi's deterministic-replay discipline
   (no nondeterminism in the orchestrator, position-keyed events, journal resume) as
   validation of our trajectory replay.
-- **Adapt:** keep `ReasoningWorkflow` as the seam (done). `loopUntilDry`'s "stop
-  after K rounds with no new progress" can inform the termination policy instead of
-  a bare `max_rounds`. Deferred forms (best-of-N via `judgePanel`, multi-branch via
-  `parallel`) are additive new implementations, not core changes.
-- **Acceptance:** the interface exists, `SingleBranchLoop` conforms, and an alternate
-  workflow plugs into the same `run` seam without touching the loop core (see
-  `tests/reasoning/test_workflow.py`).
+- **Adapt:** keep topology in the configuration-driven `Workflow` / `WorkflowExecutor`
+  seam. `loopUntilDry`'s bounded-progress idea can inform explicit transition budgets;
+  best-of-N and multi-branch forms are configurations, not new engine classes.
+- **Acceptance:** generic executor tests cover branching, bounded loops, ensembles,
+  verifier routing, and result selection without a workflow-specific Python class.
 
 ## Repos to read (local mirrors under ~/project/knowledge and the plan's reference list)
 Claude Code · Codex · opencode · Hermes agent (TUI/memory for the trajectory viewer)

@@ -11,6 +11,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
 _COMMON_ROOT = _PACKAGE_ROOT / "common"
 _SCHEMA_ROOT = _PACKAGE_ROOT / "schema"
+_REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
+_WORKFLOWS_ROOT = _PACKAGE_ROOT / "workflows"
 _PRODUCTS = ("reasoning", "learning", "evolving")
 _PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
 
@@ -153,6 +155,31 @@ def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
 def test_lower_layers_do_not_import_workflows() -> None:
     for root in (_SCHEMA_ROOT, _COMMON_ROOT, *(_PACKAGE_ROOT / name for name in _PRODUCTS)):
         assert _find_violations(root, {"alphaapollo.workflows"}) == []
+
+
+def test_reasoning_and_workflows_have_no_training_or_gpu_imports() -> None:
+    forbidden = {"torch", "ray", "tensordict", "verl", "vllm", "sglang"}
+    assert _find_violations(_REASONING_ROOT, forbidden) == []
+    assert _find_violations(_WORKFLOWS_ROOT, forbidden) == []
+
+
+def test_reasoning_and_workflows_import_without_gpu_or_provider_packages() -> None:
+    script = """
+import sys
+for name in ('openai', 'torch', 'ray', 'tensordict', 'verl', 'vllm', 'sglang'):
+    sys.modules[name] = None
+import alphaapollo.reasoning
+import alphaapollo.reasoning.runtime
+import alphaapollo.reasoning.verification
+import alphaapollo.workflows
+import alphaapollo.workflows.main
+print('OK')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "OK"
 
 
 def test_common_imports_without_gpu_or_provider_packages() -> None:

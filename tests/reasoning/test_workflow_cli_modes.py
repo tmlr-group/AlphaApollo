@@ -17,7 +17,8 @@ def test_batch_cli_runs_every_workflow_mode(mode: str, tmp_path: Path) -> None:
     result = subprocess.run(
         [
             sys.executable,
-            "scripts/run_workflow.py",
+            "-m",
+            "alphaapollo.reasoning.eval.main",
             "--config",
             f"examples/reasoning/workflow_{mode}.yaml",
             "--workdir",

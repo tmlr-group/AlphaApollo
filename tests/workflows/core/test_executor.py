@@ -1,0 +1,431 @@
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Sequence
+
+import pytest
+
+from alphaapollo.reasoning.runtime import (
+    AgentResult,
+    AgentRuntime,
+    AgentTask,
+    TokenUsage,
+)
+from alphaapollo.reasoning.verification import (
+    AgentVerifier,
+    AgentVerifierConfig,
+    Lean4Verifier,
+    VerificationRequest,
+    VerificationResult,
+    Verifier,
+)
+from alphaapollo.workflows.config import parse_workflow_config
+from alphaapollo.workflows.executor import WorkflowExecutionError, WorkflowExecutor
+from alphaapollo.workflows.workflow import Workflow, WorkflowInput
+
+
+class FakeRuntime(AgentRuntime):
+    def __init__(self, answer: Callable[[AgentTask], str]) -> None:
+        self.answer = answer
+        self.batches: list[tuple[AgentTask, ...]] = []
+
+    def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+        batch = tuple(tasks)
+        self.batches.append(batch)
+        return [
+            AgentResult(
+                task_id=task.task_id,
+                final_text=self.answer(task),
+                termination_reason="final",
+                usage=TokenUsage(),
+                metadata=task.metadata,
+            )
+            for task in batch
+        ]
+
+
+class FakeVerifier(Verifier):
+    def __init__(self, verdict: Callable[[VerificationRequest], str]) -> None:
+        self.verdict = verdict
+        self.batches: list[tuple[VerificationRequest, ...]] = []
+
+    def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
+        batch = tuple(requests)
+        self.batches.append(batch)
+        return [
+            VerificationResult(
+                request_id=request.request_id,
+                verdict=self.verdict(request),
+                feedback=f"feedback:{request.candidate}",
+            )
+            for request in batch
+        ]
+
+
+def _branching_config() -> dict[str, object]:
+    return {
+        "version": 1,
+        "name": "branching",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "propose"},
+            {
+                "id": "judge",
+                "target": "judge",
+                "system_prompt": "verify",
+                "input_template": "{problem}\n{candidate}",
+                "output_format": "json",
+            },
+            {"id": "accept", "target": "runtime", "system_prompt": "accept"},
+            {"id": "repair", "target": "runtime", "system_prompt": "repair"},
+        ],
+        "steps": [
+            {
+                "id": "propose",
+                "kind": "agent",
+                "role": "solver",
+                "input_template": "{problem}",
+            },
+            {"id": "verify", "kind": "verifier", "role": "judge"},
+            {
+                "id": "accepted",
+                "kind": "agent",
+                "role": "accept",
+                "input_template": "accepted:{candidate}",
+                "output": True,
+            },
+            {
+                "id": "repaired",
+                "kind": "agent",
+                "role": "repair",
+                "input_template": "repaired:{candidate}:{feedback}",
+            },
+        ],
+        "entry_step": "propose",
+        "transitions": [
+            {"source": "propose", "target": "verify"},
+            {"source": "verify", "target": "accepted", "condition": "passed"},
+            {"source": "verify", "target": "repaired", "condition": "not_passed"},
+            {"source": "repaired", "target": "accepted"},
+        ],
+    }
+
+
+def test_batch_branching_routing_and_input_order() -> None:
+    workflow = Workflow.from_config(parse_workflow_config(_branching_config()))
+    runtime = FakeRuntime(
+        lambda task: (
+            f"candidate:{task.prompt}"
+            if task.system == "propose"
+            else f"{task.system}:{task.prompt}"
+        )
+    )
+    verifier = FakeVerifier(
+        lambda request: "pass" if request.problem.startswith("pass") else "fail"
+    )
+    executor = WorkflowExecutor(
+        workflow, runtimes={"runtime": runtime}, verifiers={"judge": verifier}
+    )
+
+    results = executor.run_batch(
+        [
+            WorkflowInput(input_id="second", problem="fail problem"),
+            WorkflowInput(input_id="first", problem="pass problem"),
+        ]
+    )
+
+    assert [result.input_id for result in results] == ["second", "first"]
+    assert [step.step_id for step in results[0].steps] == [
+        "propose",
+        "verify",
+        "repaired",
+        "accepted",
+    ]
+    assert [step.step_id for step in results[1].steps] == [
+        "propose",
+        "verify",
+        "accepted",
+    ]
+    assert len(runtime.batches[0]) == 2
+    assert len(verifier.batches) == 1
+    assert [request.problem for request in verifier.batches[0]] == [
+        "fail problem",
+        "pass problem",
+    ]
+    assert results[0].status == results[1].status == "completed"
+
+
+def test_bounded_revise_loop_uses_fallback_after_budget() -> None:
+    raw = {
+        "version": 1,
+        "name": "revise",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+            {
+                "id": "judge",
+                "target": "judge",
+                "system_prompt": "judge",
+                "input_template": "{problem}:{candidate}",
+                "output_format": "json",
+            },
+        ],
+        "steps": [
+            {"id": "propose", "kind": "agent", "role": "solver"},
+            {"id": "verify", "kind": "verifier", "role": "judge"},
+            {
+                "id": "revise",
+                "kind": "agent",
+                "role": "solver",
+                "input_template": "{candidate}:{feedback}",
+            },
+            {
+                "id": "final",
+                "kind": "agent",
+                "role": "solver",
+                "input_template": "{candidate}",
+                "output": True,
+            },
+        ],
+        "entry_step": "propose",
+        "transitions": [
+            {"source": "propose", "target": "verify"},
+            {"source": "verify", "target": "final", "condition": "passed"},
+            {
+                "source": "verify",
+                "target": "revise",
+                "condition": "not_passed",
+                "max_iterations": 2,
+            },
+            {"source": "verify", "target": "final", "condition": "not_passed"},
+            {"source": "revise", "target": "verify"},
+        ],
+    }
+    runtime = FakeRuntime(lambda task: f"answer:{task.prompt}")
+    verifier = FakeVerifier(lambda _request: "fail")
+    executor = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": runtime},
+        verifiers={"judge": verifier},
+    )
+
+    result = executor.run(WorkflowInput(input_id="loop", problem="problem"))
+
+    counts = Counter(step.step_id for step in result.steps)
+    assert counts == {"propose": 1, "verify": 3, "revise": 2, "final": 1}
+    assert [step.iteration for step in result.steps if step.step_id == "verify"] == [1, 2, 3]
+    assert result.status == "completed"
+
+
+def test_verifier_target_routes_to_configured_implementation() -> None:
+    raw = _branching_config()
+    raw["roles"][1]["target"] = "lean"  # type: ignore[index]
+    workflow = Workflow.from_config(parse_workflow_config(raw))
+    runtime = FakeRuntime(lambda task: task.prompt)
+    unused = FakeVerifier(lambda _request: "fail")
+    lean = FakeVerifier(lambda _request: "pass")
+
+    result = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": runtime},
+        verifiers={"judge": unused, "lean": lean},
+    ).run(WorkflowInput(input_id="route", problem="P"))
+
+    assert not unused.batches
+    assert len(lean.batches) == 1
+    assert [step.step_id for step in result.steps] == ["propose", "verify", "accepted"]
+
+
+def test_generic_verifier_step_interchanges_agent_and_lean4_implementations() -> None:
+    raw = _branching_config()
+    raw["roles"][1]["model"] = "test-judge-model"  # type: ignore[index]
+    workflow = Workflow.from_config(parse_workflow_config(raw))
+    role = workflow.get_role("judge")
+    assert role.input_template is not None
+    assert role.model is not None
+    assert role.output_format is not None
+
+    agent_runtime = FakeRuntime(lambda _task: '{"verdict":"pass","feedback":"agent accepted"}')
+    agent_verifier = AgentVerifier(
+        agent_runtime,
+        AgentVerifierConfig(
+            system_prompt=role.system_prompt,
+            input_template=role.input_template,
+            role=role.id,
+            model=role.model,
+            tools=role.tools,
+            output_format=role.output_format,
+        ),
+    )
+    lean_requests: list[VerificationRequest] = []
+
+    def check_with_lean(request: VerificationRequest) -> dict[str, object]:
+        lean_requests.append(request)
+        return {
+            "verdict": "pass",
+            "feedback": "Lean4 accepted",
+            "details": {"engine": "lean4"},
+        }
+
+    lean_verifier = Lean4Verifier(checker=check_with_lean, checker_id="test.lean4")
+    workflow_input = WorkflowInput(input_id="swap", problem="P")
+
+    def execute_with(verifier: Verifier):
+        runtime = FakeRuntime(lambda task: f"{task.system}:{task.prompt}")
+        return WorkflowExecutor(
+            workflow,
+            runtimes={"runtime": runtime},
+            verifiers={"judge": verifier},
+        ).run(workflow_input)
+
+    agent_result = execute_with(agent_verifier)
+    lean_result = execute_with(lean_verifier)
+    agent_judgment = next(step.output for step in agent_result.steps if step.step_id == "verify")
+    lean_judgment = next(step.output for step in lean_result.steps if step.step_id == "verify")
+
+    expected_request_id = "swap:branch-0:verify:iteration-1"
+    assert type(agent_judgment) is type(lean_judgment) is VerificationResult
+    assert agent_judgment.request_id == lean_judgment.request_id == expected_request_id
+    assert agent_judgment.verdict == lean_judgment.verdict == "pass"
+    assert [step.step_id for step in agent_result.steps] == ["propose", "verify", "accepted"]
+    assert [step.step_id for step in lean_result.steps] == ["propose", "verify", "accepted"]
+    assert agent_runtime.batches[0][0].task_id == expected_request_id
+    assert agent_judgment.agent_result is not None
+    assert agent_judgment.agent_result.task_id == expected_request_id
+    assert lean_judgment.agent_result is None
+    assert [request.request_id for request in lean_requests] == [expected_request_id]
+    assert agent_runtime.batches[0][0].prompt == f"P\n{lean_requests[0].candidate}"
+
+
+def test_ensemble_selection_is_stable_and_preserves_branch_steps() -> None:
+    raw = {
+        "version": 1,
+        "name": "ensemble",
+        "ensemble": {"replicas": 3, "strategy": "majority_vote"},
+        "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
+        "steps": [
+            {
+                "id": "answer",
+                "kind": "agent",
+                "role": "solver",
+                "input_template": "{problem}:{branch_index}",
+                "output": True,
+            }
+        ],
+        "entry_step": "answer",
+        "transitions": [],
+    }
+    runtime = FakeRuntime(lambda task: "A" if task.metadata["branch_index"] in (0, 2) else "B")
+    result = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": runtime},
+        verifiers={},
+    ).run(WorkflowInput(input_id="ensemble-input", problem="P"))
+
+    assert isinstance(result.output, AgentResult)
+    assert result.output.final_text == "A"
+    assert result.selected_branch_index == 0
+    assert [step.branch_index for step in result.steps] == [0, 1, 2]
+    assert len(runtime.batches) == 1
+    assert len(runtime.batches[0]) == 3
+
+
+def test_verifier_ensemble_majority_votes_only_on_verdict() -> None:
+    class BranchVerifier(Verifier):
+        def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
+            outcomes = {
+                0: ("fail", "minority feedback"),
+                1: ("pass", "first majority feedback"),
+                2: ("pass", "second majority feedback"),
+            }
+            return [
+                VerificationResult(
+                    request_id=request.request_id,
+                    verdict=outcomes[request.metadata["branch_index"]][0],
+                    feedback=outcomes[request.metadata["branch_index"]][1],
+                )
+                for request in requests
+            ]
+
+    raw = {
+        "version": 1,
+        "name": "verifier_ensemble",
+        "ensemble": {"replicas": 3, "strategy": "majority_vote"},
+        "roles": [
+            {
+                "id": "judge",
+                "target": "judge",
+                "system_prompt": "judge",
+                "input_template": "{problem}\n{candidate}",
+                "output_format": "json",
+            }
+        ],
+        "steps": [{"id": "verify", "kind": "verifier", "role": "judge", "output": True}],
+        "entry_step": "verify",
+        "transitions": [],
+    }
+    result = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={},
+        verifiers={"judge": BranchVerifier()},
+    ).run(WorkflowInput(input_id="vote", problem="P"))
+
+    assert isinstance(result.output, VerificationResult)
+    assert result.output.verdict == "pass"
+    assert result.output.feedback == "first majority feedback"
+    assert result.selected_branch_index == 1
+
+
+def test_executor_rejects_runtime_reordering() -> None:
+    class ReorderingRuntime(FakeRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            return list(reversed(super().run_batch(tasks)))
+
+    raw = {
+        "version": 1,
+        "name": "ordered",
+        "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
+        "steps": [{"id": "answer", "kind": "agent", "role": "solver", "output": True}],
+        "entry_step": "answer",
+        "transitions": [],
+    }
+    executor = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": ReorderingRuntime(lambda task: task.prompt)},
+        verifiers={},
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="changed task identity"):
+        executor.run_batch(
+            [
+                WorkflowInput(input_id="a", problem="A"),
+                WorkflowInput(input_id="b", problem="B"),
+            ]
+        )
+
+
+def test_workflow_result_retains_agent_and_verifier_trajectory_ids() -> None:
+    class ProvenanceVerifier(FakeVerifier):
+        def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
+            self.batches.append(tuple(requests))
+            return [
+                VerificationResult(
+                    request_id=request.request_id,
+                    verdict="pass",
+                    agent_result=AgentResult(
+                        task_id=request.request_id,
+                        final_text='{"verdict":"pass"}',
+                    ),
+                )
+                for request in requests
+            ]
+
+    workflow = Workflow.from_config(parse_workflow_config(_branching_config()))
+    runtime = FakeRuntime(lambda task: task.prompt)
+    result = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": runtime},
+        verifiers={"judge": ProvenanceVerifier(lambda _request: "pass")},
+    ).run(WorkflowInput(input_id="trace", problem="P"))
+
+    assert result.trajectory_refs == tuple(dict.fromkeys(result.trajectory_refs))
+    assert len(result.trajectory_refs) == 3
+    assert any(":verify:" in task_id for task_id in result.trajectory_refs)

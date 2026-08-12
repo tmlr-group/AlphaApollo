@@ -1,0 +1,79 @@
+# Reasoning Runtime and Workflows
+
+The refactored stack has one dependency direction:
+
+```text
+alphaapollo.workflows -> alphaapollo.reasoning -> alphaapollo.common
+```
+
+Reasoning owns complete agent trajectories and semantic verification. Workflows
+owns the strict versioned topology, generic batched executor, resource
+composition, prepared-input loading, and result persistence. New workflow modes
+are presets interpreted by the generic executor; there is no dedicated
+`VanillaWorkflow` class.
+
+The pre-refactor evaluation, scoring, resume, report, and interactive consumers
+remain available while their durable trajectory projections are migrated. They
+are outside the new Runtime and WorkflowExecutor contracts and are not deleted
+as part of this vertical slice.
+
+## Runtime contract
+
+`AgentRuntime.run_batch()` is the primary operation. Each active slot owns its
+messages, Environment state, token usage, and result. Every recorded turn keeps
+the exact Generation request, Generation response, and following Environment
+transition. The AlphaApollo runtime batches the active requests, steps one
+homogeneous Environment batch with an active mask, and terminates and closes all
+owned slots on normal completion, truncation, failure, or cancellation.
+
+The Generation-facing seam follows PR #189: one request maps to one response,
+`generate_batch()` preserves cardinality and identity, and responses do not
+contain nested candidates. Issue #186 has no implementation PR yet, so the
+Environment batching/projection adapter remains narrow and replaceable. Runtime
+does not decode tool calls; the injected Environment projection owns conversion
+of Generation responses to actions and continuation messages.
+
+The application composition root does not resolve named Workflow tools until
+#186 supplies the Common tool-schema/EnvironmentBatch registry. It therefore
+rejects `sampling.tool_choice` before allocating a backend instead of silently
+running a tool-configured recipe without schemas. Programmatic Runtime callers
+may still inject concrete schemas and an Environment-owned projector directly.
+
+## Workflow and verification contracts
+
+`WorkflowExecutor` interprets `agent` and `verifier` steps from validated YAML.
+Slots at the same step and target are dispatched through one `run_batch()` or
+`verify_batch()` call. Ordered transitions provide branching and explicitly
+bounded revision loops; ensemble selection is deterministic.
+
+`AgentVerifier` only renders configured input, calls its injected
+`AgentRuntime.run_batch()`, and normalizes configured structured output.
+`Lean4Verifier` implements the same `Verifier` result contract without using a
+model runtime.
+
+## Running the offline example
+
+From the repository root:
+
+```bash
+bash examples/reasoning/run_aime24_vanilla.sh
+```
+
+This delegates directly to:
+
+```bash
+python -m alphaapollo.workflows.main \
+  --config examples/reasoning/configs/aime24_vanilla.yaml
+```
+
+The example intentionally uses the fake backend and a text-only Environment, so
+it requires neither a GPU nor an external service. Its run config points to a
+PR-#191-compatible `public.jsonl` shape; ground truth, grading, and lineage fields
+are absent rather than filtered at prompt time. Results are written to
+`runs/aime24_vanilla/workflow_results.jsonl`, and complete child trajectories to
+`runs/aime24_vanilla/trajectories.jsonl`.
+
+For a real OpenAI-compatible endpoint, select `openai_compatible` in each
+runtime's backend options and provide `base_url` plus the resolved model. Dataset
+preprocessing and evaluation scoring remain separate commands owned by their
+respective workstreams.

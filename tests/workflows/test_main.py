@@ -1,0 +1,614 @@
+from __future__ import annotations
+
+import asyncio
+import importlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from alphaapollo.workflows.config import ConfigError, RunConfig, parse_run_config
+from alphaapollo.workflows.workflow import WorkflowInput
+
+workflow_main = importlib.import_module("alphaapollo.workflows.main")
+
+
+def _run_mapping(tmp_path: Path) -> dict[str, Any]:
+    return {
+        "version": 1,
+        "workflow": {
+            "version": 1,
+            "name": "offline",
+            "roles": [
+                {
+                    "id": "solver",
+                    "target": "solver",
+                    "system_prompt": "Solve the public problem.",
+                }
+            ],
+            "steps": [
+                {
+                    "id": "solve",
+                    "kind": "agent",
+                    "role": "solver",
+                    "output": True,
+                }
+            ],
+            "entry_step": "solve",
+            "transitions": [],
+        },
+        "dataset": {
+            "path": "prepared.jsonl",
+            "format": "jsonl",
+            "input_key": "question",
+            "id_key": "task_id",
+            "metadata_keys": ["source"],
+        },
+        "runtimes": {
+            "solver": {
+                "type": "alphaapollo",
+                "options": {
+                    "backend": {
+                        "type": "fake",
+                        "options": {
+                            "text": None,
+                            "verdict": "pass",
+                            "feedback": "accepted",
+                        },
+                    },
+                    "model": "offline-model",
+                    "sampling": {"temperature": 0.0, "max_tokens": 64},
+                    "max_turns": 1,
+                },
+            }
+        },
+        "verifiers": {},
+        "environment": {"type": "text_only", "options": {}},
+        "output": {"directory": str(tmp_path / "output"), "format": "jsonl"},
+    }
+
+
+def _config(tmp_path: Path) -> RunConfig:
+    return parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
+
+
+def test_main_returns_two_for_argument_and_config_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert workflow_main.main([]) == 2
+    argument_error = capsys.readouterr().err
+    assert "--config" in argument_error
+    assert "Traceback" not in argument_error
+
+    raw = _run_mapping(tmp_path)
+    raw["runtimes"]["solver"]["type"] = "dynamic_import"  # type: ignore[index]
+    config_path = tmp_path / "run.json"
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+    created = False
+
+    def must_not_build(*_args: object, **_kwargs: object) -> object:
+        nonlocal created
+        created = True
+        raise AssertionError("resources must not be created for invalid config")
+
+    monkeypatch.setattr(workflow_main, "_build_runtime", must_not_build)
+    assert workflow_main.main(["--config", str(config_path)]) == 2
+    config_error = capsys.readouterr().err
+    assert "configuration error" in config_error
+    assert "Traceback" not in config_error
+    assert created is False
+
+
+@pytest.mark.parametrize(
+    ("sampling_change", "message"),
+    (
+        ({"temperature": -0.1}, "temperature must be finite and non-negative"),
+        ({"tool_choice": "auto"}, "requires the #186 tool-schema registry"),
+    ),
+)
+def test_sampling_config_errors_before_backend_creation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sampling_change: dict[str, object],
+    message: str,
+) -> None:
+    raw = _run_mapping(tmp_path)
+    sampling = raw["runtimes"]["solver"]["options"]["sampling"]  # type: ignore[index]
+    sampling.update(sampling_change)
+    config = parse_run_config(raw, base_dir=tmp_path)
+    created = False
+
+    def must_not_build(*_args: object, **_kwargs: object) -> object:
+        nonlocal created
+        created = True
+        raise AssertionError("backend must not be created for invalid sampling config")
+
+    monkeypatch.setattr(workflow_main, "_build_backend", must_not_build)
+
+    with pytest.raises(ConfigError, match=message):
+        workflow_main.run_workflow(
+            config,
+            inputs=(WorkflowInput("one", "public problem", {"source": "safe"}),),
+        )
+
+    assert created is False
+
+
+def test_main_applies_repeated_safe_overrides(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    config_path = tmp_path / "run.json"
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+    (tmp_path / "prepared.jsonl").write_text(
+        json.dumps({"task_id": "one", "question": "1+1", "source": "unit"}) + "\n",
+        encoding="utf-8",
+    )
+
+    status = workflow_main.main(
+        [
+            "--config",
+            str(config_path),
+            "--set",
+            "runtimes.solver.options.backend.options.text=overridden",
+            "--set",
+            "output.format=json",
+        ]
+    )
+
+    assert status == 0
+    records = json.loads((tmp_path / "output" / "workflow_results.json").read_text())
+    assert records[0]["output"]["final_text"] == "overridden"
+
+
+def test_injected_fake_run_preserves_order_persists_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend_closes: list[object] = []
+    environment_closes: list[object] = []
+    original_backend_close = workflow_main._FakeBackend.close
+    original_environment_close = workflow_main._TextOnlyEnvironment.close
+
+    def backend_close(resource: object) -> None:
+        backend_closes.append(resource)
+        original_backend_close(resource)
+
+    def environment_close(resource: object) -> None:
+        environment_closes.append(resource)
+        original_environment_close(resource)
+
+    monkeypatch.setattr(workflow_main._FakeBackend, "close", backend_close)
+    monkeypatch.setattr(workflow_main._TextOnlyEnvironment, "close", environment_close)
+
+    results = workflow_main.run_workflow(
+        _config(tmp_path),
+        inputs=(
+            WorkflowInput("second", "second problem", {"source": "injected"}),
+            WorkflowInput("first", "first problem", {"source": "injected"}),
+        ),
+    )
+
+    assert [result.input_id for result in results] == ["second", "first"]
+    assert [result.output.final_text for result in results] == [  # type: ignore[union-attr]
+        "fake response: second problem",
+        "fake response: first problem",
+    ]
+    result_lines = (tmp_path / "output" / "workflow_results.jsonl").read_text().splitlines()
+    trajectory_lines = (tmp_path / "output" / "trajectories.jsonl").read_text().splitlines()
+    assert [json.loads(line)["input_id"] for line in result_lines] == ["second", "first"]
+    trajectories = [json.loads(line) for line in trajectory_lines]
+    assert len(trajectories) == 2
+    assert trajectories[0]["turns"][0]["generation_request"]["messages"][1]["content"] == (
+        "second problem"
+    )
+    assert "candidates" not in trajectories[0]["turns"][0]["generation_response"]
+    assert len(backend_closes) == 1
+    assert len({id(resource) for resource in environment_closes}) == 2
+
+
+def test_dataset_mapping_exposes_only_public_input_fields(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["dataset"] = {
+        "path": "prepared.jsonl",
+        "format": "jsonl",
+        "input_key": "statement",
+        "id_key": "task_uid",
+        "metadata_keys": ["constraints", "domain", "prompt"],
+    }
+    (tmp_path / "prepared.jsonl").write_text(
+        "\n".join(
+            (
+                json.dumps(
+                    {
+                        "task_uid": "a",
+                        "statement": "public A",
+                        "constraints": [],
+                        "domain": "math",
+                        "prompt": "",
+                        "gold_answer": "secret A",
+                        "source_uri": "https://example.invalid/answer-a",
+                        "reference_solution": "private derivation A",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "task_uid": "b",
+                        "statement": "public B",
+                        "constraints": [],
+                        "domain": "math",
+                        "prompt": "",
+                        "gold_answer": "secret B",
+                        "source_uri": "https://example.invalid/answer-b",
+                        "reference_solution": "private derivation B",
+                    }
+                ),
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    config = parse_run_config(raw, base_dir=tmp_path)
+    results = workflow_main.run_workflow(config)
+
+    assert [result.input_id for result in results] == ["a", "b"]
+    for result in results:
+        output = result.steps[0].output
+        assert isinstance(output, workflow_main.AgentResult)
+        assert output.metadata["constraints"] == ()
+        assert output.metadata["domain"] == "math"
+        assert output.metadata["prompt"] == ""
+        assert "gold_answer" not in output.metadata
+        serialized = json.dumps(workflow_main._jsonable(result))
+        assert "secret" not in serialized
+        assert "example.invalid" not in serialized
+        assert "private derivation" not in serialized
+
+
+def test_fake_agent_verifier_emits_valid_json_and_persists_trajectory(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["workflow"] = {
+        "version": 1,
+        "name": "verify",
+        "roles": [
+            {
+                "id": "judge",
+                "target": "judge",
+                "system_prompt": "Return a JSON verdict for this public candidate.",
+                "model": "offline-model",
+                "tools": [],
+                "input_template": "Problem: {problem}\nCandidate: {candidate}",
+                "output_format": "json",
+                "verifier_type": "agent",
+            }
+        ],
+        "steps": [{"id": "verify", "kind": "verifier", "role": "judge", "output": True}],
+        "entry_step": "verify",
+        "transitions": [],
+    }
+    raw["runtimes"] = {"judge_runtime": raw["runtimes"]["solver"]}  # type: ignore[index]
+    raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "judge_runtime"}}}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    result = workflow_main.run_workflow(
+        config, inputs=(WorkflowInput("candidate", "public problem"),)
+    )[0]
+
+    assert isinstance(result.output, workflow_main.VerificationResult)
+    assert result.output.verdict == "pass"
+    assert result.output.agent_result is not None
+    trajectory = json.loads(
+        (tmp_path / "output" / "trajectories.jsonl").read_text().splitlines()[0]
+    )
+    verifier_text = trajectory["turns"][0]["generation_response"]["content"]
+    assert json.loads(verifier_text)["verdict"] == "pass"
+
+
+def test_execution_failure_still_closes_owned_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[object] = []
+    original_close = workflow_main._FakeBackend.close
+
+    def close(resource: object) -> None:
+        closed.append(resource)
+        original_close(resource)
+
+    def fail(_self: object, _inputs: object) -> object:
+        raise RuntimeError("executor failed")
+
+    monkeypatch.setattr(workflow_main._FakeBackend, "close", close)
+    monkeypatch.setattr(workflow_main.WorkflowExecutor, "run_batch", fail)
+
+    with pytest.raises(RuntimeError, match="executor failed"):
+        workflow_main.run_workflow(_config(tmp_path), inputs=(WorkflowInput("one", "problem"),))
+
+    assert len(closed) == 1
+
+
+@pytest.mark.parametrize("failure", [OSError("disk full"), asyncio.CancelledError()])
+def test_persistence_failure_and_cancellation_close_all_owned_resources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: BaseException,
+) -> None:
+    backend_closes: list[object] = []
+    environment_closes: list[object] = []
+    original_backend_close = workflow_main._FakeBackend.close
+    original_environment_close = workflow_main._TextOnlyEnvironment.close
+
+    def backend_close(resource: object) -> None:
+        backend_closes.append(resource)
+        original_backend_close(resource)
+
+    def environment_close(resource: object) -> None:
+        environment_closes.append(resource)
+        original_environment_close(resource)
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(workflow_main._FakeBackend, "close", backend_close)
+    monkeypatch.setattr(workflow_main._TextOnlyEnvironment, "close", environment_close)
+    if isinstance(failure, asyncio.CancelledError):
+        monkeypatch.setattr(workflow_main._FakeBackend, "generate_batch", fail)
+    else:
+        monkeypatch.setattr(workflow_main, "_persist_results", fail)
+
+    match = None if isinstance(failure, asyncio.CancelledError) else str(failure)
+    with pytest.raises(type(failure), match=match):
+        workflow_main.run_workflow(
+            _config(tmp_path), inputs=(WorkflowInput("one", "public problem"),)
+        )
+
+    assert len(backend_closes) == 1
+    assert len(environment_closes) == 1
+
+
+def test_prepared_split_errors_before_resource_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["dataset"]["split"] = "test"  # type: ignore[index]
+    (tmp_path / "prepared.jsonl").write_text(
+        json.dumps(
+            {
+                "task_id": "one",
+                "question": "public problem",
+                "source": "safe",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    config = parse_run_config(raw, base_dir=tmp_path)
+    created = False
+
+    def must_not_build(*_args: object, **_kwargs: object) -> object:
+        nonlocal created
+        created = True
+        raise AssertionError("resources must not be created before input validation")
+
+    monkeypatch.setattr(workflow_main, "_build_runtime", must_not_build)
+
+    with pytest.raises(ValueError, match="split field"):
+        workflow_main.run_workflow(config)
+
+    assert created is False
+
+
+def test_json_top_level_split_does_not_require_redundant_record_labels(
+    tmp_path: Path,
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["dataset"].update(  # type: ignore[union-attr]
+        {"path": "prepared.json", "format": "json", "split": "test"}
+    )
+    (tmp_path / "prepared.json").write_text(
+        json.dumps(
+            {
+                "train": [],
+                "test": [
+                    {
+                        "task_id": "one",
+                        "question": "public problem",
+                        "source": "safe",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    inputs = workflow_main._load_prepared_inputs(config)
+
+    assert inputs == (WorkflowInput("one", "public problem", {"source": "safe"}),)
+
+
+def test_fake_backend_enforces_batch_identity() -> None:
+    request_type = type(
+        "Request",
+        (),
+        {
+            "request_id": "duplicate",
+            "group_id": "group",
+            "sample_id": 0,
+            "messages": ({"role": "user", "content": "public"},),
+        },
+    )
+    backend = workflow_main._FakeBackend(
+        verifier_formats={}, text="result", verdict="pass", feedback="accepted"
+    )
+
+    with pytest.raises(RuntimeError, match="duplicate generation request_id"):
+        backend.generate_batch((request_type(), request_type()))
+
+
+def test_build_backend_prefers_canonical_common_backend_and_closes_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructed: list[object] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+
+    class CanonicalBackend:
+        capabilities = SimpleNamespace(token_native=False)
+
+        def __init__(self, **options: object) -> None:
+            self.options = options
+            self._client = Client()
+            constructed.append(self)
+
+        def generate_batch(self, requests: object) -> object:
+            return requests
+
+    monkeypatch.setattr(
+        workflow_main,
+        "_canonical_openai_backend_type",
+        lambda: CanonicalBackend,
+    )
+
+    backend = workflow_main._build_backend(
+        {
+            "type": "openai_compatible",
+            "options": {
+                "base_url": "http://localhost:8000/v1",
+                "api_key": "test-key",
+                "max_retries": 2,
+                "timeout": 12,
+            },
+        },
+        verifier_formats={},
+    )
+
+    assert isinstance(backend, workflow_main._OwnedGenerationBackend)
+    assert backend._backend is constructed[0]
+    assert constructed[0].options == {  # type: ignore[attr-defined]
+        "base_url": "http://localhost:8000/v1",
+        "api_key": "test-key",
+        "max_retries": 2,
+        "timeout": 12.0,
+    }
+    assert backend.generate_batch(("request",)) == ("request",)
+
+    assert workflow_main._shutdown_resources((backend,)) is None
+    assert constructed[0]._client.close_calls == 1  # type: ignore[attr-defined]
+    assert workflow_main._shutdown_resources((backend,)) is None
+    assert constructed[0]._client.close_calls == 1  # type: ignore[attr-defined]
+
+
+def test_build_backend_falls_back_to_legacy_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructed: list[object] = []
+
+    class Client:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+
+    class LegacyBackend:
+        def __init__(self, **options: object) -> None:
+            self.options = options
+            self._client = Client()
+            constructed.append(self)
+
+    monkeypatch.setattr(workflow_main, "_canonical_openai_backend_type", lambda: None)
+    monkeypatch.setattr(workflow_main, "_legacy_openai_backend_type", lambda: LegacyBackend)
+
+    backend = workflow_main._build_backend(
+        {
+            "type": "openai_compatible",
+            "options": {"base_url": "http://legacy.invalid/v1"},
+        },
+        verifier_formats={},
+    )
+
+    assert isinstance(backend, workflow_main._LegacyOpenAIBatchAdapter)
+    assert backend._backend is constructed[0]
+    assert workflow_main._shutdown_resources((backend,)) is None
+    assert constructed[0]._client.close_calls == 1  # type: ignore[attr-defined]
+
+
+def test_default_environment_projection_preserves_structured_tool_call_identity() -> None:
+    response = SimpleNamespace(
+        request_id="generation-1",
+        content="",
+        reasoning_content="inspect with tool",
+        finish_reason="tool_calls",
+        tool_calls=(
+            SimpleNamespace(
+                id="call-123",
+                name="python",
+                arguments='{"code":"print(1)"}',
+            ),
+        ),
+        usage={"prompt_tokens": 4, "completion_tokens": 2},
+        backend_metadata={"backend": "fake"},
+    )
+
+    action = workflow_main._provider_response_action(response)
+    call = action["choices"][0]["message"]["tool_calls"][0]
+    assert call["id"] == "call-123"
+    assert call["function"]["arguments"] == '{"code":"print(1)"}'
+
+    transition = SimpleNamespace(
+        done=False,
+        observation='{"ok":true}',
+        metadata={"tool_request": {"call_id": "call-123"}},
+    )
+    continuation = workflow_main._default_continuation_messages(response, transition)
+    assert continuation[0]["tool_calls"][0]["id"] == "call-123"
+    assert continuation[1] == {
+        "role": "tool",
+        "tool_call_id": "call-123",
+        "content": '{"ok":true}',
+    }
+
+
+def test_conflicting_roles_cannot_share_agent_verifier_target(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["workflow"] = {
+        "version": 1,
+        "name": "conflict",
+        "roles": [
+            {
+                "id": "judge_one",
+                "target": "judge",
+                "system_prompt": "First prompt",
+                "model": "m",
+                "input_template": "{problem} {candidate}",
+                "output_format": "json",
+                "verifier_type": "agent",
+            },
+            {
+                "id": "judge_two",
+                "target": "judge",
+                "system_prompt": "Conflicting prompt",
+                "model": "m",
+                "input_template": "{problem} {candidate}",
+                "output_format": "json",
+                "verifier_type": "agent",
+            },
+        ],
+        "steps": [
+            {"id": "one", "kind": "verifier", "role": "judge_one"},
+            {"id": "two", "kind": "verifier", "role": "judge_two", "output": True},
+        ],
+        "entry_step": "one",
+        "transitions": [{"source": "one", "target": "two", "condition": "always"}],
+    }
+    raw["runtimes"] = {"judge_runtime": raw["runtimes"]["solver"]}  # type: ignore[index]
+    raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "judge_runtime"}}}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    with pytest.raises(ConfigError, match="conflicting role"):
+        workflow_main.run_workflow(config, inputs=())

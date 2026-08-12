@@ -400,14 +400,14 @@ Flags: `--config`, `--live`, `--model`, `--seed`. Inside the shell:
 | `/last` | re-show the last run's topology + its Mermaid |
 | `/help` · `/quit` | |
 
-### 8.3 The batch matrix — `scripts/run_vanilla_workflow.py`
+### 8.3 The evaluation batch matrix — `alphaapollo.reasoning.eval.main`
 
 Mode-agnostic: a cell is one *run* under `config.workflow`, whatever its shape;
 the matrix (`problems × conditions × k`), run ids, per-run layout, resume, and
 the paired report are identical in every mode.
 
 ```bash
-PYTHONPATH=. python scripts/run_vanilla_workflow.py \
+PYTHONPATH=. python -m alphaapollo.reasoning.eval.main \
     --config examples/reasoning/plan_modes.yaml \
     --set workflow.ensemble.n=5 --set evaluation.k=32
 ```
