@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from alphaapollo.data_preprocess.export.base import write_parquet
+from alphaapollo.data_preprocess.export.base import prompt_template_digest, write_parquet
 from alphaapollo.data_preprocess.identity import canonical_json
 from alphaapollo.data_preprocess.records import PreparedTask
 
@@ -78,15 +78,17 @@ def to_verl_row(
             "task_uid": task.identity.task_uid,
             "question": statement,
             "ground_truth": ground_truth,
-            "gt_traj": task.private.solution,
+            "gt_traj": task.private.reference_solution,
             "data_source": data_source,
+            # The prompt is not dataset content, so the row records which one built it.
+            "prompt_template_digest": prompt_template_digest(system_prompt, user_template),
         },
         # v2 carried arbitrary per-record metadata as a JSON string; `extra` is ours.
         "metadata": canonical_json(dict(task.private.extra)) if task.private.extra else None,
         "env_kwargs": {
             "question": statement,
             "ground_truth": ground_truth,
-            "gt_traj": task.private.solution,
+            "gt_traj": task.private.reference_solution,
             "data_source": data_source,
             **dict(task.private.env_payload),
         },

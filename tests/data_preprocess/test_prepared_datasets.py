@@ -7,6 +7,7 @@ from importlib import resources
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from alphaapollo.data_preprocess import (
     GradingSpec,
@@ -59,7 +60,7 @@ def _make_task(**overrides) -> PreparedTask:
         "lineage": Lineage(
             source_uri="https://example.invalid/1",
             source_revision="rev",
-            license="unspecified",
+            dataset_license="unverified",
             raw_digest="deadbeef",
             builder_version="v",
         ),
@@ -179,7 +180,9 @@ def test_validate_sees_every_model_visible_field_not_just_the_statement() -> Non
 
 def test_validate_rejects_a_solution_leaked_into_the_public_face() -> None:
     task = _make_task(
-        private=PrivateGroundTruth(answer="2", answer_type="integer", solution="add one to one"),
+        private=PrivateGroundTruth(
+            answer="2", answer_type="integer", reference_solution="add one to one"
+        ),
         public=PublicInput(statement="Show your work: add one to one"),
     )
     issues = validate_tasks([task])
@@ -288,6 +291,56 @@ def test_write_dataset_refuses_tasks_from_another_source(tmp_path: Path) -> None
         write_dataset("aime2024_30", tmp_path, tasks=tasks)
 
 
+def test_records_reject_unknown_fields() -> None:
+    """The persisted schema is a contract, so schema drift must not ride along."""
+
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        PublicInput(statement="q", hint="the answer is 2")
+
+
+def test_join_fails_closed_when_a_public_record_has_no_ground_truth(tmp_path: Path) -> None:
+    """Joining by row position would pair a statement with someone else's answer."""
+
+    target = write_dataset("aime2026_30", tmp_path)
+    rows = (target / PRIVATE_FILE).read_text("utf-8").splitlines()
+    (target / PRIVATE_FILE).write_text("\n".join(rows[:-1]) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="public and private disagree"):
+        open_dataset("aime2026_30", root=tmp_path).prepared()
+
+
+def test_a_repeated_task_uid_is_rejected_rather_than_silently_deduplicated(
+    tmp_path: Path,
+) -> None:
+    target = write_dataset("aime2026_30", tmp_path)
+    rows = (target / PUBLIC_FILE).read_text("utf-8").splitlines()
+    (target / PUBLIC_FILE).write_text("\n".join([*rows, rows[0]]) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="duplicate task_uid"):
+        open_dataset("aime2026_30", root=tmp_path).public()
+
+
+def test_answer_type_must_be_gradable_in_the_declared_space() -> None:
+    """`answer_type` describes the reference; `answer_space` describes what grading
+    accepts. They are separate concepts but cannot contradict each other."""
+
+    task = _make_task(
+        private=PrivateGroundTruth(answer="2", answer_type="text"),
+        grading=GradingSpec(grader_id="integer_answer", answer_space={"kind": "integer"}),
+    )
+    issues = validate_tasks([task])
+    assert any("cannot be graded in" in i.message for i in issues)
+
+
+def test_lineage_separates_dataset_terms_from_content_ownership() -> None:
+    """MathArena's dataset licence is not the MAA's licence for the problems."""
+
+    for record in read_private("aime2025_30").values():
+        assert record.lineage.dataset_license == "CC-BY-NC-SA-4.0"
+        assert record.lineage.original_content_owner == "MAA AMC"
+        assert record.lineage.original_content_license == "unverified"
+
+
 def test_handle_caches_and_keeps_gold_behind_a_separate_call() -> None:
     dataset = open_dataset("aime2026_30")
     assert dataset.public() is dataset.public()
@@ -338,7 +391,7 @@ def test_a_new_benchmark_needs_only_a_source_entry(tmp_path: Path) -> None:
         raw_path=str(raw),
         source_uri="https://example.invalid/toy",
         source_revision="rev-1",
-        license="CC0-1.0",
+        dataset_license="CC0-1.0",
         answer_space={"kind": "integer", "min": 0, "max": 10},
         statement_field="question",
         answer_field="label",
@@ -373,7 +426,7 @@ def test_source_requires_exactly_one_raw_location(kwargs: dict) -> None:
             source_id="toy",
             source_uri="https://example.invalid/toy",
             source_revision="rev",
-            license="CC0-1.0",
+            dataset_license="CC0-1.0",
             answer_space={"kind": "integer"},
             **kwargs,
         )

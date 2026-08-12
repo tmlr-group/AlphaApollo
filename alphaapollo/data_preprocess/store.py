@@ -174,7 +174,9 @@ def write_dataset(
         "dataset_version": version,
         "builder_version": first.builder_version,
         "source_revision": first.source_revision,
-        "license": first.license,
+        "dataset_license": first.dataset_license,
+        "original_content_owner": first.original_content_owner,
+        "original_content_license": first.original_content_license,
         "counts": {"total": len(tasks), "by_split": counts},
         # Hashes cover the payload files only; a manifest never hashes itself.
         "files": {PUBLIC_FILE: public_digest, PRIVATE_FILE: private_digest},
@@ -188,6 +190,15 @@ def _read_rows(path: Path) -> list[dict[str, Any]]:
     return [
         json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
+
+
+def _reject_duplicate_uids(uids: list[str], filename: str, target: Path) -> None:
+    """A repeated uid makes the keyed join lossy, so refuse before it silently wins."""
+
+    if len(uids) != len(set(uids)):
+        seen: set[str] = set()
+        repeated = sorted({uid for uid in uids if uid in seen or seen.add(uid)})
+        raise ValueError(f"{target / filename}: duplicate task_uid {repeated}")
 
 
 class Dataset:
@@ -246,7 +257,11 @@ class Dataset:
                 self._public = tuple(public_task(task) for task in self._tasks())
             else:
                 rows = _read_rows(target / PUBLIC_FILE)
-                self._public = tuple(public_task_from_row(row) for row in rows)
+                tasks = tuple(public_task_from_row(row) for row in rows)
+                _reject_duplicate_uids(
+                    [task.identity.task_uid for task in tasks], PUBLIC_FILE, target
+                )
+                self._public = tasks
         return self._public
 
     def private(self) -> Mapping[str, PrivateTask]:
@@ -259,14 +274,31 @@ class Dataset:
             else:
                 rows = _read_rows(target / PRIVATE_FILE)
                 records = [private_task_from_row(row) for row in rows]
+                _reject_duplicate_uids(
+                    [record.task_uid for record in records], PRIVATE_FILE, target
+                )
             self._private = {record.task_uid: record for record in records}
         return MappingProxyType(self._private)
 
     def prepared(self) -> tuple[PreparedTask, ...]:
-        """Both halves rejoined. For scorers and exporters, not for prompts."""
+        """Both halves rejoined by ``task_uid``. For scorers and exporters, not prompts.
 
+        Fails closed on any disagreement between the two files. Joining by row position
+        would silently pair a statement with someone else's answer.
+        """
+
+        public = self.public()
         private = self.private()
-        return tuple(join_task(task, private[task.identity.task_uid]) for task in self.public())
+        public_uids = {task.identity.task_uid for task in public}
+        if public_uids != set(private):
+            where = self.written_dir() or f"in-memory build of {self.source_id!r}"
+            missing = sorted(public_uids - set(private))
+            orphaned = sorted(set(private) - public_uids)
+            raise ValueError(
+                f"{where}: public and private disagree; "
+                f"{len(missing)} without ground truth, {len(orphaned)} orphaned"
+            )
+        return tuple(join_task(task, private[task.identity.task_uid]) for task in public)
 
     def manifest(self) -> dict[str, Any]:
         """Only a written dataset has one; an in-memory build describes no files."""

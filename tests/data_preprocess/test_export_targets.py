@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Any, ClassVar
@@ -46,12 +46,14 @@ def _task(record_id: str, *, answer: str, solution: str) -> PreparedTask:
             split="test",
         ),
         public=PublicInput(statement=f"statement {record_id}"),
-        private=PrivateGroundTruth(answer=answer, answer_type="integer", solution=solution),
+        private=PrivateGroundTruth(
+            answer=answer, answer_type="integer", reference_solution=solution
+        ),
         grading=GradingSpec(grader_id="integer_answer", answer_space={"kind": "integer"}),
         lineage=Lineage(
             source_uri="https://example.invalid/1",
             source_revision="rev",
-            license="unspecified",
+            dataset_license="unverified",
             raw_digest="deadbeef",
             builder_version="v",
         ),
@@ -201,7 +203,9 @@ def test_a_source_supplied_prompt_is_emitted_verbatim() -> None:
     """Preprocessing records what upstream ships; it does not re-render it."""
 
     task = _task("0", answer="1", solution="derivation")
-    carried = replace(task, public=replace(task.public, prompt="UPSTREAM PROMPT"))
+    carried = task.model_copy(
+        update={"public": task.public.model_copy(update={"prompt": "UPSTREAM PROMPT"})}
+    )
 
     verl = VerlTarget(user_template="ignored {statement}").rows([carried])[0]
     assert [m["content"] for m in verl["prompt"]] == ["UPSTREAM PROMPT"]

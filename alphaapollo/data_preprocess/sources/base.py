@@ -63,8 +63,10 @@ class TabularSource:
     source_id: str
     source_uri: str
     source_revision: str
-    license: str
+    dataset_license: str
     answer_space: Mapping[str, Any]
+    original_content_owner: str = "unverified"
+    original_content_license: str = "unverified"
     raw_package: str | None = None
     raw_filename: str | None = None
     raw_path: str | None = None
@@ -72,7 +74,7 @@ class TabularSource:
     answer_field: str = "answer"
     record_id_field: str = "id"
     prompt_field: str | None = None
-    solution_field: str | None = None
+    reference_solution_field: str | None = None
     source_uri_field: str | None = None
     group_field: str | None = None
     split: str = "test"
@@ -115,13 +117,15 @@ class TabularSource:
             "raw_name": self.raw_name,
             "source_uri": self.source_uri,
             "source_revision": self.source_revision,
-            "license": self.license,
+            "dataset_license": self.dataset_license,
+            "original_content_owner": self.original_content_owner,
+            "original_content_license": self.original_content_license,
             "answer_space": dict(self.answer_space),
             "statement_field": self.statement_field,
             "answer_field": self.answer_field,
             "record_id_field": self.record_id_field,
             "prompt_field": self.prompt_field,
-            "solution_field": self.solution_field,
+            "reference_solution_field": self.reference_solution_field,
             "source_uri_field": self.source_uri_field,
             "group_field": self.group_field,
             "split": self.split,
@@ -139,7 +143,7 @@ class TabularSource:
             f
             for f in (
                 self.prompt_field,
-                self.solution_field,
+                self.reference_solution_field,
                 self.source_uri_field,
                 self.group_field,
             )
@@ -174,7 +178,11 @@ class TabularSource:
                 private=PrivateGroundTruth(
                     answer=str(record[self.answer_field]),
                     answer_type=self.answer_type,
-                    solution=str(record[self.solution_field]) if self.solution_field else "",
+                    reference_solution=(
+                        str(record[self.reference_solution_field])
+                        if self.reference_solution_field
+                        else ""
+                    ),
                     env_payload={},
                     extra={
                         **dict(self.constant_extra),
@@ -189,7 +197,9 @@ class TabularSource:
                 lineage=Lineage(
                     source_uri=source_uri,
                     source_revision=self.source_revision,
-                    license=self.license,
+                    dataset_license=self.dataset_license,
+                    original_content_owner=self.original_content_owner,
+                    original_content_license=self.original_content_license,
                     raw_digest=raw_digest(record),
                     builder_version=version,
                 ),

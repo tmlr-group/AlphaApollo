@@ -4,16 +4,21 @@ A task is split by *reader*, not by data type. ``PublicInput`` is the only face 
 prompt may contain; everything else is private, including provenance URLs, which for
 AIME point at pages that publish the answer.
 
-These records deliberately import nothing from consumers (no ``Domain``, no
-``ProblemView``): the store has to stay consumer-neutral, or it is just a second
-place the same coupling lives.
+These are Pydantic models with ``extra="forbid"``: this is a long-lived on-disk and
+cross-module contract, so an unknown field is a schema drift to reject rather than a
+value to carry silently.
+
+They deliberately import nothing from consumers (no ``Domain``, no ``ProblemView``):
+the store has to stay consumer-neutral, or it is just a second place the same coupling
+lives.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
     "GradingSpec",
@@ -36,21 +41,28 @@ __all__ = [
     "task_from_rows",
 ]
 
+_STRICT = ConfigDict(extra="forbid", frozen=True, validate_assignment=True)
 
-@dataclass(frozen=True, slots=True)
-class TaskIdentity:
-    """Which task this is. Carries no problem content."""
+
+class TaskIdentity(BaseModel):
+    """Which task this is. Carries no problem content.
+
+    ``group_id`` is a *source-level* grouping key for related records or problem
+    variants. It is not a runtime rollout group: training derives those from
+    ``task_uid`` at rollout time, where the group size is a training parameter.
+    """
+
+    model_config = _STRICT
 
     task_uid: str
     source_id: str
     source_record_id: str
-    source_order: int
+    source_order: int = Field(ge=0)
     split: str
     group_id: str | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class PublicInput:
+class PublicInput(BaseModel):
     """Model-visible face. The only one allowed into a prompt.
 
     ``prompt`` is the rendered instruction where a source ships one. Preprocessing
@@ -58,60 +70,79 @@ class PublicInput:
     and a source that has none leaves it empty for a consumer to render.
     """
 
+    model_config = _STRICT
+
     statement: str
     constraints: tuple[str, ...] = ()
     domain: str = "math"
     prompt: str = ""
 
 
-@dataclass(frozen=True, slots=True)
-class PrivateGroundTruth:
+class PrivateGroundTruth(BaseModel):
     """Environment- and scorer-only face.
 
-    ``solution`` is the reference derivation where a source ships one. It is separate
-    from ``answer`` because a scorer compares answers while a distillation target needs
-    the whole trajectory, and because a solution leaks far more if it ever reaches a
-    prompt.
+    ``reference_solution`` is a solution trace the *source* shipped. It is distinct
+    from a rollout trajectory generated at run time, and separate from ``answer``
+    because a scorer compares answers while a distillation target needs the whole
+    derivation.
 
     ``extra`` holds every raw field the adapter did not map, so the persisted pair
     round-trips the source record losslessly. Unmapped fields default to private
     because a field nobody classified is not a field anybody cleared for a prompt.
     """
 
+    model_config = _STRICT
+
     answer: str
     answer_type: str
-    solution: str = ""
-    env_payload: Mapping[str, Any] = field(default_factory=dict)
-    extra: Mapping[str, Any] = field(default_factory=dict)
+    reference_solution: str = ""
+    env_payload: Mapping[str, Any] = Field(default_factory=dict)
+    extra: Mapping[str, Any] = Field(default_factory=dict)
 
 
-@dataclass(frozen=True, slots=True)
-class GradingSpec:
-    """Evaluator configuration. ``grader_id`` names an implementation living elsewhere."""
+class GradingSpec(BaseModel):
+    """Evaluator configuration. ``grader_id`` names an implementation living elsewhere.
+
+    ``answer_type`` on the private face describes how the *reference answer* is
+    represented; ``answer_space`` here describes the domain a *candidate* answer must
+    fall in, and the constraints a grader applies. They stay separate because a source
+    can ship one representation while accepting several equivalent forms.
+    """
+
+    model_config = _STRICT
 
     grader_id: str
-    answer_space: Mapping[str, Any] = field(default_factory=dict)
-    grader_params: Mapping[str, Any] = field(default_factory=dict)
+    answer_space: Mapping[str, Any] = Field(default_factory=dict)
+    grader_params: Mapping[str, Any] = Field(default_factory=dict)
 
 
-@dataclass(frozen=True, slots=True)
-class Lineage:
+class Lineage(BaseModel):
     """Where the record came from and what built it.
 
     ``raw_digest`` answers "did upstream change", ``builder_version`` answers "did our
     conversion change". Neither alone can tell the two apart.
+
+    Licensing is three fields because the dataset and the material it packages are not
+    the same asset: MathArena publishes AIME problems under its own dataset terms while
+    the problems themselves belong to the MAA. Recording what is verifiable beats
+    marking the whole source unknown.
     """
+
+    model_config = _STRICT
 
     source_uri: str
     source_revision: str
-    license: str
+    dataset_license: str
+    original_content_owner: str = "unverified"
+    original_content_license: str = "unverified"
     raw_digest: str
     builder_version: str
 
 
-@dataclass(frozen=True, slots=True)
-class PreparedTask:
+class PreparedTask(BaseModel):
     """What a source adapter yields. Never persisted as a single file."""
+
+    model_config = _STRICT
 
     identity: TaskIdentity
     public: PublicInput
@@ -120,21 +151,23 @@ class PreparedTask:
     lineage: Lineage
 
 
-@dataclass(frozen=True, slots=True)
-class PublicTask:
+class PublicTask(BaseModel):
     """What a prompt-building path is allowed to hold.
 
     Its attribute names are a prefix of :class:`PreparedTask`, so code written against
     ``task.identity`` and ``task.public`` reads either without a branch.
     """
 
+    model_config = _STRICT
+
     identity: TaskIdentity
     public: PublicInput
 
 
-@dataclass(frozen=True, slots=True)
-class PrivateTask:
+class PrivateTask(BaseModel):
     """The half a scorer needs, joined back to the public half by ``task_uid``."""
+
+    model_config = _STRICT
 
     task_uid: str
     private: PrivateGroundTruth
@@ -164,7 +197,7 @@ PRIVATE_FIELDS = frozenset(
         "task_uid",
         "answer",
         "answer_type",
-        "solution",
+        "reference_solution",
         "env_payload",
         "extra",
         "grader_id",
@@ -172,7 +205,9 @@ PRIVATE_FIELDS = frozenset(
         "grader_params",
         "source_uri",
         "source_revision",
-        "license",
+        "dataset_license",
+        "original_content_owner",
+        "original_content_license",
         "raw_digest",
         "builder_version",
     }
@@ -199,7 +234,7 @@ def private_row(task: PreparedTask) -> dict[str, Any]:
         "task_uid": task.identity.task_uid,
         "answer": task.private.answer,
         "answer_type": task.private.answer_type,
-        "solution": task.private.solution,
+        "reference_solution": task.private.reference_solution,
         "env_payload": dict(task.private.env_payload),
         "extra": dict(task.private.extra),
         "grader_id": task.grading.grader_id,
@@ -207,7 +242,9 @@ def private_row(task: PreparedTask) -> dict[str, Any]:
         "grader_params": dict(task.grading.grader_params),
         "source_uri": task.lineage.source_uri,
         "source_revision": task.lineage.source_revision,
-        "license": task.lineage.license,
+        "dataset_license": task.lineage.dataset_license,
+        "original_content_owner": task.lineage.original_content_owner,
+        "original_content_license": task.lineage.original_content_license,
         "raw_digest": task.lineage.raw_digest,
         "builder_version": task.lineage.builder_version,
     }
@@ -267,7 +304,7 @@ def private_task_from_row(row: Mapping[str, Any]) -> PrivateTask:
         private=PrivateGroundTruth(
             answer=row["answer"],
             answer_type=row["answer_type"],
-            solution=row.get("solution", ""),
+            reference_solution=row.get("reference_solution", ""),
             env_payload=dict(row["env_payload"]),
             extra=dict(row["extra"]),
         ),
@@ -279,7 +316,9 @@ def private_task_from_row(row: Mapping[str, Any]) -> PrivateTask:
         lineage=Lineage(
             source_uri=row["source_uri"],
             source_revision=row["source_revision"],
-            license=row["license"],
+            dataset_license=row["dataset_license"],
+            original_content_owner=row.get("original_content_owner", "unverified"),
+            original_content_license=row.get("original_content_license", "unverified"),
             raw_digest=row["raw_digest"],
             builder_version=row["builder_version"],
         ),

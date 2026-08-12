@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from alphaapollo.data_preprocess.export.base import write_jsonl
+from alphaapollo.data_preprocess.export.base import prompt_template_digest, write_jsonl
 from alphaapollo.data_preprocess.records import PreparedTask
 
 __all__ = ["SftTarget", "to_sft_rows"]
@@ -29,12 +29,12 @@ def to_sft_rows(
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for task in tasks:
-        if not task.private.solution.strip():
+        if not task.private.reference_solution.strip():
             continue
         user_content = task.public.prompt or user_template.format(statement=task.public.statement)
         messages = [
             {"role": "user", "content": user_content},
-            {"role": "assistant", "content": task.private.solution},
+            {"role": "assistant", "content": task.private.reference_solution},
         ]
         if system_prompt:
             messages.insert(0, {"role": "system", "content": system_prompt})
@@ -42,6 +42,7 @@ def to_sft_rows(
             {
                 "data_source": task.identity.source_id,
                 "task_uid": task.identity.task_uid,
+                "prompt_template_digest": prompt_template_digest(system_prompt, user_template),
                 "messages": messages,
             }
         )

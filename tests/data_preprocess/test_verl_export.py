@@ -29,8 +29,16 @@ def test_prompt_is_supplied_by_the_caller_not_stored_in_the_record() -> None:
     second = to_verl_row(task, system_prompt="B")
     assert first["prompt"][0]["content"] == "A"
     assert second["prompt"][0]["content"] == "B"
-    # Everything else is identical, so re-prompting needs no rebuild.
-    assert first["extra_info"] == second["extra_info"]
+    # Only the rendered prompt and its provenance digest differ, so re-prompting needs
+    # no rebuild while the row still records which instruction produced it.
+    volatile = {"prompt_template_digest"}
+    assert {k: v for k, v in first["extra_info"].items() if k not in volatile} == {
+        k: v for k, v in second["extra_info"].items() if k not in volatile
+    }
+    assert (
+        first["extra_info"]["prompt_template_digest"]
+        != (second["extra_info"]["prompt_template_digest"])
+    )
     assert first["reward_model"] == second["reward_model"]
 
 

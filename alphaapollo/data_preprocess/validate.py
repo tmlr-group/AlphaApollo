@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.data_preprocess.answer_space import check_answer_space
+from alphaapollo.data_preprocess.answer_space import check_answer_space, check_answer_type
 from alphaapollo.data_preprocess.identity import sha256_hex, task_uid
 from alphaapollo.data_preprocess.records import (
     PRIVATE_FIELDS,
@@ -108,6 +108,9 @@ def validate_tasks(tasks: Sequence[PreparedTask]) -> list[ValidationIssue]:
         space_error = check_answer_space(task.private.answer, task.grading.answer_space)
         if space_error:
             issues.append(ValidationIssue("error", "malformed", uid, space_error))
+        type_error = check_answer_type(task.private.answer_type, task.grading.answer_space)
+        if type_error:
+            issues.append(ValidationIssue("error", "malformed", uid, type_error))
         expected_uid = task_uid(task.identity.source_id, task.identity.source_record_id)
         if uid != expected_uid:
             issues.append(
@@ -169,7 +172,7 @@ def validate_tasks(tasks: Sequence[PreparedTask]) -> list[ValidationIssue]:
                         f"answer {answer!r} occurs verbatim in public field {key!r}",
                     )
                 )
-        solution = task.private.solution.strip()
+        solution = task.private.reference_solution.strip()
         if solution:
             for key, value in _public_strings(pub):
                 if solution in value:

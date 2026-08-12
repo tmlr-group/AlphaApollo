@@ -13,9 +13,12 @@ answer in a prompt with one extra hop.
 than reshaped to match 2024 and 2026. Field mapping is the adapter's job, and keeping
 the file diffable against the upstream release is worth more than local uniformity.
 
-Note the 2024/2026 snapshots predate lineage capture, so their ``source_revision`` is
-``unrecorded`` and their ``license`` is ``unspecified``; both must be resolved before
-the data is redistributed. The 2025 snapshot records the exact upstream commit.
+Licensing is recorded per verifiable fact rather than as one blanket unknown. The
+dataset terms and the material a dataset packages are different assets: MathArena
+publishes AIME problems under its own dataset licence while the problems belong to the
+MAA. The 2024/2026 snapshots predate lineage capture and have not been matched against
+a concrete upstream release, so their ``source_revision`` stays ``unrecorded``; that
+matching has to happen before either is redistributed.
 """
 
 from __future__ import annotations
@@ -27,6 +30,8 @@ __all__ = ["AIME2024_30", "AIME2025_30", "AIME2026_30"]
 _RAW_PACKAGE = "alphaapollo.reasoning.eval.data"
 _VENDORED_RAW_PACKAGE = "alphaapollo.data_preprocess.raw"
 _AIME_ANSWER_SPACE = {"kind": "integer", "min": 0, "max": 999}
+# The competition problems are the MAA's regardless of who repackages them.
+_MAA = "MAA AMC"
 
 AIME2024_30 = JsonlSource(
     source_id="aime2024_30",
@@ -34,7 +39,9 @@ AIME2024_30 = JsonlSource(
     raw_filename="aime2024_30.jsonl",
     source_uri="https://artofproblemsolving.com/wiki/index.php/AIME_Problems_and_Solutions",
     source_revision="unrecorded",
-    license="unspecified",
+    dataset_license="unverified",
+    original_content_owner=_MAA,
+    original_content_license="unverified",
     answer_space=_AIME_ANSWER_SPACE,
     source_uri_field="url",
 )
@@ -45,7 +52,9 @@ AIME2026_30 = JsonlSource(
     raw_filename="aime2026_30.jsonl",
     source_uri="https://huggingface.co/datasets/MathArena/aime_2026",
     source_revision="unrecorded",
-    license="unspecified",
+    dataset_license="CC-BY-NC-SA-4.0",
+    original_content_owner=_MAA,
+    original_content_license="unverified",
     answer_space=_AIME_ANSWER_SPACE,
     source_uri_field="url",
 )
@@ -58,7 +67,9 @@ AIME2025_30 = JsonlSource(
     raw_filename="aime2025_30.jsonl",
     source_uri="https://huggingface.co/datasets/MathArena/aime_2025",
     source_revision="c94da77eb22bbd6439e62a323bec18493a421302",
-    license="cc-by-nc-sa-4.0",
+    dataset_license="CC-BY-NC-SA-4.0",
+    original_content_owner=_MAA,
+    original_content_license="unverified",
     answer_space=_AIME_ANSWER_SPACE,
     statement_field="problem",
     answer_field="answer",

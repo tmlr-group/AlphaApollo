@@ -18,7 +18,20 @@ from typing import Any, ClassVar, Protocol, runtime_checkable
 
 from alphaapollo.data_preprocess.records import PreparedTask
 
-__all__ = ["ExportTarget", "write_jsonl", "write_parquet"]
+__all__ = ["ExportTarget", "prompt_template_digest", "write_jsonl", "write_parquet"]
+
+
+def prompt_template_digest(system_prompt: str | None, user_template: str) -> str:
+    """Identify the instruction an export was rendered with.
+
+    The prompt is not dataset content, so it is not in the record. That makes it
+    invisible afterwards unless the export says which one it used.
+    """
+
+    from alphaapollo.data_preprocess.identity import canonical_json, sha256_hex
+
+    payload = {"system_prompt": system_prompt or "", "user_template": user_template}
+    return sha256_hex(canonical_json(payload))[:16]
 
 
 @runtime_checkable
