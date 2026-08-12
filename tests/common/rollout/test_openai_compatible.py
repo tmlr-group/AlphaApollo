@@ -1,0 +1,194 @@
+"""OpenAI-compatible Rollout backend: text mode + trainable return_token_ids mode.
+
+Uses a fake OpenAI client shaped like a vLLM chat response
+(choice.token_ids, response.prompt_token_ids, logprobs.content[].logprob). Pins
+one-request-one-response, tool-call passthrough, and that the token/provenance
+fields are populated only in return_token_ids mode and never fabricated.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from alphaapollo.common.rollout import (
+    OpenAICompatibleRolloutBackend,
+    Provenance,
+    RolloutError,
+    RolloutRequest,
+    SamplingOptions,
+    require_trainable,
+)
+
+
+class _Completions:
+    def __init__(self, response: Any) -> None:
+        self.response = response
+        self.kwargs: dict[str, Any] = {}
+
+    def create(self, **kwargs: Any) -> Any:
+        self.kwargs = kwargs
+        return self.response
+
+
+class _Client:
+    def __init__(self, response: Any) -> None:
+        self.chat = SimpleNamespace(completions=_Completions(response))
+
+
+def _logprobs(values: list[float]) -> Any:
+    return SimpleNamespace(content=[SimpleNamespace(logprob=v) for v in values])
+
+
+def _tool_call(call_id: str, name: str, arguments: str) -> Any:
+    return SimpleNamespace(id=call_id, function=SimpleNamespace(name=name, arguments=arguments))
+
+
+def _response(
+    *,
+    content: str | None = "hello",
+    token_ids: list[int] | None = None,
+    logprobs: list[float] | None = None,
+    prompt_token_ids: list[int] | None = None,
+    tool_calls: list[Any] | None = None,
+    finish_reason: str = "stop",
+) -> Any:
+    choice = SimpleNamespace(
+        index=0,
+        message=SimpleNamespace(content=content, reasoning_content=None, tool_calls=tool_calls),
+        finish_reason=finish_reason,
+        token_ids=token_ids,
+        logprobs=_logprobs(logprobs) if logprobs is not None else None,
+    )
+    return SimpleNamespace(
+        id="chatcmpl-1",
+        model="qwen3-0.6b",
+        choices=[choice],
+        usage=SimpleNamespace(prompt_tokens=3, completion_tokens=3, total_tokens=6),
+        prompt_token_ids=prompt_token_ids,
+    )
+
+
+def _backend(response: Any, **kwargs: Any) -> tuple[OpenAICompatibleRolloutBackend, _Client]:
+    client = _Client(response)
+    backend = OpenAICompatibleRolloutBackend(
+        base_url="http://vllm:8000/v1", client_factory=lambda **_: client, **kwargs
+    )
+    return backend, client
+
+
+def _req(request_id: str = "r0", *, group_id: str = "g", sample_id: int = 0, tools=None):
+    kwargs: dict[str, Any] = {
+        "request_id": request_id,
+        "model": "qwen3-0.6b",
+        "messages": [{"role": "user", "content": "hi"}],
+        "sampling": SamplingOptions(temperature=0.7, max_tokens=8),
+        "group_id": group_id,
+        "sample_id": sample_id,
+    }
+    if tools is not None:
+        kwargs["tools"] = tools
+    return RolloutRequest(**kwargs)
+
+
+# --- text mode -----------------------------------------------------------------
+
+
+def test_text_mode_is_not_trainable_and_leaves_tokens_none() -> None:
+    backend, _ = _backend(_response(content="hi"))
+    assert backend.capabilities.trainable is False
+    resp = backend.rollout(_req("r0", sample_id=2))
+    assert resp.request_id == "r0" and resp.sample_id == 2
+    assert resp.content == "hi"
+    assert not resp.is_trainable
+    assert resp.response_token_ids is None and resp.provenance is None
+
+
+def test_tool_calls_passed_through_with_id() -> None:
+    resp_obj = _response(content=None, tool_calls=[_tool_call("call_1", "python", '{"code":"x"}')])
+    backend, _ = _backend(resp_obj)
+    resp = backend.rollout(_req())
+    assert resp.has_tool_calls
+    assert resp.tool_calls[0].id == "call_1"  # provider id preserved for multi-turn echo
+    assert resp.tool_calls[0].name == "python"
+    assert resp.tool_calls[0].arguments == '{"code":"x"}'
+
+
+# --- return_token_ids (trainable) mode -----------------------------------------
+
+
+def test_return_token_ids_mode_is_trainable() -> None:
+    backend, _ = _backend(_response(token_ids=[10, 11]), return_token_ids=True)
+    caps = require_trainable(backend)
+    assert caps.trainable and caps.token_native
+
+
+def test_return_token_ids_requests_extension_and_surfaces_tokens() -> None:
+    resp_obj = _response(
+        token_ids=[10, 11, 12], logprobs=[-0.1, -0.2, -0.3], prompt_token_ids=[1, 2, 3]
+    )
+    backend, client = _backend(
+        resp_obj,
+        return_token_ids=True,
+        tokenizer_id="qwen-tok",
+        weights_version="step-42",
+        actor="solver",
+    )
+    resp = backend.rollout(_req("r5"))
+
+    sent = client.chat.completions.kwargs
+    assert sent["logprobs"] is True
+    assert sent["extra_body"]["return_token_ids"] is True
+
+    assert resp.is_trainable
+    assert resp.prompt_token_ids == (1, 2, 3)
+    assert resp.response_token_ids == (10, 11, 12)
+    assert resp.response_logprobs == (-0.1, -0.2, -0.3)
+    assert resp.provenance == Provenance(
+        policy_model="qwen3-0.6b",
+        tokenizer_id="qwen-tok",
+        weights_version="step-42",
+        actor="solver",
+    )
+
+
+def test_missing_ids_fail_loudly() -> None:
+    backend, _ = _backend(
+        _response(token_ids=None, logprobs=[-0.1], prompt_token_ids=[1]), return_token_ids=True
+    )
+    with pytest.raises(RolloutError, match="no.*integer token ids"):
+        backend.rollout(_req())
+
+
+def test_missing_prompt_ids_fail_loudly() -> None:
+    backend, _ = _backend(
+        _response(token_ids=[10], logprobs=[-0.1], prompt_token_ids=None), return_token_ids=True
+    )
+    with pytest.raises(RolloutError, match="no prompt_token_ids"):
+        backend.rollout(_req())
+
+
+# --- batch semantics -----------------------------------------------------------
+
+
+def test_batch_preserves_identity_and_order() -> None:
+    backend, _ = _backend(_response(content="ok"))
+    reqs = [_req("a", sample_id=0), _req("b", sample_id=1), _req("c", sample_id=2)]
+    out = backend.rollout_batch(reqs)
+    assert [r.request_id for r in out] == ["a", "b", "c"]
+    assert [r.sample_id for r in out] == [0, 1, 2]
+
+
+def test_provider_options_cannot_override_standard_keys() -> None:
+    backend, _ = _backend(_response(content="hi"))
+    req = RolloutRequest(
+        request_id="r0",
+        model="qwen3-0.6b",
+        messages=[{"role": "user", "content": "hi"}],
+        sampling=SamplingOptions(temperature=0.7, max_tokens=8),
+        provider_options={"temperature": 1.5},
+    )
+    with pytest.raises(RolloutError, match="cannot override standard keys"):
+        backend.rollout(req)
