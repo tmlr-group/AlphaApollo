@@ -41,6 +41,7 @@ from alphaapollo.schema.refs import (
 from alphaapollo.schema.version import (
     SCHEMA_VERSION,
     SUPPORTED_SCHEMA_MAJOR,
+    TRAJECTORY_SCHEMA_VERSION,
     require_supported_schema,
     schema_major,
 )
@@ -67,6 +68,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "SolutionPackage",
     "SUPPORTED_SCHEMA_MAJOR",
+    "TRAJECTORY_SCHEMA_VERSION",
     "ToolCallRecord",
     "TrajectoryEvent",
     "TrajectoryEventType",

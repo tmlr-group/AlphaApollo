@@ -28,12 +28,16 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.common.execution import ToolResponse
+from alphaapollo.reasoning.eval.batch import _metrics
+from alphaapollo.reasoning.eval.trajectory_metrics import reduce_trajectory
 from alphaapollo.reasoning.workflows.config import (
     AgentSpec,
     RetryPolicy,
     WorkflowConfigError,
     parse_config,
 )
+from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor
 from alphaapollo.reasoning.workflows.graph import AgentNode, run_agent_graph, validate_graph
 from tests.reasoning.workflow_test_support import ScriptedBackend, _config, _view, build_store
 
@@ -90,9 +94,38 @@ def test_a_passing_verifier_never_replays(tmp_path: Path) -> None:
     """A graph that does not retry must be byte-identical to one written before
     ``on_fail`` existed -- same branch ids, no suffixes, no extra events."""
 
-    _, events = _run(tmp_path, _pipeline(), ["VERDICT: PASS"])
+    outcome, events = _run(tmp_path, _pipeline(), ["VERDICT: PASS"])
     assert _starts(events) == ["node-0", "node-1", "node-2", "node-3"]
     assert not any(e["payload"].get("step") == "retry" for e in events)
+    assert outcome.superseded_results == ()
+
+
+def test_graph_persists_completed_turn_before_later_backend_error(tmp_path: Path) -> None:
+    turns = iter(["<python_code>print(2 + 2)</python_code>"])
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    try:
+        with pytest.raises(StopIteration):
+            run_agent_graph(
+                _config(plan_mode="static", agents=(AgentSpec(id="p", role="solver"),)),
+                _view(),
+                nodes=[AgentNode(id="draft", role="solver", tools=("python_code",))],
+                condition="python_code",
+                session_id="p0",
+                store=store,
+                seed=0,
+                max_agents=32,
+                max_depth=8,
+                solver_backend_factory=lambda _i: ScriptedBackend(lambda _messages: next(turns)),
+                verifier_backend_factory=lambda _i: ScriptedBackend("VERDICT: PASS"),
+                tool_executor_factory=FakeToolExecutor,
+            )
+    finally:
+        store.close()
+
+    reduced = reduce_trajectory(tmp_path / "t.jsonl")
+    assert reduced.solver_tool_calls == 1
+    assert reduced.prompt_tokens > 0
+    assert reduced.completion_tokens > 0
 
 
 def test_a_failing_verifier_replays_and_then_stops_on_pass(tmp_path: Path) -> None:
@@ -110,6 +143,110 @@ def test_a_failing_verifier_replays_and_then_stops_on_pass(tmp_path: Path) -> No
     assert len(outcome.plan_audit["retries"]) == 1
 
 
+def test_retry_metrics_include_superseded_python_attempts(tmp_path: Path) -> None:
+    calls = 0
+
+    def execute(request):
+        nonlocal calls
+        calls += 1
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout="4\n" if calls > 1 else "",
+            stderr="" if calls > 1 else "NameError",
+            exit_code=0 if calls > 1 else 1,
+        )
+
+    def solver_backend(_position):
+        outputs = iter(
+            [
+                "<python_code>print(2+2)</python_code>",
+                "done \\boxed{4}",
+            ]
+        )
+        return ScriptedBackend(lambda _messages: next(outputs))
+
+    verdicts = iter(["VERDICT: FAIL\nFEEDBACK: retry", "VERDICT: PASS"])
+    nodes = [
+        AgentNode(id="solve", role="solver", tools=("python_code",)),
+        AgentNode(
+            id="check",
+            role="verifier",
+            depends_on=("solve",),
+            on_fail=RetryPolicy(retry=("solve",), max_iterations=1),
+        ),
+    ]
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    try:
+        outcome = run_agent_graph(
+            _config(plan_mode="static", agents=(AgentSpec(id="p", role="solver"),)),
+            _view(),
+            nodes=nodes,
+            condition="python_code",
+            session_id="retry-python",
+            store=store,
+            seed=0,
+            solver_backend_factory=solver_backend,
+            verifier_backend_factory=lambda _i: ScriptedBackend(lambda _messages: next(verdicts)),
+            tool_executor_factory=lambda: FakeToolExecutor(execute),
+        )
+    finally:
+        store.close()
+
+    metrics = _metrics(outcome)
+    persisted_metrics = reduce_trajectory(tmp_path / "t.jsonl")
+    assert calls == 2
+    assert len(outcome.branch_results) == 2
+    assert len(outcome.superseded_results) == 2  # original solver + failing verifier
+    assert metrics.solver_tool_calls == 2
+    assert metrics.solver_tool_failures == 1
+    assert metrics.solver_python_tool_failures == 1
+    assert persisted_metrics.solver_tool_calls == 2
+    assert persisted_metrics.solver_python_tool_failures == 1
+    assert persisted_metrics.solver_python_tool_repairs == 0
+    retained = (*outcome.superseded_results, *outcome.branch_results)
+    assert metrics.prompt_tokens == sum(step.usage.prompt_tokens for step in retained)
+    assert metrics.completion_tokens == sum(step.usage.completion_tokens for step in retained)
+    assert metrics.prompt_tokens > sum(step.usage.prompt_tokens for step in outcome.branch_results)
+    # A success in another graph invocation is not silently redefined as an
+    # intra-agent Python repair; that metric-definition decision remains separate.
+    assert metrics.solver_python_tool_repairs == 0
+    summary = next(
+        json.loads(line)["payload"]
+        for line in (tmp_path / "t.jsonl").read_text().splitlines()
+        if json.loads(line)["type"] == "SolutionPackaged"
+    )
+    assert summary["answer_branch_id"] == "node-0~1"
+    assert summary["final_answer"] == "4"
+
+
+def test_superseded_projection_does_not_read_a_future_verifier(tmp_path: Path) -> None:
+    nodes = [
+        AgentNode(id="solve", role="solver"),
+        AgentNode(
+            id="retry_check",
+            role="verifier",
+            depends_on=("solve",),
+            on_fail=RetryPolicy(retry=("solve",), max_iterations=1),
+        ),
+        AgentNode(id="later_check", role="verifier", depends_on=("solve",)),
+        AgentNode(
+            id="final",
+            role="synthesis",
+            depends_on=("solve", "retry_check", "later_check"),
+        ),
+    ]
+
+    outcome, _ = _run(
+        tmp_path,
+        nodes,
+        ["VERDICT: FAIL\nFEEDBACK: retry", "VERDICT: PASS", "VERDICT: PASS"],
+    )
+
+    assert len(outcome.superseded_results) == 2
+    assert outcome.final_answer == "4"
+
+
 # ------------------------------------------------------------------------ the bound
 
 
@@ -119,6 +256,9 @@ def test_the_cap_decides_not_the_verdict(tmp_path: Path) -> None:
 
     outcome, events = _run(tmp_path, _pipeline(max_iterations=2), ["VERDICT: FAIL"] * 10)
     assert len(outcome.plan_audit["retries"]) == 2
+    # draft + polish + check are replaced once per retry; the final projection keeps
+    # the last version of each node and the metric-only history keeps both old waves.
+    assert len(outcome.superseded_results) == 6
     assert _starts(events).count("node-0") == 1  # the first attempt...
     assert "node-0~1" in _starts(events) and "node-0~2" in _starts(events)
     assert "node-0~3" not in _starts(events)  # ...and exactly two replays

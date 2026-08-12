@@ -50,6 +50,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
+from alphaapollo.common.execution.tools.specs import INTERNAL_PYTHON_TOOL_ID
+
 __all__ = [
     "ENV_CONTRACT",
     "AgentResult",
@@ -190,20 +192,43 @@ class AgentResult:
     def tool_failures(self) -> int:
         return sum(1 for turn in self.turns if turn.tool is not None and not turn.tool.ok)
 
-    @property
-    def tool_repairs(self) -> int:
-        """Count failed calls whose next tool attempt succeeds.
+    def tool_failures_for(self, tool_id: str) -> int:
+        """Count failed calls for one canonical tool id."""
+        return sum(
+            1
+            for turn in self.turns
+            if turn.tool is not None
+            and turn.tool.request.get("tool_id") == tool_id
+            and not turn.tool.ok
+        )
+
+    def tool_repairs_for(self, tool_id: str) -> int:
+        """Count failed calls whose next attempt of the same tool succeeds.
 
         A final answer after a failure is not itself a code repair. Requiring the
-        next tool interaction to succeed keeps the evaluation signal tied to an
-        observed failed-code -> revised-code execution sequence.
+        next same-tool interaction to succeed keeps the evaluation signal tied to
+        an observed failed-code -> revised-code execution sequence without counting
+        unrelated public-tool transitions.
         """
-        interactions = [turn.tool for turn in self.turns if turn.tool is not None]
+        interactions = [
+            turn.tool
+            for turn in self.turns
+            if turn.tool is not None and turn.tool.request.get("tool_id") == tool_id
+        ]
         return sum(
             1
             for current, following in zip(interactions, interactions[1:], strict=False)
             if not current.ok and following.ok
         )
+
+    @property
+    def python_tool_failures(self) -> int:
+        return self.tool_failures_for(INTERNAL_PYTHON_TOOL_ID)
+
+    @property
+    def python_tool_repairs(self) -> int:
+        """Count failed Python calls whose next Python attempt succeeds."""
+        return self.tool_repairs_for(INTERNAL_PYTHON_TOOL_ID)
 
 
 @runtime_checkable

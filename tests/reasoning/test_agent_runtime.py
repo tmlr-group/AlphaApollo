@@ -28,10 +28,14 @@ from alphaapollo.common.environment import (
 )
 from alphaapollo.common.execution.protocols import ExecutionContext, ToolError, ToolResponse
 from alphaapollo.reasoning.runtimes import (
+    AgentResult,
     AgentTask,
+    AgentTurn,
     AlphaApolloAgentRuntime,
     PythonToolEnvironment,
     TextEnvironment,
+    TokenUsage,
+    ToolExchange,
 )
 from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
 
@@ -161,12 +165,52 @@ def test_failed_python_call_is_visible_and_model_repairs_on_next_turn() -> None:
     assert result.termination_reason == "final"
     assert result.tool_calls == 2
     assert result.tool_failures == 1
-    assert result.tool_repairs == 1
+    assert result.python_tool_failures == 1
+    assert result.python_tool_repairs == 1
     assert calls == 2
     assert len(seen_feedback) == 1
     assert '"stderr": "NameError: missing variable"' in seen_feedback[0]
     assert '"exit_code": 1' in seen_feedback[0]
     assert result.final_text == "fixed after feedback: \\boxed{4}"
+
+
+def test_python_repair_metric_ignores_public_tool_transitions() -> None:
+    def turn(index: int, tool_id: str, *, ok: bool) -> AgentTurn:
+        return AgentTurn(
+            index=index,
+            model_input=(),
+            model_output="",
+            tool=ToolExchange(
+                request={"tool_id": tool_id},
+                response=None,
+                ok=ok,
+            ),
+            usage=TokenUsage(),
+        )
+
+    public_only = AgentResult(
+        final_text="done",
+        turns=(turn(0, "read", ok=False), turn(1, "bash", ok=True)),
+        termination_reason="final",
+        usage=TokenUsage(),
+    )
+    mixed = AgentResult(
+        final_text="done",
+        turns=(
+            turn(0, "python", ok=False),
+            turn(1, "read", ok=True),
+            turn(2, "python", ok=True),
+        ),
+        termination_reason="final",
+        usage=TokenUsage(),
+    )
+
+    assert public_only.tool_failures == 1
+    assert public_only.python_tool_failures == 0
+    assert public_only.python_tool_repairs == 0
+    assert mixed.tool_failures == 1
+    assert mixed.python_tool_failures == 1
+    assert mixed.python_tool_repairs == 1
 
 
 def test_malformed_tool_call_is_recorded_as_failure() -> None:
@@ -257,6 +301,30 @@ def test_env_is_closed_even_on_backend_error() -> None:
     with pytest.raises(RuntimeError, match="backend down"):
         runtime.run(_task())
     assert closed["value"] is True
+
+
+def test_close_error_persists_completed_model_turn() -> None:
+    observed: list[AgentResult] = []
+
+    class CloseFailureEnv(TextEnvironment):
+        def close(self) -> None:
+            raise RuntimeError("close failed")
+
+    runtime = AlphaApolloAgentRuntime(
+        ScriptedBackend("the answer is \\boxed{4}"),
+        model="local",
+        env_factory=lambda round_index=0: CloseFailureEnv(),
+        partial_result_observer=lambda _task, result: observed.append(result),
+    )
+
+    with pytest.raises(RuntimeError, match="close failed"):
+        runtime.run(_task())
+
+    assert len(observed) == 1
+    assert observed[0].termination_reason == "error"
+    assert len(observed[0].turns) == 1
+    assert observed[0].turns[0].model_output == "the answer is \\boxed{4}"
+    assert observed[0].usage.total_tokens > 0
 
 
 def test_environment_internal_error_is_not_returned_as_final_answer() -> None:

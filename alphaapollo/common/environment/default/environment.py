@@ -401,6 +401,7 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
                 ),
             )
         if isinstance(result.error, ToolError):
+            unresolved = result.error.tool_id is None
             self._emit(
                 EnvironmentEventKind.PREFLIGHT_FAILED,
                 {
@@ -409,6 +410,11 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
                     "stage": result.error.stage,
                     "code": result.error.code,
                     "attempted": False,
+                    **(
+                        {"canonicalization_status": "rejected_before_resolution"}
+                        if unresolved
+                        else {}
+                    ),
                 },
                 capture=EnvironmentCapture(
                     kind=EnvironmentCaptureKind.TOOL_ERROR,
@@ -419,6 +425,11 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
                         "code": result.error.code,
                         "message": result.error.message,
                         "attempted": False,
+                        **(
+                            {"canonicalization_status": "rejected_before_resolution"}
+                            if unresolved
+                            else {}
+                        ),
                     },
                 ),
             )

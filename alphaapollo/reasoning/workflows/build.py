@@ -43,7 +43,7 @@ from alphaapollo.common.execution.tools import get_tool_spec
 from alphaapollo.common.generation import OpenAICompatibleBackend
 from alphaapollo.common.generation.protocol import GenerationBackend
 from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.reasoning.runtimes.agent_runtime import AgentRuntime
+from alphaapollo.reasoning.runtimes.agent_runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.runtimes.alphaapollo_runtime import AlphaApolloAgentRuntime
 from alphaapollo.reasoning.verifier.lean4 import (
     Lean4Runner,
@@ -62,6 +62,7 @@ from alphaapollo.reasoning.workflows.config import (
     runtime_tools_for,
 )
 from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
+from alphaapollo.reasoning.workflows.runtime_events import emit_model_turns, emit_tool_events
 from alphaapollo.reasoning.workflows.vanilla import VanillaWorkflow
 
 __all__ = [
@@ -222,6 +223,7 @@ def build_role_runtime(
         tool_schemas=schemas,
         allowed_tool_ids=tool_ids,
         feedback_mode=feedback_mode,
+        event_producer="reasoning.agent_graph",
     )
     return RoleRuntime(
         runtime=runtime,
@@ -362,9 +364,18 @@ def build_vanilla_workflow(
         verifier_system = config.verifier.system_prompt or (
             _VERIFIER_TOOL if verifier_has_tools else _VERIFIER_NOTOOL
         )
-    # Every managed tool path now uses DefaultEnvironment with its trajectory sink.
-    # Tell the workflow so exactly one layer emits each tool round-trip.
-    env_records_tools = solver_has_tools or verifier_has_tools
+    # Every managed tool path now uses DefaultEnvironment with its trajectory sink, so
+    # a role records its own tool events exactly when it has tools. Tell the workflow,
+    # so exactly one layer emits each tool round-trip (no duplicate TOOL_CALLED).
+    #
+    # Resolved PER ROLE, not as one combined flag: the two grants are independent, and
+    # ORing them lets a role that records its own events suppress the workflow-side
+    # emission for a role that does not. Today every tool-bearing role has a sink, so
+    # the OR happens to be safe; keeping it per role means a future Environment without
+    # one cannot silently turn into an under-count stamped as complete evidence, now
+    # that traj.jsonl is the authoritative cost ledger.
+    solver_env_records_tools = solver_has_tools
+    verifier_env_records_tools = config.verifier.kind == "llm_as_judge" and verifier_has_tools
     snapshot = _config_snapshot(
         config,
         condition,
@@ -388,7 +399,8 @@ def build_vanilla_workflow(
         branch_id=branch_id,
         max_rounds=config.max_rounds,
         config_snapshot=snapshot,
-        env_records_tools=env_records_tools,
+        solver_env_records_tools=solver_env_records_tools,
+        verifier_env_records_tools=verifier_env_records_tools,
     )
 
 
@@ -537,7 +549,39 @@ def _runtime(
     tool_schemas: tuple[dict[str, object], ...] = (),
     allowed_tool_ids: tuple[str, ...] = (),
     feedback_mode: str = "differentiated",
+    event_producer: str = "reasoning.vanilla_workflow",
 ) -> AgentRuntime:
+    # Mirrors the env selection below: every tool-bearing role runs DefaultEnvironment,
+    # whose sink already wrote the tool events this observer would otherwise duplicate.
+    env_records_tools = has_tools
+
+    def persist_partial_result(task: AgentTask, result: AgentResult) -> None:
+        raw_round = task.metadata.get("round", 0)
+        round_index = (
+            raw_round
+            if isinstance(raw_round, int) and not isinstance(raw_round, bool) and raw_round >= 0
+            else 0
+        )
+        emit_model_turns(
+            store,
+            session_id,
+            branch_id,
+            actor,
+            result,
+            round_index,
+            producer=event_producer,
+        )
+        if not env_records_tools:
+            emit_tool_events(
+                store,
+                session_id,
+                branch_id,
+                actor,
+                result,
+                round_index,
+                producer=event_producer,
+            )
+
     if not has_tools:
 
         def env_factory(round_index: int = 0):
@@ -615,6 +659,7 @@ def _runtime(
         max_turns=role.max_turns if has_tools else 1,
         seed=seed,
         tools=tool_schemas,
+        partial_result_observer=persist_partial_result,
     )
 
 

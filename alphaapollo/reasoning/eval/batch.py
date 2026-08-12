@@ -45,10 +45,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,15 @@ from alphaapollo.reasoning.eval.aime import (
     AimeProblem,
     check_aime_answer,
     load_dataset,
+)
+from alphaapollo.reasoning.eval.trajectory_metrics import (
+    METRICS_EVIDENCE_COMPLETE,
+    METRICS_EVIDENCE_PARTIAL,
+    METRICS_EVIDENCE_UNAVAILABLE,
+    TrajectoryEvidenceError,
+    materialize_trajectory_metrics,
+    reduce_trajectory,
+    refresh_trajectory_metrics,
 )
 from alphaapollo.reasoning.session import build_store
 from alphaapollo.reasoning.workflows.auto import run_auto_workflow
@@ -81,11 +91,28 @@ from alphaapollo.reasoning.workflows.graph import (
 from alphaapollo.reasoning.workflows.result import WorkflowResult
 from alphaapollo.schema import Domain, ProblemView
 
-__all__ = ["RunRecord", "run_batch", "supported_plan_modes"]
+__all__ = [
+    "METRICS_EVIDENCE_COMPLETE",
+    "METRICS_EVIDENCE_PARTIAL",
+    "METRICS_EVIDENCE_UNAVAILABLE",
+    "RESULT_SCHEMA_VERSION",
+    "RunRecord",
+    "run_batch",
+    "supported_plan_modes",
+]
 
 ProgressFn = Callable[["RunRecord"], None]
 
 _SUPPORTED_DATASETS = frozenset(DATASETS)
+
+# ``result.json`` did not carry Python-specific repair counters before #170.
+# A missing/different version is intentionally rerun: treating unavailable
+# counters as zero would silently bias the feedback ablation.
+# Public so authoritative report consumers can enforce the same cache boundary as
+# the resumable batch loader instead of silently interpreting an older row as zero.
+RESULT_SCHEMA_VERSION = 1
+# Re-exported from the reducer, which owns them: what a row may claim about its own
+# cost evidence is decided by what its trajectory can support, not by the batch runner.
 
 
 # The single seam for wiring a plan mode into the batch matrix: one entry here makes
@@ -169,9 +196,11 @@ class RunRecord:
     solver_tool_failures: int
     verifier_tool_failures: int
     # Keyword-only defaults preserve compatibility with main's graph/custom rows.
-    # Feedback-aware runs still pass the measured counters explicitly.
-    solver_tool_repairs: int = field(default=0, kw_only=True)
-    verifier_tool_repairs: int = field(default=0, kw_only=True)
+    # Feedback-aware runs pass the Python-only counters explicitly.
+    solver_python_tool_failures: int = field(default=0, kw_only=True)
+    verifier_python_tool_failures: int = field(default=0, kw_only=True)
+    solver_python_tool_repairs: int = field(default=0, kw_only=True)
+    verifier_python_tool_repairs: int = field(default=0, kw_only=True)
     prompt_tokens: int
     completion_tokens: int
     wall_seconds: float
@@ -192,9 +221,8 @@ class RunRecord:
 
     def to_json(self) -> dict:
         data = {k: getattr(self, k) for k in self.__slots__ if k != "resumed"}
-        # Unset plan-mode columns are OMITTED, not written as null: a vanilla run's
-        # result.json must stay byte-identical to the pre-#160 ledger, so an existing
-        # workdir keeps resuming and the vanilla report shape never moves.
+        # Unset plan-mode columns are OMITTED, not written as null, so the public
+        # vanilla metric shape does not acquire graph-only fields.
         for key in _PLAN_MODE_FIELDS:
             if data.get(key) is None:
                 data.pop(key, None)
@@ -413,13 +441,39 @@ def _run_cell(
         wall = time.perf_counter() - start
         error_msg = f"{type(exc).__name__}: {exc}"
         record = _failure_record(cell, wall, traj_path, expected_plan_mode)
-        _write_result(result_path, record, cell, expected_digest, fingerprint, error=error_msg)
+        _write_result(
+            result_path,
+            record,
+            cell,
+            expected_digest,
+            fingerprint,
+            error=error_msg,
+            metrics_evidence_status=METRICS_EVIDENCE_PARTIAL,
+        )
         return record
     finally:
         store.close()
     wall = time.perf_counter() - start
 
     metrics = _metrics(outcome)
+    try:
+        # ``_metrics`` remains the in-memory outcome contract (and covers callers
+        # outside batch), while persisted cost columns come from the append-only
+        # execution ledger. This makes every replay attempt authoritative even if a
+        # graph's final node projection later changes.
+        metrics = replace(metrics, **asdict(reduce_trajectory(traj_path)))
+    except TrajectoryEvidenceError as exc:
+        record = _failure_record(cell, wall, traj_path, expected_plan_mode)
+        _write_result(
+            result_path,
+            record,
+            cell,
+            expected_digest,
+            fingerprint,
+            error=f"trajectory metrics: {exc}",
+            metrics_evidence_status=METRICS_EVIDENCE_UNAVAILABLE,
+        )
+        return record
     # Scoring runs OUTSIDE workflow.run's try, so guard it too: an evaluator error
     # (e.g. a pathological boxed answer) must produce a typed-failure record for this
     # cell, never propagate and abort the whole threaded batch.
@@ -434,6 +488,7 @@ def _run_cell(
             expected_digest,
             fingerprint,
             error=f"scoring: {type(exc).__name__}: {exc}",
+            metrics_evidence_status=METRICS_EVIDENCE_COMPLETE,
         )
         return record
     record = RunRecord(
@@ -450,8 +505,10 @@ def _run_cell(
         verifier_tool_calls=metrics.verifier_tool_calls,
         solver_tool_failures=metrics.solver_tool_failures,
         verifier_tool_failures=metrics.verifier_tool_failures,
-        solver_tool_repairs=metrics.solver_tool_repairs,
-        verifier_tool_repairs=metrics.verifier_tool_repairs,
+        solver_python_tool_failures=metrics.solver_python_tool_failures,
+        verifier_python_tool_failures=metrics.verifier_python_tool_failures,
+        solver_python_tool_repairs=metrics.solver_python_tool_repairs,
+        verifier_python_tool_repairs=metrics.verifier_python_tool_repairs,
         prompt_tokens=metrics.prompt_tokens,
         completion_tokens=metrics.completion_tokens,
         wall_seconds=wall,
@@ -464,7 +521,15 @@ def _run_cell(
         vote=metrics.vote,
         retries_exhausted=metrics.retries_exhausted,
     )
-    _write_result(result_path, record, cell, expected_digest, fingerprint, error=None)
+    _write_result(
+        result_path,
+        record,
+        cell,
+        expected_digest,
+        fingerprint,
+        error=None,
+        metrics_evidence_status=METRICS_EVIDENCE_COMPLETE,
+    )
     return record
 
 
@@ -491,8 +556,10 @@ class _Metrics:
     verifier_tool_calls: int
     solver_tool_failures: int
     verifier_tool_failures: int
-    solver_tool_repairs: int
-    verifier_tool_repairs: int
+    solver_python_tool_failures: int
+    verifier_python_tool_failures: int
+    solver_python_tool_repairs: int
+    verifier_python_tool_repairs: int
     prompt_tokens: int
     completion_tokens: int
     plan_mode: str | None = None
@@ -512,19 +579,23 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome | WorkflowOutcome) -> _Me
             verifier_tool_calls=outcome.verifier_tool_calls,
             solver_tool_failures=outcome.solver_tool_failures,
             verifier_tool_failures=outcome.verifier_tool_failures,
-            solver_tool_repairs=outcome.solver_tool_repairs,
-            verifier_tool_repairs=outcome.verifier_tool_repairs,
+            solver_python_tool_failures=outcome.solver_python_tool_failures,
+            verifier_python_tool_failures=outcome.verifier_python_tool_failures,
+            solver_python_tool_repairs=outcome.solver_python_tool_repairs,
+            verifier_python_tool_repairs=outcome.verifier_python_tool_repairs,
             prompt_tokens=outcome.usage.prompt_tokens,
             completion_tokens=outcome.usage.completion_tokens,
         )
 
-    # Planner and repair attempts are real model calls -- each is a full solver +
-    # verifier round -- so they belong in the cost columns even though they produce no
-    # branch and no answer. Leaving them out would make `dynamic` look systematically
-    # cheaper than it is in exactly the paired token comparison this table feeds, and
-    # a rejected-then-fallback run would report the cost of one vanilla run after
-    # paying for three.
-    steps = [*getattr(outcome, "planner_results", ()), *outcome.branch_results]
+    # Planner/repair calls and superseded graph attempts are real model calls, so they
+    # belong in the cost columns even though they produce no retained branch or final
+    # answer. Leaving them out makes retrying modes look cheaper and can erase the very
+    # Python failures whose repair opportunities this report measures.
+    steps = [
+        *getattr(outcome, "planner_results", ()),
+        *getattr(outcome, "superseded_results", ()),
+        *outcome.branch_results,
+    ]
     # For template/dynamic the synthesis step is a separate run; for a graph it is one
     # of the nodes, so ``synthesis_result`` ALIASES an entry of ``branch_results``.
     # Appending it unconditionally would bill that node twice -- silently, and in the
@@ -537,8 +608,8 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome | WorkflowOutcome) -> _Me
     # really did spend all of it. Shape-shaped columns (verdict, rounds, termination)
     # come from the one step that produced the final answer -- summing rounds would
     # report every multi-branch run as "revised", which is not what happened.
-    # ``n_branches`` deliberately stays len(branch_results): planners are overhead,
-    # not branches, and conflating them would misreport the topology.
+    # ``n_branches`` deliberately stays len(branch_results): planners and superseded
+    # attempts are overhead, not branches, and conflating them misreports topology.
     lead = _lead_step(outcome)
     return _Metrics(
         final_answer=outcome.final_answer,
@@ -549,8 +620,10 @@ def _metrics(outcome: WorkflowResult | PlanModeOutcome | WorkflowOutcome) -> _Me
         verifier_tool_calls=sum(s.verifier_tool_calls for s in steps),
         solver_tool_failures=sum(s.solver_tool_failures for s in steps),
         verifier_tool_failures=sum(s.verifier_tool_failures for s in steps),
-        solver_tool_repairs=sum(s.solver_tool_repairs for s in steps),
-        verifier_tool_repairs=sum(s.verifier_tool_repairs for s in steps),
+        solver_python_tool_failures=sum(s.solver_python_tool_failures for s in steps),
+        verifier_python_tool_failures=sum(s.verifier_python_tool_failures for s in steps),
+        solver_python_tool_repairs=sum(s.solver_python_tool_repairs for s in steps),
+        verifier_python_tool_repairs=sum(s.verifier_python_tool_repairs for s in steps),
         prompt_tokens=sum(s.usage.prompt_tokens for s in steps),
         completion_tokens=sum(s.usage.completion_tokens for s in steps),
         plan_mode=(outcome.mode if isinstance(outcome, WorkflowOutcome) else outcome.plan_mode),
@@ -616,7 +689,7 @@ def _graph_answer_index(outcome: PlanModeOutcome | WorkflowOutcome) -> int | Non
 def _failure_record(
     cell: _Cell, wall: float, traj_path: Path, plan_mode: str | None = None
 ) -> RunRecord:
-    return RunRecord(
+    record = RunRecord(
         problem_id=cell.problem.id,
         problem_index=cell.problem_index,
         condition=cell.condition,
@@ -630,8 +703,10 @@ def _failure_record(
         verifier_tool_calls=0,
         solver_tool_failures=0,
         verifier_tool_failures=0,
-        solver_tool_repairs=0,
-        verifier_tool_repairs=0,
+        solver_python_tool_failures=0,
+        verifier_python_tool_failures=0,
+        solver_python_tool_repairs=0,
+        verifier_python_tool_repairs=0,
         prompt_tokens=0,
         completion_tokens=0,
         wall_seconds=wall,
@@ -643,6 +718,12 @@ def _failure_record(
         # vanilla failure ledger is unchanged); it is retried on resume either way.
         plan_mode=plan_mode,
     )
+    try:
+        # A typed error may happen after completed model/tool turns. Preserve every
+        # cost that the durable ledger can prove instead of replacing it with zeros.
+        return replace(record, **asdict(reduce_trajectory(traj_path)))
+    except TrajectoryEvidenceError:
+        return record
 
 
 def _write_result(
@@ -653,16 +734,56 @@ def _write_result(
     fingerprint: str,
     *,
     error: str | None,
+    metrics_evidence_status: str,
 ) -> None:
     payload = {
         **record.to_json(),
+        "result_schema_version": RESULT_SCHEMA_VERSION,
         "gold_answer": cell.problem.gold_answer,  # eval-side bookkeeping, out of loop
         "config_digest": expected_digest,
         "problem_fingerprint": fingerprint,  # content hash: statement + gold
     }
+    if metrics_evidence_status not in {
+        METRICS_EVIDENCE_COMPLETE,
+        METRICS_EVIDENCE_PARTIAL,
+        METRICS_EVIDENCE_UNAVAILABLE,
+    }:
+        raise ValueError(f"invalid metrics evidence status {metrics_evidence_status!r}")
     if error is not None:
         payload["error"] = error
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    trajectory = Path(record.trajectory_location)
+    if metrics_evidence_status == METRICS_EVIDENCE_UNAVAILABLE:
+        payload["metrics_evidence_status"] = METRICS_EVIDENCE_UNAVAILABLE
+    else:
+        try:
+            # The reducer resolves the final status: a run can finish cleanly and still
+            # only support a lower bound, because the Environment is allowed to lose a
+            # trajectory write rather than kill a live run over one.
+            payload = materialize_trajectory_metrics(
+                payload, trajectory, status=metrics_evidence_status
+            )
+        except TrajectoryEvidenceError as exc:
+            if error is None:
+                raise
+            # Keep the original typed execution error, but never stamp zeros as a
+            # current authoritative view when its evidence cannot be reduced.
+            payload["metrics_evidence_status"] = METRICS_EVIDENCE_UNAVAILABLE
+            payload["metrics_evidence_error"] = str(exc)
+    _write_json(path, payload)
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    """Publish a result row atomically.
+
+    A cell's result.json is written by the batch runner and rewritten in place by the
+    evidence refresh (here and in the final report). A plain write truncates first, so
+    an ill-timed crash or a second writer would leave a half-file that the next resume
+    reads as a corrupt row and reruns. Rename is atomic within the run directory.
+    """
+
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _load_record(
@@ -697,16 +818,37 @@ def _load_record(
     # so a template result can never be resumed into a consensus run or vice versa.
     if data.get("plan_mode") != expected_plan_mode:
         return None
-    # A cached score is only complete if its trajectory evidence still exists and is
-    # non-empty: after a deleted/emptied traj.jsonl the cell must be recreated, not
-    # reported as resumed with missing evidence.
-    if not (traj_path.exists() and traj_path.stat().st_size > 0):
-        return None
     # A typed-failure record means "not completed yet", not "done". Reruns (e.g. after
     # a transient server outage) must retry it, otherwise a single hiccup becomes a
     # permanent error that only --no-resume can clear (throwing away every good run).
     if data.get("termination_reason") == "error":
         return None
+    # Pre-#170 records have no Python-only repair counters. This explicit schema
+    # boundary prevents their absence from being silently interpreted as zero.
+    if data.get("result_schema_version") != RESULT_SCHEMA_VERSION:
+        return None
+    evidence_status = data.get("metrics_evidence_status")
+    if evidence_status not in {None, METRICS_EVIDENCE_COMPLETE}:
+        return None
+    try:
+        data, refreshed = refresh_trajectory_metrics(data, traj_path)
+    except TrajectoryEvidenceError:
+        # Missing/old evidence cannot be repaired by inventing zeros. Re-run the model
+        # only in this case; a reducer-only version change is refreshed in place below.
+        return None
+    if evidence_status is None:
+        # Migrate successful rows written before this status became explicit. Their
+        # digest-bound trajectory was just fully validated above, so no model rerun
+        # is required.
+        data["metrics_evidence_status"] = METRICS_EVIDENCE_COMPLETE
+        refreshed = True
+    # The refresh re-derives the claim from the ledger, so a row that asserted
+    # ``complete`` over a trajectory whose producer reported a lost event has just been
+    # weakened. Such a cell is not done -- rerun it rather than resuming a lower bound.
+    if data.get("metrics_evidence_status") != METRICS_EVIDENCE_COMPLETE:
+        return None
+    if refreshed:
+        _write_json(path, data)
     try:
         return RunRecord(
             problem_id=data["problem_id"],
@@ -722,8 +864,10 @@ def _load_record(
             verifier_tool_calls=data["verifier_tool_calls"],
             solver_tool_failures=data["solver_tool_failures"],
             verifier_tool_failures=data["verifier_tool_failures"],
-            solver_tool_repairs=data["solver_tool_repairs"],
-            verifier_tool_repairs=data["verifier_tool_repairs"],
+            solver_python_tool_failures=data["solver_python_tool_failures"],
+            verifier_python_tool_failures=data["verifier_python_tool_failures"],
+            solver_python_tool_repairs=data["solver_python_tool_repairs"],
+            verifier_python_tool_repairs=data["verifier_python_tool_repairs"],
             prompt_tokens=data["prompt_tokens"],
             completion_tokens=data["completion_tokens"],
             wall_seconds=data["wall_seconds"],

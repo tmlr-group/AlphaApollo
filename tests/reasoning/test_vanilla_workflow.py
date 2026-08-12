@@ -19,6 +19,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+from alphaapollo.reasoning.eval.trajectory_metrics import reduce_trajectory
 from alphaapollo.reasoning.session import build_store
 from alphaapollo.reasoning.workflows import (
     EvaluationConfig,
@@ -299,9 +302,39 @@ def test_over_budget_refusal_is_not_a_tool_failure(tmp_path: Path) -> None:
     assert result.final_answer == "204"
     assert result.solver_tool_calls == 2  # the two executed calls, not the refusal
     assert result.solver_tool_failures == 0  # a refusal is not a failure
+    reduced = reduce_trajectory(tmp_path / "t.jsonl")
+    assert reduced.solver_tool_calls == result.solver_tool_calls
+    assert reduced.solver_tool_failures == result.solver_tool_failures
 
     types = [json.loads(line)["type"] for line in (tmp_path / "t.jsonl").read_text().splitlines()]
     assert "ToolFailed" not in types  # no failure event for a refusal
+
+
+def test_malformed_python_call_reduces_as_generic_failure(tmp_path: Path) -> None:
+    turns = iter(
+        [
+            "<python_code>print(1)</python_code><python_code>print(2)</python_code>",
+            "recovered \\boxed{4}",
+        ]
+    )
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    wf = build_vanilla_workflow(
+        _config(),
+        condition="python_code",
+        session_id="p0",
+        store=store,
+        solver_backend=ScriptedBackend(lambda _m: next(turns)),
+        verifier_backend=ScriptedBackend("VERDICT: PASS"),
+    )
+    result = wf.run(_view())
+    store.close()
+
+    reduced = reduce_trajectory(tmp_path / "t.jsonl")
+
+    assert result.final_answer == "4"
+    assert reduced.solver_tool_calls == result.solver_tool_calls == 1
+    assert reduced.solver_tool_failures == result.solver_tool_failures == 1
+    assert reduced.solver_python_tool_failures == result.solver_python_tool_failures == 0
 
 
 def test_python_code_through_production_environment_stack(tmp_path: Path) -> None:
@@ -328,6 +361,37 @@ def test_python_code_through_production_environment_stack(tmp_path: Path) -> Non
     assert result.final_answer == "4"
     assert result.solver_tool_calls == 1
     assert result.verifier_passed is True
+    reduced = reduce_trajectory(tmp_path / "t.jsonl")
+    assert reduced.solver_tool_calls == result.solver_tool_calls
+    assert reduced.solver_tool_failures == result.solver_tool_failures
+
+
+def test_production_stack_persists_completed_turn_before_later_backend_error(
+    tmp_path: Path,
+) -> None:
+    from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor
+    from tests.common.environment.fakes import CanonicalTestToolBridge
+
+    turns = iter(["<python_code>print(2 + 2)</python_code>"])
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    workflow = build_vanilla_workflow(
+        _config(),
+        condition="python_code",
+        session_id="p0",
+        store=store,
+        solver_backend=ScriptedBackend(lambda _messages: next(turns)),
+        verifier_backend=ScriptedBackend("VERDICT: PASS"),
+        tool_bridge_factory=lambda: CanonicalTestToolBridge(FakeToolExecutor()),
+    )
+
+    with pytest.raises(StopIteration):
+        workflow.run(_view())
+    store.close()
+
+    reduced = reduce_trajectory(tmp_path / "t.jsonl")
+    assert reduced.solver_tool_calls == 1
+    assert reduced.prompt_tokens > 0
+    assert reduced.completion_tokens > 0
 
 
 def test_parse_verdict_forms() -> None:
@@ -376,6 +440,9 @@ def test_nonzero_exit_counts_as_a_tool_failure(tmp_path: Path) -> None:
     store.close()
     assert result.solver_tool_calls == 1
     assert result.solver_tool_failures == 1  # non-zero exit counts as a failure
+    reduced = reduce_trajectory(tmp_path / "t.jsonl")
+    assert reduced.solver_tool_calls == result.solver_tool_calls
+    assert reduced.solver_tool_failures == result.solver_tool_failures
 
 
 class _FailingExecutor:
@@ -396,3 +463,91 @@ def _all_keys(obj: object) -> set[str]:
         for item in obj:
             keys |= _all_keys(item)
     return keys
+
+
+def test_mixed_role_environments_still_record_every_tool_call(tmp_path: Path) -> None:
+    """The two roles can resolve to different Environments; neither may silence the other.
+
+    A fake solver runs the offline reference Environment (no store sink) while a real
+    verifier runs the production stack (which has one). A single combined
+    ``env_records_tools`` flag let the verifier's sink suppress the workflow's emission
+    for BOTH roles, leaving nothing to write the solver's tool events -- an authoritative
+    zero, since traj.jsonl is now the cost ledger.
+    """
+
+    from alphaapollo.reasoning.workflows.config import VerifierConfig
+    from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor
+
+    config = WorkflowConfig(
+        solver=RoleConfig(backend="fake"),
+        verifier=VerifierConfig(backend="openai_compatible", base_url="http://127.0.0.1:1"),
+        tools=ToolConfig(solver=("python_code",), verifier=("python_code",)),
+        evaluation=EvaluationConfig(conditions=("no_tool", "python_code"), k=1),
+        max_rounds=1,
+    )
+    turns = iter(["compute\n<python_code>print(2 + 2)</python_code>", "so \\boxed{4}"])
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    wf = build_vanilla_workflow(
+        config,
+        condition="python_code",
+        session_id="p0",
+        store=store,
+        solver_backend=ScriptedBackend(lambda _m: next(turns)),
+        verifier_backend=ScriptedBackend("VERDICT: PASS"),
+        tool_executor_factory=FakeToolExecutor,
+    )
+    result = wf.run(_view())
+    store.close()
+
+    assert result.solver_tool_calls == 1
+    reduced = reduce_trajectory(tmp_path / "t.jsonl")
+    assert reduced.solver_tool_calls == result.solver_tool_calls
+
+
+def test_a_lost_tool_event_is_published_as_partial_not_complete(tmp_path: Path) -> None:
+    """A swallowed Environment sink failure must not be stamped as whole evidence."""
+
+    from alphaapollo.common.trajectory import TrajectoryStore
+    from alphaapollo.reasoning.eval.trajectory_metrics import (
+        METRICS_EVIDENCE_PARTIAL,
+        materialize_trajectory_metrics,
+        reduce_trajectory_evidence,
+    )
+    from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor
+    from alphaapollo.schema import TrajectoryEventType
+    from tests.common.environment.fakes import CanonicalTestToolBridge
+
+    original_append = TrajectoryStore.append
+
+    def drop_tool_events(self, event):
+        if event.type in (TrajectoryEventType.TOOL_CALLED, TrajectoryEventType.TOOL_FAILED):
+            raise OSError("simulated disk error while recording the tool event")
+        return original_append(self, event)
+
+    turns = iter(["compute\n<python_code>print(2 + 2)</python_code>", "so \\boxed{4}"])
+    store = build_store(tmp_path / "t.jsonl", tmp_path / "art")
+    wf = build_vanilla_workflow(
+        _config(),
+        condition="python_code",
+        session_id="p0",
+        store=store,
+        solver_backend=ScriptedBackend(lambda _m: next(turns)),
+        verifier_backend=ScriptedBackend("VERDICT: PASS"),
+        tool_bridge_factory=lambda: CanonicalTestToolBridge(FakeToolExecutor()),
+    )
+    TrajectoryStore.append = drop_tool_events
+    try:
+        result = wf.run(_view())
+    finally:
+        TrajectoryStore.append = original_append
+        store.close()
+
+    # The run itself is unaffected: losing evidence must never change model execution.
+    assert result.final_answer == "4"
+    assert result.solver_tool_calls == 1
+
+    metrics, gaps = reduce_trajectory_evidence(tmp_path / "t.jsonl")
+    assert metrics.solver_tool_calls == 0  # the event really is gone
+    assert gaps  # ...and the ledger says so
+    payload = materialize_trajectory_metrics({}, tmp_path / "t.jsonl")
+    assert payload["metrics_evidence_status"] == METRICS_EVIDENCE_PARTIAL

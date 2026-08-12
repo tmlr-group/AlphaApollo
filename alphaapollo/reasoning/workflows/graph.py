@@ -43,7 +43,6 @@ vanilla uses, with the node's own model / prompt / tool overrides applied.
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -53,6 +52,7 @@ from typing import Any
 from alphaapollo.common.generation.protocol import GenerationBackend
 from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.runtimes.agent_runtime import AgentResult, AgentTask
+from alphaapollo.reasoning.workflows import runtime_events
 from alphaapollo.reasoning.workflows.build import (
     ToolBridgeFactory,
     ToolExecutorFactory,
@@ -211,9 +211,14 @@ class GraphOutcome(PlanModeOutcome):
     the per-node results in topological order -- including the verifier nodes, whose
     ``final_answer`` is always ``None`` -- and ``graph`` is the validated node list in
     that same order, so ``graph[i]`` describes ``branch_results[i]``.
+
+    ``superseded_results`` retains every earlier node attempt replaced by ``on_fail``.
+    They are not branches and cannot supply the final answer, but batch aggregation
+    includes their tool calls, failures, and token usage because that work really ran.
     """
 
     graph: tuple[AgentNode, ...] = ()
+    superseded_results: tuple[WorkflowResult, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -488,6 +493,7 @@ def run_agent_graph(
 
     runs: dict[str, _NodeRun] = {}
     retries: list[dict[str, Any]] = []
+    superseded: list[tuple[_NodeRun, dict[str, _NodeRun]]] = []
     for node in ordered:
         runs[node.id] = run_one(node, runs, 0)
         policy = node.on_fail
@@ -519,6 +525,11 @@ def run_agent_graph(
                 payload={"step": "retry", **record},
             )
             for target in replay:
+                # Preserve the attempt and the run-state it was judged against before
+                # replacing it. The final branch projection intentionally keeps only
+                # one result per graph node, but cost/failure metrics must include
+                # every attempt that actually ran.
+                superseded.append((runs[target.id], dict(runs)))
                 runs[target.id] = run_one(target, runs, attempt)
 
     if retries:
@@ -543,6 +554,18 @@ def run_agent_graph(
         _node_result(runs[node.id], ordered, runs, condition, session_id, digest, location)
         for node in ordered
     )
+    superseded_results = tuple(
+        _node_result(
+            run,
+            [node for node in ordered if node.id in snapshot],
+            snapshot,
+            condition,
+            session_id,
+            digest,
+            location,
+        )
+        for run, snapshot in superseded
+    )
     answer_run = runs[answer_node.id]
     _emit_graph_summary(
         store,
@@ -560,6 +583,7 @@ def run_agent_graph(
         ),
         plan_audit=audit,
         graph=ordered,
+        superseded_results=superseded_results,
     )
 
 
@@ -1020,6 +1044,10 @@ def _node_result(
         verifier_tool_calls=run.result.tool_calls if is_verifier else 0,
         solver_tool_failures=0 if is_verifier else run.result.tool_failures,
         verifier_tool_failures=run.result.tool_failures if is_verifier else 0,
+        solver_python_tool_failures=0 if is_verifier else run.result.python_tool_failures,
+        verifier_python_tool_failures=run.result.python_tool_failures if is_verifier else 0,
+        solver_python_tool_repairs=0 if is_verifier else run.result.python_tool_repairs,
+        verifier_python_tool_repairs=run.result.python_tool_repairs if is_verifier else 0,
         trajectory_location=location,
         config_digest=digest,
     )
@@ -1153,53 +1181,15 @@ def _emit_model_turns(
 ) -> None:
     """Persist every model turn as an EVIDENCE_ADDED event (vanilla's capture shape)."""
 
-    for turn in result.turns:
-        interaction = {
-            "role": role,
-            "round": 0,
-            "turn": turn.index,
-            "model_input": [dict(message) for message in turn.model_input],
-            "model_output": turn.model_output,
-            "finish_reason": turn.finish_reason,
-            "usage": {
-                "prompt_tokens": turn.usage.prompt_tokens,
-                "completion_tokens": turn.usage.completion_tokens,
-            },
-            "tool": (
-                None
-                if turn.tool is None
-                else {
-                    "request": dict(turn.tool.request),
-                    "response": dict(turn.tool.response) if turn.tool.response else None,
-                    "ok": turn.tool.ok,
-                    "error": turn.tool.error,
-                }
-            ),
-        }
-        blob = store.put_blob(
-            json.dumps(interaction, ensure_ascii=False).encode("utf-8"),
-            type_="application/vnd.alphaapollo.model-interaction+json",
-            created_by="reasoning.agent_graph",
-            provenance=_GRAPH_PROVENANCE,
-        )
-        _emit(
-            store,
-            session_id,
-            branch_id,
-            TrajectoryEventType.EVIDENCE_ADDED,
-            {
-                "role": role,
-                "round": 0,
-                "turn": turn.index,
-                "capture_kind": "model_interaction",
-                "finish_reason": turn.finish_reason,
-                "prompt_tokens": turn.usage.prompt_tokens,
-                "completion_tokens": turn.usage.completion_tokens,
-                "has_tool_call": turn.tool is not None,
-                "interaction_ref": blob.model_dump(mode="json"),
-            },
-            artifacts=[blob],
-        )
+    runtime_events.emit_model_turns(
+        store,
+        session_id,
+        branch_id,
+        role,
+        result,
+        0,
+        producer=_GRAPH_PROVENANCE.id,
+    )
 
 
 def _emit_tool_events(
@@ -1209,23 +1199,15 @@ def _emit_tool_events(
     role: str,
     result: AgentResult,
 ) -> None:
-    for turn in result.turns:
-        if turn.tool is None:
-            continue
-        _emit(
-            store,
-            session_id,
-            branch_id,
-            (TrajectoryEventType.TOOL_CALLED if turn.tool.ok else TrajectoryEventType.TOOL_FAILED),
-            {
-                "role": role,
-                "round": 0,
-                "turn": turn.index,
-                "request": dict(turn.tool.request),
-                "response": dict(turn.tool.response) if turn.tool.response else None,
-                "error": turn.tool.error,
-            },
-        )
+    runtime_events.emit_tool_events(
+        store,
+        session_id,
+        branch_id,
+        role,
+        result,
+        0,
+        producer=_GRAPH_PROVENANCE.id,
+    )
 
 
 def _emit_graph_summary(
@@ -1243,6 +1225,8 @@ def _emit_graph_summary(
     executed one on the same branch.
     """
 
+    answer_run = next(run for run in runs if run.node.id == audit["answer_node"])
+
     _emit(
         store,
         session_id,
@@ -1254,10 +1238,11 @@ def _emit_graph_summary(
             # trajectories by the plan_mode they wrote in their YAML.
             "plan_mode": plan_mode,
             "answer_node": audit["answer_node"],
-            "answer_branch_id": audit["answer_branch_id"],
-            "final_answer": next(
-                (run.answer for run in runs if run.branch_id == audit["answer_branch_id"]), None
-            ),
+            # The plan records the attempt-0 branch id before execution. A retry gives
+            # the final run a ``~N`` suffix, so the execution summary must point at the
+            # branch that actually supplied the answer rather than the superseded one.
+            "answer_branch_id": answer_run.branch_id,
+            "final_answer": answer_run.answer,
             "nodes": [
                 {
                     "branch_id": run.branch_id,

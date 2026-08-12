@@ -14,6 +14,7 @@ from typing import Any
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.trajectory.protocol import TrajectoryQuery
 from alphaapollo.schema import (
+    TRAJECTORY_SCHEMA_VERSION,
     ArtifactRef,
     ProvenanceRef,
     TrajectoryEvent,
@@ -104,14 +105,23 @@ class TrajectoryStore:
             )
         if event.event_id in self._event_ids:
             raise TrajectoryStoreError(f"duplicate event_id {event.event_id!r}")
+        version = event.trajectory_schema_version
+        if version not in (None, TRAJECTORY_SCHEMA_VERSION):
+            raise TrajectoryStoreError(
+                "event trajectory_schema_version must be "
+                f"{TRAJECTORY_SCHEMA_VERSION}, got {version}"
+            )
+        updates = (
+            {"trajectory_schema_version": TRAJECTORY_SCHEMA_VERSION} if version is None else {}
+        )
         if event.sequence is None:
-            stored = event.model_copy(update={"sequence": self._next_sequence})
+            stored = event.model_copy(update={"sequence": self._next_sequence, **updates})
         elif event.sequence != self._next_sequence:
             raise TrajectoryStoreError(
                 f"event sequence must be {self._next_sequence}, got {event.sequence}"
             )
         else:
-            stored = event
+            stored = event.model_copy(update=updates) if updates else event
 
         self._validate_schema_version(stored)
         line = stored.model_dump_json() + "\n"

@@ -18,6 +18,7 @@ from alphaapollo.common.trajectory import (
     TrajectoryStoreError,
 )
 from alphaapollo.schema import (
+    TRAJECTORY_SCHEMA_VERSION,
     ProvenanceRef,
     TrajectoryEvent,
     TrajectoryEventType,
@@ -54,11 +55,15 @@ def test_store_satisfies_protocols_and_assigns_replay_sequence(tmp_path: Path) -
     assert isinstance(store, TrajectorySink)
     assert isinstance(store, TrajectoryReader)
 
-    first = store.append(_event("e1", TrajectoryEventType.PROBLEM_UNDERSTOOD))
+    unstamped = _event("e1", TrajectoryEventType.PROBLEM_UNDERSTOOD)
+    assert unstamped.trajectory_schema_version is None
+    first = store.append(unstamped)
     second = store.append(_event("e2", TrajectoryEventType.HYPOTHESIS_CREATED))
 
     assert first.sequence == 0
     assert second.sequence == 1
+    assert first.trajectory_schema_version == TRAJECTORY_SCHEMA_VERSION
+    assert second.trajectory_schema_version == TRAJECTORY_SCHEMA_VERSION
     assert store.read_events() == [first, second]
     store.close()
     reopened = TrajectoryStore(

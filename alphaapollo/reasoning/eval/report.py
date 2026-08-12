@@ -99,7 +99,12 @@ def build_report(
     if all(condition in per_condition for condition in feedback_conditions.values()):
         feedback_ablation = {
             "primary_metric": "repair_success_rate",
-            "definition": "failed tool calls whose next tool attempt succeeds",
+            "definition": "failed Python calls whose next Python attempt succeeds",
+            # An arm with no failures has no repair rate: it reports null, never 0.0,
+            # so it can never be read as "repaired nothing". The counts ship alongside
+            # because a bare ratio hides its own sample size, and any significance test
+            # over these arms needs the denominator anyway.
+            "null_rate_means": "no Python failures in this arm, so there was nothing to repair",
         }
         feedback_ablation.update(
             {
@@ -107,6 +112,13 @@ def build_report(
                 for mode, condition in feedback_conditions.items()
             }
         )
+        feedback_ablation["counts"] = {
+            mode: {
+                "repair_opportunities": per_condition[condition]["tool"]["repair_opportunities"],
+                "repair_successes": per_condition[condition]["tool"]["repair_successes"],
+            }
+            for mode, condition in feedback_conditions.items()
+        }
         report["feedback_ablation"] = feedback_ablation
     return report
 
@@ -242,14 +254,16 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
     verifier_calls = sum(r.verifier_tool_calls for r in records)
     solver_fail = sum(r.solver_tool_failures for r in records)
     verifier_fail = sum(r.verifier_tool_failures for r in records)
-    solver_repairs = sum(r.solver_tool_repairs for r in records)
-    verifier_repairs = sum(r.verifier_tool_repairs for r in records)
+    solver_python_fail = sum(r.solver_python_tool_failures for r in records)
+    verifier_python_fail = sum(r.verifier_python_tool_failures for r in records)
+    solver_repairs = sum(r.solver_python_tool_repairs for r in records)
+    verifier_repairs = sum(r.verifier_python_tool_repairs for r in records)
     solver_runs_with_call = sum(1 for r in records if r.solver_tool_calls > 0)
     verifier_runs_with_call = sum(1 for r in records if r.verifier_tool_calls > 0)
-    repair_opportunities = solver_fail + verifier_fail
+    repair_opportunities = solver_python_fail + verifier_python_fail
     repair_successes = solver_repairs + verifier_repairs
     runs_with_failure = [
-        r for r in records if (r.solver_tool_failures + r.verifier_tool_failures) > 0
+        r for r in records if (r.solver_python_tool_failures + r.verifier_python_tool_failures) > 0
     ]
     correct_after_failure = sum(1 for r in runs_with_failure if r.correct is True)
 
@@ -274,6 +288,8 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
             "verifier_calls": verifier_calls,
             "solver_failures": solver_fail,
             "verifier_failures": verifier_fail,
+            "solver_python_failures": solver_python_fail,
+            "verifier_python_failures": verifier_python_fail,
             "solver_success_rate": _rate(solver_calls - solver_fail, solver_calls),
             "verifier_success_rate": _rate(verifier_calls - verifier_fail, verifier_calls),
             # Python-call rates (#158): calls per run and the fraction of runs in
@@ -284,10 +300,17 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
             "verifier_runs_with_call_frac": _rate(verifier_runs_with_call, n),
             "repair_opportunities": repair_opportunities,
             "repair_successes": repair_successes,
-            "repair_success_rate": _rate(repair_successes, repair_opportunities),
+            # ``null`` when nothing ever failed: an arm with no repair opportunities has
+            # no repair rate, and reporting 0.0 would score the best possible outcome
+            # (Python never failed) exactly like the worst (nothing was ever repaired).
+            "repair_success_rate": _optional_rate(repair_successes, repair_opportunities),
             "runs_with_failure": len(runs_with_failure),
             "correct_after_failure": correct_after_failure,
-            "correct_after_failure_rate": _rate(correct_after_failure, len(runs_with_failure)),
+            # ``null`` for the same reason: with no run that hit a Python failure there
+            # is no recovery rate to report, and 0.0 would read as "never recovered".
+            "correct_after_failure_rate": _optional_rate(
+                correct_after_failure, len(runs_with_failure)
+            ),
         },
         "tokens": {
             "prompt": sum(r.prompt_tokens for r in records),
@@ -523,6 +546,19 @@ def _plan_mode_markdown(plan_mode: dict[str, Any] | None) -> list[str]:
 
 def _rate(num: int, den: int) -> float:
     return num / den if den else 0.0
+
+
+def _optional_rate(num: int, den: int) -> float | None:
+    """A rate that refuses to invent a value for an empty denominator.
+
+    ``_rate``'s 0.0 fallback is fine for a descriptive column, but not for a headline
+    ratio: it makes "there was nothing to measure" indistinguishable from "measured,
+    and the outcome was the worst possible". Only used where that confusion would
+    change a conclusion; the markdown-rendered columns keep ``_rate`` because they are
+    formatted with ``:.3f`` and have no null-safe rendering.
+    """
+
+    return num / den if den else None
 
 
 def _mean(values) -> float:

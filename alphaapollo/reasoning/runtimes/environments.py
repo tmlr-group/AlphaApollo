@@ -154,8 +154,16 @@ class PythonToolEnvironment(Env[str, str]):
             metadata: dict[str, Any] = {
                 ENV_META_TOOL_REQUEST: {
                     "source": "python_code",
+                    "call_id": parsed.call_id,
+                    "tool_id": parsed.tool_id,
                     "stage": parsed.stage,
                     "code": parsed.code,
+                    "attempted": False,
+                    **(
+                        {"canonicalization_status": "rejected_before_resolution"}
+                        if parsed.tool_id is None
+                        else {}
+                    ),
                 },
                 ENV_META_TOOL_ERROR: parsed.message,
             }

@@ -36,13 +36,23 @@ from alphaapollo.common.generation.types import (
     GenerationRequest,
     GenerationResponse,
 )
+from alphaapollo.reasoning.runtimes.agent_runtime import (
+    AgentResult,
+    AgentTurn,
+    TokenUsage,
+    ToolExchange,
+)
 from alphaapollo.reasoning.workflows import ScriptedBackend
 from alphaapollo.reasoning.workflows.config import AgentSpec, ToolConfig
 from alphaapollo.reasoning.workflows.graph import (
     AgentNode,
+    _node_result,
+    _NodeRun,
     run_agent_graph,
     validate_graph,
 )
+from alphaapollo.reasoning.workflows.vanilla import _Verdict
+from alphaapollo.schema.enums import Verdict
 from tests.reasoning.workflow_test_support import _config, _view, build_store
 
 
@@ -102,6 +112,49 @@ def _run(tmp_path: Path, nodes, **kwargs):
 
 def _solvers(answers: dict[int, str], log: list[str] | None = None) -> dict[int, RequestSpy]:
     return {i: RequestSpy(text, log=log, name=str(i)) for i, text in answers.items()}
+
+
+@pytest.mark.parametrize("role", ["solver", "verifier"])
+def test_graph_node_result_preserves_python_repair_counters(role: str) -> None:
+    def turn(index: int, ok: bool) -> AgentTurn:
+        return AgentTurn(
+            index=index,
+            model_input=(),
+            model_output="",
+            tool=ToolExchange(request={"tool_id": "python"}, response=None, ok=ok),
+            usage=TokenUsage(),
+        )
+
+    agent = AgentResult(
+        final_text="done",
+        turns=(turn(0, False), turn(1, True)),
+        termination_reason="final",
+        usage=TokenUsage(),
+    )
+    node = AgentNode(id=role, role=role)
+    node_run = _NodeRun(
+        node=node,
+        position=0,
+        branch_id="node-0",
+        result=agent,
+        answer=None if role == "verifier" else "1",
+        verdict=_Verdict(Verdict.PASS, ()) if role == "verifier" else None,
+    )
+
+    result = _node_result(
+        node_run,
+        [node],
+        {role: node_run},
+        "python_code",
+        "session",
+        "digest",
+        "traj.jsonl",
+    )
+
+    assert result.solver_python_tool_failures == (1 if role == "solver" else 0)
+    assert result.verifier_python_tool_failures == (1 if role == "verifier" else 0)
+    assert result.solver_python_tool_repairs == (1 if role == "solver" else 0)
+    assert result.verifier_python_tool_repairs == (1 if role == "verifier" else 0)
 
 
 # --------------------------------------------------------------------- validation
