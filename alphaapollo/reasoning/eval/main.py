@@ -259,10 +259,7 @@ def _max_rounds(config) -> int:
         for transition in config.run.workflow.transitions
         if transition.condition == "not_passed" and transition.max_iterations is not None
     ]
-    dag_retries = [
-        step.retry.max_iterations for step in config.run.workflow.steps if step.retry is not None
-    ]
-    return 1 + max((*transition_retries, *dag_retries), default=0)
+    return 1 + max(transition_retries, default=0)
 
 
 def _git_sha() -> str | None:

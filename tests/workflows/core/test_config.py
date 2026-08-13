@@ -80,11 +80,35 @@ def test_config_is_strict_and_rejects_unknown_keys() -> None:
         parse_workflow_config(raw)
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("depends_on", ["prepare"]),
+        ("retry", {"steps": ["prepare"], "max_iterations": 1}),
+    ],
+)
+def test_config_rejects_static_dag_step_fields(key: str, value: object) -> None:
+    raw = _linear_config()
+    raw["steps"][0][key] = value  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match=rf"unknown workflow\.steps\[0\] keys.*{key}"):
+        parse_workflow_config(raw)
+
+
 def test_config_rejects_dynamic_template_fields() -> None:
     raw = _linear_config()
     raw["steps"][0]["input_template"] = "{problem.__class__}"  # type: ignore[index]
 
     with pytest.raises(ConfigError, match="unsupported placeholder"):
+        parse_workflow_config(raw)
+
+
+@pytest.mark.parametrize("field", ["upstream_outputs", "upstream_text"])
+def test_config_rejects_static_dag_template_fields(field: str) -> None:
+    raw = _linear_config()
+    raw["steps"][0]["input_template"] = "{" + field + "}"  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match=rf"unsupported placeholder '{field}'"):
         parse_workflow_config(raw)
 
 

@@ -309,11 +309,11 @@ def test_failure_after_provider_work_is_not_materialized_as_complete_zero_cost(
     assert "FailedAfterOneTurn" in result["error"]
 
 
-def test_static_dag_retry_exhaustion_is_preserved_in_eval_metrics(tmp_path: Path) -> None:
+def test_max_rounds_uses_transition_iteration_bound(tmp_path: Path) -> None:
     raw = _mapping(tmp_path)
     raw["workflow"] = {
         "version": 1,
-        "name": "bounded_retry",
+        "name": "bounded_transition",
         "roles": [
             {"id": "solver", "target": "solver", "system_prompt": "Solve."},
             {
@@ -329,62 +329,35 @@ def test_static_dag_retry_exhaustion_is_preserved_in_eval_metrics(tmp_path: Path
                 "id": "verify",
                 "kind": "verifier",
                 "role": "judge",
-                "depends_on": ["draft"],
-                "candidate_from": "draft",
-                "retry": {"steps": ["draft"], "max_iterations": 2},
+            },
+            {
+                "id": "revise",
+                "kind": "agent",
+                "role": "solver",
+            },
+            {
+                "id": "final",
+                "kind": "agent",
+                "role": "solver",
                 "output": True,
             },
         ],
         "entry_step": "draft",
-        "transitions": [],
+        "transitions": [
+            {"source": "draft", "target": "verify"},
+            {"source": "verify", "target": "final", "condition": "passed"},
+            {
+                "source": "verify",
+                "target": "revise",
+                "condition": "not_passed",
+                "max_iterations": 2,
+            },
+            {"source": "verify", "target": "final", "condition": "not_passed"},
+            {"source": "revise", "target": "verify"},
+        ],
     }
     raw["verifiers"] = {"judge": {"type": "lean4", "options": {}}}
     config = parse_config(raw)
-    history: list[StepResult] = []
-    for iteration in range(1, 4):
-        history.extend(
-            (
-                StepResult(
-                    input_id="p0000",
-                    step_id="draft",
-                    role="solver",
-                    iteration=iteration,
-                    branch_index=0,
-                    output=AgentResult(
-                        task_id=f"draft-{iteration}",
-                        final_text=f"candidate {iteration}",
-                    ),
-                ),
-                StepResult(
-                    input_id="p0000",
-                    step_id="verify",
-                    role="judge",
-                    iteration=iteration,
-                    branch_index=0,
-                    output=VerificationResult(
-                        request_id=f"verify-{iteration}",
-                        verdict="fail",
-                        feedback="still invalid",
-                    ),
-                ),
-            )
-        )
-    final = history[-1].output
-    result = WorkflowResult(
-        input_id="p0000",
-        workflow_name="bounded_retry",
-        steps=tuple(history),
-        output=final,
-        selected_step_id="verify",
-        selected_branch_index=0,
-        status="completed",
-    )
-
-    metrics = batch_module._metrics(result, config)
-
-    assert metrics.rounds == 3
-    assert metrics.plan_mode == "graph"
-    assert metrics.retries_exhausted == ("verify",)
     assert _max_rounds(config) == 3
 
 

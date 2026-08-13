@@ -55,7 +55,7 @@ from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION, TrajectoryEventType
 from alphaapollo.workflows.main import load_prepared_inputs, run_workflow
-from alphaapollo.workflows.workflow import StepResult, WorkflowInput, WorkflowResult
+from alphaapollo.workflows.workflow import WorkflowInput, WorkflowResult
 
 __all__ = [
     "METRICS_EVIDENCE_COMPLETE",
@@ -76,14 +76,12 @@ _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 def supported_plan_modes() -> frozenset[str]:
     """Plan labels representable by the current canonical Workflow DSL."""
 
-    return frozenset({"single", "ensemble", "graph"})
+    return frozenset({"single", "ensemble"})
 
 
 def _workflow_selection(config: EvaluationRunConfig) -> str:
     if config.run.workflow.ensemble is not None:
         return "ensemble"
-    if any(step.depends_on or step.retry is not None for step in config.run.workflow.steps):
-        return "graph"
     return "single"
 
 
@@ -465,7 +463,6 @@ def _run_cell(
         plan_mode=metrics.plan_mode,
         n_branches=metrics.n_branches,
         vote=metrics.vote,
-        retries_exhausted=metrics.retries_exhausted,
     )
     _write_result(
         result_path,
@@ -498,7 +495,6 @@ class _Metrics:
     plan_mode: str | None = None
     n_branches: int | None = None
     vote: dict[str, Any] | None = None
-    retries_exhausted: tuple[str, ...] | None = None
 
 
 def _metrics(outcome: WorkflowResult, config: EvaluationRunConfig) -> _Metrics:
@@ -527,7 +523,6 @@ def _metrics(outcome: WorkflowResult, config: EvaluationRunConfig) -> _Metrics:
     )
     ensemble = config.run.workflow.ensemble
     selection = _workflow_selection(config)
-    retries_exhausted = _exhausted_static_retries(selected_steps, config)
     return _Metrics(
         final_answer=final_answer,
         verdict=str(verdicts[-1]) if verdicts else "inconclusive",
@@ -536,36 +531,7 @@ def _metrics(outcome: WorkflowResult, config: EvaluationRunConfig) -> _Metrics:
         plan_mode=None if selection == "single" else selection,
         n_branches=ensemble.replicas if ensemble is not None else None,
         vote=_ensemble_vote(outcome) if ensemble is not None else None,
-        retries_exhausted=retries_exhausted or None,
     )
-
-
-def _exhausted_static_retries(
-    selected_steps: Sequence[StepResult],
-    config: EvaluationRunConfig,
-) -> tuple[str, ...]:
-    """Report verifier retries that ended at their configured bound.
-
-    Static-DAG retry state is intentionally not another mutable field on
-    ``WorkflowResult``: its ordered ``StepResult`` history is authoritative.  A
-    verifier is exhausted only when the selected branch contains the initial
-    failed judgment plus every allowed replay and its final judgment is still
-    non-passing.
-    """
-
-    exhausted: list[str] = []
-    for step in config.run.workflow.steps:
-        if step.kind != "verifier" or step.retry is None:
-            continue
-        judgments = [
-            result.output
-            for result in selected_steps
-            if result.step_id == step.id and isinstance(result.output, VerificationResult)
-        ]
-        attempts = step.retry.max_iterations + 1
-        if len(judgments) >= attempts and judgments[-1].verdict != "pass":
-            exhausted.append(step.id)
-    return tuple(exhausted)
 
 
 def _ensemble_vote(outcome: WorkflowResult) -> dict[str, Any]:
