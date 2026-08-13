@@ -1,0 +1,86 @@
+"""Virtual Cell prediction: one fake function and one real one.
+
+``--vc fake|real`` picks which of the two the loop is handed. That is the whole
+extent of the polymorphism here, so neither needs a class.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import anndata
+import numpy as np
+
+from alphaapollo.workflows.bio.task import Task
+
+
+@dataclass(frozen=True)
+class Prediction:
+    pert: str
+    values: np.ndarray
+    meta: dict
+
+
+def mean_expression(adata_path: Path, pert_col: str, label: str) -> np.ndarray:
+    """Mean expression vector over the cells carrying one ``pert_col`` label."""
+    adata = anndata.read_h5ad(adata_path)
+    cells = adata[adata.obs[pert_col].astype(str) == label].X
+    return np.asarray(cells.mean(axis=0)).ravel()
+
+
+def _seed(pert: str) -> int:
+    # hashlib, not hash(): PYTHONHASHSEED would make runs irreproducible.
+    return int.from_bytes(hashlib.sha256(pert.encode()).digest()[:8], "big")
+
+
+def fake_predict(task: Task, pert: str, out_dir: Path) -> Prediction:
+    """Deterministic stand-in: the control profile nudged by a per-pert offset."""
+    control = mean_expression(task.adata, task.pert_col, task.control)
+    rng = np.random.default_rng(_seed(pert))
+    values = control + rng.normal(0, 0.5, control.shape)
+    path = out_dir / f"pred_{_seed(pert):016x}.npy"
+    np.save(path, values)
+    return Prediction(pert=pert, values=values, meta={"backend": "fake", "path": str(path)})
+
+
+def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction:
+    """Call the official `state tx infer` CLI and read back its predicted AnnData."""
+    # Flag names follow the ST-Tahoe model card. Confirm them against the
+    # installed `state` CLI at S3 before trusting a real run (plan.md §2.3).
+    output = out_dir / f"state_{_seed(pert):016x}"
+    argv = [
+        "state",
+        "tx",
+        "infer",
+        "--model_dir",
+        str(task.model_dir),
+        "--pert_col",
+        task.pert_col,
+        "--adata",
+        str(task.adata),
+        "--output",
+        str(output),
+    ]
+    started = time.monotonic()
+    done = subprocess.run(argv, capture_output=True, text=True)
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+
+    predicted = next(output.glob("*.h5ad"))
+    values = mean_expression(predicted, task.pert_col, pert)
+    return Prediction(
+        pert=pert,
+        values=values,
+        meta={
+            "backend": "state",
+            "argv": argv,
+            "exit_code": done.returncode,
+            "stdout": done.stdout[-2000:],
+            "stderr": done.stderr[-2000:],
+            "path": str(predicted),
+            "elapsed_ms": elapsed_ms,
+        },
+    )

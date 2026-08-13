@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import anndata
+import numpy as np
+import pandas as pd
+import pytest
+
+# More genes than score.TOP_K, so deg_overlap is a real subset rather than 1.0 always.
+GENES = [f"G{i:03d}" for i in range(120)]
+GENE_PERTS = ["non-targeting", "TP53", "MYC", "EGFR"]
+DRUG_PERTS = [
+    "DMSO_TF",
+    "[('8-Hydroxyquinoline',0.05,'uM')]",
+    "[('Paclitaxel',1.0,'uM')]",
+    "[('Doxorubicin',0.5,'uM')]",
+]
+
+
+def _write(path: Path, pert_col: str, perts: list[str], cells_per_pert: int = 6) -> Path:
+    rng = np.random.default_rng(0)
+    labels = [p for p in perts for _ in range(cells_per_pert)]
+    x = rng.gamma(2.0, 1.0, size=(len(labels), len(GENES))).astype(np.float32)
+    # Give each perturbation its own reproducible offset so scores are not noise.
+    for i, label in enumerate(labels):
+        x[i] += np.random.default_rng(abs(hash(label)) % 2**32).normal(0, 0.5, len(GENES))
+    adata = anndata.AnnData(
+        X=x,
+        obs=pd.DataFrame({pert_col: labels}, index=[f"cell{i}" for i in range(len(labels))]),
+        var=pd.DataFrame(index=GENES),
+    )
+    adata.write_h5ad(path)
+    return path
+
+
+@pytest.fixture
+def gene_adata(tmp_path: Path) -> Path:
+    return _write(tmp_path / "gene.h5ad", "gene", GENE_PERTS)
+
+
+@pytest.fixture
+def molecular_adata(tmp_path: Path) -> Path:
+    return _write(tmp_path / "molecular.h5ad", "drugname_drugconc", DRUG_PERTS)
