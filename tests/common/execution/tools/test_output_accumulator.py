@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.execution.tools.output_accumulator import OutputAccumulator
+from alphaapollo.common.execution.tools.builtins.shell import OutputAccumulator
 
 
 def test_accumulator_streams_to_disk_and_keeps_pi_tail(tmp_path) -> None:

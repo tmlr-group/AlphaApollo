@@ -1,58 +1,49 @@
-"""Atomic tool schemas, ingress adapters, catalog, and pre-execution policy."""
+"""Typed tool contracts, registry, and built-in implementations."""
 
-from alphaapollo.common.execution.tools.bash import BashTool
-from alphaapollo.common.execution.tools.catalog import ToolCatalog
-from alphaapollo.common.execution.tools.edit import EditTool
-from alphaapollo.common.execution.tools.find import FindTool
-from alphaapollo.common.execution.tools.grep import GrepTool
-from alphaapollo.common.execution.tools.ingress import (
-    ToolNormalizationResult,
-    normalize,
-    normalize_tool_input,
-)
-from alphaapollo.common.execution.tools.ls import LsTool
-from alphaapollo.common.execution.tools.policy import ExecutionPolicy
-from alphaapollo.common.execution.tools.preflight import (
-    ToolPreflightResult,
-    prepare_tool_request,
-)
-from alphaapollo.common.execution.tools.python import (
-    PythonCompatibilityTool,
-    PythonTool,
-    build_python_command,
-    wrap_v2_python_code,
-)
-from alphaapollo.common.execution.tools.read import ReadTool
-from alphaapollo.common.execution.tools.specs import (
+from alphaapollo.common.execution.tools.base import (
     INTERNAL_PYTHON_TOOL_ID,
     PI_SOURCE,
     PI_SOURCE_COMMIT,
     PUBLIC_TOOL_IDS,
+    ExecutionContext,
+    ExecutionPolicy,
+    ToolError,
+    ToolExecutor,
+    ToolRequest,
+    ToolResponse,
     ToolSpec,
     export_openai_tools,
     get_tool_spec,
     list_tool_specs,
 )
-from alphaapollo.common.execution.tools.tool_response import (
-    FEEDBACK_MODES,
-    FeedbackMode,
-    execution_failure,
-    format_tool_response,
-    format_tool_response_payload,
-    tool_response_payload,
+from alphaapollo.common.execution.tools.builtins.files import (
+    EditTool,
+    FindTool,
+    GrepTool,
+    LsTool,
+    ReadTool,
+    WorkspaceTool,
+    WriteTool,
+    build_workspace_command,
 )
-from alphaapollo.common.execution.tools.write import WriteTool
+from alphaapollo.common.execution.tools.builtins.shell import (
+    BashTool,
+    PythonCompatibilityTool,
+    PythonTool,
+    build_python_command,
+    wrap_v2_python_code,
+)
+from alphaapollo.common.execution.tools.registry import ToolCatalog
 
 __all__ = [
     "INTERNAL_PYTHON_TOOL_ID",
     "PI_SOURCE",
     "PI_SOURCE_COMMIT",
     "PUBLIC_TOOL_IDS",
-    "ExecutionPolicy",
-    "FEEDBACK_MODES",
-    "FeedbackMode",
     "BashTool",
     "EditTool",
+    "ExecutionContext",
+    "ExecutionPolicy",
     "FindTool",
     "GrepTool",
     "LsTool",
@@ -60,20 +51,17 @@ __all__ = [
     "PythonTool",
     "ReadTool",
     "ToolCatalog",
-    "ToolNormalizationResult",
-    "ToolPreflightResult",
+    "ToolError",
+    "ToolExecutor",
+    "ToolRequest",
+    "ToolResponse",
     "ToolSpec",
+    "WorkspaceTool",
+    "WriteTool",
+    "build_python_command",
+    "build_workspace_command",
     "export_openai_tools",
-    "execution_failure",
-    "format_tool_response",
-    "format_tool_response_payload",
     "get_tool_spec",
     "list_tool_specs",
-    "normalize",
-    "normalize_tool_input",
-    "prepare_tool_request",
-    "build_python_command",
-    "tool_response_payload",
     "wrap_v2_python_code",
-    "WriteTool",
 ]

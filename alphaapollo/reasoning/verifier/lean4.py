@@ -16,8 +16,8 @@ import shlex
 from dataclasses import dataclass
 from typing import Protocol
 
-from alphaapollo.common.execution.sandbox.manager import SandboxManager
-from alphaapollo.common.execution.sandbox.profiles import LEAN_DEFAULT
+from alphaapollo.common.execution.backends.base import LEAN_DEFAULT
+from alphaapollo.common.execution.backends.docker import SandboxManager
 from alphaapollo.reasoning.verifier.adapters import PersistedDeterministicChecker
 from alphaapollo.reasoning.verifier.core import DeterministicVerifier
 from alphaapollo.reasoning.verifier.witness import RecomputeResult, WitnessStore

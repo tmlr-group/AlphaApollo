@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 
-from alphaapollo.common.execution.protocols import (
+from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolRequest,
     ToolResponse,

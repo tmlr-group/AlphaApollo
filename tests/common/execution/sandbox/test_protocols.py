@@ -6,7 +6,7 @@ protocols, so an owner cannot drift the seam without breaking these.
 
 from __future__ import annotations
 
-from alphaapollo.common.execution.sandbox.protocols import (
+from alphaapollo.common.execution.backends.base import (
     SandboxBackend,
     SandboxLifecycle,
     Snapshotter,
@@ -14,13 +14,13 @@ from alphaapollo.common.execution.sandbox.protocols import (
 
 
 def test_podman_backend_satisfies_sandbox_backend() -> None:
-    from alphaapollo.common.execution.sandbox.podman_backend import PodmanBackend
+    from alphaapollo.common.execution.backends.podman import PodmanBackend
 
     assert issubclass(PodmanBackend, SandboxBackend)
 
 
 def test_docker_and_local_backends_satisfy_sandbox_backend() -> None:
-    from alphaapollo.common.execution.sandbox.manager import (
+    from alphaapollo.common.execution.backends.docker import (
         DockerBackend,
         LocalSubprocessBackend,
     )
@@ -30,7 +30,7 @@ def test_docker_and_local_backends_satisfy_sandbox_backend() -> None:
 
 
 def test_snapshotter_protocol_satisfied() -> None:
-    from alphaapollo.common.execution.workspace.snapshotter import WorkspaceSnapshotter
+    from alphaapollo.common.execution.workspace import WorkspaceSnapshotter
 
     assert issubclass(WorkspaceSnapshotter, Snapshotter)
 

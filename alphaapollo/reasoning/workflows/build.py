@@ -38,8 +38,8 @@ from alphaapollo.common.environment import (
     TrajectoryEnvironmentEventSink,
 )
 from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
-from alphaapollo.common.execution.protocols import ToolExecutor
 from alphaapollo.common.execution.tools import get_tool_spec
+from alphaapollo.common.execution.tools.base import ToolExecutor
 from alphaapollo.common.generation import OpenAICompatibleBackend
 from alphaapollo.common.generation.protocol import GenerationBackend
 from alphaapollo.common.trajectory import TrajectoryStore

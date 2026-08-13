@@ -31,7 +31,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.tools.specs import INTERNAL_PYTHON_TOOL_ID
+from alphaapollo.common.execution.tools.base import INTERNAL_PYTHON_TOOL_ID
 from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION, TrajectoryEventType
 
 __all__ = [

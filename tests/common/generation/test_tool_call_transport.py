@@ -13,8 +13,9 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.common.execution.protocols import ToolError, ToolRequest
-from alphaapollo.common.execution.tools import PUBLIC_TOOL_IDS, export_openai_tools, normalize
+from alphaapollo.common.environment.default.projection import normalize
+from alphaapollo.common.execution.tools import PUBLIC_TOOL_IDS, export_openai_tools
+from alphaapollo.common.execution.tools.base import ToolError, ToolRequest
 from alphaapollo.common.generation import (
     GenerationError,
     GenerationRequest,

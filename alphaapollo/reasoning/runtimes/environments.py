@@ -38,20 +38,20 @@ from collections.abc import Iterable
 from typing import Any
 
 from alphaapollo.common.environment.base import Env, EnvStepOutput
-from alphaapollo.common.execution.protocols import (
+from alphaapollo.common.environment.default.projection import (
+    FEEDBACK_MODES,
+    FeedbackMode,
+    format_tool_response_payload,
+    normalize,
+    tool_response_payload,
+)
+from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolError,
     ToolExecutor,
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.common.execution.tools import (
-    FEEDBACK_MODES,
-    FeedbackMode,
-    format_tool_response_payload,
-    tool_response_payload,
-)
-from alphaapollo.common.execution.tools.ingress import normalize
 from alphaapollo.reasoning.runtimes.agent_runtime import (
     ENV_META_TOOL_ERROR,
     ENV_META_TOOL_REFUSED,

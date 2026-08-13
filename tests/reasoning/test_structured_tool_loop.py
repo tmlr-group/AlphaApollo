@@ -10,8 +10,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from alphaapollo.common.execution.protocols import ExecutionContext
 from alphaapollo.common.execution.tools import export_openai_tools
+from alphaapollo.common.execution.tools.base import ExecutionContext
 from alphaapollo.common.generation import (
     GenerationCandidate,
     GenerationRequest,

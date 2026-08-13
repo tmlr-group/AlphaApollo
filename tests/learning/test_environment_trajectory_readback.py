@@ -10,7 +10,6 @@ from alphaapollo.common.environment import (
     EnvironmentTrajectoryReader,
     TrajectoryEnvironmentEventSink,
 )
-from alphaapollo.common.environment import trajectory as environment_trajectory
 from alphaapollo.common.execution import (
     ArtifactStore,
     ExecutionContext,
@@ -18,6 +17,7 @@ from alphaapollo.common.execution import (
     ToolResponse,
 )
 from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.common.trajectory import recorder as environment_trajectory
 from alphaapollo.schema import ArtifactRef
 from tests.common.environment.fakes import CanonicalTestToolBridge
 

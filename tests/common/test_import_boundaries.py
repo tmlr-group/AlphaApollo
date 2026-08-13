@@ -13,6 +13,49 @@ _COMMON_ROOT = _PACKAGE_ROOT / "common"
 _SCHEMA_ROOT = _PACKAGE_ROOT / "schema"
 _PRODUCTS = ("reasoning", "learning", "evolving")
 _PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
+_ISSUE_186_FILES = {
+    "environment/__init__.py",
+    "environment/base.py",
+    "environment/registry.py",
+    "environment/default/__init__.py",
+    "environment/default/environment.py",
+    "environment/default/projection.py",
+    "environment/alfworld/__init__.py",
+    "environment/alfworld/environment.py",
+    "environment/alfworld/projection.py",
+    "environment/alfworld/prompts.py",
+    "environment/search/__init__.py",
+    "environment/search/environment.py",
+    "environment/search/projection.py",
+    "environment/search/prompts.py",
+    "environment/sokoban/__init__.py",
+    "environment/sokoban/environment.py",
+    "environment/sokoban/projection.py",
+    "environment/sokoban/prompts.py",
+    "environment/webshop/__init__.py",
+    "environment/webshop/client.py",
+    "environment/webshop/environment.py",
+    "environment/webshop/projection.py",
+    "environment/webshop/prompts.py",
+    "execution/__init__.py",
+    "execution/backends/__init__.py",
+    "execution/backends/base.py",
+    "execution/backends/docker.py",
+    "execution/backends/podman.py",
+    "execution/session.py",
+    "execution/workspace.py",
+    "execution/tools/__init__.py",
+    "execution/tools/base.py",
+    "execution/tools/registry.py",
+    "execution/tools/gateway.py",
+    "execution/tools/builtins/__init__.py",
+    "execution/tools/builtins/shell.py",
+    "execution/tools/builtins/files.py",
+    "trajectory/__init__.py",
+    "trajectory/episode.py",
+    "trajectory/recorder.py",
+    "trajectory/store.py",
+}
 
 
 def _module_package(path: Path, package_root: Path) -> str:
@@ -87,13 +130,25 @@ def test_target_packages_are_real_and_importable() -> None:
         "alphaapollo.learning",
         "alphaapollo.evolving",
         "alphaapollo.workflows",
+        "alphaapollo.common.environment.default",
+        "alphaapollo.common.execution.backends",
         "alphaapollo.common.execution.tools",
-        "alphaapollo.common.execution.sandbox",
-        "alphaapollo.common.execution.workspace",
+        "alphaapollo.common.execution.tools.builtins",
+        "alphaapollo.common.trajectory",
     )
     for name in targets:
         module = importlib.import_module(name)
         assert Path(module.__file__).name == "__init__.py"
+
+
+def test_common_tree_matches_issue_186() -> None:
+    actual = {
+        path.relative_to(_COMMON_ROOT).as_posix()
+        for root in ("environment", "execution", "trajectory")
+        for path in (_COMMON_ROOT / root).rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+    assert actual == _ISSUE_186_FILES
 
 
 def test_common_has_no_product_line_imports() -> None:
@@ -158,7 +213,7 @@ def test_lower_layers_do_not_import_workflows() -> None:
 def test_common_imports_without_gpu_or_provider_packages() -> None:
     script = """
 import sys
-for name in ('openai', 'torch', 'ray', 'verl', 'vllm', 'sglang'):
+for name in ('docker', 'openai', 'torch', 'ray', 'verl', 'vllm', 'sglang'):
     sys.modules[name] = None
 import alphaapollo.common
 import alphaapollo.common.environment

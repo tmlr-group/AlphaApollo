@@ -5,11 +5,11 @@ from typing import Any
 
 import pytest
 
+from alphaapollo.common.environment.default.projection import prepare_tool_request
 from alphaapollo.common.execution import ExecutionContext, ToolError, ToolRequest
 from alphaapollo.common.execution.tools import (
     ExecutionPolicy,
     ToolCatalog,
-    prepare_tool_request,
 )
 
 

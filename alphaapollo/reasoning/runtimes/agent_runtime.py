@@ -26,7 +26,7 @@ What lives where, and what this contract deliberately does NOT do:
 * The runtime **never parses ``<python_code>`` / ``<tool_response>`` tokens.** It
   hands the model's raw output to ``Env.step`` and reads back an observation. The
   Environment's protocol handler parses the tags into a canonical
-  :class:`~alphaapollo.common.execution.protocols.ToolRequest`; the lower-level
+  :class:`~alphaapollo.common.execution.tools.base.ToolRequest`; the lower-level
   ``ToolExecutor`` executes and sandboxes. This keeps the tag protocol out of the
   high-level engine, exactly as #154 requires.
 * The runtime **never sees ground truth.** It is handed only an
@@ -50,7 +50,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from alphaapollo.common.execution.tools.specs import INTERNAL_PYTHON_TOOL_ID
+from alphaapollo.common.execution.tools.base import INTERNAL_PYTHON_TOOL_ID
 
 __all__ = [
     "ENV_CONTRACT",

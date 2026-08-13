@@ -12,13 +12,13 @@ import pathlib
 
 import pytest
 
-from alphaapollo.common.execution.sandbox import manager as mgr
-from alphaapollo.common.execution.sandbox.manager import (
+from alphaapollo.common.execution.backends import docker as mgr
+from alphaapollo.common.execution.backends.base import SandboxBackend
+from alphaapollo.common.execution.backends.docker import (
     DockerBackend,
     LocalSubprocessBackend,
     SandboxError,
 )
-from alphaapollo.common.execution.sandbox.protocols import SandboxBackend
 
 
 # --------------------------------------------------------------------------

@@ -1,7 +1,7 @@
-"""ALFWorld TextWorld environment registration."""
+"""ALFWorld Environment."""
 
-from alphaapollo.common.environment.alfworld.environment import AlfWorldEnvironment
-from alphaapollo.common.environment.alfworld.envs import (
+from alphaapollo.common.environment.alfworld.environment import (
+    AlfWorldEnvironment,
     AlfWorldVectorEnv,
     AlfWorldWorker,
     build_alfworld_envs,

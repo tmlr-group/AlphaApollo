@@ -1,28 +1,24 @@
-# Copyright 2026 TMLR Group
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""Backend-neutral environment lifecycle contracts and composition seams."""
+"""Backend-neutral Environment contracts and concrete registrations."""
 
 from alphaapollo.common.environment.base import (
     ActType,
     BaseEnvironment,
     Env,
+    EnvironmentContext,
+    EnvironmentInitResult,
+    EnvironmentLifecycleError,
+    EnvironmentObservation,
+    EnvironmentRuntimeError,
+    EnvironmentSession,
+    EnvironmentState,
+    EnvironmentTransition,
     EnvStepOutput,
     ObsType,
+    RuntimeEnvironmentAdapter,
 )
-from alphaapollo.common.environment.default import Cleanup, DefaultEnvironment
-from alphaapollo.common.environment.default.tool_bridge import (
+from alphaapollo.common.environment.default import (
+    Cleanup,
+    DefaultEnvironment,
     ExecutorToolBridge,
     FakeToolBridge,
     GatewayToolBridge,
@@ -30,11 +26,23 @@ from alphaapollo.common.environment.default.tool_bridge import (
     ToolBridge,
     ToolBridgeResult,
 )
-from alphaapollo.common.environment.events import (
+from alphaapollo.common.environment.registry import (
+    available_environments,
+    create_environment,
+    get_environment_factory,
+    register_environment,
+)
+from alphaapollo.common.execution.workspace import WorkspaceLease, WorkspaceProvider
+from alphaapollo.common.trajectory.recorder import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
+    EnvironmentCaptureRecord,
     EnvironmentEventKind,
     EnvironmentEventSink,
+    EnvironmentReplayStep,
+    EnvironmentTrajectoryError,
+    EnvironmentTrajectoryReader,
+    EnvironmentTrajectoryView,
     NullEnvironmentEventSink,
     RecordedEnvironmentEvent,
     RecordingEnvironmentEventSink,
@@ -45,42 +53,12 @@ from alphaapollo.common.environment.events import (
     ensure_safe_environment_input,
     sanitize_capture_value,
 )
-from alphaapollo.common.environment.registry import (
-    available_environments,
-    create_environment,
-    get_environment_factory,
-    register_environment,
-)
-from alphaapollo.common.environment.runtime_adapter import (
-    EnvironmentRuntimeError,
-    RuntimeEnvironmentAdapter,
-)
-from alphaapollo.common.environment.session import EnvironmentSession
-from alphaapollo.common.environment.state import (
-    EnvironmentLifecycleError,
-    EnvironmentObservation,
-    EnvironmentState,
-)
-from alphaapollo.common.environment.trajectory import (
-    EnvironmentCaptureRecord,
-    EnvironmentReplayStep,
-    EnvironmentTrajectoryError,
-    EnvironmentTrajectoryReader,
-    EnvironmentTrajectoryView,
-)
-from alphaapollo.common.environment.types import (
-    EnvironmentContext,
-    EnvironmentInitResult,
-    EnvironmentTransition,
-)
-from alphaapollo.common.environment.workspace import WorkspaceLease, WorkspaceProvider
 
 __all__ = [
     "ActType",
     "BaseEnvironment",
-    "DefaultEnvironment",
-    "RuntimeEnvironmentAdapter",
     "Cleanup",
+    "DefaultEnvironment",
     "Env",
     "EnvironmentCapture",
     "EnvironmentCaptureKind",
@@ -88,8 +66,8 @@ __all__ = [
     "EnvironmentContext",
     "EnvironmentEventKind",
     "EnvironmentEventSink",
-    "EnvironmentLifecycleError",
     "EnvironmentInitResult",
+    "EnvironmentLifecycleError",
     "EnvironmentObservation",
     "EnvironmentReplayStep",
     "EnvironmentRuntimeError",
@@ -107,6 +85,7 @@ __all__ = [
     "ObsType",
     "RecordedEnvironmentEvent",
     "RecordingEnvironmentEventSink",
+    "RuntimeEnvironmentAdapter",
     "SensitiveEnvironmentInputError",
     "TextOnlyToolBridge",
     "ToolBridge",

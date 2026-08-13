@@ -413,7 +413,7 @@ def test_parse_verdict_is_token_exact_not_substring() -> None:
 
 def test_nonzero_exit_counts_as_a_tool_failure(tmp_path: Path) -> None:
     # A Python tool that runs but exits non-zero is an execution failure, not a success.
-    from alphaapollo.common.execution.protocols import ToolResponse
+    from alphaapollo.common.execution.tools.base import ToolResponse
 
     def failing_tool(request):
         return ToolResponse(

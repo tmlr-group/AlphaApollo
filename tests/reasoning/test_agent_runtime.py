@@ -26,7 +26,7 @@ from alphaapollo.common.environment import (
     RuntimeEnvironmentAdapter,
     ToolBridgeResult,
 )
-from alphaapollo.common.execution.protocols import ExecutionContext, ToolError, ToolResponse
+from alphaapollo.common.execution.tools.base import ExecutionContext, ToolError, ToolResponse
 from alphaapollo.reasoning.runtimes import (
     AgentResult,
     AgentTask,

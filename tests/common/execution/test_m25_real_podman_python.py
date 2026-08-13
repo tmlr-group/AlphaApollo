@@ -13,6 +13,7 @@ import subprocess
 
 import pytest
 
+from alphaapollo.common.environment.default.projection import format_tool_response, normalize
 from alphaapollo.common.execution import (
     ExecutionContext,
     ToolGateway,
@@ -20,7 +21,6 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.common.execution.tools import format_tool_response, normalize
 
 
 def _podman(*args: str) -> subprocess.CompletedProcess[str]:

@@ -1,7 +1,7 @@
-"""Sokoban environment registration ported from verl-agent."""
+"""Sokoban Environment."""
 
-from alphaapollo.common.environment.sokoban.environment import SokobanEnvironment
-from alphaapollo.common.environment.sokoban.envs import (
+from alphaapollo.common.environment.sokoban.environment import (
+    SokobanEnvironment,
     SokobanVectorEnv,
     SokobanWorker,
     build_sokoban_envs,

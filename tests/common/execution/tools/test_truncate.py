@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.common.execution.tools.truncate import truncate_tail
+from alphaapollo.common.execution.tools.builtins.shell import truncate_tail
 
 
 def test_short_output_is_unchanged() -> None:
