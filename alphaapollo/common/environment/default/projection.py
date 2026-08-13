@@ -13,10 +13,10 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
+from alphaapollo.common.execution.tools.authorization import ExecutionPolicy
 from alphaapollo.common.execution.tools.base import (
     INTERNAL_PYTHON_TOOL_ID,
     ExecutionContext,
-    ExecutionPolicy,
     ToolError,
     ToolRequest,
     ToolResponse,

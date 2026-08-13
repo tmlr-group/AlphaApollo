@@ -1,12 +1,12 @@
 """Typed tool contracts, registry, and built-in implementations."""
 
+from alphaapollo.common.execution.tools.authorization import ExecutionPolicy
 from alphaapollo.common.execution.tools.base import (
     INTERNAL_PYTHON_TOOL_ID,
     PI_SOURCE,
     PI_SOURCE_COMMIT,
     PUBLIC_TOOL_IDS,
     ExecutionContext,
-    ExecutionPolicy,
     ToolError,
     ToolExecutor,
     ToolRequest,
