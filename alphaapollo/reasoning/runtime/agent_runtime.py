@@ -48,8 +48,10 @@ class AgentTask:
 
     ``task_id`` is the stable identity echoed by :class:`AgentResult`. ``system``
     and ``prompt`` are the initial chat turns. Model routing and granted tool names
-    are explicit policy fields; metadata is attribution and Environment context
-    only and must not be used to smuggle answer keys into a Runtime.
+    are explicit policy fields; an empty ``tools`` tuple grants no tools, regardless
+    of which schemas the Runtime has available. Metadata is attribution and
+    Environment context only and must not be used to smuggle answer keys into a
+    Runtime.
     """
 
     task_id: str

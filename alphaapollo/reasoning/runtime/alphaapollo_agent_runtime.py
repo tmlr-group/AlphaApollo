@@ -351,7 +351,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         )
         self._max_turns = max_turns
         self._seed = seed
-        self._tools = tuple(copy.deepcopy(dict(tool)) for tool in tools)
+        tool_schemas = tuple(copy.deepcopy(dict(tool)) for tool in tools)
+        self._tool_schemas_by_name = _index_tool_schemas(tool_schemas)
         self._tool_choice = tool_choice
         self._provider_options = copy.deepcopy(dict(provider_options or {}))
         if seed is not None and "seed" not in self._provider_options:
@@ -361,6 +362,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         tasks = _validate_tasks(tasks)
         if not tasks:
             return []
+        self._validate_task_tool_grants(tasks)
         slots = [_TrajectorySlot(task=task, position=index) for index, task in enumerate(tasks)]
         environment_batch = self._make_environment_batch(tasks)
         primary_error: BaseException | None = None
@@ -469,6 +471,9 @@ class AlphaApolloAgentRuntime(AgentRuntime):
 
     def _request_for(self, slot: _TrajectorySlot) -> Any:
         task_model = slot.task.model or self._model
+        granted_schemas = tuple(
+            copy.deepcopy(self._tool_schemas_by_name[name]) for name in slot.task.tools
+        )
         return self._generation_request_type(
             request_id=f"{slot.task.task_id}:{slot.next_turn_index}",
             model=task_model,
@@ -476,11 +481,20 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             sampling=self._sampling,
             group_id=slot.task.task_id,
             sample_id=slot.position,
-            tools=tuple(copy.deepcopy(tool) for tool in self._tools),
-            tool_choice=self._tool_choice,
+            tools=granted_schemas,
+            tool_choice=self._tool_choice if granted_schemas else None,
             provider_options=copy.deepcopy(self._provider_options),
             routing_key=slot.task.routing_key,
         )
+
+    def _validate_task_tool_grants(self, tasks: Sequence[AgentTask]) -> None:
+        available = self._tool_schemas_by_name.keys()
+        for task in tasks:
+            unknown = sorted(set(task.tools).difference(available))
+            if unknown:
+                raise ValueError(
+                    f"AgentTask {task.task_id!r} grants tools without Runtime schemas: {unknown}"
+                )
 
 
 def _generation_record_types() -> tuple[type[Any], type[Any]]:
@@ -505,6 +519,25 @@ def _generation_record_types() -> tuple[type[Any], type[Any]]:
             "alphaapollo.common.generation.base must export SamplingOptions and GenerationRequest"
         )
     return sampling_type, request_type
+
+
+def _index_tool_schemas(
+    schemas: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Index available OpenAI-compatible schemas without granting them to a task."""
+
+    indexed: dict[str, dict[str, Any]] = {}
+    for index, schema in enumerate(schemas):
+        function = schema.get("function")
+        if schema.get("type") != "function" or not isinstance(function, Mapping):
+            raise ValueError(f"tools[{index}] must be an OpenAI-compatible function tool schema")
+        name = function.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"tools[{index}].function.name must be a non-empty string")
+        if name in indexed:
+            raise ValueError(f"tool schemas must not contain duplicate name {name!r}")
+        indexed[name] = copy.deepcopy(dict(schema))
+    return indexed
 
 
 def _require_projector(value: Any) -> EnvironmentProjector:

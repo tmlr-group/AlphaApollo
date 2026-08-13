@@ -775,6 +775,59 @@ def test_generation_request_surface_matches_pr_189_contract() -> None:
     assert result.final_text == "compatible"
 
 
+def test_task_tool_grants_filter_runtime_schemas_and_empty_grants_none() -> None:
+    events: list[tuple[str, str, Any]] = []
+    captured: list[list[Any]] = []
+
+    class GrantBackend:
+        def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
+            captured.append(list(requests))
+            return [_echo(request) for request in requests]
+
+    environments = {
+        task_id: _Environment(task_id, [_final()], events) for task_id in ("none", "python")
+    }
+    runtime = AlphaApolloAgentRuntime(
+        GrantBackend(),
+        model="fake",
+        environment_factory=lambda task: environments[task.task_id],
+        tools=(
+            {"type": "function", "function": {"name": "python"}},
+            {"type": "function", "function": {"name": "bash"}},
+        ),
+        tool_choice="auto",
+    )
+
+    runtime.run_batch([_task("none"), _task("python", tools=["python"])])
+
+    assert captured[0][0].tools == ()
+    assert captured[0][0].tool_choice is None
+    assert captured[0][1].tools == ({"type": "function", "function": {"name": "python"}},)
+    assert captured[0][1].tool_choice == "auto"
+
+
+def test_unknown_task_tool_grant_fails_before_environment_allocation() -> None:
+    backend = _Backend({"a": [_Response("unused", "never")]})
+    created: list[str] = []
+
+    def environment_factory(task: AgentTask) -> _Environment:
+        created.append(task.task_id)
+        return _Environment(task.task_id, [_final()], [])
+
+    runtime = AlphaApolloAgentRuntime(
+        backend,
+        model="fake",
+        environment_factory=environment_factory,
+        tools=({"type": "function", "function": {"name": "python"}},),
+    )
+
+    with pytest.raises(ValueError, match="grants tools without Runtime schemas.*sudo"):
+        runtime.run(_task("a", tools=["sudo"]))
+
+    assert created == []
+    assert backend.batches == []
+
+
 def test_missing_or_none_task_model_uses_runtime_model() -> None:
     events: list[tuple[str, str, Any]] = []
 
