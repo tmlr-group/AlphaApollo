@@ -18,11 +18,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from alphaapollo.workflows.bio import fake_predict, make_task, render_context  # noqa: E402
+from alphaapollo.workflows.bio import (  # noqa: E402
+    fake_predict,
+    make_task,
+    released_predict,
+    render_context,
+)
 from alphaapollo.workflows.bio.loop import run_round  # noqa: E402
 from alphaapollo.workflows.bio.vc import state_predict  # noqa: E402
 
-PREDICTORS = {"fake": fake_predict, "real": state_predict}
+PREDICTORS = {"fake": fake_predict, "released": released_predict, "real": state_predict}
 
 
 def load(state_path: Path):

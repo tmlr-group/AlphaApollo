@@ -47,6 +47,21 @@ def fake_predict(task: Task, pert: str, out_dir: Path) -> Prediction:
     return Prediction(pert=pert, values=values, meta={"backend": "fake", "path": str(path)})
 
 
+def released_predict(task: Task, pert: str, out_dir: Path) -> Prediction:
+    """Serve Arc's own released predictions for this checkpoint, from a file next to the data.
+
+    Real STATE output, so the loop runs on genuine model behaviour with no GPU --
+    but it is a lookup, not an inference run, and does not satisfy the S3 gate.
+    """
+    predicted = task.adata.with_name(task.adata.name.replace("_real_", "_pred_"))
+    values = mean_expression(predicted, task.pert_col, pert)
+    return Prediction(
+        pert=pert,
+        values=values,
+        meta={"backend": "released", "path": str(predicted), "model_dir": str(task.model_dir)},
+    )
+
+
 def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction:
     """Call the official `state tx infer` CLI and read back its predicted AnnData."""
     # Flag names follow the ST-Tahoe model card. Confirm them against the

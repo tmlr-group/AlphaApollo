@@ -45,8 +45,13 @@ def render_context(task: Task, history: list[dict]) -> str:
         " control, across all genes. Ranges -1 to 1; higher is better.",
         f"  deg_overlap    fraction of the {TOP_K} most-changed genes shared by the"
         " prediction and the real data. Ranges 0 to 1; higher is better.",
-        "When the two disagree, pearson_delta decides: it is signed, so a negative"
-        " value means the prediction moved the wrong way.",
+        "They carry different information: pearson_delta is signed, so a negative value"
+        " means the prediction moved the wrong way, while deg_overlap ignores direction"
+        " and asks which genes moved. Perturbations in one pathway can tie on"
+        " pearson_delta and still separate on deg_overlap, so read both.",
+        "There is deliberately no combined score and no threshold for 'good': fixing one"
+        " would be a scientific claim this loop is not entitled to make. Weigh them"
+        " yourself and say in your reason which you weighted and why.",
         "",
         f"Reply with one JSON object: {fields}, a short reason, and stop"
         " (true when more rounds would not help; the loop then ends).",

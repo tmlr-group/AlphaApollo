@@ -144,6 +144,8 @@ def test_context_states_the_metrics_and_the_rules(gene_adata: Path, tmp_path: Pa
     context = render_context(make_task("gene", gene_adata, tmp_path), [])
 
     assert "higher is better" in context
+    assert "read both" in context
+    assert "no combined score" in context
     assert "already scored is rejected" in context
     assert "exactly as listed" in context
 

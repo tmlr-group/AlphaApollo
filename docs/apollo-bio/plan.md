@@ -177,9 +177,10 @@ def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction: ...
 ```
 
 - `fake_predict`：确定性，写一个结构合法但极小的 h5ad，返回可复现的伪分数。闭环、CLI、测试先全跑在它上面，两个任务都能用。
+- `released_predict`：读 Arc 随 checkpoint 发布的 `adata_pred.h5ad`，按扰动取均值。**这是真 STATE 输出，但它是查表不是推理，不满足 `design.md` 的模型运行 Gate**——该 Gate 明说「仅仅完成权重下载或 import 不算通过」。它的价值是让闭环在没有 GPU、没装 `arc-state` 的情况下就跑在真模型行为上。测试里有一条防止它退化成直接返回真实数据（那样会永远满分）。
 - `state_predict`：subprocess 调官方 `state tx infer`，`--model_dir` 与 `--pert_col` 从 `Task` 取；记录 argv、exit code、stdout/stderr、checkpoint hash、wall time。
 
-`--vc fake|real` 在 CLI 里挑一个传给 `run_loop`。真 STATE 不可用时闭环依然跑通，这是本版唯一需要的降级路径。
+`--vc fake|released|real` 在 CLI 里挑一个传给 `run_loop`。三个都是普通函数，没有 Protocol。
 
 `Prediction` 是第二个也是最后一个 dataclass：预测文件路径 + 分数 + 一个 `meta: dict` 装 argv/hash/耗时。不为 meta 里的每个字段建字段。
 
@@ -230,7 +231,30 @@ def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction: ...
 
 盲测复验通过：agent 只看 context 就说清了任务与优化方向，且是「在提交任何东西之前就确信了」。
 
-**方法论上的一个教训：** 第一轮探针跑到一半时我在改 `loop.py`，agent 撞到过一次 `NameError` 并指出两个阶段跑的不是同一份代码。后续要么等探针结束再改，要么在副本上跑。
+**方法论上的一个教训：** 第一轮探针跑到一半时改了 `loop.py`，agent 撞到过一次 `NameError` 并指出两个阶段跑的不是同一份代码。后续要么等探针结束再改，要么在副本上跑。
+
+### 5.2 真数据探针（S2a 之后）
+
+在 24 个真实 K562 扰动 + Arc 发布的真实 STATE 预测上跑了 10 轮。
+
+**改后的 context 站住了：** agent 明确说目标、指标和方向都来自 context 本身，唯一要自己提供的是"这一轮试哪个生物学假说"——那本来就是任务，不是 prompt 缺口。
+
+**agent 确实在用领域知识，不是瞎选。** 它先试核糖体蛋白（RPL24/RPL23/RPS12），再试核糖体生成因子（NLE1/KRR1），然后专门挑 EIF2B5 与 QARS 检验「ISR 通路」假说能否推广到非核糖体基因，最后用线粒体（HSPA9/PMPCB）和转录（GTF2H1）做跨通路对照。结果印证了假说：翻译/ISR 簇 0.79–0.90，转录 0.762、线粒体加工 0.814。这正是 `design.md` §12 说的「Agent 能理解生物领域对象」，而且是可复现地展示出来的。
+
+**一条我写错、被数据推翻的 prompt 指导。** 盲测提出「两个指标打架时听谁的」，我加了 `pearson_delta decides`。做错配对照（用 A 的预测去比 B 的真实数据）时发现这句是错的：
+
+| 预测 | 对照 | pearson_delta | deg_overlap |
+| --- | --- | --- | --- |
+| HSPA9 | HSPA9（配对） | **+0.899** | 0.740 |
+| HSPA9 | RPS12 | +0.420 | 0.280 |
+| KRR1 | KRR1（配对） | **+0.791** | **0.860** |
+| KRR1 | RPS12 | +0.790 | 0.680 |
+
+`HSPA9` 判别干净，但 `KRR1` 配对 0.791、错配到 `RPS12` 是 0.790——`pearson_delta` 完全区分不开，反而是 `deg_overlap` 能分（0.860 vs 0.680）。RPS12 与 KRR1 同属核糖体相关，扰动特征本就相似，这是真生物学。**教训：prompt 里的启发式规则也需要证据，不能凭直觉写。**
+
+**下一个缺口（已识别，未修）：** 真数据探针指出 context 定义了两个指标、也说了会分歧，但没有把两个数变成一个排名的规则，也没有噪声尺度（RPL23 与 HSPA9 差 0.002 算不算差别）。这次没有再发明启发式，而是在 context 里写明**故意不给合成分数与阈值，因为定死它就是一个本 loop 无权做出的科学判断**——`design.md` 把裁决权交给 `cell-eval`，v1 自造一个加权分数只会在 v2 接入 evaluator 时自相矛盾。
+
+真要给尺度，可行且有数据支撑的做法是**错配基线**：用 A 的预测比 B 的真实数据，在本数据集上给出 `pearson≈0.31–0.47 / deg≈0.22–0.30` 的参考带。这条排进 v2。
 
 ## 6. 分步
 
@@ -238,7 +262,7 @@ def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction: ...
 | --- | --- | --- |
 | **S0** ✅ | `task.py` + `score.py` + `vc.py` + `loop.py` + 批量 CLI + 33 项测试 | 已达成：两个 `--task` 都用 `--vc fake` 跑通；非法提议被拒且回灌；候选耗尽后是重复拒绝而不是崩 |
 | **S1** ✅ | `probe_bio_agent.py` 分步 CLI；sonnet subagent 跑了 8+8 轮常规、6 轮对抗、8 轮盲测 | 已达成，挖出 2 个真 bug 和 4 处 prompt 缺陷，全部已修并钉成测试——见 §5.1 |
-| **S2a** | T1 真数据：Replogle mini subset + checkpoint pert map（`design.md` §5.3 的校验顺序不能省） | STATE 输入兼容性检查通过 |
+| **S2a** ✅ | T1 真数据 | 已达成，且**零下载**：`/data0/models/STATE/ST-HVG-Replogle/` 本机已有全套（2.5 GB，7/24 某次 pilot 留下）。checkpoint SHA-256 与 `design.md` §5.4 钉的值逐字符相符；`pert_col` 确为 `gene`、control 确为 `non-targeting`（读出来的，不是猜的）；`prepare_bio_data.py` 五道检查全过，切出 1500×2000 / 24 扰动的 mini subset。见 §5.2 |
 | **S2b** | T2 真数据：Tahoe 单 plate 切片 + `ST-Tahoe` 下载，**当场记录 §2.3 的五项** | 切片含 `DMSO_TF` 对照；drug map 与切片取交集非空 |
 | **S3** | `StateVC` 接真 `state tx infer`，两个任务串行各跑一轮 | 产出真 predicted AnnData，checkpoint hash 入记录 |
 | **v2** | 回到 `design.md`：工具层、Evo 2、`cell-eval`、reviewer、UI | — |

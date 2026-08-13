@@ -58,3 +58,17 @@ def test_perturbations_dedupes_many_cells_per_perturbation(gene_adata):
     assert values == tuple(p for p in GENE_PERTS if p != "non-targeting")
     assert len(values) == len(set(values))
     assert "non-targeting" not in values
+
+
+def test_candidates_are_intersected_with_the_checkpoint_map(gene_adata, checkpoint_dir):
+    """A perturbation the checkpoint never saw makes STATE fail or return nonsense."""
+    task = make_task("gene", gene_adata, checkpoint_dir)
+
+    assert set(task.candidates) == {"TP53", "MYC"}
+    assert "EGFR" not in task.candidates
+
+
+def test_candidates_fall_back_to_the_dataset_without_a_map(gene_adata, tmp_path):
+    task = make_task("gene", gene_adata, tmp_path)
+
+    assert set(task.candidates) == set(GENE_PERTS) - {"non-targeting"}

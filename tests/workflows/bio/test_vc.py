@@ -7,7 +7,7 @@ import anndata
 import numpy as np
 import pandas as pd
 
-from alphaapollo.workflows.bio import fake_predict, make_task
+from alphaapollo.workflows.bio import fake_predict, make_task, released_predict
 from alphaapollo.workflows.bio.vc import mean_expression, state_predict
 from tests.workflows.bio.conftest import GENES
 
@@ -63,3 +63,25 @@ def test_state_predict_assembles_argv_and_reads_the_output(gene_adata, tmp_path,
     assert seen["argv"][seen["argv"].index("--adata") + 1] == str(gene_adata)
     assert prediction.meta["exit_code"] == 0
     assert np.array_equal(prediction.values, np.ones(len(GENES)))
+
+
+def test_released_predict_reads_the_paired_prediction_file(released_pair: Path, tmp_path: Path):
+    task = make_task("gene", released_pair, tmp_path)
+
+    prediction = released_predict(task, "MYC", tmp_path)
+
+    assert prediction.meta["backend"] == "released"
+    assert prediction.meta["path"].endswith("k562_pred_mini.h5ad")
+    assert np.allclose(
+        prediction.values,
+        mean_expression(released_pair.with_name("k562_pred_mini.h5ad"), "gene", "MYC"),
+    )
+
+
+def test_released_predict_differs_from_the_real_profile(released_pair: Path, tmp_path: Path):
+    """A lookup that silently returned the real data would score a perfect 1.0 forever."""
+    task = make_task("gene", released_pair, tmp_path)
+
+    prediction = released_predict(task, "MYC", tmp_path)
+
+    assert not np.allclose(prediction.values, mean_expression(released_pair, "gene", "MYC"))

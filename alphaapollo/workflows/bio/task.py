@@ -57,13 +57,30 @@ def perturbations(adata_path: Path, pert_col: str, control: str) -> tuple[str, .
     return tuple(value for value in seen if value != control)
 
 
+def checkpoint_perturbations(model_dir: Path) -> set[str] | None:
+    """The perturbations the checkpoint was actually trained on, if its map is on disk."""
+    mapping = model_dir / "pert_onehot_map.pt"
+    if not mapping.is_file():
+        return None
+    import torch
+
+    return {str(key) for key in torch.load(mapping, map_location="cpu", weights_only=False)}
+
+
 def make_task(name: str, adata: Path, model_dir: Path) -> Task:
     preset = PRESETS[name]
+    candidates = perturbations(adata, preset["pert_col"], preset["control"])
+    # Proposing a perturbation the checkpoint never saw makes STATE fail or return
+    # something meaningless, so the candidate list is the dataset intersected with
+    # the checkpoint's own map whenever that map is available.
+    trained = checkpoint_perturbations(model_dir)
+    if trained is not None:
+        candidates = tuple(value for value in candidates if value in trained)
     return Task(
         name=name,
         adata=adata,
         model_dir=model_dir,
         pert_col=preset["pert_col"],
         control=preset["control"],
-        candidates=perturbations(adata, preset["pert_col"], preset["control"]),
+        candidates=candidates,
     )

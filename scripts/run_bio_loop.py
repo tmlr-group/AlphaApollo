@@ -24,11 +24,12 @@ from alphaapollo.workflows.bio import (  # noqa: E402
     fake_predict,
     make_task,
     random_proposer,
+    released_predict,
     run_loop,
     state_predict,
 )
 
-PREDICTORS = {"fake": fake_predict, "real": state_predict}
+PREDICTORS = {"fake": fake_predict, "released": released_predict, "real": state_predict}
 
 
 def main() -> None:

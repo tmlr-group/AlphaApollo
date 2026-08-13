@@ -42,3 +42,25 @@ def gene_adata(tmp_path: Path) -> Path:
 @pytest.fixture
 def molecular_adata(tmp_path: Path) -> Path:
     return _write(tmp_path / "molecular.h5ad", "drugname_drugconc", DRUG_PERTS)
+
+
+@pytest.fixture
+def released_pair(tmp_path: Path) -> Path:
+    """A real/pred pair named the way the STATE release names its eval outputs."""
+    real = _write(tmp_path / "k562_real_mini.h5ad", "gene", GENE_PERTS)
+    _write(tmp_path / "k562_pred_mini.h5ad", "gene", GENE_PERTS, cells_per_pert=4)
+    return real
+
+
+@pytest.fixture
+def checkpoint_dir(tmp_path: Path) -> Path:
+    """A model dir carrying a pert map that knows only some of the fixture's genes."""
+    import torch
+
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    torch.save(
+        {"non-targeting": 0, "TP53": 1, "MYC": 2},
+        model_dir / "pert_onehot_map.pt",
+    )
+    return model_dir
