@@ -15,7 +15,12 @@ from alphaapollo.data_preprocess.export.aime_alphaapollo import (
     AimeAlphaApolloTarget,
     to_aime_alphaapollo_rows,
 )
-from alphaapollo.data_preprocess.export.base import ExportTarget, write_jsonl, write_parquet
+from alphaapollo.data_preprocess.export.base import (
+    ExportTarget,
+    prompt_template_digest,
+    write_jsonl,
+    write_parquet,
+)
 from alphaapollo.data_preprocess.export.registry import (
     TARGETS,
     TargetOption,
@@ -43,6 +48,7 @@ __all__ = [
     "VerlTarget",
     "build_target",
     "list_targets",
+    "prompt_template_digest",
     "target_options",
     "to_aime_alphaapollo_rows",
     "to_sft_rows",

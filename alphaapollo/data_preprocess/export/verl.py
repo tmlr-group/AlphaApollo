@@ -81,7 +81,9 @@ def to_verl_row(
             "gt_traj": task.private.reference_solution,
             "data_source": data_source,
             # The prompt is not dataset content, so the row records which one built it.
-            "prompt_template_digest": prompt_template_digest(system_prompt, user_template),
+            "prompt_template_digest": prompt_template_digest(
+                system_prompt, user_template, task.public.prompt
+            ),
         },
         # v2 carried arbitrary per-record metadata as a JSON string; `extra` is ours.
         "metadata": canonical_json(dict(task.private.extra)) if task.private.extra else None,

@@ -214,6 +214,10 @@ PRIVATE_FIELDS = frozenset(
 )
 
 
+# Written by every projection, so a row lacking one is truncated rather than older.
+_OPTIONAL_ROW_FIELDS: frozenset[str] = frozenset()
+
+
 def public_row(task: PreparedTask) -> dict[str, Any]:
     return {
         "task_uid": task.identity.task_uid,
@@ -279,7 +283,23 @@ def join_task(public: PublicTask, private: PrivateTask) -> PreparedTask:
     )
 
 
+def _reject_unknown_keys(row: Mapping[str, Any], allowed: frozenset[str], face: str) -> None:
+    """A persisted row is the contract, so an unexpected key is drift, not payload.
+
+    Dropping it silently would let a writer add a field the reader never sees, which
+    is exactly what ``extra="forbid"`` on the models is meant to prevent.
+    """
+
+    unknown = sorted(set(row) - allowed)
+    if unknown:
+        raise ValueError(f"{face} row has unknown fields {unknown}")
+    missing = sorted(allowed - set(row) - _OPTIONAL_ROW_FIELDS)
+    if missing:
+        raise ValueError(f"{face} row is missing fields {missing}")
+
+
 def public_task_from_row(row: Mapping[str, Any]) -> PublicTask:
+    _reject_unknown_keys(row, PUBLIC_FIELDS, "public")
     return PublicTask(
         identity=TaskIdentity(
             task_uid=row["task_uid"],
@@ -299,6 +319,7 @@ def public_task_from_row(row: Mapping[str, Any]) -> PublicTask:
 
 
 def private_task_from_row(row: Mapping[str, Any]) -> PrivateTask:
+    _reject_unknown_keys(row, PRIVATE_FIELDS, "private")
     return PrivateTask(
         task_uid=row["task_uid"],
         private=PrivateGroundTruth(

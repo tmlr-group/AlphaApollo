@@ -32,8 +32,8 @@ from alphaapollo.data_preprocess import (
     validate_tasks,
     write_dataset,
 )
-from alphaapollo.data_preprocess.identity import task_uid
-from alphaapollo.data_preprocess.records import PUBLIC_FIELDS, public_row
+from alphaapollo.data_preprocess.identity import canonical_json, sha256_hex, task_uid
+from alphaapollo.data_preprocess.records import PUBLIC_FIELDS, private_task_from_row, public_row
 from alphaapollo.data_preprocess.store import MANIFEST_FILE, PRIVATE_FILE, PUBLIC_FILE
 
 SOURCE_IDS = ("aime2024_30", "aime2025_30", "aime2026_30")
@@ -298,12 +298,63 @@ def test_records_reject_unknown_fields() -> None:
         PublicInput(statement="q", hint="the answer is 2")
 
 
+def test_editing_a_written_file_fails_the_reader_not_just_the_checker(tmp_path: Path) -> None:
+    """Validation that only runs when asked is validation nobody runs."""
+
+    target = write_dataset("aime2026_30", tmp_path)
+    rows = [json.loads(line) for line in (target / PRIVATE_FILE).read_text("utf-8").splitlines()]
+    rows[0]["answer"] = "999999"
+    (target / PRIVATE_FILE).write_text(
+        "".join(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="does not match its manifest digest"):
+        open_dataset("aime2026_30", root=tmp_path).prepared()
+
+
+def test_write_refuses_a_record_validation_rejects(tmp_path: Path) -> None:
+    """Writing and reading enforce one contract, so bad data never reaches disk."""
+
+    task = read_prepared("aime2026_30")[0]
+    outside = task.model_copy(
+        update={"private": PrivateGroundTruth(answer="100000", answer_type="integer")}
+    )
+    with pytest.raises(ValueError, match="refusing to write"):
+        write_dataset("aime2026_30", tmp_path, tasks=[outside])
+
+
+def test_persisted_rows_reject_unknown_and_missing_fields(tmp_path: Path) -> None:
+    """Silently dropping an unknown key would bypass the models' `extra=\"forbid\"`."""
+
+    target = write_dataset("aime2026_30", tmp_path)
+    row = json.loads((target / PRIVATE_FILE).read_text("utf-8").splitlines()[0])
+
+    with pytest.raises(ValueError, match="unknown fields"):
+        private_task_from_row({**row, "injected_field": "drift"})
+    with pytest.raises(ValueError, match="missing fields"):
+        private_task_from_row({k: v for k, v in row.items() if k != "answer_type"})
+
+
+def _rewrite_payload(target: Path, filename: str, lines: list[str]) -> None:
+    """Replace a payload file and re-stamp its digest.
+
+    Without this the manifest check fires first, and the test would never reach the
+    invariant it is actually about.
+    """
+
+    text = "\n".join(lines) + "\n"
+    (target / filename).write_text(text, encoding="utf-8")
+    manifest = json.loads((target / MANIFEST_FILE).read_text("utf-8"))
+    manifest["files"][filename] = sha256_hex(text)
+    (target / MANIFEST_FILE).write_text(canonical_json(manifest) + "\n", encoding="utf-8")
+
+
 def test_join_fails_closed_when_a_public_record_has_no_ground_truth(tmp_path: Path) -> None:
     """Joining by row position would pair a statement with someone else's answer."""
 
     target = write_dataset("aime2026_30", tmp_path)
     rows = (target / PRIVATE_FILE).read_text("utf-8").splitlines()
-    (target / PRIVATE_FILE).write_text("\n".join(rows[:-1]) + "\n", encoding="utf-8")
+    _rewrite_payload(target, PRIVATE_FILE, rows[:-1])
 
     with pytest.raises(ValueError, match="public and private disagree"):
         open_dataset("aime2026_30", root=tmp_path).prepared()
@@ -314,7 +365,7 @@ def test_a_repeated_task_uid_is_rejected_rather_than_silently_deduplicated(
 ) -> None:
     target = write_dataset("aime2026_30", tmp_path)
     rows = (target / PUBLIC_FILE).read_text("utf-8").splitlines()
-    (target / PUBLIC_FILE).write_text("\n".join([*rows, rows[0]]) + "\n", encoding="utf-8")
+    _rewrite_payload(target, PUBLIC_FILE, [*rows, rows[0]])
 
     with pytest.raises(ValueError, match="duplicate task_uid"):
         open_dataset("aime2026_30", root=tmp_path).public()

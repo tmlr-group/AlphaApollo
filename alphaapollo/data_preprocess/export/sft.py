@@ -42,7 +42,9 @@ def to_sft_rows(
             {
                 "data_source": task.identity.source_id,
                 "task_uid": task.identity.task_uid,
-                "prompt_template_digest": prompt_template_digest(system_prompt, user_template),
+                "prompt_template_digest": prompt_template_digest(
+                    system_prompt, user_template, task.public.prompt
+                ),
                 "messages": messages,
             }
         )

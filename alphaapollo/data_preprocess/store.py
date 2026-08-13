@@ -156,6 +156,15 @@ def write_dataset(
     if mismatched:
         raise ValueError(f"tasks for {mismatched} cannot be written as source {source_id!r}")
 
+    # Writing and reading enforce the same contract; a rejected record must not reach
+    # disk, where a later reader would trust it.
+    from alphaapollo.data_preprocess.validate import has_errors, validate_tasks
+
+    issues = validate_tasks(tasks)
+    if has_errors(issues):
+        failures = "; ".join(str(i) for i in issues if i.level == "error")
+        raise ValueError(f"refusing to write {source_id!r}: {failures}")
+
     target = (
         root / _safe_segment(source_id, "source_id") / _safe_segment(version, "version")
     ).resolve()
@@ -190,6 +199,29 @@ def _read_rows(path: Path) -> list[dict[str, Any]]:
     return [
         json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
+
+
+def _verified_rows(target: Path, filename: str) -> list[dict[str, Any]]:
+    """Read a payload file only after its digest matches the manifest.
+
+    Validation that only runs when someone calls `validate` is validation nobody runs.
+    An edited `private.jsonl` has to fail the reader, not just the checker.
+    """
+
+    manifest_path = target / MANIFEST_FILE
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"{target}: no {MANIFEST_FILE}, so its payload is unverifiable")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    text = (target / filename).read_text(encoding="utf-8")
+    expected = manifest.get("files", {}).get(filename)
+    if expected is None:
+        raise ValueError(f"{manifest_path}: no digest recorded for {filename}")
+    if sha256_hex(text) != expected:
+        raise ValueError(
+            f"{target / filename} does not match its manifest digest; "
+            "rebuild it rather than reading edited data"
+        )
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
 def _reject_duplicate_uids(uids: list[str], filename: str, target: Path) -> None:
@@ -256,7 +288,7 @@ class Dataset:
             if target is None:
                 self._public = tuple(public_task(task) for task in self._tasks())
             else:
-                rows = _read_rows(target / PUBLIC_FILE)
+                rows = _verified_rows(target, PUBLIC_FILE)
                 tasks = tuple(public_task_from_row(row) for row in rows)
                 _reject_duplicate_uids(
                     [task.identity.task_uid for task in tasks], PUBLIC_FILE, target
@@ -272,7 +304,7 @@ class Dataset:
             if target is None:
                 records = [private_task(task) for task in self._tasks()]
             else:
-                rows = _read_rows(target / PRIVATE_FILE)
+                rows = _verified_rows(target, PRIVATE_FILE)
                 records = [private_task_from_row(row) for row in rows]
                 _reject_duplicate_uids(
                     [record.task_uid for record in records], PRIVATE_FILE, target

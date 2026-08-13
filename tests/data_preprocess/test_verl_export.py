@@ -21,7 +21,18 @@ def test_rows_carry_exactly_the_verl_columns() -> None:
         assert tuple(row) == VERL_COLUMNS
 
 
-def test_prompt_is_supplied_by_the_caller_not_stored_in_the_record() -> None:
+def test_a_source_supplied_prompt_changes_the_recorded_digest() -> None:
+    """A digest that ignores the effective prompt identifies the wrong thing."""
+
+    task = read_prepared("aime2026_30")[0]
+    variants = [
+        task.model_copy(update={"public": task.public.model_copy(update={"prompt": text})})
+        for text in ("PROMPT A", "PROMPT B")
+    ]
+    rendered = [to_verl_row(v)["prompt"][0]["content"] for v in variants]
+    digests = [to_verl_row(v)["extra_info"]["prompt_template_digest"] for v in variants]
+    assert rendered[0] != rendered[1]
+    assert digests[0] != digests[1]
     """A system prompt is an experiment variable, so it must not be baked into data."""
 
     task = read_prepared("aime2026_30")[0]
