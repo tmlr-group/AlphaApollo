@@ -1,34 +1,27 @@
-"""Benchmark harness: run the single-branch loop over a problem set, GT-isolated.
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
 
-For each problem it builds a per-session ``GenerationSolver`` and ``ProblemSession``,
-runs propose -> verify -> revise, and scores the final answer against the gold with an
-injected checker **outside** the loop. The verifier is injected (Shiyang's #125, or a
-fake for tests) via a per-session factory, because a certifying verifier must share the
-session's ``TrajectoryStore`` so its witnesses resolve.
-
-This reports three distinct rates that must not be conflated:
-- ``correct``: final answer matches gold (measured out of loop; needs gold).
-- ``certified``: the loop reached an FP=0 certified solve (needs a witness-producing
-  verifier; a bare LLM verifier can never certify).
-- ``certified_correct``: certified AND correct -- the only cell that would expose a
-  false positive if it ever diverged from ``certified``.
-"""
+"""Small GT-isolated benchmark harness over canonical Workflow execution."""
 
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from alphaapollo.common.generation import GenerationBackend
 from alphaapollo.reasoning.eval.aime import AimeProblem, check_aime_answer, load_aime2024
-from alphaapollo.reasoning.protocols import Verifier
-from alphaapollo.reasoning.session import ProblemSession, SolveOutcome, build_store
-from alphaapollo.reasoning.solver import GenerationSolver
-from alphaapollo.schema import Domain
+from alphaapollo.reasoning.eval.answers import extract_final_answer
+from alphaapollo.reasoning.eval.batch import _write_trajectory_projection
+from alphaapollo.reasoning.eval.config import coerce_config, run_config_for_cell
+from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.workflows.main import run_workflow
+from alphaapollo.workflows.workflow import WorkflowInput, WorkflowResult
 
 __all__ = [
+    "BenchmarkOutcome",
     "BenchmarkReport",
     "FalsePositiveCertificationError",
     "ProblemResult",
@@ -37,22 +30,30 @@ __all__ = [
 
 
 class FalsePositiveCertificationError(RuntimeError):
-    """Raised when the loop certified a solve the checker cannot confirm correct.
-
-    This is the benchmark-level FP=0 enforcement: certification means "we stand
-    behind this answer as correct", so a certified-but-wrong (or certified-but-
-    unscoreable) result is a contract violation that must fail loudly.
-    """
+    """Raised when a canonical certified result fails out-of-band scoring."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class BenchmarkOutcome:
+    """Evaluation projection of one canonical ``WorkflowResult``."""
+
+    outcome: str
+    final_answer: str | None
+    rounds: int
+    correct: bool | None
+    certified: bool
+    workflow_result: WorkflowResult
+    trajectory_location: str
+
+
+@dataclass(frozen=True, slots=True)
 class ProblemResult:
     problem_id: str
-    outcome: SolveOutcome
+    outcome: BenchmarkOutcome
     correct: bool | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BenchmarkReport:
     n: int
     n_correct: int
@@ -70,13 +71,10 @@ class BenchmarkReport:
 
     @property
     def false_positive_certifications(self) -> int:
-        """Certified but wrong -- must be zero if the FP=0 gate holds."""
         return self.n_certified - self.n_certified_correct
 
 
 def _allocate_run_dir(parent: Path) -> Path:
-    """Create and return the first unused ``run-NNNN`` directory under ``parent``."""
-
     for index in itertools.count():
         candidate = parent / f"run-{index:04d}"
         try:
@@ -88,71 +86,94 @@ def _allocate_run_dir(parent: Path) -> Path:
 
 
 def run_aime2024(
-    backend: GenerationBackend,
+    config: object,
     *,
-    model: str,
-    verifier_factory: Callable[[str, object], Verifier],
     workdir: Path,
     problems: list[AimeProblem] | None = None,
     limit: int | None = None,
-    max_rounds: int = 3,
 ) -> BenchmarkReport:
-    """Run the loop over AIME 2024 and score against gold outside the loop.
+    """Run one canonical Workflow batch and score gold strictly out of band.
 
-    ``verifier_factory(session_id, store)`` builds the verifier for one problem; it
-    receives the session's store so a certifying verifier can write resolvable
-    witnesses. ``gold`` never enters the solver, verifier, or loop -- only the
-    out-of-loop ``check_aime_answer``.
+    ``config`` accepts :class:`EvaluationRunConfig`, canonical ``RunConfig``, or
+    their mapping form.  Backend/verifier object injection was a legacy harness
+    seam and is intentionally absent: callers select resources in ``RunConfig``.
     """
 
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
         raise ValueError("limit must be a non-negative int")
-
+    normalized = coerce_config(config)
     tasks = problems if problems is not None else load_aime2024()
     if limit is not None:
         tasks = tasks[:limit]
 
-    # Each invocation gets its own run-NNNN directory under workdir, so reusing the
-    # same workdir across calls cannot silently append to a prior run's trajectory.
-    # Exclusive-create finds a genuinely unused suffix even when the run-* namespace
-    # is sparse or contains unrelated names, and is race-safe across invocations.
     parent = Path(workdir)
     parent.mkdir(parents=True, exist_ok=True)
     base = _allocate_run_dir(parent)
+    canonical = run_config_for_cell(
+        normalized,
+        run_dir=base,
+        condition="no_tool",
+        seed=normalized.evaluation.seed_base,
+    )
+    inputs = tuple(
+        WorkflowInput(
+            input_id=f"p{index:04d}",
+            problem=task.problem,
+            metadata={"problem_id": task.id, "year": task.year},
+        )
+        for index, task in enumerate(tasks)
+    )
+    workflow_results = run_workflow(canonical, inputs=inputs)
+    if len(workflow_results) != len(tasks):
+        raise RuntimeError(
+            "canonical run_workflow did not return one ordered result per benchmark input"
+        )
 
     results: list[ProblemResult] = []
-    for index, task in enumerate(tasks):
-        # Session/store identity is derived from the run index, never the external
-        # problem id, so a hostile or duplicate id cannot escape workdir or collide.
-        run_token = f"p{index:04d}"
-        store = build_store(base / f"{run_token}.jsonl", base / f"{run_token}-artifacts")
-        # Release the store's file handle/lock deterministically per problem rather
-        # than leaving it to GC; a long batch would otherwise accumulate open fds.
-        try:
-            solver = GenerationSolver(backend, model=model, session_id=run_token)
-            verifier = verifier_factory(run_token, store)
-            session = ProblemSession(
-                solver=solver,
-                verifier=verifier,
-                store=store,
-                session_id=run_token,
-                max_rounds=max_rounds,
-            )
-            outcome = session.run(task.problem, domain=Domain.MATH)
-            correct = check_aime_answer(outcome.final_answer, task.gold_answer)
-            results.append(ProblemResult(problem_id=task.id, outcome=outcome, correct=correct))
-        finally:
-            store.close()
+    for index, (task, workflow_result) in enumerate(zip(tasks, workflow_results, strict=True)):
+        trajectory_path = base / f"p{index:04d}.jsonl"
+        _write_trajectory_projection(
+            workflow_result,
+            trajectory_path,
+            session_id=f"p{index:04d}",
+        )
+        text = _output_text(workflow_result.output)
+        final_answer = extract_final_answer(text) or (text.strip() or None)
+        correct = check_aime_answer(final_answer, task.gold_answer)
+        selected_steps = [
+            step
+            for step in workflow_result.steps
+            if workflow_result.selected_branch_index is None
+            or step.branch_index == workflow_result.selected_branch_index
+        ]
+        verifications = [
+            step.output for step in selected_steps if isinstance(step.output, VerificationResult)
+        ]
+        certified = _final_output_is_certified(workflow_result)
+        outcome = BenchmarkOutcome(
+            outcome="solved" if workflow_result.status == "completed" else "unsolved",
+            final_answer=final_answer,
+            rounds=len(verifications),
+            correct=correct,
+            certified=certified,
+            workflow_result=workflow_result,
+            trajectory_location=str(trajectory_path.resolve()),
+        )
+        results.append(ProblemResult(problem_id=task.id, outcome=outcome, correct=correct))
 
-    # Fail-closed FP=0 enforcement: a certified result whose correctness we cannot
-    # confirm (wrong or unscoreable) is a contract violation, not a report row.
-    violations = [r.problem_id for r in results if r.outcome.certified and r.correct is not True]
+    violations = [
+        result.problem_id
+        for result in results
+        if result.outcome.certified and result.correct is not True
+    ]
     if violations:
         raise FalsePositiveCertificationError(f"certified but not verified-correct: {violations}")
 
-    n_correct = sum(1 for r in results if r.correct is True)
-    n_certified = sum(1 for r in results if r.outcome.certified)
-    n_certified_correct = sum(1 for r in results if r.outcome.certified and r.correct is True)
+    n_correct = sum(result.correct is True for result in results)
+    n_certified = sum(result.outcome.certified for result in results)
+    n_certified_correct = sum(
+        result.outcome.certified and result.correct is True for result in results
+    )
     return BenchmarkReport(
         n=len(results),
         n_correct=n_correct,
@@ -160,3 +181,30 @@ def run_aime2024(
         n_certified_correct=n_certified_correct,
         results=tuple(results),
     )
+
+
+def _output_text(output: object) -> str:
+    if isinstance(output, AgentResult):
+        return output.final_text
+    if isinstance(output, VerificationResult) and output.agent_result is not None:
+        return output.agent_result.final_text
+    return ""
+
+
+def _final_output_is_certified(_result: WorkflowResult) -> bool:
+    """Fail closed until WorkflowResult carries a final-output witness binding.
+
+    A verification step certifies the candidate it received.  The canonical
+    vanilla topology subsequently runs a finalizer, whose ``AgentResult`` is a
+    different object and may change that candidate.  ``WorkflowResult`` currently
+    retains both steps but not the original ``VerificationRequest`` (or an
+    equivalent candidate digest) needed to prove that its selected output is the
+    certified text.  Treating any earlier certificate as a certificate for the
+    finalizer would therefore transfer trust across an unverified model call.
+
+    Issue #186 owns the durable reference/recorder contract needed for that
+    binding.  Until it lands, evaluation reports no final-output certification;
+    correctness remains independently scored out of band.
+    """
+
+    return False

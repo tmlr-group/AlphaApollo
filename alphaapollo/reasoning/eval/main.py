@@ -1,10 +1,10 @@
-"""Evaluation-owned resumable CLI for preset, custom, and auto AIME workflows.
+"""Evaluation-owned resumable CLI over canonical AlphaApollo Workflows.
 
 One command runs the whole matrix (problems x conditions x k), resumably, and
 writes a paired report:
 
     python -m alphaapollo.reasoning.eval.main \
-        --config examples/reasoning/vanilla_aime.yaml
+        --config examples/reasoning/configs/aime24_vanilla.yaml
 
 Offline (default `fake` backends) it needs no server. For a real run, override the
 backends to a local OpenAI-compatible endpoint with ``--set`` (see the config
@@ -27,14 +27,17 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.reasoning.eval.aime import DATASETS
 from alphaapollo.reasoning.eval.batch import RunRecord, run_batch
-from alphaapollo.reasoning.eval.report import build_report, format_report_markdown
-from alphaapollo.reasoning.workflows.config import (
-    WorkflowConfigError,
+from alphaapollo.reasoning.eval.config import (
+    EvaluationConfigError,
     config_digest,
     parse_config,
     read_config_mapping,
 )
+from alphaapollo.reasoning.eval.report import build_report, format_report_markdown
+from alphaapollo.workflows.config import ConfigError
+from alphaapollo.workflows.main import load_prepared_inputs
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -69,8 +72,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         raw = read_config_mapping(args.config)
         _apply_overrides(raw, args.overrides)
-        config = parse_config(raw)
-    except WorkflowConfigError as exc:
+        config = parse_config(raw, base_dir=Path(args.config).resolve().parent)
+    except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
 
@@ -84,7 +87,11 @@ def main(argv: list[str] | None = None) -> int:
         shard = (shard_i, shard_n)
 
     workdir = Path(args.workdir or config.output_dir)
-    total = _matrix_size(config)
+    try:
+        total = _matrix_size(config)
+    except (ConfigError, ValueError) as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return 2
     done = 0
     progress_lock = threading.Lock()
 
@@ -104,38 +111,37 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
 
-    records = run_batch(
-        config,
-        workdir=workdir,
-        resume=not args.no_resume,
-        progress=progress,
-        shard=shard,
-        reverse=args.reverse,
-    )
+    try:
+        records = run_batch(
+            config,
+            workdir=workdir,
+            resume=not args.no_resume,
+            progress=progress,
+            shard=shard,
+            reverse=args.reverse,
+        )
+    except (ConfigError, ValueError) as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return 2
 
-    verifier_label = (
-        config.verifier.model
-        if config.verifier.kind == "llm_as_judge"
-        else f"lean4:{config.verifier.lean4.image}"
-    )
-    solver_max_tokens = config.solver.max_tokens
-    if config.verifier.kind == "lean4" and config.verifier.lean4.solver_max_tokens is not None:
-        solver_max_tokens = config.verifier.lean4.solver_max_tokens
+    solver_options, verifier_options, verifier_label = _resource_summary(config)
+    solver_sampling = solver_options.get("sampling", {})
+    verifier_sampling = verifier_options.get("sampling", {})
     report = build_report(
         records,
-        model=f"solver={config.solver.model},verifier={verifier_label}",
+        model=f"solver={solver_options.get('model', 'unknown')},verifier={verifier_label}",
         config_digest=config_digest(config),
         seed_base=config.evaluation.seed_base,
         k=config.evaluation.k,
         code_sha=_git_sha(),
         decoding={
-            "temperature": config.solver.temperature,
-            "solver_max_tokens": solver_max_tokens,
-            "verifier_max_tokens": config.verifier.max_tokens,
-            "verifier_kind": config.verifier.kind,
-            "max_rounds": config.max_rounds,
-            "solver_max_turns": config.solver.max_turns,
-            "verifier_max_turns": config.verifier.max_turns,
+            "temperature": solver_sampling.get("temperature"),
+            "solver_max_tokens": solver_sampling.get("max_tokens"),
+            "verifier_max_tokens": verifier_sampling.get("max_tokens"),
+            "verifier_kind": _verifier_kind(config),
+            "max_rounds": _max_rounds(config),
+            "solver_max_turns": solver_options.get("max_turns"),
+            "verifier_max_turns": verifier_options.get("max_turns"),
         },
     )
     workdir.mkdir(parents=True, exist_ok=True)
@@ -149,14 +155,14 @@ def main(argv: list[str] | None = None) -> int:
 def _apply_overrides(raw: dict[str, Any], overrides: list[str]) -> None:
     for item in overrides:
         if "=" not in item:
-            raise WorkflowConfigError(f"override must be a.b=c, got {item!r}")
+            raise EvaluationConfigError(f"override must be a.b=c, got {item!r}")
         dotted, value = item.split("=", 1)
         keys = dotted.split(".")
         node = raw
         for key in keys[:-1]:
             node = node.setdefault(key, {})
             if not isinstance(node, dict):
-                raise WorkflowConfigError(f"override path {dotted!r} traverses a non-mapping")
+                raise EvaluationConfigError(f"override path {dotted!r} traverses a non-mapping")
         node[keys[-1]] = _coerce(keys[-1], value)
 
 
@@ -208,12 +214,55 @@ def _coerce(key: str, value: str) -> Any:
 
 
 def _matrix_size(config) -> int:
-    from alphaapollo.reasoning.eval.aime import load_dataset
-
-    total = len(load_dataset(config.evaluation.dataset))
+    if config.evaluation.dataset not in DATASETS:
+        raise EvaluationConfigError(
+            f"unknown dataset {config.evaluation.dataset!r}; supported: {sorted(DATASETS)}"
+        )
+    total = len(load_prepared_inputs(config.run))
     limit = config.evaluation.limit
     problems = min(limit, total) if limit is not None else total
     return problems * len(config.evaluation.conditions) * config.evaluation.k
+
+
+def _resource_summary(config) -> tuple[dict[str, Any], dict[str, Any], str]:
+    roles = {role.id: role for role in config.run.workflow.roles}
+    agent_targets = [
+        roles[step.role].target for step in config.run.workflow.steps if step.kind == "agent"
+    ]
+    solver_target = agent_targets[0]
+    solver_options = dict(config.run.runtimes[solver_target].options)
+
+    verifier_steps = [step for step in config.run.workflow.steps if step.kind == "verifier"]
+    if not verifier_steps:
+        return solver_options, {}, "none"
+    verifier_target = roles[verifier_steps[0].role].target
+    verifier_resource = config.run.verifiers[verifier_target]
+    if verifier_resource.type == "lean4":
+        image = dict(verifier_resource.options).get("image", "alphaapollo-lean:v4.24.0")
+        return solver_options, {}, f"lean4:{image}"
+    runtime_target = dict(verifier_resource.options)["runtime"]
+    verifier_options = dict(config.run.runtimes[runtime_target].options)
+    return solver_options, verifier_options, str(verifier_options.get("model", runtime_target))
+
+
+def _verifier_kind(config) -> str:
+    roles = {role.id: role for role in config.run.workflow.roles}
+    for step in config.run.workflow.steps:
+        if step.kind == "verifier":
+            return config.run.verifiers[roles[step.role].target].type
+    return "none"
+
+
+def _max_rounds(config) -> int:
+    transition_retries = [
+        transition.max_iterations
+        for transition in config.run.workflow.transitions
+        if transition.condition == "not_passed" and transition.max_iterations is not None
+    ]
+    dag_retries = [
+        step.retry.max_iterations for step in config.run.workflow.steps if step.retry is not None
+    ]
+    return 1 + max((*transition_retries, *dag_retries), default=0)
 
 
 def _git_sha() -> str | None:

@@ -94,10 +94,21 @@ class Workflow:
         return self.config.ensemble.replicas if self.config.ensemble is not None else 1
 
     @property
+    def is_static_dag(self) -> bool:
+        """Whether steps are scheduled from explicit dependency edges."""
+
+        return any(step.depends_on or step.retry is not None for step in self.config.steps)
+
+    @property
     def execution_limit(self) -> int:
         """A defensive cap implied solely by the finite declarative graph."""
 
         loop_budget = sum(transition.max_iterations or 0 for transition in self.config.transitions)
+        loop_budget += sum(
+            step.retry.max_iterations * len(self.config.steps)
+            for step in self.config.steps
+            if step.retry is not None
+        )
         return len(self.config.steps) * (loop_budget + 1)
 
     def get_step(self, step_id: str) -> StepConfig:

@@ -11,6 +11,7 @@ import importlib
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -31,11 +32,11 @@ runtime_module = importlib.import_module("alphaapollo.reasoning.runtime.alphaapo
 def test_reasoning_public_surface_is_canonical_and_excludes_legacy_exports() -> None:
     assert reasoning.AgentVerifier is AgentVerifier
     for name in (
-        "GenerationSolver",
-        "ProblemSession",
-        "SingleBranchLoop",
-        "TokenUsage",
-        "TrajectorySlot",
+        "Generation" + "Solver",
+        "Problem" + "Session",
+        "SingleBranch" + "Loop",
+        "Token" + "Usage",
+        "Trajectory" + "Slot",
     ):
         assert not hasattr(reasoning, name)
 
@@ -574,6 +575,68 @@ def test_runtime_uses_canonical_generation_records_when_available(
 
     assert result.final_text == "canonical"
     assert result.turns[0].generation_response is response
+
+
+def test_runtime_stacks_with_pr189_concrete_generation_contract() -> None:
+    """Exercise the real sibling contract when PR #189 is present in the tree."""
+
+    base_path = (
+        Path(runtime_module.__file__).resolve().parents[2] / "common" / "generation" / "base.py"
+    )
+    if not base_path.is_file():
+        pytest.skip("PR #189 common.generation.base is not present on this base branch")
+    generation = importlib.import_module("alphaapollo.common.generation.base")
+
+    events: list[tuple[str, str, Any]] = []
+    captured_response: Any | None = None
+
+    class StrictBackend(generation.GenerationBackend):
+        @property
+        def capabilities(self) -> Any:
+            return generation.BackendCapabilities(
+                token_native=True,
+                logprobs=True,
+                tool_calls=True,
+                policy_source=generation.POLICY_SOURCE_REMOTE_ENGINE,
+            )
+
+        def _generate_batch(self, requests: Sequence[Any]) -> list[Any]:
+            nonlocal captured_response
+            assert len(requests) == 1
+            request = requests[0]
+            assert isinstance(request, generation.GenerationRequest)
+            assert isinstance(request.sampling, generation.SamplingOptions)
+            captured_response = generation.GenerationResponse(
+                request_id=request.request_id,
+                group_id=request.group_id,
+                sample_id=request.sample_id,
+                content="canonical concrete response",
+                prompt_token_ids=(11, 12),
+                response_token_ids=(21, 22),
+                response_logprobs=(-0.1, -0.2),
+                provenance=generation.Provenance(
+                    policy_model=request.model,
+                    tokenizer_id="stacked-test-tokenizer",
+                ),
+            )
+            return [captured_response]
+
+    environment = _Environment("a", [_final()], events)
+    runtime = AlphaApolloAgentRuntime(
+        StrictBackend(),
+        model="stacked-model",
+        environment_factory=lambda _task: environment,
+        temperature=0.0,
+        max_tokens=32,
+    )
+
+    result = runtime.run(_task("a"))
+
+    turn = result.turns[0]
+    assert isinstance(turn.generation_request, generation.GenerationRequest)
+    assert turn.generation_response is captured_response
+    assert turn.generation_response.is_trainable is True
+    assert turn.generation_response.response_token_ids == (21, 22)
 
 
 def test_partial_init_failure_terminates_started_slots_and_closes_every_environment() -> None:

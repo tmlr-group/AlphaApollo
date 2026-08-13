@@ -56,11 +56,16 @@ class VerificationRequest:
 
 @dataclass(frozen=True, slots=True)
 class VerificationResult:
-    """Normalized verifier output with optional agent trajectory provenance.
+    """Normalized verifier output with optional evidence and agent provenance.
 
     ``agent_result`` is retained by identity rather than projected into another
     wrapper.  This keeps the complete agent trajectory reachable from the Workflow
-    result while deterministic verifiers simply leave it as ``None``.
+    result while deterministic verifiers simply leave it as ``None``.  Certification
+    facts have one typed owner here rather than being duplicated in ``details``.
+
+    ``witness`` is deliberately opaque until Common owns a durable artifact-reference
+    contract under #186.  A deterministic verifier may expose the handle returned by
+    its injected store; Workflow orchestration must not interpret that handle.
     """
 
     request_id: str
@@ -68,6 +73,10 @@ class VerificationResult:
     feedback: str = ""
     details: Mapping[str, Any] = field(default_factory=dict)
     agent_result: AgentResult | None = None
+    trust_level: int = 0
+    false_positive_risk: float = 1.0
+    witness: object | None = None
+    certified: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_id, str) or not self.request_id.strip():
@@ -83,7 +92,30 @@ class VerificationResult:
             raise TypeError("details must be a mapping")
         if self.agent_result is not None and not isinstance(self.agent_result, AgentResult):
             raise TypeError("agent_result must be an AgentResult when provided")
+        if isinstance(self.trust_level, bool) or not isinstance(self.trust_level, int):
+            raise TypeError("trust_level must be an int")
+        if not 0 <= self.trust_level <= 4:
+            raise ValueError("trust_level must be in [0, 4]")
+        if isinstance(self.false_positive_risk, bool) or not isinstance(
+            self.false_positive_risk, (int, float)
+        ):
+            raise TypeError("false_positive_risk must be numeric")
+        if not 0.0 <= self.false_positive_risk <= 1.0:
+            raise ValueError("false_positive_risk must be in [0, 1]")
+        if not isinstance(self.certified, bool):
+            raise TypeError("certified must be a bool")
+        if self.certified and (
+            verdict != "pass"
+            or self.trust_level < 2
+            or self.false_positive_risk != 0.0
+            or self.witness is None
+        ):
+            raise ValueError(
+                "certified results require pass, trust_level >= 2, "
+                "false_positive_risk == 0, and a witness"
+            )
         object.__setattr__(self, "verdict", verdict)
+        object.__setattr__(self, "false_positive_risk", float(self.false_positive_risk))
         object.__setattr__(self, "details", copy.deepcopy(dict(self.details)))
 
 

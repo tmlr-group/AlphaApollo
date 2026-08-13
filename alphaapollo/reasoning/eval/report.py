@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Aggregation report for VanillaWorkflow capability and feedback experiments.
+"""Aggregation report for canonical Reasoning Workflow evaluation experiments.
 
 Turns the flat ``RunRecord`` list from the batch runner into the report #154/#158
 require: pass@1 (sample accuracy), pass@k, per-problem correct counts, paired
@@ -401,7 +401,7 @@ def mcnemar_exact_p(b: int, c: int) -> float:
 def format_report_markdown(report: dict[str, Any]) -> str:
     prov = report["provenance"]
     lines = [
-        "# VanillaWorkflow AIME paired report",
+        "# AlphaApollo Workflow AIME paired report",
         "",
         f"- model: `{prov['model']}`  | config: `{prov['config_digest']}`  "
         f"| code: `{prov.get('code_sha') or 'n/a'}`",

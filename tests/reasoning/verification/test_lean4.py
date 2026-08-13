@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass
 
 import pytest
 
@@ -23,6 +24,27 @@ def _request(request_id: str, candidate: str = "by decide") -> VerificationReque
     )
 
 
+@dataclass(frozen=True)
+class _Ref:
+    id: str
+    hash: str
+    type: str
+    created_by: str
+
+
+class _MemoryStore:
+    def __init__(self) -> None:
+        self.blobs: dict[str, bytes] = {}
+
+    def put_blob(self, content: bytes, *, type_: str, created_by: str) -> _Ref:
+        digest = hashlib.sha256(content).hexdigest()
+        self.blobs[digest] = content
+        return _Ref(digest, digest, type_, created_by)
+
+    def get_blob(self, ref: _Ref) -> bytes:
+        return self.blobs[ref.id]
+
+
 class ScriptedRunner:
     def __init__(self) -> None:
         self.sources: list[str] = []
@@ -38,7 +60,7 @@ class ScriptedRunner:
 
 def test_lean4_runner_results_share_shape_and_preserve_batch_order() -> None:
     runner = ScriptedRunner()
-    verifier = Lean4Verifier(runner)
+    verifier = Lean4Verifier(runner, store=_MemoryStore())
     requests = [
         _request("ok", "by decide"),
         _request("compile-fail", "by rfl"),
@@ -55,8 +77,9 @@ def test_lean4_runner_results_share_shape_and_preserve_batch_order() -> None:
     assert [result.verdict for result in results] == ["pass", "fail", "inconclusive"]
     assert all(isinstance(result, VerificationResult) for result in results)
     assert all(result.agent_result is None for result in results)
-    assert results[0].details["certified"] is True
-    assert results[0].details["false_positive_risk"] == 0.0
+    assert results[0].certified is True
+    assert results[0].false_positive_risk == 0.0
+    assert results[0].witness is not None
     assert results[1].feedback == "type mismatch"
     assert results[2].details["failure_stage"] == "runner"
 
@@ -69,6 +92,16 @@ def test_forbidden_proof_is_a_deterministic_failure_without_execution() -> None:
     assert "forbidden construct" in result.feedback
     assert result.details["failure_stage"] == "proof_validation"
     assert runner.sources == []
+
+
+def test_pass_without_durable_store_is_explicitly_non_certifying() -> None:
+    result = Lean4Verifier(ScriptedRunner()).verify(_request("unwitnessed"))
+
+    assert result.verdict == "pass"
+    assert result.trust_level == 2
+    assert result.false_positive_risk == 0.0
+    assert result.witness is None
+    assert result.certified is False
 
 
 @pytest.mark.parametrize(

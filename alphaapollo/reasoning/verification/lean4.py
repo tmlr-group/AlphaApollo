@@ -22,8 +22,13 @@ from alphaapollo.reasoning.verification.base import (
     VerificationRequest,
     VerificationResult,
     Verifier,
-    _validate_result_batch,
 )
+from alphaapollo.reasoning.verification.deterministic import (
+    DeterministicVerificationError,
+    DeterministicVerifier,
+    PersistedDeterministicChecker,
+)
+from alphaapollo.reasoning.verification.witness import RecomputeResult
 
 _FENCE_RE = re.compile(r"```([A-Za-z0-9_-]*)[ \t]*\r?\n(.*?)\r?\n```", re.DOTALL)
 _FORBIDDEN_PROOF_RE = re.compile(
@@ -194,7 +199,12 @@ class SandboxLean4Runner:
 
 
 class Lean4Verifier(Verifier):
-    """Ordered deterministic verifier backed by one injected Lean runner."""
+    """Kernel checker using the common deterministic certification gate.
+
+    Without ``store`` the verifier still returns deterministic pass/fail results,
+    but cannot certify.  A durable injected store upgrades successful checks only
+    after their candidate-bound witness has been written and read back.
+    """
 
     verifier_id = "reasoning.lean4"
     verifier_version = "1"
@@ -203,8 +213,10 @@ class Lean4Verifier(Verifier):
         self,
         runner: Lean4Runner,
         *,
+        store: object | None = None,
         source_builder: Lean4SourceBuilder | None = None,
         checker_id: str = "reasoning.lean4.kernel",
+        checker_version: str = "1",
     ) -> None:
         if not hasattr(runner, "run") or not callable(runner.run):
             raise TypeError("runner must provide run(source)")
@@ -213,50 +225,58 @@ class Lean4Verifier(Verifier):
         self._runner = runner
         self._source_builder = source_builder or TemplateLean4SourceBuilder()
         self.checker_id = checker_id
+        self.checker: PersistedDeterministicChecker | None = None
+        check_fn: object = self._recompute
+        if store is not None:
+            self.checker = PersistedDeterministicChecker(
+                self._recompute,
+                store=store,
+                checker_id=checker_id,
+                checker_version=checker_version,
+            )
+            check_fn = self.checker
+        self._delegate = DeterministicVerifier(check_fn, verifier_id=self.verifier_id)
 
     def verify_batch(
         self,
         requests: Sequence[VerificationRequest],
     ) -> list[VerificationResult]:
-        requests = _coerce_requests(requests)
-        results = [self._verify_one(request) for request in requests]
-        return _validate_result_batch(requests, results, verifier=type(self).__name__)
+        return self._delegate.verify_batch(requests)
 
-    def _verify_one(self, request: VerificationRequest) -> VerificationResult:
+    def _recompute(self, request: VerificationRequest) -> RecomputeResult:
         try:
             built = self._source_builder.build(request)
         except Lean4ProofError as exc:
-            return VerificationResult(
-                request_id=request.request_id,
-                verdict="fail",
+            return RecomputeResult(
+                passed=False,
                 feedback=_bounded(exc),
+                recompute_log=(
+                    "producer=verification_input_policy/lean4_proof_validation",
+                    f"candidate_sha256={_sha256(request.candidate)}",
+                    "result=rejected",
+                ),
+                trust_level=2,
+                false_positive_risk=0.0,
                 details={
                     "checker_id": self.checker_id,
-                    "deterministic": True,
                     "failure_stage": "proof_validation",
-                    "certified": False,
-                    "false_positive_risk": 1.0,
                 },
             )
-        except Exception as exc:  # template/builder failures cannot certify either way
-            return _inconclusive(
-                request,
-                feedback="Lean4 source construction failed",
+        except Exception as exc:
+            raise DeterministicVerificationError(
+                "Lean4 source construction failed",
                 details={
                     "checker_id": self.checker_id,
                     "failure_stage": "source_builder",
                     "error_type": type(exc).__name__,
                 },
-            )
+            ) from exc
 
         try:
-            record = self._runner.run(built.source)
-            if not isinstance(record, Lean4RunResult):
-                raise TypeError("Lean4 runner must return Lean4RunResult")
-        except Exception as exc:  # noqa: BLE001 - preserve the rest of the ordered batch
-            return _inconclusive(
-                request,
-                feedback="Lean4 execution failed",
+            record = _coerce_run_result(self._runner.run(built.source))
+        except Exception as exc:
+            raise DeterministicVerificationError(
+                "Lean4 execution failed",
                 details={
                     "checker_id": self.checker_id,
                     "failure_stage": "runner",
@@ -265,7 +285,7 @@ class Lean4Verifier(Verifier):
                     "proof_sha256": built.proof_sha256,
                     "source_sha256": _sha256(built.source),
                 },
-            )
+            ) from exc
 
         passed = record.exit_code == 0
         diagnostic = _bounded(record.stderr or record.stdout)
@@ -274,18 +294,31 @@ class Lean4Verifier(Verifier):
             if passed
             else diagnostic or f"Lean4 exited with code {record.exit_code}"
         )
-        return VerificationResult(
-            request_id=request.request_id,
-            verdict="pass" if passed else "fail",
+        source_sha256 = _sha256(built.source)
+        log = [
+            "producer=execution_sandbox/lean4_kernel",
+            f"source_sha256={source_sha256}",
+            f"template_sha256={built.template_sha256}",
+            f"proof_sha256={built.proof_sha256}",
+            f"exit_code={record.exit_code}",
+        ]
+        if record.stdout:
+            log.append(f"stdout={_bounded(record.stdout)}")
+        if record.stderr:
+            log.append(f"stderr={_bounded(record.stderr)}")
+        return RecomputeResult(
+            passed=passed,
             feedback=feedback,
+            recompute_log=tuple(log),
+            trust_level=2,
+            false_positive_risk=0.0,
             details={
                 **dict(record.details),
                 "checker_id": self.checker_id,
-                "deterministic": True,
-                "certified": passed,
-                "false_positive_risk": 0.0 if passed else 1.0,
+                "checker": "lean4",
+                "producer": {"kind": "execution_sandbox", "kernel": "lean4"},
                 "exit_code": record.exit_code,
-                "source_sha256": _sha256(built.source),
+                "source_sha256": source_sha256,
                 "template_sha256": built.template_sha256,
                 "proof_sha256": built.proof_sha256,
             },
@@ -339,18 +372,6 @@ def build_lean4_command(
     return f"set -eu; {write_source}; timeout --signal=KILL {timeout}s {compile_source}"
 
 
-def _coerce_requests(
-    requests: Sequence[VerificationRequest],
-) -> tuple[VerificationRequest, ...]:
-    if isinstance(requests, (str, bytes)) or not isinstance(requests, Sequence):
-        raise TypeError("requests must be a sequence of VerificationRequest objects")
-    materialized = tuple(requests)
-    for index, request in enumerate(materialized):
-        if not isinstance(request, VerificationRequest):
-            raise TypeError(f"requests[{index}] must be a VerificationRequest")
-    return materialized
-
-
 def _coerce_run_result(value: object) -> Lean4RunResult:
     if isinstance(value, Lean4RunResult):
         return value
@@ -377,25 +398,6 @@ def _coerce_run_result(value: object) -> Lean4RunResult:
         stdout=getattr(value, "stdout", "") or "",
         stderr=getattr(value, "stderr", "") or "",
         details=details,
-    )
-
-
-def _inconclusive(
-    request: VerificationRequest,
-    *,
-    feedback: str,
-    details: Mapping[str, Any],
-) -> VerificationResult:
-    return VerificationResult(
-        request_id=request.request_id,
-        verdict="inconclusive",
-        feedback=_bounded(feedback),
-        details={
-            **dict(details),
-            "deterministic": True,
-            "certified": False,
-            "false_positive_risk": 1.0,
-        },
     )
 
 

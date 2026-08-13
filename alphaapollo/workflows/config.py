@@ -45,6 +45,7 @@ __all__ = [
     "EnsembleConfig",
     "OutputConfig",
     "ResourceConfig",
+    "RetryConfig",
     "RoleConfig",
     "RunConfig",
     "StepConfig",
@@ -80,6 +81,8 @@ _TEMPLATE_FIELDS = frozenset(
         "request_id",
         "role",
         "tools",
+        "upstream_outputs",
+        "upstream_text",
     }
 )
 
@@ -129,6 +132,36 @@ class RoleConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class RetryConfig:
+    """A bounded replay of explicit DAG steps after a failed verifier.
+
+    Retry targets are data, not Python callbacks.  The executor replays the
+    named steps and their descendants up to this verifier, then evaluates the
+    verifier again.  ``max_iterations`` counts replays after the first attempt.
+    """
+
+    steps: tuple[str, ...]
+    max_iterations: int = 1
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "steps",
+            _string_tuple(self.steps, where="retry.steps", identifiers=True),
+        )
+        if not self.steps:
+            raise ConfigError("retry.steps must be non-empty")
+        if len(set(self.steps)) != len(self.steps):
+            raise ConfigError("retry.steps contains duplicate entries")
+        _require_int(
+            self.max_iterations,
+            "retry.max_iterations",
+            minimum=1,
+            maximum=_MAX_LOOP_ITERATIONS,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class StepConfig:
     """One executable Workflow node."""
 
@@ -137,6 +170,8 @@ class StepConfig:
     role: str
     input_template: str | None = None
     candidate_from: str | None = None
+    depends_on: tuple[str, ...] = ()
+    retry: RetryConfig | None = None
     output: bool = False
 
     def __post_init__(self) -> None:
@@ -150,6 +185,21 @@ class StepConfig:
             _validate_template(self.input_template, where=f"step {self.id!r}.input_template")
         if self.candidate_from is not None:
             _require_identifier(self.candidate_from, f"step {self.id!r}.candidate_from")
+        object.__setattr__(
+            self,
+            "depends_on",
+            _string_tuple(
+                self.depends_on,
+                where=f"step {self.id!r}.depends_on",
+                identifiers=True,
+            ),
+        )
+        if len(set(self.depends_on)) != len(self.depends_on):
+            raise ConfigError(f"step {self.id!r}.depends_on contains duplicate entries")
+        if self.retry is not None and not isinstance(self.retry, RetryConfig):
+            raise ConfigError(f"step {self.id!r}.retry must be a RetryConfig")
+        if self.retry is not None and self.kind != "verifier":
+            raise ConfigError(f"step {self.id!r}.retry is only valid for verifier steps")
         if not isinstance(self.output, bool):
             raise ConfigError(f"step {self.id!r}.output must be a bool")
         if self.kind == "verifier" and self.input_template is not None:
@@ -264,6 +314,11 @@ class WorkflowConfig:
                     raise ConfigError(
                         f"step {step.id!r}.candidate_from must reference an agent step"
                     )
+
+        dag_mode = any(step.depends_on or step.retry is not None for step in self.steps)
+        if dag_mode:
+            _validate_static_dag(self.entry_step, steps, self.transitions)
+            return
 
         outgoing: dict[str, list[tuple[int, TransitionConfig]]] = {step_id: [] for step_id in steps}
         for index, transition in enumerate(self.transitions):
@@ -576,7 +631,16 @@ def _parse_role(value: Any, index: int) -> RoleConfig:
 def _parse_step(value: Any, index: int) -> StepConfig:
     where = f"workflow.steps[{index}]"
     raw = _mapping(value, where)
-    allowed = {"id", "kind", "role", "input_template", "candidate_from", "output"}
+    allowed = {
+        "id",
+        "kind",
+        "role",
+        "input_template",
+        "candidate_from",
+        "depends_on",
+        "retry",
+        "output",
+    }
     _reject_unknown(raw, allowed, where)
     _require_keys(raw, {"id", "kind", "role"}, where)
     output = raw.get("output", False)
@@ -588,7 +652,19 @@ def _parse_step(value: Any, index: int) -> StepConfig:
         role=_raw_string(raw["role"], f"{where}.role"),
         input_template=_optional_string(raw.get("input_template"), f"{where}.input_template"),
         candidate_from=_optional_string(raw.get("candidate_from"), f"{where}.candidate_from"),
+        depends_on=_raw_string_tuple(raw.get("depends_on", ()), f"{where}.depends_on"),
+        retry=_parse_retry(raw["retry"], f"{where}.retry") if "retry" in raw else None,
         output=output,
+    )
+
+
+def _parse_retry(value: Any, where: str) -> RetryConfig:
+    raw = _mapping(value, where)
+    _reject_unknown(raw, {"steps", "max_iterations"}, where)
+    _require_keys(raw, {"steps"}, where)
+    return RetryConfig(
+        steps=_raw_string_tuple(raw["steps"], f"{where}.steps"),
+        max_iterations=_raw_int(raw.get("max_iterations", 1), f"{where}.max_iterations"),
     )
 
 
@@ -709,6 +785,101 @@ def _validate_ordered_routes(source: str, indexed: Sequence[tuple[int, Transitio
             )
         if transition.max_iterations is None:
             permanently_covered.update(matched)
+
+
+def _validate_static_dag(
+    entry_step: str,
+    steps: Mapping[str, StepConfig],
+    transitions: Sequence[TransitionConfig],
+) -> None:
+    """Validate the closed static-DAG form interpreted by ``WorkflowExecutor``."""
+
+    if transitions:
+        raise ConfigError(
+            "static DAG workflows use depends_on/retry and cannot declare transitions"
+        )
+    roots = [step.id for step in steps.values() if not step.depends_on]
+    if entry_step not in roots:
+        raise ConfigError("static DAG entry_step must name one of the dependency roots")
+
+    for step in steps.values():
+        if step.id in step.depends_on:
+            raise ConfigError(f"step {step.id!r} cannot depend on itself")
+        missing = sorted(set(step.depends_on) - set(steps))
+        if missing:
+            raise ConfigError(f"step {step.id!r} depends on unknown steps: {missing}")
+        if step.candidate_from is not None and step.candidate_from not in step.depends_on:
+            raise ConfigError(
+                f"static DAG step {step.id!r}.candidate_from must be a direct dependency"
+            )
+        if (
+            step.kind == "verifier"
+            and step.candidate_from is None
+            and not any(
+                dependency in steps and steps[dependency].kind == "agent"
+                for dependency in step.depends_on
+            )
+        ):
+            raise ConfigError(
+                f"static DAG verifier step {step.id!r} must directly depend on an agent step"
+            )
+
+    pending = set(steps)
+    completed: set[str] = set()
+    while pending:
+        ready = {
+            identifier for identifier in pending if set(steps[identifier].depends_on) <= completed
+        }
+        if not ready:
+            raise ConfigError("static DAG workflow contains a dependency cycle")
+        pending.difference_update(ready)
+        completed.update(ready)
+
+    outputs = [step for step in steps.values() if step.output]
+    if len(outputs) != 1:
+        raise ConfigError(f"workflow must declare exactly one output step, found {len(outputs)}")
+    output = outputs[0]
+    children: dict[str, set[str]] = {identifier: set() for identifier in steps}
+    for step in steps.values():
+        for dependency in step.depends_on:
+            children[dependency].add(step.id)
+    if children[output.id]:
+        raise ConfigError(f"output step {output.id!r} must be terminal")
+
+    ancestors: set[str] = set()
+    stack = list(output.depends_on)
+    while stack:
+        identifier = stack.pop()
+        if identifier in ancestors:
+            continue
+        ancestors.add(identifier)
+        stack.extend(steps[identifier].depends_on)
+    stranded = sorted(set(steps) - ancestors - {output.id})
+    if stranded:
+        raise ConfigError(f"static DAG steps cannot reach output {output.id!r}: {stranded}")
+
+    for step in steps.values():
+        if step.retry is None:
+            continue
+        missing = sorted(set(step.retry.steps) - set(steps))
+        if missing:
+            raise ConfigError(f"step {step.id!r}.retry references unknown steps: {missing}")
+        verifier_ancestors: set[str] = set()
+        stack = list(step.depends_on)
+        while stack:
+            identifier = stack.pop()
+            if identifier in verifier_ancestors:
+                continue
+            verifier_ancestors.add(identifier)
+            stack.extend(steps[identifier].depends_on)
+        invalid = sorted(set(step.retry.steps) - verifier_ancestors)
+        if invalid:
+            raise ConfigError(f"step {step.id!r}.retry steps must be verifier ancestors: {invalid}")
+        non_agents = sorted(
+            identifier for identifier in step.retry.steps if steps[identifier].kind != "agent"
+        )
+        if non_agents:
+            raise ConfigError(f"step {step.id!r}.retry can replay only agent steps: {non_agents}")
 
 
 def _validate_total_routing(

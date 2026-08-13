@@ -1,4 +1,4 @@
-"""Phase-0 run_dir layout: harness / dump_run / generation all address one layout."""
+"""Evaluation and generation capture address one canonical run-directory layout."""
 
 from __future__ import annotations
 

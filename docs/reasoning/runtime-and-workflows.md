@@ -10,12 +10,11 @@ Reasoning owns complete agent trajectories and semantic verification. Workflows
 owns the strict versioned topology, generic batched executor, resource
 composition, prepared-input loading, and result persistence. New workflow modes
 are presets interpreted by the generic executor; there is no dedicated
-`VanillaWorkflow` class.
+per-preset Workflow engine.
 
-The pre-refactor evaluation, scoring, resume, report, and interactive consumers
-remain available while their durable trajectory projections are migrated. They
-are outside the new Runtime and WorkflowExecutor contracts and are not deleted
-as part of this vertical slice.
+Evaluation scoring, resume, and reporting remain application-owned, but all new
+cells execute through the canonical `run_workflow` composition root. The old
+interactive engine and compatibility launchers have been removed.
 
 ## Runtime contract
 
@@ -30,16 +29,25 @@ all owned slots on normal completion, truncation, failure, or cancellation.
 
 The Generation-facing seam follows PR #189: one request maps to one response,
 `generate_batch()` preserves cardinality and identity, and responses do not
-contain nested candidates. Issue #186 has no implementation PR yet, so the
-Environment batching/projection adapter remains narrow and replaceable. Runtime
-does not decode tool calls; the injected Environment projection owns conversion
-of Generation responses to actions and continuation messages.
+contain nested candidates. Until that sibling PR lands, the current-main build
+keeps a pre-#189 request/backend adapter behind feature discovery. A committed
+stacked-contract test exercises PR #189's concrete records and backend base; on
+the combined tree the canonical path is selected and the adapter is not used.
+
+Issue #186 has no implementation PR yet, so the Environment projection and
+transition records remain narrow, replaceable seams. Per-slot batching and the
+active-mask scheduler remain Reasoning-owned; Runtime does not decode tool
+calls, and the injected Environment projection owns conversion of Generation
+responses to actions and continuation messages.
 
 The application composition root does not resolve named Workflow tools until
-#186 supplies the Common tool-schema/EnvironmentBatch registry. It therefore
-rejects `sampling.tool_choice` before allocating a backend instead of silently
-running a tool-configured recipe without schemas. Programmatic Runtime callers
-may still inject concrete schemas and an Environment-owned projector directly.
+#186 supplies the Common tool registry, gateway, and projection contracts. It
+therefore rejects non-empty `role.tools` and `sampling.tool_choice` before
+allocating a backend instead of silently running a tool-configured recipe
+without schemas. Programmatic Runtime callers may inject concrete schemas and
+an Environment-owned projector directly; each `AgentTask.tools` grant is then
+enforced as a schema subset, and an unknown grant fails before Environment or
+backend work.
 
 ## Workflow and verification contracts
 
@@ -55,23 +63,32 @@ model runtime.
 
 ## Migration and schema boundary
 
-This refactor intentionally removes the old top-level
-`alphaapollo.reasoning.ReasoningWorkflow` protocol and the independent
-`scripts/run_vanilla_workflow.py` / `scripts/run_workflow.py` entrypoints. These
-are breaking removals: internal callers must use `Workflow`,
-`WorkflowExecutor`, or the package entrypoint shown below. Evaluation and
-interactive consumers that still require durable events, resume/reporting, or
-certification remain on the legacy implementation until those semantics can be
-migrated without loss.
+This refactor removes the old top-level `ReasoningWorkflow` protocol, plural
+`reasoning.runtimes` / `reasoning.workflows` implementations,
+the preset-specific Workflow class, the solver/session loop, and their duplicate script
+entrypoints. Internal callers must use `Workflow`, `WorkflowExecutor`, or the
+package entrypoint shown below. `reasoning.eval.main` is retained only as the
+evaluation application: it owns matrix scheduling, out-of-band scoring, resume,
+and reports while delegating execution to `run_workflow`.
 
 The top-level `alphaapollo.reasoning` namespace now exports only the canonical
-singular Runtime and Verification contracts. Legacy solver/session/telemetry and
-certification names are no longer lazy aliases there; retained applications use
-their explicit legacy module paths. This prevents `AgentVerifier`, `Verifier`,
-and Runtime names from silently resolving to the superseded implementation.
+singular Runtime and Verification contracts. No solver/session or certification
+compatibility aliases remain. This prevents `AgentVerifier`,
+`Verifier`, and Runtime names from silently resolving to a superseded
+implementation.
 Answer extraction, run-directory layout, and the legacy usage-to-cost reducer
 now live under `alphaapollo.reasoning.eval`, their actual application owner,
 rather than appearing as core Reasoning contracts.
+
+The remaining sibling-owned seams are explicit:
+
+- rebase onto #189 and remove the pre-#189 private request records and backend
+  adapter after that PR lands;
+- replace local Environment projection/transition records, bare trajectory ids,
+  and the missing partial-run recorder with #186's canonical contracts;
+- enable configuration-driven real tools only after #186 supplies the registry
+  and gateway. Failed evaluation cells currently mark metric evidence
+  `unavailable` and rerun instead of claiming a false complete zero-cost trace.
 
 New Runtime, Verification, and Workflow records live only in their semantic
 packages. This change neither adds records to nor depends on the centralized

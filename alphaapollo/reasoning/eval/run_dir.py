@@ -5,13 +5,9 @@ own root under the run, i.e. ``<workdir>/run-NNNN/pNNNN/{traj.jsonl, artifacts/,
 generation/, summary.json, REPLAY.md}`` -- a per-problem root so the ``generation/``
 subtree is never shared across problems.
 
-This replaces the two layouts in the tree today, which this contract reconciles: the
-harness currently writes ``run-NNNN/pNNNN.jsonl`` + ``pNNNN-artifacts`` (flat, per
-problem file), and ``dump_run`` writes ``<label>/{traj.jsonl, artifacts}``. Migrating
-``harness.py`` and ``dump_run.py`` onto this one layout is Jinbo's H1 task; Phase 0
-only freezes the shape so the generation subtree (Yiming) and the run_dir writers
-(loop/harness) agree on where things live. Ownership: the ``generation/`` subtree is
-written by the solver-side capture (Yiming); the loop and harness write everything else.
+The evaluation application owns the per-problem summary and replay files. Runtime
+generation capture owns the ``generation/`` subtree, while the canonical Workflow
+executor records trajectory events and artifacts through the shared store.
 """
 
 from __future__ import annotations
@@ -38,7 +34,7 @@ class RunDirLayout:
 
     @property
     def generation(self) -> Path:
-        """Plane-3 generation subtree. Solver-side (Yiming) owns writes here."""
+        """Plane-3 generation subtree, owned by runtime generation capture."""
 
         return self.root / "generation"
 

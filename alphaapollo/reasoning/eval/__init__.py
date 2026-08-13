@@ -26,6 +26,7 @@ _EXPORTS.update(
     {
         name: ("alphaapollo.reasoning.eval.harness", name)
         for name in (
+            "BenchmarkOutcome",
             "BenchmarkReport",
             "FalsePositiveCertificationError",
             "ProblemResult",

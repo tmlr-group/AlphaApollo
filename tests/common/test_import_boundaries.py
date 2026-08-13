@@ -111,7 +111,7 @@ def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Pa
             [
                 "from alphaapollo import learning as le",
                 "from .. import evolving",
-                "from ..reasoning import verifier",
+                "from ..reasoning import obsolete_component",
                 "import importlib",
                 'importlib.import_module("alphaapollo.learning.adapters")',
                 'importlib.import_module(".adapters", package="alphaapollo.learning")',
@@ -126,7 +126,7 @@ def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Pa
     assert "alphaapollo.learning" in imports
     assert "alphaapollo.evolving" in imports
     assert "alphaapollo.reasoning" in imports
-    assert "alphaapollo.reasoning.verifier" in imports
+    assert "alphaapollo.reasoning.obsolete_component" in imports
     assert "alphaapollo.learning.adapters" in imports
     assert "alphaapollo.evolving.memory" in imports
 
@@ -148,12 +148,22 @@ def test_schema_has_no_common_product_or_runtime_imports() -> None:
 def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
     for product in _PRODUCTS:
         forbidden = {prefix for prefix in _PRODUCT_PREFIXES if prefix != f"alphaapollo.{product}"}
-        forbidden.add("alphaapollo.workflows")
+        # Evaluation is an application package and may compose top-level
+        # Workflows; Runtime/Verification remain the lower Reasoning layers.
+        if product != "reasoning":
+            forbidden.add("alphaapollo.workflows")
         assert _find_violations(_PACKAGE_ROOT / product, forbidden) == []
 
 
 def test_lower_layers_do_not_import_workflows() -> None:
-    for root in (_SCHEMA_ROOT, _COMMON_ROOT, *(_PACKAGE_ROOT / name for name in _PRODUCTS)):
+    for root in (
+        _SCHEMA_ROOT,
+        _COMMON_ROOT,
+        _REASONING_ROOT / "runtime",
+        _REASONING_ROOT / "verification",
+        _PACKAGE_ROOT / "learning",
+        _PACKAGE_ROOT / "evolving",
+    ):
         assert _find_violations(root, {"alphaapollo.workflows"}) == []
 
 

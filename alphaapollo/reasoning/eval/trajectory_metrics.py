@@ -31,8 +31,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.tools.specs import INTERNAL_PYTHON_TOOL_ID
 from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION, TrajectoryEventType
+
+# This reducer reads the serialized, versioned tool id. Importing the Common
+# execution aggregate would allocate platform-specific sandbox dependencies at
+# evaluation import time; the on-disk value is deliberately the stable string.
+INTERNAL_PYTHON_TOOL_ID = "python"
 
 __all__ = [
     "METRICS_EVIDENCE_COMPLETE",

@@ -1,8 +1,9 @@
-"""Canonical, import-light Reasoning public surface.
+"""Canonical, import-light Reasoning Runtime and Verification surface.
 
-Legacy evaluation and certification modules remain directly importable while
-their durable semantics are migrated, but they are intentionally not re-exported
-here.  This keeps the singular Runtime and Verification contracts unambiguous.
+Evaluation remains an application package for scoring, resume, and reporting;
+it executes only the canonical Runtime/Workflow path. Superseded Runtime,
+Workflow, solver/session, and certification engines have no compatibility
+exports or import paths.
 """
 
 from __future__ import annotations

@@ -55,7 +55,7 @@ from alphaapollo.workflows.config import (
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.workflow import Workflow, WorkflowInput, WorkflowResult
 
-__all__ = ["main", "run_workflow"]
+__all__ = ["load_prepared_inputs", "main", "run_workflow"]
 
 
 class _ArgumentExit(Exception):
@@ -571,7 +571,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _apply_override(raw, override)
         config = parse_run_config(raw, base_dir=source.parent)
         _validate_composition_config(config)
-        prepared_inputs = _load_prepared_inputs(config)
+        prepared_inputs = load_prepared_inputs(config)
     except (ConfigError, _InputDataError) as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2
@@ -598,7 +598,7 @@ def run_workflow(
         raise TypeError("config must be a RunConfig")
     verifier_specs = _validate_composition_config(config)
     materialized_inputs = (
-        _load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
+        load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
     workflow = Workflow.from_config(config.workflow)
 
@@ -1191,7 +1191,9 @@ def _build_verifier(
         raise
 
 
-def _load_prepared_inputs(config: RunConfig) -> tuple[WorkflowInput, ...]:
+def load_prepared_inputs(config: RunConfig) -> tuple[WorkflowInput, ...]:
+    """Load the public prepared dataset through ``RunConfig``'s field whitelist."""
+
     dataset = config.dataset
     if dataset.format == "json":
         records = _read_json_records(dataset.path, dataset.split)
@@ -1200,6 +1202,9 @@ def _load_prepared_inputs(config: RunConfig) -> tuple[WorkflowInput, ...]:
     else:
         records = _read_parquet_records(dataset.path, dataset.split)
     return _records_to_inputs(records, config)
+
+
+_load_prepared_inputs = load_prepared_inputs
 
 
 def _read_json_records(path: Path, split: str | None) -> list[Mapping[str, Any]]:
