@@ -49,6 +49,7 @@ single-turn response is all-ones by construction.
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -61,15 +62,19 @@ def _require_int_tokens(values: Sequence[Any], *, name: str) -> None:
 
     ``build_rollout_row`` casts token ids to float for a uniform row dtype and the
     stacker later restores int64 tensors; a fractional or boolean id would be
-    silently truncated there, so it must be refused at the boundary instead.
+    silently truncated there, so it must be refused at the boundary instead. Any
+    integral type is accepted (Python ``int`` and NumPy integers alike, since
+    Learning feeds rows out of NumPy/torch); ``bool`` is rejected as a token id.
     """
     for value in values:
-        if isinstance(value, bool) or not isinstance(value, int):
+        if isinstance(value, bool) or not isinstance(value, numbers.Integral):
             raise RolloutTensorError(f"{name} must contain only integer token ids")
 
 
 def _require_finite(value: Any, *, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    # Accept any real number (Python or NumPy float/int); reject bool, non-numeric,
+    # and NaN/Inf. math.isfinite converts NumPy scalars to float cleanly.
+    if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
         raise RolloutTensorError(f"{name} must be a finite number")
 
 
@@ -119,7 +124,7 @@ def build_rollout_row(
     # corrupt the row rather than raise.
     _require_int_tokens(prompt_ids, name="prompt_ids")
     _require_int_tokens(response_ids, name="response_ids")
-    if isinstance(pad_token_id, bool) or not isinstance(pad_token_id, int):
+    if isinstance(pad_token_id, bool) or not isinstance(pad_token_id, numbers.Integral):
         raise RolloutTensorError("pad_token_id must be an integer token id")
     for mask_value in response_mask:
         if isinstance(mask_value, bool) or mask_value not in (0, 1):
@@ -129,6 +134,10 @@ def build_rollout_row(
             _require_finite(logprob, name="response_logprobs")
     if reward_score is not None:
         _require_finite(reward_score, name="reward_score")
+        if len(response_ids) == 0:
+            # verl places the reward at the last real response token; with none there
+            # is nowhere to place it, so fail loudly instead of dropping it silently.
+            raise RolloutTensorError("cannot place reward_score on an empty response")
     if len(response_ids) != len(response_mask):
         raise RolloutTensorError(
             f"response_ids ({len(response_ids)}) and response_mask ({len(response_mask)}) "
@@ -252,6 +261,16 @@ class TurnSegment:
     trainable: bool
     logprobs: Sequence[float] | None = None
 
+    def __post_init__(self) -> None:
+        # trainable drives the response mask (1 vs 0); a truthy non-bool such as the
+        # string "false" would flip a tool span into a trained one, so require a bool.
+        if not isinstance(self.trainable, bool):
+            raise RolloutTensorError("TurnSegment.trainable must be a bool")
+        # A tool/observation span carries no policy logprobs; supplying them is a
+        # misclassified-span bug we reject rather than silently discard.
+        if not self.trainable and self.logprobs is not None:
+            raise RolloutTensorError("a non-trainable TurnSegment must not carry logprobs")
+
 
 def assemble_trajectory_row(
     prompt_ids: Sequence[int],
@@ -280,6 +299,11 @@ def assemble_trajectory_row(
         if segment.trainable:
             if segment.logprobs is None or len(segment.logprobs) != len(ids):
                 raise RolloutTensorError("a trainable segment must carry aligned logprobs")
+            # Validate before the float() cast: otherwise a bool or a numeric string
+            # would be silently laundered into a valid logprob on the multi-turn path,
+            # bypassing build_rollout_row's finiteness/type check downstream.
+            for logprob in segment.logprobs:
+                _require_finite(logprob, name="segment logprobs")
             response_logprobs.extend(float(x) for x in segment.logprobs)
         else:
             # tool/observation tokens have no policy logprob; mask 0 drops them.

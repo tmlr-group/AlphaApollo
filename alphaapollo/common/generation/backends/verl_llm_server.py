@@ -199,14 +199,15 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
                 "tool calls; expose tools through the Environment parser layer"
             )
         # This backend serves the model it was constructed for; routing selects the
-        # backend before a request reaches it. request.model is advisory, but a
-        # non-empty mismatch is a wiring error we refuse rather than silently serve a
-        # different model than the request names (and misattribute its provenance).
-        if request.model and request.model != self._model_name:
+        # backend before a request reaches it. We refuse a mismatch rather than
+        # silently serve a different model than the request names (and misattribute
+        # its provenance). The served identity is what lands in provenance below.
+        # (GenerationRequest requires a non-empty model, so there is nothing to skip.)
+        if request.model != self._model_name:
             raise GenerationError(
                 f"request {request.request_id!r}: this backend serves model "
-                f"{self._model_name!r} but the request names {request.model!r}; leave "
-                "request.model empty or match the served model"
+                f"{self._model_name!r}, not {request.model!r}; routing selects the "
+                "backend, so set request.model to the served model name"
             )
         prompt_ids = self._encode_prompt(request)
         sampling_params: dict[str, Any] = {

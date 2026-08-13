@@ -174,6 +174,78 @@ def test_build_rollout_row_rejects_non_integer_and_non_finite_values() -> None:
         build_rollout_row(**{**base, "pad_token_id": 0.5})
 
 
+def test_build_rollout_row_accepts_numpy_integer_and_real_types() -> None:
+    # Learning feeds rows out of NumPy/torch: integral NumPy ids and real NumPy
+    # logprobs must be accepted; only a genuinely fractional / non-real value is
+    # rejected. (Regression: a strict `isinstance(int)` wrongly rejected np.int64.)
+    np = pytest.importorskip("numpy")
+    row = build_rollout_row(
+        prompt_ids=np.array([1, 2, 3], dtype=np.int64),
+        response_ids=[np.int64(5), np.int32(6)],
+        response_mask=[np.int64(1), 1],
+        prompt_length=4,
+        response_length=3,
+        pad_token_id=np.int64(0),
+        response_logprobs=[np.float32(-0.1), np.float64(-0.2)],
+        reward_score=np.float32(1.0),
+    )
+    assert row["responses"][:2] == [5, 6]
+    with pytest.raises(RolloutTensorError, match="integer token ids"):
+        build_rollout_row(
+            prompt_ids=[np.float64(1.5)],
+            response_ids=[5],
+            response_mask=[1],
+            prompt_length=2,
+            response_length=2,
+            pad_token_id=0,
+            response_logprobs=[-0.1],
+        )
+
+
+def test_assemble_trajectory_row_validates_segment_logprobs_before_cast() -> None:
+    # Multi-turn path: segment logprobs are validated before the float() cast, so a
+    # bool or numeric string can't be laundered into a valid logprob (which would
+    # bypass build_rollout_row's downstream finiteness check).
+    from alphaapollo.learning.adapters.rollout_tensors import (
+        TurnSegment,
+        assemble_trajectory_row,
+    )
+
+    for bad in ([True], ["-0.25"], [float("nan")]):
+        with pytest.raises(RolloutTensorError, match="finite"):
+            assemble_trajectory_row(
+                [1],
+                [TurnSegment(token_ids=[2], trainable=True, logprobs=bad)],
+                prompt_length=2,
+                response_length=2,
+                pad_token_id=0,
+            )
+
+
+def test_build_rollout_row_rejects_reward_on_empty_response() -> None:
+    # verl anchors the reward at the last real response token; with no response
+    # token the reward would be silently dropped, so reject the combination.
+    with pytest.raises(RolloutTensorError, match="empty response"):
+        build_rollout_row(
+            prompt_ids=[1],
+            response_ids=[],
+            response_mask=[],
+            prompt_length=2,
+            response_length=2,
+            pad_token_id=0,
+            reward_score=1.0,
+        )
+
+
+def test_turn_segment_enforces_bool_trainable_and_no_stray_logprobs() -> None:
+    from alphaapollo.learning.adapters.rollout_tensors import TurnSegment
+
+    with pytest.raises(RolloutTensorError, match="must be a bool"):
+        TurnSegment(token_ids=[1], trainable="false", logprobs=[-0.1])  # type: ignore[arg-type]
+    with pytest.raises(RolloutTensorError, match="must not carry logprobs"):
+        TurnSegment(token_ids=[1], trainable=False, logprobs=[-0.1])
+
+
 def test_stack_to_dataproto_preserves_provenance_non_tensor() -> None:
     # #189 (X1angyuLu [P1]): provenance is retained as a batch-aligned non-tensor so
     # Learning can verify policy/tokenizer/chat-template match before an update. This
