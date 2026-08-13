@@ -49,8 +49,12 @@ jobs:
       - name: Install CPU torch and contract test dependencies
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install -e ".[learning,test]" packaging
+          python -m pip install -e ".[learning,test,data-parquet]" packaging
       - name: Exercise tensor capture and Learning runtime contracts
+        env:
+          # This job installs verl's stack, so a skipped reader layer is a broken
+          # environment rather than an absent optional dependency.
+          ALPHAAPOLLO_REQUIRE_VERL_READER: "1"
         run: |
           python -c "import torch; print(torch.__version__)"
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" \
@@ -59,7 +63,8 @@ jobs:
             tests/common/generation/test_capture.py \
             tests/learning/test_dataproto_adapter.py \
             tests/learning/test_real_verl_dataproto.py \
-            tests/learning/on_policy/test_runtime_contract.py
+            tests/learning/on_policy/test_runtime_contract.py \
+            tests/data_preprocess/test_verl_reader_integration.py
 
   wheel:
     runs-on: ubuntu-latest
