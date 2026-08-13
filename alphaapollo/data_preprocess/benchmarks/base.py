@@ -1,29 +1,19 @@
-"""Source adapters: raw snapshot in, ``PreparedTask`` out.
+"""Benchmark adaptation: rows to ``PreparedTask``.
 
-Adapters are declarative on purpose. Onboarding another flat, row-oriented benchmark
-should be one registry entry describing its field names, not another loader module —
-that per-benchmark loader is exactly what #187 set out to remove.
-
-``TabularSource`` holds everything that does not depend on the file format: where the
-snapshot lives, which column means what, and how a row becomes a ``PreparedTask``. A
-concrete adapter only has to yield raw rows.
-
-Reading is deliberately restricted to *local* snapshots. Fetching from a dataset hub
-resolves a moving reference and caches it, so two builds of the "same" source could
-differ across days; vendoring the snapshot first is what lets ``source_revision`` name
-an exact upstream commit.
+The third stage of ``acquire → decode → benchmark adaptation → validate → persist``.
+This layer owns benchmark semantics — which column means what, which fields are public,
+what the answer space is — and delegates location to ``acquire`` and serialization to
+``decode``. Onboarding a flat benchmark is one registry entry, not another loader.
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from importlib import resources
-from io import BytesIO
-from pathlib import Path
-from typing import Any, ClassVar, Protocol
+from typing import Any, Protocol
 
+from alphaapollo.data_preprocess.acquire import FileLocation, PackagedLocation, RawLocation
+from alphaapollo.data_preprocess.decode import decoder_for
 from alphaapollo.data_preprocess.identity import builder_version, raw_digest, task_uid
 from alphaapollo.data_preprocess.records import (
     GradingSpec,
@@ -34,11 +24,11 @@ from alphaapollo.data_preprocess.records import (
     TaskIdentity,
 )
 
-__all__ = ["JsonlSource", "ParquetSource", "SourceAdapter", "TabularSource"]
+__all__ = ["BenchmarkAdapter", "TabularBenchmark"]
 
 
-class SourceAdapter(Protocol):
-    """What the store and the CLI need from any source."""
+class BenchmarkAdapter(Protocol):
+    """What the pipeline needs from any benchmark."""
 
     source_id: str
 
@@ -46,25 +36,20 @@ class SourceAdapter(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class TabularSource:
-    """Field mapping and task construction for a flat, row-oriented snapshot.
+class TabularBenchmark:
+    """A flat, row-oriented benchmark described by its column names.
 
     Any raw field not named by one of the ``*_field`` settings lands in
     ``PrivateGroundTruth.extra``, so the conversion is lossless and an unclassified
     field is never silently promoted into the public face.
-
-    The snapshot comes either from a package resource (``raw_package`` +
-    ``raw_filename``) or from a filesystem path (``raw_path``), since a large corpus
-    has no business being shipped inside a wheel.
     """
-
-    format_name: ClassVar[str] = "raw"
 
     source_id: str
     source_uri: str
     source_revision: str
     dataset_license: str
     answer_space: Mapping[str, Any]
+    snapshot_format: str = "jsonl"
     original_content_owner: str = "unverified"
     original_content_license: str = "unverified"
     raw_package: str | None = None
@@ -90,30 +75,26 @@ class TabularSource:
         packaged = bool(self.raw_package and self.raw_filename)
         if packaged == bool(self.raw_path):
             raise ValueError(
-                f"source {self.source_id!r} needs exactly one of "
+                f"benchmark {self.source_id!r} needs exactly one of "
                 "(raw_package + raw_filename) or raw_path"
             )
 
     @property
-    def raw_name(self) -> str:
-        """Snapshot basename. Absolute paths stay out of digests: they differ per machine."""
-
-        return Path(self.raw_path).name if self.raw_path else str(self.raw_filename)
-
-    def raw_bytes(self) -> bytes:
+    def location(self) -> RawLocation:
         if self.raw_path:
-            return Path(self.raw_path).read_bytes()
-        return resources.files(str(self.raw_package)).joinpath(str(self.raw_filename)).read_bytes()
+            return FileLocation(self.raw_path)
+        return PackagedLocation(str(self.raw_package), str(self.raw_filename))
 
-    def iter_raw(self) -> Iterator[dict[str, Any]]:
-        raise NotImplementedError
+    @property
+    def raw_name(self) -> str:
+        return self.location.name
 
     def spec_payload(self) -> dict[str, Any]:
         """The configuration that determines the output, for ``builder_version``."""
 
         return {
             "source_id": self.source_id,
-            "format": self.format_name,
+            "format": self.snapshot_format,
             "raw_name": self.raw_name,
             "source_uri": self.source_uri,
             "source_revision": self.source_revision,
@@ -137,17 +118,20 @@ class TabularSource:
             "constant_extra": dict(self.constant_extra),
         }
 
+    def iter_raw(self) -> Iterator[dict[str, Any]]:
+        return decoder_for(self.snapshot_format).decode(self.location.read_bytes())
+
     def _mapped_fields(self) -> set[str]:
         named = {self.record_id_field, self.statement_field, self.answer_field}
         named.update(
-            f
-            for f in (
+            name
+            for name in (
                 self.prompt_field,
                 self.reference_solution_field,
                 self.source_uri_field,
                 self.group_field,
             )
-            if f
+            if name
         )
         return named
 
@@ -204,39 +188,3 @@ class TabularSource:
                     builder_version=version,
                 ),
             )
-
-
-class JsonlSource(TabularSource):
-    """A line-delimited JSON snapshot with one flat record per task."""
-
-    __slots__ = ()
-    format_name: ClassVar[str] = "jsonl"
-
-    def iter_raw(self) -> Iterator[dict[str, Any]]:
-        for line in self.raw_bytes().decode("utf-8").splitlines():
-            line = line.strip()
-            if line:
-                yield json.loads(line)
-
-
-class ParquetSource(TabularSource):
-    """A Parquet snapshot, the format most benchmarks are actually published in.
-
-    ``pyarrow`` is imported lazily, so the package installs and imports without it and
-    only a source that needs it pays. Row order is file order, which is what
-    ``source_order`` depends on.
-    """
-
-    __slots__ = ()
-    format_name: ClassVar[str] = "parquet"
-
-    def iter_raw(self) -> Iterator[dict[str, Any]]:
-        try:
-            import pyarrow.parquet as pq
-        except ModuleNotFoundError as exc:
-            raise ModuleNotFoundError(
-                f"source {self.source_id!r} is Parquet and needs pyarrow; "
-                "install it with `pip install 'alphaapollo[data-parquet]'`"
-            ) from exc
-
-        yield from pq.read_table(BytesIO(self.raw_bytes())).to_pylist()

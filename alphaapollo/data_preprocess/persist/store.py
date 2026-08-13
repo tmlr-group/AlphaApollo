@@ -28,6 +28,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from alphaapollo.data_preprocess.benchmarks import get_source
 from alphaapollo.data_preprocess.identity import canonical_json, sha256_hex
 from alphaapollo.data_preprocess.records import (
     PreparedTask,
@@ -41,7 +42,6 @@ from alphaapollo.data_preprocess.records import (
     public_task,
     public_task_from_row,
 )
-from alphaapollo.data_preprocess.sources import get_source
 
 __all__ = [
     "DEFAULT_VERSION",
@@ -68,9 +68,13 @@ MANIFEST_SCHEMA = 1
 
 
 def default_root() -> Path:
-    """Where ``build`` writes and the readers look first. Git-ignored build output."""
+    """Where ``build`` writes and the readers look first. Git-ignored build output.
 
-    return Path(__file__).resolve().parent / "data"
+    Anchored to the package root rather than this module, so moving the writer between
+    submodules does not move everyone's data.
+    """
+
+    return Path(__file__).resolve().parent.parent / "data"
 
 
 def _safe_segment(value: str, label: str) -> str:

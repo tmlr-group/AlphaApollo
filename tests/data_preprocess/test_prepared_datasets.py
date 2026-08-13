@@ -11,11 +11,11 @@ from pydantic import ValidationError
 
 from alphaapollo.data_preprocess import (
     GradingSpec,
-    JsonlSource,
     Lineage,
     PreparedTask,
     PrivateGroundTruth,
     PublicInput,
+    TabularBenchmark,
     TaskIdentity,
     build_tasks,
     dataset_dir,
@@ -27,14 +27,14 @@ from alphaapollo.data_preprocess import (
     read_prepared,
     read_private,
     read_public,
-    store,
     validate_dataset_dir,
     validate_tasks,
     write_dataset,
 )
 from alphaapollo.data_preprocess.identity import canonical_json, sha256_hex, task_uid
+from alphaapollo.data_preprocess.persist import store
+from alphaapollo.data_preprocess.persist.store import MANIFEST_FILE, PRIVATE_FILE, PUBLIC_FILE
 from alphaapollo.data_preprocess.records import PUBLIC_FIELDS, private_task_from_row, public_row
-from alphaapollo.data_preprocess.store import MANIFEST_FILE, PRIVATE_FILE, PUBLIC_FILE
 
 SOURCE_IDS = ("aime2024_30", "aime2025_30", "aime2026_30")
 # Snapshots that predate this package and still carry their own `id`/`url`/`year` columns.
@@ -241,7 +241,7 @@ def test_aime2025_maps_an_upstream_schema_without_new_code() -> None:
     """MathArena ships `problem_idx`/`problem_type` and no url or year column."""
 
     raw_text = (
-        resources.files("alphaapollo.data_preprocess.raw")
+        resources.files("alphaapollo.data_preprocess.benchmarks.aime.snapshots")
         .joinpath("aime2025_30.jsonl")
         .read_text(encoding="utf-8")
     )
@@ -453,7 +453,7 @@ def test_a_new_benchmark_needs_only_a_source_entry(tmp_path: Path) -> None:
     ]
     raw.write_text("".join(f"{json.dumps(r)}\n" for r in records), encoding="utf-8")
 
-    source = JsonlSource(
+    source = TabularBenchmark(
         source_id="toy",
         raw_path=str(raw),
         source_uri="https://example.invalid/toy",
@@ -489,7 +489,7 @@ def test_a_new_benchmark_needs_only_a_source_entry(tmp_path: Path) -> None:
 )
 def test_source_requires_exactly_one_raw_location(kwargs: dict) -> None:
     with pytest.raises(ValueError, match="exactly one"):
-        JsonlSource(
+        TabularBenchmark(
             source_id="toy",
             source_uri="https://example.invalid/toy",
             source_revision="rev",

@@ -71,7 +71,7 @@ include-package-data = true
 
 [tool.setuptools.package-data]
 "alphaapollo.schema" = ["json/*.json"]
-"alphaapollo.data_preprocess.raw" = ["*.jsonl"]
+"alphaapollo.data_preprocess.benchmarks.aime.snapshots" = ["*.jsonl"]
 "alphaapollo.reasoning.eval.data" = ["*.jsonl"]
 "alphaapollo.learning.on_policy" = [
     "configs/*.yaml",

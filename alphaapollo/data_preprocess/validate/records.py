@@ -19,8 +19,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.data_preprocess.answer_space import check_answer_space, check_answer_type
 from alphaapollo.data_preprocess.identity import sha256_hex, task_uid
+from alphaapollo.data_preprocess.persist.store import (
+    MANIFEST_FILE,
+    PRIVATE_FILE,
+    PUBLIC_FILE,
+    dataset_dir,
+)
 from alphaapollo.data_preprocess.records import (
     PRIVATE_FIELDS,
     PUBLIC_FIELDS,
@@ -28,12 +33,7 @@ from alphaapollo.data_preprocess.records import (
     private_row,
     public_row,
 )
-from alphaapollo.data_preprocess.store import (
-    MANIFEST_FILE,
-    PRIVATE_FILE,
-    PUBLIC_FILE,
-    dataset_dir,
-)
+from alphaapollo.data_preprocess.validate.answers import check_answer_space, check_answer_type
 
 __all__ = ["ValidationIssue", "has_errors", "validate_dataset_dir", "validate_tasks"]
 

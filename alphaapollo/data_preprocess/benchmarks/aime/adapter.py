@@ -1,4 +1,4 @@
-"""AIME snapshots as declarative sources.
+"""AIME snapshots as declarative benchmarks.
 
 The 2024 and 2026 raw files still sit under ``alphaapollo.reasoning.eval.data`` because
 ``learning/text_opt`` reads them by relative path; only the *prepared* artifact moves
@@ -23,17 +23,17 @@ matching has to happen before either is redistributed.
 
 from __future__ import annotations
 
-from alphaapollo.data_preprocess.sources.base import JsonlSource
+from alphaapollo.data_preprocess.benchmarks.base import TabularBenchmark
 
 __all__ = ["AIME2024_30", "AIME2025_30", "AIME2026_30"]
 
 _RAW_PACKAGE = "alphaapollo.reasoning.eval.data"
-_VENDORED_RAW_PACKAGE = "alphaapollo.data_preprocess.raw"
+_VENDORED_RAW_PACKAGE = "alphaapollo.data_preprocess.benchmarks.aime.snapshots"
 _AIME_ANSWER_SPACE = {"kind": "integer", "min": 0, "max": 999}
 # The competition problems are the MAA's regardless of who repackages them.
 _MAA = "MAA AMC"
 
-AIME2024_30 = JsonlSource(
+AIME2024_30 = TabularBenchmark(
     source_id="aime2024_30",
     raw_package=_RAW_PACKAGE,
     raw_filename="aime2024_30.jsonl",
@@ -46,7 +46,7 @@ AIME2024_30 = JsonlSource(
     source_uri_field="url",
 )
 
-AIME2026_30 = JsonlSource(
+AIME2026_30 = TabularBenchmark(
     source_id="aime2026_30",
     raw_package=_RAW_PACKAGE,
     raw_filename="aime2026_30.jsonl",
@@ -61,7 +61,7 @@ AIME2026_30 = JsonlSource(
 
 # Upstream ships no per-record URL and no year column, so provenance is dataset-level
 # and ``year`` is supplied as a constant.
-AIME2025_30 = JsonlSource(
+AIME2025_30 = TabularBenchmark(
     source_id="aime2025_30",
     raw_package=_VENDORED_RAW_PACKAGE,
     raw_filename="aime2025_30.jsonl",

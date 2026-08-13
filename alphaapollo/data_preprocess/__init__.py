@@ -20,24 +20,27 @@ calls derive the same records in memory from the registered source, so a clean c
 needs no build step. Use ``python -m alphaapollo.data_preprocess build`` to materialize
 them for training exports, sharing, or auditing.
 
-Nothing here imports a consumer type. Adding a line-delimited benchmark is one
-``JsonlSource`` entry in ``sources/registry.py``, not a new loader.
+Nothing here imports a consumer type. The modules are laid out as the stages data
+moves through::
+
+    acquire  ->  decode  ->  benchmarks  ->  validate  ->  persist
+    (bytes)    (rows)     (meaning)      (checks)     (on disk)
+
+Each stage depends only on the ones before it, so a new location, a new serialization
+format, and a new benchmark are three separate, independent edits. Adding a flat
+benchmark is one ``TabularBenchmark`` entry in ``benchmarks/registry.py``, not a new
+loader.
 """
 
 from __future__ import annotations
 
-from alphaapollo.data_preprocess.records import (
-    GradingSpec,
-    Lineage,
-    PreparedTask,
-    PrivateGroundTruth,
-    PrivateTask,
-    PublicInput,
-    PublicTask,
-    TaskIdentity,
+from alphaapollo.data_preprocess.benchmarks import (
+    BenchmarkAdapter,
+    TabularBenchmark,
+    get_source,
+    list_sources,
 )
-from alphaapollo.data_preprocess.sources import JsonlSource, get_source, list_sources
-from alphaapollo.data_preprocess.store import (
+from alphaapollo.data_preprocess.persist import (
     DEFAULT_VERSION,
     Dataset,
     build_tasks,
@@ -50,6 +53,16 @@ from alphaapollo.data_preprocess.store import (
     read_public,
     write_dataset,
 )
+from alphaapollo.data_preprocess.records import (
+    GradingSpec,
+    Lineage,
+    PreparedTask,
+    PrivateGroundTruth,
+    PrivateTask,
+    PublicInput,
+    PublicTask,
+    TaskIdentity,
+)
 from alphaapollo.data_preprocess.validate import (
     ValidationIssue,
     has_errors,
@@ -59,15 +72,16 @@ from alphaapollo.data_preprocess.validate import (
 
 __all__ = [
     "DEFAULT_VERSION",
+    "BenchmarkAdapter",
     "Dataset",
     "GradingSpec",
-    "JsonlSource",
     "Lineage",
     "PreparedTask",
     "PrivateGroundTruth",
     "PrivateTask",
     "PublicInput",
     "PublicTask",
+    "TabularBenchmark",
     "TaskIdentity",
     "ValidationIssue",
     "build_tasks",

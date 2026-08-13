@@ -8,9 +8,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from alphaapollo.data_preprocess.benchmarks import list_sources
 from alphaapollo.data_preprocess.export import build_target, list_targets, target_options
-from alphaapollo.data_preprocess.sources import list_sources
-from alphaapollo.data_preprocess.store import (
+from alphaapollo.data_preprocess.persist.store import (
     DEFAULT_VERSION,
     MANIFEST_FILE,
     PRIVATE_FILE,
