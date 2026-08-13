@@ -10,9 +10,9 @@ Two layers, because verl's own reader pulls in ray, torch, and transformers:
 Neither substitutes a stand-in for verl. When a layer's dependencies are absent it
 skips, so the suite never reports a contract as verified when it was not checked.
 A skip is only honest where the dependencies are genuinely optional, so setting
-``ALPHAAPOLLO_REQUIRE_VERL_READER=1`` turns every skip here into a failure. CI sets it
-on the job that installs verl's stack, which is what stops these layers from quietly
-skipping there and reporting green.
+``ALPHAAPOLLO_REQUIRE_VERL_READER=1`` turns every skip here into a failure. Set it
+wherever verl's stack is installed on purpose, so that a broken environment fails
+instead of reporting green.
 
 The field list is read from the pinned source rather than restated here, so this fails
 if the submodule moves to a commit that reads different keys.
