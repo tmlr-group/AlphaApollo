@@ -1,7 +1,7 @@
 """Agent-backed verification as a thin adapter over ``AgentRuntime``.
 
 This module owns prompt rendering and judgment normalization only.  It never
-calls a Rollout backend or an Environment: all agent execution is delegated in
+calls a Generation backend or an Environment: all agent execution is delegated in
 one batch to the injected Runtime.
 """
 
@@ -44,8 +44,8 @@ class AgentVerifierConfig:
 
     There are intentionally no built-in verifier instructions.  A versioned
     Workflow configuration (or another explicit caller) supplies every field.
-    ``model`` and ``tools`` are attribution here; the injected Runtime has already
-    been constructed for that resolved role and remains their execution owner.
+    ``model`` and granted tool names are copied to explicit :class:`AgentTask`
+    policy fields; the injected Runtime remains the execution owner.
     """
 
     system_prompt: str
@@ -111,14 +111,14 @@ class AgentVerifier(Verifier):
             {
                 "verification_request_id": request.request_id,
                 "role": self.config.role,
-                "model": self.config.model,
-                "tools": self.config.tools,
             }
         )
         return AgentTask(
             task_id=request.request_id,
             system=self.config.system_prompt,
             prompt=_render_input(self.config, request),
+            model=self.config.model,
+            tools=self.config.tools,
             metadata=metadata,
         )
 

@@ -163,6 +163,15 @@ def test_reasoning_and_workflows_have_no_training_or_gpu_imports() -> None:
     assert _find_violations(_WORKFLOWS_ROOT, forbidden) == []
 
 
+def test_new_reasoning_and_workflow_contracts_do_not_use_global_schema() -> None:
+    for root in (
+        _REASONING_ROOT / "runtime",
+        _REASONING_ROOT / "verification",
+        _WORKFLOWS_ROOT,
+    ):
+        assert _find_violations(root, {"alphaapollo.schema"}) == []
+
+
 def test_reasoning_and_workflows_import_without_gpu_or_provider_packages() -> None:
     script = """
 import sys

@@ -3,7 +3,7 @@
 The default runner adapter binds only a candidate proof term into a trusted
 problem template and executes the resulting source in Common's no-network Lean
 sandbox.  Tests and deployments may instead inject either a runner or a complete
-deterministic checker; no GPU, model backend, or agent Runtime is involved.
+runner; no GPU, model backend, or agent Runtime is involved.
 """
 
 from __future__ import annotations
@@ -14,12 +14,11 @@ import hashlib
 import math
 import re
 import shlex
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from alphaapollo.reasoning.verification.base import (
-    VerificationContractError,
     VerificationRequest,
     VerificationResult,
     Verifier,
@@ -28,7 +27,7 @@ from alphaapollo.reasoning.verification.base import (
 
 _FENCE_RE = re.compile(r"```([A-Za-z0-9_-]*)[ \t]*\r?\n(.*?)\r?\n```", re.DOTALL)
 _FORBIDDEN_PROOF_RE = re.compile(
-    r"\b(?:admit|axiom|opaque|sorry|sorryAx|unsafe)\b|"
+    r"\b(?:admit|axiom|native_decide|ofReduceBool|ofReduceNat|opaque|sorry|sorryAx|unsafe)\b|"
     r"\bset_option\s+warningAsError\b",
     re.IGNORECASE,
 )
@@ -77,38 +76,12 @@ class Lean4RunResult:
         object.__setattr__(self, "details", copy.deepcopy(dict(self.details)))
 
 
-@dataclass(frozen=True, slots=True)
-class Lean4CheckResult:
-    """Result of an injected deterministic checker.
-
-    ``passed=None`` means the checker could not reach a judgment.  Unlike an
-    exception, this is an expected, explicitly reported inconclusive outcome.
-    """
-
-    passed: bool | None
-    feedback: str = ""
-    details: Mapping[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        if self.passed is not None and not isinstance(self.passed, bool):
-            raise TypeError("passed must be a bool or None")
-        if not isinstance(self.feedback, str):
-            raise TypeError("feedback must be a string")
-        if not isinstance(self.details, Mapping):
-            raise TypeError("details must be a mapping")
-        object.__setattr__(self, "details", copy.deepcopy(dict(self.details)))
-
-
 class Lean4SourceBuilder(Protocol):
     def build(self, request: VerificationRequest) -> Lean4Source: ...
 
 
 class Lean4Runner(Protocol):
-    def run(self, source: str) -> object: ...
-
-
-class Lean4Checker(Protocol):
-    def check(self, request: VerificationRequest) -> object: ...
+    def run(self, source: str) -> Lean4RunResult: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,31 +194,23 @@ class SandboxLean4Runner:
 
 
 class Lean4Verifier(Verifier):
-    """Ordered deterministic verifier backed by an injected checker or runner."""
+    """Ordered deterministic verifier backed by one injected Lean runner."""
 
     verifier_id = "reasoning.lean4"
     verifier_version = "1"
 
     def __init__(
         self,
-        runner: Lean4Runner | None = None,
+        runner: Lean4Runner,
         *,
-        checker: Lean4Checker | Callable[[VerificationRequest], object] | None = None,
         source_builder: Lean4SourceBuilder | None = None,
         checker_id: str = "reasoning.lean4.kernel",
     ) -> None:
-        if (runner is None) == (checker is None):
-            raise ValueError("provide exactly one of runner or checker")
-        if runner is not None and (not hasattr(runner, "run") or not callable(runner.run)):
+        if not hasattr(runner, "run") or not callable(runner.run):
             raise TypeError("runner must provide run(source)")
-        if checker is not None and not (
-            callable(checker) or (hasattr(checker, "check") and callable(checker.check))
-        ):
-            raise TypeError("checker must be callable or provide check(request)")
         if not isinstance(checker_id, str) or not checker_id.strip():
             raise ValueError("checker_id must be a non-empty string")
         self._runner = runner
-        self._checker = checker
         self._source_builder = source_builder or TemplateLean4SourceBuilder()
         self.checker_id = checker_id
 
@@ -258,44 +223,6 @@ class Lean4Verifier(Verifier):
         return _validate_result_batch(requests, results, verifier=type(self).__name__)
 
     def _verify_one(self, request: VerificationRequest) -> VerificationResult:
-        if self._checker is not None:
-            return self._verify_with_checker(request)
-        return self._verify_with_runner(request)
-
-    def _verify_with_checker(self, request: VerificationRequest) -> VerificationResult:
-        try:
-            checker = self._checker
-            assert checker is not None
-            raw = checker(request) if callable(checker) else checker.check(request)
-            check = _coerce_check_result(raw, request=request)
-        except VerificationContractError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - isolate one external checker failure
-            return _inconclusive(
-                request,
-                feedback="Lean4 checker failed",
-                details={
-                    "checker_id": self.checker_id,
-                    "failure_stage": "checker",
-                    "error_type": type(exc).__name__,
-                },
-            )
-
-        verdict = "inconclusive" if check.passed is None else "pass" if check.passed else "fail"
-        return VerificationResult(
-            request_id=request.request_id,
-            verdict=verdict,
-            feedback=_bounded(check.feedback),
-            details={
-                **dict(check.details),
-                "checker_id": self.checker_id,
-                "deterministic": True,
-                "certified": check.passed is True,
-                "false_positive_risk": 0.0 if check.passed is True else 1.0,
-            },
-        )
-
-    def _verify_with_runner(self, request: VerificationRequest) -> VerificationResult:
         try:
             built = self._source_builder.build(request)
         except Lean4ProofError as exc:
@@ -323,9 +250,9 @@ class Lean4Verifier(Verifier):
             )
 
         try:
-            runner = self._runner
-            assert runner is not None
-            record = _coerce_run_result(runner.run(built.source))
+            record = self._runner.run(built.source)
+            if not isinstance(record, Lean4RunResult):
+                raise TypeError("Lean4 runner must return Lean4RunResult")
         except Exception as exc:  # noqa: BLE001 - preserve the rest of the ordered batch
             return _inconclusive(
                 request,
@@ -422,50 +349,6 @@ def _coerce_requests(
         if not isinstance(request, VerificationRequest):
             raise TypeError(f"requests[{index}] must be a VerificationRequest")
     return materialized
-
-
-def _coerce_check_result(
-    value: object,
-    *,
-    request: VerificationRequest,
-) -> Lean4CheckResult:
-    if isinstance(value, Lean4CheckResult):
-        return value
-    if isinstance(value, VerificationResult):
-        if value.request_id != request.request_id:
-            raise VerificationContractError(
-                "Lean4 checker returned a VerificationResult for a different request"
-            )
-        passed = True if value.verdict == "pass" else False if value.verdict == "fail" else None
-        return Lean4CheckResult(
-            passed=passed,
-            feedback=value.feedback,
-            details=value.details,
-        )
-    if isinstance(value, bool):
-        return Lean4CheckResult(passed=value)
-    if isinstance(value, Mapping):
-        if "passed" in value:
-            passed = value["passed"]
-        elif "verdict" in value:
-            verdict = value["verdict"]
-            if not isinstance(verdict, str):
-                raise TypeError("checker verdict must be a string")
-            normalized = verdict.strip().lower()
-            if normalized not in {"pass", "fail", "inconclusive"}:
-                raise ValueError("checker verdict must be pass, fail, or inconclusive")
-            passed = True if normalized == "pass" else False if normalized == "fail" else None
-        else:
-            raise ValueError("checker mapping must contain passed or verdict")
-        details = value.get("details", {})
-        if not isinstance(details, Mapping):
-            raise TypeError("checker details must be a mapping")
-        return Lean4CheckResult(
-            passed=passed,
-            feedback=value.get("feedback", ""),
-            details=details,
-        )
-    raise TypeError("checker must return Lean4CheckResult, VerificationResult, bool, or mapping")
 
 
 def _coerce_run_result(value: object) -> Lean4RunResult:
@@ -599,8 +482,6 @@ def _bounded(value: object) -> str:
 
 
 __all__ = [
-    "Lean4CheckResult",
-    "Lean4Checker",
     "Lean4InputError",
     "Lean4ProofError",
     "Lean4RunResult",

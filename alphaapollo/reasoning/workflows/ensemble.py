@@ -46,7 +46,7 @@ from typing import Any
 
 from alphaapollo.common.generation.protocol import GenerationBackend
 from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.reasoning.answers import answers_equivalent, normalize_final_answer
+from alphaapollo.reasoning.eval.answers import answers_equivalent, normalize_final_answer
 from alphaapollo.reasoning.workflows.build import (
     ToolBridgeFactory,
     ToolExecutorFactory,

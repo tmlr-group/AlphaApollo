@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from alphaapollo.reasoning.answers import extract_boxed_answer, extract_final_answer
+from alphaapollo.reasoning.eval.answers import extract_boxed_answer, extract_final_answer
 
 
 def test_extracts_simple_boxed_value() -> None:

@@ -1,4 +1,4 @@
-"""Solver -> loop telemetry seam (Phase 0 micro-contract b).
+"""Legacy evaluation telemetry reduction over provider usage metadata.
 
 Token usage cannot ride the frozen ``CandidateSubmission``, so the solver writes a
 provider-neutral ``GenerationTelemetry`` record to an injected ``TelemetrySink`` and

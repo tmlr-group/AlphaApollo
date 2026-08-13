@@ -1,4 +1,4 @@
-"""Shared final-answer extraction from a full solution.
+"""Evaluation-owned final-answer extraction from a full solution.
 
 The candidate carries the solver's **full solution** in ``answer_text`` so the
 verifier can audit the reasoning line by line (per D-06). The checkable final answer

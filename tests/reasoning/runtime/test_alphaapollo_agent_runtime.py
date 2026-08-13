@@ -16,9 +16,28 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.reasoning.runtime import AgentTask, AlphaApolloAgentRuntime
+import alphaapollo.reasoning as reasoning
+from alphaapollo.reasoning.runtime import (
+    AgentResult,
+    AgentTask,
+    AgentTurn,
+    AlphaApolloAgentRuntime,
+)
+from alphaapollo.reasoning.verification import AgentVerifier
 
 runtime_module = importlib.import_module("alphaapollo.reasoning.runtime.alphaapollo_agent_runtime")
+
+
+def test_reasoning_public_surface_is_canonical_and_excludes_legacy_exports() -> None:
+    assert reasoning.AgentVerifier is AgentVerifier
+    for name in (
+        "GenerationSolver",
+        "ProblemSession",
+        "SingleBranchLoop",
+        "TokenUsage",
+        "TrajectorySlot",
+    ):
+        assert not hasattr(reasoning, name)
 
 
 @dataclass(frozen=True)
@@ -184,10 +203,16 @@ class _Environment:
 
 
 def _task(task_id: str, **metadata: Any) -> AgentTask:
+    model = metadata.pop("model", None)
+    routing_key = metadata.pop("routing_key", "")
+    tools = tuple(metadata.pop("tools", ()))
     return AgentTask(
         task_id=task_id,
         system="solve",
         prompt=f"problem {task_id}",
+        model=model,
+        routing_key=routing_key,
+        tools=tools,
         metadata=metadata,
     )
 
@@ -221,6 +246,19 @@ def _runtime(
         environment_factory=lambda task: environments[task.task_id],
         max_turns=max_turns,
     )
+
+
+def test_agent_result_rejects_non_contiguous_turn_indices() -> None:
+    transition = _final()
+    turn = AgentTurn(
+        index=1,
+        generation_request=object(),
+        generation_response=object(),
+        environment_transition=transition,
+    )
+
+    with pytest.raises(ValueError, match="contiguous"):
+        AgentResult(task_id="task", final_text="done", turns=(turn,))
 
 
 def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps() -> None:
@@ -261,7 +299,12 @@ def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps(
         "content": "42",
     }
     assert following_messages[-2]["tool_calls"][0]["id"] == call_id
-    assert results[0].usage.total_tokens == 10
+    assert [turn.generation_response.usage for turn in results[0].turns] == [
+        {"prompt_tokens": 2, "completion_tokens": 3},
+        {"prompt_tokens": 2, "completion_tokens": 3},
+    ]
+    assert not hasattr(results[0], "usage")
+    assert not hasattr(first_turn, "usage")
     assert events[-2:] == [("slow", "close", None), ("fast", "close", None)]
 
 
@@ -279,7 +322,7 @@ def test_max_turns_terminates_only_still_active_slots() -> None:
     result = _runtime(backend, environments, max_turns=2).run(_task("a"))
 
     assert result.termination_reason == "max_turns"
-    assert len(result.trajectory) == 2
+    assert len(result.turns) == 2
     assert ("a", "terminate", "max_turns") in events
     assert events[-1] == ("a", "close", None)
 
@@ -732,7 +775,7 @@ def test_generation_request_surface_matches_pr_189_contract() -> None:
     assert result.final_text == "compatible"
 
 
-def test_missing_or_empty_task_model_uses_runtime_model() -> None:
+def test_missing_or_none_task_model_uses_runtime_model() -> None:
     events: list[tuple[str, str, Any]] = []
 
     class ModelBackend:
@@ -750,6 +793,15 @@ def test_missing_or_empty_task_model_uses_runtime_model() -> None:
     )
 
     runtime.run_batch([_task("missing"), _task("empty", model=None)])
+
+
+def test_task_execution_policy_is_explicit_and_validated() -> None:
+    with pytest.raises(ValueError, match="model must be a non-empty"):
+        AgentTask("task", "system", "prompt", model="")
+    with pytest.raises(TypeError, match="routing_key must be a string"):
+        AgentTask("task", "system", "prompt", routing_key=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="duplicate"):
+        AgentTask("task", "system", "prompt", tools=("python", "python"))
 
 
 @pytest.mark.parametrize("temperature", [True, math.inf, -math.inf, math.nan, "0.5"])

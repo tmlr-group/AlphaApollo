@@ -13,8 +13,6 @@ from alphaapollo.reasoning.verification.base import (
     Verifier,
 )
 from alphaapollo.reasoning.verification.lean4 import (
-    Lean4Checker,
-    Lean4CheckResult,
     Lean4InputError,
     Lean4ProofError,
     Lean4Runner,
@@ -34,8 +32,6 @@ __all__ = [
     "AgentVerifier",
     "AgentVerifierConfig",
     "AgentVerifierOutputFormat",
-    "Lean4CheckResult",
-    "Lean4Checker",
     "Lean4InputError",
     "Lean4ProofError",
     "Lean4RunResult",

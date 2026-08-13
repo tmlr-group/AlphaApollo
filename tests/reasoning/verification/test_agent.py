@@ -55,7 +55,6 @@ def test_agent_verifier_delegates_one_ordered_batch_and_preserves_identity() -> 
     assert results[0].feedback == "arithmetic"
     assert results[0].details["line"] == 2
     assert results[0].agent_result is not None
-    assert results[0].trajectory is results[0].agent_result.trajectory
 
     assert len(runtime.calls) == 1
     tasks = runtime.calls[0]
@@ -63,8 +62,8 @@ def test_agent_verifier_delegates_one_ordered_batch_and_preserves_identity() -> 
     assert tasks[0].system == "Caller supplied audit policy."
     assert tasks[0].prompt == "Problem: 2+2?\nCandidate: 5\nID: req-b"
     assert tasks[0].metadata["role"] == "strict-auditor"
-    assert tasks[0].metadata["model"] == "local-test-model"
-    assert tasks[0].metadata["tools"] == ("python",)
+    assert tasks[0].model == "local-test-model"
+    assert tasks[0].tools == ("python",)
     assert tasks[0].metadata["workflow_input_id"] == "b"
 
 

@@ -1,4 +1,4 @@
-"""Canonical run_dir layout (Phase 0 micro-contract a).
+"""Evaluation-owned run directory layout.
 
 ``RunDirLayout.root`` is **one problem's** directory. In a batch, each problem gets its
 own root under the run, i.e. ``<workdir>/run-NNNN/pNNNN/{traj.jsonl, artifacts/,

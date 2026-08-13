@@ -19,13 +19,12 @@ import sys
 from pathlib import Path
 
 from alphaapollo.common.generation import OpenAICompatibleBackend
-from alphaapollo.reasoning import (
-    RunDirLayout,
-    SingleBranchLoop,
-    build_store,
-    extract_boxed_answer,
-)
 from alphaapollo.reasoning.eval.aime import check_aime_answer, load_aime2024
+from alphaapollo.reasoning.eval.answers import extract_boxed_answer
+from alphaapollo.reasoning.eval.run_dir import RunDirLayout
+from alphaapollo.reasoning.loop import SingleBranchLoop
+from alphaapollo.reasoning.session import build_store
+from alphaapollo.reasoning.solver import GenerationSolver
 from alphaapollo.schema import (
     Domain,
     ProblemSpec,
@@ -55,8 +54,6 @@ def main() -> int:
 
     run = RunDirLayout(Path("runs/solver-live") / f"p{index:04d}").ensure()
     store = build_store(run.trajectory, run.artifacts)
-
-    from alphaapollo.reasoning import GenerationSolver
 
     solver = GenerationSolver(
         OpenAICompatibleBackend(base_url=BASE_URL),

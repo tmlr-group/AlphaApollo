@@ -25,22 +25,19 @@ from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentResult,
     AgentTask,
     AgentTurn,
-    TokenUsage,
 )
 
-__all__ = ["TrajectorySlot"]
+__all__: list[str] = []
 
 
 @dataclass(slots=True)
-class TrajectorySlot:
+class _TrajectorySlot:
     """Independent transcript, accounting, recorder, and outcome for one task."""
 
     task: AgentTask
     position: int
     messages: list[dict[str, Any]] = field(default_factory=list)
     turns: list[AgentTurn] = field(default_factory=list)
-    usage: TokenUsage = field(default_factory=TokenUsage)
-    environment: Any | None = None
     environment_init: Any | None = None
     active: bool = False
     final_text: str = ""
@@ -91,7 +88,6 @@ class TrajectorySlot:
         if not isinstance(final_text, str):
             raise TypeError("final_text must be a string")
         self.turns.append(turn)
-        self.usage = self.usage + turn.usage
         self.final_text = final_text
         for message in continuation_messages:
             if not isinstance(message, Mapping):
@@ -117,6 +113,5 @@ class TrajectorySlot:
             final_text=self.final_text,
             turns=tuple(self.turns),
             termination_reason=self.termination_reason,
-            usage=self.usage,
             metadata=metadata,
         )

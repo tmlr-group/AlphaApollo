@@ -187,7 +187,7 @@ class WorkflowResult:
     selected_step_id: str | None
     selected_branch_index: int | None
     status: str
-    trajectory_refs: tuple[str, ...] = ()
+    trajectory_refs: tuple[str, ...] = field(init=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.input_id, str) or not self.input_id.strip():
@@ -209,9 +209,7 @@ class WorkflowResult:
             self.selected_step_id is not None or self.selected_branch_index is not None
         ):
             raise ValueError("an output-less result cannot declare a selected step or branch")
-        object.__setattr__(self, "trajectory_refs", tuple(self.trajectory_refs))
-        if not all(isinstance(item, str) and item for item in self.trajectory_refs):
-            raise ValueError("trajectory_refs must contain non-empty task ids")
+        object.__setattr__(self, "trajectory_refs", _child_trajectory_refs(self.steps))
 
 
 def _freeze_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -226,3 +224,14 @@ def _freeze_value(value: Any) -> Any:
     if isinstance(value, set | frozenset):
         return frozenset(_freeze_value(item) for item in value)
     return value
+
+
+def _child_trajectory_refs(steps: tuple[StepResult, ...]) -> tuple[str, ...]:
+    refs: list[str] = []
+    seen: set[str] = set()
+    for step in steps:
+        result = step.output if isinstance(step.output, AgentResult) else step.output.agent_result
+        if result is not None and result.task_id not in seen:
+            refs.append(result.task_id)
+            seen.add(result.task_id)
+    return tuple(refs)

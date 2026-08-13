@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""AgentRuntime seam and the AlphaApollo-managed agent loop (issue #154)."""
+"""Legacy tool/evaluation runtime retained pending the #186 migration.
+
+New applications use the singular :mod:`alphaapollo.reasoning.runtime` package.
+"""
 
 from alphaapollo.reasoning.runtimes.agent_runtime import (
     ENV_CONTRACT,

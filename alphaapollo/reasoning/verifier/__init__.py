@@ -1,8 +1,8 @@
-"""Reasoning-owned verifier package.
+"""Legacy certification and witness verifier package.
 
-The package preserves the original ``alphaapollo.reasoning.verifier`` import
-surface while separating core policy, witness persistence, vote aggregation,
-and composition adapters.
+New Workflow verification uses :mod:`alphaapollo.reasoning.verification`. This
+package remains for witness persistence and FP=0 certification until those
+durable semantics migrate.
 """
 
 from alphaapollo.reasoning.protocols import Verifier

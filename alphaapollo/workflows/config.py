@@ -50,7 +50,6 @@ __all__ = [
     "StepConfig",
     "TransitionConfig",
     "WorkflowConfig",
-    "WorkflowConfigError",
     "load_config",
     "load_run_config",
     "load_workflow_config",
@@ -87,10 +86,6 @@ _TEMPLATE_FIELDS = frozenset(
 
 class ConfigError(ValueError):
     """A Workflow or run configuration is malformed or unsupported."""
-
-
-# The longer name is useful to callers migrating from the old package.
-WorkflowConfigError = ConfigError
 
 
 @dataclass(frozen=True, slots=True)

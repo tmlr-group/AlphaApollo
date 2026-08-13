@@ -13,9 +13,7 @@ from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentRuntime,
     AgentTask,
     AgentTurn,
-    TokenUsage,
 )
-from alphaapollo.reasoning.runtime.trajectory_slot import TrajectorySlot
 
 __all__ = [
     "AgentResult",
@@ -24,8 +22,6 @@ __all__ = [
     "AgentTurn",
     "AlphaApolloAgentRuntime",
     "EnvironmentProjector",
-    "TokenUsage",
-    "TrajectorySlot",
 ]
 
 

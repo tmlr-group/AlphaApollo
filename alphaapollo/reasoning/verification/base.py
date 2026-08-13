@@ -86,22 +86,6 @@ class VerificationResult:
         object.__setattr__(self, "verdict", verdict)
         object.__setattr__(self, "details", copy.deepcopy(dict(self.details)))
 
-    @property
-    def passed(self) -> bool:
-        return self.verdict == "pass"
-
-    @property
-    def failed(self) -> bool:
-        return self.verdict == "fail"
-
-    @property
-    def trajectory(self) -> object | None:
-        """Return the original agent trajectory without copying it."""
-
-        if self.agent_result is None:
-            return None
-        return self.agent_result.trajectory
-
 
 class Verifier(ABC):
     """Batch-first semantic interface consumed by ``WorkflowExecutor``."""

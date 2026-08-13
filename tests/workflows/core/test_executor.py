@@ -9,11 +9,11 @@ from alphaapollo.reasoning.runtime import (
     AgentResult,
     AgentRuntime,
     AgentTask,
-    TokenUsage,
 )
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
     AgentVerifierConfig,
+    Lean4RunResult,
     Lean4Verifier,
     VerificationRequest,
     VerificationResult,
@@ -37,7 +37,6 @@ class FakeRuntime(AgentRuntime):
                 task_id=task.task_id,
                 final_text=self.answer(task),
                 termination_reason="final",
-                usage=TokenUsage(),
                 metadata=task.metadata,
             )
             for task in batch
@@ -255,18 +254,18 @@ def test_generic_verifier_step_interchanges_agent_and_lean4_implementations() ->
             output_format=role.output_format,
         ),
     )
-    lean_requests: list[VerificationRequest] = []
 
-    def check_with_lean(request: VerificationRequest) -> dict[str, object]:
-        lean_requests.append(request)
-        return {
-            "verdict": "pass",
-            "feedback": "Lean4 accepted",
-            "details": {"engine": "lean4"},
-        }
+    class RecordingLeanRunner:
+        def __init__(self) -> None:
+            self.sources: list[str] = []
 
-    lean_verifier = Lean4Verifier(checker=check_with_lean, checker_id="test.lean4")
-    workflow_input = WorkflowInput(input_id="swap", problem="P")
+        def run(self, source: str) -> Lean4RunResult:
+            self.sources.append(source)
+            return Lean4RunResult(0, stdout="accepted")
+
+    lean_runner = RecordingLeanRunner()
+    lean_verifier = Lean4Verifier(lean_runner, checker_id="test.lean4")
+    workflow_input = WorkflowInput(input_id="swap", problem="theorem swap : True := {{proof}}")
 
     def execute_with(verifier: Verifier):
         runtime = FakeRuntime(lambda task: f"{task.system}:{task.prompt}")
@@ -291,8 +290,10 @@ def test_generic_verifier_step_interchanges_agent_and_lean4_implementations() ->
     assert agent_judgment.agent_result is not None
     assert agent_judgment.agent_result.task_id == expected_request_id
     assert lean_judgment.agent_result is None
-    assert [request.request_id for request in lean_requests] == [expected_request_id]
-    assert agent_runtime.batches[0][0].prompt == f"P\n{lean_requests[0].candidate}"
+    expected_candidate = f"propose:{workflow_input.problem}"
+    assert len(lean_runner.sources) == 1
+    assert expected_candidate in lean_runner.sources[0]
+    assert agent_runtime.batches[0][0].prompt == (f"{workflow_input.problem}\n{expected_candidate}")
 
 
 def test_ensemble_selection_is_stable_and_preserves_branch_steps() -> None:

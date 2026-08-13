@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.reasoning import (
+from alphaapollo.reasoning.eval.telemetry import (
     GenerationTelemetry,
     InMemoryTelemetrySink,
     TelemetrySink,

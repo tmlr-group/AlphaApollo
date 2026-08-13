@@ -66,6 +66,7 @@ def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
     assert config.version == 1
     assert config.steps[-1].id == "final"
     assert config.steps[-1].output is True
+    assert all(role.model is None for role in config.roles)
     text = (PRESETS / name).read_text(encoding="utf-8")
     for forbidden in ("dataset:", "runtimes:", "environment:", "output_dir:"):
         assert forbidden not in text

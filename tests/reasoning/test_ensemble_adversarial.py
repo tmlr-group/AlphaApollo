@@ -47,7 +47,7 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.reasoning.answers import answers_equivalent, normalize_final_answer
+from alphaapollo.reasoning.eval.answers import answers_equivalent, normalize_final_answer
 from alphaapollo.reasoning.session import build_store
 from alphaapollo.reasoning.workflows import (
     EnsembleConfig,

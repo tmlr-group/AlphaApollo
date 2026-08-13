@@ -43,9 +43,8 @@ from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentRuntime,
     AgentTask,
     AgentTurn,
-    TokenUsage,
 )
-from alphaapollo.reasoning.runtime.trajectory_slot import TrajectorySlot
+from alphaapollo.reasoning.runtime.trajectory_slot import _TrajectorySlot
 
 __all__ = ["AlphaApolloAgentRuntime", "EnvironmentProjector"]
 
@@ -296,7 +295,6 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         model: str,
         environment_factory: Callable[[AgentTask], Any] | None = None,
         environment_batch_factory: Callable[[Sequence[AgentTask]], Any] | None = None,
-        env_factory: Callable[..., Any] | None = None,
         environment_projector: EnvironmentProjector | None = None,
         temperature: float = 0.6,
         max_tokens: int = 4096,
@@ -331,17 +329,9 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             raise ValueError("tool_choice requires at least one tool schema")
         if provider_options is not None and not isinstance(provider_options, Mapping):
             raise TypeError("provider_options must be a mapping")
-        if environment_factory is not None and env_factory is not None:
-            raise TypeError("pass environment_factory or env_factory, not both")
-        if environment_batch_factory is not None and (
-            environment_factory is not None or env_factory is not None
-        ):
+        if environment_batch_factory is not None and environment_factory is not None:
             raise TypeError("pass a per-slot or batched Environment factory, not both")
-        if (
-            environment_batch_factory is None
-            and environment_factory is None
-            and env_factory is None
-        ):
+        if environment_batch_factory is None and environment_factory is None:
             raise TypeError("an Environment factory is required")
         if not isinstance(backend, _GenerationBatch):
             raise TypeError("backend must expose generate_batch()")
@@ -351,7 +341,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         self._generation: _GenerationBatch = backend
         self._model = model
         self._environment_batch_factory = environment_batch_factory
-        self._environment_factory = environment_factory or _legacy_factory(env_factory)
+        self._environment_factory = environment_factory
         self._environment_projector = environment_projector
         sampling_type, self._generation_request_type = _generation_record_types()
         self._sampling = sampling_type(
@@ -371,7 +361,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         tasks = _validate_tasks(tasks)
         if not tasks:
             return []
-        slots = [TrajectorySlot(task=task, position=index) for index, task in enumerate(tasks)]
+        slots = [_TrajectorySlot(task=task, position=index) for index, task in enumerate(tasks)]
         environment_batch = self._make_environment_batch(tasks)
         primary_error: BaseException | None = None
         init_completed = False
@@ -422,7 +412,6 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                             generation_request=request,
                             generation_response=response,
                             environment_transition=transition,
-                            usage=_usage_of(response),
                         ),
                         final_text=_content_of(response),
                         continuation_messages=continuation,
@@ -478,17 +467,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             )
         return _require_projector(environment_batch.projector(slot_index))
 
-    def _request_for(self, slot: TrajectorySlot) -> Any:
-        metadata = slot.task.metadata
-        model_override = metadata.get("model")
-        task_model = (
-            model_override
-            if isinstance(model_override, str) and model_override.strip()
-            else self._model
-        )
-        routing_key = metadata.get("routing_key", "")
-        if not isinstance(routing_key, str):
-            raise TypeError("task metadata routing_key must be a string")
+    def _request_for(self, slot: _TrajectorySlot) -> Any:
+        task_model = slot.task.model or self._model
         return self._generation_request_type(
             request_id=f"{slot.task.task_id}:{slot.next_turn_index}",
             model=task_model,
@@ -499,7 +479,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             tools=tuple(copy.deepcopy(tool) for tool in self._tools),
             tool_choice=self._tool_choice,
             provider_options=copy.deepcopy(self._provider_options),
-            routing_key=routing_key,
+            routing_key=slot.task.routing_key,
         )
 
 
@@ -550,23 +530,6 @@ def _validate_tasks(tasks: Sequence[AgentTask]) -> tuple[AgentTask, ...]:
     if len(set(task_ids)) != len(task_ids):
         raise ValueError("task_id values must be unique within one run_batch call")
     return result
-
-
-def _legacy_factory(factory: Callable[..., Any] | None) -> Callable[[AgentTask], Any] | None:
-    if factory is None:
-        return None
-
-    def create(task: AgentTask) -> Any:
-        round_index = _metadata_int(task.metadata, "round", default=0)
-        try:
-            parameters = tuple(inspect.signature(factory).parameters.values())
-        except (TypeError, ValueError):
-            parameters = ()
-        if not parameters:
-            return factory()
-        return factory(round_index)
-
-    return create
 
 
 def _init_environment(environment: Any, task: AgentTask, *, seed: int | None) -> Any:
@@ -735,18 +698,6 @@ def _normalize_messages(messages: Any) -> tuple[Mapping[str, Any], ...]:
     return tuple(result)
 
 
-def _usage_of(response: Any) -> TokenUsage:
-    usage = getattr(response, "usage", {}) or {}
-    if not isinstance(usage, Mapping):
-        return TokenUsage()
-    return TokenUsage(
-        prompt_tokens=_non_negative_int(usage.get("prompt_tokens", usage.get("input_tokens", 0))),
-        completion_tokens=_non_negative_int(
-            usage.get("completion_tokens", usage.get("output_tokens", 0))
-        ),
-    )
-
-
 def _termination_reason(transition: Any) -> str:
     reason = transition.termination_reason
     if reason in (None, "", "completed", "model_output"):
@@ -758,10 +709,6 @@ def _metadata_int(metadata: Mapping[str, Any], key: str, *, default: int) -> int
     value = metadata.get(key, default)
     valid = isinstance(value, int) and not isinstance(value, bool) and value >= 0
     return value if valid else default
-
-
-def _non_negative_int(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
 
 
 def _is_cancellation(exc: BaseException) -> bool:

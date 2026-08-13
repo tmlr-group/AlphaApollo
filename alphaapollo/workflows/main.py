@@ -571,12 +571,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             _apply_override(raw, override)
         config = parse_run_config(raw, base_dir=source.parent)
         _validate_composition_config(config)
+        prepared_inputs = _load_prepared_inputs(config)
     except (ConfigError, _InputDataError) as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2
 
     try:
-        run_workflow(config)
+        run_workflow(config, inputs=prepared_inputs)
     except (KeyboardInterrupt, asyncio.CancelledError):
         print("workflow cancelled", file=sys.stderr)
         return 130
@@ -604,7 +605,7 @@ def run_workflow(
     owned: list[object] = []
     primary_error: BaseException | None = None
     try:
-        environment_factory = _environment_factory(config.environment, owned)
+        environment_factory = _environment_factory(config.environment)
         needed_runtime_keys = _needed_runtime_keys(config, verifier_specs)
         runtimes: dict[str, object] = {}
         verifier_formats = _fake_verifier_formats(verifier_specs)
@@ -693,6 +694,12 @@ def _validate_composition_config(
 ) -> dict[str, _AgentVerifierSpec | None]:
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
+    for role in config.workflow.roles:
+        if role.tools:
+            raise ConfigError(
+                f"workflow role {role.id!r}.tools requires the #186 tool-schema registry, "
+                "which is not available in this composition root"
+            )
     for name, resource in config.runtimes.items():
         _validate_runtime_resource(name, resource)
     _validate_environment_resource(config.environment)
@@ -844,7 +851,7 @@ def _validate_backend_options(value: object, *, where: str) -> None:
         return
     options = _closed_options(
         raw.get("options", {}),
-        allowed={"base_url", "api_key", "max_retries", "timeout"},
+        allowed={"base_url", "api_key", "max_retries", "timeout", "return_token_ids"},
         required={"base_url"},
         where=f"{where}.options",
     )
@@ -861,6 +868,15 @@ def _validate_backend_options(value: object, *, where: str) -> None:
         or timeout <= 0
     ):
         raise ConfigError(f"{where}.options.timeout must be finite and positive")
+    return_token_ids = options.get("return_token_ids", False)
+    if not isinstance(return_token_ids, bool):
+        raise ConfigError(f"{where}.options.return_token_ids must be a bool")
+    if return_token_ids and _canonical_openai_backend_type() is None:
+        raise ConfigError(
+            f"{where}.options.return_token_ids=true requires the canonical "
+            "OpenAICompatibleGenerationBackend from #189; the legacy backend cannot "
+            "return token-native generation data"
+        )
 
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
@@ -1067,7 +1083,14 @@ def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> obj
                 api_key=options.get("api_key", "EMPTY"),
                 max_retries=options.get("max_retries", 3),
                 timeout=float(options.get("timeout", 300.0)),
+                return_token_ids=options.get("return_token_ids", False),
             )
+        )
+    if options.get("return_token_ids", False):
+        raise ConfigError(
+            "openai_compatible return_token_ids=true requires the canonical "
+            "OpenAICompatibleGenerationBackend from #189; the legacy backend cannot "
+            "return token-native generation data"
         )
     backend = _LegacyOpenAIBatchAdapter(
         _legacy_openai_backend_type()(
@@ -1113,7 +1136,7 @@ def _legacy_openai_backend_type() -> Any:
     return OpenAICompatibleBackend
 
 
-def _environment_factory(resource: ResourceConfig, owned: list[object]) -> Any:
+def _environment_factory(resource: ResourceConfig) -> Any:
     options = dict(resource.options)
 
     def create(_task: object) -> _OwnedEnvironment:
@@ -1131,7 +1154,6 @@ def _environment_factory(resource: ResourceConfig, owned: list[object]) -> Any:
                 feedback_mode=options.get("feedback_mode", "differentiated"),
             )
         wrapped = _OwnedEnvironment(environment)
-        owned.append(wrapped)
         return wrapped
 
     return create

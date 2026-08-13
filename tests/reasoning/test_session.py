@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.reasoning import ProblemSession, build_store, score_answer
+from alphaapollo.reasoning.session import ProblemSession, build_store, score_answer
 from alphaapollo.schema import (
     CandidateSubmission,
     Domain,

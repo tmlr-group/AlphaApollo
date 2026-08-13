@@ -7,7 +7,7 @@ import pytest
 
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.reasoning import LoopContractError, SingleBranchLoop
+from alphaapollo.reasoning.loop import LoopContractError, SingleBranchLoop
 from alphaapollo.schema import (
     ArtifactRef,
     CandidateSubmission,

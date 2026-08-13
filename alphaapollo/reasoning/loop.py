@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.reasoning.answers import extract_boxed_answer
+from alphaapollo.reasoning.eval.answers import extract_boxed_answer
 from alphaapollo.reasoning.protocols import Solver, Verifier, repair_feedback
 from alphaapollo.schema import (
     ArtifactRef,

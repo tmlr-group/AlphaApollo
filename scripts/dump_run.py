@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.reasoning import ProblemSession, build_store
+from alphaapollo.reasoning.session import ProblemSession, build_store
 from alphaapollo.schema import (
     CandidateSubmission,
     Domain,

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.reasoning.answers import extract_boxed_answer
+from alphaapollo.reasoning.eval.answers import extract_boxed_answer
 from alphaapollo.reasoning.verifier import (
     DeterministicVerifier,
     PersistedDeterministicChecker,

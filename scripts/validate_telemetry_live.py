@@ -20,10 +20,10 @@ from pathlib import Path
 
 from alphaapollo.common.generation import OpenAICompatibleBackend
 from alphaapollo.common.generation.types import GenerationRequest, SamplingOptions
-from alphaapollo.reasoning import (
+from alphaapollo.reasoning.eval.run_dir import RunDirLayout
+from alphaapollo.reasoning.eval.telemetry import (
     GenerationTelemetry,
     InMemoryTelemetrySink,
-    RunDirLayout,
     to_cost_delta,
 )
 

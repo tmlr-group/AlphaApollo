@@ -14,7 +14,7 @@ from alphaapollo.common.generation import (
     GenerationRequest,
     GenerationResponse,
 )
-from alphaapollo.reasoning.answers import extract_boxed_answer
+from alphaapollo.reasoning.eval.answers import extract_boxed_answer
 from alphaapollo.reasoning.solver import GenerationSolver
 from alphaapollo.schema import (
     Domain,

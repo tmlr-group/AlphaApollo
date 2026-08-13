@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from alphaapollo.reasoning import RunDirLayout
+from alphaapollo.reasoning.eval.run_dir import RunDirLayout
 
 
 def test_layout_paths_are_stable(tmp_path: Path) -> None:

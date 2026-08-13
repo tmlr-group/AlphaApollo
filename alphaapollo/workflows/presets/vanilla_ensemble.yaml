@@ -10,7 +10,6 @@ ensemble:
 roles:
   - id: problem_analyst
     target: solver
-    model: default
     tools: []
     system_prompt: >-
       Analyze the public problem carefully. Identify the goal, constraints, and
@@ -18,7 +17,6 @@ roles:
 
   - id: proposer
     target: solver
-    model: default
     tools: []
     system_prompt: >-
       Produce a rigorous candidate solution using only the public problem and
@@ -27,7 +25,6 @@ roles:
   - id: verifier
     target: verifier
     verifier_type: agent
-    model: default
     tools: []
     system_prompt: >-
       Independently check the candidate against the public problem. Return only
@@ -44,7 +41,6 @@ roles:
 
   - id: reviser
     target: solver
-    model: default
     tools: []
     system_prompt: >-
       Revise a candidate solution in response to verifier feedback. Use only the
@@ -52,7 +48,6 @@ roles:
 
   - id: finalizer
     target: solver
-    model: default
     tools: []
     system_prompt: >-
       Return the final self-contained solution to the public problem. Preserve

@@ -22,7 +22,7 @@ from typing import TypeVar
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 
-__all__ = ["majority_vote", "select_result", "synthesize"]
+__all__ = ["majority_vote", "select_result"]
 
 T = TypeVar("T")
 WorkflowOutput = AgentResult | VerificationResult
@@ -65,31 +65,8 @@ def select_result(values: Sequence[WorkflowOutput], *, strategy: str) -> Workflo
     raise ValueError(f"unsupported ensemble strategy {strategy!r}")
 
 
-def synthesize(values: Sequence[WorkflowOutput]) -> str:
-    """Render ordered child results for an explicit synthesis agent step.
-
-    The function only constructs prompt data.  It performs no model call and is
-    therefore not an alternative Workflow engine.
-    """
-
-    if not values:
-        raise ValueError("synthesize requires at least one value")
-    sections = []
-    for index, value in enumerate(values, start=1):
-        sections.append(f"Candidate {index}:\n{_output_text(value)}")
-    return "\n\n".join(sections)
-
-
 def _output_key(value: WorkflowOutput) -> object:
     if isinstance(value, AgentResult):
         return ("agent", value.final_text.strip())
     verdict = getattr(value.verdict, "value", value.verdict)
     return ("verifier", str(verdict).strip().lower())
-
-
-def _output_text(value: WorkflowOutput) -> str:
-    if isinstance(value, AgentResult):
-        return value.final_text
-    verdict = getattr(value.verdict, "value", value.verdict)
-    feedback = f"\nFeedback: {value.feedback}" if value.feedback else ""
-    return f"Verdict: {verdict}{feedback}"

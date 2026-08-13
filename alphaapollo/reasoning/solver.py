@@ -15,7 +15,7 @@ The composition root (an eval harness or workflow) builds one solver per session
 from __future__ import annotations
 
 from alphaapollo.common.generation import GenerationBackend, GenerationRequest, SamplingOptions
-from alphaapollo.reasoning.answers import extract_boxed_answer
+from alphaapollo.reasoning.eval.answers import extract_boxed_answer
 from alphaapollo.schema import CandidateSubmission, ProblemView, Verdict, VerificationReport
 
 __all__ = ["GenerationSolver"]

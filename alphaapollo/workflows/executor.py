@@ -202,8 +202,6 @@ class WorkflowExecutor:
         metadata.update(
             {
                 "role": role.id,
-                "model": role.model,
-                "tools": role.tools,
             }
         )
         template = step.input_template or role.input_template or "{problem}"
@@ -220,6 +218,8 @@ class WorkflowExecutor:
                 model=role.model,
                 tools=role.tools,
             ),
+            model=role.model,
+            tools=role.tools,
             metadata=metadata,
         )
 
@@ -329,7 +329,6 @@ class WorkflowExecutor:
                     ),
                     selected_branch_index=selected_branch,
                     status="completed" if completed else "incomplete",
-                    trajectory_refs=_trajectory_refs(steps),
                 )
             )
         return assembled
@@ -476,18 +475,3 @@ def _condition_matches(condition: str, output: WorkflowStepOutput) -> bool:
     if condition == "not_passed":
         return verdict != "pass"
     return False
-
-
-def _trajectory_refs(steps: Sequence[StepResult]) -> tuple[str, ...]:
-    refs: list[str] = []
-    seen: set[str] = set()
-    for step in steps:
-        result: AgentResult | None
-        if isinstance(step.output, AgentResult):
-            result = step.output
-        else:
-            result = step.output.agent_result
-        if result is not None and result.task_id not in seen:
-            refs.append(result.task_id)
-            seen.add(result.task_id)
-    return tuple(refs)

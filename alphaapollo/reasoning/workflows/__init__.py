@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""VanillaWorkflow: the config-driven two-day vertical slice (issue #154).
+"""Legacy evaluation/interactive Workflow implementation (issue #154).
+
+New applications use :mod:`alphaapollo.workflows`. This package remains only
+for durable eval/report/UI semantics that have not yet migrated.
 
 ``Problem -> Solver -> Verifier -> Revise -> Final Result``, driven by a versioned
 ``WorkflowConfig`` and run in no-tool or Python feedback conditions by config alone.

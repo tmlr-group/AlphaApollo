@@ -20,11 +20,13 @@ as part of this vertical slice.
 ## Runtime contract
 
 `AgentRuntime.run_batch()` is the primary operation. Each active slot owns its
-messages, Environment state, token usage, and result. Every recorded turn keeps
-the exact Generation request, Generation response, and following Environment
-transition. The AlphaApollo runtime batches the active requests, steps one
-homogeneous Environment batch with an active mask, and terminates and closes all
-owned slots on normal completion, truncation, failure, or cancellation.
+messages, Environment state, and result. Every recorded turn keeps the exact
+Generation request, Generation response, and following Environment transition.
+The Generation response is the sole owner of provider usage, native token ids,
+log probabilities, and provenance; Runtime does not copy those facts into a
+second usage record. The AlphaApollo runtime batches the active requests, steps
+one homogeneous Environment batch with an active mask, and terminates and closes
+all owned slots on normal completion, truncation, failure, or cancellation.
 
 The Generation-facing seam follows PR #189: one request maps to one response,
 `generate_batch()` preserves cardinality and identity, and responses do not
@@ -50,6 +52,32 @@ bounded revision loops; ensemble selection is deterministic.
 `AgentRuntime.run_batch()`, and normalizes configured structured output.
 `Lean4Verifier` implements the same `Verifier` result contract without using a
 model runtime.
+
+## Migration and schema boundary
+
+This refactor intentionally removes the old top-level
+`alphaapollo.reasoning.ReasoningWorkflow` protocol and the independent
+`scripts/run_vanilla_workflow.py` / `scripts/run_workflow.py` entrypoints. These
+are breaking removals: internal callers must use `Workflow`,
+`WorkflowExecutor`, or the package entrypoint shown below. Evaluation and
+interactive consumers that still require durable events, resume/reporting, or
+certification remain on the legacy implementation until those semantics can be
+migrated without loss.
+
+The top-level `alphaapollo.reasoning` namespace now exports only the canonical
+singular Runtime and Verification contracts. Legacy solver/session/telemetry and
+certification names are no longer lazy aliases there; retained applications use
+their explicit legacy module paths. This prevents `AgentVerifier`, `Verifier`,
+and Runtime names from silently resolving to the superseded implementation.
+Answer extraction, run-directory layout, and the legacy usage-to-cost reducer
+now live under `alphaapollo.reasoning.eval`, their actual application owner,
+rather than appearing as core Reasoning contracts.
+
+New Runtime, Verification, and Workflow records live only in their semantic
+packages. This change neither adds records to nor depends on the centralized
+`alphaapollo.schema` package. Existing centralized models remain untouched for
+Common consumers and are explicitly left to the #186/#183 schema-owner
+migration.
 
 ## Running the offline example
 

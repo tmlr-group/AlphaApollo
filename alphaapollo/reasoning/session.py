@@ -23,7 +23,7 @@ from pathlib import Path
 
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.reasoning.answers import extract_boxed_answer
+from alphaapollo.reasoning.eval.answers import extract_boxed_answer
 from alphaapollo.reasoning.loop import SingleBranchLoop
 from alphaapollo.reasoning.protocols import Solver, Verifier
 from alphaapollo.schema import Domain, ProblemSpec, SolutionPackage

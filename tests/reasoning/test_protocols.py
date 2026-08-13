@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from alphaapollo.reasoning import Solver, Verifier, repair_feedback
+from alphaapollo.reasoning.protocols import Solver, Verifier, repair_feedback
 from alphaapollo.schema import (
     CandidateSubmission,
     Domain,

@@ -5,7 +5,6 @@ import hashlib
 import pytest
 
 from alphaapollo.reasoning.verification import (
-    Lean4CheckResult,
     Lean4RunResult,
     Lean4Verifier,
     SandboxLean4Runner,
@@ -55,7 +54,7 @@ def test_lean4_runner_results_share_shape_and_preserve_batch_order() -> None:
     ]
     assert [result.verdict for result in results] == ["pass", "fail", "inconclusive"]
     assert all(isinstance(result, VerificationResult) for result in results)
-    assert all(result.agent_result is None and result.trajectory is None for result in results)
+    assert all(result.agent_result is None for result in results)
     assert results[0].details["certified"] is True
     assert results[0].details["false_positive_risk"] == 0.0
     assert results[1].feedback == "type mismatch"
@@ -72,6 +71,26 @@ def test_forbidden_proof_is_a_deterministic_failure_without_execution() -> None:
     assert runner.sources == []
 
 
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        "by native_decide",
+        "by NATIVE_DECIDE",
+        "by exact Lean.ofReduceBool true",
+        "by exact Trusted.Lean.ofReduceNat 0",
+    ],
+)
+def test_kernel_bypass_constructs_are_rejected_without_execution(candidate: str) -> None:
+    runner = ScriptedRunner()
+
+    result = Lean4Verifier(runner).verify(_request("unsafe-reduction", candidate))
+
+    assert result.verdict == "fail"
+    assert "forbidden construct" in result.feedback
+    assert result.details["failure_stage"] == "proof_validation"
+    assert runner.sources == []
+
+
 def test_invalid_trusted_template_is_inconclusive_without_execution() -> None:
     runner = ScriptedRunner()
     request = VerificationRequest("bad-template", "theorem x : True := by trivial", "by decide")
@@ -81,34 +100,6 @@ def test_invalid_trusted_template_is_inconclusive_without_execution() -> None:
     assert result.verdict == "inconclusive"
     assert result.details["failure_stage"] == "source_builder"
     assert runner.sources == []
-
-
-def test_injected_checker_is_deterministic_ordered_and_failure_isolated() -> None:
-    def checker(request: VerificationRequest):  # noqa: ANN202
-        if request.request_id == "error":
-            raise TimeoutError("checker timeout")
-        if request.request_id == "unknown":
-            return Lean4CheckResult(None, "no supported theorem")
-        return {"passed": request.request_id == "pass", "feedback": request.request_id}
-
-    verifier = Lean4Verifier(checker=checker, checker_id="test.lean4")
-    requests = [_request("pass"), _request("fail"), _request("error"), _request("unknown")]
-
-    results = verifier.verify_batch(requests)
-
-    assert [result.request_id for result in results] == [
-        "pass",
-        "fail",
-        "error",
-        "unknown",
-    ]
-    assert [result.verdict for result in results] == [
-        "pass",
-        "fail",
-        "inconclusive",
-        "inconclusive",
-    ]
-    assert results[2].details["error_type"] == "TimeoutError"
 
 
 def test_template_builder_binds_only_the_fenced_proof() -> None:
