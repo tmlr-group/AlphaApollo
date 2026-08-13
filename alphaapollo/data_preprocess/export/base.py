@@ -18,27 +18,33 @@ from typing import Any, ClassVar, Protocol, runtime_checkable
 
 from alphaapollo.data_preprocess.records import PreparedTask
 
-__all__ = ["ExportTarget", "prompt_template_digest", "write_jsonl", "write_parquet"]
+__all__ = [
+    "ExportTarget",
+    "prompt_digest",
+    "render_user_prompt",
+    "write_jsonl",
+    "write_parquet",
+]
 
 
-def prompt_template_digest(
-    system_prompt: str | None, user_template: str, source_prompt: str = ""
-) -> str:
+def render_user_prompt(task: PreparedTask, user_template: str) -> str:
+    """The source's own prompt when it ships one, otherwise the caller's template."""
+
+    return task.public.prompt or user_template.format(statement=task.public.statement)
+
+
+def prompt_digest(system_prompt: str | None, user_prompt: str) -> str:
     """Identify the instruction an export actually rendered.
 
-    The prompt is not dataset content, so it is not in the record. That makes it
-    invisible afterwards unless the export says which one it used. When a source ships
-    its own prompt it overrides the template, so the digest has to cover that too, or
-    two different rendered prompts would share one identifier.
+    The prompt is not dataset content, so it is not in the record, which makes it
+    invisible afterwards unless the export says which one it used. Hashing the rendered
+    text rather than its inputs keeps the digest an identity of the result: a template
+    that a source prompt overrode never took part, so it must not move the value.
     """
 
     from alphaapollo.data_preprocess.identity import canonical_json, sha256_hex
 
-    payload = {
-        "system_prompt": system_prompt or "",
-        "user_template": user_template,
-        "source_prompt": source_prompt,
-    }
+    payload = {"system_prompt": system_prompt or "", "user_prompt": user_prompt}
     return sha256_hex(canonical_json(payload))[:16]
 
 

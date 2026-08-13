@@ -17,7 +17,8 @@ from alphaapollo.data_preprocess.export.aime_alphaapollo import (
 )
 from alphaapollo.data_preprocess.export.base import (
     ExportTarget,
-    prompt_template_digest,
+    prompt_digest,
+    render_user_prompt,
     write_jsonl,
     write_parquet,
 )
@@ -48,7 +49,8 @@ __all__ = [
     "VerlTarget",
     "build_target",
     "list_targets",
-    "prompt_template_digest",
+    "prompt_digest",
+    "render_user_prompt",
     "target_options",
     "to_aime_alphaapollo_rows",
     "to_sft_rows",

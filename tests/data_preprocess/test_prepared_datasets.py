@@ -312,6 +312,22 @@ def test_editing_a_written_file_fails_the_reader_not_just_the_checker(tmp_path: 
         open_dataset("aime2026_30", root=tmp_path).prepared()
 
 
+def test_reading_reruns_the_writers_contract_not_just_the_digest(tmp_path: Path) -> None:
+    """A digest proves a file was not edited afterwards, not that it was ever valid.
+
+    Updating a record and its manifest together defeats integrity checking, so the
+    reader has to re-apply the same semantic validation the writer ran.
+    """
+
+    target = write_dataset("aime2026_30", tmp_path)
+    rows = [json.loads(line) for line in (target / PRIVATE_FILE).read_text("utf-8").splitlines()]
+    rows[0]["answer"] = "1000"  # outside the declared [0, 999] answer space
+    _rewrite_payload(target, PRIVATE_FILE, [canonical_json(row) for row in rows])
+
+    with pytest.raises(ValueError, match="fails validation"):
+        open_dataset("aime2026_30", root=tmp_path).prepared()
+
+
 def test_write_refuses_a_record_validation_rejects(tmp_path: Path) -> None:
     """Writing and reading enforce one contract, so bad data never reaches disk."""
 

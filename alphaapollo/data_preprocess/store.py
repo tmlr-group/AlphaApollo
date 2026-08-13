@@ -23,7 +23,7 @@ Two properties this module has to hold:
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -224,6 +224,17 @@ def _verified_rows(target: Path, filename: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
+def _reject_invalid(tasks: Sequence[PreparedTask], where: Path | None) -> None:
+    """Apply the writer's contract to what was read back."""
+
+    from alphaapollo.data_preprocess.validate import has_errors, validate_tasks
+
+    issues = validate_tasks(tasks)
+    if has_errors(issues):
+        failures = "; ".join(str(i) for i in issues if i.level == "error")
+        raise ValueError(f"{where}: prepared data fails validation: {failures}")
+
+
 def _reject_duplicate_uids(uids: list[str], filename: str, target: Path) -> None:
     """A repeated uid makes the keyed join lossy, so refuse before it silently wins."""
 
@@ -315,8 +326,11 @@ class Dataset:
     def prepared(self) -> tuple[PreparedTask, ...]:
         """Both halves rejoined by ``task_uid``. For scorers and exporters, not prompts.
 
-        Fails closed on any disagreement between the two files. Joining by row position
-        would silently pair a statement with someone else's answer.
+        Fails closed twice. On disagreement between the two files, because joining by
+        row position would silently pair a statement with someone else's answer. And on
+        any record the writer would have refused: a digest proves a file was not edited
+        after the fact, not that its contents were ever valid, so an invalid record
+        written together with a matching manifest would otherwise pass.
         """
 
         public = self.public()
@@ -330,7 +344,10 @@ class Dataset:
                 f"{where}: public and private disagree; "
                 f"{len(missing)} without ground truth, {len(orphaned)} orphaned"
             )
-        return tuple(join_task(task, private[task.identity.task_uid]) for task in public)
+        tasks = tuple(join_task(task, private[task.identity.task_uid]) for task in public)
+        if self.written_dir() is not None:
+            _reject_invalid(tasks, self.written_dir())
+        return tasks
 
     def manifest(self) -> dict[str, Any]:
         """Only a written dataset has one; an in-memory build describes no files."""

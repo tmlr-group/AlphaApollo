@@ -30,9 +30,20 @@ def test_a_source_supplied_prompt_changes_the_recorded_digest() -> None:
         for text in ("PROMPT A", "PROMPT B")
     ]
     rendered = [to_verl_row(v)["prompt"][0]["content"] for v in variants]
-    digests = [to_verl_row(v)["extra_info"]["prompt_template_digest"] for v in variants]
+    digests = [to_verl_row(v)["extra_info"]["prompt_digest"] for v in variants]
     assert rendered[0] != rendered[1]
     assert digests[0] != digests[1]
+
+
+def test_an_unused_template_does_not_move_the_digest() -> None:
+    """A source prompt overrides the template, so the template never took part."""
+
+    task = read_prepared("aime2026_30")[0]
+    carried = task.model_copy(update={"public": task.public.model_copy(update={"prompt": "FIXED"})})
+    first = to_verl_row(carried, user_template="{statement}")
+    second = to_verl_row(carried, user_template="Q: {statement}")
+    assert first["prompt"] == second["prompt"]
+    assert first["extra_info"]["prompt_digest"] == second["extra_info"]["prompt_digest"]
     """A system prompt is an experiment variable, so it must not be baked into data."""
 
     task = read_prepared("aime2026_30")[0]
@@ -42,14 +53,11 @@ def test_a_source_supplied_prompt_changes_the_recorded_digest() -> None:
     assert second["prompt"][0]["content"] == "B"
     # Only the rendered prompt and its provenance digest differ, so re-prompting needs
     # no rebuild while the row still records which instruction produced it.
-    volatile = {"prompt_template_digest"}
+    volatile = {"prompt_digest"}
     assert {k: v for k, v in first["extra_info"].items() if k not in volatile} == {
         k: v for k, v in second["extra_info"].items() if k not in volatile
     }
-    assert (
-        first["extra_info"]["prompt_template_digest"]
-        != (second["extra_info"]["prompt_template_digest"])
-    )
+    assert first["extra_info"]["prompt_digest"] != (second["extra_info"]["prompt_digest"])
     assert first["reward_model"] == second["reward_model"]
 
 
