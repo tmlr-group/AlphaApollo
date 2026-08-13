@@ -145,3 +145,70 @@ def test_stack_to_dataproto_rejects_mixed_reward_presence() -> None:
 
     with pytest.raises(RolloutTensorError, match="must be present in every row or none"):
         stack_to_dataproto(rows, dataproto_class=object)
+
+
+def test_build_rollout_row_rejects_non_integer_and_non_finite_values() -> None:
+    # #189 (X1angyuLu [P2]): the row is float-cast then restored to int64 tensors, so
+    # a fractional token id, non-binary mask, or NaN/Inf logprob would silently
+    # corrupt the batch. Each must be refused before conversion.
+    base = dict(
+        prompt_ids=[1, 2],
+        response_ids=[3],
+        response_mask=[1],
+        prompt_length=3,
+        response_length=2,
+        pad_token_id=0,
+        response_logprobs=[-0.1],
+    )
+    with pytest.raises(RolloutTensorError, match="integer token ids"):
+        build_rollout_row(**{**base, "response_ids": [3.5]})
+    with pytest.raises(RolloutTensorError, match="integer token ids"):
+        build_rollout_row(**{**base, "prompt_ids": [True, 2]})
+    with pytest.raises(RolloutTensorError, match="0 or 1"):
+        build_rollout_row(**{**base, "response_mask": [2]})
+    with pytest.raises(RolloutTensorError, match="finite"):
+        build_rollout_row(**{**base, "response_logprobs": [float("nan")]})
+    with pytest.raises(RolloutTensorError, match="finite"):
+        build_rollout_row(**{**base, "reward_score": float("inf")})
+    with pytest.raises(RolloutTensorError, match="pad_token_id"):
+        build_rollout_row(**{**base, "pad_token_id": 0.5})
+
+
+def test_stack_to_dataproto_preserves_provenance_non_tensor() -> None:
+    # #189 (X1angyuLu [P1]): provenance is retained as a batch-aligned non-tensor so
+    # Learning can verify policy/tokenizer/chat-template match before an update. This
+    # adapter only retains it; it does not enforce the match.
+    pytest.importorskip("torch")
+    from alphaapollo.common.generation import Provenance
+
+    captured: dict[str, object] = {}
+
+    class _FakeDataProto:
+        @classmethod
+        def from_dict(cls, *, tensors, non_tensors, meta_info):
+            captured["non_tensors"] = non_tensors
+            return "DP"
+
+    rows = _two_rows()
+    provenances = [
+        Provenance(policy_model="m", tokenizer_id="t", weights_version="s1"),
+        Provenance(policy_model="m", tokenizer_id="t", weights_version="s2"),
+    ]
+    stack_to_dataproto(rows, provenances=provenances, dataproto_class=_FakeDataProto)
+    provenance = captured["non_tensors"]["provenance"]  # type: ignore[index]
+    assert provenance.dtype == object
+    assert provenance[0]["weights_version"] == "s1"
+    assert provenance[1]["weights_version"] == "s2"
+
+
+def test_stack_to_dataproto_rejects_provenance_length_mismatch() -> None:
+    pytest.importorskip("torch")
+    from alphaapollo.common.generation import Provenance
+
+    rows = _two_rows()
+    with pytest.raises(RolloutTensorError, match="must align with rows"):
+        stack_to_dataproto(
+            rows,
+            provenances=[Provenance(policy_model="m", tokenizer_id="t")],
+            dataproto_class=object,
+        )

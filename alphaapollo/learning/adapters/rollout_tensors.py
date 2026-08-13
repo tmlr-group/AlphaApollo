@@ -48,11 +48,30 @@ single-turn response is all-ones by construction.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from alphaapollo.common.generation import GenerationResponse
+
+
+def _require_int_tokens(values: Sequence[Any], *, name: str) -> None:
+    """Reject non-integer / boolean token ids before any float conversion.
+
+    ``build_rollout_row`` casts token ids to float for a uniform row dtype and the
+    stacker later restores int64 tensors; a fractional or boolean id would be
+    silently truncated there, so it must be refused at the boundary instead.
+    """
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise RolloutTensorError(f"{name} must contain only integer token ids")
+
+
+def _require_finite(value: Any, *, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise RolloutTensorError(f"{name} must be a finite number")
+
 
 # The verl DataProto field names this builder may emit, in a stable order.
 REQUIRED_ROLLOUT_TENSOR_FIELDS = (
@@ -95,6 +114,21 @@ def build_rollout_row(
     prompt_ids = list(prompt_ids)
     response_ids = list(response_ids)
     response_mask = list(response_mask)
+    # Validate values before any float cast: the stacker restores int64 tensors, so
+    # a fractional token id, a non-binary mask, or a NaN/Inf logprob would silently
+    # corrupt the row rather than raise.
+    _require_int_tokens(prompt_ids, name="prompt_ids")
+    _require_int_tokens(response_ids, name="response_ids")
+    if isinstance(pad_token_id, bool) or not isinstance(pad_token_id, int):
+        raise RolloutTensorError("pad_token_id must be an integer token id")
+    for mask_value in response_mask:
+        if isinstance(mask_value, bool) or mask_value not in (0, 1):
+            raise RolloutTensorError("response_mask must contain only 0 or 1")
+    if response_logprobs is not None:
+        for logprob in response_logprobs:
+            _require_finite(logprob, name="response_logprobs")
+    if reward_score is not None:
+        _require_finite(reward_score, name="reward_score")
     if len(response_ids) != len(response_mask):
         raise RolloutTensorError(
             f"response_ids ({len(response_ids)}) and response_mask ({len(response_mask)}) "
@@ -265,6 +299,7 @@ def assemble_trajectory_row(
 def stack_to_dataproto(
     rows: Sequence[dict[str, list[float]]],
     *,
+    provenances: Sequence[Any] | None = None,
     non_tensors: dict[str, Any] | None = None,
     meta_info: dict[str, Any] | None = None,
     dataproto_class: type[Any] | None = None,
@@ -275,6 +310,12 @@ def stack_to_dataproto(
     matching a native verl rollout's dtypes. ``dataproto_class`` can be injected
     for tests; by default verl's ``DataProto`` is imported lazily so importing
     this module never drags in verl.
+
+    ``provenances`` (one per row) is preserved as a batch-aligned ``provenance``
+    non-tensor so Learning can verify the rollout came from the expected policy
+    weights / tokenizer / chat template before an update. This adapter only
+    *retains* provenance; it does not enforce policy match -- that gate lives in
+    the Learning training loop, not in this backend-neutral conversion.
     """
     if not rows:
         raise RolloutTensorError("cannot stack an empty batch of rollout rows")
@@ -321,11 +362,37 @@ def stack_to_dataproto(
             ) from exc
         dataproto_class = DataProto
 
+    combined_non_tensors = dict(non_tensors or {})
+    if provenances is not None:
+        if len(provenances) != len(rows):
+            raise RolloutTensorError(
+                f"provenances ({len(provenances)}) must align with rows ({len(rows)})"
+            )
+        if "provenance" in combined_non_tensors:
+            raise RolloutTensorError("non_tensors already carries a 'provenance' key")
+        import numpy as np  # lazy: numpy rides with the learning runtime, not the import path
+
+        combined_non_tensors["provenance"] = np.array(
+            [_provenance_to_dict(item) for item in provenances], dtype=object
+        )
+
     return dataproto_class.from_dict(
         tensors=tensors,
-        non_tensors=non_tensors or {},
+        non_tensors=combined_non_tensors,
         meta_info=meta_info or {},
     )
+
+
+def _provenance_to_dict(value: Any) -> dict[str, Any]:
+    """Normalize a Provenance (or mapping) into a plain dict for the non-tensor."""
+
+    from dataclasses import asdict, is_dataclass
+
+    if is_dataclass(value) and not isinstance(value, type):
+        return asdict(value)
+    if isinstance(value, Mapping):
+        return dict(value)
+    raise RolloutTensorError("each provenance must be a Provenance dataclass or a mapping")
 
 
 __all__ = [

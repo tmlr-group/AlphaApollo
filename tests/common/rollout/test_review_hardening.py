@@ -250,12 +250,58 @@ def test_verl_finish_reason_and_fingerprint_provenance():
     assert r.provenance.chat_template_fingerprint == fingerprint("tmpl")
 
 
+def test_verl_backend_construction_imports_no_verl_or_ray():
+    # #189 (ShawFeng99 [P1]): Common defines the contract + injected-client adapter
+    # only. Importing and constructing the backend with a fake client must not import
+    # verl, initialize Ray, or start any model resource. Checked in a fresh
+    # interpreter so an unrelated earlier import in this session can't mask it.
+    import subprocess
+    import sys
+
+    script = (
+        "import sys\n"
+        "from alphaapollo.common.generation.backends.verl_llm_server import "
+        "VerlLLMServerGenerationBackend\n"
+        "class _C:\n"
+        "    async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):\n"
+        "        return None\n"
+        "class _T:\n"
+        "    def apply_chat_template(self, c, *, add_generation_prompt, tokenize):\n"
+        "        return [1]\n"
+        "    def decode(self, ids):\n"
+        "        return 't'\n"
+        "VerlLLMServerGenerationBackend(_C(), _T(), model_name='qwen', tokenizer_id='t')\n"
+        "assert 'verl' not in sys.modules, 'verl imported'\n"
+        "assert 'ray' not in sys.modules, 'ray imported'\n"
+        "print('OK')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert "OK" in result.stdout
+
+
+def test_verl_rejects_request_model_mismatch():
+    # request.model is advisory (routing already picked the backend); a non-empty
+    # mismatch is refused rather than silently serving a different model.
+    b = VerlLLMServerGenerationBackend(_VClient(), _Tok(), model_name="qwen", tokenizer_id="t")
+    req = GenerationRequest(
+        request_id="r",
+        model="a-different-model",
+        messages=[{"role": "user", "content": "hi"}],
+        sampling=SamplingOptions(temperature=0.0, max_tokens=4),
+    )
+    with pytest.raises(GenerationError, match="serves model"):
+        b.generate(req)
+
+
 def test_verl_rejects_non_int_tokens():
     class _BadClient:
         async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):
             return _TO(token_ids=[10, 3.9], log_probs=[-0.1, -0.2])
 
-    b = VerlLLMServerGenerationBackend(_BadClient(), _Tok(), model_name="q", tokenizer_id="t")
+    b = VerlLLMServerGenerationBackend(_BadClient(), _Tok(), model_name="qwen", tokenizer_id="t")
     with pytest.raises(GenerationError, match="not an integer"):
         b.generate(_req())
 
@@ -265,7 +311,7 @@ def test_verl_rejects_bool_logprob():
         async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):
             return _TO(token_ids=[10, 11], log_probs=[True, -0.2])
 
-    b = VerlLLMServerGenerationBackend(_BoolLogprob(), _Tok(), model_name="q", tokenizer_id="t")
+    b = VerlLLMServerGenerationBackend(_BoolLogprob(), _Tok(), model_name="qwen", tokenizer_id="t")
     with pytest.raises(GenerationError, match="not a real number"):
         b.generate(_req())
 
@@ -275,7 +321,7 @@ def test_verl_client_exception_propagates():
         async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):
             raise RuntimeError("verl server down")
 
-    b = VerlLLMServerGenerationBackend(_Down(), _Tok(), model_name="q", tokenizer_id="t")
+    b = VerlLLMServerGenerationBackend(_Down(), _Tok(), model_name="qwen", tokenizer_id="t")
     with pytest.raises(RuntimeError, match="verl server down"):
         b.generate(_req())
 
@@ -290,7 +336,7 @@ def test_verl_uses_routing_key_as_transport_id():
             return _TO(token_ids=[10, 11], log_probs=[-0.1, -0.2])
 
     client = _Recording()
-    b = VerlLLMServerGenerationBackend(client, _Tok(), model_name="q", tokenizer_id="t")
+    b = VerlLLMServerGenerationBackend(client, _Tok(), model_name="qwen", tokenizer_id="t")
     req = GenerationRequest(
         request_id="rid",
         model="qwen",
@@ -312,7 +358,7 @@ def test_verl_falls_back_to_request_id_when_no_routing_key():
             return _TO(token_ids=[10, 11], log_probs=[-0.1, -0.2])
 
     client = _Recording()
-    b = VerlLLMServerGenerationBackend(client, _Tok(), model_name="q", tokenizer_id="t")
+    b = VerlLLMServerGenerationBackend(client, _Tok(), model_name="qwen", tokenizer_id="t")
     b.generate(_req("rid7"))
     assert client.seen == ["rid7"]
 
@@ -322,7 +368,7 @@ def test_async_verl_batch_rejects_duplicate_identity():
         async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):
             return _TO(token_ids=[10, 11], log_probs=[-0.1, -0.2])
 
-    b = VerlLLMServerGenerationBackend(_Ok(), _Tok(), model_name="q", tokenizer_id="t")
+    b = VerlLLMServerGenerationBackend(_Ok(), _Tok(), model_name="qwen", tokenizer_id="t")
     reqs = [_req("dup", gid="g", sid=0), _req("dup", gid="g", sid=0)]
     with pytest.raises(GenerationError, match="duplicate"):
         asyncio.run(b.agenerate_batch(reqs))
@@ -340,7 +386,7 @@ def test_async_verl_preflight_rejects_dup_before_calling_generate():
             return _TO(token_ids=[10, 11], log_probs=[-0.1, -0.2])
 
     client = _Counting()
-    b = VerlLLMServerGenerationBackend(client, _Tok(), model_name="q", tokenizer_id="t")
+    b = VerlLLMServerGenerationBackend(client, _Tok(), model_name="qwen", tokenizer_id="t")
     reqs = [_req("dup", gid="g", sid=0), _req("dup", gid="g", sid=0)]
     with pytest.raises(GenerationError, match="duplicate"):
         asyncio.run(b.agenerate_batch(reqs))

@@ -198,6 +198,16 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
                 f"request {request.request_id!r}: VerlLLMServerGenerationBackend does not parse "
                 "tool calls; expose tools through the Environment parser layer"
             )
+        # This backend serves the model it was constructed for; routing selects the
+        # backend before a request reaches it. request.model is advisory, but a
+        # non-empty mismatch is a wiring error we refuse rather than silently serve a
+        # different model than the request names (and misattribute its provenance).
+        if request.model and request.model != self._model_name:
+            raise GenerationError(
+                f"request {request.request_id!r}: this backend serves model "
+                f"{self._model_name!r} but the request names {request.model!r}; leave "
+                "request.model empty or match the served model"
+            )
         prompt_ids = self._encode_prompt(request)
         sampling_params: dict[str, Any] = {
             "temperature": request.sampling.temperature,
@@ -261,52 +271,19 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
         return _int_tuple(ids, request.request_id)
 
 
-async def create_verl_generation_backend(
-    config: Any,
-    tokenizer: PromptTokenizer,
-    *,
-    model_name: str,
-    tokenizer_id: str,
-    weights_version: str = "",
-    tokenizer_fingerprint: str = "",
-    chat_template_fingerprint: str = "",
-    actor: str = "",
-    extra_sampling: Mapping[str, Any] | None = None,
-) -> VerlLLMServerGenerationBackend:
-    """Bring up verl's official LLM server and wrap its client as a backend.
-
-    Production-wiring convenience so a caller (Workflow / Learning entrypoint) does
-    not import verl itself: the verl import is lazy and lives here. The server /
-    Ray / weight-sync lifecycle is verl's own -- this reuses verl's
-    ``LLMServerManager`` rather than reimplementing it (#185 non-goal) -- so the
-    manager stays alive for the process. For tests, or an externally managed /
-    already-running client, construct :class:`VerlLLMServerGenerationBackend`
-    directly with an injected client (the injected-client seam is unchanged).
-
-    ``config`` is passed through verbatim to ``LLMServerManager.create``; its
-    shape is verl's, not Common's.
-    """
-    from verl.workers.rollout.llm_server import LLMServerManager  # lazy: no verl at import
-
-    manager = await LLMServerManager.create(config)
-    client = manager.get_client()
-    return VerlLLMServerGenerationBackend(
-        client,
-        tokenizer,
-        model_name=model_name,
-        tokenizer_id=tokenizer_id,
-        weights_version=weights_version,
-        tokenizer_fingerprint=tokenizer_fingerprint,
-        chat_template_fingerprint=chat_template_fingerprint,
-        actor=actor,
-        extra_sampling=extra_sampling,
-    )
-
+# Common defines the Generation contract and this injected-client adapter only. It
+# must NOT construct verl's LLMServerManager, Ray resources, rollout replicas, or
+# Trainer objects. In training, Learning owns actor_rollout_wg and the HYBRID
+# LLMServerManager, obtains an LLMServerClient from it, and injects it here; for
+# standalone evaluation a Workflow composition root wires the client. Either way the
+# server / Ray / weight-sync lifecycle lives with its owner, not in Common. See the
+# ownership flow in #189 (ShawFeng99) -- the previous Common-owned launcher was
+# removed because a manager created without ``worker_group`` cannot participate in
+# the actor's weight-synchronization lifecycle.
 
 # The *Like / *Client / *Tokenizer Protocols above are internal typing helpers for
 # the injected-client seam -- they describe the shape this backend reads, not a new
-# public verl abstraction. Only the backend and the factory are the public surface.
+# public verl abstraction. Only the backend is the public surface.
 __all__ = [
     "VerlLLMServerGenerationBackend",
-    "create_verl_generation_backend",
 ]

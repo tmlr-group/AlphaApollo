@@ -19,7 +19,6 @@ from alphaapollo.common.generation.backends.openai_compatible import (
 )
 from alphaapollo.common.generation.backends.verl_llm_server import (
     VerlLLMServerGenerationBackend,
-    create_verl_generation_backend,
 )
 from alphaapollo.common.generation.base import (
     POLICY_SOURCE_LOCAL_ENGINE,
@@ -52,7 +51,6 @@ __all__ = [
     "SamplingOptions",
     "ToolCall",
     "VerlLLMServerGenerationBackend",
-    "create_verl_generation_backend",
     "fingerprint",
     "require_trainable",
     "verify_batch_identity",
