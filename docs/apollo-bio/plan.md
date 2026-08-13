@@ -1,0 +1,301 @@
+# Apollo-Bio 最小实现规划 · v1：LLM ↔ VC 基础闭环
+
+> [!abstract] 本文定位
+> `design.md` 是 8 月 19 日的**终态交付口径**（七个工具、四个模型、双栏 UI、完整证据链）。本版**只做它的第一层**：一个 LLM 与 STATE Virtual Cell 之间的最小闭环，跑**两个任务**——基因扰动与分子扰动。工具框架与多 agent 全部推迟。
+> 命名、领域对象语义、数据与 checkpoint 版本一律以 `design.md` 为准；本文只决定本版写哪几个文件。
+
+- 分支：`apollo-bio`
+- 基线：`origin/main@8c14db7c`（与 `design.md` §5 基线证据一致）
+- 落点：`alphaapollo/workflows/bio/`
+
+## 0. 本版范围
+
+**做：** 一个能反复运行的 `LLM 提议扰动 → STATE 预测 → 打分 → 结果回灌 LLM → 下一轮` 闭环，且该闭环对**两类扰动**都成立：
+
+- **T1 gene perturbation** —— CRISPRi 基因敲低（`design.md` 的现有主线）
+- **T2 molecular perturbation** —— 化合物 + 浓度扰动（新增）
+
+**明确推迟（不是砍掉，是排到 v2）：**
+
+| 推迟项 | 为什么现在不做 |
+| --- | --- |
+| 七个 `ToolSpec` / `ToolBridge` / 白名单分发 | 本版 LLM 只需要产出一个结构化 proposal，不需要工具发现与选择 |
+| Evo 2 / `sequence.get` / GRCh38 FASTA | 序列证据不参与 LLM↔VC 闭环 |
+| scanpy 工具化 | 数据准备本版当成离线一次性脚本，不进闭环 |
+| `cell-eval` CLI | 先用本地打分函数闭环；见 §4.3 |
+| Gemma reviewer / 多 agent | 单 agent 闭环先跑通 |
+| Gradio UI / replay bundle | 闭环没稳定之前做 UI 是浪费 |
+
+## 1. 闭环长什么样
+
+```mermaid
+flowchart LR
+    SEED["dataset 摘要<br/>候选扰动列表"] --> LLM["LLM<br/>提议一个扰动"]
+    LLM --> V["校验<br/>在 checkpoint pert map 内 + 未试过"]
+    V -->|ok| VC["STATE Virtual Cell<br/>predict 表达"]
+    V -->|reject| LLM
+    VC --> S["打分<br/>Pearson Δ / DEG overlap"]
+    S --> SUM["结果摘要"]
+    SUM --> LLM
+    S --> RUN["runs/bio/&lt;run_id&gt;/"]
+```
+
+**一轮 = 一次 `generate` + 一次 STATE 推理 + 一次打分。**
+
+- 输入 LLM 的上下文：dataset 摘要 + 候选空间 + 历史各轮的 `(扰动, 分数)`。
+- LLM 输出固定 JSON（字段随任务而异，见 §2）。
+- 校验不通过（不在 checkpoint 的 perturbation map 里、或已试过）→ 把原因回灌，重来一轮，**不调 STATE**。
+- 终止：`stop: true` 或达到 `--rounds N`。
+
+### 1.1 本版最大的简化：structured output，不是 tool-calling
+
+LLM 在这个闭环里只做一件事——产出一个 proposal。用 `GenerationRequest` 拿到文本再解析 JSON 就够了，直接省掉 `ToolSpec` → `to_openai_tool()` → `normalize()` → `ToolBridge.dispatch` → `DefaultEnvironment` → `AlphaApolloAgentRuntime` 整条链，也绕开了附录 A 记录的 `PUBLIC_TOOL_IDS` 校验坑。
+
+v2 需要「LLM 自己选工具」时再把这条链接回来；那时 `vc.py` 的两个函数原封不动变成工具实现，闭环逻辑不用重写。
+
+## 2. 两个任务
+
+两个任务共用同一份 `loop.py`、`score.py`、`vc.py`。**差异只有一个 `Task` 常量和一个 `if`**——这正是本版要证明的东西：闭环与扰动类型无关。它还顺带覆盖了 `design.md` §6.2 P1 里的 Gene Discovery 与 Drug Discovery 两条。
+
+| | **T1 gene perturbation** | **T2 molecular perturbation** |
+| --- | --- | --- |
+| 数据集 | `arcinstitute/Replogle-Nadig-Preprint`，K562 essential（revision 见 `design.md` §5.3） | `tahoebio/Tahoe-100M` |
+| checkpoint | `arcinstitute/ST-HVG-Replogle` `fewshot/k562`（revision/SHA 见 `design.md` §5.4） | `arcinstitute/ST-Tahoe` ⚠️ 见 §2.3 |
+| 扰动身份 | Ensembl gene ID / gene symbol | `drugname_drugconc`：化合物 + 浓度 + 单位三元组，形如 `[('8-Hydroxyquinoline',0.05,'uM')]` |
+| `pert_col` | 数据检查后写入 manifest，**不猜**（`design.md` §5.4） | `drugname_drugconc` |
+| control | non-targeting sgRNA | `DMSO_TF` |
+| 候选空间 | checkpoint `pert_onehot_map.pt` 里的 gene ∩ 切片中出现的 gene | checkpoint drug map ∩ 切片中出现的 `drugname_drugconc` |
+| 额外需固定 | — | cell line（Tahoe 覆盖 50 个 cancer cell line，必须先冻结一个） |
+| LLM proposal | `{"gene": "...", "reason": "...", "stop": false}` | `{"drug": "...", "conc": 0.05, "unit": "uM", "reason": "...", "stop": false}` |
+
+### 2.1 对代码的影响：一个 dataclass 加一个函数
+
+关键观察：**STATE 只认 `pert_col` 里的一个字符串。** 所以「扰动」在这个闭环里就是一个 `str`，不需要类层次。两个任务的差异只在「怎么从 LLM 的 JSON 拼出这个 str」——那是一个函数里的一个 `if`，不是一套多态。
+
+```python
+@dataclass(frozen=True)
+class Task:
+    name: str            # "gene" | "molecular"
+    adata: Path
+    model_dir: Path
+    pert_col: str
+    control: str
+    candidates: tuple[str, ...]   # 合法 pert 值全集
+
+def to_pert_value(task: Task, proposal: dict) -> str:
+    if task.name == "gene":
+        return proposal["gene"]
+    return f"[('{proposal['drug']}',{proposal['conc']},'{proposal['unit']}')]"
+```
+
+T2 那行必须逐字符复刻 Tahoe 的字面格式——拼错的话 STATE 匹配不到扰动，可能不报错而静默返回 control。`test_task.py` 对它做字符串级断言。
+
+两个 `Task` 实例就是两行常量，和 `to_pert_value` 一起放在 `task.py`。**不建 `TaskSpec` 抽象、不往 dataclass 里塞 callable、不为两个变体造 Protocol。** 两个分支的 `if` 比一套多态短、也更容易看出两个任务到底差在哪。等真有第三、第四个任务再谈抽象。
+
+`loop.py` 只吃 `Task`，不认识 gene 也不认识 drug。CLI 用 `--task gene|molecular` 选。
+
+### 2.2 T2 的数据难点：Tahoe-100M 是 429 GB
+
+`design.md` §6.3 明令「不做 Tahoe-100M 全量下载」，实测规模印证了这一点：parquet 格式、`expression_data` 表约 95.6M 行、全量约 429 GB，官方教程也建议用 streaming 而非下载。
+
+本版做法：**只取一个 plate / 一个 cell line 的切片**（Tahoe 的 plate 编号 1–14），streaming 读取后落成一个小 h5ad，走与 T1 完全相同的 mini-subset 流程。新增 `scripts/prepare_tahoe_subset.py`。切片必须同时包含 `DMSO_TF` 对照与若干药物处理细胞，否则闭环没有 control 也没有 held-out real。
+
+### 2.3 ⚠️ T2 待核实项
+
+`arcinstitute/ST-Tahoe` 的存在与调用形式已确认：
+
+```bash
+state tx infer \
+  --model_dir <ST-Tahoe_PATH> \
+  --pert_col drugname_drugconc \
+  --adata <INPUT>.h5ad \
+  --output <OUTPUT_DIR>
+```
+
+但**文件清单、固定 revision、checkpoint SHA-256、许可证、embed-key 与 obs 字段要求尚未核到**——Hugging Face 页面对匿名抓取返回 401。执行 S2 时必须由下载者当场记录这五项并写进 manifest，格式对齐 `design.md` §5.4 给 `ST-HVG-Replogle` 的那份。**在核实之前，不要把 T2 的任何数字写进对外材料。**
+
+### 2.4 两个任务串行，不并行
+
+两个 checkpoint 不共卡（`design.md` §5.5 已有 GPU 预算警告）。`--task` 一次只跑一个，run 目录也分开。想比较两个任务时比的是**闭环行为**（proposal 合法率、被拒后是否换、几轮收敛），不是两组生物学指标——后者口径不同，不可比。
+
+## 3. 复用哪些 v3 接入点
+
+缩到三个，都在 `origin/main@8c14db7c` 上实际核对过：
+
+| 需求 | 复用对象 | 位置 | 备注 |
+| --- | --- | --- | --- |
+| 调模型 | `GenerationBackend.generate(GenerationRequest) -> GenerationResponse` | `alphaapollo/common/generation/protocol.py:25` | 单方法 Protocol；`OpenAICompatibleBackend` 已导出 |
+| 存预测 | `ArtifactStore.put_file` | `alphaapollo/common/execution/artifact_store.py:103` | content-addressed，不读进内存 |
+| 运行目录 | `RunDirLayout` | `alphaapollo/reasoning/rundir.py:26` | `traj.jsonl / artifacts / summary.json`，与 `design.md` §10 对齐 |
+
+**本版不用：** `AlphaApolloAgentRuntime`、`DefaultEnvironment`、`ToolBridge`、`ToolSpec`、`reasoning/workflows/` 整条 build 链。没有工具就不需要 Environment 循环。
+
+`TrajectoryStore`（`common/trajectory/store.py:40`）建议接上，成本约 5 行；但闭环逻辑不依赖它——`loop.py` 收一个可选 recorder 回调，测试里传 `None`。
+
+## 4. 最小文件集：5 个源文件 + 3 个测试
+
+S0 与 S1 已落地，行数为实际值：
+
+```text
+alphaapollo/workflows/bio/
+├── __init__.py     公开入口                                        20 行
+├── task.py         Task + PRESETS + to_pert_value()                67 行
+├── vc.py           fake_predict() / state_predict() 两个函数        86 行
+├── score.py        Pearson Δ + DEG overlap，一个函数                23 行
+└── loop.py         run_round() 单轮 + run_loop() 批量              114 行
+scripts/
+├── run_bio_loop.py           批量 CLI：--task / --vc / --rounds     84 行
+├── probe_bio_agent.py        分步 CLI：start / context / submit     92 行
+└── prepare_tahoe_subset.py   T2 切片（S2 阶段，未写）
+tests/workflows/bio/
+├── conftest.py     生成微型 h5ad 夹具
+├── test_task.py    to_pert_value() 字符串级断言 + 候选表往返
+├── test_loop.py    闭环、非法提议回灌、去重、终止、run_round 复用
+├── test_score.py   完美/反相关/零方差/top_k 越界
+└── test_vc.py      确定性、产物落盘、state CLI 的 argv 组装
+```
+
+**全模块 2 个 dataclass（`Task`、`Prediction`），0 个 Protocol，0 个 class 继承。** 其余都是函数。源码合计 394 行，测试 33 项。
+
+`run_round(task, proposal, history, predict)` 是单轮的全部逻辑，`run_loop` 只是套一个 for。分步 CLI 复用同一个 `run_round`，历史从 JSON 读回——所以「已试过」是从 history 里 `status == "scored"` 的记录推出来的，没有第二份状态。
+
+### 4.1 代码风格：奥卡姆剃刀
+
+三人共写，这几条是硬约定：
+
+- **两个实现用两个函数，不用 Protocol + 两个类。** `--vc fake|real` 在 CLI 里选一个函数传进 `loop.py`，这就是全部的多态需求。
+- **dataclass 只装数据。** 不放 callable、不放行为、不写 `__post_init__` 类型校验。v3 的 `common/` 里那套 `__post_init__` 逐字段 `isinstance` 检查是公共合同的需要，bio 是应用层，不抄。
+- **只写会真的发生的检查。** 本版只有一条真检查：提议的扰动必须在 `task.candidates` 里。传 map 外的 gene 或 drug，STATE 会崩或静默返回 control，而这正是 LLM 最容易犯的错。其余的类型断言、None 兜底、`try/except` 包一切一律不写——让它崩，栈更好读。
+- **不为「以后可能」留接口。** 第三个任务出现时再抽象；`design.md` 的终态由 v2 接回，不靠 v1 预埋。
+- **pipeline 从上往下读得通。** `loop.py` 的主函数应当是一串顺序调用：`propose → validate → predict → score → record`，不藏在多层调度里。
+
+### 4.2 `vc.py`：两个函数，不是两个类
+
+```python
+def fake_predict(task: Task, pert: str, out_dir: Path) -> Prediction: ...
+def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction: ...
+```
+
+- `fake_predict`：确定性，写一个结构合法但极小的 h5ad，返回可复现的伪分数。闭环、CLI、测试先全跑在它上面，两个任务都能用。
+- `state_predict`：subprocess 调官方 `state tx infer`，`--model_dir` 与 `--pert_col` 从 `Task` 取；记录 argv、exit code、stdout/stderr、checkpoint hash、wall time。
+
+`--vc fake|real` 在 CLI 里挑一个传给 `run_loop`。真 STATE 不可用时闭环依然跑通，这是本版唯一需要的降级路径。
+
+`Prediction` 是第二个也是最后一个 dataclass：预测文件路径 + 分数 + 一个 `meta: dict` 装 argv/hash/耗时。不为 meta 里的每个字段建字段。
+
+### 4.3 领域对象：三个缩到两个
+
+`design.md` §3 的八个领域对象，本版闭环只需要 `Task`（吸收了 `DatasetRef` 的字段）与 `Prediction`。`Perturbation` 就是一个 `str`——见 §2.1。`ReferenceSequence` / `ModelCall` / `Evaluation` / `Evidence` / `Claim` 本版不建，v2 接回时再按 `design.md` 补。
+
+### 4.4 `score.py`：先本地打分，`cell-eval` 排到 v2
+
+`design.md` 要求用 Arc 官方 `cell-eval` 作固定外部评测器且 Apollo 不得修改——那条约束在**对外报数**时必须成立。但本版分数只用于**把结果喂回 LLM 驱动下一轮**，不对外声称是 benchmark 结果，所以先写 ~50 行本地 Pearson Δ + top-DEG overlap。
+
+**代价说清楚：** 本版分数不能写进任何对外材料，也不能标成 `cell-eval` 指标。v2 换 `cell-eval` 时函数签名不变，只换实现。
+
+## 5. 测试口径（硬约束）：sonnet subagent，不起 Qwen/Gemma
+
+> [!important] 这是规则，不是建议
+> **所有闭环测试与 LLM 行为验证都由 Claude subagent（sonnet）驱动**，不为了跑测试去起 vLLM、不为了跑测试去占 GPU。`design.md` §5.5 冻结的 `Qwen3.6-27B` + `Gemma 4 31B IT` 是**现场交付口径**，不是开发工具。
+
+理由：两个 endpoint 要 ~118 GB 权重和双 GPU 调度，每改一次 prompt 或 proposal schema 都要等服务重载——而本周迭代最快的恰恰是 prompt 与 schema；它们还会跟 STATE 抢同一块卡。subagent 迭代是秒级的。
+
+**落实方式：**
+
+- LLM 端做成可注入的：`run_loop(task, propose, predict, ...)`。`propose` 可以是 `OpenAICompatibleBackend`、测试里的固定序列、或 S0 的 `random_proposer`。`loop.py` 里没有任何模型特判。
+- **subagent 通过 `scripts/probe_bio_agent.py` 驱动闭环**，三个子命令 `start / context / submit`：`context` 打印该给 LLM 看的东西，`submit` 吃一个 JSON proposal 跑一轮并回记录。状态全在一个 JSON 文件里，agent 自己什么都不用记。这样 Claude subagent 用它自己的 Bash 就能当 planner，不需要任何 endpoint。
+- **没有任何 pytest 以 Qwen/Gemma endpoint 为前置条件。** 干净机器上不起任何服务，`pytest tests/workflows/bio/` 必须全绿。
+- LLM 行为验证跑在 `--vc fake` 上，两个任务各跑一遍，验四件事：proposal JSON 合法率、是否重复提议、被拒后是换一个还是硬顶、`stop` 时机。**T2 额外验一条**：LLM 是否会自造一个不在候选表里的浓度——这是分子任务特有的失败模式。
+- Qwen/Gemma 只在交付前的一次性验证与彩排时出现。
+
+### 5.1 S1 探针实际挖出了什么
+
+三轮探针：两个任务各 8 轮常规、molecular 6 轮对抗、gene 8 轮盲测（外层 prompt 不告诉它任务和优化方向）。
+
+**两个真 bug：**
+
+1. **`conc: 1` 静默失败，`conc: 5e-2` 静默通过。** `to_pert_value` 直接 f-string 原始 JSON 值：`1` 是 int，渲染成 `[('Erlotinib',1,'uM')]`，与候选里的 `1.0` 字面不等而被拒；`5e-2` 被 json 解析成 float `0.05`，`str()` 恰好匹配而通过。同一类「数字写法不同」，两种相反结局，接口没有任何提示。修法是 `float(proposal["conc"])`。
+2. **三种失败塌成一句话。** 药不存在、剂量不在表、单位写错，全返回 `"not a candidate perturbation for this checkpoint"`。探针明确说：它会把这句读成「Paclitaxel 这个药不可用」而**放弃整个药**，尽管该药还有两个剂量没试过。loop 手里有完整候选表，能诊断而不只是拒绝，于是改成 `"Paclitaxel is listed at 0.1 uM, 1.0 uM, 10.0 uM -- copy one of those exactly"` / `"no drug named 'Aspirin' here; available: ..."`。
+
+**四处 prompt 缺陷：**
+
+| 缺陷 | 谁发现 | 修法 |
+| --- | --- | --- |
+| 从没说哪个方向好——两个 agent 都承认只是因为外层 prompt 告诉了它们 | gene + molecular | 两个指标各一行定义，含范围与 `higher is better` |
+| 两个指标打架时听谁的（盲测 8 轮里出现 3 次） | 盲测 | 加一句 `pearson_delta decides`，并说明它有符号 |
+| 分子候选显示成 `[('X',0.1,'uM')], [('Y',...)]`，「读起来像 repr 出了 bug」，且没说元组三个位置对应哪三个字段 | molecular | 渲染成 `drug=X  conc=0.1  unit=uM`，历史行走同一个 `show()` |
+| 从没说重复会被拒、必须照抄候选、`stop` 是什么效果 | 三个都提 | 各加一行规则 |
+
+**一处夹具问题：** `deg_overlap` 恒为 1.000——夹具 40 个基因 < `top_k=50`，取的是全集。加到 120 个基因后有了区分度（0.38–0.50）。`TOP_K` 提成 `score.py` 的常量，context 说明文字直接引用，不会漂移。
+
+盲测复验通过：agent 只看 context 就说清了任务与优化方向，且是「在提交任何东西之前就确信了」。
+
+**方法论上的一个教训：** 第一轮探针跑到一半时我在改 `loop.py`，agent 撞到过一次 `NameError` 并指出两个阶段跑的不是同一份代码。后续要么等探针结束再改，要么在副本上跑。
+
+## 6. 分步
+
+| 阶段 | 内容 | 完成判据 |
+| --- | --- | --- |
+| **S0** ✅ | `task.py` + `score.py` + `vc.py` + `loop.py` + 批量 CLI + 33 项测试 | 已达成：两个 `--task` 都用 `--vc fake` 跑通；非法提议被拒且回灌；候选耗尽后是重复拒绝而不是崩 |
+| **S1** ✅ | `probe_bio_agent.py` 分步 CLI；sonnet subagent 跑了 8+8 轮常规、6 轮对抗、8 轮盲测 | 已达成，挖出 2 个真 bug 和 4 处 prompt 缺陷，全部已修并钉成测试——见 §5.1 |
+| **S2a** | T1 真数据：Replogle mini subset + checkpoint pert map（`design.md` §5.3 的校验顺序不能省） | STATE 输入兼容性检查通过 |
+| **S2b** | T2 真数据：Tahoe 单 plate 切片 + `ST-Tahoe` 下载，**当场记录 §2.3 的五项** | 切片含 `DMSO_TF` 对照；drug map 与切片取交集非空 |
+| **S3** | `StateVC` 接真 `state tx infer`，两个任务串行各跑一轮 | 产出真 predicted AnnData，checkpoint hash 入记录 |
+| **v2** | 回到 `design.md`：工具层、Evo 2、`cell-eval`、reviewer、UI | — |
+
+S0 与 S1 不依赖任何下载和 GPU，可以立刻开始；S2a/S2b 的下载与之并行。
+
+## 7. 风险
+
+| 风险 | 触发信号 | 止损 |
+| --- | --- | --- |
+| T2 的 `drugname_drugconc` 字面格式拼错 | STATE 匹配不到扰动，或静默返回 control | `test_task.py` 做字符串级断言；S2b 用切片里的真实字面值反查一次 |
+| Tahoe 切片取不到足够的 drug ∩ checkpoint map | S2b 交集为空或过小 | 换 plate / 换 cell line 重取；候选空间下限写进 `prepare_tahoe_subset.py` 的退出条件 |
+| `ST-Tahoe` 的 revision/许可证与预期不符 | S2b 核实 §2.3 时发现 | 立即停 T2 的对外口径，闭环继续跑 `--vc fake` |
+| LLM 反复提议同一扰动，闭环空转 | S1 观察到重复率高 | 历史已试项显式写进 prompt 并在校验层去重（已在 §1 闭环里） |
+| STATE checkpoint 与 mini subset 不兼容 | S2a 兼容性检查失败 | 停止，不补列不重排（`design.md` §5.3） |
+| 本地打分与 `cell-eval` 口径不一致 | v2 换 evaluator 后曲线变形 | 本版分数不对外，只驱动闭环；§4.3 已声明 |
+
+## 8. 第一步
+
+1. `task.py`：`Task` + 两个实例 + `to_pert_value()`。纯数据、零依赖。
+2. `test_task.py`：先把 T2 的字面格式钉死，再写别的。
+3. `score.py` + `vc.py` 的 `fake_predict()`：让两个任务都有东西可跑。
+4. `loop.py` + `scripts/run_bio_loop.py`：两个 `--task` 都用 `--vc fake --rounds 3` 跑通。
+5. `test_loop.py`：闭环、拒绝回灌、去重、终止。
+6. 然后才是 S1 的 sonnet subagent 接入。
+
+---
+
+## 附录 A：v2 接回工具层时的已核对结论
+
+以下都在 `origin/main@8c14db7c` 上读过代码，v2 直接用，不必重查。
+
+**可复用的接入点：**
+
+| 需求 | 对象 | 位置 |
+| --- | --- | --- |
+| 工具描述 | `ToolSpec` + `.to_openai_tool()` | `common/execution/tools/specs.py:40` |
+| 工具分发 | `ToolBridge` 协议（只需 `dispatch`） | `common/environment/default/tool_bridge.py:160` |
+| 白名单/预算/refusal 语义 | `GatewayToolBridge.dispatch` 可照抄 | 同上 `:207` |
+| 工具调用解析 | `normalize()` | `common/execution/tools/ingress.py:25` |
+| 工具事件自动落盘 | `DefaultEnvironment(event_sink=TrajectoryEnvironmentEventSink(store))` | `common/environment/default/environment.py:62`、`events.py:228` |
+| 身份绑定 | `RuntimeEnvironmentAdapter` | `common/environment/runtime_adapter.py:34` |
+| 带工具的 agent 循环 | `AlphaApolloAgentRuntime(..., tools=[...])` | `reasoning/runtimes/alphaapollo_runtime.py:71` |
+| LLM turn 落盘 | `emit_model_turns` / `emit_tool_events` | `reasoning/workflows/runtime_events.py:35,104` |
+| 工具产物 lineage | `ToolCallRecord.artifacts: list[ArtifactRef]` | `schema/models.py` |
+
+**三个坑：**
+
+1. **不要走 `build_workflow` / workflow config 路径。** `reasoning/workflows/config.py:239` 把 tool grant 校验成 `{"python_code", *PUBLIC_TOOL_IDS}`，而 `PUBLIC_TOOL_IDS`（`specs.py:19`）是七个 coding tool，bio tool ID 必被拒。应直接组合 `AlphaApolloAgentRuntime` + `DefaultEnvironment` + `TrajectoryStore`——同一批公开类，不是第二套 runtime，也不要扩大全局 `PUBLIC_TOOL_IDS`。
+2. **不要 import `build.py:666` 的 `_production_env`。** 私有，且写死 `execution_mode="isolated"`（面向 podman 沙箱里的 coding tool）。用公开类重写等价的 ~20 行，`execution_mode` 另取名、不挂 `workspace_provider`：STATE 要 GPU、输入是大 h5ad，进不了 coding sandbox。
+3. **`ToolSpec.source` 默认值是 Pi 的 commit。** bio ToolSpec 必须显式传 `source="apollo-bio"`，否则 provenance 里会声称来自 `earendil-works/pi`。
+
+**分支冲突：** `common/refactor-target-tree-revision` 删掉了 `reasoning/workflows/runtime_events.py`（-144 行）及一批 reasoning 测试，而 `design.md` §4.3 把该文件标为 `[R]` 复用。`apollo-bio` 因此基于 `origin/main`；v2 接回时若仍要用 `runtime_events`，把依赖收在一个文件里。
+
+## 附录 B：T2 外部事实来源
+
+- STATE 训练数据含 Tahoe-100M、Parse-PBMC、Replogle-Nadig，覆盖基因与药物两类扰动 —— [Arc Institute: STATE](https://arcinstitute.org/news/virtual-cell-model-state)
+- `arcinstitute/ST-Tahoe` checkpoint 与 `state tx infer --pert_col drugname_drugconc` 调用形式 —— [ST-Tahoe on Hugging Face](https://huggingface.co/arcinstitute/ST-Tahoe)
+- Tahoe-100M 规模（~95.6M 行 expression_data、约 429 GB、parquet）、`drugname_drugconc` 字面格式、`DMSO_TF` 对照、plate 1–14 —— [Tahoe-100M dataset](https://huggingface.co/datasets/tahoebio/Tahoe-100M)
+- Tahoe-100M 覆盖 50 个 cancer cell line、1,200 个药物扰动 —— [Arc Institute: Tahoe open-sources Tahoe-100M](https://arcinstitute.org/news/arc-vevo)
