@@ -671,13 +671,19 @@ class WorkspaceExporter:
     ) -> pathlib.Path | None:
         """Copy the trajectory jsonl into the run dir; warn (not fail) on error.
 
-        Reads the store's ``trajectory_ref().location`` (the jsonl path). A missing
-        or unreadable log is recorded as a warning so the rest of the bundle still
-        lands — the trajectory is important but its absence must not abort the export.
+        Prefer the store's live ``jsonl_path`` when available. Durable trajectory
+        references may contain a location relative to their owning store, so treating
+        that value as process-cwd-relative can silently omit the log. A missing or
+        unreadable log is recorded as a warning so the rest of the bundle still lands.
         """
         try:
-            ref = trajectory_store.trajectory_ref()
-            src = pathlib.Path(ref.location)
+            location = getattr(trajectory_store, "jsonl_path", None)
+            if location is None:
+                location = trajectory_store.trajectory_ref().location
+            if location is None:
+                warnings.append("trajectory log location is unavailable")
+                return None
+            src = pathlib.Path(location)
             if not src.is_file():
                 warnings.append(f"trajectory log not found at {src}")
                 return None
