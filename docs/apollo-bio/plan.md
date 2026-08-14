@@ -163,6 +163,46 @@ TCP   :443                                 Connection timed out
 
 **换别的数据集这条路仍然走不通**，而且理由和网络无关：约束不是「找一份药物扰动数据」，而是候选必须落在 checkpoint 的 pert map 和 2000-HVG 空间里。sciPlex3、LINCS 换进来一个条件都匹配不上，只剩 `fake` predictor，等于没有 VC。要用它们就得自己训模型，那是 v1 范围外。
 
+### 2.4b T2 跑起来了，以及它推翻了我一个判断
+
+**卡点不是数据不够，是格式。** 上面说「`--vc released` 今天就能跑」只对了一半：数值确实都在，但 release 发的是 `*_de.csv`，而 `mean_expression` 读的是 h5ad。补了 `scripts/prepare_tahoe_released.py`——CSV 每行已经是「该条件的平均表达」，而 `mean_expression` 做的就是按标签取平均，所以**一个条件写成一行伪细胞是精确等价而非近似**。735 个 C32 条件全部落在 checkpoint 的 pert map 里。
+
+于是 molecular 任务第一次在真实数据上跑通，**剂量这一维也第一次真正进了 loop**——而且它被当作反馈用起来了：第 12 轮 `Doxorubicin 1.0 uM` 被拒并告知「只有 0.05/0.5/5.0」，第 16 轮就改提 `5.0 uM` 并命中（rank 19/735）。
+
+#### T2 上 LLM proposer 明显优于运气——这是本项目第一次拿到这个证据
+
+C32 的效应量分布比 T1 宽得多：`2.45 – 53.34`，中位数 `7.71`。sonnet 六轮命中的结果：
+
+| 提案 | effect_real | 排名 | 分位 |
+| --- | --- | --- | --- |
+| Homoharringtonine 5.0 µM | 44.96 | **2 / 735** | 99.7 |
+| Bortezomib 5.0 µM | 29.16 | 7 / 735 | 99.0 |
+| Dinaciclib 5.0 µM | 25.29 | 16 / 735 | 97.8 |
+| Doxorubicin 5.0 µM | 23.86 | 19 / 735 | 97.4 |
+| Bortezomib 0.5 µM | 19.38 | 27 / 735 | 96.3 |
+| Pimitespib 5.0 µM | 14.22 | 80 / 735 | 89.1 |
+
+**六个全部 ≥ 89 分位。**均匀随机抽 6 次全部落在前 11% 的概率约 `1.7e-6`；best-of-6 的期望分位只有 85.7，它拿到 99.7。其中 Dinaciclib 与 Pimitespib 抄自 context 给看的 12 个样本，**但四个自己想的（含第 1 名 Homoharringtonine）全部 ≥ 96 分位**。
+
+**为什么 T2 行而 T1 不行？**因为在 T2 上这个问题真的能靠生物学回答：「哪个药让转录组变化最大」的答案类是教科书级的——蛋白酶体抑制剂、翻译抑制剂、拓扑异构酶毒物，在最高剂量。T1 的「哪个必需基因敲低让 K562 变化最大」则是一个平坦、难预测的地形。**同一个 agent、同一套 context 机制，任务可答性不同，结果就完全不同。**
+
+#### 我判断错了一件事：细胞系并不是关键
+
+我原以为 context 不说细胞系对 T2 是致命的——理由是 C32 是黑色素瘤系、效应量第 1 名 `Encorafenib 0.5 µM = 53.34` 正是 BRAF 抑制剂。做了 A/B（同数据同任务，只差一句话）：
+
+| | 命中 | 最好的一轮 | 排名 |
+| --- | --- | --- | --- |
+| 只字未提 | 6/24 | Homoharringtonine 5.0 | **2 / 735** |
+| 明说 "C32, a BRAF-mutant melanoma line" | 5/19 | Bortezomib 5.0 | 7 / 735 |
+
+**告诉它反而略差。** 而且不是它没接住这条信息——它确实提了 `Vemurafenib 5.0 µM`（BRAF 抑制剂），推理方向完全正确，但那条只排 103/735。真正的第 1 名 Encorafenib 是**另一个** BRAF 抑制剂、而且在**更低的** 0.5 µM。
+
+原因想明白了：**目标函数问的是「转录组整体位移多大」，而不是「哪个药对这个细胞系更有选择性」**。位移最大的一类是泛细胞毒药物（蛋白酶体/翻译/拓扑异构酶抑制剂 + 最高剂量），它们**与谱系无关**。谱系特异性决定的是选择性与疗效窗口，不是位移幅度。所以不知道细胞系的那一臂自发地押了泛细胞毒——那恰好是对的策略。
+
+`--system` 还是保留：说出被扰动的是什么，本来就该是 context 的一部分，它也确实产生了正确的谱系推理；未给时明写「未告知，不要假设某个谱系」而不是默默省略。**但不能声称它提升了成绩——单臂 n=1，这两个数分不开。**
+
+真要让细胞系起作用，得换目标函数：问「哪个药在这个细胞系上比在其他细胞系上更有效」。那需要跨细胞系的对照（release 里有 C32/HOP62/HepG2-C3A/Hs 766T/PANC-1 五个），排到下一步。
+
 ### 2.5 两个任务串行，不并行
 
 两个 checkpoint 不共卡（`design.md` §5.5 已有 GPU 预算警告）。`--task` 一次只跑一个，run 目录也分开。想比较两个任务时比的是**闭环行为**（proposal 合法率、被拒后是否换、几轮收敛），不是两组生物学指标——后者口径不同，不可比。
@@ -440,9 +480,9 @@ S1/S2 的探针都是**我在外面手动驱动** `probe_bio_agent.py` 的 `star
 | **S0** ✅ | `task.py` + `score.py` + `vc.py` + `loop.py` + 批量 CLI + 33 项测试 | 已达成：两个 `--task` 都用 `--vc fake` 跑通；非法提议被拒且回灌；候选耗尽后是重复拒绝而不是崩 |
 | **S1** ✅ | `probe_bio_agent.py` 分步 CLI；sonnet subagent 跑了 8+8 轮常规、6 轮对抗、8 轮盲测 | 已达成，挖出 2 个真 bug 和 4 处 prompt 缺陷，全部已修并钉成测试——见 §5.1 |
 | **S2a** ✅ | T1 真数据 | 已达成，且**零下载**：`/data0/models/STATE/ST-HVG-Replogle/` 本机已有全套（2.5 GB，7/24 某次 pilot 留下）。checkpoint SHA-256 与 `design.md` §5.4 钉的值逐字符相符；`pert_col` 确为 `gene`、control 确为 `non-targeting`（读出来的，不是猜的）；`prepare_bio_data.py` 五道检查全过，切出 1500×2000 / 24 扰动的 mini subset。见 §5.2 |
-| **S2b** ⏳ | T2 真数据：Tahoe 单 plate 切片 + `ST-HVG-Tahoe` 下载 | 2026-08-14 解封：checkpoint 已从 ModelScope 下完（字节数与 HF 记录一致）；plate3 从 Arc 的 GCS 公开桶下载中（13.2 GB，约 3 小时）。另有一条零下载路线，本机那份 released eval 输出今天就能打分。见 §2.4 |
+| **S2b** ◐ | T2 真数据：Tahoe 单 plate 切片 + `ST-HVG-Tahoe` 下载 | checkpoint 已下完（字节数与 HF 记录一致）。**零下载那条路已打通并跑出结果**：`prepare_tahoe_released.py` 把 released eval CSV 转成 h5ad，735 个 C32 条件全在 pert map 里，molecular loop 已实跑（见 §2.4b）。plate3 仍在下（13.2 GB），它是 `--vc real` 的前提 |
 | **S3** ✅ | `state_predict` 接真 `state tx infer` | 已达成（gene 任务）：`--vc real --rounds 3` 跑通，每轮一次独立 CLI 调用、约 9 秒、exit 0、各自产物；自跑推理复现 Arc 发布的预测（pearson 差 0.002–0.02）。装 arc-state 必须锁 `torch==2.7.1` 与 `transformers==4.57.6`，见 `examples/bio/README.md`。molecular 任务待数据 |
-| **S4** ⏳ | LLM 真正开着闭环跑：`--proposer claude` 一条命令跑完一次 run 并留下 `summary.json`；`--mode open` 把选择题换成发现任务 | 代码与测试已就位（见 §2.6、§5.3）；待跑的是 `random` 与 `claude` 在同一 seed 下的头对头 |
+| **S4** ✅ | LLM 真正开着闭环跑：`--proposer claude` 一条命令跑完一次 run 并留下 `summary.json`；`--mode open` 把选择题换成发现任务 | 已达成。T1 上与运气无异（见 §2.6），**T2 上明显优于运气**：六轮全部 ≥89 分位、最好一轮 rank 2/735，随机做到这样的概率约 1.7e-6（见 §2.4b） |
 | **v2** | 回到 `design.md`：工具层、Evo 2、`cell-eval`、reviewer（sonnet subagent，见 §5）、UI | — |
 
 S0 与 S1 不依赖任何下载和 GPU，可以立刻开始；S2a/S2b 的下载与之并行。
