@@ -93,7 +93,7 @@ class LegacyVectorEnvironmentBatch:
         self._last_observations = list(anchors if anchors is not None else text)
         self._batch_size = len(tasks)
         return [
-            SimpleNamespace(observation=str(observation), metadata=_safe_info(info))
+            (str(observation), _safe_info(info))
             for observation, info in zip(text, infos, strict=True)
         ]
 

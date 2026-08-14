@@ -32,7 +32,6 @@ REQUIRED_ROLLOUT_TENSOR_FIELDS = frozenset(
     {
         "prompts",
         "responses",
-        "response_mask",
         "input_ids",
         "attention_mask",
         "position_ids",
