@@ -59,7 +59,7 @@ driven by `scripts/run_bio_loop.py` (batch) or `scripts/probe_bio_agent.py`
 python scripts/run_bio_loop.py --task gene \
   --adata examples/bio/data/k562_real_mini.h5ad \
   --model-dir /path/to/ST-HVG-Replogle/fewshot/k562 \
-  --vc real --proposer claude --rounds 3
+  --vc real --proposer external --rounds 3
 ```
 
 `ui/` is the Workbench: a read-only two-column view of the runs already on disk,

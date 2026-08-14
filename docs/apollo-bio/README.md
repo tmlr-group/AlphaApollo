@@ -16,7 +16,8 @@ propose → validate → predict → score → record
 
 `--vc fake | released | real`：种子替身 / 读 Arc 发布的预测 / 在本机跑 checkpoint。
 `--mode listed | open`：印出候选让它选（VC 保真度基准）/ 不给候选让它想（发现任务）。
-`--proposer random | claude`：种子随机走 / sonnet subagent（无工具、替换 system prompt）。
+`--proposer random | external`：种子随机走 / 外部 agent（走仓库的 `ExternalAgentRuntime`，
+`--agent claude_code|pi|fake`，一律不给工具、替换 system prompt）。
 
 一条命令跑完一次并留下 `summary.json`：
 
@@ -24,7 +25,7 @@ propose → validate → predict → score → record
 python scripts/run_bio_loop.py --task molecular \
   --adata examples/bio/data/tahoe_C32_real_mini.h5ad \
   --model-dir /path/to/ST-HVG-Tahoe/fewshot/state_generalization_X_hvg \
-  --vc real --proposer claude --mode open --rounds 6
+  --vc real --proposer external --mode open --rounds 6
 ```
 
 ---
@@ -36,7 +37,7 @@ python scripts/run_bio_loop.py --task molecular \
 | 闭环本体（提议/校验/预测/打分/记录） | ✅ | 两个任务、三种 predictor、两种提法都实跑 |
 | T1 gene（CRISPRi，Replogle K562） | ✅ | `--vc real` 三轮 exit 0、约 9 秒/轮；自跑推理复现 Arc 发布的预测（pearson 差 0.002–0.02） |
 | T2 molecular（drug × dose，Tahoe C32） | ✅ | `--vc real` 三轮 exit 0、约 10 秒/轮；同一批细胞上与 Arc 发布预测对照相符 |
-| LLM 驱动 | ✅ | `--proposer claude`，proposal 合法率与被拒后的改提行为都在 `summary.json` 里 |
+| LLM 驱动 | ✅ | `--proposer external`，走 main 的 `ExternalAgentRuntime`；proposal 合法率与被拒后的改提行为都在 `summary.json` 里 |
 | 发现任务（不给候选） | ✅ | `--mode open`，越界提议免费重试并计数 |
 | T3 cytokine（细胞因子，Parse B_Intermediate_Memory） | ✅ | 62 个细胞因子 + PBS；`--vc real` 跑通；open 模式 A/B 秩和 p=0.005（说了细胞类型）对 0.85（没说） |
 | Workbench（只读看 run） | ✅ | `run_bio_ui.py`，12 个真实 run 全部渲染；每轮一张 `input → asset → claim` 卡片 |
@@ -64,7 +65,7 @@ alphaapollo/workflows/bio/
   task.py      三个任务的差异全在这里（pert_col、control、字段、候选集）
   vc.py        三个 predictor，都是函数不是类
   score.py     pearson_delta / deg_overlap / effect_pred / effect_real
-  loop.py      一轮的五步 + 两种提法的 context + claude proposer
+  loop.py      一轮的五步 + 两种提法的 context + 外部 agent proposer
   ui/          Workbench：run_view 出纯 dict，components 出 HTML，app 起服务
 scripts/
   run_bio_loop.py         批量跑一次 run
@@ -83,6 +84,14 @@ scripts/
 
 约束：`alphaapollo/workflows/` 不许 import torch / ray / vllm / verl / sglang，
 所以读权重的代码在 `scripts/`（`tests/common/test_import_boundaries.py` 钉住）。
+
+**proposer 走 main 的 `ExternalAgentRuntime`**（#198），不再自己 `subprocess` 调 CLI：
+每个任务一个干净 workspace、`AgentTask.tools=()` 是声明出来的授权、session runner 可注入
+（测试不需要任何 CLI）、回复从 `stream-json` 的 turns 里取而不是从 stdout 里刮。
+**codex 不在可选之列**：它的原生工具删不掉（`docs/reasoning/external-agent-tool-bridge.md`
+的 "Native tools removable" 一栏），而答案就在本机的 `.h5ad` 里——能读文件的 agent 不是在做
+这个任务，是在查答案。所以 `external_proposer` 直接拒绝它，而不是跑完给一组看起来一样、
+含义不同的数。
 
 ---
 

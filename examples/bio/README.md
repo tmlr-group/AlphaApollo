@@ -315,7 +315,7 @@ is resolved against the categories in the release rather than the config's hint.
 ```bash
 python scripts/run_bio_loop.py --task cytokine \
   --adata examples/bio/data/parse_B_Intermediate_Memory_real_mini.h5ad \
-  --model-dir $D --vc released --proposer claude --mode open --rounds 6 \
+  --model-dir $D --vc released --proposer external --mode open --rounds 6 \
   --system "B_Intermediate_Memory, an intermediate memory B cell from human PBMC"
 ```
 
@@ -432,7 +432,8 @@ specific, and the largest response in the C32 slice is a BRAF inhibitor. Left un
 the context says the system is unstated rather than omitting it silently.
 
 To have an LLM drive the loop instead of the seeded baseline, add
-`--proposer claude` (`--proposer-model` defaults to `sonnet`). The subagent runs
+`--proposer external` (`--agent` defaults to `claude_code`, `--proposer-model` to
+`sonnet`). The agent runs
 with no tools and a replaced system prompt, so it works from what it knows rather
 than from the .h5ad files sitting next to it. Nothing else about the run changes,
 and `summary.json` records which proposer was used.
@@ -449,7 +450,7 @@ python scripts/prepare_bio_data.py \
 python scripts/run_bio_loop.py --task gene \
   --adata /tmp/open_data/k562_real_mini.h5ad \
   --model-dir $STATE_MODEL_DIR/fewshot/k562 \
-  --vc released --proposer claude --mode open --rounds 6
+  --vc released --proposer external --mode open --rounds 6
 ```
 
 Only `--vc real` needs a GPU. `--vc fake` and `--vc released` do not, and neither

@@ -11,10 +11,12 @@ import ast
 import itertools
 import json
 import random
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
+from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external import session_factory
+from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 from alphaapollo.workflows.bio.score import TOP_K, score
 from alphaapollo.workflows.bio.task import PRESETS, Task, to_pert_value
 from alphaapollo.workflows.bio.vc import Prediction, mean_expression
@@ -215,36 +217,65 @@ def _first_json_object(text: str) -> dict:
     return json.loads(text[start : end + 1])
 
 
-def claude_proposer(*, model: str = "sonnet", timeout: int = 300) -> Proposer:
-    """Ask a Claude subagent for the next proposal.
+# What each external agent needs so it answers from what it knows rather than
+# from the .h5ad sitting next to it. The answer is on this disk, so an agent that
+# can read files is not doing the task -- it is looking it up, and the run stops
+# measuring biology.
+#
+# Codex is absent deliberately: its native tools cannot be removed
+# (docs/reasoning/external-agent-tool-bridge.md, "Native tools removable"), so
+# there is no way to put it in front of this task honestly. Refusing it is the
+# only correct behaviour; running it and hoping would produce numbers that look
+# like the others and mean something else.
+TOOL_FREE_SESSIONS: dict[str, dict] = {
+    "claude_code": {"tools": ()},
+    "pi": {"tool_mode": "no_builtin", "tools": ()},
+    "fake": {},
+}
 
-    It gets no tools on purpose. The answer is sitting in the .h5ad files on this
-    disk, so an agent that can read them is not doing the task -- it has to work
-    from what it knows about the biology, which is the thing being measured. The
-    default system prompt is replaced for the same reason.
+
+def external_proposer(
+    *, agent: str = "claude_code", model: str = "sonnet", session: dict | None = None
+) -> Proposer:
+    """Ask an external coding agent for the next proposal, through the runtime.
+
+    This is the repository's ``ExternalAgentRuntime`` rather than a private
+    subprocess call, so the loop gets what that contract already guarantees: a
+    fresh workspace per task, ``AgentTask.tools=()`` as the declared grant, an
+    injectable session runner so a test needs no CLI, and the reply parsed out of
+    ``stream-json`` turns instead of scraped from stdout.
+
+    The system prompt is replaced for the same reason the tools are denied.
 
     A reply that is not one JSON object comes back as a proposal missing its
     fields, so the loop rejects and records it like any other bad proposal.
     Proposal legality is one of the things these runs are meant to measure, and
-    crashing would throw that measurement away.
+    crashing would throw that measurement away. A *failing agent* is different
+    and is not caught here: the runtime is fail-fast by contract, and a CLI that
+    will not start is not a measurement of anything.
     """
+    if agent not in TOOL_FREE_SESSIONS:
+        raise ValueError(
+            f"no verified tool-free options for external agent {agent!r}; "
+            f"this loop can use {sorted(TOOL_FREE_SESSIONS)}"
+        )
+    options = {**TOOL_FREE_SESSIONS[agent], **(session or {})}
+    if agent == "claude_code":
+        options.setdefault("model", model)
+    runtime = ExternalAgentRuntime(session_factory(agent, options), agent=agent, model=model)
+    rounds = itertools.count()
 
     def propose(context: str) -> dict:
-        argv = [
-            "claude",
-            "--print",
-            context,
-            "--model",
-            model,
-            "--system-prompt",
-            SYSTEM,
-            "--allowed-tools",
-            "",
-            "--output-format",
-            "json",
-        ]
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
-        reply = json.loads(done.stdout)["result"] if done.returncode == 0 else done.stderr
+        index = next(rounds)
+        task = AgentTask(
+            task_id=f"bio-round-{index}",
+            system=SYSTEM,
+            prompt=context,
+            model=model,
+            tools=(),
+            round_index=index,
+        )
+        reply = runtime.run_batch([task])[0].final_text
         try:
             return _first_json_object(reply)
         except (ValueError, json.JSONDecodeError) as error:

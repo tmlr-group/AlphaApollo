@@ -1,7 +1,7 @@
 """Apollo-Bio: the LLM <-> Virtual Cell loop."""
 
 from alphaapollo.workflows.bio.loop import (
-    claude_proposer,
+    external_proposer,
     random_proposer,
     render_context,
     run_loop,
@@ -20,7 +20,7 @@ __all__ = [
     "PRESETS",
     "Prediction",
     "Task",
-    "claude_proposer",
+    "external_proposer",
     "fake_predict",
     "make_task",
     "random_proposer",

@@ -25,11 +25,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from alphaapollo.workflows.evaluation.run_dir import RunDirLayout  # noqa: E402
 from alphaapollo.workflows.bio import (  # noqa: E402
     MODES,
     PRESETS,
-    claude_proposer,
+    external_proposer,
     fake_predict,
     make_task,
     random_proposer,
@@ -37,6 +36,7 @@ from alphaapollo.workflows.bio import (  # noqa: E402
     run_loop,
     state_predict,
 )
+from alphaapollo.workflows.evaluation.run_dir import RunDirLayout  # noqa: E402
 from scripts.bio_weights import checkpoint_perturbations  # noqa: E402
 
 PREDICTORS = {"fake": fake_predict, "released": released_predict, "real": state_predict}
@@ -48,7 +48,13 @@ def main() -> None:
     parser.add_argument("--adata", type=Path, required=True)
     parser.add_argument("--model-dir", type=Path, default=Path("."))
     parser.add_argument("--vc", choices=tuple(PREDICTORS), default="fake")
-    parser.add_argument("--proposer", choices=("random", "claude"), default="random")
+    parser.add_argument("--proposer", choices=("random", "external"), default="random")
+    parser.add_argument(
+        "--agent",
+        default="claude_code",
+        help="external agent to drive; codex is not offered because its native "
+        "tools cannot be denied, and this task is void if the agent can read the data",
+    )
     parser.add_argument("--proposer-model", default="sonnet")
     parser.add_argument("--mode", choices=MODES, default="listed")
     parser.add_argument(
@@ -75,8 +81,12 @@ def main() -> None:
     )
     if args.proposer == "random":
         propose = random_proposer(task, seed=args.seed)
+        proposer_name = "random"
     else:
-        propose = claude_proposer(model=args.proposer_model)
+        propose = external_proposer(agent=args.agent, model=args.proposer_model)
+        # Which agent and which model, because "claude" alone stopped being
+        # enough the moment the runtime could drive more than one.
+        proposer_name = f"{args.agent}:{args.proposer_model}"
     history = run_loop(
         task,
         propose,
@@ -89,7 +99,7 @@ def main() -> None:
         "run_id": run_id,
         "task": args.task,
         "vc": args.vc,
-        "proposer": args.proposer if args.proposer == "random" else args.proposer_model,
+        "proposer": proposer_name,
         "mode": args.mode,
         "system": args.system,
         "adata": str(args.adata),
