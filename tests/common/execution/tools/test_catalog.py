@@ -80,7 +80,9 @@ def test_unknown_tool_returns_typed_catalog_error_with_request_identity() -> Non
             "newText is required",
         ),
         ("grep", {"pattern": "x", "ignoreCase": "yes"}, "ignoreCase must be a boolean"),
-        ("find", {"pattern": "x", "limit": "many"}, "limit must be a finite number"),
+        ("find", {"pattern": "x", "limit": "many"}, "limit must be an integer"),
+        ("read", {"path": "x", "offset": 1.5}, "offset must be an integer"),
+        ("grep", {"pattern": "x", "context": -1}, "greater than or equal to 0"),
     ],
 )
 def test_invalid_arguments_return_typed_catalog_errors(

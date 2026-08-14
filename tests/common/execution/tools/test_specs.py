@@ -53,6 +53,18 @@ def test_public_parameter_shapes_preserve_pi_names_and_required_fields() -> None
     assert "ignoreCase" in grep_properties
     assert "ignore_case" not in grep_properties
 
+    for tool_id, field, minimum in (
+        ("read", "offset", 1),
+        ("read", "limit", 1),
+        ("grep", "context", 0),
+        ("grep", "limit", 1),
+        ("find", "limit", 1),
+        ("ls", "limit", 1),
+    ):
+        field_schema = _parameters(tool_id)["properties"][field]
+        assert field_schema["type"] == "integer"
+        assert field_schema["minimum"] == minimum
+
 
 def test_edit_schema_uses_pi_multi_hunk_shape_with_explicit_nonempty_adaptation() -> None:
     edit = get_tool_spec("edit")
