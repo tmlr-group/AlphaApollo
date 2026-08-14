@@ -22,11 +22,9 @@ runtimes:
           api_key: EMPTY
           timeout: 300
       model: served-model
-      tools: [bash]
       sampling:
         temperature: 0.0
         max_tokens: 131072
-        tool_choice: auto
         provider_options:
           extra_body:
             chat_template_kwargs:
@@ -65,7 +63,7 @@ environment:
     max_tool_calls: 2
     tool_timeout_s: 30
     execution_mode: isolated
-    enable_python_code: false
+    enable_python_code: true
 
 output:
   directory: ../../../runs/aime26_tool

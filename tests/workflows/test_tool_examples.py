@@ -31,8 +31,8 @@ def test_aime26_examples_use_128k_thinking_generation() -> None:
             )
 
 
-def test_native_tool_example_resolves_bash_schema_and_task_grant() -> None:
-    config = _example("aime26_tool.yaml")
+def test_cli_example_resolves_bash_schema_and_task_grant() -> None:
+    config = _example("aime26_cli.yaml")
 
     verifier_specs = workflow_main._validate_composition_config(config)
     schemas = workflow_main._runtime_tool_schemas(config, verifier_specs, "solver")
@@ -50,8 +50,8 @@ def test_native_tool_example_resolves_bash_schema_and_task_grant() -> None:
     environment.close()
 
 
-def test_cli_example_enables_only_python_code_compatibility() -> None:
-    config = _example("aime26_cli.yaml")
+def test_tool_example_enables_only_python_code_compatibility() -> None:
+    config = _example("aime26_tool.yaml")
 
     verifier_specs = workflow_main._validate_composition_config(config)
     schemas = workflow_main._runtime_tool_schemas(config, verifier_specs, "solver")
@@ -81,9 +81,9 @@ def test_aime26_run_configs_differ_only_in_tool_settings_and_output_path() -> No
     }
 
     assert raw_by_name["vanilla"]["environment"]["options"]["enable_python_code"] is False
-    assert raw_by_name["tool"]["runtimes"]["solver"]["options"]["tools"] == ["bash"]
-    assert raw_by_name["tool"]["runtimes"]["solver"]["options"]["sampling"]["tool_choice"] == "auto"
-    assert raw_by_name["cli"]["environment"]["options"]["enable_python_code"] is True
+    assert raw_by_name["tool"]["environment"]["options"]["enable_python_code"] is True
+    assert raw_by_name["cli"]["runtimes"]["solver"]["options"]["tools"] == ["bash"]
+    assert raw_by_name["cli"]["runtimes"]["solver"]["options"]["sampling"]["tool_choice"] == "auto"
 
     normalized = []
     for raw in raw_by_name.values():

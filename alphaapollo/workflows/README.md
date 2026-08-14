@@ -21,21 +21,21 @@ Two real-endpoint variants exercise the canonical tool-capable Environment
 while retaining the same vanilla solver-and-verifier topology and prompts:
 
 ```bash
-# Native OpenAI-compatible bash function call.
+# Text-protocol <python_code> compatibility path.
 bash examples/workflows/run_aime26_tool.sh \
   --set runtimes.solver.options.backend.options.base_url=http://127.0.0.1:8000/v1 \
   --set runtimes.solver.options.model=served-model
 
-# Text-protocol <python_code> compatibility path.
+# Native OpenAI-compatible bash command-line tool.
 bash examples/workflows/run_aime26_cli.sh \
   --set runtimes.solver.options.backend.options.base_url=http://127.0.0.1:8000/v1 \
   --set runtimes.solver.options.model=served-model
 ```
 
-The native-tool endpoint must expose OpenAI-compatible tool calls and use the
-model's matching tool-call parser. The native variant grants `bash` through the
-solver Runtime options; the compatibility variant enables `<python_code>` in
-the Environment. Both retain tool exchanges in the Workflow trajectory.
+The CLI endpoint must expose OpenAI-compatible tool calls and use the model's
+matching tool-call parser. The CLI variant grants `bash` through the solver
+Runtime options; the tool variant enables `<python_code>` in the Environment.
+Both retain tool exchanges in the Workflow trajectory.
 
 The preset in `presets/vanilla_reasoning.yaml` contains no dataset, backend,
 Environment, or persistence settings. The example run recipe supplies those
