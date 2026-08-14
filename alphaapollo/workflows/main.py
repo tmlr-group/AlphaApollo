@@ -661,7 +661,40 @@ def _validate_composition_config(
     # This is a semantic fake-backend ambiguity, so classify it as a config
     # error before run_workflow creates a backend.
     _fake_verifier_formats(resolved)
+    _validate_environment_requirement(config, resolved)
     return resolved
+
+
+def _validate_environment_requirement(
+    config: RunConfig,
+    verifier_specs: Mapping[str, _AgentVerifierSpec | None],
+) -> None:
+    """Reject an Environment that no runtime can use, and a missing required one.
+
+    An external agent owns its own loop, so ``environment.type: none`` is the only
+    honest declaration for a run built entirely from them.  Accepting a configured
+    Environment that nothing consumes would silently ignore operator intent.
+    """
+
+    needed = _needed_runtime_keys(config, verifier_specs)
+    alphaapollo_runtimes = sorted(
+        name for name in needed if config.runtimes[name].type == "alphaapollo"
+    )
+    if config.environment.type == "none":
+        if alphaapollo_runtimes:
+            raise ConfigError(
+                "environment.type 'none' requires every referenced runtime to own its loop; "
+                f"these need an Environment: {alphaapollo_runtimes}"
+            )
+        return
+    external_runtimes = [name for name in needed if config.runtimes[name].type == "external"]
+    # A workflow that references no runtime at all (deterministic verification
+    # only) is not evidence that the Environment is unusable.
+    if external_runtimes and not alphaapollo_runtimes:
+        raise ConfigError(
+            f"environment.type {config.environment.type!r} is configured but every referenced "
+            "runtime is external and owns its own loop; use environment.type 'none'"
+        )
 
 
 def _validate_agent_verifier_role(role: RoleConfig) -> str:
@@ -697,8 +730,13 @@ def _validate_lean4_role(role: RoleConfig) -> None:
 
 def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
     where = f"runtime {name!r}"
+    if resource.type == "external":
+        _validate_external_runtime_resource(resource, where=where)
+        return
     if resource.type != "alphaapollo":
-        raise ConfigError(f"{where}.type must be 'alphaapollo', got {resource.type!r}")
+        raise ConfigError(
+            f"{where}.type must be 'alphaapollo' or 'external', got {resource.type!r}"
+        )
     options = _closed_options(
         resource.options,
         allowed={"backend", "model", "sampling", "max_turns"},
@@ -752,6 +790,51 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
     if not isinstance(provider_options, Mapping):
         raise ConfigError(f"{where}.options.sampling.provider_options must be a mapping")
     _validate_backend_options(options["backend"], where=f"{where}.options.backend")
+
+
+def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str) -> None:
+    """Validate one external agent runtime without importing its session module."""
+
+    options = _closed_options(
+        resource.options,
+        allowed={"agent", "model", "concurrency", "workspace_root", "keep_workspaces", "session"},
+        required={"agent", "model"},
+        where=f"{where}.options",
+    )
+    agent = _non_empty_string(options["agent"], f"{where}.options.agent")
+    if agent not in _external_agents():
+        raise ConfigError(
+            f"{where}.options.agent must be one of {sorted(_external_agents())}, got {agent!r}"
+        )
+    _non_empty_string(options["model"], f"{where}.options.model")
+    _positive_int(options.get("concurrency", 1), f"{where}.options.concurrency")
+    workspace_root = options.get("workspace_root")
+    if workspace_root is not None:
+        _non_empty_string(workspace_root, f"{where}.options.workspace_root")
+    if not isinstance(options.get("keep_workspaces", False), bool):
+        raise ConfigError(f"{where}.options.keep_workspaces must be a bool")
+    session_options = options.get("session", {})
+    if not isinstance(session_options, Mapping):
+        raise ConfigError(f"{where}.options.session must be a mapping")
+    # Session keyword names belong to the selected agent, so bind them here
+    # instead of letting a typo surface as a TypeError at the first subprocess.
+    _probe_external_session(agent, session_options, where=f"{where}.options.session")
+
+
+def _external_agents() -> tuple[str, ...]:
+    from alphaapollo.reasoning.runtime.external import available_agents
+
+    return available_agents()
+
+
+def _probe_external_session(agent: str, options: Mapping[str, Any], *, where: str) -> None:
+    from alphaapollo.reasoning.runtime.external import session_factory
+
+    try:
+        session = session_factory(agent, _thaw_json(options))()
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where} cannot configure the {agent!r} session: {exc}") from exc
+    _shutdown_resources((session,))
 
 
 def _validate_backend_options(value: object, *, where: str) -> None:
@@ -816,7 +899,7 @@ def _validate_backend_options(value: object, *, where: str) -> None:
 
 
 def _validate_environment_resource(resource: ResourceConfig) -> None:
-    if resource.type == "text_only":
+    if resource.type in {"text_only", "none"}:
         _closed_options(
             resource.options,
             allowed=set(),
@@ -826,7 +909,7 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         return
     if resource.type != "default":
         raise ConfigError(
-            f"environment.type must be 'default' or 'text_only', got {resource.type!r}"
+            f"environment.type must be 'default', 'text_only', or 'none', got {resource.type!r}"
         )
     options = _closed_options(
         resource.options,
@@ -976,8 +1059,12 @@ def _build_runtime(
     *,
     environment_factory: Any,
     verifier_formats: Mapping[str, str],
-) -> tuple[object, object]:
+) -> tuple[object, object | None]:
     options = _thaw_json(resource.options)
+    if resource.type == "external":
+        # An external agent owns its loop, so there is no Generation backend and
+        # no Environment factory to hand it.
+        return _build_external_runtime(options), None
     backend = _build_backend(options["backend"], verifier_formats=verifier_formats)
     sampling = dict(options.get("sampling", {}))
     try:
@@ -997,6 +1084,21 @@ def _build_runtime(
         _shutdown_resources((backend,))
         raise
     return runtime, backend
+
+
+def _build_external_runtime(options: Mapping[str, Any]) -> object:
+    from alphaapollo.reasoning.runtime.external import session_factory
+    from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+
+    agent = options["agent"]
+    return ExternalAgentRuntime(
+        session_factory(agent, dict(options.get("session", {}))),
+        agent=agent,
+        model=options["model"],
+        workspace_root=options.get("workspace_root"),
+        keep_workspaces=options.get("keep_workspaces", False),
+        concurrency=options.get("concurrency", 1),
+    )
 
 
 def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> object:
@@ -1032,6 +1134,10 @@ def _environment_factory(resource: ResourceConfig) -> Any:
     options = _thaw_json(resource.options)
 
     def create(_task: object) -> _OwnedEnvironment:
+        if resource.type == "none":
+            raise ConfigError(
+                "environment.type 'none' was selected, but a runtime asked for an Environment"
+            )
         if resource.type == "text_only":
             environment: object = _TextOnlyEnvironment()
         else:

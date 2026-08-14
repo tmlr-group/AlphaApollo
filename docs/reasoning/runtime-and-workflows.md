@@ -51,6 +51,60 @@ an Environment-owned projector directly; each `AgentTask.tools` grant is then
 enforced as a schema subset, and an unknown grant fails before Environment or
 backend work.
 
+## External agent runtimes
+
+`ExternalAgentRuntime` implements the same `AgentRuntime` contract for agents
+that own their own model-to-tool loop (issue #197). `WorkflowExecutor`, the
+presets, and `AgentVerifier` are unchanged; only the composition root learned
+`runtime.type: external` and `environment.type: none`.
+
+Because an external agent never calls a Generation backend and never steps an
+Environment, both halves of a turn are reconstructed rather than driven:
+
+- one turn per assistant output, closed by the tool results that answered it,
+  so parallel tool calls collapse into a single turn instead of inventing
+  generations;
+- the transition is a canonical Common `EnvironmentTransition` whose
+  `metadata["external"]` self-reports that it was synthesized, carrying an
+  `EnvironmentObservation` for the tool results and zero reward;
+- the request messages are a transcript reconstructed from observed events,
+  flagged `provider_options["messages_reconstructed"]`, never presented as the
+  context the external agent actually sent.
+
+Trainability is settled by construction, not convention. External responses
+carry no token ids, no logprobs, and no `Provenance`, so
+`GenerationResponse.is_trainable` is `False`, and every `AgentResult.metadata`
+records `policy_source="external_agent"` with `trainable=False`. A Learning-side
+consumer must reject those records on a PPO/GRPO path rather than silently
+mixing external text into an on-policy batch.
+
+`run_batch()` here is bounded concurrency plus order-preserving return — one
+session per task, no shared forward pass. Failures propagate as they do in the
+AlphaApollo runtime; sessions and workspaces are released on success, failure,
+and cancellation, and a cleanup failure never masks the error that caused it.
+
+The shipped session is Claude Code (`agent: claude_code`), driven through
+`claude -p --output-format stream-json` with the prompt on stdin. `--safe-mode`
+and `--no-session-persistence` are on by default: without them a run silently
+inherits the operator's CLAUDE.md, hooks, plugins, skills, and MCP servers, and
+is no longer reproducible. Unknown event types and content blocks are recorded
+in `unhandled_event_types` instead of being dropped, so a CLI upgrade shows up
+as visible drift rather than a shorter trajectory. Tool bridging (exposing
+AlphaApollo's own `ToolGateway` to the external agent) is not implemented yet;
+`role.tools` therefore remains rejected for external runtimes too.
+
+Two runnable recipes:
+
+```bash
+# Offline: scripted external agent, no CLI, credentials, or network.
+python -m alphaapollo.workflows.main \
+  --config examples/reasoning/configs/external_fake_vanilla.yaml
+
+# Live: the real Claude Code CLI on one problem (four CLI invocations).
+python -m alphaapollo.workflows.main \
+  --config examples/reasoning/configs/external_claude_smoke.yaml
+```
+
 ## Workflow and verification contracts
 
 `WorkflowExecutor` interprets `agent` and `verifier` steps from validated YAML.
