@@ -322,16 +322,15 @@ def verification_pairs(
 ) -> list[tuple[VerificationRequest, VerificationResult]]:
     """Reconstruct exact canonical request identities for witness read-back."""
 
-    latest_candidate = ""
     pairs: list[tuple[VerificationRequest, VerificationResult]] = []
     for step in outcome.steps:
         if isinstance(step.output, AgentResult):
-            latest_candidate = step.output.final_text
             continue
+        result = step.output
         request = VerificationRequest(
-            request_id=step.output.request_id,
+            request_id=result.request_id,
             problem=workflow_input.problem,
-            candidate=latest_candidate,
+            candidate=result.candidate,
             metadata={
                 **dict(workflow_input.metadata),
                 "workflow_input_id": workflow_input.input_id,
@@ -340,8 +339,16 @@ def verification_pairs(
                 "branch_index": step.branch_index,
                 "iteration": step.iteration,
             },
+            candidate_ref=result.candidate_ref,
+            branch_id=f"branch-{step.branch_index}",
+            round_index=step.iteration - 1,
+            sample_id=step.branch_index,
+            routing_key=(
+                f"{workflow_input.input_id}:{outcome.workflow_name}:"
+                f"{step.step_id}:iteration-{step.iteration}"
+            ),
         )
-        pairs.append((request, step.output))
+        pairs.append((request, result))
     return pairs
 
 

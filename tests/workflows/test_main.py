@@ -530,11 +530,14 @@ def test_partial_environment_construction_failure_closes_created_slots(
 def test_shipped_presets_inherit_run_config_runtime_models(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preset_name: str
 ) -> None:
+    declared_answer = "Reasoning complete. Final answer: 42"
     raw = _run_mapping(tmp_path)
     preset = Path(workflow_main.__file__).with_name("presets") / preset_name
     raw["workflow"] = str(preset)
     solver_options = raw["runtimes"]["solver"]["options"]  # type: ignore[index]
     solver_options["model"] = "solver-from-run-config"
+    if preset_name == "vanilla_ensemble.yaml":
+        solver_options["backend"]["options"]["text"] = declared_answer
     raw["runtimes"]["verifier_runtime"] = {  # type: ignore[index]
         "type": "alphaapollo",
         "options": {
@@ -561,7 +564,7 @@ def test_shipped_presets_inherit_run_config_runtime_models(
 
     monkeypatch.setattr(workflow_main._FakeBackend, "generate_batch", capture_models)
 
-    workflow_main.run_workflow(
+    results = workflow_main.run_workflow(
         config,
         inputs=(WorkflowInput("one", "public problem"),),
     )
@@ -574,6 +577,10 @@ def test_shipped_presets_inherit_run_config_runtime_models(
     }
     assert captured
     assert all(model == expected_model_by_prompt[prompt] for prompt, model in captured)
+    if preset_name == "vanilla_ensemble.yaml":
+        assert results[0].selected_branch_index == 0
+        assert isinstance(results[0].output, workflow_main.AgentResult)
+        assert results[0].output.final_text == declared_answer
 
 
 def test_dataset_mapping_exposes_only_public_input_fields(tmp_path: Path) -> None:
