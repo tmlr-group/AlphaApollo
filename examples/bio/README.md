@@ -171,8 +171,25 @@ fewshot/state_generalization_X_hvg/eval_best.ckpt/
 Both carry `target_mean` and `reference_mean`, which are exactly the three vectors
 `score()` needs, and the reference is `[('DMSO_TF', 0.0, 'uM')]` — the literal above.
 Recomputing Arc's own `pearson_delta` with our `score()` gives 0.9523 against their
-0.9534. So `--vc released` does work for T2, through the `*_de.csv` files rather than
-the 69 GB `adata_pred/adata_real` pair.
+0.9534. So the numbers are there — but they are CSV, and the loop reads AnnData:
+
+```bash
+python scripts/prepare_tahoe_released.py \
+  --release /data2/xuan/tmp/st_hvg_tahoe_small/fewshot/state_generalization_X_hvg/eval_best.ckpt \
+  --cell-line C32 \
+  --model-dir /data2/xuan/tahoe_dl/model/fewshot/state_generalization_X_hvg \
+  --out examples/bio/data          # 736 x 2,000; all 735 conditions in the pert map
+```
+
+Each CSV row already carries the condition mean and the control mean, so pivoting to
+one pseudo-cell per condition is exact rather than an approximation: `mean_expression`
+over a single labelled row returns that row. What is lost is gene symbols — the
+release identifies genes by their index in the 2,000-HVG space, which scoring does not
+care about but any join by gene name would.
+
+This is a lookup of Arc's own predictions, not an inference run, so it does not satisfy
+the S3 gate — but it makes the molecular loop runnable today, over 735 drug x dose
+conditions, with no download at all.
 
 **Direct download.** Arc migrated to the public GCS bucket
 `gs://arc-institute-virtual-cell-atlas`, and `storage.googleapis.com` is reachable
@@ -246,6 +263,12 @@ CUDA_VISIBLE_DEVICES=7 WANDB_MODE=disabled python scripts/run_bio_loop.py \
 
 `WANDB_MODE=disabled` because arc-state pulls in wandb, which otherwise tries to
 reach the network on a host that cannot.
+
+Pass `--system "C32, a BRAF-mutant melanoma line"` to say what was perturbed. The
+loop cannot read it off the data — the released Tahoe eval carries the cell line only
+in its filename — and it decides the molecular task: drug response is cell-line
+specific, and the largest response in the C32 slice is a BRAF inhibitor. Left unset,
+the context says the system is unstated rather than omitting it silently.
 
 To have an LLM drive the loop instead of the seeded baseline, add
 `--proposer claude` (`--proposer-model` defaults to `sonnet`). The subagent runs
