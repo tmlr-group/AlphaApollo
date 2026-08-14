@@ -211,6 +211,58 @@ The checkpoint itself is on **ModelScope** as `arcinstitute/ST-HVG-Tahoe`,
 `1,071,782,247` bytes — byte-for-byte the size recorded from Hugging Face — at
 ~2 MB/s.
 
+#### The route that runs the checkpoint: 24 MB out of a 69 GB file
+
+The same `eval_best.ckpt/` directory also holds `adata_real.h5ad` and
+`adata_pred.h5ad`, 69 GB each. We had only ever looked at the CSVs. They are the
+released eval **cells**, already in the 2,000-HVG space the model reads — the same
+files T1 uses from the Replogle release. HDF5 is randomly addressable, so the rows
+are chosen from `obs` first and only those are read, over HTTP ranges:
+
+```bash
+python scripts/prepare_tahoe_eval.py \
+  --model-dir /data2/xuan/tahoe_dl/model/fewshot/state_generalization_X_hvg \
+  --cell-line C32 --out examples/bio/data      # 1,500 x 2,000, 24 conditions + control
+```
+
+Cells of one condition sit in contiguous runs of 256 — the model's `cell_set_len` —
+so each condition is one range request. The whole subset costs about 24 MB and a few
+minutes. `--release` also accepts a local directory if the files are ever downloaded.
+
+**A downloaded plate will not work for this.** Checked against plate3: it carries all
+62,710 genes with an empty `obsm`, and which 2,000 are the HVGs is published nowhere
+(`var_dims.pkl` names all 62,710; the eval CSVs and the eval AnnData both index
+features `0..1999`; the atlas bucket has only obs metadata; the training config points
+inside Arc). `state tx preprocess_train` selects HVGs from whatever adata it is given,
+so re-running it here picks a *different* 2,000 and scores the wrong thing silently.
+`prepare_tahoe_subset.py` therefore refuses rather than guessing.
+
+Then the loop runs the real checkpoint on T2:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+CUDA_VISIBLE_DEVICES=0 WANDB_MODE=disabled python scripts/run_bio_loop.py \
+  --task molecular \
+  --adata examples/bio/data/tahoe_C32_real_mini.h5ad \
+  --model-dir /data2/xuan/tahoe_dl/model/fewshot/state_generalization_X_hvg \
+  --vc real --rounds 3
+```
+
+Measured 2026-08-14 on one A800-80GB: exit 0 every round, ~10 s per `state tx infer`
+(15.8 s cold). Because the subset is written as a `_real_`/`_pred_` pair, the same
+command with `--vc released` reads Arc's own predictions for the *same cells*:
+
+| condition | our inference | Arc's released prediction |
+| --- | --- | --- |
+| Daidzin 0.5 µM | +0.644 / 0.400 | +0.659 / 0.440 |
+| Cysteamine (hydrochloride) 5.0 µM | +0.573 / 0.520 | +0.596 / 0.480 |
+| Raltitrexed 5.0 µM | +0.640 / 0.420 | +0.632 / 0.500 |
+
+(pearson_delta / deg_overlap; STATE samples cells stochastically, as in the T1 table.)
+
+These are the cells Arc evaluated on, not unseen ones. Saying "on unseen cells" needs
+the HVG identity, which is what plate3 is waiting on.
+
 ## Environment
 
 ```bash

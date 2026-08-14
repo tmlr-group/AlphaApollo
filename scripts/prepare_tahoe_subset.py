@@ -1,5 +1,20 @@
 """Cut a T2 mini subset out of one downloaded Tahoe plate.
 
+**Blocked, and it says so rather than working around it.** Checked 2026-08-14
+against the real plate3: the plate carries all 62,710 genes and an empty
+``obsm``, while the checkpoint reads a 2,000-gene HVG space, and *which* 2,000 is
+not published -- not in ``var_dims.pkl`` (it names all 62,710), not in the eval
+CSVs (features are indices 0..1999), not in the atlas bucket, and the training
+config points at a path inside Arc. ``state tx preprocess_train`` selects HVGs
+from whatever adata it is handed, so running it here would pick a different
+2,000 and produce a subset that loads, runs and scores the wrong thing. So
+``hvg_matrix`` below refuses, and ``scripts/prepare_tahoe_eval.py`` is the route
+that works: the released eval AnnData is already in the checkpoint's space.
+
+What this script is still for: cells Arc did not evaluate on, once the HVG
+identity is recovered.
+
+
     # Look before cutting. Prints the structure and exits.
     python scripts/prepare_tahoe_subset.py --plate /data2/xuan/tahoe_dl/plate3.h5ad \
         --model-dir /data2/xuan/tahoe_dl/model/fewshot/state_generalization_X_hvg --inspect

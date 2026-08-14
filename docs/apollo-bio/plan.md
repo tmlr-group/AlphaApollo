@@ -206,6 +206,34 @@ C32 的效应量分布比 T1 宽得多：`2.45 – 53.34`，中位数 `7.71`。s
 
 真要让细胞系起作用，得换目标函数：问「哪个药在这个细胞系上比在其他细胞系上更有效」。那需要跨细胞系的对照（release 里有 C32/HOP62/HepG2-C3A/Hs 766T/PANC-1 五个），排到下一步。
 
+### 2.4c T2 的 `--vc real` 通了，但通的方式跟计划的完全不同
+
+按计划，plate3 下完 → 切片 → 用真 checkpoint 推理。**四件事一件都没按计划走。**
+
+**一、plate3 下完了，但是坏的。** 16 个分段合计比源文件多 350 MB：断点续传从段首而不是当前末尾接，**每段把自己开头的 ~21.9 MB 又抄了一遍**。长度看着像下完了，直接拼就是一个能打开、内容全错位的 h5ad。二分定位每段第一个错字节后确认了「重复头」的结构，丢头重拼，p006 另有一处 4 MB 坏区从源重取。**验证不靠推理**：GCS 在 `x-goog-hash` 里发布了对象 md5，拼装时同步算，`267aedec…6b` 逐字符相符。重下只花了 8 MiB。
+
+**二、`--inspect` 证实了两条、否掉了一条。** control 字面值确实是完整的 `[('DMSO_TF', 0.0, 'uM')]`（不是 config 里的裸名），细胞系列取 `cell_name`（与 checkpoint 的 `cell_type_key` 一致）。但**第三条塌了**：plate 的 `obsm` 是空的，`X` 是 62,710 宽。plate 里根本没有 checkpoint 要吃的 2,000 维 HVG 矩阵。
+
+**三、那 2,000 个基因是哪些，Arc 没公开。** 查了五处都没有：`var_dims.pkl` 的 `gene_names` 是全部 62,710；eval CSV 的 `feature` 只是下标 0–1999；released `adata_real.h5ad` 的 `var` 也是 `'0'..'1999'`；atlas 桶的 `metadata/` 只有 obs；训练 config 指向 Arc 内网的 `/data/tahoe_se/`。而 `state tx preprocess_train` 是 `normalize_total → log1p → highly_variable_genes(n_top_genes)`，**从你给它的 adata 里选**——拿我们的切片跑会选出另一组 2,000，模型照样输出、照样打分，错得没有声音。所以 `prepare_tahoe_subset.py` 现在是**明确拒绝**而不是绕过。
+
+试过反解（用 eval CSV 的 `reference_mean` 对着 plate 的 DMSO 均值匹配，五个细胞系做指纹，再用「HVG 保持基因顺序」的单调约束做对齐）。**放弃了，因为前提过不了自己的算术**：他们的 top 值在我们这边找不到对应量级的基因，对齐出来的隐含常数在特征间差了 e^2.2。记在这里是因为这是条死路，别人不必再走一遍。
+
+**四、真正的出路是 release 里一直就有的两个文件。** `eval_best.ckpt/` 下除了 CSV 还有 `adata_real.h5ad` 与 `adata_pred.h5ad`，各 **69 GB**——我们之前只看了 CSV。它们已经在 2,000-HVG 空间里，正是 T1 那条路（`prepare_bio_data.py` 读的就是 Replogle release 的同名文件）。69 GB 下不动，但 **HDF5 是可随机寻址的**：`h5py` + `fsspec` 走 HTTP range，先读 obs 选行，再只读那些行。1,500 个细胞的子集**只花了 24 MB**。
+
+`scripts/prepare_tahoe_eval.py` 做这件事。写之前的检查里，**有一条抓到的是我自己的 bug**：行号排了序、标签没跟着排，写出去的文件每个细胞都会顶着别人的条件。这正是这类脚本存在的理由。
+
+于是 T2 的 `--vc real` 跑通（1,500 细胞 / 24 条件 + control，每轮一次独立 `state tx infer`，exit 0，约 10 秒，冷启 15.8 秒）。同一批细胞上与 Arc 自己发布的预测对照：
+
+| 条件 | 我们自跑推理 | Arc 发布的预测 |
+| --- | --- | --- |
+| Daidzin 0.5 µM | +0.644 / 0.400 | +0.659 / 0.440 |
+| Cysteamine 5.0 µM | +0.573 / 0.520 | +0.596 / 0.480 |
+| Raltitrexed 5.0 µM | +0.640 / 0.420 | +0.632 / 0.500 |
+
+（pearson_delta / deg_overlap）。差距与 T1 同源：STATE 采样细胞是随机的。
+
+**代价要说清楚**：这些是 Arc 评测用过的细胞，不是没见过的细胞。「在未见细胞上跑」这句话仍然欠着，欠的正是那 2,000 个基因的身份；plate3 已经完好地躺在本地，等的就是它。
+
 ### 2.5 两个任务串行，不并行
 
 两个 checkpoint 不共卡（`design.md` §5.5 已有 GPU 预算警告）。`--task` 一次只跑一个，run 目录也分开。想比较两个任务时比的是**闭环行为**（proposal 合法率、被拒后是否换、几轮收敛），不是两组生物学指标——后者口径不同，不可比。
@@ -502,8 +530,8 @@ S1/S2 的探针都是**我在外面手动驱动** `probe_bio_agent.py` 的 `star
 | **S0** ✅ | `task.py` + `score.py` + `vc.py` + `loop.py` + 批量 CLI + 33 项测试 | 已达成：两个 `--task` 都用 `--vc fake` 跑通；非法提议被拒且回灌；候选耗尽后是重复拒绝而不是崩 |
 | **S1** ✅ | `probe_bio_agent.py` 分步 CLI；sonnet subagent 跑了 8+8 轮常规、6 轮对抗、8 轮盲测 | 已达成，挖出 2 个真 bug 和 4 处 prompt 缺陷，全部已修并钉成测试——见 §5.1 |
 | **S2a** ✅ | T1 真数据 | 已达成，且**零下载**：`/data0/models/STATE/ST-HVG-Replogle/` 本机已有全套（2.5 GB，7/24 某次 pilot 留下）。checkpoint SHA-256 与 `design.md` §5.4 钉的值逐字符相符；`pert_col` 确为 `gene`、control 确为 `non-targeting`（读出来的，不是猜的）；`prepare_bio_data.py` 五道检查全过，切出 1500×2000 / 24 扰动的 mini subset。见 §5.2 |
-| **S2b** ◐ | T2 真数据：Tahoe 单 plate 切片 + `ST-HVG-Tahoe` 下载 | checkpoint 已下完（字节数与 HF 记录一致）。**零下载那条路已打通并跑出结果**：`prepare_tahoe_released.py` 把 released eval CSV 转成 h5ad，735 个 C32 条件全在 pert map 里，molecular loop 已实跑（见 §2.4b）。plate3 仍在下（13.2 GB），它是 `--vc real` 的前提 |
-| **S3** ✅ | `state_predict` 接真 `state tx infer` | 已达成（gene 任务）：`--vc real --rounds 3` 跑通，每轮一次独立 CLI 调用、约 9 秒、exit 0、各自产物；自跑推理复现 Arc 发布的预测（pearson 差 0.002–0.02）。装 arc-state 必须锁 `torch==2.7.1` 与 `transformers==4.57.6`，见 `examples/bio/README.md`。molecular 任务待数据 |
+| **S2b** ✅ | T2 真数据 | 已达成，走的不是计划里那条路：`prepare_tahoe_released.py`（CSV→h5ad，735 个 C32 条件）跑通 `--vc released`；`prepare_tahoe_eval.py` 用 HTTP range 从 69 GB 的 released eval AnnData 里只取 1,500 个细胞（24 MB），跑通 `--vc real`。plate3 已下完并 md5 校验通过，但**它进不了模型**——2,000 维 HVG 的身份没有公开，见 §2.4c |
+| **S3** ✅ | `state_predict` 接真 `state tx infer` | 已达成（gene 任务）：`--vc real --rounds 3` 跑通，每轮一次独立 CLI 调用、约 9 秒、exit 0、各自产物；自跑推理复现 Arc 发布的预测（pearson 差 0.002–0.02）。装 arc-state 必须锁 `torch==2.7.1` 与 `transformers==4.57.6`，见 `examples/bio/README.md`。**molecular 任务同样已达成**（见 §2.4c）：三轮 exit 0、约 10 秒一轮，与 Arc 发布的预测在同一批细胞上对照相符 |
 | **S4** ✅ | LLM 真正开着闭环跑：`--proposer claude` 一条命令跑完一次 run 并留下 `summary.json`；`--mode open` 把选择题换成发现任务 | 已达成。T1 上与运气无异（见 §2.6），**T2 上明显优于运气**：六轮全部 ≥89 分位、最好一轮 rank 2/735，随机做到这样的概率约 1.7e-6（见 §2.4b） |
 | **UI** ✅ | Workbench：`run_bio_ui.py` 起双栏只读界面，读 run 目录 | 已达成。12 个真实 run（T1/T2、三种 `--vc`、两种 `--mode`）全部渲染；9 项测试，含一项跑真 CLI 再读产物、以及 `?run=` 不能读出 `--runs` 之外。取舍与偏离 `design.md` §7 的理由见 §5.4 |
 | **v2** | 回到 `design.md`：工具层、Evo 2、`cell-eval`、reviewer（sonnet subagent，见 §5） | — |
