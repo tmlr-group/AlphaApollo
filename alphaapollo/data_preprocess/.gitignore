@@ -1,3 +1,0 @@
-# Build output. Prepared datasets are derived from the registered sources and are
-# rebuilt in memory when absent, so they are never committed.
-data/

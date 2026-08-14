@@ -139,10 +139,14 @@ class TabularBenchmark:
         version = builder_version(self.spec_payload())
         mapped = self._mapped_fields()
         for order, record in enumerate(self.iter_raw()):
-            record_id = str(record[self.record_id_field])
-            group_id = str(record[self.group_field]) if self.group_field else None
+            record_id = _required_scalar(record, self.record_id_field)
+            statement = _required_scalar(record, self.statement_field)
+            answer = _required_scalar(record, self.answer_field)
+            group_id = _optional_scalar(record, self.group_field)
             source_uri = (
-                str(record[self.source_uri_field]) if self.source_uri_field else self.source_uri
+                _required_scalar(record, self.source_uri_field)
+                if self.source_uri_field
+                else self.source_uri
             )
             yield PreparedTask(
                 identity=TaskIdentity(
@@ -154,16 +158,16 @@ class TabularBenchmark:
                     group_id=group_id,
                 ),
                 public=PublicInput(
-                    statement=str(record[self.statement_field]),
+                    statement=statement,
                     constraints=tuple(self.constraints),
                     domain=self.domain,
-                    prompt=str(record[self.prompt_field]) if self.prompt_field else "",
+                    prompt=_required_scalar(record, self.prompt_field) if self.prompt_field else "",
                 ),
                 private=PrivateGroundTruth(
-                    answer=str(record[self.answer_field]),
+                    answer=answer,
                     answer_type=self.answer_type,
                     reference_solution=(
-                        str(record[self.reference_solution_field])
+                        _required_scalar(record, self.reference_solution_field)
                         if self.reference_solution_field
                         else ""
                     ),
@@ -188,3 +192,21 @@ class TabularBenchmark:
                     builder_version=version,
                 ),
             )
+
+
+def _required_scalar(record: Mapping[str, Any], field_name: str) -> str:
+    """Return one required JSON scalar without turning null into ``"None"``."""
+
+    value = record[field_name]
+    if value is None or isinstance(value, (bool, Mapping, list, tuple)):
+        raise ValueError(f"required field {field_name!r} must be a non-null scalar")
+    text = str(value)
+    if not text.strip():
+        raise ValueError(f"required field {field_name!r} must be a non-empty scalar")
+    return text
+
+
+def _optional_scalar(record: Mapping[str, Any], field_name: str | None) -> str | None:
+    if field_name is None or record[field_name] is None:
+        return None
+    return _required_scalar(record, field_name)

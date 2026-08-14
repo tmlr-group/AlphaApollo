@@ -23,6 +23,7 @@ Two properties this module has to hold:
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
@@ -68,13 +69,17 @@ MANIFEST_SCHEMA = 1
 
 
 def default_root() -> Path:
-    """Where ``build`` writes and the readers look first. Git-ignored build output.
+    """Writable default for prepared build output.
 
-    Anchored to the package root rather than this module, so moving the writer between
-    submodules does not move everyone's data.
+    Installed packages may live in a read-only ``site-packages`` directory, so build
+    output must not be rooted beside this module.  ``ALPHAAPOLLO_DATA_DIR`` provides a
+    stable override for shared or managed environments.
     """
 
-    return Path(__file__).resolve().parent.parent / "data"
+    configured = os.environ.get("ALPHAAPOLLO_DATA_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return (Path.home() / ".alphaapollo" / "data_preprocess").resolve()
 
 
 def _safe_segment(value: str, label: str) -> str:

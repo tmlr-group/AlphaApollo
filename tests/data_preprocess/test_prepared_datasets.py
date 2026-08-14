@@ -37,12 +37,27 @@ from alphaapollo.data_preprocess.persist.store import MANIFEST_FILE, PRIVATE_FIL
 from alphaapollo.data_preprocess.records import PUBLIC_FIELDS, private_task_from_row, public_row
 
 SOURCE_IDS = ("aime2024_30", "aime2025_30", "aime2026_30")
-# Snapshots that predate this package and still carry their own `id`/`url`/`year` columns.
+# Snapshots that still carry their own `id`/`url`/`year` columns.
 LEGACY_SNAPSHOT_SOURCES = {
-    "aime2024_30": "alphaapollo.reasoning.eval.data",
-    "aime2026_30": "alphaapollo.reasoning.eval.data",
+    "aime2024_30": "alphaapollo.data_preprocess.benchmarks.aime.snapshots",
+    "aime2026_30": "alphaapollo.data_preprocess.benchmarks.aime.snapshots",
 }
 ARTIFACT_FILES = (PUBLIC_FILE, PRIVATE_FILE, MANIFEST_FILE)
+
+
+@pytest.mark.parametrize("year", (2024, 2026))
+def test_reasoning_compatibility_snapshot_matches_canonical_copy(year: int) -> None:
+    filename = f"aime{year}_30.jsonl"
+    canonical = (
+        resources.files("alphaapollo.data_preprocess.benchmarks.aime.snapshots")
+        .joinpath(filename)
+        .read_bytes()
+    )
+    compatibility = (
+        resources.files("alphaapollo.reasoning.eval.data").joinpath(filename).read_bytes()
+    )
+
+    assert compatibility == canonical
 
 
 def _make_task(**overrides) -> PreparedTask:
@@ -266,7 +281,6 @@ def test_dataset_dir_fails_loudly_on_an_empty_root(tmp_path: Path) -> None:
         dataset_dir("aime2026_30", root=tmp_path)
     written = write_dataset("aime2026_30", tmp_path)
     assert dataset_dir("aime2026_30", root=tmp_path) == written
-    assert default_root().name == "data"
 
 
 def test_latest_version_is_numeric_not_lexical(tmp_path: Path) -> None:
@@ -497,3 +511,34 @@ def test_source_requires_exactly_one_raw_location(kwargs: dict) -> None:
             answer_space={"kind": "integer"},
             **kwargs,
         )
+
+
+@pytest.mark.parametrize("field", ["id", "problem", "answer"])
+def test_null_required_source_values_fail_closed(field: str, tmp_path: Path) -> None:
+    raw = tmp_path / "null-required.jsonl"
+    record = {"id": "1", "problem": "What is 1 + 1?", "answer": 2}
+    record[field] = None
+    raw.write_text(f"{json.dumps(record)}\n", encoding="utf-8")
+    source = TabularBenchmark(
+        source_id="null_required",
+        raw_path=str(raw),
+        source_uri="local:test",
+        source_revision="test",
+        dataset_license="test-only",
+        answer_space={"kind": "integer", "min": 0, "max": 999},
+    )
+
+    with pytest.raises(ValueError, match=rf"required field {field!r}"):
+        list(source.iter_tasks())
+
+
+def test_default_root_is_writable_user_data_and_can_be_redirected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("ALPHAAPOLLO_DATA_DIR", raising=False)
+    assert default_root() == (Path.home() / ".alphaapollo" / "data_preprocess").resolve()
+
+    configured = tmp_path / "prepared-data"
+    monkeypatch.setenv("ALPHAAPOLLO_DATA_DIR", str(configured))
+
+    assert default_root() == configured.resolve()

@@ -1,6 +1,6 @@
 """The single place an export target is registered.
 
-Mirrors ``sources.registry``: adding an output format is one entry here.
+Mirrors ``benchmarks.registry``: adding an output format is one entry here.
 
 Targets declare their own options as dataclass fields, and ``target_options`` reports
 them, so a caller never has to know that verl needs a prompt while another target needs
@@ -13,10 +13,10 @@ from __future__ import annotations
 from dataclasses import MISSING, dataclass, fields, is_dataclass
 from typing import Any
 
-from alphaapollo.data_preprocess.export.aime_alphaapollo import AimeAlphaApolloTarget
+from alphaapollo.data_preprocess.benchmarks.aime.adapter import AimeAlphaApolloTarget
 from alphaapollo.data_preprocess.export.base import ExportTarget
-from alphaapollo.data_preprocess.export.sft import SftTarget
-from alphaapollo.data_preprocess.export.verl import VerlTarget
+from alphaapollo.data_preprocess.export.learning.rl import VerlTarget
+from alphaapollo.data_preprocess.export.learning.sft import SftTarget
 
 __all__ = ["TARGETS", "TargetOption", "build_target", "list_targets", "target_options"]
 

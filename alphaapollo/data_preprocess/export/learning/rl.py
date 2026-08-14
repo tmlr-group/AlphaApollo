@@ -1,4 +1,4 @@
-"""Export prepared records into the row shape verl's ``create_rl_dataset`` reads.
+"""Export prepared records into the RL row shape verl's reader consumes.
 
 The seven columns match what AlphaApollo v2's ``prepare_rl_training_data.py`` emitted,
 which is what the training side already consumes.
