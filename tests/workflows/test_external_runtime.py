@@ -272,7 +272,10 @@ class TestBridgedToolGrants:
         )
 
         server = session["mcp_servers"]["alphaapollo"]
-        assert server["args"][:2] == ["-m", "alphaapollo.reasoning.runtime.external.tool_bridge"]
+        assert server["args"][:2] == [
+            "-m",
+            "alphaapollo.reasoning.runtime.external.bridge.mcp_server",
+        ]
         assert server["args"][server["args"].index("--tools") + 1] == "bash"
 
     def test_a_role_grant_reaches_the_runtime_that_executes_it(self, tmp_path: Path) -> None:

@@ -41,7 +41,7 @@ __all__ = [
 ]
 
 #: The module a bridged agent spawns; kept here so the wiring names it once.
-BRIDGE_MODULE = "alphaapollo.reasoning.runtime.external.tool_bridge"
+BRIDGE_MODULE = "alphaapollo.reasoning.runtime.external.bridge.mcp_server"
 
 #: The server name an MCP client sees, and the prefix in ``mcp__alphaapollo__*``.
 #: Declared here rather than in the server so composition can name it without

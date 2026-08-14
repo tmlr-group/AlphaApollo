@@ -46,8 +46,8 @@ from typing import Any
 
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import normalize_mcp_servers
 from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
-from alphaapollo.reasoning.runtime.external.mcp_servers import normalize_mcp_servers
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -63,7 +63,7 @@ _TOOL_MODES = ("default", "none", "no_builtin", "allowlist")
 _BRIDGED_TOOL_MODES = ("no_builtin", "allowlist")
 
 #: The bundled extension, loaded with ``-e``; it is packaged data, not source.
-EXTENSION_PATH = Path(__file__).with_name("pi_extension.ts")
+EXTENSION_PATH = Path(__file__).parent.parent / "bridge" / "pi_extension.ts"
 
 #: How the extension learns which servers to speak to. pi has no way to pass
 #: arguments to an extension, so the declaration travels in the environment.

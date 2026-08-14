@@ -18,11 +18,11 @@ agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ 
 
 | # | Step | File |
 |---|---|---|
-| 1 | A run grants tools — `runtime.options.tools` or `role.tools`, exactly as for a native runtime — and the composition root turns the grant into an MCP server declaration. A run that needs a *different* server declares it directly under `session.mcp_servers`. | `workflows/main.py`, `external/mcp_servers.py` |
-| 2 | The session renders it into its CLI's dialect and adds the flags that pin the run to it. | `external/claude_code.py`, `codex.py`, `pi.py` |
-| 3 | The CLI spawns the server: `python -m alphaapollo.reasoning.runtime.external.tool_bridge --tools bash`. For pi the client doing the spawning is ours. | `external/tool_bridge.py`, `pi_extension.ts` |
+| 1 | A run grants tools — `runtime.options.tools` or `role.tools`, exactly as for a native runtime — and the composition root turns the grant into an MCP server declaration. A run that needs a *different* server declares it directly under `session.mcp_servers`. | `workflows/main.py`, `external/bridge/mcp_config.py` |
+| 2 | The session renders it into its CLI's dialect and adds the flags that pin the run to it. | `external/agents/{claude_code,codex,pi}.py` |
+| 3 | The CLI spawns the server: `python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server --tools bash`. For pi the client doing the spawning is ours. | `external/bridge/{mcp_server.py,pi_extension.ts}` |
 | 4 | `tools/list` is answered from the canonical `ToolCatalog`. | `common/execution/tools/registry.py` |
-| 5 | A `tools/call` becomes the same function-call action a model would emit and goes to a `ToolBridge` — the seam `DefaultEnvironment` uses. | `external/tool_bridge.py` |
+| 5 | A `tools/call` becomes the same function-call action a model would emit and goes to a `ToolBridge` — the seam `DefaultEnvironment` uses. | `external/bridge/mcp_server.py` |
 | 6 | `GatewayToolBridge` applies the allowlist and budget; `ToolGateway` re-checks catalog and policy and runs it in podman at `/workspace`. | `common/environment/default/environment.py`, `common/execution/session.py` |
 | 7 | The result becomes the canonical observation payload and returns as an MCP result. | `common/environment/default/projection.py` |
 | 8 | The agent's stream reports the call, which the runtime projects into `AgentTurn` records as for any tool call. | `external_agent_runtime.py` |
@@ -142,7 +142,7 @@ would be describing the same server:
 mcp_servers:
   alphaapollo:
     command: python
-    args: [-m, alphaapollo.reasoning.runtime.external.tool_bridge]
+    args: [-m, alphaapollo.reasoning.runtime.external.bridge.mcp_server]
   some_vendor:
     url: https://mcp.example.com/v1
     headers:
@@ -160,7 +160,7 @@ unclear. It speaks MCP on stdin/stdout, so it looks silent until a client
 connects.
 
 ```bash
-python -m alphaapollo.reasoning.runtime.external.tool_bridge --help
+python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server --help
 ```
 
 `--tools` sets both what is advertised and what is permitted; `--timeout-s`,
@@ -169,7 +169,7 @@ policy fields the native path uses.
 
 ## Tests
 
-`tests/reasoning/runtime/test_external_tool_bridge.py` covers both halves:
+`tests/reasoning/runtime/test_external_bridge.py` covers both halves:
 protocol round trips over the SDK's in-memory transport, catalog and budget
 refusals, call serialization, the real subprocess entrypoint, and the per-agent
 wiring. It runs offline against a fake sandbox backend.
@@ -178,7 +178,7 @@ The live tests are skipped unless their variable is set:
 
 ```bash
 ALPHAAPOLLO_LIVE_BRIDGED_CLAUDE=1 ALPHAAPOLLO_LIVE_BRIDGED_PI=1 \
-  python -m pytest tests/reasoning/runtime/test_external_tool_bridge.py -k live
+  python -m pytest tests/reasoning/runtime/test_external_bridge.py -k live
 ```
 
 `pi_extension.ts` has no unit tests — the repository has no TypeScript test

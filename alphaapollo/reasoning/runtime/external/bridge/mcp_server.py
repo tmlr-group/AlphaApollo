@@ -31,7 +31,7 @@ directory, and that sandbox persists for the process.  See
 ``mcp`` is an optional extra; nothing imports this module eagerly.  Run it
 directly to serve one client on stdio::
 
-    python -m alphaapollo.reasoning.runtime.external.tool_bridge --tools read,bash
+    python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server --tools read,bash
 """
 
 from __future__ import annotations
@@ -53,7 +53,9 @@ from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     get_tool_spec,
 )
-from alphaapollo.reasoning.runtime.external.mcp_servers import BRIDGE_SERVER_NAME as SERVER_NAME
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+    BRIDGE_SERVER_NAME as SERVER_NAME,
+)
 
 __all__ = ["SERVER_NAME", "build_server", "main"]
 
@@ -139,7 +141,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     from alphaapollo.common.execution.session import ToolGateway
 
     parser = argparse.ArgumentParser(
-        prog="python -m alphaapollo.reasoning.runtime.external.tool_bridge",
+        prog="python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server",
         description="Serve AlphaApollo workspace tools to an MCP client over stdio.",
     )
     parser.add_argument(

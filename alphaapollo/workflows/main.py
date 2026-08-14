@@ -859,7 +859,7 @@ def _external_session_options(
     and the bridge wiring is not something a recipe has to spell out.
     """
 
-    from alphaapollo.reasoning.runtime.external.mcp_servers import (
+    from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
         BRIDGE_SERVER_NAME,
         alphaapollo_bridge,
     )

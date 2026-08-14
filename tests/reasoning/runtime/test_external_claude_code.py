@@ -23,7 +23,7 @@ import pytest
 
 from alphaapollo.common.generation.base import SamplingOptions
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.claude_code import (
+from alphaapollo.reasoning.runtime.external.agents.claude_code import (
     ClaudeCodeSession,
     parse_stream_json,
 )

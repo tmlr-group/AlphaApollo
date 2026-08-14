@@ -23,8 +23,8 @@ import pytest
 
 from alphaapollo.common.generation.base import SamplingOptions
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.agents.codex import CodexSession, parse_exec_json
 from alphaapollo.reasoning.runtime.external.cli import CliRun
-from alphaapollo.reasoning.runtime.external.codex import CodexSession, parse_exec_json
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
     project_outcome,

@@ -28,8 +28,8 @@ import pytest
 
 from alphaapollo.common.generation.base import SamplingOptions
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.agents.pi import PiSession, parse_mode_json
 from alphaapollo.reasoning.runtime.external.cli import CliRun
-from alphaapollo.reasoning.runtime.external.pi import PiSession, parse_mode_json
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
     project_outcome,

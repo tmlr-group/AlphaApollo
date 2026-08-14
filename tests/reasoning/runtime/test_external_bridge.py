@@ -29,17 +29,17 @@ from alphaapollo.common.execution import (
 from alphaapollo.common.execution.tools import ToolCallRecord
 from alphaapollo.common.execution.tools.base import get_tool_spec
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.claude_code import ClaudeCodeSession
-from alphaapollo.reasoning.runtime.external.codex import CodexSession
-from alphaapollo.reasoning.runtime.external.mcp_servers import (
+from alphaapollo.reasoning.runtime.external.agents.claude_code import ClaudeCodeSession
+from alphaapollo.reasoning.runtime.external.agents.codex import CodexSession
+from alphaapollo.reasoning.runtime.external.agents.pi import EXTENSION_PATH, SERVERS_ENV, PiSession
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_MODULE,
     alphaapollo_bridge,
     normalize_mcp_servers,
 )
-from alphaapollo.reasoning.runtime.external.pi import EXTENSION_PATH, SERVERS_ENV, PiSession
 
 tool_bridge = pytest.importorskip(
-    "alphaapollo.reasoning.runtime.external.tool_bridge",
+    "alphaapollo.reasoning.runtime.external.bridge.mcp_server",
     reason="the MCP tool bridge needs the optional 'mcp' extra",
 )
 memory = pytest.importorskip("mcp.shared.memory")

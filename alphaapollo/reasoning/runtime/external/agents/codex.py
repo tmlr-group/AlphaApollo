@@ -50,11 +50,11 @@ from typing import Any
 
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
-from alphaapollo.reasoning.runtime.external.mcp_servers import (
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     codex_config_overrides,
     normalize_mcp_servers,
 )
+from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,

@@ -74,7 +74,7 @@ include-package-data = true
 "alphaapollo.workflows.evaluation.data" = ["*.jsonl"]
 "alphaapollo.workflows" = ["presets/*.yaml"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
-"alphaapollo.reasoning.runtime.external" = ["*.ts"]
+"alphaapollo.reasoning.runtime.external.bridge" = ["*.ts"]
 "alphaapollo.learning.on_policy" = [
     "configs/*.yaml",
     "algorithms/*/configs/*.yaml",

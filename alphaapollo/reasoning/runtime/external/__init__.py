@@ -19,14 +19,14 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from alphaapollo.reasoning.runtime.external.claude_code import ClaudeCodeSession
-from alphaapollo.reasoning.runtime.external.codex import CodexSession
-from alphaapollo.reasoning.runtime.external.fake import FakeExternalSession
-from alphaapollo.reasoning.runtime.external.mcp_servers import (
+from alphaapollo.reasoning.runtime.external.agents.claude_code import ClaudeCodeSession
+from alphaapollo.reasoning.runtime.external.agents.codex import CodexSession
+from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
+from alphaapollo.reasoning.runtime.external.agents.pi import PiSession
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     alphaapollo_bridge,
     normalize_mcp_servers,
 )
-from alphaapollo.reasoning.runtime.external.pi import PiSession
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentSession
 
 __all__ = [
