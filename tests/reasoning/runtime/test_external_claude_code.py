@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +27,7 @@ from alphaapollo.reasoning.runtime.external.claude_code import (
     ClaudeCodeSession,
     parse_stream_json,
 )
+from alphaapollo.reasoning.runtime.external.cli import CliRun
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
     project_outcome,
@@ -56,12 +56,10 @@ class _Recorder:
         self.argv: list[str] = []
         self.kwargs: dict[str, Any] = {}
 
-    def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
         self.argv = list(argv)
         self.kwargs = dict(kwargs)
-        return subprocess.CompletedProcess(
-            args=argv, returncode=self.returncode, stdout=self.stdout, stderr=self.stderr
-        )
+        return CliRun(self.stdout, self.stderr, self.returncode, timed_out=False)
 
 
 class TestArgv:
@@ -101,12 +99,12 @@ class TestArgv:
         recorder = _Recorder(stdout='{"type":"result","subtype":"success","result":"ok"}')
         ClaudeCodeSession(runner=recorder).run(_task(), workspace=Path("/tmp"))
         assert "print the boot id" not in recorder.argv
-        assert recorder.kwargs["input"] == "print the boot id"
+        assert recorder.kwargs["prompt"] == "print the boot id"
 
     def test_workspace_is_the_working_directory(self, tmp_path: Path) -> None:
         recorder = _Recorder(stdout='{"type":"result","subtype":"success","result":"ok"}')
         ClaudeCodeSession(runner=recorder).run(_task(), workspace=tmp_path)
-        assert recorder.kwargs["cwd"] == str(tmp_path)
+        assert recorder.kwargs["workspace"] == tmp_path
 
 
 class TestConstruction:
@@ -254,9 +252,9 @@ class TestProcessFailures:
     def test_timeout_keeps_the_partial_stream(self, recorded_stream: str) -> None:
         partial = "\n".join(recorded_stream.splitlines()[:5])
 
-        def timing_out(argv: list[str], **kwargs: Any) -> None:
+        def timing_out(argv: list[str], **kwargs: Any) -> CliRun:
             del argv, kwargs
-            raise subprocess.TimeoutExpired(cmd="claude", timeout=1.0, output=partial)
+            return CliRun(partial, "", -1, timed_out=True)
 
         outcome = ClaudeCodeSession(timeout_s=1.0, runner=timing_out).run(
             _task(), workspace=Path("/tmp")
@@ -266,9 +264,9 @@ class TestProcessFailures:
         assert any(event.kind == "tool_call" for event in outcome.events)
 
     def test_timeout_decodes_byte_output(self) -> None:
-        def timing_out(argv: list[str], **kwargs: Any) -> None:
+        def timing_out(argv: list[str], **kwargs: Any) -> CliRun:
             del argv, kwargs
-            raise subprocess.TimeoutExpired(cmd="claude", timeout=1.0, output=b"")
+            return CliRun("", "", -1, timed_out=True)
 
         outcome = ClaudeCodeSession(timeout_s=1.0, runner=timing_out).run(
             _task(), workspace=Path("/tmp")

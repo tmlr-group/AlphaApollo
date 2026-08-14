@@ -23,6 +23,8 @@ fourth agent adds those two things and nothing else.
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -47,7 +49,9 @@ class CliSettings:
     # here, and a stray debug print would put the operator's keys in a log.
     env: Mapping[str, str] | None = field(default=None, repr=False)
     extra_args: Sequence[str] = ()
-    runner: Callable[..., Any] | None = None
+    #: Injected instead of spawning: same signature as :func:`_spawn`, so a test
+    #: describes the outcome it wants rather than faking a CompletedProcess.
+    runner: Callable[..., CliRun] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.cli, str) or not self.cli.strip():
@@ -90,30 +94,54 @@ def run_cli(
     record of what the agent did before it was cut off, so it is preserved.
     """
 
-    runner = settings.runner if settings.runner is not None else subprocess.run
-    try:
-        completed = runner(
-            list(argv),
-            input=prompt,
-            capture_output=True,
-            text=True,
-            timeout=settings.timeout_s,
-            cwd=str(workspace),
-            env=settings.env,
-        )
-    except subprocess.TimeoutExpired as expired:
-        return CliRun(
-            stdout=_decoded(expired.stdout),
-            stderr=_decoded(expired.stderr),
-            returncode=-1,
-            timed_out=True,
-        )
-    return CliRun(
-        stdout=_decoded(getattr(completed, "stdout", "")),
-        stderr=_decoded(getattr(completed, "stderr", "")),
-        returncode=int(getattr(completed, "returncode", 0) or 0),
-        timed_out=False,
+    spawn = settings.runner if settings.runner is not None else _spawn
+    return spawn(
+        list(argv),
+        prompt=prompt,
+        workspace=workspace,
+        timeout_s=settings.timeout_s,
+        env=settings.env,
     )
+
+
+def _spawn(
+    argv: Sequence[str],
+    *,
+    prompt: str,
+    workspace: Path,
+    timeout_s: float,
+    env: Mapping[str, str] | None,
+) -> CliRun:
+    # start_new_session puts the agent and everything it spawns into one process
+    # group, so a timeout takes the whole tree down. Killing only the agent would
+    # orphan the shell commands and MCP servers it was in the middle of running,
+    # which is how a batch evaluation ends up flaky rather than slow.
+    process = subprocess.Popen(
+        list(argv),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=str(workspace),
+        env=None if env is None else dict(env),
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(prompt, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        _kill_process_group(process)
+        stdout, stderr = process.communicate()
+        return CliRun(_decoded(stdout), _decoded(stderr), returncode=-1, timed_out=True)
+    return CliRun(_decoded(stdout), _decoded(stderr), process.returncode or 0, timed_out=False)
+
+
+def _kill_process_group(process: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        # The agent is already gone, or the group is not ours to signal; killing
+        # the process we do own is the most that can still be done.
+        process.kill()
 
 
 def finalize_outcome(

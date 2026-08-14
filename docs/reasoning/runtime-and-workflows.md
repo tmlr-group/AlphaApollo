@@ -114,13 +114,17 @@ Unknown event types are recorded in `unhandled_event_types` instead of being
 dropped, so a CLI upgrade shows up as visible drift rather than a shorter
 trajectory, while a malformed line still fails loudly.
 
-By default each agent uses its own native tools. Declaring `mcp_servers` on a
-session instead serves AlphaApollo's catalog over MCP, so an external agent runs
-the same tools, policy, and sandbox as the native path — see
+By default each agent uses its own native tools. `role.tools` and
+`runtime.options.tools` mean the same thing here as for an AlphaApollo runtime —
+these tools, through the same catalog, policy, and sandbox — and the composition
+root delivers them over MCP instead of through an Environment. See
 [external-agent-tool-bridge.md](external-agent-tool-bridge.md) for the pipeline,
-the per-agent costs, and runnable recipes. That is a runtime-resource setting;
-`role.tools` stays rejected for every runtime until the #186 tool-schema
-registry lands, so the composition root is unchanged.
+the per-agent costs, and runnable recipes.
+
+Two safety properties are shared with the native path rather than reimplemented:
+`ensure_safe_environment_input()` gates every task before it reaches an external
+process, and each agent is spawned in its own process group so a timeout takes
+down the shell commands and MCP servers it started rather than orphaning them.
 
 Runnable recipes:
 

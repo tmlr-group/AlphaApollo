@@ -7,24 +7,19 @@ version: 1
 # non-bridged counterpart is `external_claude_smoke.yaml`.
 #
 #   python -m alphaapollo.workflows.main \
-#     --config examples/reasoning/configs/external_claude_bridged_smoke.yaml
+#     --config examples/workflows/configs/external_claude_bridged_smoke.yaml
 #
-# Three settings are load-bearing together and none of them is optional:
+# `runtimes.solver.options.tools` means exactly what it means for an
+# `alphaapollo` runtime -- these AlphaApollo tools, through the same catalog,
+# policy, and sandbox. Only the delivery differs: an external agent receives
+# them over MCP, which the composition root wires up on its own.
 #
-#   tools: []            drops every Claude built-in, so no native Bash remains
-#   mcp_servers          adds our stdio bridge, pinned with --strict-mcp-config
-#   permission_mode      grants the resulting mcp__alphaapollo__* tools
-#
-# `safe_mode` is absent because it must be: it disables MCP servers including
-# the ones named on the command line, so the session rejects the combination
-# instead of running with no tools at all. The run therefore passes
-# `--setting-sources ""` to drop the operator's settings, hooks, and permission
-# rules -- as much isolation as the CLI still allows once MCP is in play.
-#
-# `command` is `python`, which must resolve on the agent's PATH to an
-# interpreter with AlphaApollo installed. The programmatic helper
-# `alphaapollo_bridge()` defaults to sys.executable instead, which is safer
-# whenever the caller is already inside the right environment.
+# Do not confuse it with `session.tools`, which is Claude's own built-in
+# allowlist; the empty list there is what removes the native Bash so the model
+# is left with nothing but the bridged surface. `permission_mode` then grants
+# the resulting mcp__alphaapollo__* tools, and `safe_mode` must be false --
+# safe mode disables MCP servers including the ones named on the command line,
+# so the session rejects the combination instead of running with no tools.
 workflow: ../../../alphaapollo/workflows/presets/vanilla_reasoning.yaml
 
 dataset:
@@ -42,6 +37,7 @@ runtimes:
       agent: claude_code
       model: sonnet
       concurrency: 1
+      tools: [bash]
       session:
         model: sonnet
         tools: []
@@ -49,16 +45,6 @@ runtimes:
         safe_mode: false
         timeout_s: 300
         max_budget_usd: 1.0
-        mcp_servers:
-          alphaapollo:
-            command: python
-            args:
-              - -m
-              - alphaapollo.reasoning.runtime.external.tool_bridge
-              - --tools
-              - bash
-              - --timeout-s
-              - "60.0"
 
   verifier_runtime:
     type: external

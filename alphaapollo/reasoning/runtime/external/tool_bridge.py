@@ -53,11 +53,9 @@ from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     get_tool_spec,
 )
+from alphaapollo.reasoning.runtime.external.mcp_servers import BRIDGE_SERVER_NAME as SERVER_NAME
 
 __all__ = ["SERVER_NAME", "build_server", "main"]
-
-#: The name an MCP client sees, and the prefix in ``mcp__alphaapollo__<tool>``.
-SERVER_NAME = "alphaapollo"
 
 _INSTRUCTIONS = (
     "AlphaApollo workspace tools. They run in an isolated sandbox rooted at /workspace, "

@@ -50,6 +50,7 @@ from alphaapollo.common.generation.base import (
     SamplingOptions,
     ToolCall,
 )
+from alphaapollo.common.trajectory.recorder import ensure_safe_environment_input
 from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentResult,
     AgentRuntime,
@@ -436,6 +437,13 @@ class ExternalAgentRuntime(AgentRuntime):
             raise ValueError("tasks must have unique task_id values")
         if not materialized:
             return []
+        for task in materialized:
+            # The same gate DefaultEnvironment applies before a model sees an
+            # observation. An external process is further from us, not closer,
+            # so evaluator-only material must not reach it either.
+            ensure_safe_environment_input(
+                {"system": task.system, "prompt": task.prompt, "metadata": dict(task.metadata)}
+            )
 
         root, cleanup_root = self._workspace_base()
         sessions: list[ExternalAgentSession] = []

@@ -249,3 +249,78 @@ def test_shipped_example_configs_validate(filename: str, agent: str) -> None:
     }
     assert all(dict(resource.options)["agent"] == agent for resource in config.runtimes.values())
     workflow_main._validate_composition_config(config)
+
+
+class TestBridgedToolGrants:
+    """`tools:` means the same thing for an external runtime as a native one."""
+
+    def _bridged(self, tmp_path: Path, **options: Any) -> dict[str, Any]:
+        """A runtime on an agent that can actually be bridged."""
+
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="claude_code", session={"safe_mode": False}, **options
+        )
+        return mapping
+
+    def test_a_tool_grant_becomes_the_mcp_bridge(self, tmp_path: Path) -> None:
+        config = parse_run_config(self._bridged(tmp_path, tools=["bash"]), base_dir=tmp_path)
+        workflow_main._validate_composition_config(config)
+
+        session = workflow_main._external_session_options(
+            config.runtimes["solver"], ("bash",), where="runtimes.solver"
+        )
+
+        server = session["mcp_servers"]["alphaapollo"]
+        assert server["args"][:2] == ["-m", "alphaapollo.reasoning.runtime.external.tool_bridge"]
+        assert server["args"][server["args"].index("--tools") + 1] == "bash"
+
+    def test_a_role_grant_reaches_the_runtime_that_executes_it(self, tmp_path: Path) -> None:
+        mapping = self._bridged(tmp_path)
+        mapping["workflow"]["roles"][0]["tools"] = ["bash"]
+        config = parse_run_config(mapping, base_dir=tmp_path)
+        workflow_main._validate_composition_config(config)
+
+        assert workflow_main._runtime_tool_ids(config, {}, "solver") == ("bash",)
+
+    def test_an_agent_with_no_tool_surface_cannot_be_granted_one(self, tmp_path: Path) -> None:
+        # The scripted `fake` agent runs no CLI, so it can serve no bridge.
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["tools"] = ["bash"]
+
+        with pytest.raises(ConfigError, match="cannot configure the 'fake' session"):
+            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+
+    def test_no_grant_leaves_the_session_untouched(self, tmp_path: Path) -> None:
+        config = parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
+
+        session = workflow_main._external_session_options(
+            config.runtimes["solver"], (), where="runtimes.solver"
+        )
+
+        assert "mcp_servers" not in session
+
+    def test_granting_tools_and_declaring_the_bridge_is_ambiguous(self, tmp_path: Path) -> None:
+        mapping = self._bridged(tmp_path, tools=["bash"])
+        mapping["runtimes"]["solver"]["options"]["session"]["mcp_servers"] = {
+            "alphaapollo": {"command": "python"}
+        }
+
+        with pytest.raises(ConfigError, match="declare one or the other"):
+            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+
+    def test_an_unknown_tool_fails_before_any_agent_starts(self, tmp_path: Path) -> None:
+        mapping = self._bridged(tmp_path, tools=["telepathy"])
+
+        with pytest.raises(ConfigError, match="unknown tool"):
+            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+
+    def test_an_agent_that_cannot_serve_the_grant_is_a_config_error(self, tmp_path: Path) -> None:
+        # Claude Code disables MCP servers under --safe-mode, so this recipe
+        # would have run with none of the tools it asked for.
+        mapping = self._bridged(tmp_path, tools=["bash"])
+        mapping["runtimes"]["solver"]["options"]["agent"] = "claude_code"
+        mapping["runtimes"]["solver"]["options"]["session"] = {"safe_mode": True}
+
+        with pytest.raises(ConfigError, match="safe_mode"):
+            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))

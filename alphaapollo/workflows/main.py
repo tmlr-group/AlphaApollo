@@ -528,6 +528,7 @@ def run_workflow(
                 environment_factory=environment_factory,
                 verifier_formats=verifier_formats.get(name, {}),
                 tools=_runtime_tool_schemas(config, verifier_specs, name),
+                tool_ids=_runtime_tool_ids(config, verifier_specs, name),
             )
             owned.extend((backend, runtime))
             runtimes[name] = runtime
@@ -797,7 +798,15 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
 
     options = _closed_options(
         resource.options,
-        allowed={"agent", "model", "concurrency", "workspace_root", "keep_workspaces", "session"},
+        allowed={
+            "agent",
+            "model",
+            "concurrency",
+            "workspace_root",
+            "keep_workspaces",
+            "session",
+            "tools",
+        },
         required={"agent", "model"},
         where=f"{where}.options",
     )
@@ -813,12 +822,11 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
         _non_empty_string(workspace_root, f"{where}.options.workspace_root")
     if not isinstance(options.get("keep_workspaces", False), bool):
         raise ConfigError(f"{where}.options.keep_workspaces must be a bool")
-    session_options = options.get("session", {})
-    if not isinstance(session_options, Mapping):
+    if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
-    # Session keyword names belong to the selected agent, so bind them here
-    # instead of letting a typo surface as a TypeError at the first subprocess.
-    _probe_external_session(agent, session_options, where=f"{where}.options.session")
+    _configured_runtime_tools(resource, where=where)
+    # The session itself is bound in _validate_tool_composition, where the tool
+    # grants that shape it are finally known.
 
 
 def _external_agents() -> tuple[str, ...]:
@@ -835,6 +843,39 @@ def _probe_external_session(agent: str, options: Mapping[str, Any], *, where: st
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{where} cannot configure the {agent!r} session: {exc}") from exc
     _shutdown_resources((session,))
+
+
+def _external_session_options(
+    resource: ResourceConfig,
+    tool_ids: Sequence[str],
+    *,
+    where: str,
+) -> dict[str, Any]:
+    """Turn AlphaApollo tool grants into the MCP bridge that serves them.
+
+    ``tools`` means the same thing for an external runtime as for a native one:
+    these AlphaApollo tools, through the same catalog, policy, and sandbox. The
+    difference is only how they reach the model, so the config stays symmetric
+    and the bridge wiring is not something a recipe has to spell out.
+    """
+
+    from alphaapollo.reasoning.runtime.external.mcp_servers import (
+        BRIDGE_SERVER_NAME,
+        alphaapollo_bridge,
+    )
+
+    session = dict(_thaw_json(resource.options).get("session", {}))
+    if not tool_ids:
+        return session
+    declared = dict(session.get("mcp_servers") or {})
+    if BRIDGE_SERVER_NAME in declared:
+        raise ConfigError(
+            f"{where}.options grants tools and also declares an "
+            f"{BRIDGE_SERVER_NAME!r} MCP server; declare one or the other"
+        )
+    declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(tool_ids=tool_ids)
+    session["mcp_servers"] = declared
+    return session
 
 
 def _validate_backend_options(value: object, *, where: str) -> None:
@@ -1159,15 +1200,34 @@ def _validate_tool_composition(
     verifier_specs: Mapping[str, _AgentVerifierSpec | None],
 ) -> None:
     runtime_names = _needed_runtime_keys(config, verifier_specs)
+    native_names = [name for name in runtime_names if config.runtimes[name].type != "external"]
     schemas_by_runtime = {
         name: _runtime_tool_schemas(config, verifier_specs, name) for name in runtime_names
     }
-    if config.environment.type == "text_only" and any(schemas_by_runtime.values()):
+    if config.environment.type == "text_only" and any(
+        schemas_by_runtime[name] for name in native_names
+    ):
         raise ConfigError("native tools require environment.type='default'")
-    for name in runtime_names:
+    for name in native_names:
         sampling = dict(_thaw_json(config.runtimes[name].options).get("sampling", {}))
         if sampling.get("tool_choice") is not None and not schemas_by_runtime[name]:
             raise ConfigError(f"runtime {name!r}.options.sampling.tool_choice requires role tools")
+    for name in runtime_names:
+        resource = config.runtimes[name]
+        if resource.type != "external":
+            continue
+        where = f"runtimes.{name}"
+        # Session keywords belong to the selected agent, and a bridged session
+        # is shaped by the grants resolved above, so bind it here: a typo or an
+        # agent that cannot serve the requested tools is a configuration error,
+        # not a TypeError at the first subprocess.
+        _probe_external_session(
+            _thaw_json(resource.options)["agent"],
+            _external_session_options(
+                resource, _runtime_tool_ids(config, verifier_specs, name), where=where
+            ),
+            where=f"{where}.options.session",
+        )
 
 
 def _build_runtime(
@@ -1177,12 +1237,13 @@ def _build_runtime(
     environment_factory: Any,
     verifier_formats: Mapping[str, str],
     tools: Sequence[Mapping[str, Any]],
+    tool_ids: Sequence[str] = (),
 ) -> tuple[object, object | None]:
     options = _thaw_json(resource.options)
     if resource.type == "external":
         # An external agent owns its loop, so there is no Generation backend and
-        # no Environment factory to hand it.
-        return _build_external_runtime(options), None
+        # no Environment factory to hand it; granted tools reach it over MCP.
+        return _build_external_runtime(resource, options, tool_ids, where=f"runtimes.{name}"), None
     backend = _build_backend(options["backend"], verifier_formats=verifier_formats)
     sampling = dict(options.get("sampling", {}))
     try:
@@ -1205,13 +1266,19 @@ def _build_runtime(
     return runtime, backend
 
 
-def _build_external_runtime(options: Mapping[str, Any]) -> object:
+def _build_external_runtime(
+    resource: ResourceConfig,
+    options: Mapping[str, Any],
+    tool_ids: Sequence[str],
+    *,
+    where: str,
+) -> object:
     from alphaapollo.reasoning.runtime.external import session_factory
     from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 
     agent = options["agent"]
     return ExternalAgentRuntime(
-        session_factory(agent, dict(options.get("session", {}))),
+        session_factory(agent, _external_session_options(resource, tool_ids, where=where)),
         agent=agent,
         model=options["model"],
         workspace_root=options.get("workspace_root"),

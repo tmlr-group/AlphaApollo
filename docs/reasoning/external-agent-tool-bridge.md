@@ -18,7 +18,7 @@ agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ 
 
 | # | Step | File |
 |---|---|---|
-| 1 | A run declares MCP servers — `runtime.options.session.mcp_servers` in YAML, or `alphaapollo_bridge()` in Python — and the declaration is validated on the spot. | `external/mcp_servers.py` |
+| 1 | A run grants tools — `runtime.options.tools` or `role.tools`, exactly as for a native runtime — and the composition root turns the grant into an MCP server declaration. A run that needs a *different* server declares it directly under `session.mcp_servers`. | `workflows/main.py`, `external/mcp_servers.py` |
 | 2 | The session renders it into its CLI's dialect and adds the flags that pin the run to it. | `external/claude_code.py`, `codex.py`, `pi.py` |
 | 3 | The CLI spawns the server: `python -m alphaapollo.reasoning.runtime.external.tool_bridge --tools bash`. For pi the client doing the spawning is ours. | `external/tool_bridge.py`, `pi_extension.ts` |
 | 4 | `tools/list` is answered from the canonical `ToolCatalog`. | `common/execution/tools/registry.py` |
@@ -96,23 +96,26 @@ runtimes:
     type: external
     options:
       agent: claude_code
+      tools: [bash]                          # the whole bridging declaration
       session:
         tools: []                            # no Claude built-ins remain
         permission_mode: bypassPermissions   # grants the mcp__alphaapollo__* tools
         safe_mode: false                     # required: safe mode disables MCP
-        mcp_servers:
-          alphaapollo:
-            command: python                  # must have AlphaApollo installed
-            args: [-m, alphaapollo.reasoning.runtime.external.tool_bridge, --tools, bash]
 ```
 
-`role.tools` is not the knob: it stays rejected for every runtime until the #186
-tool-schema registry lands. Bridging is a runtime-resource setting and needs no
-composition-root change.
+`options.tools` is the same key an `alphaapollo` runtime uses and means the same
+thing — these AlphaApollo tools, through the same catalog, policy, and sandbox.
+Only the delivery differs, and the composition root wires that up, so a bridged
+recipe never spells out an MCP server. `role.tools` works too, and reaches
+whichever runtime executes that role.
 
-From Python, `alphaapollo_bridge()` builds the same declaration and uses
-`sys.executable`, which is safer than `python` because the CLI inherits the
-operator's `PATH`:
+Do not confuse it with `session.tools`, which is the *agent's own* built-in
+allowlist. The two live in different namespaces on purpose: one grants our
+tools, the other takes away theirs.
+
+From Python there is no composition root, so the declaration is built directly.
+`alphaapollo_bridge()` uses `sys.executable`, which is safer than `python`
+because the CLI inherits the operator's `PATH`:
 
 ```python
 ClaudeCodeSession(
@@ -129,9 +132,11 @@ PiSession(
 
 ### Other MCP servers
 
-`mcp_servers` is the standard `mcpServers` shape, so a third-party server joins
-a run with no code change — stdio for any agent, streamable HTTP for the two
-with a built-in client:
+`session.mcp_servers` is the standard `mcpServers` shape, so a third-party
+server joins a run with no code change — stdio for any agent, streamable HTTP
+for the two with a built-in client. It composes with `tools:`; declaring an
+`alphaapollo` server *and* granting tools is rejected, because then two things
+would be describing the same server:
 
 ```yaml
 mcp_servers:

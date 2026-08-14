@@ -21,7 +21,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +28,7 @@ import pytest
 
 from alphaapollo.common.generation.base import SamplingOptions
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.cli import CliRun
 from alphaapollo.reasoning.runtime.external.pi import PiSession, parse_mode_json
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
@@ -61,12 +61,10 @@ class _Recorder:
         self.argv: list[str] = []
         self.kwargs: dict[str, Any] = {}
 
-    def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
         self.argv = list(argv)
         self.kwargs = dict(kwargs)
-        return subprocess.CompletedProcess(
-            args=argv, returncode=self.returncode, stdout=self.stdout, stderr=self.stderr
-        )
+        return CliRun(self.stdout, self.stderr, self.returncode, timed_out=False)
 
 
 class TestArgv:
@@ -84,7 +82,7 @@ class TestArgv:
         recorder = _Recorder(stdout="")
         PiSession(runner=recorder).run(_task(), workspace=Path("/tmp"))
         assert "compute 9/3*60 + 24" not in recorder.argv
-        assert recorder.kwargs["input"] == "compute 9/3*60 + 24"
+        assert recorder.kwargs["prompt"] == "compute 9/3*60 + 24"
 
     @pytest.mark.parametrize(
         ("tool_mode", "expected"),
@@ -308,9 +306,9 @@ class TestProcessFailures:
     def test_timeout_keeps_the_partial_stream(self, recorded_tool_stream: str) -> None:
         partial = "\n".join(recorded_tool_stream.splitlines()[:7])
 
-        def timing_out(argv: list[str], **kwargs: Any) -> None:
+        def timing_out(argv: list[str], **kwargs: Any) -> CliRun:
             del argv, kwargs
-            raise subprocess.TimeoutExpired(cmd="pi", timeout=1.0, output=partial)
+            return CliRun(partial, "", -1, timed_out=True)
 
         outcome = PiSession(timeout_s=1.0, runner=timing_out).run(_task(), workspace=Path("/tmp"))
         assert outcome.termination_reason == "timeout"

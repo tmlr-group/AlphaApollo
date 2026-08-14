@@ -7,15 +7,19 @@
 
 from __future__ import annotations
 
+import os
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from alphaapollo.common.environment.base import EnvironmentObservation, EnvironmentTransition
 from alphaapollo.common.generation.base import SamplingOptions, ToolCall
+from alphaapollo.common.trajectory.recorder import SensitiveEnvironmentInputError
 from alphaapollo.reasoning.runtime.agent_runtime import AgentResult, AgentTask
 from alphaapollo.reasoning.runtime.external import FakeExternalSession, session_factory
+from alphaapollo.reasoning.runtime.external.cli import CliSettings, run_cli
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     POLICY_SOURCE_EXTERNAL_AGENT,
     ExternalAgentRuntime,
@@ -428,3 +432,55 @@ def test_sessions_are_created_per_task_not_shared(tmp_path: Path) -> None:
     )
     runtime.run_batch([_task("a"), _task("b"), _task("c")])
     assert len(set(seen)) == 3
+
+
+class TestSafeInput:
+    def test_evaluator_only_material_never_reaches_an_external_process(self) -> None:
+        # The same gate DefaultEnvironment applies, so a grading key smuggled
+        # through metadata fails before a subprocess is ever spawned.
+        runtime = ExternalAgentRuntime(
+            lambda: FakeExternalSession(answer="ok"), agent="fake", model="scripted"
+        )
+        task = AgentTask(
+            task_id="leaky",
+            system="be terse",
+            prompt="solve",
+            metadata={"answer_key": "204"},
+        )
+
+        with pytest.raises(SensitiveEnvironmentInputError):
+            runtime.run(task)
+
+    def test_an_ordinary_problem_statement_still_runs(self) -> None:
+        runtime = ExternalAgentRuntime(
+            lambda: FakeExternalSession(answer="Final answer: 204"),
+            agent="fake",
+            model="scripted",
+        )
+        task = AgentTask(task_id="clean", system="be terse", prompt="what is 9/3*60 + 24?")
+
+        assert "204" in runtime.run(task).final_text
+
+
+class TestProcessGroup:
+    def test_a_timeout_kills_what_the_agent_spawned_too(self, tmp_path: Path) -> None:
+        # Killing only the agent orphans the shell commands and MCP servers it
+        # was running, which is how a batch evaluation goes flaky rather than
+        # slow. The child prints its grandchild's pid before hanging.
+        run = run_cli(
+            ["bash", "-c", "sleep 60 & echo $!; wait"],
+            prompt="",
+            workspace=tmp_path,
+            settings=CliSettings(cli="bash", timeout_s=0.5),
+        )
+
+        assert run.timed_out is True
+        grandchild = int(run.stdout.strip())
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        raise AssertionError(f"pid {grandchild} outlived the process group")

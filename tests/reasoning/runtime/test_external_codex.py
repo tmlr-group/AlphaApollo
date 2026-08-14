@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +23,7 @@ import pytest
 
 from alphaapollo.common.generation.base import SamplingOptions
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.cli import CliRun
 from alphaapollo.reasoning.runtime.external.codex import CodexSession, parse_exec_json
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
@@ -51,12 +51,10 @@ class _Recorder:
         self.argv: list[str] = []
         self.kwargs: dict[str, Any] = {}
 
-    def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
         self.argv = list(argv)
         self.kwargs = dict(kwargs)
-        return subprocess.CompletedProcess(
-            args=argv, returncode=self.returncode, stdout=self.stdout, stderr=self.stderr
-        )
+        return CliRun(self.stdout, self.stderr, self.returncode, timed_out=False)
 
 
 class TestArgv:
@@ -103,20 +101,20 @@ class TestPromptHandling:
     def test_system_prompt_is_inlined_because_codex_has_no_system_flag(self) -> None:
         recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
         outcome = CodexSession(runner=recorder).run(_task(), workspace=Path("/tmp"))
-        assert recorder.kwargs["input"] == "be terse\n\ncompute 9/3*60 + 24"
+        assert recorder.kwargs["prompt"] == "be terse\n\ncompute 9/3*60 + 24"
         assert "--system-prompt" not in recorder.argv
         assert outcome.provider_metadata["system_prompt_inlined"] is True
 
     def test_absent_system_prompt_is_reported_as_not_inlined(self) -> None:
         recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
         outcome = CodexSession(runner=recorder).run(_task(system=""), workspace=Path("/tmp"))
-        assert recorder.kwargs["input"] == "compute 9/3*60 + 24"
+        assert recorder.kwargs["prompt"] == "compute 9/3*60 + 24"
         assert outcome.provider_metadata["system_prompt_inlined"] is False
 
     def test_workspace_is_the_working_directory(self, tmp_path: Path) -> None:
         recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
         CodexSession(runner=recorder).run(_task(), workspace=tmp_path)
-        assert recorder.kwargs["cwd"] == str(tmp_path)
+        assert recorder.kwargs["workspace"] == tmp_path
 
 
 class TestParseRecordedStream:
@@ -264,9 +262,9 @@ class TestProcessFailures:
     def test_timeout_keeps_the_partial_stream(self, recorded_stream: str) -> None:
         partial = "\n".join(recorded_stream.splitlines()[:5])
 
-        def timing_out(argv: list[str], **kwargs: Any) -> None:
+        def timing_out(argv: list[str], **kwargs: Any) -> CliRun:
             del argv, kwargs
-            raise subprocess.TimeoutExpired(cmd="codex", timeout=1.0, output=partial)
+            return CliRun(partial, "", -1, timed_out=True)
 
         outcome = CodexSession(timeout_s=1.0, runner=timing_out).run(
             _task(), workspace=Path("/tmp")
