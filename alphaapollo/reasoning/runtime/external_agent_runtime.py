@@ -438,6 +438,7 @@ class ExternalAgentRuntime(AgentRuntime):
 
         root, cleanup_root = self._workspace_base()
         sessions: list[ExternalAgentSession] = []
+        workspaces: list[Path] = []
         primary_error: BaseException | None = None
         try:
             workspaces = [
@@ -477,6 +478,10 @@ class ExternalAgentRuntime(AgentRuntime):
         finally:
             errors = _close_all(sessions)
             if not self._keep_workspaces:
+                # Remove the per-task directories whether the root was supplied
+                # or temporary, so `keep_workspaces` means the same thing in both.
+                for workspace in workspaces:
+                    shutil.rmtree(workspace, ignore_errors=True)
                 cleanup_root()
             # A cleanup failure must never mask the failure that caused it.
             if errors and primary_error is None:

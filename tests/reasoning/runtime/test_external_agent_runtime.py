@@ -343,6 +343,21 @@ class TestWorkspaces:
         assert len(set(used)) == 2
         assert all(workspace.is_dir() for workspace in used)
 
+    def test_supplied_root_still_honours_keep_workspaces_false(self, tmp_path: Path) -> None:
+        sessions: list[FakeExternalSession] = []
+
+        def factory() -> FakeExternalSession:
+            session = FakeExternalSession()
+            sessions.append(session)
+            return session
+
+        root = tmp_path / "workspaces"
+        runtime = ExternalAgentRuntime(factory, agent="fake", model="m", workspace_root=root)
+        runtime.run_batch([_task("a")])
+
+        assert not sessions[0].workspaces[0].exists()
+        assert root.is_dir()
+
     def test_temporary_workspaces_are_removed_after_the_batch(self) -> None:
         sessions: list[FakeExternalSession] = []
 
