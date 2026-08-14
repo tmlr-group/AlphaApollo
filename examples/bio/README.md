@@ -305,6 +305,47 @@ is 62 cytokines plus PBS. `prepare_state_eval.py` serves both T2 and T3 — the 
 that holds the held-out group comes from each checkpoint's own config, and the control
 is resolved against the categories in the release rather than the config's hint.
 
+```bash
+python scripts/run_bio_loop.py --task cytokine \
+  --adata examples/bio/data/parse_B_Intermediate_Memory_real_mini.h5ad \
+  --model-dir $D --vc released --proposer claude --mode open --rounds 6 \
+  --system "B_Intermediate_Memory, an intermediate memory B cell from human PBMC"
+```
+
+**Measured 2026-08-14, two arms differing only in `--system`** (ranks are against all 62
+conditions by `effect_real`):
+
+| arm | picks | rank sum | random expectation | p |
+| --- | --- | --- | --- | --- |
+| system unstated | 6 | 251 | 189 | 0.93 — worse than chance |
+| cell type stated | 6 | 94 | 189 | 0.011 |
+
+Told it was a B cell it proposed IL-4 (rank 3/62), IL-10 (7) and IL-13 (8); not told, it
+proposed generic inflammatory cytokines — TGF-beta1 (57), LT-alpha1-beta2 (56),
+TRAIL (54). This is the opposite of what the same A/B showed on T2, and the reason is
+the objective: T2's largest responses are pan-cytotoxic drugs, which are
+lineage-independent, while a cytokine's effect is exactly lineage-specific.
+
+Note when comparing tasks: the effect-size range differs enormously. Best over median
+is 6.92 on T2, 2.18 on T1 and 1.39 here, so a perfect chooser on T3 wins very little —
+which is why T3 is judged on ranks rather than on effect size.
+
+`--vc real` also runs (exit 0, ~10 s per `state tx infer` on an A800), but the
+agreement with Arc's released prediction is **looser here than on T1 or T2**:
+
+| condition | our inference | Arc's released | Δ pearson |
+| --- | --- | --- | --- |
+| IFN-lambda2 | +0.496 / 0.380 | +0.611 / 0.440 | −0.115 |
+| IL-8 | +0.471 / 0.400 | +0.491 / 0.220 | −0.020 |
+| IL-13 | +0.464 / 0.220 | +0.618 / 0.320 | −0.154 |
+
+T1 and T2 reproduce to within 0.002–0.023 pearson; here two of three are off by more
+than 0.1. `deg_overlap` moves in both directions (IL-8 is better than Arc's, the other
+two worse), which is the signature of sampling noise rather than a wiring error, and
+the whole task sits at a lower correlation (~0.5 against T2's ~0.95) with 60 cells per
+condition. That is an explanation, not a measurement: **the gap has not been traced**,
+so treat T3's `--vc real` as running rather than as reproducing.
+
 ## Environment
 
 ```bash
