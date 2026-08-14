@@ -130,9 +130,9 @@ hand-formatted string matches nothing. `to_pert_value` therefore builds the Pyth
 object and takes its `repr`; all 1,138 keys round-trip exactly. The control is the
 full literal `[('DMSO_TF', 0.0, 'uM')]`, not a bare `DMSO_TF`.
 
-### T2 expression data — still open
+### T2 expression data
 
-There is no small Tahoe slice. The candidates, cheapest first:
+There is no small Tahoe slice on Hugging Face. The candidates, cheapest first:
 
 | source | size | note |
 | --- | --- | --- |
@@ -154,6 +154,45 @@ label against the literal above before the first run.
 > Fetching any of the above therefore needs either the proxy, an internal mirror, or
 > a copy staged by hand. The gene task is unaffected: its weights are already on
 > disk at `/data0/models/STATE`.
+
+#### Routes that do work (found 2026-08-14, later the same day)
+
+Only the Hugging Face domain is blocked, and Arc has moved the data off it.
+
+**Zero download.** `/data2/xuan/tmp/st_hvg_tahoe_small` (2.4 GB, left by a pilot on
+2026-07-26) is not weights — it is Arc's *released eval output* for this checkpoint:
+
+```text
+fewshot/state_generalization_X_hvg/eval_best.ckpt/
+  C32_pred_de.csv   1,470,000 rows = 735 drug x dose conditions x 2,000 genes
+  C32_real_de.csv   same shape
+```
+
+Both carry `target_mean` and `reference_mean`, which are exactly the three vectors
+`score()` needs, and the reference is `[('DMSO_TF', 0.0, 'uM')]` — the literal above.
+Recomputing Arc's own `pearson_delta` with our `score()` gives 0.9523 against their
+0.9534. So `--vc released` does work for T2, through the `*_de.csv` files rather than
+the 69 GB `adata_pred/adata_real` pair.
+
+**Direct download.** Arc migrated to the public GCS bucket
+`gs://arc-institute-virtual-cell-atlas`, and `storage.googleapis.com` is reachable
+from here at ~1.2 MB/s:
+
+```bash
+B=https://storage.googleapis.com/arc-institute-virtual-cell-atlas/tahoe100M/2025-02-25
+curl -O "$B/metadata/sample_metadata.parquet"          # 64 KB, pick a plate first
+curl -O "$B/h5ad/plate3_filt_Vevo_Tahoe100M_WServicesFrom_ParseGigalab.h5ad"   # 13.2 GB
+```
+
+Pick the plate by coverage, not by size: intersecting each plate's
+`drugname_drugconc` with the 735 released eval conditions gives plate10/11 at 70/96,
+plate3 at 64/96 (and smallest at 13.2 GB), and plate12 at 1/96 — a trap. Sixteen
+parallel range requests do not beat one: the ceiling is the link, so plate3 takes
+about three hours either way.
+
+The checkpoint itself is on **ModelScope** as `arcinstitute/ST-HVG-Tahoe`,
+`1,071,782,247` bytes — byte-for-byte the size recorded from Hugging Face — at
+~2 MB/s.
 
 ## Environment
 
@@ -207,6 +246,27 @@ CUDA_VISIBLE_DEVICES=7 WANDB_MODE=disabled python scripts/run_bio_loop.py \
 
 `WANDB_MODE=disabled` because arc-state pulls in wandb, which otherwise tries to
 reach the network on a host that cannot.
+
+To have an LLM drive the loop instead of the seeded baseline, add
+`--proposer claude` (`--proposer-model` defaults to `sonnet`). The subagent runs
+with no tools and a replaced system prompt, so it works from what it knows rather
+than from the .h5ad files sitting next to it. Nothing else about the run changes,
+and `summary.json` records which proposer was used.
+
+`--mode open` withholds the candidate list and switches the objective to the
+largest measured response. It needs a dataset covering the whole scorable set
+rather than the 24-perturbation mini subset:
+
+```bash
+python scripts/prepare_bio_data.py \
+  --release /data0/models/STATE/ST-HVG-Replogle/fewshot/k562 \
+  --out /tmp/open_data --perturbations 968 --cells 24     # 23,256 x 2,000
+
+python scripts/run_bio_loop.py --task gene \
+  --adata /tmp/open_data/k562_real_mini.h5ad \
+  --model-dir /data0/models/STATE/ST-HVG-Replogle/fewshot/k562 \
+  --vc released --proposer claude --mode open --rounds 6
+```
 
 Only `--vc real` needs a GPU. `--vc fake` and `--vc released` do not, and neither
 does the test suite: `pytest tests/workflows/bio/` passes with nothing served and no

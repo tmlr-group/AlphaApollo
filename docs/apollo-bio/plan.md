@@ -82,6 +82,7 @@ class Task:
     pert_col: str
     control: str
     candidates: tuple[str, ...]   # 合法 pert 值全集
+    mode: str = "listed"          # "listed" 印候选表 | "open" 不印，见 §2.6
 
 def to_pert_value(task: Task, proposal: dict) -> str:
     if task.name == "gene":
@@ -150,9 +151,119 @@ TCP   :443                                 Connection timed out
 
 **因此 T2 停在「格式已对 ground truth 验证、数据未取」这个状态**，代码侧不欠债：`to_pert_value` 对 1138 个真实 key 全部逐字符还原，测试夹具用的是真实字面值。取到数据后接上即可。
 
+#### 2026-08-14 当天稍晚：死结解开，有两条路
+
+上面那段结论只成立了几个小时。**封锁的是 Hugging Face 这一个域，不是出网本身**，而 Arc 已经把数据搬走了：
+
+**路线 A — 零下载，今天就能跑。** 本机 `/data2/xuan/tmp/st_hvg_tahoe_small`（2.4 GB，7/26 某次 pilot 留下）不是模型权重，是 **Arc 自己发布的 eval 输出**。核实过：`C32_pred_de.csv` / `C32_real_de.csv` 各 1,470,000 行 = 735 个 drug×dose 条件 × 2000 基因，带 `target_mean` 与 `reference_mean`——正好是 `score()` 需要的三个向量；control 字面值就是 `[('DMSO_TF', 0.0, 'uM')]`，与 `PRESETS` 一致。**用我们自己的 `score()` 复算 Arc 的 `pearson_delta`：0.9523 vs 0.9534。** 所以 §2.3 ② 说的「`--vc released` 在 T2 上不成立」只对 `adata_pred/adata_real` 那条路成立，走 released 的 `*_de.csv` 是成立的。
+
+**路线 B — 直连下载。** Arc 已迁到 **Google Cloud 公开桶** `gs://arc-institute-virtual-cell-atlas`（前缀 `tahoe100M/2025-02-25/`），`storage.googleapis.com` 本机直连可达。14 个 plate 全在，最小的 plate3 是 **13.2 GB**（比上表记的 16.2 GB 还小）。checkpoint 则在 **ModelScope** 的 `arcinstitute/ST-HVG-Tahoe`，字节数 `1,071,782,247`，与 HF 记录**完全一致**，已下载完成。
+
+选 plate3 的依据不是体积而是覆盖度：把每个 plate 的 `drugname_drugconc` 与 735 个 eval 条件取交集，plate10/11 最高（70/96），plate3 是 64/96 且体积最小；plate12 只有 1/96，是明确的坑。链路约 1.2 MB/s，16 路并行不提速（瓶颈在链路不在连接数），plate3 约需 3 小时。
+
+**换别的数据集这条路仍然走不通**，而且理由和网络无关：约束不是「找一份药物扰动数据」，而是候选必须落在 checkpoint 的 pert map 和 2000-HVG 空间里。sciPlex3、LINCS 换进来一个条件都匹配不上，只剩 `fake` predictor，等于没有 VC。要用它们就得自己训模型，那是 v1 范围外。
+
 ### 2.5 两个任务串行，不并行
 
 两个 checkpoint 不共卡（`design.md` §5.5 已有 GPU 预算警告）。`--task` 一次只跑一个，run 目录也分开。想比较两个任务时比的是**闭环行为**（proposal 合法率、被拒后是否换、几轮收敛），不是两组生物学指标——后者口径不同，不可比。
+
+### 2.6 两种提法：`listed` 与 `open`
+
+到 S3 为止，两个任务都是**选择题**：候选集整份印在 context 里，还附一句「照抄，否则拒绝」。T1 是 24 选 1，T2 是 735 选 1，agent 在读菜单点菜。这不是设计偏好，是被 ground truth 的可得性逼出来的——VC 只认 checkpoint 自己的 pert map，打分又要求有真实细胞，两个集合一交就只剩这么多。
+
+`--mode open` 打开它，改的是两处，不是一处：
+
+| | `listed`（默认） | `open` |
+| --- | --- | --- |
+| 候选表 | 整份印在 context 里 | **不印**，只给一句空间描述和「其中 N 个可打分」 |
+| 目标 | 找**预测得最准**的扰动（`pearson_delta` / `deg_overlap`） | 找**真实响应最强**的扰动（`effect_real`） |
+| T1 空间 | 24 | 968（全量 Replogle K562 ∩ checkpoint map） |
+| 任务性质 | VC 保真度基准 | 发现任务 |
+| 拒绝理由 | 会列出可用的药/剂量 | **不列**——列了就等于把菜单还回去 |
+
+**为什么必须两处一起改。** 只把候选表藏起来、目标不动，任务就变成「猜 STATE 在哪个基因上预测得准」——那不是能靠生物学先验回答的问题，只能瞎猜。换成 `effect_real` 之后，任务变成「哪些基因敲低会让 K562 剧烈变化」，这是 agent 真能推理的（核糖体、剪接体、蛋白酶体……），而且**仍然是硬可验证的**：`effect_real` 由真实细胞算出，不是模型评模型，没有 LLM 当裁判。
+
+**代价要说清楚。** `listed` 模式里 VC 是被考核的对象；`open` 模式里 VC 的预测（`effect_pred`）和真实答案（`effect_real`）在同一轮里一起返回，所以 VC 并没有替谁省下实验——它是被**旁证**的。真正「用 VC 筛选、只把少数送去验证」的两段式，要等候选批量提议（一轮多个）才成立，那是 v2。现在 context 里对这一点是照实说的：`effect_pred` 被描述成「如果细胞没被测量，你只能依赖的东西」。
+
+`effect_real` 用 L2，和全量 Replogle 那次效应量普查同一口径（968 个可打分扰动，l2 从 BUB1 的 0.985 到 SUPT6H 的 9.342），所以单轮结果可以直接放回那条分布里看分位，而不是只能和同一次 run 的其他轮比。
+
+第三个旋钮——**剂量**——还没动：`{drug, conc, unit}` 里剂量是有结构的连续轴，剂量-响应关系可以推理而不必枚举。T2 数据到位后再接。
+
+#### 第一次 open 跑出来是 0/6，而且这是个真发现
+
+第一版 `open` 只说了「968 个可打分」，不给任何样本。sonnet 六轮提了 `TP53 / MYC / GATA1 / POLR2A / KIF11 / RPL5`，**六轮全被拒**。查了一下原因，问题不在 agent：
+
+| 提议 | 在 checkpoint map（2024） | 在本数据集（968） |
+| --- | --- | --- |
+| TP53、POLR2A | ❌ 压根没有 | ❌ |
+| MYC、GATA1、KIF11、RPL5 | ✅ | ❌ |
+| RPS12、KRR1、SUPT6H、PSMB2 | ✅ | ✅ |
+
+可打分集合是 Replogle **essential 基因库的一个随机半数**（2024 → 968），成员长这样：`ACTR8, C9orf78, EXOSC7, GNL3L, NAA25, NPM3, PFDN6, SNRNP27, VPS51`——全是冷门复合物亚基。agent 按「著名基因」检索，**著名 ≠ 必需基因库里的随机半数**，所以命中率接近零。
+
+**这不是提示词没写好，是任务不可答。**「猜某个 held-out 切片包含哪些基因」不是生物学问题，是数据集记账问题；一轮花在这上面，测的不是推理。
+
+第一版修法是在 context 里**随机抽 12 个成员给它看**（`SAMPLE_SIZE = 12`，seeded 所以可复现，且抽样与效应量无关、不泄漏答案）。12/968 = 1.2%，离菜单还很远。
+
+**第二次跑：3/6，但方式不对。** 命中的三个是 `MOB4 / NIFK / URB1`——**全部来自那 12 个样本**；三个真正自己想的（`POLR2A / SF3B1 / BOP1`）全被拒。样本没有教会它推总体，只是变成了一个更小的菜单。而 `SF3B1`（剪接体核心）、`BOP1`（核糖体生成）作为「必需基因」的猜测其实完全正确，只是恰好落在被 held out 的那一半。
+
+**所以真正的修法是改计费口径，不是给更多样本。** open 模式下「提了个不在切片里的基因」不再消耗一轮：告诉它、然后再问一次。理由写在代码里——**哪一半被 held out 是掷硬币，不是它能避免的错误，为此扣一轮等于在考数据集记账**。重复提议和格式错的回复仍然照扣，因为那两样确实是它自己的问题。free retry 有上限（最多 `rounds` 次），所以永远猜不中的 proposer 会停，不会一直钓。
+
+context 同时改成照实说：「可打分的只有 968 个，大约是这个 checkpoint 训练集的一半，另一半在本数据集里没有细胞；哪一半是划分的偶然，**猜到另一半不扣你的轮次**」。
+
+**第三次跑：行为对了。** 八次提议 `POLR2A / RPL11 / EFTUD2 / SF3B1 / BOP1 / NCAPD2 / SMC2 / SMC4`——**没有一个来自那 12 个样本**，而且能看出它在按假说走（RNA Pol II → 核糖体 → 剪接体 → 核糖体生成 → 凝缩蛋白复合物，命中 NCAPD2 后立刻试同复合物的 SMC2、SMC4）。命中 2/8。
+
+把六次被拒的拆开看，才知道墙有多厚：
+
+| 被拒原因 | 数量 | 例子 |
+| --- | --- | --- |
+| **根本不在 checkpoint 的库里** | 4 | POLR2A、SF3B1、BOP1、SMC4 |
+| 在库里，但本切片没有细胞 | 2 | RPL11、EFTUD2 |
+
+也就是说 Replogle 这个 essential 库本身就不含 POLR2A / SF3B1 这类教科书级必需基因——**库的构成也是筛选设计的产物，同样不可从生物学推出**。两类都不该扣轮次，现在的实现两类都免费（判据是「不在 `task.candidates` 里」，天然覆盖两者）。
+
+命中率 25% 意味着一轮平均要试四次，所以 free retry 的上限从 `rounds` 放宽到 `MISS_BUDGET * rounds`（`MISS_BUDGET = 4`）——第三次跑就是撞上旧上限才在 2 轮时停的，不是 agent 放弃了。
+
+#### 第四次跑：机制成立了，然后立刻证伪了 agent 自己的假说
+
+15 次提议、**6 轮全部跑满**、命中率 40%。这次它明确说出了自己是怎么推的（原文节选）：
+
+> Sampled scorable genes cluster around nucleolar/ribosome-biogenesis and core essential complexes (NIFK, URB1, WDR36, NCAPG2)... CRISPRi Perturb-seq screens consistently show **ribosome-biogenesis knockdowns among the largest global expression shifts**
+
+然后它就照这条假说系统地搜：`PES1 → BOP1 → WDR12`（PeBoW 复合物的三个成员，一个不落）、`RRS1 / NOP56 / PWP2 / MDN1 / NPM1 / GNL3 / DKC1`，外加上游的 `POLR1A`（pre-rRNA 转录）。**这是一次专家级的、有假说驱动的通路搜索**，不是采样也不是抄。
+
+**但它的分数比 random 还差一点。**
+
+| | 命中 | 最好的一轮 | 分位 | 均值分位 |
+| --- | --- | --- | --- | --- |
+| random（开卷） | 6/6 | CNOT3 `7.21` | 91.4 | — |
+| sonnet 第四次 | 6/15 | RRS1 `6.03` | 79.3 | 70.8 |
+
+原因不是搜得不好，而是**假说本身在这个数据集上是错的**。把所有可打分的核糖体生成基因拉出来，全部挤在 `4.62 – 6.21`；而分布顶端是另一批东西：
+
+```text
+SUPT6H 11.00  CHMP3 10.43  PAF1 9.86  CNOT1 9.78  MED30 9.66
+SNRPD1  9.57  PHB2   9.54  SUPT5H 9.49  HSPA9 9.41  EIF2S3 9.24
+```
+
+转录延伸（SUPT6H / PAF1 / SUPT5H）、Mediator（MED30）、CCR4-NOT（CNOT1）、剪接体（SNRPD1）——**核糖体生成一个都没进前十**。它六轮全部落在中位数以上（55–79 分位）却永远够不到尾部，因为它把整个预算押在了一条通路上；random 靠铺开反而抽到了更好的一个。
+
+**这才是这个 loop 应该产出的东西。** 一条听起来完全合理的专家先验（"敲核糖体生成 → 全局变化最大"），被真实数据在 15 次提议里证伪了，而且证据是可复算的。`listed` 模式永远得不到这个结果——那里 agent 只是在菜单上挑。
+
+代价也要记下来：**押单一通路会封住上限**。要同时拿到"有假说"和"够到尾部"，需要在 context 里给出探索/利用的压力（比如显式告知剩余轮次、或对重复通路降权），那是下一步。
+
+**还有一条必须写明的口径问题：`random_proposer` 在 open 模式下是开卷的。** 它从 `task.candidates` 里取样，永远不可能提出一个不可打分的东西。所以「random vs claude」在**命中率**这一项上不可比——random 恒为 100%，那是 oracle，不是基线。可比的只有第二段：在都能命中的前提下，谁挑到的 `effect_real` 更高。
+
+**而在第二段上，六轮什么也证明不了。** 把每轮的 `effect_real` 放回 968 个真实效应量的分布里（同一 24 细胞子集重算，中位数 5.05、90 分位 6.96、最大 11.0）：
+
+| run | proposer | 命中 | 最好的一轮 | 分位 | 同次数纯随机的期望分位 |
+| --- | --- | --- | --- | --- | --- |
+| `d508` | random（开卷） | 6/6 | CNOT3 `7.21` | 91.4 | 85.7 |
+| `591c` | sonnet（样本可抄） | 3/6 | NIFK `6.21` | 81.8 | 75.0 |
+| `ec75` | sonnet（自己提，旧上限） | 2/8 | SMC2 `5.87` | 76.4 | 66.7 |
+| `fa5d` | sonnet（自己提，跑满） | 6/15 | RRS1 `6.03` | 79.3 | 85.7 |
+
+均匀随机抽 n 次，最大值的期望分位是 n/(n+1)。四次 run 全都落在各自期望附近，最后一次还略低——**没有任何一方显示出优于运气的迹象**。要谈头对头，需要的是更多轮次和重复 run，而不是把这四行读成排名。这一条比结果本身重要：现在这个规模的实验，只够验证机制跑通，不够支持任何比较性结论。
 
 ## 3. 复用哪些 v3 接入点
 
@@ -310,6 +421,17 @@ def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction: ...
 
 真要给尺度，可行且有数据支撑的做法是**错配基线**：用 A 的预测比 B 的真实数据，在本数据集上给出 `pearson≈0.31–0.47 / deg≈0.22–0.30` 的参考带。这条排进 v2。
 
+### 5.3 `--proposer claude`：一条命令跑完一次 LLM 驱动的 run
+
+S1/S2 的探针都是**我在外面手动驱动** `probe_bio_agent.py` 的 `start / context / submit`。这条路证明了接口是通的，但留下一块短板：`run_bio_loop.py` 里 `random_proposer` 是写死的，**没有开关**，所以「一键跑一次 LLM 驱动的完整 run 并留下 `summary.json`」做不到，`random` 与 `claude` 的头对头也就一直没跑成。
+
+`--proposer random|claude` 补上这块。`claude_proposer` 就是 §5 那三个可注入函数里的 `propose`，后端换成 `claude --print`：
+
+- **不给任何工具**（`--allowed-tools ""`）。答案就摊在本机的 `.h5ad` 里，能读文件的 agent 不是在做这个任务——它必须靠自己知道的生物学，而那正是要测的东西。同理换掉默认 system prompt，免得 Claude Code 的工具说明混进来。
+- **回复解析不了不算崩，算被拒的一轮。** 提取回复里的第一个 JSON 对象（模型爱包 ```json 围栏或前后加话）；提不出来就返回一个缺字段的 proposal，由既有的校验层拒掉并记录。**proposal JSON 合法率本来就是 §5 要测的四件事之一**，崩掉等于把这个测量扔了。
+- **`--proposer-model` 可换**，默认 `sonnet`。
+
+`summary.json` 里新增 `proposer` 与 `mode` 两个字段，所以 run 目录本身就说明了那次跑的是谁、用哪种提法——头对头不必靠外部记账。
 
 ## 6. 分步
 
@@ -318,8 +440,9 @@ def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction: ...
 | **S0** ✅ | `task.py` + `score.py` + `vc.py` + `loop.py` + 批量 CLI + 33 项测试 | 已达成：两个 `--task` 都用 `--vc fake` 跑通；非法提议被拒且回灌；候选耗尽后是重复拒绝而不是崩 |
 | **S1** ✅ | `probe_bio_agent.py` 分步 CLI；sonnet subagent 跑了 8+8 轮常规、6 轮对抗、8 轮盲测 | 已达成，挖出 2 个真 bug 和 4 处 prompt 缺陷，全部已修并钉成测试——见 §5.1 |
 | **S2a** ✅ | T1 真数据 | 已达成，且**零下载**：`/data0/models/STATE/ST-HVG-Replogle/` 本机已有全套（2.5 GB，7/24 某次 pilot 留下）。checkpoint SHA-256 与 `design.md` §5.4 钉的值逐字符相符；`pert_col` 确为 `gene`、control 确为 `non-targeting`（读出来的，不是猜的）；`prepare_bio_data.py` 五道检查全过，切出 1500×2000 / 24 扰动的 mini subset。见 §5.2 |
-| **S2b** ⏸️ | T2 真数据：Tahoe 单 plate 切片 + `ST-HVG-Tahoe` 下载 | 2026-08-14 搁置：HF 出网被传输层挡掉，且无可用的更小替代。§2.3 的五项已核实，格式已对 ground truth 验证；见 §2.4 |
+| **S2b** ⏳ | T2 真数据：Tahoe 单 plate 切片 + `ST-HVG-Tahoe` 下载 | 2026-08-14 解封：checkpoint 已从 ModelScope 下完（字节数与 HF 记录一致）；plate3 从 Arc 的 GCS 公开桶下载中（13.2 GB，约 3 小时）。另有一条零下载路线，本机那份 released eval 输出今天就能打分。见 §2.4 |
 | **S3** ✅ | `state_predict` 接真 `state tx infer` | 已达成（gene 任务）：`--vc real --rounds 3` 跑通，每轮一次独立 CLI 调用、约 9 秒、exit 0、各自产物；自跑推理复现 Arc 发布的预测（pearson 差 0.002–0.02）。装 arc-state 必须锁 `torch==2.7.1` 与 `transformers==4.57.6`，见 `examples/bio/README.md`。molecular 任务待数据 |
+| **S4** ⏳ | LLM 真正开着闭环跑：`--proposer claude` 一条命令跑完一次 run 并留下 `summary.json`；`--mode open` 把选择题换成发现任务 | 代码与测试已就位（见 §2.6、§5.3）；待跑的是 `random` 与 `claude` 在同一 seed 下的头对头 |
 | **v2** | 回到 `design.md`：工具层、Evo 2、`cell-eval`、reviewer（sonnet subagent，见 §5）、UI | — |
 
 S0 与 S1 不依赖任何下载和 GPU，可以立刻开始；S2a/S2b 的下载与之并行。
