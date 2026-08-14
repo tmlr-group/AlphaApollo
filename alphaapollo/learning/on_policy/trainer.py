@@ -94,7 +94,21 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
     # ------------------------------------------------------------------ init_workers
     def init_workers(self):
         super().init_workers()
-        self.traj_collector.llm_client = self.llm_server_manager.get_client()
+        # Learning owns the HYBRID rollout workers, server manager, and weight
+        # synchronization. Common only wraps the already-running client; the
+        # resulting backend is injected into Reasoning through Learning's single
+        # rollout-consumer boundary.
+        from alphaapollo.common.generation import VerlLLMServerGenerationBackend
+
+        model_name = str(self.config.actor_rollout_ref.model.path)
+        backend = VerlLLMServerGenerationBackend(
+            client=self.llm_server_manager.get_client(),
+            tokenizer=self.tokenizer,
+            model_name=model_name,
+            tokenizer_id=str(getattr(self.tokenizer, "name_or_path", model_name)),
+            actor="policy",
+        )
+        self.traj_collector.set_generation_backend(backend)
 
     # ------------------------------------------------------------------ fit
     def fit(self):

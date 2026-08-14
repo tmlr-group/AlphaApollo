@@ -39,6 +39,9 @@ from alphaapollo.learning.on_policy.rollout.utils import (
     torch_to_numpy,
 )
 from alphaapollo.learning.rollout_contract import RolloutBatch
+from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
+    ReasoningRolloutConsumer,
+)
 from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
 )
@@ -256,6 +259,16 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         self.config = config
         self.tokenizer = tokenizer
         self.processor = processor
+        self.reasoning_consumer: ReasoningRolloutConsumer | None = None
+
+    def set_generation_backend(self, backend: Any) -> None:
+        """Inject Learning's live rollout backend into the Reasoning producer."""
+
+        self.reasoning_consumer = ReasoningRolloutConsumer(
+            backend=backend,
+            tokenizer=self.tokenizer,
+            config=self.config,
+        )
 
     def preprocess_single_sample(
         self,
@@ -564,6 +577,16 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             traj_uid (np.ndarray): Trajectory unique identifiers
         """
 
+        if self.reasoning_consumer is not None:
+            return self._reasoning_multi_turn_loop(
+                gen_batch=gen_batch,
+                envs=envs,
+                group_size=group_size,
+            )
+
+        # TEMPORARY(#201): retained only for isolated collector tests and a
+        # controlled rollback while the Reasoning path is deployed. Production
+        # trainer initialization always injects a GenerationBackend.
         batch_size = len(gen_batch.batch)
 
         # Initial observations from the environment.
@@ -708,6 +731,53 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         print(f"success: {success}")
 
         return total_batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings
+
+    def _reasoning_multi_turn_loop(
+        self,
+        *,
+        gen_batch: DataProto,
+        envs: TemporaryEnvironmentManagerBase,
+        group_size: int,
+    ):
+        """Consume canonical Reasoning results without exposing them to algorithms."""
+
+        assert self.reasoning_consumer is not None
+        validate = bool(getattr(gen_batch, "meta_info", {}).get("validate", False))
+        trajectories, total_batch_list = self.reasoning_consumer.collect(
+            gen_batch,
+            envs,
+            group_size=group_size,
+            validate=validate,
+        )
+        episode_rewards = np.asarray(
+            [sum(float(row["raw_env_reward"]) for row in rows) for rows in total_batch_list],
+            dtype=np.float32,
+        )
+        episode_lengths = np.asarray(
+            [len(rows) for rows in total_batch_list], dtype=np.float32
+        )
+        tool_callings = np.asarray(
+            [sum(float(row["tool_callings"]) for row in rows) for rows in total_batch_list],
+            dtype=np.float32,
+        )
+        total_infos = [
+            [dict(row["environment_metadata"]) for row in rows]
+            for rows in total_batch_list
+        ]
+        success = envs.success_evaluator(
+            total_infos=total_infos,
+            total_batch_list=total_batch_list,
+            episode_rewards=episode_rewards,
+            episode_lengths=episode_lengths,
+        )
+        return (
+            total_batch_list,
+            episode_rewards,
+            episode_lengths,
+            success,
+            np.asarray(trajectories.trajectory_ids, dtype=object),
+            tool_callings,
+        )
 
     def dynamic_multi_turn_loop(
         self,

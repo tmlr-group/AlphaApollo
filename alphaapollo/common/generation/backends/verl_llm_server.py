@@ -28,10 +28,10 @@ those). The verl server/Ray/weight-sync lifecycle is owned outside Common: an
 already-built client is injected. verl is imported lazily by whatever provides
 that client, so importing this module never pulls in verl, Ray, or Torch.
 
-``LLMServerClient.generate`` is async and returns one sequence per call, so this
-backend awaits one call per request in order -- matching the one-request-one-
-response contract. Scheduling/backpressure across requests is the owning
-runtime's job (#185 non-goal), so it does not fan out concurrently.
+``LLMServerClient.generate`` is async and returns one sequence per call. A batch
+therefore fans out those independent calls concurrently and restores request
+order with ``asyncio.gather``. This preserves Reasoning's active-set batching on
+the Learning training path instead of serializing every trajectory at transport.
 """
 
 from __future__ import annotations
@@ -174,19 +174,13 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
     async def agenerate_batch(
         self, requests: Sequence[GenerationRequest]
     ) -> list[GenerationResponse]:
-        """Async: one verl generate per request, sequentially.
-
-        Sequential on purpose: scheduling/backpressure is the owning runtime's
-        job (#185 non-goal), so this layer does not fan out with gather.
-        """
+        """Async: one concurrent verl generate per request, preserving order."""
         requests = list(requests)
         # Pre-flight: reject duplicate identities BEFORE spending any generation,
         # matching the sync path so an awaited batch cannot burn inference on an
         # invalid batch (and never reaches LLMServerClient.generate for a dup).
         _verify_request_identities(requests)
-        results: list[GenerationResponse] = []
-        for request in requests:
-            results.append(await self._one(request))
+        results = list(await asyncio.gather(*(self._one(request) for request in requests)))
         # Same identity guarantee as the sync path: a caller awaiting this method
         # directly cannot obtain an unverified batch.
         verify_batch_identity(requests, results)
@@ -216,6 +210,14 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
             "max_tokens": request.sampling.max_tokens,
         }
         sampling_params.update(self._extra_sampling)
+        reserved = {"temperature", "top_p", "max_tokens", "logprobs", "n"}
+        collisions = sorted(reserved.intersection(request.provider_options))
+        if collisions:
+            raise GenerationError(
+                f"request {request.request_id!r}: provider_options cannot override "
+                f"standard keys: {collisions}"
+            )
+        sampling_params.update(request.provider_options)
         sampling_params["logprobs"] = True
 
         # The outer request_id is verl's sticky-session / load-balancer key: keeping

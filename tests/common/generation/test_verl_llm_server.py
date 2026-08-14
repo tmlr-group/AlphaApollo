@@ -7,6 +7,7 @@ one-request-one-response fan-out, and fail-loud on a span without logprobs.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -103,6 +104,54 @@ def test_batch_fans_out_one_call_per_request_in_order() -> None:
     assert len(client.calls) == 3
     assert [r.request_id for r in out] == ["a", "b", "c"]
     assert all(r.is_trainable for r in out)
+
+
+def test_batch_fans_out_concurrently() -> None:
+    class _BarrierClient(_FakeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = 0
+            self.release = asyncio.Event()
+
+        async def generate(self, request_id, *, prompt_ids, sampling_params, **kwargs):
+            self.started += 1
+            if self.started == 2:
+                self.release.set()
+            await asyncio.wait_for(self.release.wait(), timeout=1.0)
+            return await super().generate(
+                request_id,
+                prompt_ids=prompt_ids,
+                sampling_params=sampling_params,
+            )
+
+    client = _BarrierClient()
+    output = _backend(client).generate_batch([_req("a", sample_id=0), _req("b", sample_id=1)])
+    assert [item.request_id for item in output] == ["a", "b"]
+
+
+def test_provider_options_reach_verl_without_overriding_standard_keys() -> None:
+    client = _FakeClient()
+    request = _req("provider")
+    request = GenerationRequest(
+        request_id=request.request_id,
+        model=request.model,
+        messages=request.messages,
+        sampling=request.sampling,
+        group_id=request.group_id,
+        provider_options={"top_k": 20},
+    )
+    _backend(client).generate(request)
+    assert client.calls[0]["sampling"]["top_k"] == 20
+
+    conflicting = GenerationRequest(
+        request_id="conflict",
+        model=request.model,
+        messages=request.messages,
+        sampling=request.sampling,
+        provider_options={"temperature": 2.0},
+    )
+    with pytest.raises(GenerationError, match="cannot override standard keys"):
+        _backend(_FakeClient()).generate(conflicting)
 
 
 def test_backend_refuses_tools() -> None:
