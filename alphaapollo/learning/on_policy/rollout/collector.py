@@ -543,9 +543,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                     else:
                         score = float(episode_rewards[bs])
                     if "rm_scores" not in data:
-                        data["rm_scores"] = torch.zeros_like(
-                            data["responses"], dtype=torch.float
-                        )
+                        data["rm_scores"] = torch.zeros_like(data["responses"], dtype=torch.float)
                     if valid_response_length > 0:
                         data["rm_scores"][valid_response_length - 1] = score
                     # With no valid response token, the row remains all-zero.
@@ -710,9 +708,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             # TEMPORARY(#174): the Learning-owned collector remains the rollout producer
             # until Reasoning exposes the generic concurrent runner. Keep the explicit
             # canonical names here so the future producer can replace this loop directly.
-            batch.non_tensor_batch["raw_env_reward"] = torch_to_numpy(
-                rewards, is_object=True
-            )
+            batch.non_tensor_batch["raw_env_reward"] = torch_to_numpy(rewards, is_object=True)
             batch.non_tensor_batch["done"] = torch_to_numpy(dones, is_object=True)
             batch.non_tensor_batch["active_masks"] = torch_to_numpy(active_masks, is_object=True)
 
@@ -773,16 +769,13 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             [sum(float(row["raw_env_reward"]) for row in rows) for rows in total_batch_list],
             dtype=np.float32,
         )
-        episode_lengths = np.asarray(
-            [len(rows) for rows in total_batch_list], dtype=np.float32
-        )
+        episode_lengths = np.asarray([len(rows) for rows in total_batch_list], dtype=np.float32)
         tool_callings = np.asarray(
             [sum(float(row["tool_callings"]) for row in rows) for rows in total_batch_list],
             dtype=np.float32,
         )
         total_infos = [
-            [dict(row["environment_metadata"]) for row in rows]
-            for rows in total_batch_list
+            [dict(row["environment_metadata"]) for row in rows] for rows in total_batch_list
         ]
         success = envs.success_evaluator(
             total_infos=total_infos,

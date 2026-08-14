@@ -337,9 +337,7 @@ class ReasoningRolloutConsumer:
             )
         return LearningTrajectoryBatch(tuple(trajectories))
 
-    def to_step_rows(
-        self, trajectories: LearningTrajectoryBatch
-    ) -> list[list[dict[str, Any]]]:
+    def to_step_rows(self, trajectories: LearningTrajectoryBatch) -> list[list[dict[str, Any]]]:
         rc = self.config.actor_rollout_ref.rollout
         all_rows: list[list[dict[str, Any]]] = []
         for trajectory in trajectories.trajectories:
@@ -440,9 +438,7 @@ def _safe_info(info: Any) -> dict[str, Any]:
         return {}
     hidden = {"answer", "answers", "ground_truth", "gold", "gold_answer", "reference_answer"}
     return {
-        str(key): _json_safe(value)
-        for key, value in info.items()
-        if str(key).lower() not in hidden
+        str(key): _json_safe(value) for key, value in info.items() if str(key).lower() not in hidden
     }
 
 
