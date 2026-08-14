@@ -108,9 +108,13 @@ configured. Codex is only partly isolable — `--ignore-user-config` still loads
 items; those are counted in the trajectory metadata rather than turned into
 observations, because startup noise must not invent turns.
 
-Failures that vendors report quietly are surfaced: pi exits zero with an empty
-assistant message when a provider rejects the request, which is recorded as
-`external_error` with `empty_response`, not as a successful empty answer.
+Two pi quirks are handled explicitly because both are silent otherwise. It
+announces one tool call twice — as a `toolCall` block inside the assistant
+message and again as `tool_execution_start` — so calls are de-duplicated by id;
+without that every tool-using run would report twice the calls it made. And it
+exits zero with an empty assistant message when a provider rejects the request,
+which is recorded as `external_error` with `empty_response` rather than as a
+successful empty answer.
 Unknown event types are recorded in `unhandled_event_types` instead of being
 dropped, so a CLI upgrade shows up as visible drift rather than a shorter
 trajectory, while a malformed line still fails loudly.

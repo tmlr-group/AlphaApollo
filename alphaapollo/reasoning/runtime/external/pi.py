@@ -187,6 +187,11 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     Assistant content comes from the authoritative ``message_end`` record rather
     than by re-assembling ``message_update`` deltas, and tool activity comes from
     the ``tool_execution_*`` events, which carry the call id on both halves.
+
+    pi announces one call twice -- as a ``toolCall`` block inside the assistant
+    message and again as ``tool_execution_start`` -- so calls are de-duplicated
+    by id, first announcement wins. Without that, every tool-using run would
+    report twice the tool calls it made.
     """
 
     if not isinstance(stdout, str):
@@ -196,6 +201,7 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     metadata: dict[str, Any] = {"agent": "pi"}
     unhandled: list[str] = []
     usage: dict[str, Any] = {}
+    seen_call_ids: set[str] = set()
     final_text = ""
     settled = False
 
@@ -215,15 +221,21 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             metadata.update(session_id=record.get("id"), session_version=record.get("version"))
         elif record_type == "message_end":
             message = record.get("message")
+            # `user` and `toolResult` roles repeat input we already have; only the
+            # assistant record describes what the agent produced.
             if isinstance(message, Mapping) and message.get("role") == "assistant":
-                text = _project_assistant(message, events)
+                text = _project_assistant(message, events, seen_call_ids)
                 if text:
                     final_text = text
                 usage = _usage(message) or usage
                 metadata.setdefault("model", message.get("model"))
                 metadata.setdefault("provider", message.get("provider"))
         elif record_type == "tool_execution_start":
-            events.append(_tool_call_event(record))
+            event = _tool_call_event(record)
+            assert event.tool_call is not None  # guaranteed by ExternalEvent
+            if event.tool_call.id not in seen_call_ids:
+                seen_call_ids.add(event.tool_call.id)
+                events.append(event)
         elif record_type == "tool_execution_end":
             events.append(_tool_result_event(record))
         elif record_type in {
@@ -278,7 +290,9 @@ def _usage(message: Mapping[str, Any]) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, Mapping) else {}
 
 
-def _project_assistant(message: Mapping[str, Any], events: list[ExternalEvent]) -> str:
+def _project_assistant(
+    message: Mapping[str, Any], events: list[ExternalEvent], seen_call_ids: set[str]
+) -> str:
     content = message.get("content")
     if isinstance(content, str):
         if content:
@@ -301,11 +315,15 @@ def _project_assistant(message: Mapping[str, Any], events: list[ExternalEvent]) 
             if value:
                 events.append(ExternalEvent(kind="reasoning", content=value, raw=block))
         elif block_type in {"toolCall", "tool_call"}:
+            call_id = str(block.get("id") or "call")
+            if call_id in seen_call_ids:
+                continue
+            seen_call_ids.add(call_id)
             events.append(
                 ExternalEvent(
                     kind="tool_call",
                     tool_call=ToolCall(
-                        id=str(block.get("id") or "call"),
+                        id=call_id,
                         name=str(block.get("name") or "tool"),
                         arguments=encode_arguments(block.get("arguments", block.get("input", {}))),
                     ),

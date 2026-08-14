@@ -3,16 +3,17 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""pi session coverage.
+"""pi session coverage, driven by recorded real event streams.
 
-Two fixtures with different provenance, kept apart on purpose:
+Both fixtures were captured from ``pi -p --mode json`` (pi 0.80.10) and then
+redacted: signature blobs and the host path were replaced and the 42
+``message_update`` deltas the adapter ignores were dropped. Nothing structural
+was edited.
 
-* ``pi_empty_response.jsonl`` is a real ``pi -p --mode json`` capture (pi 0.80.10)
-  of a provider rejection — pi exits zero with an empty assistant message.
-* ``pi_tool_stream_constructed.jsonl`` is **constructed** from the documented
-  ``--mode json`` / RPC event contract, because this workspace has no working pi
-  credentials to record a real tool-using run with. It is named accordingly so it
-  is never mistaken for a recording.
+* ``pi_bash_stream.jsonl`` is a tool-using run. It is the reason the adapter
+  de-duplicates tool calls: pi announces the same call twice.
+* ``pi_empty_response.jsonl`` is a provider rejection — pi exits zero with an
+  empty assistant message.
 """
 
 from __future__ import annotations
@@ -44,8 +45,8 @@ def recorded_empty_stream() -> str:
 
 
 @pytest.fixture(scope="module")
-def constructed_tool_stream() -> str:
-    return (FIXTURES / "pi_tool_stream_constructed.jsonl").read_text()
+def recorded_tool_stream() -> str:
+    return (FIXTURES / "pi_bash_stream.jsonl").read_text()
 
 
 def _task() -> AgentTask:
@@ -137,45 +138,49 @@ class TestRecordedProviderRejection:
         assert metadata["provider"] == "openai-codex"
 
 
-class TestConstructedToolStream:
-    def test_tool_events_carry_the_call_id_on_both_halves(
-        self, constructed_tool_stream: str
-    ) -> None:
-        outcome = parse_mode_json(constructed_tool_stream)
+class TestRecordedToolStream:
+    def test_one_real_call_is_reported_once_not_twice(self, recorded_tool_stream: str) -> None:
+        outcome = parse_mode_json(recorded_tool_stream)
         kinds = [event.kind for event in outcome.events]
-        assert kinds == ["tool_call", "tool_result", "reasoning", "message"]
+        # pi announces the call as a `toolCall` block *and* as
+        # `tool_execution_start`; without de-duplication the run would report
+        # two calls where the agent made one.
+        assert kinds == ["reasoning", "tool_call", "tool_result", "reasoning", "message"]
 
-        call = outcome.events[0].tool_call
+        call = outcome.events[1].tool_call
         assert call is not None
-        assert (call.name, json.loads(call.arguments)["command"].startswith("python3")) == (
-            "bash",
-            True,
-        )
-        assert outcome.events[1].call_id == call.id
-        assert outcome.events[1].content == "204"
+        assert call.name == "bash"
+        assert "python3" in json.loads(call.arguments)["command"]
+        assert outcome.events[2].call_id == call.id
+        assert outcome.events[2].content == "204.0\n"
+        assert outcome.events[2].failed is False
 
     def test_authoritative_message_end_supplies_text_and_usage(
-        self, constructed_tool_stream: str
+        self, recorded_tool_stream: str
     ) -> None:
-        outcome = parse_mode_json(constructed_tool_stream)
+        outcome = parse_mode_json(recorded_tool_stream)
         assert outcome.termination_reason == "final"
         assert outcome.final_text == "Final answer: 204"
-        assert outcome.usage["totalTokens"] == 856
+        assert outcome.usage["totalTokens"] == 836
+        assert outcome.provider_metadata["provider"] == "openai-codex"
+        assert outcome.provider_metadata["model"] == "gpt-5.4-mini"
 
     def test_projection_yields_a_tool_turn_and_a_final_turn(
-        self, constructed_tool_stream: str
+        self, recorded_tool_stream: str
     ) -> None:
         result = project_outcome(
             _task(),
-            parse_mode_json(constructed_tool_stream),
+            parse_mode_json(recorded_tool_stream),
             agent="pi",
-            model="claude-sonnet-5",
+            model="gpt-5.4-mini",
             sampling=SAMPLING,
         )
         assert [turn.index for turn in result.turns] == [0, 1]
         assert [call.name for call in result.turns[0].generation_response.tool_calls] == ["bash"]
-        assert result.turns[0].environment_transition.observation.content == "204"
-        assert result.turns[1].generation_response.reasoning_content is not None
+        assert result.turns[0].generation_response.reasoning_content is not None
+        assert result.turns[0].environment_transition.observation.content == "204.0\n"
+        assert result.turns[0].environment_transition.done is False
+        assert result.turns[1].generation_response.content == "Final answer: 204"
         assert result.turns[1].environment_transition.done is True
         assert result.metadata["trainable"] is False
 
@@ -300,8 +305,8 @@ class TestProcessFailures:
         assert outcome.termination_reason == "external_error"
         assert "provider unavailable" in outcome.provider_metadata["stderr"]
 
-    def test_timeout_keeps_the_partial_stream(self, constructed_tool_stream: str) -> None:
-        partial = "\n".join(constructed_tool_stream.splitlines()[:7])
+    def test_timeout_keeps_the_partial_stream(self, recorded_tool_stream: str) -> None:
+        partial = "\n".join(recorded_tool_stream.splitlines()[:7])
 
         def timing_out(argv: list[str], **kwargs: Any) -> None:
             del argv, kwargs
@@ -312,13 +317,13 @@ class TestProcessFailures:
         assert outcome.provider_metadata["partial_stream"] is True
 
 
-def test_runtime_drives_a_constructed_session_end_to_end(
-    constructed_tool_stream: str, tmp_path: Path
+def test_runtime_drives_a_recorded_session_end_to_end(
+    recorded_tool_stream: str, tmp_path: Path
 ) -> None:
     runtime = ExternalAgentRuntime(
-        lambda: PiSession(runner=_Recorder(stdout=constructed_tool_stream)),
+        lambda: PiSession(runner=_Recorder(stdout=recorded_tool_stream)),
         agent="pi",
-        model="claude-sonnet-5",
+        model="gpt-5.4-mini",
         workspace_root=tmp_path,
     )
     results = runtime.run_batch([_task()])

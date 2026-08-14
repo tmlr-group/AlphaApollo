@@ -472,7 +472,7 @@ environment:
 | `runtime.type: external` + `environment.type: none` 接线与交叉校验 | `alphaapollo/workflows/main.py` |
 | 离线 + 两份 live 示例配置 | `examples/reasoning/configs/external_{fake_vanilla,claude_smoke,codex_smoke}.yaml` |
 | 多 agent live 对比脚本 | `scripts/run_external_agent_smoke.py` |
-| 140 个测试（三份真实录制 fixture + 可选 live 测试） | `tests/reasoning/runtime/test_external_*.py`、`tests/workflows/test_external_runtime.py` |
+| 140 个测试（四份真实录制 fixture + 三个可选 live 测试） | `tests/reasoning/runtime/test_external_*.py`、`tests/workflows/test_external_runtime.py` |
 
 三个 agent 的实测差异（这些是契约可见的差异，不是风格差异）：
 
@@ -482,8 +482,9 @@ environment:
 | 独占工具面 | ✅ `--tools ""` | ❌ 原生 shell 关不掉 | ✅ `--no-builtin-tools` |
 | 配置隔离 | ✅ `--safe-mode` 干净 | ⚠️ `--ignore-user-config` 仍加载 `$CODEX_HOME/agents/*.toml`，实测 32 条 warning | ✅ `--no-session --no-approve` |
 | 失败方式 | `result.subtype` 明确 | `turn.failed` | **静默**：provider 拒绝时 exit 0 + 空 assistant 消息 |
+| 工具事件 | 一次调用一条 `tool_use` | 一条 `command_execution` 同时是调用和结果 | **同一次调用播报两遍**（`toolCall` block + `tool_execution_start`） |
 
-由此产生的三个实现决定：Codex 的 32 条 startup warning 收进 `startup_warnings` 元数据而**不**变成 observation（否则凭空多出几十个 turn）；Codex 的一条 `command_execution` 记录同时是调用和结果，拆成 `tool_call` + `tool_result` 两个事件；pi 的静默失败判为 `external_error` + `empty_response`，不当作"成功但答案为空"。
+由此产生的四个实现决定：Codex 的 32 条 startup warning 收进 `startup_warnings` 元数据而**不**变成 observation（否则凭空多出几十个 turn）；Codex 的一条 `command_execution` 记录同时是调用和结果，拆成 `tool_call` + `tool_result` 两个事件；pi 的重复播报按 call id 去重（**这个 bug 是拿到真实 pi 流之后才发现的**——构造的 fixture 里没有这种重复，对比脚本当时把 1 次调用报成 2 次）；pi 的静默失败判为 `external_error` + `empty_response`，不当作"成功但答案为空"。
 
 与本文原计划的三处偏差，均为实现中发现的更优解：
 
@@ -496,8 +497,8 @@ environment:
 - **Claude Code**（CLI 2.1.231, Sonnet）：AIME 2024 第 60 题 → **204**，3 turn，2 次 Bash 往返。
 - **Codex**（codex-cli 0.147.0）：同题 → **204**，2 turn，1 次 shell 往返。
 - **完整 vanilla workflow**（`problem → propose → verify → final`）在 Claude Code 与 Codex 上各跑通一次，verifier 均判 `pass`，最终答案均为 204，8 条轨迹全部 `policy_source=external_agent` / `trainable=false`。
-- **对比脚本** `scripts/run_external_agent_smoke.py --agents claude_code,codex`：两者均 `ok` / `correct=True`（12.2s vs 57.3s），全部 turn 非可训练。
-- **pi**：本机 `~/.pi/agent/auth.json` 只有已过期的 `openai-codex` OAuth，**live 未跑通**。其解析器用一份真实捕获的 provider-rejection 流验证（并因此发现了静默失败这一行为），工具往返用按官方文档构造的 fixture 验证，文件名显式标注 `_constructed`。
+- **对比脚本** `scripts/run_external_agent_smoke.py --agents claude_code,codex,pi`：三者均 `ok` / `correct=True`（10.8s / 32.4s / 33.5s，工具调用 2 / 1 / 1），全部 turn 非可训练。
+- **pi**（0.80.10, gpt-5.4-mini）：同题 → **204**，2 turn，1 次 bash 往返。（最初因本机 pi 凭据失效跑不通——pi 与 codex 共用同一 OpenAI 账号，codex 在 2026-08-12 刷新 OAuth 时轮换了 refresh token，服务端作废了 pi 手里那份；重新登录后恢复。两份 fixture 都是真实捕获。）
 
 尚未实现（按 #197 的 PR 切分继续）：`bridged-mcp` / `bridged-ext` 工具桥接、Learning 侧 `policy_source` 闸门。
 
