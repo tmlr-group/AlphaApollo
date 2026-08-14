@@ -3,15 +3,20 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pytest
 
-# The bio extra is optional (`pip install -e ".[bio]"`), and CI installs the
-# project without it. A bare `import anndata` here does not skip these tests, it
+# The bio extra is optional (`pip install -e ".[bio]"`), and CI installs `.[dev]`,
+# which does not include it. A bare import here does not skip these tests, it
 # aborts collection for the *whole* suite -- pytest stops at the first conftest
 # that raises. Skipping from the conftest skips this directory and leaves the
 # rest of the run intact.
+#
+# pandas is on this list because it is not a dependency of this project at all:
+# it arrives transitively with anndata, so it is exactly as optional. Only numpy
+# above is a core dependency. Anything imported before these two lines has to be
+# something `.[dev]` alone installs.
 anndata = pytest.importorskip("anndata", reason="needs the optional bio extra")
+pd = pytest.importorskip("pandas", reason="needs the optional bio extra")
 
 # More genes than score.TOP_K, so deg_overlap is a real subset rather than 1.0 always.
 GENES = [f"G{i:03d}" for i in range(120)]
