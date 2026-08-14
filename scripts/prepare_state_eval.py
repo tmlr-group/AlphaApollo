@@ -122,8 +122,18 @@ def pick(
     *,
     conditions: int,
     cells: int,
+    control_cells: int,
 ) -> tuple[np.ndarray, list[str]]:
-    """Control cells plus the busiest scorable conditions, taking consecutive cells."""
+    """Control cells plus the busiest scorable conditions, taking consecutive cells.
+
+    The control gets its own, larger budget because it is not one condition among
+    many: every metric is measured against it, and STATE is handed it as the
+    basal state it predicts from. Measured on the cytokine subset, cutting the
+    control from 60 cells to 30 moved pearson_delta by up to 0.16 and inflated
+    effect_real from 2.53 to 2.91 -- distance from a noisy mean is biased upward
+    by that noise, so a thin control makes every perturbation look bigger than it
+    is (plan.md 2.7).
+    """
     here = codes[group_rows]
     counts = {names[code]: int((here == code).sum()) for code in np.unique(here)}
     if control not in counts:
@@ -140,8 +150,9 @@ def pick(
     rows, labels = [], []
     for name in keep:
         found = group_rows[here == names.index(name)]
-        rows.append(found[:cells])
-        labels += [name] * len(found[:cells])
+        take = found[: control_cells if name == control else cells]
+        rows.append(take)
+        labels += [name] * len(take)
 
     # Read order is ascending, so the labels are carried with the rows rather
     # than kept in selection order. Sorting one and not the other writes a file
@@ -159,6 +170,13 @@ def main() -> None:
     parser.add_argument("--release", help="URL or directory of eval_best.ckpt; per-task default")
     parser.add_argument("--conditions", type=int, default=24)
     parser.add_argument("--cells", type=int, default=60, help="cap per condition")
+    parser.add_argument(
+        "--control-cells",
+        type=int,
+        default=256,
+        help="cap for the control alone; every score is measured against it, so it gets "
+        "more than a condition does. 256 is the checkpoint's own cell_set_len",
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
@@ -199,6 +217,7 @@ def main() -> None:
         control,
         conditions=args.conditions,
         cells=args.cells,
+        control_cells=args.control_cells,
     )
     print(f"{len(rows):,} cells over {len(set(labels)):,} conditions", flush=True)
 
@@ -252,6 +271,7 @@ def main() -> None:
         "shape": [len(labels), width],
         "conditions": len(set(labels)) - 1,
         "cells_per_condition_cap": args.cells,
+        "control_cells_cap": args.control_cells,
         "real_sha256": sha256(written["real"]),
         "pred_sha256": sha256(written["pred"]),
     }

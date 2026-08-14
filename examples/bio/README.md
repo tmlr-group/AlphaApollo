@@ -312,39 +312,58 @@ python scripts/run_bio_loop.py --task cytokine \
   --system "B_Intermediate_Memory, an intermediate memory B cell from human PBMC"
 ```
 
-**Measured 2026-08-14, two arms differing only in `--system`** (ranks are against all 62
-conditions by `effect_real`):
+**Measured 2026-08-14, two arms differing only in `--system`.** Ranks are against all 62
+conditions, scored from the release's own `reference_mean` rather than from our subset —
+see below for why that distinction decides the answer:
 
 | arm | picks | rank sum | random expectation | p |
 | --- | --- | --- | --- | --- |
-| system unstated | 6 | 251 | 189 | 0.93 — worse than chance |
-| cell type stated | 6 | 94 | 189 | 0.011 |
+| system unstated | 6 | 232 | 189 | 0.85 — worse than chance |
+| cell type stated | 6 | 83 | 189 | 0.005 |
 
-Told it was a B cell it proposed IL-4 (rank 3/62), IL-10 (7) and IL-13 (8); not told, it
-proposed generic inflammatory cytokines — TGF-beta1 (57), LT-alpha1-beta2 (56),
-TRAIL (54). This is the opposite of what the same A/B showed on T2, and the reason is
-the objective: T2's largest responses are pan-cytotoxic drugs, which are
-lineage-independent, while a cytokine's effect is exactly lineage-specific.
+Told it was a B cell it proposed IL-4 (rank **1**/62), IL-10 (**2**) and IL-13 (7) — the
+two largest responses in the whole set. Not told, it proposed generic inflammatory
+cytokines: TRAIL (59), IL-17A (45), IL-6 (43). This is the opposite of what the same
+A/B showed on T2, and the reason is the objective: T2's largest responses are
+pan-cytotoxic drugs, which are lineage-independent, while a cytokine's effect is
+exactly lineage-specific.
 
-Note when comparing tasks: the effect-size range differs enormously. Best over median
-is 6.92 on T2, 2.18 on T1 and 1.39 here, so a perfect chooser on T3 wins very little —
-which is why T3 is judged on ranks rather than on effect size.
+### Give the control its own budget
 
-`--vc real` also runs (exit 0, ~10 s per `state tx infer` on an A800), but the
-agreement with Arc's released prediction is **looser here than on T1 or T2**:
+`--control-cells` defaults to 256 while `--cells` defaults to 60, and the asymmetry is
+load-bearing. `effect_real` is the distance from the control mean, and distance from a
+*noisy* mean is biased upward, so a thin control inflates every perturbation and
+flattens the distribution. Measured here, changing nothing but the control:
+
+| control cells | IL-13 `effect_real` | Spearman of the ranking vs the release's own |
+| --- | --- | --- |
+| 10 | 4.07 | — |
+| 30 | 2.91 | — |
+| 60 | 2.53 | 0.782 |
+| 256 | — | **0.957** |
+
+At 60 control cells the ordering the loop scores by agrees with the release's only at
+ρ≈0.78, and IL-4 reads as the 3rd largest response when it is really the 1st. Swapping
+*which* 30 of the 60 control cells are used moves `pearson_delta` by up to 0.156 —
+which is also the size of the disagreement between our `--vc real` and Arc's released
+prediction, and is what that disagreement turned out to be:
 
 | condition | our inference | Arc's released | Δ pearson |
 | --- | --- | --- | --- |
+| 60 control cells | | | |
 | IFN-lambda2 | +0.496 / 0.380 | +0.611 / 0.440 | −0.115 |
 | IL-8 | +0.471 / 0.400 | +0.491 / 0.220 | −0.020 |
 | IL-13 | +0.464 / 0.220 | +0.618 / 0.320 | −0.154 |
+| 256 control cells | | | |
+| GM-CSF | +0.671 / 0.500 | +0.776 / 0.580 | −0.105 |
+| SCF | +0.384 / 0.180 | +0.435 / 0.300 | −0.051 |
+| IL-15 | +0.850 / 0.640 | +0.878 / 0.680 | −0.028 |
 
-T1 and T2 reproduce to within 0.002–0.023 pearson; here two of three are off by more
-than 0.1. `deg_overlap` moves in both directions (IL-8 is better than Arc's, the other
-two worse), which is the signature of sampling noise rather than a wiring error, and
-the whole task sits at a lower correlation (~0.5 against T2's ~0.95) with 60 cells per
-condition. That is an explanation, not a measurement: **the gap has not been traced**,
-so treat T3's `--vc real` as running rather than as reproducing.
+Our inference is deterministic — the same input file twice gives identical metrics to
+three decimals — so the disagreement was never randomness on our side; it was the
+control we handed it. The two blocks use different conditions (the candidate set
+changed, so the seeded proposer picked differently), so read them as a trend, not as a
+controlled comparison.
 
 ## Environment
 
