@@ -4,7 +4,7 @@
 > Apollo-Bio 接收一个基因扰动任务，自动编排 Scanpy、预训练 STATE Virtual Cell、Evo 2 和 `cell-eval`：准备输入、取得参考 DNA 序列、调用模型推理、比较预测与真实 readout，并生成可追溯报告。全流程在界面中可观察、可追溯、可复现。
 
 > [!important] 核心裁决：不训练，但要调用生物预测模型
-> 本 demo **不训练、微调或优化模型**，但必须调用已训练好的专业模型。`Qwen3.6-27B` 负责 planning/tool-calling，`Gemma 4 31B IT` 负责只读 review，`STATE` 负责单细胞扰动预测，`Evo 2` 负责 DNA sequence embedding / variant likelihood，`cell-eval` 负责固定评测。闭环为 `plan → prepare inputs → model inference → evaluate → review → repair call → report`。
+> 本 demo **不训练、微调或优化模型**，但必须调用已训练好的专业模型。`Apollo agent`（Claude sonnet subagent）负责 planning/tool-calling 与只读 review，`STATE` 负责单细胞扰动预测，`Evo 2` 负责 DNA sequence embedding / variant likelihood，`cell-eval` 负责固定评测。闭环为 `plan → prepare inputs → model inference → evaluate → review → repair call → report`。
 
 > [!warning] 范围边界
 > 8 月 19 日前只交付一个稳定、可运行的 workflow orchestration 垂直切片。结果用于证明 Apollo-Bio 的领域理解、工具选择、参数传递、证据链和错误恢复能力，不包装成新的生物学发现或正式 benchmark 结论。
@@ -38,8 +38,7 @@
 
 - `STATE Virtual Cell`：Arc Institute 的单细胞扰动预测模型。
 - `Evo 2`：Arc Institute 的 DNA language model。
-- `Apollo planner LLM`：`Qwen/Qwen3.6-27B`，负责规划、tool-calling 和一次修复。
-- `Apollo reviewer LLM`：`google/gemma-4-31B-it`，负责只读检查 workflow 与最终 claims。
+- `Apollo agent`：Claude sonnet subagent，以 `planner` 与 `read_only_reviewer` 两个角色出现，分别负责规划/tool-calling/一次修复，以及只读检查 workflow 与最终 claims。不自托管通用大模型，见 §5.5。
 - 不用笼统的 `bio model` 指代以上模型。
 
 ### 1.1 新增文件命名规则
@@ -68,7 +67,7 @@
 ### 2.1 现场固定任务
 
 > [!example] Demo Prompt
-> 由 Qwen3.6-27B 规划以下任务：在 Replogle K562 的固定候选 gene 中选择一个 perturbation，取得该 gene 的 GRCh38 参考序列并调用 Evo 2 生成 sequence evidence；把 control cells 和 perturbation 交给预训练 STATE Virtual Cell，预测处理后的表达状态；再调用 `cell-eval` 与 held-out real cells 比较。Gemma 4 31B IT 只读检查调用顺序、证据和边界；若 review 或硬 verifier 拒绝，Qwen 只修复一次调用。最终输出四个模型的角色、版本、输入输出 artifacts 和指标。
+> 由 Apollo agent 规划以下任务：在 Replogle K562 的固定候选 gene 中选择一个 perturbation，取得该 gene 的 GRCh38 参考序列并调用 Evo 2 生成 sequence evidence；把 control cells 和 perturbation 交给预训练 STATE Virtual Cell，预测处理后的表达状态；再调用 `cell-eval` 与 held-out real cells 比较。随后切换到 reviewer 角色，只读检查调用顺序、证据和边界；若 review 或硬 verifier 拒绝，只修复一次调用。最终输出各模型的角色、版本、输入输出 artifacts 和指标。
 
 ### 2.2 成功标准
 
@@ -78,8 +77,8 @@
 | --- | --- | --- |
 | 任务完成 | 必需节点完成率 | `100%` |
 | 工具编排 | schema-valid tool calls | `100%` |
-| Planner | Qwen3.6-27B 完成 plan、六工具主链与一次 repair | 七个 tool schemas 的 structured-call smoke test 通过 |
-| Reviewer | Gemma 4 31B IT 输出只读 review | review schema 通过且不调用工具 |
+| Planner | Apollo agent 完成 plan、六工具主链与一次 repair | 七个 tool schemas 的 structured-call smoke test 通过 |
+| Reviewer | Apollo agent 以只读角色输出 review | review schema 通过且不调用工具 |
 | 输入兼容 | gene ID、GRCh38 sequence、STATE HVG/perturbation map | 全部通过 |
 | STATE 输出 | predicted AnnData + `Pearson Δ / DEG P@50 / Δ RMSE` | 完整产生并展示 |
 | Evo 2 输出 | 主链 embedding；smoke path 为 reference/alternate likelihood difference | embedding 必须完整产生并展示 |
@@ -288,7 +287,7 @@ AlphaApollo-v3-dev/
 ├── examples/
 │   ├── configs/bio/
 │   │   ├── demo.yaml                                  [A]
-│   │   ├── models.yaml                                [A] Qwen planner + Gemma reviewer
+│   │   ├── models.yaml                                [A] Apollo agent 的两个角色配置
 │   │   ├── preprocess.yaml                            [A]
 │   │   └── checks.yaml                                [A]
 │   └── bio/
@@ -303,9 +302,7 @@ AlphaApollo-v3-dev/
 │       │       └── demo_gene.fa                       [G] 固定 GRCh38 序列与 checksum
 │       ├── models/
 │       │   ├── state_replogle/fewshot/k562/           [D] STATE config/maps/checkpoint
-│       │   ├── huggingface/                           [D] Evo 2 Hugging Face cache
-│       │   ├── qwen3.6-27b/                           [D] 仅自托管时下载
-│       │   └── gemma-4-31b-it/                        [D] 仅自托管时下载
+│       │   └── huggingface/                           [D] Evo 2 Hugging Face cache
 │       ├── fixtures/
 │       │   ├── demo_task.json                         [A]
 │       │   ├── variant_example.json                   [A] Evo 2 smoke path
@@ -456,94 +453,51 @@ hf download arcinstitute/evo2_1b_base \
 > 8 月 15 日前必须在最终 GPU 环境分别完成一次 STATE 与 Evo 2 真推理，并将产物写入 ArtifactStore；仅仅完成权重下载或 import 不算通过。8 月 17 日前完成断网缓存测试。现场若 GPU 故障，只能切换到明确标记的真实 replay，不得回退成随机数或手写预测。
 
 > [!tip] 生物模型资源安排
-> STATE、Evo 2 与主数据的净下载量约 `13.8 GB`；加上环境、mini data 和运行产物，bio runner 建议预留不少于 `30 GB` 工作磁盘。Planner/reviewer LLM 使用独立 endpoint，不与 STATE、Evo 2 争抢同一块 GPU。
+> STATE、Evo 2 与主数据的净下载量约 `13.8 GB`；加上环境、mini data 和运行产物，bio runner 建议预留不少于 `30 GB` 工作磁盘。Apollo agent 不占用 GPU，整块卡留给 STATE 与 Evo 2。
 
-### 5.5 Apollo planner 与 reviewer LLM
+### 5.5 Apollo agent
 
-两个通用模型都参与 live 主链，但不替代 STATE、Evo 2 或 `cell-eval`：
+> [!important] 2026-08-14 决定：不自托管通用大模型
+> 本节原先冻结 `Qwen/Qwen3.6-27B` 为 planner、`google/gemma-4-31B-it` 为 reviewer。**该方案已作废。** planning、tool-calling、一次修复与只读 review 全部由 **Claude sonnet subagent** 承担，两个模型都不进本项目。
+
+作废的理由是资源与迭代速度，不是能力：两套 BF16 权重合计约 `118.1 GB`，需要两个 vLLM endpoint 和不少于 `180 GB` 工作磁盘；本节原先自己就警告过「不要承诺一张 80 GB GPU 同时常驻两个模型」，还要求实测串行换载能否满足 8 分钟硬 Gate。而本周迭代最快的恰恰是 prompt 与 tool schema，每改一次都要等服务重载。换成 subagent 后，GPU 只留给 STATE 与 Evo 2，现场也不再有「endpoint 不可用」这个失败模式。
 
 ```mermaid
 flowchart LR
-    TASK["Bio task + tool schemas"] --> QWEN["Qwen3.6-27B<br/>plan + tool calls"]
-    QWEN --> BIO["STATE / Evo 2 / Scanpy"]
+    TASK["Bio task + tool schemas"] --> AGENT["Apollo agent<br/>Claude sonnet subagent"]
+    AGENT --> BIO["STATE / Evo 2 / Scanpy"]
     BIO --> EVAL["cell-eval + artifacts"]
-    EVAL --> GEMMA["Gemma 4 31B IT<br/>read-only review"]
-    GEMMA -->|pass| REPORT["Final report"]
-    GEMMA -->|one repair request| QWEN
+    EVAL --> REVIEW["Apollo agent<br/>read-only review"]
+    REVIEW -->|pass| REPORT["Final report"]
+    REVIEW -->|one repair request| AGENT
     EVAL --> CHECK["Code verifier<br/>hard constraints"]
     CHECK --> REPORT
 ```
 
-职责固定如下：
+两个职责仍然分离，只是不再由两个不同的模型承担：
 
-| 模型 | 固定职责 | 可以做 | 不可以做 |
-| --- | --- | --- | --- |
-| [`Qwen/Qwen3.6-27B`](https://huggingface.co/Qwen/Qwen3.6-27B) | `planner` | 生成 plan、调用白名单 tools、根据 schema/verifier 反馈修复一次、草拟报告 | 修改 evaluator、模型输出或 held-out real data |
-| [`google/gemma-4-31B-it`](https://huggingface.co/google/gemma-4-31B-it) | `reviewer` | 只读检查调用顺序、输入输出类型、证据覆盖和 claim 边界，输出结构化 review | 直接调用生物工具、改 metrics、取代代码 verifier |
+| 角色 | 可以做 | 不可以做 |
+| --- | --- | --- |
+| `planner` | 生成 plan、调用白名单 tools、根据 schema/verifier 反馈修复一次、草拟报告 | 修改 evaluator、模型输出或 held-out real data |
+| `read_only_reviewer` | 只读检查调用顺序、输入输出类型、证据覆盖和 claim 边界，输出结构化 review | 直接调用生物工具、改 metrics、取代代码 verifier |
 
-`models.yaml` 固定模型 ID、revision、endpoint 与角色：
+**reviewer 的只读性靠不给它工具来保证**，是结构性的，不依赖 prompt 约束——比原方案「换一个模型来 review」更硬。planner 与 reviewer 的调用在 trajectory 中分别记录 role，repair 关系照旧可追溯。
 
-```yaml
-planner:
-  backend: openai_compatible
-  model: Qwen/Qwen3.6-27B
-  revision: 6a9e13bd6fc8f0983b9b99948120bc37f49c13e9
-  base_url: http://<qwen-host>:8000/v1
-  api_key: <read-from-environment>
-  role: planner
+三个角色在代码里是签名同构的可注入函数，`loop.py` / workflow 不认识后端是谁：
 
-reviewer:
-  backend: openai_compatible
-  model: google/gemma-4-31B-it
-  revision: 842da3794eaa0b77d5f08bae87a17459d91ff475
-  base_url: http://<gemma-host>:8001/v1
-  api_key: <read-from-environment>
-  role: read_only_reviewer
-
-review:
-  max_repair_rounds: 1
+```python
+propose(context: str) -> dict    # planner
+review(context: str) -> dict     # read_only_reviewer
+predict(task, pert, out_dir)     # Virtual Cell
 ```
 
-#### 固定版本与下载
+`models.yaml` 里的 `planner` / `reviewer` 两段、两个 revision、`base_url`、`api_key` 与 vllm 启动命令全部作废；`examples/bio/models/` 下不再有 `qwen3.6-27b/` 与 `gemma-4-31b-it/`。
 
-| 模型 | Revision | BF16 权重 / 仓库空间 | 许可证 | 模型能力 |
-| --- | --- | --- | --- | --- |
-| Qwen3.6-27B | `6a9e13bd6fc8f0983b9b99948120bc37f49c13e9` | 15 个 safetensors，约 `55.6 GB` | Apache 2.0 | 27B、原生 262,144 context、multimodal、agent/tool use |
-| Gemma 4 31B IT | `842da3794eaa0b77d5f08bae87a17459d91ff475` | 2 个 safetensors，约 `62.5 GB` | Apache 2.0 | 30.7B dense、256K context、multimodal、native function calling |
-
-下载命令只在确需自托管时执行；如果使用远端 endpoint，也必须验证其 served model 与固定 revision 一致：
-
-```bash
-python -m pip install -U huggingface_hub
-
-hf download Qwen/Qwen3.6-27B \
-  --revision 6a9e13bd6fc8f0983b9b99948120bc37f49c13e9 \
-  --local-dir examples/bio/models/qwen3.6-27b
-
-hf download google/gemma-4-31B-it \
-  --revision 842da3794eaa0b77d5f08bae87a17459d91ff475 \
-  --local-dir examples/bio/models/gemma-4-31b-it
-```
-
-两个官方模型页都给出 vLLM 的 OpenAI-compatible serving 入口；以下是最小启动形态。正式部署的 tensor parallel、dtype、quantization 和 context length 由实际 GPU 验证后写入 launch manifest：
-
-```bash
-vllm serve Qwen/Qwen3.6-27B \
-  --revision 6a9e13bd6fc8f0983b9b99948120bc37f49c13e9 \
-  --port 8000
-
-vllm serve google/gemma-4-31B-it \
-  --revision 842da3794eaa0b77d5f08bae87a17459d91ff475 \
-  --port 8001
-```
-
-不能按 256K context 直接估算本周资源。先用 Apollo-Bio 实际 prompt 和七个 tool schemas 测量 token budget，再冻结 `max_model_len`；P0 建议把输入控制在 `16K–32K`，artifact 大对象只传摘要和 refs。
-
-> [!warning] GPU 与存储 Gate
-> 两套原始 BF16 权重合计约 `118.1 GB`，加上 bio 模型、数据、缓存和运行产物，LLM 自托管节点建议预留至少 `180 GB` 工作磁盘。不要承诺一张 80 GB GPU 同时常驻两个模型；现场优先使用两个已经验收的独立 endpoint，或在多 GPU 节点分别部署。若只能串行换载，必须在 8 月 16 日前实测总 wall time 是否仍满足 8 分钟硬 Gate。
+> [!warning] 演示口径随之改变
+> 本 demo 展示的是**两个专业生物模型 + 一个通用 agent**，不是「四个模型」。现场要讲的是 Apollo 能否正确编排 STATE 与 Evo 2、并在受控工具与独立评测下走完闭环，而不是我们自托管了哪些通用模型。§2.1 的口播、§7.2 的 `Agent Calls` 面板、§8 的分工与 §11 的验收项均已按此调整。
 
 > [!warning] 现场 Gate
-> 不把模型下载或 endpoint 首次部署放到演示当天。8 月 15 日前完成 Qwen 的七工具 structured-call smoke test 与 Gemma 的 review-schema smoke test；8 月 17 日前完成双 endpoint 三次 E2E、revision 核对和一次断网/断 API 演练。任一模型不可用时，UI 明确标记 degraded mode；双模型都不可用时才切真实 replay。
+> 不把模型下载或首次部署放到演示当天。8 月 15 日前完成 Apollo agent 的七工具 structured-call smoke test 与 review-schema smoke test；8 月 17 日前完成三次 E2E 与一次断网/断 API 演练。agent 不可用时，UI 明确标记 degraded mode；确认不可用时才切真实 replay。
 
 ## 6. 8 月 19 日交付范围
 
@@ -553,9 +507,9 @@ vllm serve google/gemma-4-31B-it \
 - [ ] 实现七个工具及 `ToolSpec`、输入/输出 schema、timeout 和资源限制；其中六个进入现场主链，`evo2.variant_score` 为 smoke path。
 - [ ] 实现八个领域对象和关键 constraints。
 - [ ] 下载并校验 STATE K562 checkpoint、Evo 2 1B checkpoint 和配套 Replogle K562 数据。
-- [ ] 固定 Qwen3.6-27B planner 与 Gemma 4 31B IT reviewer 的 revision、endpoint、role 和输出 schema。
+- [ ] 固定 Apollo agent 两个角色的 role 名、输出 schema 与只读约束的实施方式（不给 reviewer 工具）。
 - [ ] 准备 Replogle K562 mini subset、GRCh38 FASTA、固定 demo task 和 expected metrics。
-- [ ] 跑通 `Qwen plan → inspect → preprocess → sequence.get → evo2.embed → state.predict → cell_eval.evaluate → Gemma review → Qwen report`。
+- [ ] 跑通 `plan → inspect → preprocess → sequence.get → evo2.embed → state.predict → cell_eval.evaluate → review → repair/report`。
 - [ ] 注入一个参数错误，Apollo-Bio 能根据 schema/verifier 反馈修复并重试一次。
 - [ ] 每个 claim 都有原生 `ArtifactRef` 和 provenance。
 - [ ] 每个 run 保存完整运行合同；不训练或生成新 checkpoint，但必须记录调用的预训练 checkpoint。
@@ -600,7 +554,7 @@ DDL 前使用 Gradio `Blocks`，不做 Next.js。界面采用双栏结构。
 
 - `Workflow`：Plan、Inspect、Preprocess、Sequence、Evo 2、STATE、Evaluate、Report 节点状态。
 - `Domain Objects`：Dataset、Perturbation、ReferenceSequence、ModelCall、Prediction、Evaluation、Claim 的当前值与验证状态。
-- `LLM Calls`：Qwen planner 与 Gemma reviewer 的 role、repo/revision、耗时、结构化输出和 repair relation。
+- `Agent Calls`：Apollo agent 两个角色的 role、耗时、结构化输出和 repair relation。
 - `Bio Model Calls`：Evo 2 与 STATE 的工具 ID、checkpoint、输入摘要、GPU、耗时和 success/failure/repaired。
 - `Evidence`：FASTA、Evo 2 embedding summary、STATE predicted/real 对照、cell-eval metrics、claim-to-artifact links。
 - `Verification`：通过项、失败项、修复建议和最终状态。
@@ -629,9 +583,9 @@ pending | running | succeeded | failed | repairing | verified | blocked
 
 | Owner | 责任边界 | 8 月 16 日 Done condition |
 | --- | --- | --- |
-| ruiqiu | Workflow 与模型接线：任务对象、四操作映射、STATE/Evo 2 wrapper、Qwen planner、Gemma reviewer、错误修复、artifact/trajectory | 无 UI 可从 CLI 调用四个模型；四个 model revision/hash 可追溯；Gemma review 可触发 Qwen 修复一次 |
+| ruiqiu | Workflow 与模型接线：任务对象、四操作映射、STATE/Evo 2 wrapper、Apollo agent 两个角色、错误修复、artifact/trajectory | 无 UI 可从 CLI 走完闭环；两个生物 model revision/hash 可追溯；review 可触发一次修复 |
 | yiming | Bio 输入与评测：下载配套数据、mini subset、GRCh38 FASTA、STATE compatibility、held-out real、cell-eval 和 expected metrics | 原始/mini/FASTA checksum 与 manifest 完整；STATE 输入检查通过；cell-eval 指标可复现 |
-| xieyi | 可视化与 demo packaging：Gradio 双栏界面、model-call/run view、产物预览、live/replay、启动脚本 | UI 消费真实 `traj.jsonl` 展示 Qwen/Gemma 与 STATE/Evo 2 调用及评测；故障时可切到明确标记的真实 replay |
+| xieyi | 可视化与 demo packaging：Gradio 双栏界面、model-call/run view、产物预览、live/replay、启动脚本 | UI 消费真实 `traj.jsonl` 展示 agent 两个角色与 STATE/Evo 2 调用及评测；故障时可切到明确标记的真实 replay |
 
 ### 8.1 协作边界
 
@@ -649,9 +603,9 @@ pending | running | succeeded | failed | repairing | verified | blocked
 | 日期 | Gate | Done condition |
 | --- | --- | --- |
 | 8/13 周四 | Contract Freeze | 冻结命名、demo task、八个领域对象、七个工具、模型版本、UI 展示字段、增量文件树、owner 和 AlphaApollo 基准 SHA |
-| 8/14 周五 | Inputs Ready | 下载 STATE / Evo 2 / K562 输入并锁定 GRCh38 FASTA；确定 Qwen/Gemma 两个 endpoint；UI 用四模型 schema 起 skeleton |
-| 8/15 周六 | Real Model Calls | 产生 Evo 2 embedding、STATE predicted AnnData 和 cell-eval metrics；Qwen 七工具调用与 Gemma review schema 分别通过 smoke test |
-| 8/16 周日 18:00 | E2E Alpha | 跑通 `Qwen → bio models → cell-eval → Gemma → Qwen repair/report`；成功与 repair 路径可复现 |
+| 8/14 周五 | Inputs Ready | 下载 STATE / Evo 2 / K562 输入并锁定 GRCh38 FASTA；UI 用 agent + 两个生物模型的 schema 起 skeleton |
+| 8/15 周六 | Real Model Calls | 产生 Evo 2 embedding、STATE predicted AnnData 和 cell-eval metrics；agent 的七工具调用与 review schema 分别通过 smoke test |
+| 8/16 周日 18:00 | E2E Alpha | 跑通 `plan → bio models → cell-eval → review → repair/report`；成功与 repair 路径可复现 |
 | 8/17 周一 | Reproducibility Gate | 连跑三次；核对数据、序列、checkpoint、metrics 和 claim links；验证权重缓存与断网启动 |
 | 8/18 周二 | Release Freeze | 完成集成 Gate；代码冻结、完整彩排两次、生成 replay bundle 和 demo script |
 | 8/19 周三 | Go / No-Go | 上午只修 blocker；15:30–16:15 与 yiming 最终验收；18:00 前形成 release candidate |
@@ -703,8 +657,8 @@ runs/bio/<run_id>/<case_id>/
 - [ ] 数据、GRCh38 FASTA、STATE checkpoint、Evo 2 checkpoint 和 expected metrics 有固定版本与 checksum。
 - [ ] `data/manifest.json` 记录 Hugging Face dataset/revision、原始与 mini SHA-256、shape、字段映射、HVG 顺序及 held-out split。
 - [ ] 真实 `state.predict` 产生 predicted AnnData，真实 `evo2.embed` 产生 embedding，真实 `cell_eval.evaluate` 产生 metrics；三者的 model/tool revision 与输入输出 refs 均在 trajectory 中。
-- [ ] Qwen planner 与 Gemma reviewer 的 provider、model ID、revision、endpoint 和 sampling config 已写入 trajectory config snapshot；密钥未被持久化。
-- [ ] Qwen 完成七工具 structured-call smoke test；Gemma 完成只读 review-schema smoke test；双 endpoint E2E 连跑三次。
+- [ ] Apollo agent 两个角色的调用已写入 trajectory config snapshot，role 可区分、repair 关系可追溯；不自托管通用大模型，无 endpoint 与密钥需要持久化。
+- [ ] Apollo agent 完成七工具 structured-call smoke test 与只读 review-schema smoke test；E2E 连跑三次。
 - [ ] verifier 只读且不能被 Apollo-Bio 修改。
 - [ ] 相同配置可以确定性复跑，核心结果在容差内一致。
 - [ ] 无证据时 Apollo-Bio 输出 `unsupported`，不会捏造生物学结论。
@@ -718,7 +672,7 @@ runs/bio/<run_id>/<case_id>/
 
 ## 13. 下一步最小动作
 
-- [ ] ruiqiu：今天提交八个领域对象 schema、七个 `ToolSpec`、两个 bio wrapper 和双 LLM 配置；done = STATE/Evo 2 checkpoint、Qwen/Gemma revision、四个 endpoint/runner 明确。
+- [ ] ruiqiu：今天提交八个领域对象 schema、七个 `ToolSpec`、两个 bio wrapper 和 agent 角色配置；done = STATE/Evo 2 checkpoint 明确，agent 两个角色的 schema 与 runner 明确。
 - [ ] yiming：今天开始下载 Arc K562 主输入，冻结 demo perturbation 与 GRCh38 FASTA；done = 源/mini/FASTA SHA-256、shape、perturbation/control 字段、HVG 和 checkpoint map compatibility 明确。
 - [ ] xieyi：今天按文件树提交双栏 UI skeleton；done = Workflow、Domain Objects、LLM Calls、Bio Model Calls、Evidence、Verification、Provenance 七个区域齐全。
 - [ ] 三人：8 月 14 日中午前冻结 naming、Domain Model、tool schema、UI 展示字段和 artifact contract；此后非 blocker 不改字段。
