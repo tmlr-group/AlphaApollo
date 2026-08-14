@@ -105,14 +105,18 @@ def _rules(task: Task) -> list[str]:
     return [
         reply,
         f"There is no candidate list. Propose {PRESETS[task.name]['space']}.",
-        f"{len(task.candidates)} of them are scorable here: the ones this checkpoint was"
-        " trained on that also have measured cells in this dataset. Anything outside that"
-        " set is rejected and costs a round, exactly as a repeat does.",
+        f"Only {len(task.candidates)} are scorable here -- roughly half of what this"
+        " checkpoint was trained on, because the rest have no measured cells in this"
+        " dataset. Which half is an accident of the split, not something you can work"
+        " out, so **naming one of the others does not cost you a round**: you are told"
+        " and asked again. A repeat, or a reply that is not one JSON object, does cost"
+        " a round.",
         repeat,
         "",
-        f"A random {len(_sample(task))} of the {len(task.candidates)} scorable ones, so you"
-        " can see what the set is made of. They are a sample, not a menu, and they were"
-        " drawn without regard to how large a response they produce:",
+        f"A random {len(_sample(task))} of the {len(task.candidates)}, so you can see what"
+        " the population looks like. They are a sample drawn without regard to how large"
+        " a response they produce -- reason about what they have in common and propose"
+        " your own, rather than picking from these:",
         *(f"  {show(task, candidate)}" for candidate in _sample(task)),
     ]
 
@@ -289,6 +293,21 @@ def run_round(
     return record
 
 
+def _outside_the_set(task: Task, record: dict) -> bool:
+    """A refusal the proposer could not have avoided.
+
+    Only in open mode, and only for membership: the scorable set is a random
+    half of a screening library, so naming a gene from the other half is a coin
+    flip rather than a mistake. A repeat or a malformed reply is neither.
+    """
+    return (
+        task.mode == "open"
+        and record["status"] == "rejected"
+        and record["pert"] is not None
+        and record["pert"] not in task.candidates
+    )
+
+
 def run_loop(
     task: Task,
     propose: Proposer,
@@ -297,10 +316,24 @@ def run_loop(
     rounds: int,
     out_dir: Path,
 ) -> list[dict]:
+    """Run until ``rounds`` proposals have been charged for.
+
+    In open mode a proposal outside the scorable set is refused for free and the
+    proposer simply gets another try -- charging for it would measure which genes
+    a held-out slice happens to contain, which is bookkeeping rather than
+    biology. The run still pays for at most ``rounds`` such misses, so a
+    proposer that never lands stops instead of fishing forever.
+    """
     history: list[dict] = []
-    for _ in range(rounds):
+    charged = missed = 0
+    while charged < rounds and missed < rounds:
         proposal = propose(render_context(task, history))
         if proposal.get("stop"):
             break
-        history.append(run_round(task, proposal, history, predict, out_dir=out_dir))
+        record = run_round(task, proposal, history, predict, out_dir=out_dir)
+        history.append(record)
+        if _outside_the_set(task, record):
+            missed += 1
+        else:
+            charged += 1
     return history

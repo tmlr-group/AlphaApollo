@@ -297,8 +297,10 @@ def test_open_mode_withholds_the_candidates(gene_adata: Path, tmp_path: Path):
     assert "Candidates" not in context
     assert "Copy a candidate's values exactly" not in context
     # It still has to know how big the space it is proposing into is.
-    assert f"{len(task.candidates)} of them are scorable" in context
+    assert f"Only {len(task.candidates)} are scorable here" in context
     assert "any human gene symbol" in context
+    # And that missing the held-out half is free, or it will not risk a guess.
+    assert "does not cost you a round" in context
 
 
 def test_open_mode_shows_a_sample_not_the_set(tmp_path: Path):
@@ -309,7 +311,7 @@ def test_open_mode_shows_a_sample_not_the_set(tmp_path: Path):
 
     assert len(shown) == SAMPLE_SIZE
     assert set(shown) < set(many.candidates)
-    assert "sample, not a menu" in context
+    assert "propose your own, rather than picking from these" in context
 
 
 def test_the_sample_is_the_same_every_time(tmp_path: Path):
@@ -344,6 +346,58 @@ def test_open_mode_reports_effect_sizes_in_the_history(gene_adata: Path, tmp_pat
     assert "effect_real=" in context
     assert "effect_pred=" in context
     assert "deg_overlap=" not in context
+
+
+def test_an_out_of_set_proposal_does_not_consume_a_round(tmp_path: Path):
+    """Which half of the library got held out is a coin flip, not a mistake."""
+    task = make_task("gene", _adata_with(tmp_path, 40), tmp_path, mode="open")
+    history = run_loop(
+        task,
+        scripted({"gene": "NOPE"}, {"gene": "GENE001"}, {"gene": "GENE002"}),
+        fake_predict,
+        rounds=2,
+        out_dir=tmp_path,
+    )
+
+    assert [record["status"] for record in history] == ["rejected", "scored", "scored"]
+
+
+def test_a_repeat_still_consumes_a_round_in_open_mode(tmp_path: Path):
+    """Unlike membership, a repeat is entirely the proposer's own doing."""
+    task = make_task("gene", _adata_with(tmp_path, 40), tmp_path, mode="open")
+    history = run_loop(
+        task,
+        scripted({"gene": "GENE001"}, {"gene": "GENE001"}, {"gene": "GENE002"}),
+        fake_predict,
+        rounds=2,
+        out_dir=tmp_path,
+    )
+
+    assert [record["status"] for record in history] == ["scored", "rejected"]
+
+
+def test_a_proposer_that_never_lands_stops_instead_of_fishing(tmp_path: Path):
+    """Free retries must still be bounded, or a wrong-every-time proposer runs forever."""
+    task = make_task("gene", _adata_with(tmp_path, 40), tmp_path, mode="open")
+    history = run_loop(
+        task,
+        lambda context: {"gene": "NOPE"},
+        fake_predict,
+        rounds=3,
+        out_dir=tmp_path,
+    )
+
+    assert len(history) == 3
+    assert {record["status"] for record in history} == {"rejected"}
+
+
+def test_listed_mode_still_charges_for_a_bad_candidate(molecular_adata: Path, tmp_path: Path):
+    """There the list is right there, so proposing off it is the proposer's mistake."""
+    task = make_task("molecular", molecular_adata, tmp_path)
+    bad = {"drug": "Aspirin", "conc": 1.0, "unit": "uM"}
+    history = run_loop(task, scripted(bad, bad), fake_predict, rounds=2, out_dir=tmp_path)
+
+    assert len(history) == 2
 
 
 def test_open_mode_refusal_does_not_leak_the_other_drugs(molecular_adata: Path, tmp_path: Path):
