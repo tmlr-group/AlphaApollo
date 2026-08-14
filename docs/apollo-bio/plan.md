@@ -133,6 +133,22 @@ T2 那行必须逐字符复刻 Tahoe 的字面格式——拼错的话 STATE 匹
 
 `design.md` §6.3 明令不全量下载，所以是「一个 16.2 GB 的 plate」与「streaming 切片」二选一。无论选哪个，第一次真跑前都要拿实际 `obs` 列确认 control 标签与上面的字面值一致。
 
+**2026-08-14 决定：T2 数据暂时搁置，原因是网络而非设计。** 本机出网在传输层挡掉了 Hugging Face：
+
+```text
+DNS   hf-mirror.com  -> 160.16.86.14      解析正常
+TCP   160.16.86.14:443                     Connection timed out
+DNS   huggingface.co -> 2a03:2880:...      解析正常
+TCP   :443                                 Connection timed out
+对照  pypi.org / files.pythonhosted.org    直连 200
+```
+
+不是 DNS 污染，所以**换镜像域名无效**；只有本地代理能过。在不使用代理的前提下，`ST-HVG-Tahoe` 的 1.08 GB 与任何 Tahoe 表达数据都取不到。
+
+**换更小的本地数据也不成立。** 本机 `virtual_cell/experiments/op3_pilot/data/de_train.h5ad`（183 MB）是 OpenProblems 的小分子扰动数据，看似合适，实则不满足闭环的任何一条：文件里**没有 `X` 矩阵**（是 DE 统计量而非表达量），每个 (药, 细胞类型) 只有一行、是聚合值不是单细胞，没有剂量列，那 8 行 `control` 是 Belinostat/Dabrafenib 这类阳性对照而非溶剂对照，而且没有任何配套 checkpoint。
+
+**因此 T2 停在「格式已对 ground truth 验证、数据未取」这个状态**，代码侧不欠债：`to_pert_value` 对 1138 个真实 key 全部逐字符还原，测试夹具用的是真实字面值。取到数据后接上即可。
+
 ### 2.4 两个任务串行，不并行
 
 两个 checkpoint 不共卡（`design.md` §5.5 已有 GPU 预算警告）。`--task` 一次只跑一个，run 目录也分开。想比较两个任务时比的是**闭环行为**（proposal 合法率、被拒后是否换、几轮收敛），不是两组生物学指标——后者口径不同，不可比。

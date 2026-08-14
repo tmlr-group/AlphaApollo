@@ -144,6 +144,17 @@ There is no small Tahoe slice. The candidates, cheapest first:
 16.2 GB plate and a streamed slice. Whichever is chosen, confirm the `obs` control
 label against the literal above before the first run.
 
+> [!warning] Blocked on this machine as of 2026-08-14
+> Outbound traffic to Hugging Face is dropped at the transport layer. DNS resolves
+> (`hf-mirror.com` -> `160.16.86.14`) but TCP to :443 times out, for both
+> `huggingface.co` and `hf-mirror.com`. It is not DNS interception, so **switching
+> mirror hostnames does not help**; only the local proxy reaches them. PyPI is
+> directly reachable, so `pip` and `uv` are unaffected.
+>
+> Fetching any of the above therefore needs either the proxy, an internal mirror, or
+> a copy staged by hand. The gene task is unaffected: its weights are already on
+> disk at `/data0/models/STATE`.
+
 ## Environment
 
 ```bash
