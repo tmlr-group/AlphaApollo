@@ -485,13 +485,12 @@ def _last_simple_assignment(code: str) -> str | None:
     except SyntaxError:
         return None
 
-    last_name: str | None = None
-    for node in ast.walk(tree):
+    for node in reversed(tree.body):
         if isinstance(node, ast.Assign) and node.targets:
             target = node.targets[0]
             if isinstance(target, ast.Name):
-                last_name = target.id
-    return last_name
+                return target.id
+    return None
 
 
 @dataclass(frozen=True, slots=True)
