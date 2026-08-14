@@ -12,22 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Backend-neutral generation seam."""
-
-from __future__ import annotations
-
-from typing import Protocol, runtime_checkable
-
-from alphaapollo.common.generation.types import GenerationRequest, GenerationResponse
-
-
-@runtime_checkable
-class GenerationBackend(Protocol):
-    """Turn a semantic generation request into one or more candidates."""
-
-    def generate(self, request: GenerationRequest) -> GenerationResponse:
-        """Generate candidates or fail loudly when the backend response is invalid."""
-        ...
-
-
-__all__ = ["GenerationBackend"]
+"""Concrete generation backends (OpenAI-compatible and pinned-verl LLM server)."""
