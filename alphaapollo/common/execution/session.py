@@ -18,6 +18,7 @@ from alphaapollo.common.execution.backends.base import (
     CancellationToken,
     OutputSink,
     SandboxBackend,
+    SandboxProfile,
     StreamingSandboxBackend,
 )
 from alphaapollo.common.execution.backends.docker import SandboxManager
@@ -80,10 +81,19 @@ class _ToolAdapter(Protocol):
 class _BorrowedSandboxBackend:
     """Forward backend operations while leaving final release to the session."""
 
-    def __init__(self, backend: SandboxBackend) -> None:
+    def __init__(
+        self,
+        backend: SandboxBackend,
+        *,
+        timeout_seconds: float | None,
+    ) -> None:
         self._backend = backend
+        self._timeout_seconds = timeout_seconds
 
     def exec(self, cmd: str) -> ToolCallRecord:
+        exec_with_timeout = getattr(self._backend, "exec_with_timeout", None)
+        if callable(exec_with_timeout):
+            return exec_with_timeout(cmd, timeout_seconds=self._timeout_seconds)
         return self._backend.exec(cmd)
 
     def copy_out(self, container_path: str, host_dest: str) -> None:
@@ -94,9 +104,14 @@ class _BorrowedSandboxBackend:
 
 
 class _BorrowedStreamingSandboxBackend(_BorrowedSandboxBackend):
-    def __init__(self, backend: StreamingSandboxBackend) -> None:
+    def __init__(
+        self,
+        backend: StreamingSandboxBackend,
+        *,
+        timeout_seconds: float | None,
+    ) -> None:
         self._streaming_backend = backend
-        super().__init__(backend)  # type: ignore[arg-type]
+        super().__init__(backend, timeout_seconds=timeout_seconds)  # type: ignore[arg-type]
 
     def exec_stream(
         self,
@@ -106,6 +121,19 @@ class _BorrowedStreamingSandboxBackend(_BorrowedSandboxBackend):
         cancellation: CancellationToken | None = None,
         artifact_store: ArtifactStore | None = None,
     ) -> ToolCallRecord:
+        exec_stream_with_timeout = getattr(
+            self._streaming_backend,
+            "exec_stream_with_timeout",
+            None,
+        )
+        if callable(exec_stream_with_timeout):
+            return exec_stream_with_timeout(
+                cmd,
+                timeout_seconds=self._timeout_seconds,
+                on_output=on_output,
+                cancellation=cancellation,
+                artifact_store=artifact_store,
+            )
         return self._streaming_backend.exec_stream(
             cmd,
             on_output=on_output,
@@ -117,8 +145,14 @@ class _BorrowedStreamingSandboxBackend(_BorrowedSandboxBackend):
 class _SessionSandboxManager:
     """Lazily acquire one backend and lend it to every call in a session."""
 
-    def __init__(self, delegate: _SandboxAcquirer) -> None:
+    def __init__(
+        self,
+        delegate: _SandboxAcquirer,
+        *,
+        timeout_seconds: float | None,
+    ) -> None:
         self._delegate = delegate
+        self._timeout_seconds = timeout_seconds
         self._backend: SandboxBackend | None = None
         self._configuration: tuple[str, dict[str, Any]] | None = None
         self._closed = False
@@ -137,29 +171,47 @@ class _SessionSandboxManager:
         if self._closed:
             raise RuntimeError("execution session is closed")
 
-        # ``tool_id`` labels raw backend records but does not alter the sandbox.
-        # Runtime canonicalization always restores the request tool id, so Bash and
-        # Python can safely share one Podman workspace.
+        requested_profile = kwargs.get("profile")
+        execution_timeout = (
+            requested_profile.timeout_seconds
+            if isinstance(requested_profile, SandboxProfile)
+            else None
+        )
+        stable_kwargs = dict(kwargs)
+        if isinstance(requested_profile, SandboxProfile):
+            stable_kwargs["profile"] = requested_profile.with_overrides(
+                timeout_seconds=self._timeout_seconds
+            )
+
+        # ``tool_id`` and the per-call execution timeout do not alter the sandbox.
+        # Runtime canonicalization restores the request tool id, while the borrowed
+        # backend applies the effective timeout to only the current command.
         configuration = (
             kind,
             {
                 "network": network,
-                **{key: value for key, value in kwargs.items() if key != "tool_id"},
+                **{key: value for key, value in stable_kwargs.items() if key != "tool_id"},
             },
         )
         if self._backend is None:
             self._backend = self._delegate.acquire(
                 kind,
                 network=network,
-                **kwargs,
+                **stable_kwargs,
             )
             self._configuration = configuration
         elif configuration != self._configuration:
             raise RuntimeError("sandbox configuration changed within execution session")
 
         if isinstance(self._backend, StreamingSandboxBackend):
-            return _BorrowedStreamingSandboxBackend(self._backend)
-        return _BorrowedSandboxBackend(self._backend)
+            return _BorrowedStreamingSandboxBackend(
+                self._backend,
+                timeout_seconds=execution_timeout,
+            )
+        return _BorrowedSandboxBackend(
+            self._backend,
+            timeout_seconds=execution_timeout,
+        )
 
     def close(self) -> None:
         """Release the owned backend once; failed cleanup remains retryable."""
@@ -327,7 +379,14 @@ class ExecutionRuntimeSession:
         if not isinstance(context, ExecutionContext):
             raise TypeError("ExecutionRuntimeSession expects ExecutionContext")
         self.context = context
-        self._sandbox_manager = _SessionSandboxManager(runtime.sandbox_manager)
+        self._sandbox_manager = _SessionSandboxManager(
+            runtime.sandbox_manager,
+            timeout_seconds=(
+                context.timeout_s
+                if context.timeout_s is not None
+                else PODMAN_DEFAULT.timeout_seconds
+            ),
+        )
         self._runtime = ExecutionRuntime(
             sandbox_manager=self._sandbox_manager,
             catalog=runtime.catalog,
