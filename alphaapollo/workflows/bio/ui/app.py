@@ -35,14 +35,18 @@ TITLE = "Apollo-Bio Workbench"
 
 
 def _header(view: dict) -> str:
+    tally = view["tally"]
+    counts = [f"{tally['spent']} spent", f"{tally['scored']} scored"]
+    if tally["free"]:
+        counts.append(f"{tally['free']} free")
     pills = " ".join(
-        f"<span class=pill>{components.esc(text)}</span>"
-        for text in (view["task"], view["mode"], f"vc={view['vc']}", view["proposer"])
+        f'<span class="pill plain">{components.esc(text)}</span>'
+        for text in (view["task"], view["mode"], f"vc={view['vc']}", view["proposer"], *counts)
     )
     return (
         f"<h1 class=mono>{components.esc(view['run_id'])}</h1>"
         f"<p class=sub>{components.esc(view['system'])}</p>"
-        f'<div class=pills style="margin-top:10px">{pills}</div>'
+        f'<div class=pills style="margin-top:12px">{pills}</div>'
     )
 
 
@@ -60,11 +64,11 @@ def render(runs_dir: Path, query: str = "") -> str:
     runs = find_runs(runs_dir)
     selection = Selection.read(query, runs)
     if selection.run is None:
-        return components.page(TITLE, f"<div class=card>{_empty(runs_dir)}</div>", "")
+        return components.page(TITLE, f"<div class=panel>{_empty(runs_dir)}</div>", "")
 
     view = build_view(selection.run)
     left = "".join(
-        f"<div class=card>{block}</div>"
+        f"<div class=panel>{block}</div>"
         for block in (
             f"<h1>{TITLE}</h1><p class=sub>{components.esc(runs_dir)}</p>",
             components.run_list(runs, selection.run),
@@ -72,12 +76,14 @@ def render(runs_dir: Path, query: str = "") -> str:
         )
     )
     right = "".join(
-        f"<div class=card>{block}</div>"
+        f"<div class=panel>{block}</div>"
         for block in (
             _header(view),
-            components.timeline(view),
+            components.overview(view),
+            components.stream(view),
             components.provenance(view),
         )
+        if block
     )
     return components.page(f"{view['run_id']} - {TITLE}", left, right)
 
