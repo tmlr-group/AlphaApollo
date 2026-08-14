@@ -49,6 +49,7 @@ learning = [
     "skillopt @ git+https://github.com/microsoft/SkillOpt.git@e4ea6a6771e797ef820cdd8bfea64c57e0481065",
 ]
 environments = ["omegaconf>=2.3", "requests>=2.31"]
+data-parquet = ["pyarrow>=15"]
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 
@@ -60,6 +61,7 @@ include-package-data = true
 
 [tool.setuptools.package-data]
 "alphaapollo.schema" = ["json/*.json"]
+"alphaapollo.data_preprocess.benchmarks.aime.snapshots" = ["*.jsonl"]
 "alphaapollo.reasoning.eval.data" = ["*.jsonl"]
 "alphaapollo.workflows" = ["presets/*.yaml"]
 "alphaapollo.learning.on_policy" = [
