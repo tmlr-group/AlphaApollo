@@ -1,0 +1,88 @@
+version: 1
+
+# LIVE recipe: Claude Code solving with AlphaApollo's tools instead of its own.
+#
+# Requires `claude` on PATH with working credentials, rootless podman for the
+# tool sandbox, and the optional MCP extra (`pip install -e ".[mcp]"`). The
+# non-bridged counterpart is `external_claude_smoke.yaml`.
+#
+#   python -m alphaapollo.workflows.main \
+#     --config examples/reasoning/configs/external_claude_bridged_smoke.yaml
+#
+# Three settings are load-bearing together and none of them is optional:
+#
+#   tools: []            drops every Claude built-in, so no native Bash remains
+#   mcp_servers          adds our stdio bridge, pinned with --strict-mcp-config
+#   permission_mode      grants the resulting mcp__alphaapollo__* tools
+#
+# `safe_mode` is absent because it must be: it disables MCP servers including
+# the ones named on the command line, so the session rejects the combination
+# instead of running with no tools at all. The run therefore passes
+# `--setting-sources ""` to drop the operator's settings, hooks, and permission
+# rules -- as much isolation as the CLI still allows once MCP is in play.
+#
+# `command` is `python`, which must resolve on the agent's PATH to an
+# interpreter with AlphaApollo installed. The programmatic helper
+# `alphaapollo_bridge()` defaults to sys.executable instead, which is safer
+# whenever the caller is already inside the right environment.
+workflow: ../../../alphaapollo/workflows/presets/vanilla_reasoning.yaml
+
+dataset:
+  path: ../data/aime2024_smoke1/public.jsonl
+  format: jsonl
+  split: test
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [constraints, domain, prompt]
+
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: claude_code
+      model: sonnet
+      concurrency: 1
+      session:
+        model: sonnet
+        tools: []
+        permission_mode: bypassPermissions
+        safe_mode: false
+        timeout_s: 300
+        max_budget_usd: 1.0
+        mcp_servers:
+          alphaapollo:
+            command: python
+            args:
+              - -m
+              - alphaapollo.reasoning.runtime.external.tool_bridge
+              - --tools
+              - bash
+              - --timeout-s
+              - "60.0"
+
+  verifier_runtime:
+    type: external
+    options:
+      agent: claude_code
+      model: sonnet
+      session:
+        model: sonnet
+        # A verifier that only judges text needs no tools, bridged or native.
+        tools: []
+        safe_mode: true
+        timeout_s: 300
+        max_budget_usd: 1.0
+
+verifiers:
+  verifier:
+    type: agent
+    options:
+      runtime: verifier_runtime
+
+environment:
+  type: none
+  options: {}
+
+output:
+  directory: ../../../runs/external_claude_bridged_smoke
+  format: jsonl

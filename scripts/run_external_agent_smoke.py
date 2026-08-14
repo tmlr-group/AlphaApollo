@@ -21,6 +21,13 @@ the trajectory contract can be checked against agents that behave differently.
 
     python scripts/run_external_agent_smoke.py --agents claude_code,codex
     python scripts/run_external_agent_smoke.py --agents codex --out runs/smoke
+    python scripts/run_external_agent_smoke.py --agents claude_code --bridged
+
+``--bridged`` swaps each agent's native shell for AlphaApollo's own tools over
+MCP, which additionally needs rootless podman and the ``mcp`` extra. The ``via``
+column then shows which tools were really called: Claude Code can be left with
+nothing but the bridge, whereas Codex keeps its own shell and often prefers it.
+pi has no MCP client and is skipped in that mode.
 
 Requires the selected CLIs on PATH and working credentials for each. Every agent
 runs in its own temporary workspace; nothing is written to the repository.
@@ -45,7 +52,10 @@ if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from alphaapollo.reasoning.runtime.agent_runtime import AgentResult, AgentTask  # noqa: E402
-from alphaapollo.reasoning.runtime.external import session_factory  # noqa: E402
+from alphaapollo.reasoning.runtime.external import (  # noqa: E402
+    alphaapollo_bridge,
+    session_factory,
+)
 from alphaapollo.reasoning.runtime.external_agent_runtime import (  # noqa: E402
     ExternalAgentRuntime,
 )
@@ -88,6 +98,14 @@ AGENTS: dict[str, dict[str, Any]] = {
     },
 }
 
+#: What each agent needs so the bridge is reachable at all. Claude Code loses
+#: --safe-mode because it would disable MCP servers; Codex loses -s because
+#: --approve-for-me is the only way exec can answer an MCP approval request.
+BRIDGED_SESSIONS: dict[str, dict[str, Any]] = {
+    "claude_code": {"tools": [], "safe_mode": False, "permission_mode": "bypassPermissions"},
+    "codex": {"sandbox": None},
+}
+
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parse_arguments(argv)
@@ -105,7 +123,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     rows: list[dict[str, Any]] = []
     for name in selected:
-        rows.append(_run_agent(name, task, timeout_s=arguments.timeout, out=arguments.out))
+        if arguments.bridged and name not in BRIDGED_SESSIONS:
+            print(f"[{name}] skipped: no MCP client, so its tools cannot be bridged")
+            rows.append({"agent": name, "status": "not_bridgeable"})
+            continue
+        rows.append(
+            _run_agent(
+                name,
+                task,
+                timeout_s=arguments.timeout,
+                out=arguments.out,
+                bridged=arguments.bridged,
+            )
+        )
 
     _print_table(rows)
     failures = [row for row in rows if row["status"] != "ok"]
@@ -115,7 +145,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _run_agent(name: str, task: AgentTask, *, timeout_s: float, out: Path | None) -> dict[str, Any]:
+def _run_agent(
+    name: str,
+    task: AgentTask,
+    *,
+    timeout_s: float,
+    out: Path | None,
+    bridged: bool = False,
+) -> dict[str, Any]:
     spec = AGENTS[name]
     binary = spec["binary"]
     if which(binary) is None:
@@ -123,6 +160,11 @@ def _run_agent(name: str, task: AgentTask, *, timeout_s: float, out: Path | None
         return {"agent": name, "status": "missing_cli"}
 
     options = {**spec["session"], "timeout_s": timeout_s}
+    if bridged:
+        options.update(BRIDGED_SESSIONS[name])
+        options["mcp_servers"] = {
+            "alphaapollo": alphaapollo_bridge(tool_ids=("bash",), timeout_s=60.0)
+        }
     runtime = ExternalAgentRuntime(
         session_factory(name, options), agent=name, model=str(options.get("model", "default"))
     )
@@ -143,12 +185,15 @@ def _run_agent(name: str, task: AgentTask, *, timeout_s: float, out: Path | None
         destination.write_text(json.dumps(_summary(result), indent=2, default=str))
         print(f"[{name}] trajectory summary written to {destination}")
 
-    tool_calls = sum(len(turn.generation_response.tool_calls) for turn in result.turns)
+    calls = [call for turn in result.turns for call in turn.generation_response.tool_calls]
     return {
         "agent": name,
         "status": "ok" if result.termination_reason == "final" else result.termination_reason,
         "turns": len(result.turns),
-        "tool_calls": tool_calls,
+        "tool_calls": len(calls),
+        # Which tools were really used, which is the whole question in bridged
+        # mode: an agent that kept its own shell says so here.
+        "via": ",".join(dict.fromkeys(call.name for call in calls)) or "-",
         "correct": EXPECTED_ANSWER in result.final_text,
         "trainable": any(turn.generation_response.is_trainable for turn in result.turns),
         "seconds": round(elapsed, 1),
@@ -189,20 +234,21 @@ def _final_line(text: str) -> str:
 def _print_table(rows: Sequence[dict[str, Any]]) -> None:
     print()
     header = (
-        f"{'agent':<14}{'status':<10}{'turns':>6}{'tools':>7}{'correct':>9}{'sec':>7}  final line"
+        f"{'agent':<14}{'status':<15}{'turns':>6}{'tools':>7}{'correct':>9}{'sec':>7}  "
+        f"{'via':<26}final line"
     )
     print(header)
     print("-" * len(header))
     for row in rows:
-        if row["status"] in {"missing_cli", "error"}:
+        if row["status"] in {"missing_cli", "error", "not_bridgeable"}:
             print(
-                f"{row['agent']:<14}{row['status']:<10}{'-':>6}{'-':>7}{'-':>9}{'-':>7}  "
-                f"{row.get('detail', '')[:60]}"
+                f"{row['agent']:<14}{row['status']:<15}{'-':>6}{'-':>7}{'-':>9}{'-':>7}  "
+                f"{'-':<26}{row.get('detail', '')[:60]}"
             )
             continue
         print(
-            f"{row['agent']:<14}{row['status']:<10}{row['turns']:>6}{row['tool_calls']:>7}"
-            f"{str(row['correct']):>9}{row['seconds']:>7}  {row['final_line']}"
+            f"{row['agent']:<14}{row['status']:<15}{row['turns']:>6}{row['tool_calls']:>7}"
+            f"{str(row['correct']):>9}{row['seconds']:>7}  {row['via'][:24]:<26}{row['final_line']}"
         )
     print()
     print(f"expected answer: {EXPECTED_ANSWER} (compared after the run, never shown to an agent)")
@@ -224,6 +270,11 @@ def _parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         help=f"comma-separated agents to run; available: {','.join(sorted(AGENTS))}",
     )
     parser.add_argument("--timeout", type=float, default=300.0, help="per-agent timeout in seconds")
+    parser.add_argument(
+        "--bridged",
+        action="store_true",
+        help="give each agent AlphaApollo's tools over MCP instead of its own",
+    )
     parser.add_argument(
         "--out", type=Path, default=None, help="directory for per-agent trajectory summaries"
     )

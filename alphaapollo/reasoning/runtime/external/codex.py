@@ -30,7 +30,21 @@ Two Codex-specific facts shape this adapter:
 
 Model routing stays config-driven: ``config_overrides`` are passed verbatim as
 ``-c key=value`` so a run can point Codex at a local server without touching the
-operator's ``~/.codex/config.toml``.
+operator's ``~/.codex/config.toml``.  ``mcp_servers`` uses the same mechanism
+but is declared in the shared ``mcpServers`` shape, so one bridged recipe can be
+handed to Codex and Claude Code alike; the resulting calls arrive as
+``mcp_tool_call`` items, which this parser already projects.
+
+Bridging Codex costs the sandbox choice.  ``codex exec`` has no channel to
+answer an approval request, so every MCP tool call is auto-denied -- the model
+calls the tool, gets "user cancelled MCP tool call" back, and may then answer
+from its own head.  ``--approve-for-me`` is the supported way to answer those
+requests automatically, and the CLI refuses it together with ``-s``.  A bridged
+run therefore passes ``sandbox=None``, which is rejected as an accident when no
+servers are declared and required when they are, so the trade is made at the
+call site.  Codex's own shell then runs under ``--approve-for-me``'s
+workspace-write policy, which is one more reason it is not a matched condition
+against agents whose native tools can simply be switched off.
 """
 
 from __future__ import annotations
@@ -43,6 +57,10 @@ from typing import Any
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
+from alphaapollo.reasoning.runtime.external.mcp_servers import (
+    codex_config_overrides,
+    normalize_mcp_servers,
+)
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -67,8 +85,9 @@ class CodexSession:
         cli: str = "codex",
         model: str | None = None,
         timeout_s: float = 600.0,
-        sandbox: str = "read-only",
+        sandbox: str | None = "read-only",
         config_overrides: Sequence[str] = (),
+        mcp_servers: Mapping[str, Any] | None = None,
         ignore_user_config: bool = True,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
@@ -76,8 +95,10 @@ class CodexSession:
     ) -> None:
         if model is not None and (not isinstance(model, str) or not model.strip()):
             raise ValueError("model must be a non-empty string when provided")
-        if sandbox not in _SANDBOX_MODES:
-            raise ValueError(f"sandbox must be one of {list(_SANDBOX_MODES)}, got {sandbox!r}")
+        if sandbox is not None and sandbox not in _SANDBOX_MODES:
+            raise ValueError(
+                f"sandbox must be None or one of {list(_SANDBOX_MODES)}, got {sandbox!r}"
+            )
         if isinstance(config_overrides, (str, bytes)) or not isinstance(config_overrides, Sequence):
             raise TypeError("config_overrides must be a sequence of arguments")
         for override in config_overrides:
@@ -90,7 +111,15 @@ class CodexSession:
         )
         self._model = model
         self._sandbox = sandbox
-        self._config_overrides = tuple(config_overrides)
+        servers = normalize_mcp_servers(mcp_servers)
+        if servers and sandbox is not None:
+            raise ValueError(
+                "codex exec auto-denies MCP tool calls unless --approve-for-me answers them, "
+                "and that flag cannot be combined with -s; a bridged run must set sandbox=None"
+            )
+        if not servers and sandbox is None:
+            raise ValueError("sandbox=None is only meaningful for a bridged run with mcp_servers")
+        self._config_overrides = tuple(config_overrides) + tuple(codex_config_overrides(servers))
         self._ignore_user_config = ignore_user_config
         self._closed = False
 
@@ -100,7 +129,11 @@ class CodexSession:
         argv = [self._settings.cli, "exec", "-", "--json", "--skip-git-repo-check", "--ephemeral"]
         if self._ignore_user_config:
             argv.extend(("--ignore-user-config", "--ignore-rules"))
-        argv.extend(("-s", self._sandbox))
+        if self._sandbox is not None:
+            argv.extend(("-s", self._sandbox))
+        else:
+            # Without this every bridged tool call comes back "user cancelled".
+            argv.append("--approve-for-me")
         if self._model is not None:
             argv.extend(("-m", self._model))
         for override in self._config_overrides:

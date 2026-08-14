@@ -119,9 +119,13 @@ Unknown event types are recorded in `unhandled_event_types` instead of being
 dropped, so a CLI upgrade shows up as visible drift rather than a shorter
 trajectory, while a malformed line still fails loudly.
 
-Tool bridging (exposing AlphaApollo's own `ToolGateway` to the external agent)
-is not implemented yet, so `role.tools` remains rejected for external runtimes
-too; each agent uses its own native tools for now.
+By default each agent uses its own native tools. Declaring `mcp_servers` on a
+session instead serves AlphaApollo's catalog over MCP, so an external agent runs
+the same tools, policy, and sandbox as the native path — see
+[external-agent-tool-bridge.md](external-agent-tool-bridge.md) for the pipeline,
+the per-agent costs, and runnable recipes. That is a runtime-resource setting;
+`role.tools` stays rejected for every runtime until the #186 tool-schema
+registry lands, so the composition root is unchanged.
 
 Runnable recipes:
 
@@ -138,6 +142,11 @@ python -m alphaapollo.workflows.main \
 
 # Live comparison: the same task through several agents, side by side.
 python scripts/run_external_agent_smoke.py --agents claude_code,codex --out runs/smoke
+
+# Bridged: the agent solves with AlphaApollo's tools instead of its own.
+python -m alphaapollo.workflows.main \
+  --config examples/reasoning/configs/external_claude_bridged_smoke.yaml
+python scripts/run_external_agent_smoke.py --agents claude_code,codex --bridged
 ```
 
 ## Workflow and verification contracts

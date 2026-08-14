@@ -22,6 +22,10 @@ from typing import Any
 from alphaapollo.reasoning.runtime.external.claude_code import ClaudeCodeSession
 from alphaapollo.reasoning.runtime.external.codex import CodexSession
 from alphaapollo.reasoning.runtime.external.fake import FakeExternalSession
+from alphaapollo.reasoning.runtime.external.mcp_servers import (
+    alphaapollo_bridge,
+    normalize_mcp_servers,
+)
 from alphaapollo.reasoning.runtime.external.pi import PiSession
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentSession
 
@@ -30,7 +34,9 @@ __all__ = [
     "CodexSession",
     "FakeExternalSession",
     "PiSession",
+    "alphaapollo_bridge",
     "available_agents",
+    "normalize_mcp_servers",
     "session_factory",
 ]
 

@@ -88,7 +88,7 @@ class TestArgv:
     @pytest.mark.parametrize(
         ("kwargs", "match"),
         [
-            ({"sandbox": "yolo"}, "sandbox must be one of"),
+            ({"sandbox": "yolo"}, "sandbox must be None or one of"),
             ({"config_overrides": ["not-an-override"]}, "look like 'key=value'"),
             ({"timeout_s": -1}, "timeout_s must be"),
             ({"model": ""}, "model must be"),

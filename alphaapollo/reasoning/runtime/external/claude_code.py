@@ -24,6 +24,24 @@ drops the operator's CLAUDE.md, hooks, plugins, skills, and MCP servers, and
 ``--no-session-persistence`` keeps runs from leaking into the resume history.
 A run that skips those flags silently inherits whatever the developer machine
 happens to have configured.
+
+``mcp_servers`` is the bridged path: declared servers go in through
+``--mcp-config`` and ``--strict-mcp-config`` pins the run to exactly those, so
+"the agent used our tools" stays a fact about the command line rather than a
+fact about the machine.  Their tools reach the model as
+``mcp__<server>__<tool>``, which ``--tools`` does not govern -- that flag
+selects built-ins -- so a run wanting *only* bridged tools passes ``tools=[]``
+and grants the MCP ones through ``permission_mode``.
+
+Bridging costs some isolation, and the cost is charged openly.  ``--safe-mode``
+disables MCP servers *including* the ones named on the command line, so the two
+cannot be combined: asking for both is rejected instead of producing a run that
+silently had no tools at all.  A bridged run therefore sets
+``--setting-sources ""`` to drop the operator's settings, hooks, and permission
+rules, which is as much as the CLI will still give back.  ``--bare`` would also
+drop CLAUDE.md discovery, but it restricts authentication to
+``ANTHROPIC_API_KEY``, so it stays an opt-in ``extra_args`` choice rather than a
+default that breaks every OAuth machine.
 """
 
 from __future__ import annotations
@@ -36,6 +54,10 @@ from typing import Any
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
+from alphaapollo.reasoning.runtime.external.mcp_servers import (
+    claude_mcp_config,
+    normalize_mcp_servers,
+)
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -66,6 +88,7 @@ class ClaudeCodeSession:
         permission_mode: str | None = None,
         safe_mode: bool = True,
         max_budget_usd: float | None = None,
+        mcp_servers: Mapping[str, Any] | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -96,6 +119,12 @@ class ClaudeCodeSession:
         self._permission_mode = permission_mode
         self._safe_mode = safe_mode
         self._max_budget_usd = max_budget_usd
+        self._mcp_servers = normalize_mcp_servers(mcp_servers)
+        if self._mcp_servers and safe_mode:
+            raise ValueError(
+                "safe_mode disables MCP servers, including --mcp-config ones; "
+                "a bridged run must set safe_mode=False"
+            )
         self._closed = False
 
     def argv(self, task: AgentTask) -> list[str]:
@@ -119,6 +148,13 @@ class ClaudeCodeSession:
             argv.extend(("--permission-mode", self._permission_mode))
         if self._max_budget_usd is not None:
             argv.extend(("--max-budget-usd", str(self._max_budget_usd)))
+        if self._mcp_servers:
+            # --strict-mcp-config pins the run to these servers even when the
+            # operator's own MCP configuration would otherwise be merged in, and
+            # empty --setting-sources recovers the settings, hooks, and
+            # permission-rule isolation that --safe-mode cannot provide here.
+            argv.extend(("--mcp-config", claude_mcp_config(self._mcp_servers)))
+            argv.extend(("--strict-mcp-config", "--setting-sources", ""))
         argv.extend(self._settings.extra_args)
         if self._tools is not None:
             # A variadic option must come last; "" is the CLI's "no built-in tools".
