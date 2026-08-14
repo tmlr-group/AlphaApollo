@@ -121,7 +121,11 @@ def build_view(run_dir: Path) -> dict:
                 "verdict": record.get("reason", ""),
                 "metrics": _metrics(record.get("scores", {}), objective),
                 "leads": [name for name, at in leaders.items() if at == record["round"]],
+                # The asset this round produced and which predictor produced it.
+                # A refused round has neither, which is why the card shows the
+                # chain breaking rather than an empty slot.
                 "artifact": (record.get("meta") or {}).get("path", ""),
+                "backend": (record.get("meta") or {}).get("backend", ""),
             }
         )
 

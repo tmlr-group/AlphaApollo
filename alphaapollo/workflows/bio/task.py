@@ -12,7 +12,7 @@ from pathlib import Path
 
 import anndata
 
-# Everything the loop needs to know that differs between the two tasks.
+# Everything the loop needs to know that differs between the tasks.
 # pert_col for gene is filled in from the dataset manifest at S2 (design.md
 # §5.4 forbids guessing it); "gene" is the placeholder the fake path uses.
 PRESETS = {
@@ -31,6 +31,17 @@ PRESETS = {
         "control": "[('DMSO_TF', 0.0, 'uM')]",
         "fields": ("drug", "conc", "unit"),
         "space": "any small molecule at any dose",
+    },
+    # ST-HVG-Parse: cytokines on primary immune cells, held out by cell *type*
+    # rather than cell line. This task exists to separate the two explanations of
+    # the T1/T2 gap (plan.md 2.6) -- task answerability, or an accident of those
+    # two datasets. Its control is a plain label, and confirming that against the
+    # release's own obs categories is what prepare_state_eval.py does first.
+    "cytokine": {
+        "pert_col": "cytokine",
+        "control": "PBS",
+        "fields": ("cytokine",),
+        "space": "any human cytokine, chemokine or growth factor",
     },
 }
 
@@ -64,9 +75,13 @@ class Task:
 
 
 def to_pert_value(task: Task, proposal: dict) -> str:
-    """Render a proposal as the literal that goes into ``pert_col``."""
-    if task.name == "gene":
-        return proposal["gene"]
+    """Render a proposal as the literal that goes into ``pert_col``.
+
+    Molecular is the exception, not gene: a drug at a dose is a composed literal,
+    while every other task's perturbation is the single field it was asked for.
+    """
+    if task.name != "molecular":
+        return proposal[PRESETS[task.name]["fields"][0]]
     # Tahoe stores this as the repr of a one-element list of tuples, so building the
     # same object and reprint it is both shorter and exactly right -- including the
     # ", " separators and drug names carrying their own quotes and parentheses, e.g.

@@ -38,7 +38,8 @@ python scripts/run_bio_loop.py --task molecular \
 | T2 molecular（drug × dose，Tahoe C32） | ✅ | `--vc real` 三轮 exit 0、约 10 秒/轮；同一批细胞上与 Arc 发布预测对照相符 |
 | LLM 驱动 | ✅ | `--proposer claude`，proposal 合法率与被拒后的改提行为都在 `summary.json` 里 |
 | 发现任务（不给候选） | ✅ | `--mode open`，越界提议免费重试并计数 |
-| Workbench（只读看 run） | ✅ | `run_bio_ui.py`，12 个真实 run 全部渲染 |
+| T3 cytokine（细胞因子，Parse B_Intermediate_Memory） | ◐ | 任务、数据管线、测试已接上；62 个细胞因子 + PBS 的子集正在取，结果未出 |
+| Workbench（只读看 run） | ✅ | `run_bio_ui.py`，12 个真实 run 全部渲染；每轮一张 `input → asset → claim` 卡片 |
 
 **拿到的结论**（细节见 `plan.md` §2.4b、§2.6）：
 
@@ -51,7 +52,7 @@ python scripts/run_bio_loop.py --task molecular \
 
 ```
 alphaapollo/workflows/bio/
-  task.py      两个任务的差异全在这里（pert_col、control、字段、候选集）
+  task.py      三个任务的差异全在这里（pert_col、control、字段、候选集）
   vc.py        三个 predictor，都是函数不是类
   score.py     pearson_delta / deg_overlap / effect_pred / effect_real
   loop.py      一轮的五步 + 两种提法的 context + claude proposer
@@ -63,9 +64,13 @@ scripts/
   bio_weights.py          读 checkpoint 的 pert map（torch 只在这里）
   prepare_bio_data.py     T1 mini subset
   prepare_tahoe_released.py  T2：eval CSV → h5ad（`--vc released`）
-  prepare_tahoe_eval.py      T2：HTTP range 从 69 GB eval AnnData 取子集（`--vc real`）
+  prepare_state_eval.py      T2/T3：HTTP range 从 released eval AnnData 取子集
   prepare_tahoe_subset.py    T2：原始 plate 切片（**当前拒绝执行**，见 §4）
 ```
+
+三个任务共用同一个闭环，`loop.py` 不认识其中任何一个。唯一的特例是 **molecular**：
+它的扰动是「药 + 剂量 + 单位」拼成的字面元组，其余任务的扰动就是提议时那个标签，
+所以代码里写的是 `if task.name != "molecular"`，而不是逐个任务列举。
 
 约束：`alphaapollo/workflows/` 不许 import torch / ray / vllm / verl / sglang，
 所以读权重的代码在 `scripts/`（`tests/common/test_import_boundaries.py` 钉住）。

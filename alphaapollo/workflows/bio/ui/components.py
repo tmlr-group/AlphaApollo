@@ -66,13 +66,20 @@ dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; m
      font-size: 13px; }
 dt { color: var(--faint); }
 dd { margin: 0; word-break: break-word; }
-.round { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 12px;
-         padding: 12px 0; border-top: 1px solid var(--line); }
-.round:first-of-type { border-top: 0; }
-.round.free { opacity: 0.62; }
-.no { color: var(--faint); font-size: 13px; padding-top: 2px; }
-.head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
-.pert { font-size: 14px; }
+.round { background: var(--ground); padding: 11px 13px; margin-top: 10px; }
+.round.free { opacity: 0.6; }
+.round header { display: flex; gap: 8px; align-items: center; margin-bottom: 9px; }
+.no { color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: 0.09em; }
+.chain { display: grid; gap: 12px;
+         grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(0, 1.3fr); }
+@media (max-width: 900px) { .chain { grid-template-columns: 1fr; } }
+.stage { border-left: 2px solid var(--accent); padding-left: 10px; }
+.stage.broken { border-left: 2px dashed var(--line); }
+.stage h3 { font-size: 10px; margin: 0 0 5px; text-transform: uppercase;
+            letter-spacing: 0.1em; color: var(--faint); font-weight: 600; }
+.stage p:first-of-type { margin-top: 0; }
+.small { font-size: 12px; word-break: break-all; }
+.pert { font-size: 14px; margin: 0; }
 .pert b { font-weight: 600; }
 .metrics { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
 .metric { border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-width: 116px; }
@@ -146,30 +153,54 @@ def _metric(name: str, value: float, is_objective: bool, leading: bool) -> str:
     )
 
 
+def _stage(name: str, body: str, broken: bool = False) -> str:
+    return (
+        f'<section class="stage {"broken" if broken else ""}"><h3>{esc(name)}</h3>{body}</section>'
+    )
+
+
 def _round(one: dict) -> str:
+    """One round as a card carrying its own input, asset and claim.
+
+    The card is RhineDataLab's shape (design.md 3.3): a round's proposal, what it
+    produced and what is claimed from it belong together, because that is the
+    unit a reader checks. A refused round shows the chain stopping at the input
+    rather than an empty slot -- nothing was computed, so nothing is displayed as
+    though it were.
+    """
     fields = " ".join(
         f"<b>{esc(name)}</b>=<span class=mono>{esc(value)}</span>" for name, value in one["fields"]
     )
-    metrics = "".join(
-        _metric(name, value, is_objective, name in one["leads"])
-        for name, value, is_objective in one["metrics"]
-    )
-    verdict = (
-        f'<p class="why verdict">{esc(one["verdict"])}</p>' if one["status"] != "scored" else ""
-    )
     rationale = f"<p class=why>{esc(one['rationale'])}</p>" if one["rationale"] else ""
-    return f"""<div class="round {one["status"]}">
-  <div class="no num">{one["round"]}</div>
-  <div>
-    <div class=head>
-      <span class=pert>{fields}</span>
-      <span class="pill {one["status"]}">{one["status"]}</span>
-    </div>
-    {verdict}
-    <div class=metrics>{metrics}</div>
-    {rationale}
-  </div>
-</div>"""
+    stages = [_stage("input", f"<p class=pert>{fields}</p>{rationale}")]
+
+    if one["status"] == "scored":
+        artifact = Path(one["artifact"]).name if one["artifact"] else "not recorded"
+        stages.append(
+            _stage(
+                "asset",
+                f'<p class="mono small">{esc(artifact)}</p>'
+                f"<p class=foot>predicted by <b>{esc(one['backend'] or '--')}</b></p>",
+            )
+        )
+        metrics = "".join(
+            _metric(name, value, is_objective, name in one["leads"])
+            for name, value, is_objective in one["metrics"]
+        )
+        stages.append(_stage("claim", f"<div class=metrics>{metrics}</div>"))
+    else:
+        stages.append(
+            _stage("asset", "<p class=foot>refused before the Virtual Cell ran</p>", broken=True)
+        )
+        stages.append(_stage("claim", f'<p class="why verdict">{esc(one["verdict"])}</p>', True))
+
+    return f"""<article class="card round {one["status"]}">
+  <header>
+    <span class="no num">round {one["round"]}</span>
+    <span class="pill {one["status"]}">{one["status"]}</span>
+  </header>
+  <div class=chain>{"".join(stages)}</div>
+</article>"""
 
 
 def timeline(view: dict) -> str:
@@ -184,6 +215,11 @@ def timeline(view: dict) -> str:
     free = f", {tally['free']} refused free" if tally["free"] else ""
     return (
         f"<h2>Rounds &mdash; {tally['spent']} spent, {tally['scored']} scored{free}</h2>"
+        # design.md 3.3 borrows RhineDataLab's Run -> Asset -> Claim -> Review
+        # chain. Three of those four exist in a v1 run; saying so is better than
+        # drawing a Review stage that no run has ever filled.
+        "<p class=sub>Each round is <b>input &rarr; asset &rarr; claim</b>. There is no "
+        "review stage yet &mdash; nothing here has been checked by a second reader.</p>"
         + "".join(_round(one) for one in view["rounds"])
     )
 

@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from alphaapollo.workflows.bio import (  # noqa: E402
     MODES,
+    PRESETS,
     fake_predict,
     make_task,
     released_predict,
@@ -53,7 +54,7 @@ def main() -> None:
 
     start = sub.add_parser("start")
     start.add_argument("--state", type=Path, required=True)
-    start.add_argument("--task", choices=("gene", "molecular"), required=True)
+    start.add_argument("--task", choices=tuple(PRESETS), required=True)
     start.add_argument("--adata", type=Path, required=True)
     start.add_argument("--model-dir", type=Path, default=Path("."))
     start.add_argument("--vc", choices=tuple(PREDICTORS), default="fake")

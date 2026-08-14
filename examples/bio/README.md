@@ -220,7 +220,7 @@ files T1 uses from the Replogle release. HDF5 is randomly addressable, so the ro
 are chosen from `obs` first and only those are read, over HTTP ranges:
 
 ```bash
-python scripts/prepare_tahoe_eval.py \
+python scripts/prepare_state_eval.py \
   --model-dir /data2/xuan/tahoe_dl/model/fewshot/state_generalization_X_hvg \
   --cell-line C32 --out examples/bio/data      # 1,500 x 2,000, 24 conditions + control
 ```
@@ -262,6 +262,48 @@ command with `--vc released` reads Arc's own predictions for the *same cells*:
 
 These are the cells Arc evaluated on, not unseen ones. Saying "on unseen cells" needs
 the HVG identity, which is what plate3 is waiting on.
+
+## T3 cytokine perturbation — STATE ST-HVG-Parse
+
+The third task exists to settle a question the first two cannot: T1's open mode is
+chance-level and T2's is far better, and that is either about task answerability or
+about those two datasets. A third task with a different perturbation *kind* separates
+the two readings.
+
+| item | value |
+| --- | --- |
+| repo | `arcinstitute/ST-HVG-Parse`, variant `fewshot/split_0` |
+| perturbations | **cytokines**, 91 in the checkpoint's map (IFN-alpha1, IL-2, TNF-alpha, BAFF, FasL …) |
+| held out by | **cell type** (`cell_type_clean`), not cell line — split_0 holds out `B_Intermediate_Memory` |
+| control | `PBS` |
+| space | 2,000 HVGs out of an 18,308-gene space |
+| checkpoint | `checkpoints/best.ckpt`, 540,113,383 bytes |
+| eval AnnData | 1.9 GB each — small enough to download whole, but ranged reads still cheaper |
+| licence | Arc's model terms **plus**: "Certain uses of a model trained with Parse data may require a license from Parse Biosciences, Inc." |
+
+Read off the checkpoint's own `config.yaml`, not guessed: `pert_col: cytokine`,
+`cell_type_key: cell_type_clean`, `control_pert: PBS`, `batch_col: donor`. Each
+`split_N` holds out a different cell type, and its `eval_best.ckpt/` contains only
+that one — so `--group` has exactly one legal value per split.
+
+```bash
+D=/data2/xuan/parse_dl/model/split_0
+B=https://huggingface.co/arcinstitute/ST-HVG-Parse/resolve/main/fewshot/split_0
+mkdir -p $D/checkpoints
+for f in var_dims.pkl pert_onehot_map.pt cell_type_onehot_map.pkl config.yaml; do
+  curl -sL -o $D/$f "$B/$f"          # 240 KB in total
+done
+curl -sL -o $D/checkpoints/best.ckpt "$B/checkpoints/best.ckpt"   # only for --vc real
+
+python scripts/prepare_state_eval.py --task cytokine \
+  --group B_Intermediate_Memory --model-dir $D \
+  --conditions 90 --cells 60 --out examples/bio/data
+```
+
+`--conditions 90` asks for more than the split has; it keeps whatever it finds, which
+is 62 cytokines plus PBS. `prepare_state_eval.py` serves both T2 and T3 — the column
+that holds the held-out group comes from each checkpoint's own config, and the control
+is resolved against the categories in the release rather than the config's hint.
 
 ## Environment
 

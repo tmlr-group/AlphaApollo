@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from alphaapollo.reasoning.eval.run_dir import RunDirLayout  # noqa: E402
 from alphaapollo.workflows.bio import (  # noqa: E402
     MODES,
+    PRESETS,
     claude_proposer,
     fake_predict,
     make_task,
@@ -43,7 +44,7 @@ PREDICTORS = {"fake": fake_predict, "released": released_predict, "real": state_
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--task", choices=("gene", "molecular"), required=True)
+    parser.add_argument("--task", choices=tuple(PRESETS), required=True)
     parser.add_argument("--adata", type=Path, required=True)
     parser.add_argument("--model-dir", type=Path, default=Path("."))
     parser.add_argument("--vc", choices=tuple(PREDICTORS), default="fake")

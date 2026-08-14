@@ -19,6 +19,9 @@ DRUG_PERTS = [
     "[('Paclitaxel', 1.0, 'uM')]",
     "[('Doxorubicin', 0.5, 'uM')]",
 ]
+# Names copied from ST-HVG-Parse's pert_onehot_map.pt. Hyphens and greek letters
+# spelled out are how that release writes them.
+CYTOKINE_PERTS = ["PBS", "IFN-alpha1", "IL-2", "TNF-alpha"]
 
 
 def write_adata(path: Path, pert_col: str, perts: list[str], cells_per_pert: int = 6) -> Path:
@@ -45,6 +48,11 @@ def gene_adata(tmp_path: Path) -> Path:
 @pytest.fixture
 def molecular_adata(tmp_path: Path) -> Path:
     return write_adata(tmp_path / "molecular.h5ad", "drugname_drugconc", DRUG_PERTS)
+
+
+@pytest.fixture
+def cytokine_adata(tmp_path: Path) -> Path:
+    return write_adata(tmp_path / "cytokine.h5ad", "cytokine", CYTOKINE_PERTS)
 
 
 @pytest.fixture

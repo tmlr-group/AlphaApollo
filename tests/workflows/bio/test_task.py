@@ -6,7 +6,7 @@ import pytest
 
 from alphaapollo.workflows.bio.task import PRESETS, make_task, perturbations, to_pert_value
 from scripts.bio_weights import checkpoint_perturbations
-from tests.workflows.bio.conftest import DRUG_PERTS, GENE_PERTS
+from tests.workflows.bio.conftest import CYTOKINE_PERTS, DRUG_PERTS, GENE_PERTS
 
 
 def _proposal(literal: str) -> dict:
@@ -39,6 +39,18 @@ def test_molecular_pert_value_round_trips_into_candidates(molecular_adata, tmp_p
 def test_gene_pert_value_is_the_symbol(gene_adata, tmp_path):
     task = make_task("gene", gene_adata, tmp_path)
     assert to_pert_value(task, {"gene": "TP53"}) == "TP53"
+
+
+def test_cytokine_pert_value_is_the_name(cytokine_adata, tmp_path):
+    """Molecular is the only task that composes a literal; the rest pass the label through."""
+    task = make_task("cytokine", cytokine_adata, tmp_path)
+    assert to_pert_value(task, {"cytokine": "IFN-alpha1"}) == "IFN-alpha1"
+
+
+def test_make_task_cytokine_uses_preset_and_drops_control(cytokine_adata, tmp_path):
+    task = make_task("cytokine", cytokine_adata, tmp_path)
+    assert (task.name, task.pert_col, task.control) == ("cytokine", "cytokine", "PBS")
+    assert task.candidates == tuple(p for p in CYTOKINE_PERTS if p != "PBS")
 
 
 def test_make_task_gene_uses_preset_and_drops_control(gene_adata, tmp_path):

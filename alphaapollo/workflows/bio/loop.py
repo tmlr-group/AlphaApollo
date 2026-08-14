@@ -28,9 +28,10 @@ def show(task: Task, pert: str) -> str:
 
     A Tahoe literal like ``[('Paclitaxel',1.0,'uM')]`` reads as a repr accident
     once several are listed together, and leaves the reader to work out which
-    position maps to which proposal field.
+    position maps to which proposal field. Every other task's perturbation is
+    already the label it was proposed as.
     """
-    if task.name == "gene":
+    if task.name != "molecular":
         return pert
     drug, conc, unit = ast.literal_eval(pert)[0]
     return f"drug={drug}  conc={conc}  unit={unit}"
@@ -192,8 +193,8 @@ def random_proposer(task: Task, seed: int = 0) -> Proposer:
 
     def propose(context: str) -> dict:
         pert = next(pool)
-        if task.name == "gene":
-            return {"gene": pert, "reason": "random", "stop": False}
+        if task.name != "molecular":
+            return {PRESETS[task.name]["fields"][0]: pert, "reason": "random", "stop": False}
         drug, conc, unit = ast.literal_eval(pert)[0]
         return {"drug": drug, "conc": conc, "unit": unit, "reason": "random", "stop": False}
 
@@ -269,13 +270,14 @@ def _why_not_a_candidate(task: Task, proposal: dict) -> str:
     perturbations the proposer did not itself raise: enumerating the alternatives
     would hand back the candidate list the mode exists to withhold.
     """
-    if task.name == "gene":
+    if task.name != "molecular":
+        named = proposal[PRESETS[task.name]["fields"][0]]
         if task.mode == "open":
             return (
-                f"{NOT_A_CANDIDATE}{proposal['gene']!r} is not scorable -- either the"
+                f"{NOT_A_CANDIDATE}{named!r} is not scorable -- either the"
                 " checkpoint never saw it or this dataset has no cells for it"
             )
-        return f"{NOT_A_CANDIDATE}no perturbation named {proposal['gene']!r}; pick one listed above"
+        return f"{NOT_A_CANDIDATE}no perturbation named {named!r}; pick one listed above"
 
     triples = [ast.literal_eval(candidate)[0] for candidate in task.candidates]
     doses = ", ".join(f"{conc} {unit}" for drug, conc, unit in triples if drug == proposal["drug"])
