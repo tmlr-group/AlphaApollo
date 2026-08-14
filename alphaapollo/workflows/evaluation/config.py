@@ -41,6 +41,7 @@ __all__ = [
     "EvaluationRunConfig",
     "coerce_config",
     "config_digest",
+    "evaluation_condition",
     "parse_config",
     "read_config_mapping",
     "run_config_for_cell",
@@ -145,9 +146,17 @@ def coerce_config(value: object, *, base_dir: str | Path | None = None) -> Evalu
     if isinstance(value, EvaluationRunConfig):
         return value
     if isinstance(value, RunConfig):
+        dataset = (
+            value.evaluation.source_id
+            if value.evaluation is not None
+            else _dataset_name_from_path(value.dataset.path)
+        )
         return EvaluationRunConfig(
             run=value,
-            evaluation=EvaluationMatrix(dataset=_dataset_name_from_path(value.dataset.path)),
+            evaluation=EvaluationMatrix(
+                dataset=dataset,
+                conditions=(evaluation_condition(value),),
+            ),
         )
     if isinstance(value, Mapping):
         return parse_config(value, base_dir=base_dir)
@@ -188,14 +197,11 @@ def run_config_for_cell(
 ) -> RunConfig:
     """Bind one matrix cell to a canonical, isolated Workflow output directory."""
 
-    if condition != "no_tool":
+    expected_condition = evaluation_condition(config.run)
+    if condition != expected_condition:
         raise EvaluationConfigError(
-            f"evaluation condition {condition!r} requires the #186 canonical tool "
-            "registry/environment composition and cannot be migrated losslessly yet"
-        )
-    if any(role.tools for role in config.run.workflow.roles):
-        raise EvaluationConfigError(
-            "the no_tool evaluation condition requires an empty canonical role.tools set"
+            f"evaluation condition {condition!r} does not match the configured "
+            f"Workflow resources ({expected_condition!r})"
         )
     runtimes: dict[str, ResourceConfig] = {}
     for name, resource in config.run.runtimes.items():
@@ -209,7 +215,30 @@ def run_config_for_cell(
         config.run,
         runtimes=MappingProxyType(runtimes),
         output=OutputConfig(directory=run_dir / "canonical", format="jsonl"),
+        evaluation=None,
     )
+
+
+def evaluation_condition(run: RunConfig) -> str:
+    """Describe the tool mode already configured on a canonical Workflow run."""
+
+    python_enabled = bool(run.environment.options.get("enable_python_code", False))
+    tool_ids = {
+        str(tool_id)
+        for role in run.workflow.roles
+        for tool_id in role.tools
+    }
+    for resource in run.runtimes.values():
+        configured = resource.options.get("tools", ())
+        if isinstance(configured, (tuple, list)):
+            tool_ids.update(str(tool_id) for tool_id in configured)
+    if python_enabled and tool_ids:
+        return "python_code_and_" + "_".join(sorted(tool_ids))
+    if python_enabled:
+        return "python_code"
+    if tool_ids:
+        return "_".join(sorted(tool_ids))
+    return "no_tool"
 
 
 def _parse_evaluation(

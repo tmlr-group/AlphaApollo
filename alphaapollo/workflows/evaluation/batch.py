@@ -36,6 +36,7 @@ from alphaapollo.common.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEventType,
 )
+from alphaapollo.data_preprocess import read_prepared
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.ensemble import (
@@ -195,7 +196,7 @@ def run_batch(
 
     normalized = coerce_config(config)
     evaluation = normalized.evaluation
-    if evaluation.dataset not in _SUPPORTED_DATASETS:
+    if normalized.run.evaluation is None and evaluation.dataset not in _SUPPORTED_DATASETS:
         raise EvaluationConfigError(
             f"unknown evaluation.dataset {evaluation.dataset!r}; "
             f"supported: {sorted(_SUPPORTED_DATASETS)}"
@@ -292,12 +293,60 @@ def _align_public_inputs_with_private_gold(
     against an unrelated answer key.
     """
 
-    private_rows = load_dataset(config.evaluation.dataset)
+    if config.run.evaluation is not None:
+        prepared = config.run.evaluation
+        try:
+            tasks = read_prepared(
+                prepared.source_id,
+                prepared.version,
+                prepared.dataset_root,
+            )
+        except (OSError, TypeError, ValueError) as exc:
+            raise EvaluationConfigError(
+                f"could not load prepared dataset {prepared.source_id!r}: {exc}"
+            ) from exc
+        unsupported = sorted(
+            {
+                task.grading.grader_id
+                for task in tasks
+                if task.grading.grader_id != "integer_answer"
+            }
+        )
+        if unsupported:
+            raise EvaluationConfigError(
+                f"AIME evaluation requires grader_id='integer_answer', got {unsupported}"
+            )
+        private_rows = [
+            AimeProblem(
+                id=task.identity.task_uid,
+                problem=task.public.statement,
+                gold_answer=task.private.answer,
+                year=str(task.private.extra.get("year", "")),
+                url=task.lineage.source_uri,
+            )
+            for task in tasks
+        ]
+    else:
+        private_rows = load_dataset(config.evaluation.dataset)
     by_id = {row.id: row for row in private_rows}
-    by_task_uid = {
-        hashlib.sha256(f"{config.evaluation.dataset}\0{row.id}".encode()).hexdigest()[:32]: row
-        for row in private_rows
-    }
+    by_task_uid = (
+        {row.id: row for row in private_rows}
+        if config.run.evaluation is not None
+        else {
+            hashlib.sha256(f"{config.evaluation.dataset}\0{row.id}".encode()).hexdigest()[:32]: row
+            for row in private_rows
+        }
+    )
+    input_ids = [item.input_id for item in inputs]
+    if len(set(input_ids)) != len(input_ids):
+        raise EvaluationConfigError("prepared public dataset contains duplicate task_uids")
+    if config.run.evaluation is not None and set(input_ids) != set(by_task_uid):
+        missing_private = sorted(set(input_ids) - set(by_task_uid))
+        orphaned_private = sorted(set(by_task_uid) - set(input_ids))
+        raise EvaluationConfigError(
+            "public/private task_uid mismatch: "
+            f"missing private={missing_private}, orphaned private={orphaned_private}"
+        )
     aligned: list[tuple[AimeProblem, WorkflowInput]] = []
     used_private_ids: set[str] = set()
     for index, item in enumerate(inputs):

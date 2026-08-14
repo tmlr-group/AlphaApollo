@@ -40,4 +40,6 @@ Both retain tool exchanges in the Workflow trajectory.
 The preset in `presets/vanilla_reasoning.yaml` contains no dataset, backend,
 Environment, or persistence settings. The example run recipe supplies those
 application concerns. The launchers build the prepared dataset before invoking
-the Workflow, and the configured evaluation block scores the persisted results.
+the Workflow. A configured evaluation block delegates execution to the established
+resumable batch evaluator, which writes per-cell trajectories/results plus the
+aggregate JSON and Markdown reports.

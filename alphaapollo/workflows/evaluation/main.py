@@ -32,12 +32,64 @@ from alphaapollo.workflows.evaluation.aime import DATASETS
 from alphaapollo.workflows.evaluation.batch import RunRecord, run_batch
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
+    coerce_config,
     config_digest,
     parse_config,
     read_config_mapping,
 )
 from alphaapollo.workflows.evaluation.report import build_report, format_report_markdown
 from alphaapollo.workflows.main import load_prepared_inputs
+
+__all__ = ["main", "run_evaluation"]
+
+
+def run_evaluation(
+    config: object,
+    *,
+    workdir: str | Path | None = None,
+    resume: bool = True,
+    progress=None,
+    shard: tuple[int, int] | None = None,
+    reverse: bool = False,
+) -> dict[str, Any]:
+    """Run the established resumable evaluator for one canonical Workflow recipe."""
+
+    normalized = coerce_config(config)
+    root = Path(workdir or normalized.output_dir)
+    records = run_batch(
+        normalized,
+        workdir=root,
+        resume=resume,
+        progress=progress,
+        shard=shard,
+        reverse=reverse,
+    )
+    solver_options, verifier_options, verifier_label = _resource_summary(normalized)
+    solver_sampling = solver_options.get("sampling", {})
+    verifier_sampling = verifier_options.get("sampling", {})
+    report = build_report(
+        records,
+        model=f"solver={solver_options.get('model', 'unknown')},verifier={verifier_label}",
+        config_digest=config_digest(normalized),
+        seed_base=normalized.evaluation.seed_base,
+        k=normalized.evaluation.k,
+        code_sha=_git_sha(),
+        decoding={
+            "temperature": solver_sampling.get("temperature"),
+            "solver_max_tokens": solver_sampling.get("max_tokens"),
+            "verifier_max_tokens": verifier_sampling.get("max_tokens"),
+            "verifier_kind": _verifier_kind(normalized),
+            "max_rounds": _max_rounds(normalized),
+            "solver_max_turns": solver_options.get("max_turns"),
+            "verifier_max_turns": verifier_options.get("max_turns"),
+        },
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    run_config = normalized.run.evaluation
+    report_name = run_config.report_name if run_config is not None else "report.json"
+    (root / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (root / "report.md").write_text(format_report_markdown(report), encoding="utf-8")
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -112,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     try:
-        records = run_batch(
+        report = run_evaluation(
             config,
             workdir=workdir,
             resume=not args.no_resume,
@@ -123,31 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ConfigError, ValueError) as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
-
-    solver_options, verifier_options, verifier_label = _resource_summary(config)
-    solver_sampling = solver_options.get("sampling", {})
-    verifier_sampling = verifier_options.get("sampling", {})
-    report = build_report(
-        records,
-        model=f"solver={solver_options.get('model', 'unknown')},verifier={verifier_label}",
-        config_digest=config_digest(config),
-        seed_base=config.evaluation.seed_base,
-        k=config.evaluation.k,
-        code_sha=_git_sha(),
-        decoding={
-            "temperature": solver_sampling.get("temperature"),
-            "solver_max_tokens": solver_sampling.get("max_tokens"),
-            "verifier_max_tokens": verifier_sampling.get("max_tokens"),
-            "verifier_kind": _verifier_kind(config),
-            "max_rounds": _max_rounds(config),
-            "solver_max_turns": solver_options.get("max_turns"),
-            "verifier_max_turns": verifier_options.get("max_turns"),
-        },
-    )
-    workdir.mkdir(parents=True, exist_ok=True)
-    (workdir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     markdown = format_report_markdown(report)
-    (workdir / "report.md").write_text(markdown, encoding="utf-8")
     print(markdown)
     return 0
 
@@ -214,7 +242,7 @@ def _coerce(key: str, value: str) -> Any:
 
 
 def _matrix_size(config) -> int:
-    if config.evaluation.dataset not in DATASETS:
+    if config.run.evaluation is None and config.evaluation.dataset not in DATASETS:
         raise EvaluationConfigError(
             f"unknown dataset {config.evaluation.dataset!r}; supported: {sorted(DATASETS)}"
         )

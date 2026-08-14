@@ -13,7 +13,7 @@ from alphaapollo.reasoning.verification import (
     VerificationRequest,
     WitnessRecorder,
 )
-from alphaapollo.workflows.evaluation.graders import extract_final_answer
+from alphaapollo.workflows.evaluation.answers import extract_final_answer
 
 
 class MemoryWitnessStore:

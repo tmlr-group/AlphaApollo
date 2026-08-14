@@ -51,12 +51,6 @@ from alphaapollo.workflows.config import (
     parse_run_config,
     read_config_mapping,
 )
-from alphaapollo.workflows.evaluation import (
-    evaluate_results,
-    load_prepared_private_rows,
-    validate_task_ids,
-    write_report,
-)
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.workflow import StepResult, Workflow, WorkflowInput, WorkflowResult
 
@@ -491,7 +485,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        run_workflow(config, inputs=prepared_inputs)
+        if config.evaluation is None:
+            run_workflow(config, inputs=prepared_inputs)
+        else:
+            from alphaapollo.workflows.evaluation.main import run_evaluation
+
+            run_evaluation(config, workdir=config.output.directory)
     except (KeyboardInterrupt, asyncio.CancelledError):
         print("workflow cancelled", file=sys.stderr)
         return 130
@@ -515,17 +514,6 @@ def run_workflow(
         load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
     workflow = Workflow.from_config(_effective_workflow_config(config, verifier_specs))
-    private_rows = None
-    if config.evaluation is not None:
-        private_rows = load_prepared_private_rows(
-            source_id=config.evaluation.source_id,
-            version=config.evaluation.version,
-            root=config.evaluation.dataset_root,
-        )
-        validate_task_ids(
-            [workflow_input.input_id for workflow_input in materialized_inputs], private_rows
-        )
-
     owned: list[object] = []
     primary_error: BaseException | None = None
     try:
@@ -554,12 +542,7 @@ def run_workflow(
 
         executor = WorkflowExecutor(workflow, runtimes, verifiers)  # type: ignore[arg-type]
         results = executor.run_batch(materialized_inputs)
-        if config.evaluation is not None:
-            assert private_rows is not None
-            report = evaluate_results(results, private_rows)
         _persist_results(config, results)
-        if config.evaluation is not None:
-            write_report(report, config.output.directory / config.evaluation.report_name)
         return results
     except BaseException as exc:
         primary_error = exc

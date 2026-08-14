@@ -509,12 +509,12 @@ def test_legacy_mapping_is_rejected_before_workdir_or_resources(
     assert not workdir.exists()
 
 
-def test_tool_condition_fails_before_creating_matrix(tmp_path: Path) -> None:
+def test_condition_must_match_configured_workflow_resources(tmp_path: Path) -> None:
     raw = _mapping(tmp_path)
     raw["evaluation"]["conditions"] = ["python_code"]
     config = parse_config(raw)
     workdir = tmp_path / "must-not-exist"
-    with pytest.raises(EvaluationConfigError, match="#186"):
+    with pytest.raises(EvaluationConfigError, match="does not match the configured Workflow"):
         run_batch(config, workdir=workdir, problems=[_problem()])
     assert not workdir.exists()
 

@@ -33,7 +33,7 @@ def test_command_runs_workflow_and_writes_evaluation_report(
     )
     task_uid = first_public["task_uid"]
     public.write_text(
-        json.dumps({"task_uid": task_uid, "statement": "What is 200 + 4?"}) + "\n",
+        json.dumps({"task_uid": task_uid, "statement": first_public["statement"]}) + "\n",
         encoding="utf-8",
     )
     config = {
@@ -86,8 +86,10 @@ def test_command_runs_workflow_and_writes_evaluation_report(
     assert main(["--config", str(config_path)]) == 0
     assert executor_called is True
     report = json.loads((output / "evaluation.json").read_text(encoding="utf-8"))
-    assert report["total"] == 1
-    assert report["correct"] == 1
-    assert report["accuracy"] == 1.0
-    assert (output / "workflow_results.jsonl").is_file()
-    assert (output / "trajectories.jsonl").is_file()
+    no_tool = report["conditions"]["no_tool"]
+    assert no_tool["n_runs"] == 1
+    assert no_tool["n_correct"] == 1
+    assert no_tool["pass_at_1"] == 1.0
+    assert (output / "no_tool" / "p0000" / "sample-000" / "result.json").is_file()
+    assert (output / "no_tool" / "p0000" / "sample-000" / "traj.jsonl").is_file()
+    assert (output / "report.md").is_file()

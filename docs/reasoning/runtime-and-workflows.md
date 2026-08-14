@@ -96,12 +96,11 @@ Answer extraction and scoring live under `alphaapollo.workflows.evaluation` rath
 than appearing as core Reasoning contracts.
 
 The remaining sibling-owned persistence seam is explicit: replace bare
-trajectory ids and add a partial-run recorder when the durable
-  Workflow persistence contract is extended. Failed evaluation cells currently
-  mark metric evidence `unavailable` and rerun instead of claiming a false
-  complete zero-cost trace. Provider-omitted or invalid usage is likewise
-  reported as `partial`; an explicit provider-reported zero remains a complete
-  zero.
+trajectory ids and add a partial-run recorder when the durable Workflow
+persistence contract is extended. Failed evaluation cells currently mark metric
+evidence `unavailable` and rerun instead of claiming a false complete zero-cost
+trace. Provider-omitted or invalid usage is likewise reported as `partial`; an
+explicit provider-reported zero remains a complete zero.
 
 Runtime, Verification, and Workflow records live only in their semantic
 packages. Persistent Common records are likewise owned by component-level
@@ -125,15 +124,16 @@ python -m alphaapollo.workflows.main \
 
 The vanilla example is the no-tool baseline. Its run config points to a
 PR-#191-compatible prepared `public.jsonl`; ground truth, grading, and lineage
-fields are absent rather than filtered at prompt time. Results are written to
-`runs/aime26_vanilla/workflow_results.jsonl` as versioned summaries and trajectory
-references. Complete Generation/Environment turns have a single persistence owner
-in `runs/aime26_vanilla/trajectories.jsonl`.
+fields are absent rather than filtered at prompt time. The established resumable
+evaluator writes each cell beneath
+`runs/aime26_vanilla/no_tool/pNNNN/sample-SSS/`, including `result.json`,
+`traj.jsonl`, and canonical Workflow persistence. Aggregate results are written
+to `evaluation.json` and `report.md`.
 
 For a real OpenAI-compatible endpoint, select `openai_compatible` in each
 runtime's backend options and provide `base_url` plus the resolved model. Dataset
-preprocessing and evaluation scoring remain separate commands owned by their
-respective workstreams.
+preprocessing remains an offline step; the Workflow command delegates configured
+scoring, resumption, trajectory metrics, and reporting to the evaluation package.
 
 The compatibility `<python_code>` and native `bash` examples are available as
 `run_aime26_tool.sh` and `run_aime26_cli.sh`, respectively. They use the same prepared AIME
