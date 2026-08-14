@@ -20,7 +20,11 @@ from alphaapollo.learning.on_policy.rollout.collector import (
 )
 from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
     LearningTrajectory as LearningTrajectory,
+)
+from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
     LearningTrajectoryBatch as LearningTrajectoryBatch,
+)
+from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
     LearningTurn as LearningTurn,
 )
 from alphaapollo.learning.on_policy.rollout.utils import adjust_batch as adjust_batch
