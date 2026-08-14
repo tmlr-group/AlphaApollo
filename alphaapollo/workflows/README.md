@@ -7,14 +7,14 @@ prepared dataset, runtimes, verifiers, an Environment, and an output directory.
 Run the packaged offline AIME example from the repository root:
 
 ```bash
-bash examples/reasoning/run_aime24_vanilla.sh
+bash examples/workflows/run_aime24_vanilla.sh
 ```
 
 The shell file is only a convenience wrapper for the canonical entry point:
 
 ```bash
 python -m alphaapollo.workflows.main \
-  --config examples/reasoning/configs/aime24_vanilla.yaml
+  --config examples/workflows/configs/aime24_vanilla.yaml
 ```
 
 The preset in `presets/vanilla_reasoning.yaml` contains no dataset, backend,

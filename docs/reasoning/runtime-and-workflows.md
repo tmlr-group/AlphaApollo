@@ -89,18 +89,16 @@ This refactor removes the old top-level `ReasoningWorkflow` protocol, plural
 `reasoning.runtimes` / `reasoning.workflows` implementations,
 the preset-specific Workflow class, the solver/session loop, and their duplicate script
 entrypoints. Internal callers must use `Workflow`, `WorkflowExecutor`, or the
-package entrypoint shown below. `reasoning.eval.main` is retained only as the
-evaluation application: it owns matrix scheduling, out-of-band scoring, resume,
-and reports while delegating execution to `run_workflow`.
+package entrypoint shown below. Evaluation runs through that configured Workflow
+entrypoint, with out-of-loop scoring owned by `alphaapollo.workflows.evaluation`.
 
 The top-level `alphaapollo.reasoning` namespace now exports only the canonical
 singular Runtime and Verification contracts. No solver/session or certification
 compatibility aliases remain. This prevents `AgentVerifier`,
 `Verifier`, and Runtime names from silently resolving to a superseded
 implementation.
-Answer extraction, run-directory layout, and the legacy usage-to-cost reducer
-now live under `alphaapollo.reasoning.eval`, their actual application owner,
-rather than appearing as core Reasoning contracts.
+Answer extraction and scoring live under `alphaapollo.workflows.evaluation` rather
+than appearing as core Reasoning contracts.
 
 The remaining sibling-owned seams are explicit:
 
@@ -125,14 +123,14 @@ migration.
 From the repository root:
 
 ```bash
-bash examples/reasoning/run_aime24_vanilla.sh
+bash examples/workflows/run_aime24_vanilla.sh
 ```
 
 This delegates directly to:
 
 ```bash
 python -m alphaapollo.workflows.main \
-  --config examples/reasoning/configs/aime24_vanilla.yaml
+  --config examples/workflows/configs/aime24_vanilla.yaml
 ```
 
 The example intentionally uses the fake backend and a text-only Environment, so

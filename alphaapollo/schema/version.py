@@ -4,7 +4,7 @@ from __future__ import annotations
 
 SCHEMA_VERSION = "1.0"
 SUPPORTED_SCHEMA_MAJOR = 1
-# Evidence contract used by reasoning/eval metric reducers. This is deliberately
+# Evidence contract used by evaluation metric reducers. This is deliberately
 # separate from ``SCHEMA_VERSION``: the latter describes the durable event envelope,
 # while this number guarantees the branch/role/tool and per-turn usage fields needed
 # to reconstruct metrics without rerunning a model. Historical events have no marker.

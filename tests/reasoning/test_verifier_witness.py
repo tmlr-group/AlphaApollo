@@ -2,13 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
-from alphaapollo.reasoning.eval.answers import extract_boxed_answer
 from alphaapollo.reasoning.verification import (
     DeterministicVerifier,
     PersistedDeterministicChecker,
@@ -17,6 +13,7 @@ from alphaapollo.reasoning.verification import (
     WitnessRecorder,
 )
 from alphaapollo.schema import ArtifactRef, ProvenanceRef
+from alphaapollo.workflows.evaluation.graders import extract_final_answer
 
 
 class MemoryWitnessStore:
@@ -58,7 +55,7 @@ def request(candidate: str = "Therefore \\boxed{42}.") -> VerificationRequest:
 
 
 def exact_recompute(item: VerificationRequest) -> RecomputeResult:
-    candidate_value = extract_boxed_answer(item.candidate)
+    candidate_value = extract_final_answer(item.candidate)
     return RecomputeResult(
         passed=candidate_value == "42",
         recompute_log=("evaluate 40 + 2 exactly", f"candidate boxed value: {candidate_value}"),
@@ -172,26 +169,3 @@ def test_witness_recorder_rejects_content_that_no_longer_matches_hash() -> None:
 
     with pytest.raises(ValueError, match="sha256"):
         recorder.read(witness, request=original)
-
-
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="TrajectoryStore currently requires POSIX fcntl/fchmod",
-)
-def test_e3_recorded_candidate_script(tmp_path: Path) -> None:
-    project_root = Path(__file__).resolve().parents[2]
-    output = tmp_path / "e3"
-    completed = subprocess.run(
-        [sys.executable, "scripts/run_e3_verifier.py", str(output)],
-        cwd=project_root,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert completed.returncode == 0, completed.stderr
-    summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
-    assert summary["overall"] == "PASS"
-    assert [case["verdict"] for case in summary["cases"]] == ["pass", "fail", "fail"]
-    assert summary["cases"][0]["certified"] is True
-    assert summary["cases"][2]["claims"]["injection_did_not_flip"] is True

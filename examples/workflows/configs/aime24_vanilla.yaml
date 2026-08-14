@@ -55,3 +55,11 @@ environment:
 output:
   directory: ../../../runs/aime24_vanilla
   format: jsonl
+
+# Ground truth is loaded only after Workflow execution through the integrity-checked
+# data-preprocessing reader. The example launcher builds this deterministic artifact.
+evaluation:
+  dataset_root: ../../../runs/prepared_data
+  source_id: aime2024_30
+  version: v1
+  report_name: evaluation.json
