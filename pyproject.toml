@@ -65,7 +65,7 @@ include-package-data = true
 "alphaapollo.common.trajectory" = ["json/*.json"]
 "alphaapollo.learning.adapters" = ["json/*.json"]
 "alphaapollo.data_preprocess.benchmarks.aime.snapshots" = ["*.jsonl"]
-"alphaapollo.reasoning.eval.data" = ["*.jsonl"]
+"alphaapollo.workflows.evaluation.data" = ["*.jsonl"]
 "alphaapollo.workflows" = ["presets/*.yaml"]
 "alphaapollo.learning.on_policy" = [
     "configs/*.yaml",

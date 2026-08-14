@@ -89,9 +89,9 @@ AIME2025_30 = TabularBenchmark(
 )
 
 
-# Temporary compatibility with the flat schema read by
-# ``alphaapollo.reasoning.eval.aime``. This recombines public and private data and must
-# only be used as a consumer export, never as model-visible source data.
+# Compatibility export for consumers that still read the historical flat AIME schema.
+# This recombines public and private data and must only be used as a consumer export,
+# never as model-visible source data.
 AIME_ALPHAAPOLLO_COLUMNS = ("id", "problem", "answer", "url", "year")
 
 

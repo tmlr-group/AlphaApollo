@@ -28,7 +28,7 @@ import json
 import math
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -46,9 +46,16 @@ from alphaapollo.workflows.config import (
     ResourceConfig,
     RoleConfig,
     RunConfig,
+    WorkflowConfig,
     _thaw_json,
     parse_run_config,
     read_config_mapping,
+)
+from alphaapollo.workflows.evaluation import (
+    evaluate_results,
+    load_prepared_private_rows,
+    validate_task_ids,
+    write_report,
 )
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.workflow import StepResult, Workflow, WorkflowInput, WorkflowResult
@@ -507,7 +514,17 @@ def run_workflow(
     materialized_inputs = (
         load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
-    workflow = Workflow.from_config(config.workflow)
+    workflow = Workflow.from_config(_effective_workflow_config(config, verifier_specs))
+    private_rows = None
+    if config.evaluation is not None:
+        private_rows = load_prepared_private_rows(
+            source_id=config.evaluation.source_id,
+            version=config.evaluation.version,
+            root=config.evaluation.dataset_root,
+        )
+        validate_task_ids(
+            [workflow_input.input_id for workflow_input in materialized_inputs], private_rows
+        )
 
     owned: list[object] = []
     primary_error: BaseException | None = None
@@ -522,6 +539,7 @@ def run_workflow(
                 config.runtimes[name],
                 environment_factory=environment_factory,
                 verifier_formats=verifier_formats.get(name, {}),
+                tools=_runtime_tool_schemas(config, verifier_specs, name),
             )
             owned.extend((backend, runtime))
             runtimes[name] = runtime
@@ -536,7 +554,12 @@ def run_workflow(
 
         executor = WorkflowExecutor(workflow, runtimes, verifiers)  # type: ignore[arg-type]
         results = executor.run_batch(materialized_inputs)
+        if config.evaluation is not None:
+            assert private_rows is not None
+            report = evaluate_results(results, private_rows)
         _persist_results(config, results)
+        if config.evaluation is not None:
+            write_report(report, config.output.directory / config.evaluation.report_name)
         return results
     except BaseException as exc:
         primary_error = exc
@@ -601,12 +624,6 @@ def _validate_composition_config(
 ) -> dict[str, _AgentVerifierSpec | None]:
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
-    for role in config.workflow.roles:
-        if role.tools:
-            raise ConfigError(
-                f"workflow role {role.id!r}.tools requires the #186 tool-schema registry, "
-                "which is not available in this composition root"
-            )
     for name, resource in config.runtimes.items():
         _validate_runtime_resource(name, resource)
     _validate_environment_resource(config.environment)
@@ -661,6 +678,7 @@ def _validate_composition_config(
     # This is a semantic fake-backend ambiguity, so classify it as a config
     # error before run_workflow creates a backend.
     _fake_verifier_formats(resolved)
+    _validate_tool_composition(config, resolved)
     return resolved
 
 
@@ -688,6 +706,8 @@ def _validate_lean4_role(role: RoleConfig) -> None:
         configured.append("input_template")
     if role.output_format is not None:
         configured.append("output_format")
+    if role.tools:
+        configured.append("tools")
     if configured:
         raise ConfigError(
             f"lean4 verifier role {role.id!r} cannot configure AgentVerifier-only fields: "
@@ -701,13 +721,14 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
         raise ConfigError(f"{where}.type must be 'alphaapollo', got {resource.type!r}")
     options = _closed_options(
         resource.options,
-        allowed={"backend", "model", "sampling", "max_turns"},
+        allowed={"backend", "model", "sampling", "max_turns", "tools"},
         required={"backend", "model"},
         where=f"{where}.options",
     )
     _non_empty_string(options["model"], f"{where}.options.model")
     max_turns = options.get("max_turns", 6)
     _positive_int(max_turns, f"{where}.options.max_turns")
+    _configured_runtime_tools(resource, where=where)
     sampling = _closed_options(
         options.get("sampling", {}),
         allowed={
@@ -744,10 +765,6 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
     tool_choice = sampling.get("tool_choice")
     if tool_choice is not None:
         _non_empty_string(tool_choice, f"{where}.options.sampling.tool_choice")
-        raise ConfigError(
-            f"{where}.options.sampling.tool_choice requires the #186 tool-schema registry, "
-            "which is not available in this composition root"
-        )
     provider_options = sampling.get("provider_options", {})
     if not isinstance(provider_options, Mapping):
         raise ConfigError(f"{where}.options.sampling.provider_options must be a mapping")
@@ -830,13 +847,23 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         )
     options = _closed_options(
         resource.options,
-        allowed={"max_steps", "tool_timeout_s", "execution_mode", "feedback_mode"},
+        allowed={
+            "max_steps",
+            "max_tool_calls",
+            "tool_timeout_s",
+            "execution_mode",
+            "feedback_mode",
+            "enable_python_code",
+        },
         required=set(),
         where="environment.options",
     )
     max_steps = options.get("max_steps")
     if max_steps is not None:
         _positive_int(max_steps, "environment.options.max_steps")
+    max_tool_calls = options.get("max_tool_calls")
+    if max_tool_calls is not None:
+        _positive_int(max_tool_calls, "environment.options.max_tool_calls")
     timeout = options.get("tool_timeout_s")
     if timeout is not None and (
         isinstance(timeout, bool)
@@ -854,6 +881,9 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
         raise ConfigError(
             "environment.options.feedback_mode must be differentiated, generic, or missing"
         )
+    enable_python_code = options.get("enable_python_code", False)
+    if not isinstance(enable_python_code, bool):
+        raise ConfigError("environment.options.enable_python_code must be a bool")
 
 
 def _validate_verifier_resource(name: str, resource: ResourceConfig, config: RunConfig) -> None:
@@ -970,12 +1000,117 @@ def _fake_verifier_formats(
     return by_runtime
 
 
+def _runtime_tool_ids(
+    config: RunConfig,
+    verifier_specs: Mapping[str, _AgentVerifierSpec | None],
+    runtime_name: str,
+) -> tuple[str, ...]:
+    """Return the ordered union of native tools granted through one Runtime."""
+
+    roles = {role.id: role for role in config.workflow.roles}
+    selected = list(_configured_runtime_tools(config.runtimes[runtime_name]))
+    for step in config.workflow.steps:
+        role = roles[step.role]
+        if step.kind == "agent":
+            effective_runtime = role.target
+        else:
+            spec = verifier_specs[role.target]
+            effective_runtime = None if spec is None else spec.runtime_key
+        if effective_runtime != runtime_name:
+            continue
+        for tool_id in role.tools:
+            if tool_id not in selected:
+                selected.append(tool_id)
+    return tuple(selected)
+
+
+def _configured_runtime_tools(
+    resource: ResourceConfig,
+    *,
+    where: str = "runtime",
+) -> tuple[str, ...]:
+    tools = _thaw_json(resource.options).get("tools", ())
+    if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
+        raise ConfigError(f"{where}.options.tools must be a sequence of tool ids")
+    normalized: list[str] = []
+    for index, tool_id in enumerate(tools):
+        _non_empty_string(tool_id, f"{where}.options.tools[{index}]")
+        normalized.append(tool_id)
+    if len(set(normalized)) != len(normalized):
+        raise ConfigError(f"{where}.options.tools contains duplicate entries")
+    return tuple(normalized)
+
+
+def _effective_workflow_config(
+    config: RunConfig,
+    verifier_specs: Mapping[str, _AgentVerifierSpec | None],
+) -> WorkflowConfig:
+    """Apply runtime tool grants to only the roles executed by that runtime."""
+
+    role_kinds = {step.role: step.kind for step in config.workflow.steps}
+    roles: list[RoleConfig] = []
+    for role in config.workflow.roles:
+        if role_kinds[role.id] == "agent":
+            runtime_name = role.target
+        else:
+            spec = verifier_specs[role.target]
+            runtime_name = None if spec is None else spec.runtime_key
+        configured = (
+            () if runtime_name is None else _configured_runtime_tools(config.runtimes[runtime_name])
+        )
+        roles.append(replace(role, tools=tuple(dict.fromkeys((*role.tools, *configured)))))
+    return replace(config.workflow, roles=tuple(roles))
+
+
+def _runtime_tool_schemas(
+    config: RunConfig,
+    verifier_specs: Mapping[str, _AgentVerifierSpec | None],
+    runtime_name: str,
+) -> tuple[Mapping[str, Any], ...]:
+    """Resolve Workflow tool grants through Common's canonical catalog."""
+
+    from alphaapollo.common.execution.tools import ToolCatalog
+
+    catalog = ToolCatalog()
+    schemas: list[Mapping[str, Any]] = []
+    for tool_id in _runtime_tool_ids(config, verifier_specs, runtime_name):
+        try:
+            spec = catalog.get(tool_id)
+        except KeyError as exc:
+            raise ConfigError(
+                f"runtime {runtime_name!r} references unknown tool {tool_id!r}"
+            ) from exc
+        if not spec.model_visible:
+            raise ConfigError(
+                f"runtime {runtime_name!r} tool {tool_id!r} is not a native model tool"
+            )
+        schemas.append(spec.to_openai_tool())
+    return tuple(schemas)
+
+
+def _validate_tool_composition(
+    config: RunConfig,
+    verifier_specs: Mapping[str, _AgentVerifierSpec | None],
+) -> None:
+    runtime_names = _needed_runtime_keys(config, verifier_specs)
+    schemas_by_runtime = {
+        name: _runtime_tool_schemas(config, verifier_specs, name) for name in runtime_names
+    }
+    if config.environment.type == "text_only" and any(schemas_by_runtime.values()):
+        raise ConfigError("native tools require environment.type='default'")
+    for name in runtime_names:
+        sampling = dict(_thaw_json(config.runtimes[name].options).get("sampling", {}))
+        if sampling.get("tool_choice") is not None and not schemas_by_runtime[name]:
+            raise ConfigError(f"runtime {name!r}.options.sampling.tool_choice requires role tools")
+
+
 def _build_runtime(
     name: str,
     resource: ResourceConfig,
     *,
     environment_factory: Any,
     verifier_formats: Mapping[str, str],
+    tools: Sequence[Mapping[str, Any]],
 ) -> tuple[object, object]:
     options = _thaw_json(resource.options)
     backend = _build_backend(options["backend"], verifier_formats=verifier_formats)
@@ -990,6 +1125,7 @@ def _build_runtime(
             top_p=float(sampling.get("top_p", 1.0)),
             max_turns=options.get("max_turns", 6),
             seed=sampling.get("seed"),
+            tools=tools,
             tool_choice=sampling.get("tool_choice"),
             provider_options=sampling.get("provider_options", {}),
         )
@@ -1031,7 +1167,7 @@ def _canonical_openai_backend_type() -> Any:
 def _environment_factory(resource: ResourceConfig) -> Any:
     options = _thaw_json(resource.options)
 
-    def create(_task: object) -> _OwnedEnvironment:
+    def create(task: object) -> _OwnedEnvironment:
         if resource.type == "text_only":
             environment: object = _TextOnlyEnvironment()
         else:
@@ -1039,9 +1175,26 @@ def _environment_factory(resource: ResourceConfig) -> Any:
                 DefaultEnvironment,
                 TextOnlyToolBridge,
             )
+            from alphaapollo.common.execution.tools import INTERNAL_PYTHON_TOOL_ID
+
+            allowed_tools = list(getattr(task, "tools", ()) or ())
+            if options.get("enable_python_code", False):
+                allowed_tools.append(INTERNAL_PYTHON_TOOL_ID)
+            allowed_tools = list(dict.fromkeys(allowed_tools))
+            if allowed_tools:
+                from alphaapollo.common.environment.default import GatewayToolBridge
+                from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
+
+                tool_bridge = GatewayToolBridge(
+                    ToolGateway(runtime=ExecutionRuntime()),
+                    max_tool_calls=options.get("max_tool_calls"),
+                    allowed_tool_ids=allowed_tools,
+                )
+            else:
+                tool_bridge = TextOnlyToolBridge()
 
             environment = DefaultEnvironment(
-                tool_bridge=TextOnlyToolBridge(),
+                tool_bridge=tool_bridge,
                 max_steps=options.get("max_steps"),
                 tool_timeout_s=options.get("tool_timeout_s"),
                 execution_mode=options.get("execution_mode", "default"),

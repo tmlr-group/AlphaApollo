@@ -46,7 +46,7 @@ ARTIFACT_FILES = (PUBLIC_FILE, PRIVATE_FILE, MANIFEST_FILE)
 
 
 @pytest.mark.parametrize("year", (2024, 2026))
-def test_reasoning_compatibility_snapshot_matches_canonical_copy(year: int) -> None:
+def test_workflow_evaluation_snapshot_matches_canonical_copy(year: int) -> None:
     filename = f"aime{year}_30.jsonl"
     canonical = (
         resources.files("alphaapollo.data_preprocess.benchmarks.aime.snapshots")
@@ -54,7 +54,7 @@ def test_reasoning_compatibility_snapshot_matches_canonical_copy(year: int) -> N
         .read_bytes()
     )
     compatibility = (
-        resources.files("alphaapollo.reasoning.eval.data").joinpath(filename).read_bytes()
+        resources.files("alphaapollo.workflows.evaluation.data").joinpath(filename).read_bytes()
     )
 
     assert compatibility == canonical

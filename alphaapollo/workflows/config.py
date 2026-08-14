@@ -42,6 +42,7 @@ __all__ = [
     "CONFIG_VERSION",
     "ConfigError",
     "DatasetConfig",
+    "EvaluationConfig",
     "EnsembleConfig",
     "OutputConfig",
     "ResourceConfig",
@@ -421,6 +422,25 @@ class OutputConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class EvaluationConfig:
+    """Optional out-of-loop scoring against a private prepared-data projection."""
+
+    dataset_root: Path
+    source_id: str
+    version: str = "v1"
+    report_name: str = "evaluation.json"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.dataset_root, Path):
+            raise ConfigError("evaluation.dataset_root must resolve to a pathlib.Path")
+        _require_identifier(self.source_id, "evaluation.source_id")
+        _require_non_empty_string(self.version, "evaluation.version")
+        _require_non_empty_string(self.report_name, "evaluation.report_name")
+        if Path(self.report_name).name != self.report_name:
+            raise ConfigError("evaluation.report_name must be a filename, not a path")
+
+
+@dataclass(frozen=True, slots=True)
 class RunConfig:
     """A validated composition recipe for one prepared-dataset Workflow run."""
 
@@ -431,6 +451,7 @@ class RunConfig:
     verifiers: Mapping[str, ResourceConfig]
     environment: ResourceConfig
     output: OutputConfig
+    evaluation: EvaluationConfig | None = None
 
     def __post_init__(self) -> None:
         if self.version != CONFIG_VERSION:
@@ -445,6 +466,8 @@ class RunConfig:
             raise ConfigError("run.environment must be a ResourceConfig")
         if not isinstance(self.output, OutputConfig):
             raise ConfigError("run.output must be an OutputConfig")
+        if self.evaluation is not None and not isinstance(self.evaluation, EvaluationConfig):
+            raise ConfigError("run.evaluation must be an EvaluationConfig")
         runtimes = _resource_mapping(self.runtimes, "runtimes")
         verifiers = _resource_mapping(self.verifiers, "verifiers")
         object.__setattr__(self, "runtimes", runtimes)
@@ -539,7 +562,16 @@ def parse_run_config(
     top = _mapping(raw, "run config")
     _reject_unknown(
         top,
-        {"version", "workflow", "dataset", "runtimes", "verifiers", "environment", "output"},
+        {
+            "version",
+            "workflow",
+            "dataset",
+            "runtimes",
+            "verifiers",
+            "environment",
+            "output",
+            "evaluation",
+        },
         "run config",
     )
     _require_keys(
@@ -567,6 +599,7 @@ def parse_run_config(
         verifiers=_parse_resources(top["verifiers"], "run.verifiers"),
         environment=_parse_resource(top["environment"], "run.environment"),
         output=_parse_output(top["output"], root),
+        evaluation=(_parse_evaluation(top["evaluation"], root) if "evaluation" in top else None),
     )
 
 
@@ -712,6 +745,19 @@ def _parse_output(value: Any, base_dir: Path) -> OutputConfig:
     return OutputConfig(
         directory=_resolve_path(raw["directory"], base_dir, f"{where}.directory"),
         format=_raw_string(raw.get("format", "jsonl"), f"{where}.format"),
+    )
+
+
+def _parse_evaluation(value: Any, base_dir: Path) -> EvaluationConfig:
+    where = "run.evaluation"
+    raw = _mapping(value, where)
+    _reject_unknown(raw, {"dataset_root", "source_id", "version", "report_name"}, where)
+    _require_keys(raw, {"dataset_root", "source_id"}, where)
+    return EvaluationConfig(
+        dataset_root=_resolve_path(raw["dataset_root"], base_dir, f"{where}.dataset_root"),
+        source_id=_raw_string(raw["source_id"], f"{where}.source_id"),
+        version=_raw_string(raw.get("version", "v1"), f"{where}.version"),
+        report_name=_raw_string(raw.get("report_name", "evaluation.json"), f"{where}.report_name"),
     )
 
 
