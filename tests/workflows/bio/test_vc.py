@@ -46,20 +46,23 @@ def test_state_predict_assembles_argv_and_reads_the_output(gene_adata, tmp_path,
     def fake_run(argv, **kwargs):
         seen["argv"] = argv
         output = Path(argv[argv.index("--output") + 1])
-        output.mkdir(parents=True)
         anndata.AnnData(
             X=np.ones((3, len(GENES)), dtype=np.float32),
             obs=pd.DataFrame({"gene": ["MYC"] * 3}, index=list("abc")),
             var=pd.DataFrame(index=GENES),
-        ).write_h5ad(output / "predicted.h5ad")
+        ).write_h5ad(output)
         return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     prediction = state_predict(task, "MYC", tmp_path)
 
     assert seen["argv"][:3] == ["state", "tx", "infer"]
-    assert seen["argv"][seen["argv"].index("--pert_col") + 1] == "gene"
-    assert seen["argv"][seen["argv"].index("--model_dir") + 1] == str(tmp_path / "model")
+    assert seen["argv"][seen["argv"].index("--pert-col") + 1] == "gene"
+    assert seen["argv"][seen["argv"].index("--model-dir") + 1] == str(tmp_path / "model")
+    # The CLI defaults --checkpoint to final.ckpt; the pinned, hash-verified one is best.
+    assert seen["argv"][seen["argv"].index("--checkpoint") + 1].endswith("checkpoints/best.ckpt")
+    assert seen["argv"][seen["argv"].index("--control-pert") + 1] == "non-targeting"
+    assert seen["argv"][seen["argv"].index("--output") + 1].endswith(".h5ad")
     assert seen["argv"][seen["argv"].index("--adata") + 1] == str(gene_adata)
     assert prediction.meta["exit_code"] == 0
     assert np.array_equal(prediction.values, np.ones(len(GENES)))

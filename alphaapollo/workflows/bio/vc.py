@@ -64,19 +64,24 @@ def released_predict(task: Task, pert: str, out_dir: Path) -> Prediction:
 
 def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction:
     """Call the official `state tx infer` CLI and read back its predicted AnnData."""
-    # Flag names follow the ST-Tahoe model card. Confirm them against the
-    # installed `state` CLI at S3 before trusting a real run (plan.md §2.3).
-    output = out_dir / f"state_{_seed(pert):016x}"
+    # Flags verified against `state tx infer --help` (arc-state 2026-08-14): they are
+    # hyphenated, --output is a file rather than a directory, and --checkpoint defaults
+    # to checkpoints/final.ckpt -- so the pinned best.ckpt has to be named explicitly.
+    output = out_dir / f"state_{_seed(pert):016x}.h5ad"
     argv = [
         "state",
         "tx",
         "infer",
-        "--model_dir",
+        "--model-dir",
         str(task.model_dir),
-        "--pert_col",
-        task.pert_col,
+        "--checkpoint",
+        str(task.model_dir / "checkpoints" / "best.ckpt"),
         "--adata",
         str(task.adata),
+        "--pert-col",
+        task.pert_col,
+        "--control-pert",
+        task.control,
         "--output",
         str(output),
     ]
@@ -84,8 +89,7 @@ def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction:
     done = subprocess.run(argv, capture_output=True, text=True)
     elapsed_ms = round((time.monotonic() - started) * 1000)
 
-    predicted = next(output.glob("*.h5ad"))
-    values = mean_expression(predicted, task.pert_col, pert)
+    values = mean_expression(output, task.pert_col, pert)
     return Prediction(
         pert=pert,
         values=values,
@@ -95,7 +99,7 @@ def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction:
             "exit_code": done.returncode,
             "stdout": done.stdout[-2000:],
             "stderr": done.stderr[-2000:],
-            "path": str(predicted),
+            "path": str(output),
             "elapsed_ms": elapsed_ms,
         },
     )
