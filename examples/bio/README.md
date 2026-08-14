@@ -159,9 +159,75 @@ label against the literal above before the first run.
 
 ```bash
 pip install -e ".[bio]"          # anndata + scanpy for the loop
-uv tool install arc-state        # the `state` CLI, for `--vc real`
+
+# The `state` CLI, for --vc real. Both pins are load-bearing; see below.
+uv tool install arc-state \
+  --with "torch==2.7.1" \
+  --with "transformers==4.57.6" \
+  --index-strategy unsafe-best-match
 ```
 
-`state tx infer` needs a GPU. `--vc fake` and `--vc released` do not, and neither
+> [!warning] Do not install arc-state unpinned
+> A bare `uv tool install arc-state` resolves to the newest of everything and
+> fails twice over on this machine. Both failures happen at model load, before
+> any inference, and neither message points at the real cause.
+
+**Verified working on 2026-08-14:**
+
+| component | version |
+| --- | --- |
+| NVIDIA driver | `535.183.01` (CUDA 12.2) |
+| torch | `2.7.1+cu126` |
+| transformers | `4.57.6` |
+| arc-state | `0.11.1` |
+
+**Failure 1 — torch too new for the driver.** Unpinned, uv installs `torch==2.13.0`,
+which raises `RuntimeError: The NVIDIA driver on your system is too old (found
+version 12020)`. arc-state requires `torch>=2.7.0`, so 2.7.1 is the oldest allowed;
+its cu126 build runs on a 12.2 driver by CUDA minor-version compatibility.
+
+**Failure 2 — transformers too new for the checkpoint.** Unpinned, uv installs
+`transformers==5.15.0`, whose `validate_architecture` raises `ValueError: The hidden
+size (328) is not a multiple of the number of attention heads (12)`. The checkpoint
+is not at fault: its `config.yaml` sets `head_dim: 64` explicitly, which Llama allows
+precisely so head_dim can be decoupled from `hidden_size / num_heads`. The new
+validator checks divisibility regardless. arc-state only asks for
+`transformers>=4.52.3`, so the last 4.x release works.
+
+## Running
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+CUDA_VISIBLE_DEVICES=7 WANDB_MODE=disabled python scripts/run_bio_loop.py \
+  --task gene \
+  --adata examples/bio/data/k562_real_mini.h5ad \
+  --model-dir /data0/models/STATE/ST-HVG-Replogle/fewshot/k562 \
+  --vc real --rounds 3
+```
+
+`WANDB_MODE=disabled` because arc-state pulls in wandb, which otherwise tries to
+reach the network on a host that cannot.
+
+Only `--vc real` needs a GPU. `--vc fake` and `--vc released` do not, and neither
 does the test suite: `pytest tests/workflows/bio/` passes with nothing served and no
 weights present.
+
+**Measured 2026-08-14** on one A800-80GB, 1,500 cells x 2,000 HVGs: ~9 s per
+`state tx infer` call, ~20 s for the first (cold imports and CUDA context). The loop
+spends one call per round.
+
+### Cross-check against Arc's own numbers
+
+Running inference ourselves reproduces the predictions Arc released with the
+checkpoint, which is evidence the CLI is being driven correctly rather than merely
+returning something:
+
+| perturbation | our inference | Arc's released prediction |
+| --- | --- | --- |
+| HSPA9 | +0.899 / 0.780 | +0.899 / 0.740 |
+| RPS12 | +0.857 / 0.740 | +0.855 / 0.660 |
+| KRR1 | +0.801 / 0.840 | +0.791 / 0.860 |
+| GTF2H1 | +0.781 / 0.500 | +0.762 / 0.640 |
+
+(pearson_delta / deg_overlap). The gaps come from STATE sampling cells
+stochastically and from our subset capping each perturbation at 60 cells.

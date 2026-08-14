@@ -407,6 +407,13 @@ hf download arcinstitute/ST-HVG-Replogle \
   --local-dir examples/bio/models/state_replogle
 ```
 
+> [!warning] 安装必须锁版本（2026-08-14 实测）
+> 裸装 `uv tool install arc-state` 在本机**必然失败两次**，且两次都发生在模型加载阶段、报错都不指向真因：
+> - 默认 `torch==2.13.0` 对驱动太新 → `The NVIDIA driver on your system is too old (found version 12020)`。本机驱动 `535.183.01` / CUDA 12.2，须钉 `torch==2.7.1`（cu126，靠 CUDA 次版本兼容运行）。arc-state 要求 `torch>=2.7.0`，2.7.1 是可用下界。
+> - 默认 `transformers==5.15.0` 的 `validate_architecture` 会判死本 checkpoint → `The hidden size (328) is not a multiple of the number of attention heads (12)`。**checkpoint 没有问题**：它的 `config.yaml` 显式写了 `head_dim: 64`，Llama 允许 head_dim 与 `hidden_size / num_heads` 解耦，是新校验器不看这个字段。arc-state 只要求 `transformers>=4.52.3`，钉 `4.57.6` 即可。
+>
+> 可用组合：`uv tool install arc-state --with "torch==2.7.1" --with "transformers==4.57.6" --index-strategy unsafe-best-match`。另需 `WANDB_MODE=disabled`，因为 arc-state 带入的 wandb 会在无外网的机器上尝试联网。
+
 `state.predict` 在 wrapper 完成输入检查后调用官方 CLI：
 
 ```bash
@@ -448,6 +455,9 @@ hf download arcinstitute/evo2_1b_base \
 - 调用：`cell-eval run -ap <state_prediction.h5ad> -ar <heldout_real.h5ad> --profile full`
 
 `evaluate_cells.py` 负责把 ArtifactStore 中的 prediction 与 held-out real data materialize 到隔离临时目录，调用官方 CLI，再把 metrics/DEG 结果 ingest 回 ArtifactStore。Apollo planner 无权修改 evaluator profile 或 expected metrics。
+
+> [!success] STATE 真推理已完成（2026-08-14）
+> 在 A800-80GB 上完成，1500 细胞 × 2000 HVG，单次 `state tx infer` 约 9 秒（首次约 20 秒含冷启动）。自跑推理复现了 Arc 随 checkpoint 发布的预测（pearson 差 0.002–0.02），可作为「调用方式正确」的交叉证据。Evo 2 仍未完成。
 
 > [!warning] 模型运行 Gate
 > 8 月 15 日前必须在最终 GPU 环境分别完成一次 STATE 与 Evo 2 真推理，并将产物写入 ArtifactStore；仅仅完成权重下载或 import 不算通过。8 月 17 日前完成断网缓存测试。现场若 GPU 故障，只能切换到明确标记的真实 replay，不得回退成随机数或手写预测。
