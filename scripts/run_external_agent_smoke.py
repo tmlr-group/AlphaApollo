@@ -23,11 +23,12 @@ the trajectory contract can be checked against agents that behave differently.
     python scripts/run_external_agent_smoke.py --agents codex --out runs/smoke
     python scripts/run_external_agent_smoke.py --agents claude_code --bridged
 
-``--bridged`` swaps each agent's native shell for AlphaApollo's own tools over
-MCP, which additionally needs rootless podman and the ``mcp`` extra. The ``via``
-column then shows which tools were really called: Claude Code can be left with
-nothing but the bridge, whereas Codex keeps its own shell and often prefers it.
-pi has no MCP client and is skipped in that mode.
+``--bridged`` swaps each agent's native shell for AlphaApollo's own tools, which
+additionally needs rootless podman and the ``mcp`` extra. The ``via`` column
+then shows which tools were really called, and the three differ: Claude Code can
+be left with nothing but the bridge, Codex keeps its own shell and often prefers
+it, and pi -- reached through a bundled extension rather than a built-in MCP
+client -- calls the tools under their plain AlphaApollo names.
 
 Requires the selected CLIs on PATH and working credentials for each. Every agent
 runs in its own temporary workspace; nothing is written to the repository.
@@ -100,10 +101,12 @@ AGENTS: dict[str, dict[str, Any]] = {
 
 #: What each agent needs so the bridge is reachable at all. Claude Code loses
 #: --safe-mode because it would disable MCP servers; Codex loses -s because
-#: --approve-for-me is the only way exec can answer an MCP approval request.
+#: --approve-for-me is the only way exec can answer an MCP approval request;
+#: pi loses its default tool mode, which would leave its own tools beside ours.
 BRIDGED_SESSIONS: dict[str, dict[str, Any]] = {
     "claude_code": {"tools": [], "safe_mode": False, "permission_mode": "bypassPermissions"},
     "codex": {"sandbox": None},
+    "pi": {"tool_mode": "no_builtin", "tools": []},
 }
 
 
@@ -123,10 +126,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     rows: list[dict[str, Any]] = []
     for name in selected:
-        if arguments.bridged and name not in BRIDGED_SESSIONS:
-            print(f"[{name}] skipped: no MCP client, so its tools cannot be bridged")
-            rows.append({"agent": name, "status": "not_bridgeable"})
-            continue
         rows.append(
             _run_agent(
                 name,
@@ -240,7 +239,7 @@ def _print_table(rows: Sequence[dict[str, Any]]) -> None:
     print(header)
     print("-" * len(header))
     for row in rows:
-        if row["status"] in {"missing_cli", "error", "not_bridgeable"}:
+        if row["status"] in {"missing_cli", "error"}:
             print(
                 f"{row['agent']:<14}{row['status']:<15}{'-':>6}{'-':>7}{'-':>9}{'-':>7}  "
                 f"{'-':<26}{row.get('detail', '')[:60]}"

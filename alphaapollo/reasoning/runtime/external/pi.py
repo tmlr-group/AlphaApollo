@@ -22,10 +22,14 @@ mode.
 
 pi is the one agent whose built-in tool ids (``read``, ``bash``, ``edit``,
 ``write``, ``grep``, ``find``, ``ls``) are exactly this repository's
-``PUBLIC_TOOL_IDS`` -- they were vendored from it (see ``PI_SOURCE``).  With
-``--no-builtin-tools`` plus registered replacements, a bridged run can therefore
-present a model-facing tool surface identical to the AlphaApollo-native path,
-which Codex cannot do.
+``PUBLIC_TOOL_IDS`` -- they were vendored from it (see ``PI_SOURCE``).  It is
+also the one with no MCP client, so ``mcp_servers`` is served through
+``pi_extension.ts``, a bundled extension that speaks MCP to the same server the
+other two spawn.  Because an extension registers plain names, a bridged pi is
+the only one of the three whose model-facing surface matches the native path:
+``bash``, not ``mcp__alphaapollo__bash``.  Bridging costs the tool mode --
+``--no-tools`` would disable extension tools too, and the default leaves pi's
+own beside ours -- so a bridged run must choose ``no_builtin`` or ``allowlist``.
 
 pi exits zero even when a provider rejects the request, emitting an assistant
 message with empty content.  That silence is reported as ``external_error``
@@ -35,6 +39,7 @@ rather than an empty successful answer.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -42,6 +47,7 @@ from typing import Any
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
+from alphaapollo.reasoning.runtime.external.mcp_servers import normalize_mcp_servers
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -49,9 +55,19 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import (
     flatten_content_blocks,
 )
 
-__all__ = ["PiSession", "parse_mode_json"]
+__all__ = ["EXTENSION_PATH", "SERVERS_ENV", "PiSession", "parse_mode_json"]
 
 _TOOL_MODES = ("default", "none", "no_builtin", "allowlist")
+
+#: Tool modes that actually leave the bridged tools reachable and alone.
+_BRIDGED_TOOL_MODES = ("no_builtin", "allowlist")
+
+#: The bundled extension, loaded with ``-e``; it is packaged data, not source.
+EXTENSION_PATH = Path(__file__).with_name("pi_extension.ts")
+
+#: How the extension learns which servers to speak to. pi has no way to pass
+#: arguments to an extension, so the declaration travels in the environment.
+SERVERS_ENV = "ALPHAAPOLLO_MCP_SERVERS"
 
 
 class PiSession:
@@ -67,6 +83,7 @@ class PiSession:
         timeout_s: float = 600.0,
         tool_mode: str = "default",
         tools: Sequence[str] = (),
+        mcp_servers: Mapping[str, Any] | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -81,9 +98,26 @@ class PiSession:
         tool_names = tuple(str(tool) for tool in tools)
         if tool_mode == "allowlist" and not tool_names:
             raise ValueError("tool_mode 'allowlist' requires at least one tool name")
+        servers = normalize_mcp_servers(mcp_servers)
+        if servers:
+            remote = sorted(name for name, spec in servers.items() if "url" in spec)
+            if remote:
+                raise ValueError(f"the pi extension speaks stdio only; {remote} declare a url")
+            if tool_mode not in _BRIDGED_TOOL_MODES:
+                raise ValueError(
+                    f"tool_mode {tool_mode!r} would disable or shadow the bridged tools; "
+                    f"a bridged run must use one of {list(_BRIDGED_TOOL_MODES)}"
+                )
+            # A partial environment would strip pi's own credentials, so the
+            # declaration is added to one rather than replacing it.
+            env = {
+                **(dict(env) if env is not None else dict(os.environ)),
+                SERVERS_ENV: json.dumps(servers, sort_keys=True),
+            }
         self._settings = CliSettings(
             cli=cli, timeout_s=timeout_s, env=env, extra_args=extra_args, runner=runner
         )
+        self._bridged = bool(servers)
         self._model = model
         self._provider = provider
         self._thinking = thinking
@@ -109,6 +143,8 @@ class PiSession:
             argv.append("--no-builtin-tools")
         elif self._tool_mode == "allowlist":
             argv.extend(("--tools", ",".join(self._tools)))
+        if self._bridged:
+            argv.extend(("-e", str(EXTENSION_PATH)))
         argv.extend(self._settings.extra_args)
         return argv
 

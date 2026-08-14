@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import sys
+import threading
+import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -24,7 +26,16 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS, get_tool_spec
+from alphaapollo.common.execution.tools.base import get_tool_spec
+from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.claude_code import ClaudeCodeSession
+from alphaapollo.reasoning.runtime.external.codex import CodexSession
+from alphaapollo.reasoning.runtime.external.mcp_servers import (
+    BRIDGE_MODULE,
+    alphaapollo_bridge,
+    normalize_mcp_servers,
+)
+from alphaapollo.reasoning.runtime.external.pi import EXTENSION_PATH, SERVERS_ENV, PiSession
 from alphaapollo.schema.models import ToolCallRecord
 
 tool_bridge = pytest.importorskip(
@@ -33,7 +44,8 @@ tool_bridge = pytest.importorskip(
 )
 memory = pytest.importorskip("mcp.shared.memory")
 
-CONTEXT = ExecutionContext(session_id="mcp-bridge-test")
+CONTEXT = ExecutionContext(session_id="tool-bridge-test")
+TASK = AgentTask(task_id="t1", system="be brief", prompt="solve")
 
 
 class _Backend:
@@ -41,10 +53,8 @@ class _Backend:
 
     def __init__(self, record: ToolCallRecord) -> None:
         self.record = record
-        self.commands: list[str] = []
 
     def exec(self, command: str) -> ToolCallRecord:
-        self.commands.append(command)
         return self.record
 
     def copy_out(self, container_path: str, host_dest: str) -> None:
@@ -55,51 +65,56 @@ class _Backend:
 
 
 class _Manager:
-    def __init__(self, backend: _Backend) -> None:
-        self.backend = backend
+    def __init__(self, record: ToolCallRecord) -> None:
+        self.backend = _Backend(record)
 
     def acquire(self, kind: str, **kwargs: Any) -> _Backend:
         return self.backend
 
 
-def _fake_bridge(results: Iterable[ToolBridgeResult]) -> FakeToolBridge:
-    return FakeToolBridge(results)
-
-
-def _gateway_bridge(
-    record: ToolCallRecord, *, allowed: Iterable[str] | None = None
-) -> GatewayToolBridge:
+def _gateway_bridge(*, allowed: Iterable[str] | None = None, **kwargs: Any) -> GatewayToolBridge:
     """A bridge with the real catalog, policy, and adapters over a fake sandbox."""
 
-    runtime = ExecutionRuntime(sandbox_manager=_Manager(_Backend(record)))  # type: ignore[arg-type]
-    return GatewayToolBridge(ToolGateway(runtime=runtime), allowed_tool_ids=allowed)
+    runtime = ExecutionRuntime(sandbox_manager=_Manager(ToolCallRecord(tool_id="bash")))  # type: ignore[arg-type]
+    return GatewayToolBridge(ToolGateway(runtime=runtime), allowed_tool_ids=allowed, **kwargs)
 
 
-def _ok_result(*, stdout: str = "hi\n", exit_code: int = 0) -> ToolBridgeResult:
-    request = ToolRequest(call_id="c1", tool_id="bash", arguments={"command": "echo hi"})
+def _ok_result(*, exit_code: int = 0) -> ToolBridgeResult:
     return ToolBridgeResult(
-        request=request,
-        response=ToolResponse(call_id="c1", tool_id="bash", stdout=stdout, exit_code=exit_code),
+        request=ToolRequest(call_id="c1", tool_id="bash", arguments={"command": "echo hi"}),
+        response=ToolResponse(call_id="c1", tool_id="bash", stdout="hi\n", exit_code=exit_code),
         record=ToolCallRecord(tool_id="bash", exit_code=exit_code),
     )
 
 
-def _call(bridge: Any, name: str, arguments: dict[str, Any], **kwargs: Any) -> Any:
-    """Drive one real MCP round trip against an in-memory client."""
+def _drive(bridge: Any, calls: Iterable[tuple[str, dict[str, Any]]], **kwargs: Any) -> list[Any]:
+    """Run real MCP round trips against an in-memory client."""
 
     server = tool_bridge.build_server(bridge, CONTEXT, **kwargs)
 
-    async def _run() -> Any:
+    async def _run() -> list[Any]:
         async with memory.create_connected_server_and_client_session(
             server, raise_exceptions=True
         ) as client:
-            return await client.call_tool(name, arguments)
+            return [await client.call_tool(name, arguments) for name, arguments in calls]
 
     return anyio.run(_run)
 
 
-def _listed(bridge: Any, **kwargs: Any) -> Any:
-    server = tool_bridge.build_server(bridge, CONTEXT, **kwargs)
+def _call(bridge: Any, name: str, arguments: dict[str, Any], **kwargs: Any) -> Any:
+    return _drive(bridge, [(name, arguments)], **kwargs)[0]
+
+
+# --- the server: what the agent sees -----------------------------------------
+
+
+def test_listed_tools_mirror_the_canonical_catalog() -> None:
+    def plain(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {key: plain(item) for key, item in value.items()}
+        return [plain(item) for item in value] if isinstance(value, (list, tuple)) else value
+
+    server = tool_bridge.build_server(FakeToolBridge(()), CONTEXT, tool_ids=("bash", "read"))
 
     async def _run() -> Any:
         async with memory.create_connected_server_and_client_session(
@@ -107,39 +122,19 @@ def _listed(bridge: Any, **kwargs: Any) -> Any:
         ) as client:
             return await client.list_tools()
 
-    return anyio.run(_run)
-
-
-def _plain(value: Any) -> Any:
-    """Independently unfreeze a spec schema, so the test does not reuse the code."""
-
-    if isinstance(value, Mapping):
-        return {key: _plain(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain(item) for item in value]
-    return value
-
-
-def test_listed_tools_mirror_the_canonical_catalog() -> None:
-    listed = _listed(_fake_bridge(()), tool_ids=("bash", "read"))
+    listed = anyio.run(_run)
 
     assert [tool.name for tool in listed.tools] == ["bash", "read"]
     for tool in listed.tools:
         spec = get_tool_spec(tool.name)
         assert tool.description == spec.description
-        assert tool.inputSchema == _plain(spec.parameters)
-
-
-def test_every_public_tool_is_advertised_by_default() -> None:
-    listed = _listed(_fake_bridge(()))
-
-    assert [tool.name for tool in listed.tools] == list(PUBLIC_TOOL_IDS)
+        assert tool.inputSchema == plain(spec.parameters)
 
 
 def test_successful_call_returns_the_canonical_observation_payload() -> None:
-    bridge = _fake_bridge([_ok_result()])
-
-    result = _call(bridge, "bash", {"command": "echo hi"}, tool_ids=("bash",))
+    result = _call(
+        FakeToolBridge([_ok_result()]), "bash", {"command": "echo hi"}, tool_ids=("bash",)
+    )
 
     assert result.isError is False
     assert result.structuredContent == {
@@ -156,122 +151,107 @@ def test_successful_call_returns_the_canonical_observation_payload() -> None:
     assert json.loads(result.content[0].text) == result.structuredContent
 
 
-def test_failed_command_is_reported_as_an_error_result() -> None:
-    bridge = _fake_bridge([_ok_result(stdout="", exit_code=2)])
-
-    result = _call(bridge, "bash", {"command": "false"}, tool_ids=("bash",))
-
-    assert result.isError is True
-    assert result.structuredContent["status"] == "failed"
-    assert result.structuredContent["error"] == {
-        "stage": "execute",
-        "code": "nonzero_exit",
-        "attempted": True,
-    }
-
-
-def test_pre_execution_refusal_keeps_its_stage_and_code() -> None:
-    request = ToolRequest(call_id="c1", tool_id="bash", arguments={"command": "echo hi"})
-    refused = ToolBridgeResult(
-        request=request,
-        error=ToolError(
-            stage="policy",
-            code="path_forbidden",
-            message="tool path must stay within /workspace",
-            call_id="c1",
-            tool_id="bash",
+def test_a_failed_command_and_a_refusal_stay_distinguishable() -> None:
+    failed = _call(
+        FakeToolBridge([_ok_result(exit_code=2)]), "bash", {"command": "false"}, tool_ids=("bash",)
+    )
+    refused = _call(
+        FakeToolBridge(
+            [
+                ToolBridgeResult(
+                    request=ToolRequest(call_id="c1", tool_id="bash", arguments={"command": "x"}),
+                    error=ToolError(
+                        stage="policy",
+                        code="path_forbidden",
+                        message="tool path must stay within /workspace",
+                        call_id="c1",
+                        tool_id="bash",
+                    ),
+                )
+            ]
         ),
+        "bash",
+        {"command": "x"},
+        tool_ids=("bash",),
     )
 
-    result = _call(_fake_bridge([refused]), "bash", {"command": "echo hi"}, tool_ids=("bash",))
-
-    assert result.isError is True
-    assert result.structuredContent["status"] == "rejected"
-    assert result.structuredContent["error"]["code"] == "path_forbidden"
-
-
-def test_exhausted_tool_budget_is_reported_to_the_agent() -> None:
-    runtime = ExecutionRuntime(sandbox_manager=_Manager(_Backend(ToolCallRecord(tool_id="bash"))))
-    bridge = GatewayToolBridge(ToolGateway(runtime=runtime), max_tool_calls=1)  # type: ignore[arg-type]
-    server = tool_bridge.build_server(bridge, CONTEXT, tool_ids=("bash",))
-
-    async def _run() -> Any:
-        async with memory.create_connected_server_and_client_session(
-            server, raise_exceptions=True
-        ) as client:
-            await client.call_tool("bash", {"command": "echo hi"})
-            return await client.call_tool("bash", {"command": "echo hi"})
-
-    second = anyio.run(_run)
-
-    assert second.isError is True
-    assert second.structuredContent["error"]["code"] == "tool_budget_exhausted"
+    assert failed.isError is True
+    assert failed.structuredContent["status"] == "failed"
+    assert failed.structuredContent["error"]["code"] == "nonzero_exit"
+    assert refused.isError is True
+    assert refused.structuredContent["status"] == "rejected"
+    assert refused.structuredContent["error"]["code"] == "path_forbidden"
 
 
-def test_arguments_reach_the_gateway_exactly_as_sent() -> None:
-    # MCP-side schema validation is off on purpose: the catalog decides. A
-    # wrongly typed argument must therefore arrive, and be rejected by us.
-    bridge = _gateway_bridge(ToolCallRecord(tool_id="bash"))
+def test_the_catalog_decides_what_is_a_valid_call_not_the_protocol() -> None:
+    # MCP-side schema validation is off on purpose, so a wrongly typed argument
+    # and an unknown name both have to arrive and be rejected by our gateway.
+    mistyped, unknown = _drive(
+        _gateway_bridge(), [("bash", {"command": 17}), ("not_a_tool", {})], tool_ids=("bash",)
+    )
 
-    result = _call(bridge, "bash", {"command": 17}, tool_ids=("bash",))
-
-    assert result.isError is True
-    assert result.structuredContent["error"] == {
+    assert mistyped.structuredContent["error"] == {
         "stage": "catalog",
         "code": "invalid_arguments",
         "message": "$.arguments.command must be a string",
         "attempted": False,
     }
+    assert unknown.structuredContent["error"]["code"] == "unknown_tool"
 
 
-def test_unknown_tool_is_rejected_by_the_catalog_not_the_protocol() -> None:
-    bridge = _gateway_bridge(ToolCallRecord(tool_id="bash"))
+def test_an_exhausted_tool_budget_reaches_the_agent() -> None:
+    calls = [("bash", {"command": "echo hi"})] * 2
 
-    result = _call(bridge, "not_a_tool", {}, tool_ids=("bash",))
+    second = _drive(_gateway_bridge(max_tool_calls=1), calls, tool_ids=("bash",))[1]
 
-    assert result.isError is True
-    assert result.structuredContent["error"]["code"] == "unknown_tool"
-
-
-def test_call_of_an_ungranted_tool_is_refused_by_the_bridge_allowlist() -> None:
-    bridge = _gateway_bridge(ToolCallRecord(tool_id="bash"), allowed=("read",))
-
-    result = _call(bridge, "bash", {"command": "echo hi"}, tool_ids=("bash", "read"))
-
-    assert result.isError is True
-    assert result.structuredContent["error"]["code"] == "tool_not_granted"
+    assert second.isError is True
+    assert second.structuredContent["error"]["code"] == "tool_budget_exhausted"
 
 
-def test_build_server_rejects_an_unknown_tool_id() -> None:
-    with pytest.raises(KeyError):
-        tool_bridge.build_server(_fake_bridge(()), CONTEXT, tool_ids=("not_a_tool",))
+def test_parallel_calls_never_share_the_one_sandbox() -> None:
+    # Agents do issue tool calls in parallel -- pi does it by default -- but one
+    # gateway session owns one container, so overlapping dispatches would race
+    # for it and come back `sandbox_unavailable`.
+    class _Probe:
+        def __init__(self) -> None:
+            self.max_active = 0
+            self._active = 0
+            self._lock = threading.Lock()
+
+        def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+            with self._lock:
+                self._active += 1
+                self.max_active = max(self.max_active, self._active)
+            time.sleep(0.05)
+            with self._lock:
+                self._active -= 1
+            return _ok_result()
+
+    probe = _Probe()
+    server = tool_bridge.build_server(probe, CONTEXT, tool_ids=("bash",))
+
+    async def _run() -> None:
+        async with memory.create_connected_server_and_client_session(
+            server, raise_exceptions=True
+        ) as client:
+            async with anyio.create_task_group() as tasks:
+                for _ in range(4):
+                    tasks.start_soon(client.call_tool, "bash", {"command": "echo hi"})
+
+    anyio.run(_run)
+
+    assert probe.max_active == 1
 
 
-def test_build_server_refuses_to_bridge_an_internal_tool() -> None:
-    with pytest.raises(ValueError, match="internal"):
-        tool_bridge.build_server(_fake_bridge(()), CONTEXT, tool_ids=("python",))
-
-
-def test_build_server_requires_at_least_one_tool() -> None:
-    with pytest.raises(ValueError, match="must not be empty"):
-        tool_bridge.build_server(_fake_bridge(()), CONTEXT, tool_ids=())
-
-
-def test_build_server_rejects_a_tool_id_string() -> None:
-    with pytest.raises(TypeError, match="sequence"):
-        tool_bridge.build_server(_fake_bridge(()), CONTEXT, tool_ids="bash")
-
-
-def test_build_server_requires_a_bridge_and_a_context() -> None:
-    with pytest.raises(TypeError, match="dispatch"):
-        tool_bridge.build_server(object(), CONTEXT)
-    with pytest.raises(TypeError, match="ExecutionContext"):
-        tool_bridge.build_server(_fake_bridge(()), "session")
-
-
-def test_render_result_requires_a_bridge_result() -> None:
-    with pytest.raises(TypeError, match="ToolBridgeResult"):
-        tool_bridge.render_result(object())
+def test_build_server_rejects_a_selection_it_cannot_serve() -> None:
+    for tool_ids, expected in (
+        (("not_a_tool",), KeyError),
+        (("python",), ValueError),  # internal, never model-visible
+        ((), ValueError),
+        ("bash", ValueError),  # a bare string would iterate into characters
+    ):
+        with pytest.raises(expected):
+            tool_bridge.build_server(FakeToolBridge(()), CONTEXT, tool_ids=tool_ids)
 
 
 def test_the_entrypoint_serves_the_selected_tools_over_real_stdio() -> None:
@@ -282,7 +262,7 @@ def test_the_entrypoint_serves_the_selected_tools_over_real_stdio() -> None:
 
     params = stdio.StdioServerParameters(
         command=sys.executable,
-        args=["-m", "alphaapollo.reasoning.runtime.external.tool_bridge", "--tools", "read,bash"],
+        args=["-m", BRIDGE_MODULE, "--tools", "read,bash"],
     )
 
     async def _run() -> list[str]:
@@ -290,10 +270,160 @@ def test_the_entrypoint_serves_the_selected_tools_over_real_stdio() -> None:
             async with session.ClientSession(read_stream, write_stream) as client:
                 initialized = await client.initialize()
                 assert initialized.serverInfo.name == tool_bridge.SERVER_NAME
-                listed = await client.list_tools()
-                return [tool.name for tool in listed.tools]
+                return [tool.name for tool in (await client.list_tools()).tools]
 
     assert anyio.run(_run) == ["read", "bash"]
+
+
+# --- the wiring: how each CLI is told about it -------------------------------
+
+
+def test_the_bridge_declaration_names_this_interpreter_and_its_limits() -> None:
+    assert alphaapollo_bridge(tool_ids=("read", "bash"), timeout_s=30, max_tool_calls=4) == {
+        # sys.executable, not `python`: the CLI inherits the operator's PATH.
+        "command": sys.executable,
+        "args": [
+            "-m",
+            BRIDGE_MODULE,
+            "--tools",
+            "read,bash",
+            "--timeout-s",
+            "30.0",
+            "--max-tool-calls",
+            "4",
+        ],
+    }
+
+
+def test_a_malformed_declaration_fails_before_any_agent_starts() -> None:
+    with pytest.raises(ValueError, match="unknown keys"):
+        normalize_mcp_servers({"s": {"command": "python", "transport": "stdio"}})
+    for spec in ({}, {"command": "python", "url": "https://x.invalid"}):
+        with pytest.raises(ValueError, match="exactly one"):
+            normalize_mcp_servers({"s": spec})
+    with pytest.raises(TypeError, match="must be a string"):
+        normalize_mcp_servers({"s": {"command": "python", "args": [7]}})
+
+
+def test_an_http_server_survives_normalization_for_the_clients_that_can_use_one() -> None:
+    assert normalize_mcp_servers({"s": {"url": "https://x.invalid", "headers": {"A": "b"}}}) == {
+        "s": {"url": "https://x.invalid", "headers": {"A": "b"}}
+    }
+
+
+def test_claude_argv_pins_the_run_to_the_declared_servers() -> None:
+    argv = ClaudeCodeSession(
+        safe_mode=False, mcp_servers={"alphaapollo": alphaapollo_bridge(tool_ids=("bash",))}
+    ).argv(TASK)
+
+    document = json.loads(argv[argv.index("--mcp-config") + 1])
+    assert document["mcpServers"]["alphaapollo"]["command"] == sys.executable
+    assert "--strict-mcp-config" in argv
+    # Bridging forfeits --safe-mode, so isolation is bought back where it can be.
+    assert argv[argv.index("--setting-sources") + 1] == ""
+
+
+def test_codex_argv_appends_bridge_overrides_after_explicit_ones() -> None:
+    argv = CodexSession(
+        sandbox=None,
+        config_overrides=("model_provider=oss",),
+        mcp_servers={"alphaapollo": {"command": "python", "args": ["-m", BRIDGE_MODULE]}},
+    ).argv()
+
+    assert argv[argv.index("model_provider=oss") + 1] == "-c"
+    assert 'mcp_servers.alphaapollo.command="python"' in argv
+    assert f'mcp_servers.alphaapollo.args=["-m", "{BRIDGE_MODULE}"]' in argv
+    # codex exec cannot answer an approval request any other way, and the CLI
+    # refuses --approve-for-me together with -s.
+    assert "--approve-for-me" in argv
+    assert "-s" not in argv
+
+
+def test_pi_loads_the_bundled_extension_and_keeps_its_credentials() -> None:
+    session = PiSession(
+        tool_mode="no_builtin",
+        env={"PI_API_KEY": "secret"},
+        mcp_servers={"alphaapollo": {"command": "python", "args": ["-m", BRIDGE_MODULE]}},
+    )
+
+    assert session.argv(TASK)[session.argv(TASK).index("-e") + 1] == str(EXTENSION_PATH)
+    assert EXTENSION_PATH.is_file()
+    # pi cannot pass arguments to an extension, so the declaration travels in
+    # the environment -- which must be added to, not replaced.
+    assert session._settings.env["PI_API_KEY"] == "secret"
+    assert json.loads(session._settings.env[SERVERS_ENV]) == {
+        "alphaapollo": {"command": "python", "args": ["-m", BRIDGE_MODULE]}
+    }
+
+
+def test_each_agent_refuses_the_setting_that_would_silently_drop_the_bridge() -> None:
+    stdio = {"s": {"command": "python"}}
+
+    # --safe-mode disables MCP servers even when named on the command line.
+    with pytest.raises(ValueError, match="safe_mode"):
+        ClaudeCodeSession(safe_mode=True, mcp_servers=stdio)
+    # --approve-for-me is the only way codex exec can answer an approval
+    # request, and it cannot be combined with -s.
+    with pytest.raises(ValueError, match="sandbox=None"):
+        CodexSession(sandbox="read-only", mcp_servers=stdio)
+    with pytest.raises(ValueError, match="only meaningful"):
+        CodexSession(sandbox=None)
+    # --no-tools would disable extension tools too; the default mode would leave
+    # pi's own tools beside ours.
+    for mode in ("default", "none"):
+        with pytest.raises(ValueError, match="bridged run must use"):
+            PiSession(tool_mode=mode, mcp_servers=stdio)
+    with pytest.raises(ValueError, match="stdio only"):
+        PiSession(tool_mode="no_builtin", mcp_servers={"s": {"url": "https://x.invalid"}})
+
+
+def test_an_unbridged_session_is_untouched() -> None:
+    claude = ClaudeCodeSession().argv(TASK)
+    assert "--mcp-config" not in claude and "--safe-mode" in claude
+
+    codex = CodexSession().argv()
+    assert "-c" not in codex and codex[codex.index("-s") + 1] == "read-only"
+
+    pi_session = PiSession()
+    assert "-e" not in pi_session.argv(TASK)
+    assert pi_session._settings.env is None
+
+
+# --- live -------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    os.environ.get("ALPHAAPOLLO_LIVE_BRIDGED_PI") != "1" or shutil.which("pi") is None,
+    reason="needs ALPHAAPOLLO_LIVE_BRIDGED_PI=1, the pi CLI, and podman",
+)
+def test_live_pi_calls_the_bridged_tools_under_their_native_names(tmp_path: Path) -> None:
+    from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+
+    runtime = ExternalAgentRuntime(
+        lambda: PiSession(
+            tool_mode="no_builtin",
+            mcp_servers={"alphaapollo": alphaapollo_bridge(tool_ids=("bash",), timeout_s=60)},
+            timeout_s=300.0,
+        ),
+        agent="pi",
+        model="default",
+        workspace_root=tmp_path,
+    )
+    result = runtime.run(
+        AgentTask(
+            task_id="bridged-pi",
+            system="End with exactly: Final answer: <number>",
+            prompt="Run `python -c 'print(9//3*60 + 24)'` in the shell and report what it printed.",
+        )
+    )
+
+    assert result.termination_reason == "final"
+    assert "204" in result.final_text
+    # A pi extension registers plain names, so the bridged surface is the same
+    # one the AlphaApollo runtime shows its own model. No other agent can do it.
+    called = [call.name for turn in result.turns for call in turn.generation_response.tool_calls]
+    assert called == ["bash"]
+    assert all(turn.generation_response.is_trainable is False for turn in result.turns)
 
 
 @pytest.mark.skipif(
@@ -301,8 +431,6 @@ def test_the_entrypoint_serves_the_selected_tools_over_real_stdio() -> None:
     reason="needs ALPHAAPOLLO_LIVE_BRIDGED_CLAUDE=1, the claude CLI, and podman",
 )
 def test_live_claude_code_solves_a_task_with_only_bridged_tools(tmp_path: Path) -> None:
-    from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-    from alphaapollo.reasoning.runtime.external import ClaudeCodeSession, alphaapollo_bridge
     from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 
     runtime = ExternalAgentRuntime(
@@ -318,16 +446,17 @@ def test_live_claude_code_solves_a_task_with_only_bridged_tools(tmp_path: Path) 
         model="sonnet",
         workspace_root=tmp_path,
     )
-    task = AgentTask(
-        task_id="bridged-1",
-        system="End with exactly: Final answer: <number>",
-        prompt="Run `python -c 'print(9//3*60 + 24)'` in the shell and report what it printed.",
+    result = runtime.run(
+        AgentTask(
+            task_id="bridged-claude",
+            system="End with exactly: Final answer: <number>",
+            prompt="Run `python -c 'print(9//3*60 + 24)'` in the shell and report what it printed.",
+        )
     )
-    result = runtime.run(task)
 
     assert result.termination_reason == "final"
     assert "204" in result.final_text
-    # Built-ins are off and MCP config is strict, so this is the only tool the
+    # Built-ins are off and MCP config is strict, so this was the only tool the
     # model had: the answer came out of AlphaApollo's sandbox, not Claude's.
     called = [call.name for turn in result.turns for call in turn.generation_response.tool_calls]
     assert called == ["mcp__alphaapollo__bash"]

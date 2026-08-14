@@ -97,7 +97,7 @@ The differences are contract-visible, not cosmetic. Codex records
 message, and it cannot be made a matched condition against the other two while
 its own shell stays reachable. pi's seven built-in tool ids are exactly this
 repository's `PUBLIC_TOOL_IDS` — they were vendored from it — so a bridged pi
-run can present a byte-identical model-facing tool surface to the native path.
+run presents a byte-identical model-facing tool surface to the native path.
 
 Isolation is on by default and load-bearing: Claude Code runs with
 `--safe-mode` and `--no-session-persistence`, Codex with `--ephemeral`,
@@ -146,7 +146,7 @@ python scripts/run_external_agent_smoke.py --agents claude_code,codex --out runs
 # Bridged: the agent solves with AlphaApollo's tools instead of its own.
 python -m alphaapollo.workflows.main \
   --config examples/reasoning/configs/external_claude_bridged_smoke.yaml
-python scripts/run_external_agent_smoke.py --agents claude_code,codex --bridged
+python scripts/run_external_agent_smoke.py --agents claude_code,codex,pi --bridged
 ```
 
 ## Workflow and verification contracts

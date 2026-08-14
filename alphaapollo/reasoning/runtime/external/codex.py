@@ -30,21 +30,15 @@ Two Codex-specific facts shape this adapter:
 
 Model routing stays config-driven: ``config_overrides`` are passed verbatim as
 ``-c key=value`` so a run can point Codex at a local server without touching the
-operator's ``~/.codex/config.toml``.  ``mcp_servers`` uses the same mechanism
-but is declared in the shared ``mcpServers`` shape, so one bridged recipe can be
-handed to Codex and Claude Code alike; the resulting calls arrive as
-``mcp_tool_call`` items, which this parser already projects.
+operator's ``~/.codex/config.toml``.  ``mcp_servers`` uses the same mechanism,
+and its calls arrive as ``mcp_tool_call`` items this parser already projects.
 
 Bridging Codex costs the sandbox choice.  ``codex exec`` has no channel to
-answer an approval request, so every MCP tool call is auto-denied -- the model
-calls the tool, gets "user cancelled MCP tool call" back, and may then answer
-from its own head.  ``--approve-for-me`` is the supported way to answer those
-requests automatically, and the CLI refuses it together with ``-s``.  A bridged
-run therefore passes ``sandbox=None``, which is rejected as an accident when no
-servers are declared and required when they are, so the trade is made at the
-call site.  Codex's own shell then runs under ``--approve-for-me``'s
-workspace-write policy, which is one more reason it is not a matched condition
-against agents whose native tools can simply be switched off.
+answer an approval request, so every MCP tool call is auto-denied unless
+``--approve-for-me`` answers them, and the CLI refuses that flag together with
+``-s``.  A bridged run therefore passes ``sandbox=None``.  Codex's own shell
+then runs under ``--approve-for-me``'s workspace-write policy, one more reason
+it is not a matched condition against agents whose native tools switch off.
 """
 
 from __future__ import annotations

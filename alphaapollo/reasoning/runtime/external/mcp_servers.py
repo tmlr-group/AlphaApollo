@@ -14,16 +14,12 @@
 
 """Declare MCP servers once, hand them to whichever agent CLI is running.
 
-Claude Code and Codex both speak MCP but configure it differently -- one takes a
-JSON document, the other takes dotted TOML overrides -- so a run that wants the
-same tool surface from both would otherwise have to write the wiring twice and
-keep the two copies honest.  A server declaration here is the canonical
-``mcpServers`` shape used across the MCP ecosystem, so an arbitrary third-party
-server can be pointed at an experiment with no code change; AlphaApollo's own
-tool bridge is just one entry produced by :func:`alphaapollo_bridge`.
-
-pi is absent on purpose: it has no MCP client, and bridging it needs a
-TypeScript extension instead.
+The three agents reach MCP three different ways -- Claude Code takes a JSON
+document, Codex takes dotted TOML overrides, and pi has no client at all -- so
+one declaration here saves writing the same wiring three times and keeping the
+copies honest.  It is the canonical ``mcpServers`` shape used across the MCP
+ecosystem, so a third-party server joins a run with no code change; AlphaApollo's
+own tool bridge is one entry produced by :func:`alphaapollo_bridge`.
 """
 
 from __future__ import annotations
@@ -53,34 +49,24 @@ _HTTP_KEYS = frozenset({"url", "headers"})
 def alphaapollo_bridge(
     *,
     tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
-    python: str | None = None,
     timeout_s: float | None = None,
     max_tool_calls: int | None = None,
 ) -> dict[str, Any]:
     """Return the stdio server declaration for AlphaApollo's own tool bridge.
 
-    ``sys.executable`` is the default interpreter because the agent CLI inherits
-    the operator's ``PATH``, not this process's virtualenv; a bare ``python``
-    there can easily be one without AlphaApollo installed.
+    ``sys.executable`` is the interpreter because the agent CLI inherits the
+    operator's ``PATH``, not this process's virtualenv; a bare ``python`` there
+    can easily be one without AlphaApollo installed.
     """
 
-    if isinstance(tool_ids, (str, bytes)) or not isinstance(tool_ids, Sequence):
-        raise TypeError("tool_ids must be a sequence of tool ids")
-    names = tuple(str(tool_id) for tool_id in tool_ids)
-    if not names:
-        raise ValueError("tool_ids must not be empty")
-    args = ["-m", BRIDGE_MODULE, "--tools", ",".join(names)]
+    if isinstance(tool_ids, (str, bytes)) or not tool_ids:
+        raise ValueError("tool_ids must be a non-empty sequence of tool ids")
+    args = ["-m", BRIDGE_MODULE, "--tools", ",".join(str(name) for name in tool_ids)]
     if timeout_s is not None:
-        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
-            raise ValueError("timeout_s must be a positive number when provided")
         args.extend(("--timeout-s", str(float(timeout_s))))
     if max_tool_calls is not None:
-        if isinstance(max_tool_calls, bool) or not isinstance(max_tool_calls, int):
-            raise TypeError("max_tool_calls must be an int when provided")
-        if max_tool_calls < 1:
-            raise ValueError("max_tool_calls must be positive when provided")
-        args.extend(("--max-tool-calls", str(max_tool_calls)))
-    return {"command": python or sys.executable, "args": args}
+        args.extend(("--max-tool-calls", str(int(max_tool_calls))))
+    return {"command": sys.executable, "args": args}
 
 
 def normalize_mcp_servers(servers: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -94,33 +80,18 @@ def normalize_mcp_servers(servers: Mapping[str, Any] | None) -> dict[str, dict[s
 
     if servers is None:
         return {}
-    if not isinstance(servers, Mapping):
-        raise TypeError("mcp_servers must be a mapping of name to server declaration")
     normalized: dict[str, dict[str, Any]] = {}
     for name, spec in servers.items():
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("mcp_servers keys must be non-empty names")
-        if not isinstance(spec, Mapping):
-            raise TypeError(f"mcp_servers[{name!r}] must be a mapping")
-        keys = set(spec)
-        unknown = keys - _STDIO_KEYS - _HTTP_KEYS
+        unknown = set(spec) - _STDIO_KEYS - _HTTP_KEYS
         if unknown:
             raise ValueError(f"mcp_servers[{name!r}] has unknown keys: {sorted(unknown)}")
-        if "command" in keys and "url" in keys:
-            raise ValueError(f"mcp_servers[{name!r}] must declare either command or url, not both")
-        if "command" in keys:
-            entry: dict[str, Any] = {"command": _text(spec["command"], name, "command")}
-            if spec.get("args") is not None:
-                entry["args"] = _text_list(spec["args"], name, "args")
-            if spec.get("env") is not None:
-                entry["env"] = _text_map(spec["env"], name, "env")
-        elif "url" in keys:
-            entry = {"url": _text(spec["url"], name, "url")}
-            if spec.get("headers") is not None:
-                entry["headers"] = _text_map(spec["headers"], name, "headers")
-        else:
-            raise ValueError(f"mcp_servers[{name!r}] must declare a command or a url")
-        normalized[name] = entry
+        if ("command" in spec) == ("url" in spec):
+            raise ValueError(f"mcp_servers[{name!r}] must declare exactly one of command, url")
+        normalized[name] = {
+            key: _leaf(value, f"mcp_servers[{name!r}].{key}")
+            for key, value in spec.items()
+            if value is not None
+        }
     return normalized
 
 
@@ -149,19 +120,13 @@ def codex_config_overrides(servers: Mapping[str, Mapping[str, Any]]) -> list[str
     return overrides
 
 
-def _text(value: object, name: str, field: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"mcp_servers[{name!r}].{field} must be a non-empty string")
-    return value
+def _leaf(value: object, where: str) -> Any:
+    """Accept only what every MCP client config allows, so YAML noise fails here."""
 
-
-def _text_list(value: object, name: str, field: str) -> list[str]:
-    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
-        raise TypeError(f"mcp_servers[{name!r}].{field} must be a sequence of strings")
-    return [_text(item, name, field) for item in value]
-
-
-def _text_map(value: object, name: str, field: str) -> dict[str, str]:
-    if not isinstance(value, Mapping):
-        raise TypeError(f"mcp_servers[{name!r}].{field} must be a mapping")
-    return {_text(key, name, field): _text(item, name, field) for key, item in value.items()}
+    if isinstance(value, str):
+        return value
+    if isinstance(value, Mapping):
+        return {str(key): _leaf(item, where) for key, item in value.items()}
+    if isinstance(value, Sequence):
+        return [_leaf(item, where) for item in value]
+    raise TypeError(f"{where} must be a string, a list of strings, or a mapping of them")

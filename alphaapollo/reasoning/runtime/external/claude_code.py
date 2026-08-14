@@ -25,23 +25,14 @@ drops the operator's CLAUDE.md, hooks, plugins, skills, and MCP servers, and
 A run that skips those flags silently inherits whatever the developer machine
 happens to have configured.
 
-``mcp_servers`` is the bridged path: declared servers go in through
-``--mcp-config`` and ``--strict-mcp-config`` pins the run to exactly those, so
-"the agent used our tools" stays a fact about the command line rather than a
-fact about the machine.  Their tools reach the model as
+``mcp_servers`` is the bridged path (see
+``docs/reasoning/external-agent-tool-bridge.md``).  Its tools reach the model as
 ``mcp__<server>__<tool>``, which ``--tools`` does not govern -- that flag
 selects built-ins -- so a run wanting *only* bridged tools passes ``tools=[]``
-and grants the MCP ones through ``permission_mode``.
-
-Bridging costs some isolation, and the cost is charged openly.  ``--safe-mode``
-disables MCP servers *including* the ones named on the command line, so the two
-cannot be combined: asking for both is rejected instead of producing a run that
-silently had no tools at all.  A bridged run therefore sets
-``--setting-sources ""`` to drop the operator's settings, hooks, and permission
-rules, which is as much as the CLI will still give back.  ``--bare`` would also
-drop CLAUDE.md discovery, but it restricts authentication to
-``ANTHROPIC_API_KEY``, so it stays an opt-in ``extra_args`` choice rather than a
-default that breaks every OAuth machine.
+and grants the MCP ones through ``permission_mode``.  ``--safe-mode`` disables
+MCP servers *including* the ones named on the command line, so the two cannot be
+combined; a bridged run sets ``--setting-sources ""`` instead, which is as much
+isolation as the CLI will still give back.
 """
 
 from __future__ import annotations

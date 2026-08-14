@@ -70,6 +70,8 @@ include-package-data = true
 "alphaapollo.data_preprocess.benchmarks.aime.snapshots" = ["*.jsonl"]
 "alphaapollo.reasoning.eval.data" = ["*.jsonl"]
 "alphaapollo.workflows" = ["presets/*.yaml"]
+# The pi tool bridge is a TypeScript extension pi loads with -e, not source.
+"alphaapollo.reasoning.runtime.external" = ["*.ts"]
 "alphaapollo.learning.on_policy" = [
     "configs/*.yaml",
     "algorithms/*/configs/*.yaml",
