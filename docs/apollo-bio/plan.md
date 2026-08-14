@@ -1,7 +1,7 @@
 # Apollo-Bio 最小实现规划 · v1：LLM ↔ VC 基础闭环
 
 > [!abstract] 本文定位
-> `design.md` 是 8 月 19 日的**终态交付口径**（七个工具、四个模型、双栏 UI、完整证据链）。本版**只做它的第一层**：一个 LLM 与 STATE Virtual Cell 之间的最小闭环，跑**两个任务**——基因扰动与分子扰动。工具框架与多 agent 全部推迟。
+> `design.md` 是 8 月 19 日的**终态交付口径**（七个工具、四个模型、双栏 UI、完整证据链；其中「四个模型」已被 §5 的决定改为「两个生物模型 + sonnet subagent」）。本版**只做它的第一层**：一个 LLM 与 STATE Virtual Cell 之间的最小闭环，跑**两个任务**——基因扰动与分子扰动。工具框架与多 agent 全部推迟。
 > 命名、领域对象语义、数据与 checkpoint 版本一律以 `design.md` 为准；本文只决定本版写哪几个文件。
 
 - 分支：`apollo-bio`
@@ -23,7 +23,7 @@
 | Evo 2 / `sequence.get` / GRCh38 FASTA | 序列证据不参与 LLM↔VC 闭环 |
 | scanpy 工具化 | 数据准备本版当成离线一次性脚本，不进闭环 |
 | `cell-eval` CLI | 先用本地打分函数闭环；见 §4.3 |
-| Gemma reviewer / 多 agent | 单 agent 闭环先跑通 |
+| reviewer / 多 agent | 单 agent 闭环先跑通。**2026-08-14 决定：planner 与 reviewer 都是 sonnet subagent，Qwen 与 Gemma 不进本项目**，见 §5 |
 | Gradio UI / replay bundle | 闭环没稳定之前做 UI 是浪费 |
 
 ## 1. 闭环长什么样
@@ -60,13 +60,14 @@ v2 需要「LLM 自己选工具」时再把这条链接回来；那时 `vc.py` �
 | | **T1 gene perturbation** | **T2 molecular perturbation** |
 | --- | --- | --- |
 | 数据集 | `arcinstitute/Replogle-Nadig-Preprint`，K562 essential（revision 见 `design.md` §5.3） | `tahoebio/Tahoe-100M` |
-| checkpoint | `arcinstitute/ST-HVG-Replogle` `fewshot/k562`（revision/SHA 见 `design.md` §5.4） | `arcinstitute/ST-Tahoe` ⚠️ 见 §2.3 |
-| 扰动身份 | Ensembl gene ID / gene symbol | `drugname_drugconc`：化合物 + 浓度 + 单位三元组，形如 `[('8-Hydroxyquinoline',0.05,'uM')]` |
+| checkpoint | `arcinstitute/ST-HVG-Replogle` `fewshot/k562`（revision/SHA 见 `design.md` §5.4） | `arcinstitute/ST-HVG-Tahoe` rev `ca6b7519`（**不是** `ST-Tahoe`，那个 404，见 §2.3） |
+| 扰动身份 | Ensembl gene ID / gene symbol | `drugname_drugconc`：化合物 + 浓度 + 单位三元组，形如 `[('8-Hydroxyquinoline', 0.05, 'uM')]`（注意 `", "` 的空格） |
 | `pert_col` | 数据检查后写入 manifest，**不猜**（`design.md` §5.4） | `drugname_drugconc` |
-| control | non-targeting sgRNA | `DMSO_TF` |
+| control | `non-targeting` | `[('DMSO_TF', 0.0, 'uM')]`（完整字面值，非裸名） |
 | 候选空间 | checkpoint `pert_onehot_map.pt` 里的 gene ∩ 切片中出现的 gene | checkpoint drug map ∩ 切片中出现的 `drugname_drugconc` |
 | 额外需固定 | — | cell line（Tahoe 覆盖 50 个 cancer cell line，必须先冻结一个） |
 | LLM proposal | `{"gene": "...", "reason": "...", "stop": false}` | `{"drug": "...", "conc": 0.05, "unit": "uM", "reason": "...", "stop": false}` |
+| 数据状态 | ✅ 已就位（S2a，零下载） | ⏸️ 搁置，见 §2.4 |
 
 ### 2.1 对代码的影响：一个 dataclass 加一个函数
 
@@ -85,10 +86,10 @@ class Task:
 def to_pert_value(task: Task, proposal: dict) -> str:
     if task.name == "gene":
         return proposal["gene"]
-    return f"[('{proposal['drug']}',{proposal['conc']},'{proposal['unit']}')]"
+    return str([(proposal["drug"], float(proposal["conc"]), proposal["unit"])])
 ```
 
-T2 那行必须逐字符复刻 Tahoe 的字面格式——拼错的话 STATE 匹配不到扰动，可能不报错而静默返回 control。`test_task.py` 对它做字符串级断言。
+T2 那行必须逐字符复刻 Tahoe 的字面格式——拼错的话 STATE 匹配不到扰动，可能不报错而静默返回 control。取 Python 对象的 repr 而不是手拼字符串，正是因为手拼那版漏了 `", "` 里的空格；详见 §2.3。`test_task.py` 对它做字符串级断言。
 
 两个 `Task` 实例就是两行常量，和 `to_pert_value` 一起放在 `task.py`。**不建 `TaskSpec` 抽象、不往 dataclass 里塞 callable、不为两个变体造 Protocol。** 两个分支的 `if` 比一套多态短、也更容易看出两个任务到底差在哪。等真有第三、第四个任务再谈抽象。
 
@@ -149,7 +150,7 @@ TCP   :443                                 Connection timed out
 
 **因此 T2 停在「格式已对 ground truth 验证、数据未取」这个状态**，代码侧不欠债：`to_pert_value` 对 1138 个真实 key 全部逐字符还原，测试夹具用的是真实字面值。取到数据后接上即可。
 
-### 2.4 两个任务串行，不并行
+### 2.5 两个任务串行，不并行
 
 两个 checkpoint 不共卡（`design.md` §5.5 已有 GPU 预算警告）。`--task` 一次只跑一个，run 目录也分开。想比较两个任务时比的是**闭环行为**（proposal 合法率、被拒后是否换、几轮收敛），不是两组生物学指标——后者口径不同，不可比。
 
@@ -229,20 +230,38 @@ def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction: ...
 
 **代价说清楚：** 本版分数不能写进任何对外材料，也不能标成 `cell-eval` 指标。v2 换 `cell-eval` 时函数签名不变，只换实现。
 
-## 5. 测试口径（硬约束）：sonnet subagent，不起 Qwen/Gemma
+## 5. 所有 LLM 角色都是 sonnet subagent（硬约束）
 
-> [!important] 这是规则，不是建议
-> **所有闭环测试与 LLM 行为验证都由 Claude subagent（sonnet）驱动**，不为了跑测试去起 vLLM、不为了跑测试去占 GPU。`design.md` §5.5 冻结的 `Qwen3.6-27B` + `Gemma 4 31B IT` 是**现场交付口径**，不是开发工具。
+> [!important] 2026-08-14 决定：`design.md` §5.5 整节作废
+> **planner 与 reviewer 都由 Claude sonnet subagent 承担。** `Qwen3.6-27B` 与 `Gemma 4 31B IT` 不进这个项目——不是「开发期不用、现场再用」，是彻底不用。
 
-理由：两个 endpoint 要 ~118 GB 权重和双 GPU 调度，每改一次 prompt 或 proposal schema 都要等服务重载——而本周迭代最快的恰恰是 prompt 与 schema；它们还会跟 STATE 抢同一块卡。subagent 迭代是秒级的。
+原先的方案要自托管两套 BF16 权重：Qwen 约 `55.6 GB`、Gemma 约 `62.5 GB`，合计 `118.1 GB`，两个 vLLM endpoint。`design.md` §5.5 自己就警告过「不要承诺一张 80 GB GPU 同时常驻两个模型」，还要求 8/17 前实测串行换载的 wall time 是否仍满足 8 分钟硬 Gate。换成 subagent 之后，这些全部消失：
+
+| 原方案的负担 | 换掉之后 |
+| --- | --- |
+| 118.1 GB 权重下载 + 至少 180 GB 工作磁盘 | 0 |
+| 两个 vLLM endpoint、双卡或串行换载 | 0，GPU 只留给 STATE |
+| 每改一次 prompt 或 schema 都要等服务重载 | 秒级迭代 |
+| 现场 endpoint 不可用 → degraded mode | 不存在这个失败模式 |
+| `models.yaml` 的 planner/reviewer 段、两个 revision、双 endpoint E2E、两个 smoke test | 全部作废 |
 
 **落实方式：**
 
-- LLM 端做成可注入的：`run_loop(task, propose, predict, ...)`。`propose` 可以是 `OpenAICompatibleBackend`、测试里的固定序列、或 S0 的 `random_proposer`。`loop.py` 里没有任何模型特判。
-- **subagent 通过 `scripts/probe_bio_agent.py` 驱动闭环**，三个子命令 `start / context / submit`：`context` 打印该给 LLM 看的东西，`submit` 吃一个 JSON proposal 跑一轮并回记录。状态全在一个 JSON 文件里，agent 自己什么都不用记。这样 Claude subagent 用它自己的 Bash 就能当 planner，不需要任何 endpoint。
-- **没有任何 pytest 以 Qwen/Gemma endpoint 为前置条件。** 干净机器上不起任何服务，`pytest tests/workflows/bio/` 必须全绿。
-- LLM 行为验证跑在 `--vc fake` 上，两个任务各跑一遍，验四件事：proposal JSON 合法率、是否重复提议、被拒后是换一个还是硬顶、`stop` 时机。**T2 额外验一条**：LLM 是否会自造一个不在候选表里的浓度——这是分子任务特有的失败模式。
-- Qwen/Gemma 只在交付前的一次性验证与彩排时出现。
+- 三个 LLM 角色都是可注入的函数，签名互相同构，`loop.py` 一个都不认识后端是谁：
+
+  ```python
+  propose(context: str) -> dict    # planner：提议下一个扰动
+  review(context: str) -> dict     # reviewer：只读，返回结构化 verdict
+  predict(task, pert, out_dir)     # Virtual Cell
+  ```
+
+- **subagent 通过 `scripts/probe_bio_agent.py` 驱动闭环**，三个子命令 `start / context / submit`：`context` 打印该给 LLM 看的东西，`submit` 吃一个 JSON proposal 跑一轮并回记录。状态全在一个 JSON 文件里，agent 自己什么都不用记，用它自己的 Bash 就能当 planner。
+- **没有任何 pytest 依赖任何 LLM endpoint。** 干净机器上不起任何服务，`pytest tests/workflows/bio/` 必须全绿。
+- reviewer 的三条硬约束（只读、不能调生物工具、不能改 metrics 或 held-out 数据）沿用 `design.md`，但**靠不给它工具来保证**——结构性的，比 prompt 约束可靠。
+- LLM 行为验证跑在 `--vc fake` 上，两个任务各跑一遍，验四件事：proposal JSON 合法率、是否重复提议、被拒后是换一个还是硬顶、`stop` 时机。**T2 额外验一条**：是否会自造一个不在候选表里的浓度——分子任务特有的失败模式。
+
+> [!warning] 要向团队说清楚的一点
+> 这条改动把 `design.md` 「四个模型」的叙事变成了「两个生物模型 + 一个通用 agent」。演示口径要跟着改：现场展示的是 **Apollo 能否正确编排 STATE（以及 v2 的 Evo 2）**，而不是「我们自托管了 Qwen 和 Gemma」。`design.md` §5.5、§9 的 8/15 与 8/17 两条 Gate、§11 里关于 provider/revision/endpoint 的验收项都需要重写。
 
 ### 5.1 S1 探针实际挖出了什么
 
@@ -291,6 +310,7 @@ def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction: ...
 
 真要给尺度，可行且有数据支撑的做法是**错配基线**：用 A 的预测比 B 的真实数据，在本数据集上给出 `pearson≈0.31–0.47 / deg≈0.22–0.30` 的参考带。这条排进 v2。
 
+
 ## 6. 分步
 
 | 阶段 | 内容 | 完成判据 |
@@ -298,9 +318,9 @@ def state_predict(task: Task, pert: str, out_dir: Path) -> Prediction: ...
 | **S0** ✅ | `task.py` + `score.py` + `vc.py` + `loop.py` + 批量 CLI + 33 项测试 | 已达成：两个 `--task` 都用 `--vc fake` 跑通；非法提议被拒且回灌；候选耗尽后是重复拒绝而不是崩 |
 | **S1** ✅ | `probe_bio_agent.py` 分步 CLI；sonnet subagent 跑了 8+8 轮常规、6 轮对抗、8 轮盲测 | 已达成，挖出 2 个真 bug 和 4 处 prompt 缺陷，全部已修并钉成测试——见 §5.1 |
 | **S2a** ✅ | T1 真数据 | 已达成，且**零下载**：`/data0/models/STATE/ST-HVG-Replogle/` 本机已有全套（2.5 GB，7/24 某次 pilot 留下）。checkpoint SHA-256 与 `design.md` §5.4 钉的值逐字符相符；`pert_col` 确为 `gene`、control 确为 `non-targeting`（读出来的，不是猜的）；`prepare_bio_data.py` 五道检查全过，切出 1500×2000 / 24 扰动的 mini subset。见 §5.2 |
-| **S2b** | T2 真数据：Tahoe 单 plate 切片 + `ST-Tahoe` 下载，**当场记录 §2.3 的五项** | 切片含 `DMSO_TF` 对照；drug map 与切片取交集非空 |
+| **S2b** ⏸️ | T2 真数据：Tahoe 单 plate 切片 + `ST-HVG-Tahoe` 下载 | 2026-08-14 搁置：HF 出网被传输层挡掉，且无可用的更小替代。§2.3 的五项已核实，格式已对 ground truth 验证；见 §2.4 |
 | **S3** | `StateVC` 接真 `state tx infer`，两个任务串行各跑一轮 | 产出真 predicted AnnData，checkpoint hash 入记录 |
-| **v2** | 回到 `design.md`：工具层、Evo 2、`cell-eval`、reviewer、UI | — |
+| **v2** | 回到 `design.md`：工具层、Evo 2、`cell-eval`、reviewer（sonnet subagent，见 §5）、UI | — |
 
 S0 与 S1 不依赖任何下载和 GPU，可以立刻开始；S2a/S2b 的下载与之并行。
 
