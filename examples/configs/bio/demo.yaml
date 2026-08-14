@@ -1,0 +1,17 @@
+# Apollo-Bio demo composition (v2 scaffold -- no runner reads this yet).
+#
+# One file describes a whole run so it can be committed next to the run it
+# produced. See design.md 5.
+#
+# There is deliberately no models.yaml beside this: the planner and reviewer are
+# Claude sonnet subagents, so there is no endpoint, provider or revision to
+# configure (plan.md 5).
+
+task: null            # gene | molecular
+dataset: null         # examples/bio/data/<mini>.h5ad
+model_dir: null       # the pinned STATE checkpoint directory
+vc: null              # fake | released | real
+proposer: null        # random | claude
+mode: null            # listed | open
+system: null          # what was perturbed, e.g. "C32, a BRAF-mutant melanoma line"
+rounds: null

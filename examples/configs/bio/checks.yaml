@@ -1,0 +1,7 @@
+# The read-only checks run over a finished run's evidence.
+# v2 scaffold -- see alphaapollo/workflows/bio/check_results.py and design.md 3.1.
+
+checks:
+  - every_claim_cites_an_existing_artifact
+  - every_metric_traces_to_a_scored_round
+  - no_prediction_scored_against_training_data

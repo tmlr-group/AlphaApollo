@@ -1,0 +1,8 @@
+# How raw expression data is cut down to what a checkpoint expects.
+# v2 scaffold -- prepare_bio_data.py and prepare_tahoe_subset.py currently carry
+# these as flags. See design.md 5.
+
+gene_space: null      # the checkpoint's HVG width, read from var_dims.pkl
+cells_per_condition: null
+min_conditions: null  # refuse a subset smaller than this rather than run it
+control: null         # taken from the data, never assumed (design.md 5.4)
