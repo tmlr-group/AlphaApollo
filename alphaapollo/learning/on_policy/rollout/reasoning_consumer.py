@@ -18,7 +18,6 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -46,6 +45,18 @@ class LearningTrajectoryBatch:
         }
         if len(sizes) != 1:
             raise ValueError("Learning trajectory fields must have equal cardinality")
+
+
+@dataclass(frozen=True, slots=True)
+class _Transition:
+    observation: Any
+    reward: float
+    done: bool
+    success: bool | None
+    response_format_valid: bool
+    env_action_valid: bool
+    termination_reason: str | None
+    metadata: Mapping[str, Any]
 
 
 class _TextEnvironmentProjector:
@@ -125,7 +136,7 @@ class LegacyVectorEnvironmentBatch:
             done = bool(np.asarray(dones[index]).item())
             info["anchor_obs"] = self._last_observations[index]
             info["tool_calling"] = _tool_calling(info)
-            transitions[index] = SimpleNamespace(
+            transitions[index] = _Transition(
                 observation=str(text[index]),
                 reward=float(np.asarray(rewards[index]).item()),
                 done=done,
