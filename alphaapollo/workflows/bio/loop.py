@@ -71,6 +71,10 @@ def _goal(task: Task) -> list[str]:
 # Enough of the scorable set to show what it is made of, far short of a menu.
 SAMPLE_SIZE = 12
 
+# Free retries per round, for open mode only. Four means a proposer landing one
+# in four still spends its whole round budget; the measured rate was 2 in 8.
+MISS_BUDGET = 4
+
 
 def _sample(task: Task) -> tuple[str, ...]:
     """A fixed random draw from the scorable set, shown in open mode.
@@ -321,12 +325,13 @@ def run_loop(
     In open mode a proposal outside the scorable set is refused for free and the
     proposer simply gets another try -- charging for it would measure which genes
     a held-out slice happens to contain, which is bookkeeping rather than
-    biology. The run still pays for at most ``rounds`` such misses, so a
-    proposer that never lands stops instead of fishing forever.
+    biology. Misses are still bounded, so a proposer that never lands stops
+    instead of fishing forever; the bound is generous because a measured run
+    landed 2 of 8, and a tighter one ends on misses before the rounds are spent.
     """
     history: list[dict] = []
     charged = missed = 0
-    while charged < rounds and missed < rounds:
+    while charged < rounds and missed < MISS_BUDGET * rounds:
         proposal = propose(render_context(task, history))
         if proposal.get("stop"):
             break

@@ -13,6 +13,7 @@ from alphaapollo.workflows.bio import (
     to_pert_value,
 )
 from alphaapollo.workflows.bio.loop import (
+    MISS_BUDGET,
     SAMPLE_SIZE,
     _first_json_object,
     _sample,
@@ -387,7 +388,7 @@ def test_a_proposer_that_never_lands_stops_instead_of_fishing(tmp_path: Path):
         out_dir=tmp_path,
     )
 
-    assert len(history) == 3
+    assert len(history) == MISS_BUDGET * 3
     assert {record["status"] for record in history} == {"rejected"}
 
 
