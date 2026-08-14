@@ -4,7 +4,7 @@ import importlib
 from pathlib import Path
 
 from alphaapollo.reasoning.runtime import AgentTask
-from alphaapollo.workflows.config import load_run_config
+from alphaapollo.workflows.config import load_run_config, read_config_mapping
 
 _ROOT = Path(__file__).resolve().parents[2]
 workflow_main = importlib.import_module("alphaapollo.workflows.main")
@@ -12,6 +12,22 @@ workflow_main = importlib.import_module("alphaapollo.workflows.main")
 
 def _example(name: str):
     return load_run_config(_ROOT / "examples" / "workflows" / "configs" / name)
+
+
+def test_aime26_examples_use_128k_thinking_generation() -> None:
+    for name in ("vanilla", "tool", "cli"):
+        raw = read_config_mapping(
+            _ROOT / "examples" / "workflows" / "configs" / f"aime26_{name}.yaml"
+        )
+        for runtime in raw["runtimes"].values():
+            sampling = runtime["options"]["sampling"]
+            assert sampling["max_tokens"] == 131072
+            assert (
+                sampling["provider_options"]["extra_body"]["chat_template_kwargs"][
+                    "enable_thinking"
+                ]
+                is True
+            )
 
 
 def test_native_tool_example_resolves_bash_schema_and_task_grant() -> None:
