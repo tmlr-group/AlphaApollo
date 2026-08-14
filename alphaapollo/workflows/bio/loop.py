@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import ast
 import itertools
+import json
 import random
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -34,32 +36,107 @@ def show(task: Task, pert: str) -> str:
     return f"drug={drug}  conc={conc}  unit={unit}"
 
 
-def render_context(task: Task, history: list[dict]) -> str:
+def _goal(task: Task) -> list[str]:
+    """The objective and the metrics that serve it, which differ by mode."""
+    if task.mode == "listed":
+        return [
+            "Goal: find the perturbation whose predicted response best matches the real one.",
+            "  pearson_delta  correlation between the predicted and the real change from"
+            " control, across all genes. Ranges -1 to 1; higher is better.",
+            f"  deg_overlap    fraction of the {TOP_K} most-changed genes shared by the"
+            " prediction and the real data. Ranges 0 to 1; higher is better.",
+            "They carry different information: pearson_delta is signed, so a negative value"
+            " means the prediction moved the wrong way, while deg_overlap ignores direction"
+            " and asks which genes moved. Perturbations in one pathway can tie on"
+            " pearson_delta and still separate on deg_overlap, so read both.",
+            "There is deliberately no combined score and no threshold for 'good': fixing one"
+            " would be a scientific claim this loop is not entitled to make. Weigh them"
+            " yourself and say in your reason which you weighted and why.",
+        ]
+    return [
+        "Goal: find the perturbation that moves the cell furthest from control.",
+        "  effect_real    distance from control of the measured profile, across all genes."
+        " Never negative; this is the one you are maximising.",
+        "  effect_pred    the same distance for the Virtual Cell's prediction. It is the"
+        " model's screen -- what you would have to go on if the cells were not measured.",
+        "  pearson_delta  correlation between the predicted and the real change, -1 to 1."
+        " It does not score your choice; it says whether the model was worth trusting on"
+        " that perturbation, which is worth knowing before you follow effect_pred.",
+        "No threshold for 'large' is given, and no target: the range of this dataset is"
+        " itself something the rounds are there to show you. Say in your reason what you"
+        " expect to move and why, so a wrong guess is still informative.",
+    ]
+
+
+# Enough of the scorable set to show what it is made of, far short of a menu.
+SAMPLE_SIZE = 12
+
+
+def _sample(task: Task) -> tuple[str, ...]:
+    """A fixed random draw from the scorable set, shown in open mode.
+
+    Without it the mode is unanswerable rather than open: this set is roughly
+    half of a CRISPRi essential-gene library, so its members are obscure complex
+    subunits, and a proposer working from biology alone reaches for the textbook
+    genes instead and is refused every round. The draw is seeded so a context is
+    reproducible, and it ignores effect size so it cannot hint at the answer.
+    """
+    pool = sorted(task.candidates)
+    return tuple(random.Random(0).sample(pool, min(SAMPLE_SIZE, len(pool))))
+
+
+def _rules(task: Task) -> list[str]:
+    """How to reply, and what the proposer is allowed to propose."""
     fields = ", ".join(PRESETS[task.name]["fields"])
+    reply = (
+        f"Reply with one JSON object: {fields}, a short reason, and stop"
+        " (true when more rounds would not help; the loop then ends)."
+    )
+    repeat = "A perturbation that already scored is rejected, so pick one you have not tried."
+    if task.mode == "listed":
+        return [
+            reply,
+            "Copy a candidate's values exactly as listed below; anything else is rejected.",
+            repeat,
+            "",
+            f"Candidates ({len(task.candidates)}):",
+            *(f"  {show(task, candidate)}" for candidate in task.candidates),
+        ]
+    return [
+        reply,
+        f"There is no candidate list. Propose {PRESETS[task.name]['space']}.",
+        f"{len(task.candidates)} of them are scorable here: the ones this checkpoint was"
+        " trained on that also have measured cells in this dataset. Anything outside that"
+        " set is rejected and costs a round, exactly as a repeat does.",
+        repeat,
+        "",
+        f"A random {len(_sample(task))} of the {len(task.candidates)} scorable ones, so you"
+        " can see what the set is made of. They are a sample, not a menu, and they were"
+        " drawn without regard to how large a response they produce:",
+        *(f"  {show(task, candidate)}" for candidate in _sample(task)),
+    ]
+
+
+def _scored_line(task: Task, metrics: dict) -> str:
+    if task.mode == "listed":
+        return (
+            f"pearson_delta={metrics['pearson_delta']:.3f} deg_overlap={metrics['deg_overlap']:.3f}"
+        )
+    return (
+        f"effect_real={metrics['effect_real']:.2f} "
+        f"effect_pred={metrics['effect_pred']:.2f} "
+        f"pearson_delta={metrics['pearson_delta']:+.3f}"
+    )
+
+
+def render_context(task: Task, history: list[dict]) -> str:
     lines = [
         f"Task: {task.name} perturbation prediction.",
         f"Control condition: {show(task, task.control)}.",
         "",
-        "Goal: find the perturbation whose predicted response best matches the real one.",
-        "  pearson_delta  correlation between the predicted and the real change from"
-        " control, across all genes. Ranges -1 to 1; higher is better.",
-        f"  deg_overlap    fraction of the {TOP_K} most-changed genes shared by the"
-        " prediction and the real data. Ranges 0 to 1; higher is better.",
-        "They carry different information: pearson_delta is signed, so a negative value"
-        " means the prediction moved the wrong way, while deg_overlap ignores direction"
-        " and asks which genes moved. Perturbations in one pathway can tie on"
-        " pearson_delta and still separate on deg_overlap, so read both.",
-        "There is deliberately no combined score and no threshold for 'good': fixing one"
-        " would be a scientific claim this loop is not entitled to make. Weigh them"
-        " yourself and say in your reason which you weighted and why.",
+        *_goal(task),
         "",
-        f"Reply with one JSON object: {fields}, a short reason, and stop"
-        " (true when more rounds would not help; the loop then ends).",
-        "Copy a candidate's values exactly as listed below; anything else is rejected.",
-        "A perturbation that already scored is rejected, so pick one you have not tried.",
-        "",
-        f"Candidates ({len(task.candidates)}):",
-        *(f"  {show(task, candidate)}" for candidate in task.candidates),
+        *_rules(task),
         "",
     ]
     if not history:
@@ -69,12 +146,8 @@ def render_context(task: Task, history: list[dict]) -> str:
     lines.append("Rounds so far:")
     for record in history:
         if record["status"] == "scored":
-            metrics = record["scores"]
-            lines.append(
-                f"  {show(task, record['pert'])}  ->  "
-                f"pearson_delta={metrics['pearson_delta']:.3f} "
-                f"deg_overlap={metrics['deg_overlap']:.3f}"
-            )
+            metrics = _scored_line(task, record["scores"])
+            lines.append(f"  {show(task, record['pert'])}  ->  {metrics}")
         else:
             shown = show(task, record["pert"]) if record["pert"] else record["proposal"]
             lines.append(f"  {shown}  ->  rejected, {record['reason']}")
@@ -100,24 +173,86 @@ def random_proposer(task: Task, seed: int = 0) -> Proposer:
     return propose
 
 
+SYSTEM = (
+    "You are choosing the next perturbation experiment to run. Reply with exactly one"
+    " JSON object and nothing else: no prose around it, no code fence."
+)
+
+
+def _first_json_object(text: str) -> dict:
+    """The one JSON object in a reply, whatever the model wrapped it in."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no JSON object in the reply")
+    return json.loads(text[start : end + 1])
+
+
+def claude_proposer(*, model: str = "sonnet", timeout: int = 300) -> Proposer:
+    """Ask a Claude subagent for the next proposal.
+
+    It gets no tools on purpose. The answer is sitting in the .h5ad files on this
+    disk, so an agent that can read them is not doing the task -- it has to work
+    from what it knows about the biology, which is the thing being measured. The
+    default system prompt is replaced for the same reason.
+
+    A reply that is not one JSON object comes back as a proposal missing its
+    fields, so the loop rejects and records it like any other bad proposal.
+    Proposal legality is one of the things these runs are meant to measure, and
+    crashing would throw that measurement away.
+    """
+
+    def propose(context: str) -> dict:
+        argv = [
+            "claude",
+            "--print",
+            context,
+            "--model",
+            model,
+            "--system-prompt",
+            SYSTEM,
+            "--allowed-tools",
+            "",
+            "--output-format",
+            "json",
+        ]
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        reply = json.loads(done.stdout)["result"] if done.returncode == 0 else done.stderr
+        try:
+            return _first_json_object(reply)
+        except (ValueError, json.JSONDecodeError) as error:
+            return {"reason": f"unparseable reply ({error})", "raw": reply[:500]}
+
+    return propose
+
+
 def _why_not_a_candidate(task: Task, proposal: dict) -> str:
     """Say which part of the proposal was wrong, not just that something was.
 
     One undifferentiated 'not a candidate' makes a wrong dose look like a
     missing drug, so a planner drops a drug that still has doses left to try.
+
+    In open mode the refusal still diagnoses the proposal, but it never names
+    perturbations the proposer did not itself raise: enumerating the alternatives
+    would hand back the candidate list the mode exists to withhold.
     """
     if task.name == "gene":
+        if task.mode == "open":
+            return (
+                f"not a candidate: {proposal['gene']!r} is not scorable -- either the"
+                " checkpoint never saw it or this dataset has no cells for it"
+            )
         return f"not a candidate: no perturbation named {proposal['gene']!r}; pick one listed above"
 
     triples = [ast.literal_eval(candidate)[0] for candidate in task.candidates]
-    doses = [f"{conc} {unit}" for drug, conc, unit in triples if drug == proposal["drug"]]
+    doses = ", ".join(f"{conc} {unit}" for drug, conc, unit in triples if drug == proposal["drug"])
     if not doses:
+        if task.mode == "open":
+            return f"not a candidate: no scorable data for {proposal['drug']!r} at any dose"
         drugs = ", ".join(sorted({drug for drug, _, _ in triples}))
         return f"not a candidate: no drug named {proposal['drug']!r} here; available: {drugs}"
-    return (
-        f"not a candidate: {proposal['drug']} is listed at {', '.join(doses)} "
-        f"-- copy one of those exactly"
-    )
+    if task.mode == "open":
+        return f"not a candidate: {proposal['drug']} is only scorable at {doses}"
+    return f"not a candidate: {proposal['drug']} is listed at {doses} -- copy one of those exactly"
 
 
 def run_round(

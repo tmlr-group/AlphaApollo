@@ -14,7 +14,7 @@ TOP_K = 50
 
 
 def score(pred: np.ndarray, real: np.ndarray, control: np.ndarray, *, top_k: int = TOP_K) -> dict:
-    """Pearson on the deltas, plus the top-k differentially expressed gene overlap."""
+    """Pearson on the deltas, the top-k DE gene overlap, and how far each moved."""
     pred_delta = pred - control
     real_delta = real - control
     # A flat delta has no variance, so corrcoef gives nan; 0.0 keeps the loop comparable.
@@ -23,4 +23,10 @@ def score(pred: np.ndarray, real: np.ndarray, control: np.ndarray, *, top_k: int
     return {
         "pearson_delta": 0.0 if np.isnan(r) else float(r),
         "deg_overlap": len(_top(pred_delta, k) & _top(real_delta, k)) / k,
+        # The two above ask whether the prediction points the right way; these ask
+        # whether there was anything to point at. L2 to match the effect sizes the
+        # full Replogle sweep was ranked by, so a round is comparable to that
+        # distribution rather than only to the other rounds.
+        "effect_pred": float(np.linalg.norm(pred_delta)),
+        "effect_real": float(np.linalg.norm(real_delta)),
     }

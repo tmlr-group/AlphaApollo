@@ -12,7 +12,14 @@ from alphaapollo.workflows.bio import (
     render_context,
     to_pert_value,
 )
-from alphaapollo.workflows.bio.loop import run_loop, run_round
+from alphaapollo.workflows.bio.loop import (
+    SAMPLE_SIZE,
+    _first_json_object,
+    _sample,
+    run_loop,
+    run_round,
+)
+from tests.workflows.bio.conftest import write_adata
 
 PACLITAXEL = {"drug": "Paclitaxel", "conc": 1.0, "unit": "uM"}
 
@@ -44,7 +51,12 @@ def test_gene_loop_scores_every_round(gene_adata: Path, tmp_path: Path):
     assert {record["status"] for record in history} == {"scored"}
     assert {record["pert"] for record in history} <= set(task.candidates)
     for record in history:
-        assert set(record["scores"]) == {"pearson_delta", "deg_overlap"}
+        assert set(record["scores"]) == {
+            "pearson_delta",
+            "deg_overlap",
+            "effect_pred",
+            "effect_real",
+        }
 
 
 def test_molecular_loop_scores_every_round(molecular_adata: Path, tmp_path: Path):
@@ -266,3 +278,144 @@ def test_random_proposer_only_proposes_candidates(molecular_adata: Path, tmp_pat
     propose = random_proposer(task, seed=seed)
 
     assert to_pert_value(task, propose("")) in task.candidates
+
+
+# --- open mode: the candidate list is withheld and the goal changes ------------
+
+
+def _adata_with(tmp_path: Path, count: int) -> Path:
+    """A gene fixture carrying more perturbations than the context samples."""
+    perts = ["non-targeting"] + [f"GENE{i:03d}" for i in range(count)]
+    return write_adata(tmp_path / f"gene{count}.h5ad", "gene", perts, cells_per_pert=2)
+
+
+def test_open_mode_withholds_the_candidates(gene_adata: Path, tmp_path: Path):
+    """The fixture has 3 candidates, so SAMPLE_SIZE cannot hide the withholding."""
+    task = make_task("gene", gene_adata, tmp_path, mode="open")
+    context = render_context(task, [])
+
+    assert "Candidates" not in context
+    assert "Copy a candidate's values exactly" not in context
+    # It still has to know how big the space it is proposing into is.
+    assert f"{len(task.candidates)} of them are scorable" in context
+    assert "any human gene symbol" in context
+
+
+def test_open_mode_shows_a_sample_not_the_set(tmp_path: Path):
+    """Twelve of many is what makes the mode answerable; twelve of twelve is a menu."""
+    many = make_task("gene", _adata_with(tmp_path, 40), tmp_path, mode="open")
+    context = render_context(many, [])
+    shown = [line.strip() for line in context.splitlines() if line.startswith("  G")]
+
+    assert len(shown) == SAMPLE_SIZE
+    assert set(shown) < set(many.candidates)
+    assert "sample, not a menu" in context
+
+
+def test_the_sample_is_the_same_every_time(tmp_path: Path):
+    """A context that reshuffles on every round is not a reproducible run."""
+    task = make_task("gene", _adata_with(tmp_path, 40), tmp_path, mode="open")
+
+    assert _sample(task) == _sample(task)
+
+
+def test_open_mode_describes_the_molecular_space(molecular_adata: Path, tmp_path: Path):
+    context = render_context(make_task("molecular", molecular_adata, tmp_path, mode="open"), [])
+
+    assert "any small molecule at any dose" in context
+    assert "Copy a candidate's values exactly" not in context
+
+
+def test_open_mode_states_the_discovery_goal(gene_adata: Path, tmp_path: Path):
+    context = render_context(make_task("gene", gene_adata, tmp_path, mode="open"), [])
+
+    assert "moves the cell furthest from control" in context
+    assert "effect_real" in context
+    assert "maximising" in context
+    # The fidelity metric stays, but demoted to a trust signal rather than the goal.
+    assert "does not score your choice" in context
+
+
+def test_open_mode_reports_effect_sizes_in_the_history(gene_adata: Path, tmp_path: Path):
+    task = make_task("gene", gene_adata, tmp_path, mode="open")
+    history = run_loop(task, scripted({"gene": "TP53"}), fake_predict, rounds=1, out_dir=tmp_path)
+
+    context = render_context(task, history)
+    assert "effect_real=" in context
+    assert "effect_pred=" in context
+    assert "deg_overlap=" not in context
+
+
+def test_open_mode_refusal_does_not_leak_the_other_drugs(molecular_adata: Path, tmp_path: Path):
+    """Listing the alternatives would hand back the menu the mode exists to withhold."""
+    task = make_task("molecular", molecular_adata, tmp_path, mode="open")
+
+    record = run_round(
+        task, {"drug": "Aspirin", "conc": 1.0, "unit": "uM"}, [], fake_predict, out_dir=tmp_path
+    )
+
+    assert record["status"] == "rejected"
+    assert "Paclitaxel" not in record["reason"]
+    assert "Doxorubicin" not in record["reason"]
+    assert "no scorable data for 'Aspirin'" in record["reason"]
+
+
+def test_open_mode_still_names_the_doses_of_a_drug_the_proposer_raised(
+    molecular_adata: Path, tmp_path: Path
+):
+    """That is feedback on its own proposal, not a peek at the others."""
+    task = make_task("molecular", molecular_adata, tmp_path, mode="open")
+
+    record = run_round(
+        task, {"drug": "Paclitaxel", "conc": 99.0, "unit": "uM"}, [], fake_predict, out_dir=tmp_path
+    )
+
+    assert "only scorable at 1.0 uM" in record["reason"]
+
+
+def test_open_mode_refusal_for_an_unknown_gene_names_no_others(gene_adata: Path, tmp_path: Path):
+    task = make_task("gene", gene_adata, tmp_path, mode="open")
+
+    record = run_round(task, {"gene": "NOTAGENE"}, [], fake_predict, out_dir=tmp_path)
+
+    assert "'NOTAGENE' is not scorable" in record["reason"]
+    assert "TP53" not in record["reason"]
+
+
+def test_open_mode_validates_against_the_same_candidates(gene_adata: Path, tmp_path: Path):
+    """Hiding the list must not widen what counts as scorable."""
+    listed = make_task("gene", gene_adata, tmp_path)
+    opened = make_task("gene", gene_adata, tmp_path, mode="open")
+
+    assert listed.candidates == opened.candidates
+
+
+def test_an_unknown_mode_is_refused(gene_adata: Path, tmp_path: Path):
+    with pytest.raises(ValueError, match="mode must be one of"):
+        make_task("gene", gene_adata, tmp_path, mode="openended")
+
+
+# --- the Claude proposer's reply parsing, without calling the CLI --------------
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        '{"gene": "TP53", "reason": "essential", "stop": false}',
+        'Here is my pick:\n{"gene": "TP53", "reason": "essential", "stop": false}\nDone.',
+        '```json\n{"gene": "TP53", "reason": "essential", "stop": false}\n```',
+    ],
+)
+def test_a_wrapped_reply_still_yields_the_proposal(reply: str):
+    assert _first_json_object(reply)["gene"] == "TP53"
+
+
+def test_an_unparseable_reply_is_rejected_rather_than_raised(gene_adata: Path, tmp_path: Path):
+    """Proposal legality is one of the things a run measures, so it must be recorded."""
+    task = make_task("gene", gene_adata, tmp_path)
+    proposal = {"reason": "unparseable reply (no JSON object in the reply)", "raw": "sorry!"}
+
+    record = run_round(task, proposal, [], fake_predict, out_dir=tmp_path)
+
+    assert record["status"] == "rejected"
+    assert record["reason"] == "proposal is missing gene"

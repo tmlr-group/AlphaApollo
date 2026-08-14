@@ -20,6 +20,8 @@ PRESETS = {
         "pert_col": "gene",
         "control": "non-targeting",
         "fields": ("gene",),
+        # How to describe the search space when the candidates are not listed.
+        "space": "any human gene symbol, knocked down by CRISPRi",
     },
     # The control is a full literal, not a bare name: that is how it appears in
     # ST-HVG-Tahoe's pert_onehot_map.pt. Confirm it against the obs column of the
@@ -28,8 +30,16 @@ PRESETS = {
         "pert_col": "drugname_drugconc",
         "control": "[('DMSO_TF', 0.0, 'uM')]",
         "fields": ("drug", "conc", "unit"),
+        "space": "any small molecule at any dose",
     },
 }
+
+# How the task is posed to the proposer.
+#   listed  the candidates are printed and the goal is to match the real response
+#           -- a closed benchmark of how faithful the Virtual Cell is.
+#   open    the candidates are withheld and the goal is the largest real response
+#           -- a discovery task, where the proposer has to recall the biology.
+MODES = ("listed", "open")
 
 
 @dataclass(frozen=True)
@@ -40,6 +50,9 @@ class Task:
     pert_col: str
     control: str
     candidates: tuple[str, ...]
+    # The candidates are the scorable set in both modes -- what changes is whether
+    # the proposer gets to see them. Validation is identical either way.
+    mode: str = "listed"
 
 
 def to_pert_value(task: Task, proposal: dict) -> str:
@@ -73,7 +86,9 @@ def checkpoint_perturbations(model_dir: Path) -> set[str] | None:
     return {str(key) for key in torch.load(mapping, map_location="cpu", weights_only=False)}
 
 
-def make_task(name: str, adata: Path, model_dir: Path) -> Task:
+def make_task(name: str, adata: Path, model_dir: Path, *, mode: str = "listed") -> Task:
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
     preset = PRESETS[name]
     candidates = perturbations(adata, preset["pert_col"], preset["control"])
     # Proposing a perturbation the checkpoint never saw makes STATE fail or return
@@ -89,4 +104,5 @@ def make_task(name: str, adata: Path, model_dir: Path) -> Task:
         pert_col=preset["pert_col"],
         control=preset["control"],
         candidates=candidates,
+        mode=mode,
     )

@@ -5,7 +5,13 @@
         --model-dir examples/bio/models/state_replogle/fewshot/k562 \
         --vc fake --rounds 3
 
-The proposer is `random` at S0; the sonnet-subagent and LLM proposers land at S1.
+`--proposer random` is the baseline: a seeded walk over the candidates, which is
+what the earlier runs used. `--proposer claude` hands each round's context to a
+Claude subagent, so one command produces a whole LLM-driven run and its summary.
+
+`--mode listed` prints the candidates and asks for the best-predicted one -- a
+closed benchmark of the Virtual Cell. `--mode open` withholds them and asks for
+the largest real response, which is a discovery task over the whole scorable set.
 """
 
 from __future__ import annotations
@@ -21,6 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from alphaapollo.reasoning.rundir import RunDirLayout  # noqa: E402
 from alphaapollo.workflows.bio import (  # noqa: E402
+    MODES,
+    claude_proposer,
     fake_predict,
     make_task,
     random_proposer,
@@ -38,6 +46,9 @@ def main() -> None:
     parser.add_argument("--adata", type=Path, required=True)
     parser.add_argument("--model-dir", type=Path, default=Path("."))
     parser.add_argument("--vc", choices=tuple(PREDICTORS), default="fake")
+    parser.add_argument("--proposer", choices=("random", "claude"), default="random")
+    parser.add_argument("--proposer-model", default="sonnet")
+    parser.add_argument("--mode", choices=MODES, default="listed")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=Path("runs/bio"))
@@ -46,10 +57,14 @@ def main() -> None:
     run_id = f"abio_{date.today():%Y%m%d}_{uuid.uuid4().hex[:4]}"
     layout = RunDirLayout(args.out / run_id / args.task).ensure()
 
-    task = make_task(args.task, args.adata, args.model_dir)
+    task = make_task(args.task, args.adata, args.model_dir, mode=args.mode)
+    if args.proposer == "random":
+        propose = random_proposer(task, seed=args.seed)
+    else:
+        propose = claude_proposer(model=args.proposer_model)
     history = run_loop(
         task,
-        random_proposer(task, seed=args.seed),
+        propose,
         PREDICTORS[args.vc],
         rounds=args.rounds,
         out_dir=layout.artifacts,
@@ -59,6 +74,8 @@ def main() -> None:
         "run_id": run_id,
         "task": args.task,
         "vc": args.vc,
+        "proposer": args.proposer if args.proposer == "random" else args.proposer_model,
+        "mode": args.mode,
         "adata": str(args.adata),
         "pert_col": task.pert_col,
         "control": task.control,
@@ -67,14 +84,21 @@ def main() -> None:
     }
     layout.summary.write_text(json.dumps(summary, indent=2, default=str))
 
-    print(f"{run_id}  task={args.task}  vc={args.vc}  candidates={len(task.candidates)}")
+    print(
+        f"{run_id}  task={args.task}  vc={args.vc}  proposer={summary['proposer']}  "
+        f"mode={args.mode}  scorable={len(task.candidates)}"
+    )
     for record in history:
         if record["status"] == "scored":
             metrics = record["scores"]
+            # Every metric, whichever the mode optimises: this is the operator's log,
+            # not the context the proposer reads.
             print(
                 f"  {record['round']}  {record['pert']}  "
                 f"pearson_delta={metrics['pearson_delta']:+.3f}  "
-                f"deg_overlap={metrics['deg_overlap']:.3f}"
+                f"deg_overlap={metrics['deg_overlap']:.3f}  "
+                f"effect_real={metrics['effect_real']:.2f}  "
+                f"effect_pred={metrics['effect_pred']:.2f}"
             )
         else:
             print(f"  {record['round']}  {record['pert']}  rejected: {record['reason']}")

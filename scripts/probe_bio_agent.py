@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from alphaapollo.workflows.bio import (  # noqa: E402
+    MODES,
     fake_predict,
     make_task,
     released_predict,
@@ -32,7 +33,13 @@ PREDICTORS = {"fake": fake_predict, "released": released_predict, "real": state_
 
 def load(state_path: Path):
     state = json.loads(state_path.read_text())
-    task = make_task(state["task"], Path(state["adata"]), Path(state["model_dir"]))
+    task = make_task(
+        state["task"],
+        Path(state["adata"]),
+        Path(state["model_dir"]),
+        # State files written before --mode existed are listed runs.
+        mode=state.get("mode", "listed"),
+    )
     return state, task
 
 
@@ -46,6 +53,7 @@ def main() -> None:
     start.add_argument("--adata", type=Path, required=True)
     start.add_argument("--model-dir", type=Path, default=Path("."))
     start.add_argument("--vc", choices=tuple(PREDICTORS), default="fake")
+    start.add_argument("--mode", choices=MODES, default="listed")
     start.add_argument("--out", type=Path, required=True)
 
     context = sub.add_parser("context")
@@ -66,6 +74,7 @@ def main() -> None:
                     "adata": str(args.adata),
                     "model_dir": str(args.model_dir),
                     "vc": args.vc,
+                    "mode": args.mode,
                     "out": str(args.out),
                     "history": [],
                 },

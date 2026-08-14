@@ -36,6 +36,30 @@ def test_zero_variance_delta_is_zero_not_nan():
     assert result["pearson_delta"] == 0.0
 
 
+def test_effect_sizes_measure_distance_from_control():
+    control = np.zeros(4)
+    real = np.array([3.0, 4.0, 0.0, 0.0])
+    result = score(real / 2, real, control, top_k=2)
+    assert result["effect_real"] == pytest.approx(5.0)
+    assert result["effect_pred"] == pytest.approx(2.5)
+
+
+def test_a_perturbation_that_does_nothing_has_no_effect():
+    control = np.ones(6)
+    result = score(control, control, control, top_k=3)
+    assert result["effect_real"] == 0.0
+    assert result["effect_pred"] == 0.0
+
+
+def test_effect_size_ignores_direction():
+    """A prediction that moves every gene the wrong way is still a large move."""
+    control = np.zeros(4)
+    real = np.array([1.0, 2.0, 3.0, 4.0])
+    result = score(-real, real, control, top_k=2)
+    assert result["effect_pred"] == pytest.approx(result["effect_real"])
+    assert result["pearson_delta"] == pytest.approx(-1.0)
+
+
 def test_top_k_larger_than_gene_count():
     control = np.zeros(3)
     pred = np.array([1.0, 2.0, 3.0])

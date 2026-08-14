@@ -21,7 +21,7 @@ DRUG_PERTS = [
 ]
 
 
-def _write(path: Path, pert_col: str, perts: list[str], cells_per_pert: int = 6) -> Path:
+def write_adata(path: Path, pert_col: str, perts: list[str], cells_per_pert: int = 6) -> Path:
     rng = np.random.default_rng(0)
     labels = [p for p in perts for _ in range(cells_per_pert)]
     x = rng.gamma(2.0, 1.0, size=(len(labels), len(GENES))).astype(np.float32)
@@ -39,19 +39,19 @@ def _write(path: Path, pert_col: str, perts: list[str], cells_per_pert: int = 6)
 
 @pytest.fixture
 def gene_adata(tmp_path: Path) -> Path:
-    return _write(tmp_path / "gene.h5ad", "gene", GENE_PERTS)
+    return write_adata(tmp_path / "gene.h5ad", "gene", GENE_PERTS)
 
 
 @pytest.fixture
 def molecular_adata(tmp_path: Path) -> Path:
-    return _write(tmp_path / "molecular.h5ad", "drugname_drugconc", DRUG_PERTS)
+    return write_adata(tmp_path / "molecular.h5ad", "drugname_drugconc", DRUG_PERTS)
 
 
 @pytest.fixture
 def released_pair(tmp_path: Path) -> Path:
     """A real/pred pair named the way the STATE release names its eval outputs."""
-    real = _write(tmp_path / "k562_real_mini.h5ad", "gene", GENE_PERTS)
-    _write(tmp_path / "k562_pred_mini.h5ad", "gene", GENE_PERTS, cells_per_pert=4)
+    real = write_adata(tmp_path / "k562_real_mini.h5ad", "gene", GENE_PERTS)
+    write_adata(tmp_path / "k562_pred_mini.h5ad", "gene", GENE_PERTS, cells_per_pert=4)
     return real
 
 
