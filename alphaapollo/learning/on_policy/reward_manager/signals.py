@@ -30,9 +30,7 @@ def action_validity(non_tensor_batch: dict[str, Any]) -> np.ndarray:
             np.asarray(non_tensor_batch[detail_keys[0]], dtype=bool),
             np.asarray(non_tensor_batch[detail_keys[1]], dtype=bool),
         )
-    raise KeyError(
-        "rollout must provide is_action_valid or both split action-validity fields"
-    )
+    raise KeyError("rollout must provide is_action_valid or both split action-validity fields")
 
 
 def _scalar(values: dict[str, Any], canonical: str, legacy: str) -> float:
