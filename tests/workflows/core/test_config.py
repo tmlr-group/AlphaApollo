@@ -75,6 +75,9 @@ def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
     text = (PRESETS / name).read_text(encoding="utf-8")
     for forbidden in ("dataset:", "runtimes:", "environment:", "output_dir:"):
         assert forbidden not in text
+    if name == "vanilla_ensemble.yaml":
+        finalizer = next(role for role in config.roles if role.id == "finalizer")
+        assert "Final answer: <answer>" in finalizer.system_prompt
 
 
 def test_config_is_strict_and_rejects_unknown_keys() -> None:

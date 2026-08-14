@@ -196,7 +196,11 @@ class WorkflowExecutor:
                 "role": role.id,
             }
         )
-        template = step.input_template or role.input_template or "{problem}"
+        template = step.input_template
+        if template is None:
+            template = role.input_template
+        if template is None:
+            template = "{problem}"
         return AgentTask(
             task_id=task_id,
             system=role.system_prompt,

@@ -99,11 +99,11 @@ def _output_key(value: WorkflowOutput, selection_key: str) -> object | None:
         text = value.final_text.strip()
         kind = "agent"
     else:
+        if value.verdict != "pass":
+            return None
         # A terminal verifier result is a judgment *about* its bound candidate.
-        # Whole-topology replicas therefore vote on that candidate with the same
-        # configured semantics as a terminal AgentResult. Voting only on verdict
-        # can choose an arbitrary answer and makes the eval vote audit disagree
-        # with the result that the executor actually selected.
+        # Only accepted candidates are eligible to vote; failed or inconclusive
+        # judgments abstain rather than lending weight to a rejected answer.
         text = value.candidate.strip()
         kind = "verification-candidate"
     if not text:
@@ -127,12 +127,13 @@ def extract_declared_answer(text: str) -> str | None:
 
     boxed = _last_boxed(text)
     if boxed is not None:
-        return boxed
+        return _usable_declared_answer(boxed)
     matches = tuple(_ANSWER_LINE.finditer(text))
     if not matches:
         return None
     match = matches[-1]
-    return match.group(1) or match.group(2)
+    answer = match.group(1) or match.group(2)
+    return _usable_declared_answer(answer)
 
 
 def declared_answers_equivalent(left: str | None, right: str | None) -> bool:
@@ -140,7 +141,13 @@ def declared_answers_equivalent(left: str | None, right: str | None) -> bool:
 
     if left is None or right is None:
         return False
-    return _normalize_answer(left) == _normalize_answer(right)
+    usable_left = _usable_declared_answer(left)
+    usable_right = _usable_declared_answer(right)
+    return (
+        usable_left is not None
+        and usable_right is not None
+        and _normalize_answer(usable_left) == _normalize_answer(usable_right)
+    )
 
 
 def _last_boxed(text: str) -> str | None:
@@ -159,6 +166,16 @@ def _last_boxed(text: str) -> str | None:
                 return "".join(value)
         value.append(char)
     return None
+
+
+def _usable_declared_answer(value: str) -> str | None:
+    stripped = value.strip()
+    if not stripped:
+        return None
+    kind, normalized = _normalize_answer(stripped)
+    if kind == "text" and not normalized:
+        return None
+    return stripped
 
 
 def _normalize_answer(value: str) -> tuple[str, object]:

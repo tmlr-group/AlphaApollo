@@ -21,7 +21,8 @@ roles:
     tools: []
     system_prompt: >-
       Produce a rigorous candidate solution using only the public problem and
-      the supplied analysis. Explain the reasoning and state a final answer.
+      the supplied analysis. Explain the reasoning and end with an explicit
+      `Final answer: <answer>` line.
 
   - id: verifier
     target: verifier
@@ -44,14 +45,16 @@ roles:
     tools: []
     system_prompt: >-
       Revise a candidate solution in response to verifier feedback. Use only the
-      public problem, candidate, and feedback; return a complete improved solution.
+      public problem, candidate, and feedback; return a complete improved solution
+      ending with an explicit `Final answer: <answer>` line.
 
   - id: finalizer
     target: solver
     tools: []
     system_prompt: >-
       Return the final self-contained solution to the public problem. Preserve
-      valid reasoning, address the verifier feedback, and clearly state the answer.
+      valid reasoning, address the verifier feedback, and end with an explicit
+      `Final answer: <answer>` line required by the ensemble reducer.
 
 steps:
   - id: problem

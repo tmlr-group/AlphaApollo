@@ -216,6 +216,43 @@ def test_bounded_revise_loop_uses_fallback_after_budget() -> None:
     assert result.status == "completed"
 
 
+def test_explicit_empty_step_template_is_not_replaced_by_a_default() -> None:
+    raw = {
+        "version": 1,
+        "name": "empty_template",
+        "roles": [
+            {
+                "id": "solver",
+                "target": "runtime",
+                "system_prompt": "solve",
+                "input_template": "role:{problem}",
+            }
+        ],
+        "steps": [
+            {
+                "id": "answer",
+                "kind": "agent",
+                "role": "solver",
+                "input_template": "",
+                "output": True,
+            }
+        ],
+        "entry_step": "answer",
+        "transitions": [],
+    }
+    runtime = FakeRuntime(lambda task: f"prompt={task.prompt!r}")
+
+    result = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": runtime},
+        verifiers={},
+    ).run(WorkflowInput(input_id="empty", problem="must not leak"))
+
+    assert runtime.batches[0][0].prompt == ""
+    assert isinstance(result.output, AgentResult)
+    assert result.output.final_text == "prompt=''"
+
+
 def test_verifier_target_routes_to_configured_implementation() -> None:
     raw = _branching_config()
     raw["roles"][1]["target"] = "lean"  # type: ignore[index]
@@ -334,7 +371,7 @@ def test_ensemble_selection_is_stable_and_preserves_branch_steps() -> None:
     assert len(runtime.batches[0]) == 3
 
 
-def test_agent_ensemble_votes_on_declared_answer_and_empty_outputs_abstain() -> None:
+def test_agent_ensemble_votes_on_declared_answer_and_empty_answers_abstain() -> None:
     raw = {
         "version": 1,
         "name": "answer_vote",
@@ -380,7 +417,13 @@ def test_agent_ensemble_votes_on_declared_answer_and_empty_outputs_abstain() -> 
     assert [task.sample_id for task in runtime.batches[0]] == [0, 1, 2]
     assert len({task.routing_key for task in runtime.batches[0]}) == 1
 
-    empty_runtime = FakeRuntime(lambda task: "Final answer: valid" if task.sample_id == 2 else "")
+    empty_runtime = FakeRuntime(
+        lambda task: (
+            "Final answer: valid"
+            if task.sample_id == 2
+            else (r"\boxed{}" if task.sample_id == 0 else "Final answer: ***")
+        )
+    )
     empty_result = WorkflowExecutor(
         Workflow.from_config(parse_workflow_config(raw)),
         runtimes={"runtime": empty_runtime},
@@ -392,20 +435,28 @@ def test_agent_ensemble_votes_on_declared_answer_and_empty_outputs_abstain() -> 
 
     all_empty = WorkflowExecutor(
         Workflow.from_config(parse_workflow_config(raw)),
-        runtimes={"runtime": FakeRuntime(lambda _task: "")},
+        runtimes={
+            "runtime": FakeRuntime(
+                lambda task: (
+                    r"\boxed{}"
+                    if task.sample_id == 0
+                    else ("Final answer: ." if task.sample_id == 1 else "")
+                )
+            )
+        },
         verifiers={},
     )
     with pytest.raises(WorkflowExecutionError, match="non-abstaining"):
         all_empty.run(WorkflowInput(input_id="vote-all-empty", problem="P"))
 
 
-def test_terminal_verifier_ensemble_votes_on_bound_candidate_not_verdict() -> None:
+def test_terminal_verifier_ensemble_only_votes_on_passed_candidates() -> None:
     class BranchVerifier(Verifier):
         def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
             outcomes = {
-                0: ("pass", "first pass"),
-                1: ("pass", "second pass"),
-                2: ("fail", "failed duplicate"),
+                0: ("fail", "first rejection"),
+                1: ("fail", "second rejection"),
+                2: ("pass", "accepted"),
             }
             return [
                 VerificationResult(
@@ -444,9 +495,9 @@ def test_terminal_verifier_ensemble_votes_on_bound_candidate_not_verdict() -> No
         "transitions": [{"source": "solve", "target": "verify"}],
     }
     candidates = {
-        0: "Reasoning A. Final answer: A",
-        1: "Reasoning B1. Final answer: B",
-        2: "Reasoning B2. Final answer: B",
+        0: "Rejected reasoning 1. Final answer: WRONG",
+        1: "Unverified reasoning. Final answer: WRONG",
+        2: "Accepted reasoning. Final answer: RIGHT",
     }
     result = WorkflowExecutor(
         Workflow.from_config(parse_workflow_config(raw)),
@@ -456,9 +507,51 @@ def test_terminal_verifier_ensemble_votes_on_bound_candidate_not_verdict() -> No
 
     assert isinstance(result.output, VerificationResult)
     assert result.output.verdict == "pass"
-    assert result.output.feedback == "second pass"
-    assert result.output.candidate == candidates[1]
-    assert result.selected_branch_index == 1
+    assert result.output.feedback == "accepted"
+    assert result.output.candidate == candidates[2]
+    assert result.selected_branch_index == 2
+
+
+def test_terminal_verifier_ensemble_fails_when_every_judgment_abstains() -> None:
+    class RejectingVerifier(Verifier):
+        def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
+            return [
+                VerificationResult(
+                    request_id=request.request_id,
+                    verdict="fail" if index == 0 else "inconclusive",
+                    candidate=request.candidate,
+                    candidate_ref=request.candidate_ref,
+                )
+                for index, request in enumerate(requests)
+            ]
+
+    raw = {
+        "version": 1,
+        "name": "verifier_abstention",
+        "ensemble": {
+            "replicas": 2,
+            "strategy": "majority_vote",
+            "selection_key": "declared_answer",
+        },
+        "roles": [
+            {"id": "solver", "target": "solver", "system_prompt": "solve"},
+            {"id": "judge", "target": "judge", "system_prompt": "judge"},
+        ],
+        "steps": [
+            {"id": "solve", "kind": "agent", "role": "solver"},
+            {"id": "verify", "kind": "verifier", "role": "judge", "output": True},
+        ],
+        "entry_step": "solve",
+        "transitions": [{"source": "solve", "target": "verify"}],
+    }
+    executor = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"solver": FakeRuntime(lambda task: f"Final answer: {task.sample_id}")},
+        verifiers={"judge": RejectingVerifier()},
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="non-abstaining"):
+        executor.run(WorkflowInput(input_id="all-rejected", problem="P"))
 
 
 def test_executor_rejects_runtime_reordering() -> None:

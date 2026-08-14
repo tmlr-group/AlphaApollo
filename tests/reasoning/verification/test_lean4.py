@@ -8,7 +8,9 @@ from dataclasses import dataclass
 import pytest
 
 from alphaapollo.reasoning.verification import (
+    Lean4ProofError,
     Lean4RunResult,
+    Lean4TemplateError,
     Lean4Verifier,
     SandboxLean4Runner,
     TemplateLean4SourceBuilder,
@@ -197,6 +199,80 @@ def test_invalid_trusted_template_is_inconclusive_without_execution() -> None:
     assert result.verdict == "inconclusive"
     assert result.details["failure_stage"] == "source_builder"
     assert runner.sources == []
+
+
+def test_commented_placeholder_cannot_certify_an_unrelated_theorem() -> None:
+    runner = ScriptedRunner()
+    request = VerificationRequest(
+        "commented-hole",
+        "theorem t : True := by trivial\n-- {{proof}}",
+        "this is not valid Lean",
+    )
+
+    result = Lean4Verifier(runner, store=_MemoryStore()).verify(request)
+
+    assert result.verdict == "inconclusive"
+    assert result.certified is False
+    assert result.false_positive_risk == 1.0
+    assert result.details["failure_stage"] == "source_builder"
+    assert runner.sources == []
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "theorem t : True := by trivial\n/- {{proof}} -/",
+        'theorem t : True := by trivial\n#check "{{proof}}"',
+        "theorem t : True := by trivial\n#check {{proof}}",
+        "def ignored : True := {{proof}}\ntheorem t : True := by trivial",
+        "theorem t : {{proof}} := by trivial",
+        "theorem t : True := {{proof}}\n#check t",
+        "namespace Trusted\ntheorem t : True := {{proof}}\nend Trusted\n#check t",
+        'syntax "trustedButAmbiguous" : command\ntheorem t : True := {{proof}}',
+        '@[builtin_command_elab] elab "fake" : command => pure ()\ntheorem t : True := {{proof}}',
+        ('elab "quoted" : command => do\n  let _ ← `(command|\ntheorem t : True := {{proof}}'),
+        ('macro "quoted" : command => `(command|\ntheorem t : True := {{proof}}'),
+    ],
+)
+def test_placeholder_must_be_the_complete_active_proof_body(template: str) -> None:
+    request = VerificationRequest("misplaced-hole", template, "by trivial")
+
+    with pytest.raises(Lean4TemplateError):
+        TemplateLean4SourceBuilder().build(request)
+
+
+def test_template_accepts_prelude_multiline_theorem_and_trailing_comments() -> None:
+    request = VerificationRequest(
+        "multiline-hole",
+        (
+            "import Mathlib\n\n"
+            "namespace Trusted\n\n"
+            "@[simp] theorem alphaapollo_add :\n"
+            "    2 + 2 = 4 :=\n"
+            "  {{proof}}\n"
+            "-- the proof hole remains the final active source\n"
+            "end Trusted\n"
+        ),
+        "by decide",
+    )
+
+    built = TemplateLean4SourceBuilder().build(request)
+
+    assert "2 + 2 = 4 :=\n  by decide" in built.source
+    assert "end Trusted" in built.source
+
+
+def test_comment_only_candidate_is_rejected_before_execution() -> None:
+    runner = ScriptedRunner()
+
+    result = Lean4Verifier(runner).verify(_request("comment-only", "-- no proof"))
+
+    assert result.verdict == "fail"
+    assert result.details["failure_stage"] == "proof_validation"
+    assert runner.sources == []
+
+    with pytest.raises(Lean4ProofError, match="active Lean code"):
+        TemplateLean4SourceBuilder().build(_request("comment-only-direct", "-- no proof"))
 
 
 def test_template_builder_binds_only_the_fenced_proof() -> None:

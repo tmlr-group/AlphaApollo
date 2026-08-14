@@ -549,11 +549,7 @@ def _metrics(outcome: WorkflowResult, config: EvaluationRunConfig) -> _Metrics:
         for step in outcome.steps
         if selected_branch is None or step.branch_index == selected_branch
     ]
-    verdicts = [
-        step.output.verdict
-        for step in selected_steps
-        if isinstance(step.output, VerificationResult)
-    ]
+    final_verification = _final_output_verification(outcome)
     verifier_rounds = sum(
         1 for step in selected_steps if isinstance(step.output, VerificationResult)
     )
@@ -568,7 +564,9 @@ def _metrics(outcome: WorkflowResult, config: EvaluationRunConfig) -> _Metrics:
     selection = _workflow_selection(config)
     return _Metrics(
         final_answer=final_answer,
-        verdict=str(verdicts[-1]) if verdicts else "inconclusive",
+        verdict=(
+            str(final_verification.verdict) if final_verification is not None else "inconclusive"
+        ),
         rounds=verifier_rounds,
         termination_reason=termination_reason,
         plan_mode=None if selection == "single" else selection,
@@ -582,13 +580,17 @@ def _metrics(outcome: WorkflowResult, config: EvaluationRunConfig) -> _Metrics:
 
 
 def _ensemble_vote(outcome: WorkflowResult, *, selection_key: str) -> dict[str, Any]:
-    final_by_branch: dict[int, str] = {}
+    final_by_branch: dict[int, AgentResult | VerificationResult] = {}
     for step in outcome.steps:
         if step.step_id == outcome.selected_step_id:
-            final_by_branch[step.branch_index] = _output_text(step.output)
+            final_by_branch[step.branch_index] = step.output
     groups: list[dict[str, Any]] = []
     abstained: list[int] = []
-    for branch, text in sorted(final_by_branch.items()):
+    for branch, output in sorted(final_by_branch.items()):
+        if isinstance(output, VerificationResult) and output.verdict != "pass":
+            abstained.append(branch)
+            continue
+        text = _output_text(output)
         stripped = text.strip()
         if selection_key == "exact_text":
             answer = extract_final_answer(text) or (stripped or None)
@@ -646,6 +648,50 @@ def _output_text(output: object) -> str:
         # judgment is cryptographically/identically bound.
         return output.candidate
     return ""
+
+
+def _final_output_verification(outcome: WorkflowResult) -> VerificationResult | None:
+    """Return only a verifier judgment bound to the selected final output.
+
+    A terminal ``VerificationResult`` is already the selected, candidate-bound
+    output.  An ``AgentResult`` can inherit a prior judgment only when it is the
+    exact producing result named by ``candidate_ref`` and its text and digest
+    still match.  In particular, a finalizer has a different task identity, so
+    its output cannot inherit a verifier verdict even if it copies or rewrites
+    an earlier answer.
+    """
+
+    output = outcome.output
+    if output is None:
+        return None
+    selected_steps = [
+        step
+        for step in outcome.steps
+        if (outcome.selected_branch_index is None)
+        or step.branch_index == outcome.selected_branch_index
+    ]
+    if not any(
+        step.step_id == outcome.selected_step_id and step.output is output
+        for step in selected_steps
+    ):
+        return None
+    if isinstance(output, VerificationResult):
+        return output
+    if not isinstance(output, AgentResult):  # pragma: no cover - WorkflowResult validates this
+        return None
+
+    candidate_sha256 = hashlib.sha256(output.final_text.encode("utf-8")).hexdigest()
+    for step in reversed(selected_steps):
+        verification = step.output
+        if not isinstance(verification, VerificationResult):
+            continue
+        if (
+            verification.candidate_ref == output.task_id
+            and verification.candidate == output.final_text
+            and verification.candidate_sha256 == candidate_sha256
+        ):
+            return verification
+    return None
 
 
 def _write_trajectory_projection(

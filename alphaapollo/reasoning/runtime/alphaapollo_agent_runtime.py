@@ -435,7 +435,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 for slot, request, response in zip(active_slots, requests, responses, strict=True):
                     transition = _normalize_transition(transitions[slot.position])
                     continuation = ()
-                    if not transition.done:
+                    if not transition.done and slot.next_turn_index + 1 < self._max_turns:
                         continuation = _normalize_messages(
                             projectors[slot.position].continuation_messages(response, transition)
                         )

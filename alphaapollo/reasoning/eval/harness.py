@@ -13,7 +13,10 @@ from pathlib import Path
 
 from alphaapollo.reasoning.eval.aime import AimeProblem, check_aime_answer, load_aime2024
 from alphaapollo.reasoning.eval.answers import extract_final_answer
-from alphaapollo.reasoning.eval.batch import _write_trajectory_projection
+from alphaapollo.reasoning.eval.batch import (
+    _final_output_verification,
+    _write_trajectory_projection,
+)
 from alphaapollo.reasoning.eval.config import coerce_config, run_config_for_cell
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
@@ -186,25 +189,13 @@ def run_aime2024(
 def _output_text(output: object) -> str:
     if isinstance(output, AgentResult):
         return output.final_text
-    if isinstance(output, VerificationResult) and output.agent_result is not None:
-        return output.agent_result.final_text
+    if isinstance(output, VerificationResult):
+        return output.candidate
     return ""
 
 
-def _final_output_is_certified(_result: WorkflowResult) -> bool:
-    """Fail closed until WorkflowResult carries a final-output witness binding.
+def _final_output_is_certified(result: WorkflowResult) -> bool:
+    """Report certification only for the verifier bound to the final output."""
 
-    A verification step certifies the candidate it received.  The canonical
-    vanilla topology subsequently runs a finalizer, whose ``AgentResult`` is a
-    different object and may change that candidate.  ``WorkflowResult`` currently
-    retains both steps but not the original ``VerificationRequest`` (or an
-    equivalent candidate digest) needed to prove that its selected output is the
-    certified text.  Treating any earlier certificate as a certificate for the
-    finalizer would therefore transfer trust across an unverified model call.
-
-    Issue #186 owns the durable reference/recorder contract needed for that
-    binding.  Until it lands, evaluation reports no final-output certification;
-    correctness remains independently scored out of band.
-    """
-
-    return False
+    verification = _final_output_verification(result)
+    return verification is not None and verification.certified

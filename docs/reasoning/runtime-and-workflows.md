@@ -58,14 +58,20 @@ Slots at the same step and target are dispatched through one `run_batch()` or
 `verify_batch()` call. Ordered transitions provide branching and explicitly
 bounded revision loops; ensemble selection is deterministic. An ensemble must
 declare whether it groups exact output text or an explicitly declared answer;
-empty/unparseable branches abstain instead of winning a vote.
+empty/unparseable branches abstain instead of winning a vote. A terminal
+verifier branch is eligible only when its verdict is `pass`, and the shipped
+declared-answer preset requires an explicit `Final answer: <answer>` marker.
 
 `AgentVerifier` only renders configured input, calls its injected
 `AgentRuntime.run_batch()`, and normalizes configured structured output.
 `Lean4Verifier` implements the same `Verifier` result contract without using a
-model runtime. Every verification result retains the exact candidate, its digest,
-and its producing result reference, so a verdict or witness cannot be reassigned
-to a different final answer.
+model runtime. Its trusted source template must contain exactly one active
+`{{proof}}` hole as the complete body of a theorem, lemma, or example; only
+closing `end` commands for surrounding namespaces/sections may follow. Comments,
+strings, quotations, and metaprogramming declarations cannot host the hole. Every
+verification result retains the exact candidate, its digest, and its producing
+result reference, so a verdict or witness cannot be reassigned to a different
+final answer.
 
 ## Migration and schema boundary
 

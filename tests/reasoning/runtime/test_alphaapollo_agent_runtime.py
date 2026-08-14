@@ -380,6 +380,37 @@ def test_terminal_transition_does_not_request_continuation_messages() -> None:
     assert result.termination_reason == "final"
 
 
+def test_last_allowed_turn_does_not_request_unused_continuation_messages() -> None:
+    events: list[tuple[str, str, Any]] = []
+    call_id = "last-turn"
+
+    class LastTurnEnvironment(_Environment):
+        def continuation_messages(
+            self, response: _Response, transition: _Transition
+        ) -> Sequence[Mapping[str, Any]]:
+            raise AssertionError((response, transition))
+
+    environment = LastTurnEnvironment("a", [_tool(call_id)], events)
+    backend = _Backend(
+        {
+            "a": [
+                _Response(
+                    "unused",
+                    "",
+                    tool_calls=(_Call(call_id),),
+                    finish_reason="tool_calls",
+                )
+            ]
+        }
+    )
+
+    result = _runtime(backend, {"a": environment}, max_turns=1).run(_task("a"))
+
+    assert result.termination_reason == "max_turns"
+    assert len(result.turns) == 1
+    assert ("a", "terminate", "max_turns") in events
+
+
 @pytest.mark.parametrize(
     ("changes", "message"),
     [

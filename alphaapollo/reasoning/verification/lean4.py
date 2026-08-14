@@ -37,6 +37,20 @@ _FORBIDDEN_PROOF_RE = re.compile(
     r"\bset_option\s+warningAsError\b",
     re.IGNORECASE,
 )
+_LEAN_DECLARATION_RE = re.compile(
+    r"(?m)^[ \t]*(?:@\[[^\r\n]*\][ \t]*)*"
+    r"(?:(?:private|protected|noncomputable|public)\s+)*"
+    r"(?P<kind>theorem|lemma|example|def|abbrev|opaque|axiom|instance|"
+    r"structure|class|inductive|coinductive|syntax|macro|elab)\b"
+)
+_LEAN_PROOF_DECLARATIONS = frozenset({"theorem", "lemma", "example"})
+_LEAN_TEMPLATE_META_RE = re.compile(
+    r"`|^[ \t]*(?:@\[[^\r\n]*\][ \t]*)*"
+    r"(?:(?:private|protected|scoped|local)\s+)*"
+    r"(?:syntax|macro(?:_rules)?|elab(?:_rules)?)\b",
+    re.MULTILINE,
+)
+_LEAN_END_COMMAND_RE = re.compile(r"end(?:[ \t]+[A-Za-z_][A-Za-z0-9_'.]*)?")
 _MAX_DIAGNOSTICS = 16_384
 _DEFAULT_LEAN_IMAGE = "alphaapollo-lean:v4.24.0"
 _DEFAULT_LEAN_TIMEOUT_S = 300.0
@@ -103,10 +117,7 @@ class TemplateLean4SourceBuilder:
 
     def build(self, request: VerificationRequest) -> Lean4Source:
         template = request.problem
-        if template.count(self.placeholder) != 1:
-            raise Lean4TemplateError(
-                f"Lean4 problem must contain exactly one {self.placeholder!r} proof placeholder"
-            )
+        _assert_theorem_proof_placeholder(template, self.placeholder)
         proof = extract_lean4_proof(request.candidate)
         assert_safe_lean4_proof(proof)
         completed = template.replace(self.placeholder, proof)
@@ -387,9 +398,69 @@ def assert_safe_lean4_proof(proof: str) -> None:
     """Reject proof escapes that can make Lean accept an unproved theorem."""
 
     active_source = _strip_lean_comments_and_strings(proof)
+    if not active_source.strip():
+        raise Lean4ProofError("Lean4 proof must contain active Lean code")
     match = _FORBIDDEN_PROOF_RE.search(active_source)
     if match is not None:
         raise Lean4ProofError(f"Lean4 proof uses forbidden construct {match.group(0)!r}")
+
+
+def _assert_theorem_proof_placeholder(template: str, placeholder: str) -> None:
+    """Require the hole to be the complete active body of a proof declaration.
+
+    This is deliberately a conservative template contract.  Without a Lean parser,
+    accepting a hole in an arbitrary source location could certify an unrelated
+    theorem when the hole is inside a comment, a string, or a different declaration.
+    Prelude declarations are allowed, but the proof hole must immediately follow the
+    final theorem/lemma/example assignment and only whitespace or comments may follow.
+    """
+
+    if template.count(placeholder) != 1:
+        raise Lean4TemplateError(
+            f"Lean4 problem must contain exactly one {placeholder!r} proof placeholder"
+        )
+
+    active_template = _strip_lean_comments_and_strings(template)
+    if active_template.count(placeholder) != 1:
+        raise Lean4TemplateError(
+            "Lean4 proof placeholder must occur in active code, not a comment or string"
+        )
+    if _LEAN_TEMPLATE_META_RE.search(active_template) is not None:
+        raise Lean4TemplateError(
+            "Lean4 proof templates cannot contain quotations or metaprogramming declarations"
+        )
+
+    placeholder_start = active_template.index(placeholder)
+    placeholder_end = placeholder_start + len(placeholder)
+    prefix = active_template[:placeholder_start]
+    suffix = active_template[placeholder_end:]
+    assignment = re.search(r":=\s*$", prefix)
+    if assignment is None or not _has_only_lean_end_commands(suffix):
+        raise Lean4TemplateError(
+            "Lean4 proof placeholder must be the complete body of a theorem, lemma, or example; "
+            "only closing end commands may follow"
+        )
+
+    declarations = list(_LEAN_DECLARATION_RE.finditer(prefix[: assignment.start()]))
+    if not declarations or declarations[-1].group("kind") not in _LEAN_PROOF_DECLARATIONS:
+        raise Lean4TemplateError(
+            "Lean4 proof placeholder must bind a theorem, lemma, or example declaration"
+        )
+
+    declaration_start = declarations[-1].start()
+    if ":=" in prefix[declaration_start : assignment.start()]:
+        raise Lean4TemplateError(
+            "Lean4 proof placeholder must immediately bind its proof declaration"
+        )
+
+
+def _has_only_lean_end_commands(suffix: str) -> bool:
+    if not suffix.strip():
+        return True
+    if not suffix.startswith(("\n", "\r")):
+        return False
+    commands = [line.strip() for line in suffix.splitlines() if line.strip()]
+    return bool(commands) and all(_LEAN_END_COMMAND_RE.fullmatch(line) for line in commands)
 
 
 def build_lean4_command(

@@ -265,6 +265,64 @@ def test_eval_scores_bound_candidate_from_any_terminal_verifier(
     )
 
     assert batch_module._output_text(result) == result.candidate
+    assert harness_module._output_text(result) == result.candidate
+
+
+def test_batch_propagates_only_verdict_bound_to_final_agent_output(tmp_path: Path) -> None:
+    config = parse_config(_mapping(tmp_path))
+    verified = AgentResult(task_id="draft", final_text="The final answer is 42")
+    verification = VerificationResult(
+        request_id="verify",
+        verdict="pass",
+        candidate=verified.final_text,
+        candidate_ref=verified.task_id,
+    )
+    finalizer = AgentResult(task_id="final", final_text="The final answer is 917")
+    copied_finalizer = AgentResult(task_id="final-copy", final_text=verified.final_text)
+    rewritten_source = AgentResult(task_id=verified.task_id, final_text=finalizer.final_text)
+
+    def outcome(output: AgentResult) -> WorkflowResult:
+        return WorkflowResult(
+            input_id="p0000",
+            workflow_name="binding-test",
+            steps=(
+                StepResult("p0000", "draft", "solver", 1, 0, verified),
+                StepResult("p0000", "verify", "verifier", 1, 0, verification),
+                StepResult("p0000", "final", "finalizer", 1, 0, output),
+            ),
+            output=output,
+            selected_step_id="final",
+            selected_branch_index=0,
+            status="completed",
+        )
+
+    rewritten = batch_module._metrics(outcome(finalizer), config)
+    copied = batch_module._metrics(outcome(copied_finalizer), config)
+    changed_candidate = batch_module._metrics(outcome(rewritten_source), config)
+    bound = batch_module._metrics(
+        WorkflowResult(
+            input_id="p0000",
+            workflow_name="binding-test",
+            steps=(
+                StepResult("p0000", "draft", "solver", 1, 0, verified),
+                StepResult("p0000", "verify", "verifier", 1, 0, verification),
+            ),
+            output=verified,
+            selected_step_id="draft",
+            selected_branch_index=0,
+            status="completed",
+        ),
+        config,
+    )
+
+    assert rewritten.final_answer == "917"
+    assert rewritten.verdict == "inconclusive"
+    assert copied.final_answer == "42"
+    assert copied.verdict == "inconclusive"
+    assert changed_candidate.final_answer == "917"
+    assert changed_candidate.verdict == "inconclusive"
+    assert bound.final_answer == "42"
+    assert bound.verdict == "pass"
 
 
 def test_eval_declared_answer_vote_groups_equivalent_answers_and_abstains_empty() -> None:
@@ -333,14 +391,14 @@ def test_terminal_verifier_vote_audit_matches_candidate_selection() -> None:
 
     vote = batch_module._ensemble_vote(outcome, selection_key="declared_answer")
 
-    assert selected is outputs[1]
+    assert selected is outputs[0]
     assert vote == {
-        "winner": "B",
+        "winner": "A",
         "groups": [
             {"answer": "A", "count": 1, "branches": [0]},
-            {"answer": "B", "count": 2, "branches": [1, 2]},
+            {"answer": "B", "count": 1, "branches": [1]},
         ],
-        "abstained": [],
+        "abstained": [2],
     }
 
 
@@ -613,6 +671,54 @@ def test_harness_does_not_transfer_intermediate_certificate_to_finalizer(
     assert report.n_correct == 1
     assert report.n_certified == 0
     assert report.false_positive_certifications == 0
+
+
+def test_harness_preserves_terminal_verifier_answer_and_certificate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = parse_config(_mapping(tmp_path))
+    terminal = VerificationResult(
+        request_id="verify",
+        verdict="pass",
+        candidate="The final answer is 917",
+        candidate_ref="draft",
+        trust_level=2,
+        false_positive_risk=0.0,
+        witness=object(),
+        certified=True,
+    )
+    workflow_result = WorkflowResult(
+        input_id="p0000",
+        workflow_name="terminal-verifier",
+        steps=(
+            StepResult(
+                input_id="p0000",
+                step_id="verify",
+                role="verifier",
+                iteration=1,
+                branch_index=0,
+                output=terminal,
+            ),
+        ),
+        output=terminal,
+        selected_step_id="verify",
+        selected_branch_index=0,
+        status="completed",
+    )
+    monkeypatch.setattr(harness_module, "run_workflow", lambda *_args, **_kwargs: [workflow_result])
+    monkeypatch.setattr(
+        harness_module, "_write_trajectory_projection", lambda *_args, **_kwargs: None
+    )
+
+    report = run_aime2024(config, workdir=tmp_path / "terminal", problems=[_problem()])
+    metrics = batch_module._metrics(workflow_result, config)
+
+    assert report.n_correct == 1
+    assert report.n_certified == 1
+    assert report.n_certified_correct == 1
+    assert report.results[0].outcome.final_answer == "917"
+    assert metrics.final_answer == "917"
+    assert metrics.verdict == "pass"
 
 
 def test_eval_cli_reports_unknown_dataset_as_config_error(
