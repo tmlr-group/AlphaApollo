@@ -204,7 +204,26 @@ def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
         # Workflows; Runtime/Verification remain the lower Reasoning layers.
         if product != "reasoning":
             forbidden.add("alphaapollo.workflows")
-        assert _find_violations(_PACKAGE_ROOT / product, forbidden) == []
+        violations = _find_violations(_PACKAGE_ROOT / product, forbidden)
+        if product == "learning":
+            # #201 defines one explicit composition seam: Learning owns the
+            # training rollout pipeline and may consume Reasoning's *public*
+            # Runtime contract there. Keep every other Learning -> Reasoning
+            # dependency, and every dependency on Reasoning internals, forbidden.
+            allowed_path = "learning/on_policy/rollout/reasoning_consumer.py"
+            allowed_module = "alphaapollo.reasoning.runtime"
+            violations = [
+                violation
+                for violation in violations
+                if not (
+                    violation.startswith(f"{allowed_path}: {allowed_module}")
+                    and (
+                        violation == f"{allowed_path}: {allowed_module}"
+                        or violation.startswith(f"{allowed_path}: {allowed_module}.")
+                    )
+                )
+            ]
+        assert violations == []
 
 
 def test_lower_layers_do_not_import_workflows() -> None:
