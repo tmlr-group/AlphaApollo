@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +43,9 @@ class CliSettings:
 
     cli: str = "cli"
     timeout_s: float = 600.0
-    env: Mapping[str, str] | None = None
+    # Never repr'd: a bridged pi session copies the whole process environment in
+    # here, and a stray debug print would put the operator's keys in a log.
+    env: Mapping[str, str] | None = field(default=None, repr=False)
     extra_args: Sequence[str] = ()
     runner: Callable[..., Any] | None = None
 
