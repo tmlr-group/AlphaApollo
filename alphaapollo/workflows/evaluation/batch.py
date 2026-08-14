@@ -306,11 +306,7 @@ def _align_public_inputs_with_private_gold(
                 f"could not load prepared dataset {prepared.source_id!r}: {exc}"
             ) from exc
         unsupported = sorted(
-            {
-                task.grading.grader_id
-                for task in tasks
-                if task.grading.grader_id != "integer_answer"
-            }
+            {task.grading.grader_id for task in tasks if task.grading.grader_id != "integer_answer"}
         )
         if unsupported:
             raise EvaluationConfigError(
