@@ -17,7 +17,7 @@ from alphaapollo.common.execution.backends.podman import (
     PodmanCliError,
     PodmanResult,
 )
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 
 class _ScriptedRunner:

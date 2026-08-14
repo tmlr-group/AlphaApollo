@@ -17,8 +17,9 @@ from typing import Any
 
 import numpy as np
 
+from alphaapollo.common.artifacts.schemas import ArrayArtifact
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.schema import ArrayArtifact, InferenceCaptureRecord
+from alphaapollo.learning.adapters.schemas import InferenceCaptureRecord
 
 
 def _array_artifact(

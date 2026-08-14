@@ -26,6 +26,7 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.tools import ToolCallRecord
 from alphaapollo.common.execution.tools.base import get_tool_spec
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.claude_code import ClaudeCodeSession
@@ -36,7 +37,6 @@ from alphaapollo.reasoning.runtime.external.mcp_servers import (
     normalize_mcp_servers,
 )
 from alphaapollo.reasoning.runtime.external.pi import EXTENSION_PATH, SERVERS_ENV, PiSession
-from alphaapollo.schema.models import ToolCallRecord
 
 tool_bridge = pytest.importorskip(
     "alphaapollo.reasoning.runtime.external.tool_bridge",

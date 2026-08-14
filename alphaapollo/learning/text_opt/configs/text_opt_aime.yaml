@@ -54,10 +54,10 @@ alphaapollo:
 
       data:                          # paths resolve relative to this config file
         train:
-          path: ../../../reasoning/eval/data/aime2024_30.jsonl
+          path: ../../../data_preprocess/benchmarks/aime/snapshots/aime2024_30.jsonl
           start: 0
           stop: 20
         val:
-          path: ../../../reasoning/eval/data/aime2024_30.jsonl
+          path: ../../../data_preprocess/benchmarks/aime/snapshots/aime2024_30.jsonl
           start: 20
           stop: 30

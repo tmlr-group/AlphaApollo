@@ -17,6 +17,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.backends.base import (
     PYTHON_DEFAULT,
     CancellationToken,
@@ -29,8 +30,8 @@ from alphaapollo.common.execution.tools.builtins.shell import (
     TruncationResult,
     format_truncated_output,
 )
+from alphaapollo.common.execution.tools.schemas import CostProgressRecord, ToolCallRecord
 from alphaapollo.common.execution.workspace import ArtifactStore
-from alphaapollo.schema.models import ArtifactRef, CostProgressRecord, ToolCallRecord
 
 logger = logging.getLogger(__name__)
 

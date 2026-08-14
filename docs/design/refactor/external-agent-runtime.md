@@ -470,7 +470,7 @@ environment:
 | pi session（`pi -p --mode json`） | `alphaapollo/reasoning/runtime/external/pi.py` |
 | 离线脚本化 session + 闭合注册表 | `alphaapollo/reasoning/runtime/external/{fake,__init__}.py` |
 | `runtime.type: external` + `environment.type: none` 接线与交叉校验 | `alphaapollo/workflows/main.py` |
-| 离线 + 两份 live 示例配置 | `examples/reasoning/configs/external_{fake_vanilla,claude_smoke,codex_smoke}.yaml` |
+| 离线 + 两份 live 示例配置 | `examples/workflows/configs/external_{fake_vanilla,claude_smoke,codex_smoke}.yaml` |
 | 多 agent live 对比脚本 | `scripts/run_external_agent_smoke.py` |
 | 140 个测试（四份真实录制 fixture + 三个可选 live 测试） | `tests/reasoning/runtime/test_external_*.py`、`tests/workflows/test_external_runtime.py` |
 

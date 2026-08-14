@@ -66,9 +66,12 @@ Homepage = "https://github.com/tmlr-group/AlphaApollo"
 include-package-data = true
 
 [tool.setuptools.package-data]
-"alphaapollo.schema" = ["json/*.json"]
+"alphaapollo.common.artifacts" = ["json/*.json"]
+"alphaapollo.common.execution.tools" = ["json/*.json"]
+"alphaapollo.common.trajectory" = ["json/*.json"]
+"alphaapollo.learning.adapters" = ["json/*.json"]
 "alphaapollo.data_preprocess.benchmarks.aime.snapshots" = ["*.jsonl"]
-"alphaapollo.reasoning.eval.data" = ["*.jsonl"]
+"alphaapollo.workflows.evaluation.data" = ["*.jsonl"]
 "alphaapollo.workflows" = ["presets/*.yaml"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.runtime.external" = ["*.ts"]

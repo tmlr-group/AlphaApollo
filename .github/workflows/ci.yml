@@ -31,7 +31,7 @@ jobs:
       - run: ruff check alphaapollo tests
       - run: ruff format --check alphaapollo tests
       - run: python -m pytest -q
-      - run: python -m alphaapollo.schema.export
+      - run: python -m alphaapollo._schema_export
       - run: python -m compileall -q alphaapollo tests
 
   torch-contract:
@@ -82,18 +82,20 @@ jobs:
           python - <<'PY'
           from importlib.resources import files
 
-          from alphaapollo.schema.export import MODELS
+          from alphaapollo._schema_export import SCHEMA_OWNERS
 
-          expected = {f"{name}.json" for name in MODELS}
-          packaged = {
-              item.name
-              for item in files("alphaapollo.schema").joinpath("json").iterdir()
-              if item.name.endswith(".json")
-          }
-          assert packaged == expected, (
-              f"packaged schema mismatch: missing={sorted(expected - packaged)}, "
-              f"unexpected={sorted(packaged - expected)}"
-          )
+          for owner in SCHEMA_OWNERS:
+              expected = {f"{name}.json" for name in owner.models}
+              packaged = {
+                  item.name
+                  for item in files(owner.package).joinpath("json").iterdir()
+                  if item.name.endswith(".json")
+              }
+              assert packaged == expected, (
+                  f"{owner.package} schema mismatch: "
+                  f"missing={sorted(expected - packaged)}, "
+                  f"unexpected={sorted(packaged - expected)}"
+              )
           assert files("alphaapollo.learning.on_policy").joinpath(
               "configs/ppo_trainer_sokoban.yaml"
           ).is_file()

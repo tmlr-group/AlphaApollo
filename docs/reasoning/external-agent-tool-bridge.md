@@ -77,15 +77,15 @@ pi            ok                  2      1     True   33.7  bash
 ## Using it
 
 A complete runnable recipe is
-`examples/reasoning/configs/external_claude_bridged_smoke.yaml`:
+`examples/workflows/configs/external_claude_bridged_smoke.yaml`:
 
 ```bash
 python -m alphaapollo.workflows.main \
-  --config examples/reasoning/configs/external_claude_bridged_smoke.yaml
+  --config examples/workflows/configs/external_claude_bridged_smoke.yaml
 
 # The same task through each agent, native then bridged.
-python scripts/run_external_agent_smoke.py --agents claude_code,codex,pi
-python scripts/run_external_agent_smoke.py --agents claude_code,codex,pi --bridged
+python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex,pi
+python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex,pi --bridged
 ```
 
 The YAML part that matters:

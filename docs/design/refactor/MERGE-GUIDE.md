@@ -8,7 +8,7 @@ for moving owner code into the clean architecture branch.
 Group 0 provides:
 
 - the clean target tree and dependency direction;
-- the minimum Schema and Common contracts already implemented on
+- the minimum component-owned schema and Common contracts already implemented on
   `refactor/architecture-vnext`;
 - the source-capability → target-directory map below;
 - shared-contract review rules and PR acceptance gates.
@@ -39,12 +39,12 @@ same migration PR.
 
 | Roadmap | Current source branch or PR base | Clean target | Responsible people |
 |---|---|---|---|
-| #100 Architecture | `w0/arch-gate-and-verifier-protocol`; clean foundation is `refactor/architecture-vnext` | `schema/`, policy-free `common/`, package skeleton and gates | Jinbo → Weikai → Chentao |
+| #100 Architecture | `w0/arch-gate-and-verifier-protocol`; clean foundation is `refactor/architecture-vnext` | policy-free `common/`, component contracts, package skeleton and gates | Jinbo → Weikai → Chentao |
 | #109 Reasoning control core | `w0/arch-gate-and-verifier-protocol`, `w1/reasoning-group1-loop` | `alphaapollo/reasoning/`; minimum composition in `alphaapollo/workflows/` | Chentao lead; Jinbo and Shiyang implement |
 | #108 Tools | roadmap defines the capability; owner branch remains issue-owned | `alphaapollo/common/execution/tools/` | Weikai and Jiaxuan |
 | #102 Sandbox/Workspace | `feat/podman-sandbox` currently targets the Phase 03–05 line | `alphaapollo/common/execution/sandbox/` and `workspace/` | Ruiqiu and Yiming; Weikai reviews the execution seam |
 | #107, #110–#113 Learning work | shared base `branch/learning/file_example`; active children include `learning/rewardflow/environments`, `learning/text-opt`, `learning/codapo`, and `learning/dpo` | `alphaapollo/learning/` plus feature-owned entry points in `workflows/` | Xiao coordinates; subarea owners follow their issues |
-| #115, #116, #119 Learning proposals | branch is not yet fixed in the issue snapshot | `alphaapollo/learning/`; request shared Schema changes separately | roadmap owner named in each issue |
+| #115, #116, #119 Learning proposals | branch is not yet fixed in the issue snapshot | `alphaapollo/learning/`; request affected component-contract changes separately | roadmap owner named in each issue |
 | #106 Evolving framework | `feat/multi-agent-m0-m2` and issue-defined milestone branches | `alphaapollo/evolving/orchestrator/` and related Evolving-owned modules | Xuan; Tian and Yicheng implement orchestration |
 | #121 Evolving memory | `feat/shared-working-memory` | `alphaapollo/evolving/memory/` | Jiang, coordinated by Xuan |
 | #123 Evolving plan modes | based on the #106 framework branch in its roadmap | `alphaapollo/evolving/orchestrator/` | Tian; Xuan reviews |
@@ -67,7 +67,7 @@ Migrate one capability, not an old directory:
 
 1. confirm the target path and owner;
 2. identify the exact v2/v3/Phase source commit and files;
-3. reuse the smallest existing Schema/Common contract;
+3. reuse the smallest existing component/Common contract;
 4. let the capability owner adapt the implementation behind that seam;
 5. include only the migrated capability and its tests in the clean-target PR;
 6. demonstrate that public behavior and dependency rules still pass.
@@ -97,10 +97,10 @@ until Architecture review changes them:
 | DataProto, verl, vLLM/SGLang rollout, rewards, trainer and Learning algorithms | `alphaapollo/learning/` | heavy imports and training semantics remain inside Learning |
 | Learning-owned environments and data preparation | an owner-reviewed subtree under `alphaapollo/learning/` | reuse `common.environment.Env`; do not restore top-level legacy `core/` |
 | multi-agent orchestration, plan modes and agent policy | `alphaapollo/evolving/orchestrator/` | reuse Reasoning/Common interfaces; do not restore a second top-level framework core |
-| working/persistent memory and blackboard policy | `alphaapollo/evolving/memory/` | new persistent cross-line records require Schema review |
-| L2E evolving-round production | owner-chosen harness subtree under `alphaapollo/evolving/` | emit backend-neutral Schema/Trajectory records; never import Learning |
+| working/persistent memory and blackboard policy | `alphaapollo/evolving/memory/` | new persistent cross-line records require owner and consumer review |
+| L2E evolving-round production | owner-chosen harness subtree under `alphaapollo/evolving/` | emit backend-neutral component/Trajectory records; never import Learning |
 | L2E harvest, Triplet conversion, datasets and training | owner-chosen subtree under `alphaapollo/learning/` | read Evolving records through shared contracts; never import Evolving implementation |
-| serialized cross-module records | existing `alphaapollo/schema/` | additive change only, reviewed by contract owner and every affected consumer |
+| serialized component records | each owner's `schemas.py` | additive change only, reviewed by the component owner and every affected consumer |
 | pinned external dependency or vendored upstream code | `third_party/` only | separate dependency PR; Architecture plus affected product owner review; `third_party/verl` remains read-only unless an explicit project-level decision changes that invariant |
 
 If a roadmap capability does not fit one destination, the owner raises one
@@ -111,9 +111,9 @@ the owner still performs the migration.
 
 | Need | Reuse | Owner responsibility |
 |---|---|---|
-| persistent records | `alphaapollo.schema` | request additive fields with affected-consumer review |
+| persistent records | owning component's public `schemas.py` exports | request additive fields with affected-consumer review |
 | text generation | `GenerationBackend` | keep prompts/routing/retry policy in owner package |
-| inference capture | `InferenceRecorder`, `CapturePolicy` | wrap rollout boundary and inspect dispositions |
+| inference capture record | `learning.adapters.schemas.InferenceCaptureRecord` | a future producer must atomically write artifacts/manifests and dispositions; no production recorder is currently wired |
 | DataProto restore | `learning.adapters.DataProtoAdapter` | extend algorithm-specific field mapping inside Learning |
 | environment lifecycle | `Env` | keep manager/reward policy outside Common |
 | large payloads | `ArtifactStore` | store bytes and retain `ArtifactRef` |
@@ -128,7 +128,7 @@ and name every affected consumer. Do not create a parallel schema privately.
 Use this rule consistently:
 
 ```text
-data shape / serialized contract       → alphaapollo.schema
+data shape / serialized contract       → owning component's schemas
 policy-free operation / persistence    → alphaapollo.common.*
 verl/DataProto runtime conversion      → alphaapollo.learning.adapters
 concrete construction and wiring       → alphaapollo.workflows
@@ -137,22 +137,18 @@ concrete construction and wiring       → alphaapollo.workflows
 Canonical imports:
 
 ```python
-# Stable data contracts
-from alphaapollo.schema import (
-    ArtifactRef,
-    CapturePolicy,
-    CapturePreset,
-    ProblemSpec,
-    TrajectoryEvent,
-)
+# Stable component contracts
+from alphaapollo.common.artifacts.schemas import ArtifactRef
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
+from alphaapollo.common.trajectory.schemas import TrajectoryEvent
+from alphaapollo.learning.adapters.schemas import InferenceCaptureRecord
 
 # Shared mechanisms
 from alphaapollo.common.environment import Env
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.generation import (
     GenerationBackend,
-    InferenceRecorder,
-    OpenAICompatibleBackend,
+    OpenAICompatibleGenerationBackend,
 )
 from alphaapollo.common.trajectory import (
     TrajectoryReader,
@@ -177,9 +173,7 @@ Concrete objects are constructed once in a Workflow or application entry point:
 from pathlib import Path
 
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.generation import InferenceRecorder
 from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.schema import CapturePolicy, CapturePreset
 
 run_dir = Path("run")
 artifacts = ArtifactStore(run_dir / "artifacts")
@@ -187,11 +181,8 @@ with TrajectoryStore(
     jsonl_path=run_dir / "trajectory.jsonl",
     artifacts=artifacts,
 ) as trajectory:
-    recorder = InferenceRecorder(
-        artifacts,
-        CapturePolicy(preset=CapturePreset.TRAINING),
-    )
-    # Workflows inject trajectory and recorder into product code here.
+    # Workflows inject the store into product code here.
+    pass
 ```
 
 The Workflow injects these into product modules. Reasoning should normally type
@@ -204,21 +195,20 @@ without rewriting algorithms.
 The normal sequence is:
 
 ```text
-1. create Schema records for compact semantic facts
+1. create owner-component records for compact semantic facts
 2. put large/token/tensor content into ArtifactStore
 3. retain returned ArtifactRef in an InferenceCaptureRecord/TrajectoryEvent
 4. append the event through TrajectorySink
 5. Learning resolves the manifest and restores DataProto through its adapter
 ```
 
-For text generation, the owner calls a `GenerationBackend`, captures the
-normalized request/response with `InferenceRecorder`, and links the returned
-manifest reference from a trajectory event. For vLLM, the Learning wrapper uses
-`InferenceRecorder.run_rollout_and_capture` around the actual rollout call so
-pre-mutation input, output tensors, and B-to-B*n row mapping are retained.
-Provider-specific response metadata belongs in
-`InferenceCaptureInput.backend_metadata`, where each key receives its own
-capture disposition; it is not nested under the normalized semantic response.
+The current repository implements `InferenceCaptureRecord` validation and
+`DataProtoAdapter.restore`, but not a production capture writer. A future text
+generation or vLLM owner must persist pre-mutation input, output tensors, and an
+explicit B-to-B*n row mapping, then link the resulting manifest reference from
+a trajectory event. Provider metadata needs field-level disposition and secret
+redaction in that producer; the record model alone does not provide those
+behaviors.
 
 Do not embed long completions, tool output, files, or tensor lists directly in
 JSONL. Do not use DataProto pickle files as the only durable record.
@@ -232,7 +222,7 @@ When a group needs a new persistent field:
 2. make the change additive when possible;
 3. update the Pydantic model and generated JSON Schema snapshot together;
 4. add old-record and new-record round-trip tests;
-5. obtain Schema owner and affected-consumer review before merging;
+5. obtain the component owner and affected-consumer review before merging;
 6. require every affected owner PR to contain the canonical contract commit,
    without prescribing how the owner updates its branch.
 
@@ -255,12 +245,12 @@ review. Verifier package placement remains an Architecture OPEN decision: this
 draft keeps policy in Reasoning, while reusable mechanisms may enter Common
 only if the three lines agree they are genuinely shared and policy-free.
 
-Reasoning owns prompts, propose/revise/stop policy, workspace visibility,
-Verifier composition, and semantic lifecycle events. It uses the shared
-`ProblemSpec`, candidate, verification, solution, Generation, Trajectory,
-Artifact, and execution seams. It must not expose DataProto in its interface,
-construct provider/storage internals, or place policy in Common. Solver and
-Verifier execution remain isolated.
+Reasoning owns prompts, iteration/stop policy, workspace visibility, Verifier
+composition, and semantic lifecycle events. It uses its current `AgentTask`,
+`AgentResult`, `VerificationRequest`, and `VerificationResult` contracts plus
+the shared Generation, Trajectory, Artifact, and execution seams. It must not
+expose DataProto in its interface, construct provider/storage internals, or
+place policy in Common. Agent and Verifier execution remain isolated.
 
 ### Learning
 
@@ -302,7 +292,7 @@ Target: `alphaapollo/evolving/`.
 Line lead: Xuan. Tian and Yicheng own the multi-agent orchestrator; Jiang owns
 the memory interface and implementation.
 
-Evolving reuses Generation, Environment, Trajectory, Artifact, and Schema seams.
+Evolving reuses Generation, Environment, Trajectory, Artifact, and component seams.
 Skill selection, mutation/evolution operators, multi-agent coordination, and
 memory policy stay inside Evolving. Cross-line exchange occurs through shared
 records, not imports of Learning or Reasoning implementations.
@@ -378,7 +368,7 @@ Use exact commit/path evidence in the PR. Current reference points are:
 Pin the full commit in the PR; branch names such as `main` or `phase3-5` alone
 are not reproducible evidence.
 
-### 5.1 Phase 03–05 Schema disposition
+### 5.1 Phase 03–05 schema disposition
 
 The clean branch is a deliberate Schema reduction and replacement, not a
 directory-only refactor. This table records the disposition of the public
@@ -386,20 +376,21 @@ families exported at v3 commit `5fe306d...`.
 
 | Historical family | Disposition | Canonical destination / compatibility rule |
 |---|---|---|
-| `Domain`, `TrajectoryEventType`, `Verdict`, `VerifierComposition`, `VerifierLayer` | retained, values audited | `alphaapollo.schema.enums`; changes require schema snapshot review |
-| `ProblemSpec`, `Budget`, `VerifierGraphConfig` | retained but narrowed | `alphaapollo.schema.models`; persistent numeric values must be finite |
-| `SolutionPackage`, `VerifierResult`, `CostProgressRecord`, `ToolCallRecord`, `Artifact` | retained but revised | `alphaapollo.schema.models`; old JSON is not assumed compatible without a migration fixture |
-| `Ref`, `ArtifactRef`, `ProblemRef`, `ProvenanceRef`, `TrajectoryRef` | retained but revised | typed ID aliases were removed; artifact occurrence metadata is carried on `ArtifactRef` |
-| `CandidateSubmission`, `ProblemView`, `VerificationReport` | replacement/additive minimum bus | canonical Solver→Verifier seam; `ProblemView` contains no success criteria/gold |
-| `InferenceCaptureRecord`, `CapturePolicy`, array/disposition records | new, Learning field semantics co-signed; live backend evidence still pending | backend-neutral capture; Learning owns required-field profiles and DataProto restore |
-| ephemeral application session state | excluded from shared Schema | only proven cross-line persistent projections may return to Schema |
+| `TrajectoryEventType`, `TrajectoryEvent`, `TrajectoryRef` | retained | `alphaapollo.common.trajectory.schemas`; changes require the adjacent snapshot review |
+| `CostProgressRecord`, `ToolCallRecord` | retained | `alphaapollo.common.execution.tools.schemas` |
+| `Artifact`, `ArtifactRef`, `ProvenanceRef`, `ArrayArtifact` | retained | `alphaapollo.common.artifacts.schemas`; artifact occurrence metadata remains on `ArtifactRef` |
+| `InferenceCaptureRecord` and array/disposition records | retained for the Learning restore adapter | `alphaapollo.learning.adapters.schemas`; Learning owns required-field profiles and DataProto restore |
+| `CapturePolicy`, `CapturePreset` | retired | no production capture writer consumes them; a future writer should introduce only the policy its actual integration requires |
+| `ProblemSpec`, `ProblemView`, `CandidateSubmission`, `VerificationReport`, `SolutionPackage` | retired | current Runtime, Verification, and Workflow packages own their semantic records |
+| `Domain`, `Verdict`, `VerifierComposition`, `VerifierLayer`, `VerifierGraphConfig`, `VerifierResult`, `VoteSummary` | retired | current owners use their local enums/config/results rather than a global bus |
+| ephemeral application session state | excluded from persistent component schemas | only proven cross-component persistent projections may be added |
 | `ProgramNode`, `Edge`, `ProgramGraph`, `BranchState` | deferred | multi-branch/scheduler policy is outside the first single-branch slice |
 | `Checkpoint` | deferred | checkpoint/global resume is outside this phase |
 | `ComponentSpec`, `ToolSpec`, `VerifierSpec`, `AgentSpec`, `RouterSpec` | retired from universal bus | use small owner-specific Protocol/registry seams; do not restore a universal component registry |
 | `MemoryContext`, `MemorySpec`, `Skill`, `SkillSpec` | moved to owner design | Evolving owns memory/skill policy and proposes additive records when a real consumer exists |
 | `BenchmarkAdapterSpec`, `EnvironmentSpec` | moved to owner design | adapters live with their product line; Common owns only policy-free mechanisms |
 | `LifecycleEvent`, `EventRegistry`, `Veto`, `Patch`, `Override`, `LIFECYCLE_EMITS_TRAJECTORY` | retired/deferred | no generic lifecycle registry in the first slice; product lines emit shared `TrajectoryEvent` records |
-| Phase snapshot datasets under `schema/snapshots/` | relocated/deferred | dataset/eval owners provide versioned fixtures outside the shared contract package |
+| Phase snapshot datasets under historical `schema/snapshots/` | relocated/deferred | dataset/eval owners provide versioned fixtures outside component contract packages |
 
 An owner that still consumes a retired symbol must add a compatibility adapter
 in its bounded migration PR or propose an additive shared contract with a real
@@ -426,7 +417,7 @@ Every PR description must state:
 - roadmap issue and existing development/integration branch used as source;
 - target paths and owner;
 - behavior moved and deliberately left behind;
-- reused contracts and any additive Schema change;
+- reused contracts and any additive component-schema change;
 - dependency/import evidence;
 - compatibility and rollback plan;
 - unit, regression, E2E, and applicable GPU commands/results;
@@ -458,9 +449,9 @@ merge Evolving and broader runtime capabilities
 remove legacy paths in separate cleanup PRs
 ```
 
-Independent owner PRs may run in parallel, but shared Schema/Common contract
+Independent owner PRs may run in parallel, but shared component/Common contract
 changes land first and every affected owner updates its PR onto that canonical
-commit. If two PRs propose the same contract, the Schema/Common owner
+commit. If two PRs propose the same contract, the semantic owner
 coordinates one meaning rather than resolving incompatible definitions during
 a Git conflict. Group 0 reviews and merges the shared contract; each product
 owner updates its own migration.
@@ -478,13 +469,13 @@ Before merge, confirm:
 - [ ] no intentionally absent legacy path such as `alphaapollo/core/`,
       top-level `trainer/`, `session/`, `eval/`, `verifiers/`, or
       `multi_agent/` is restored; capabilities move under the target packages;
-- [ ] product PRs do not add parallel files under `schema/` or `common/`; any
-      required shared-contract change landed separately with affected-consumer
-      review;
+- [ ] product PRs do not restore a global `alphaapollo/schema/` package or add
+      parallel Common contracts; required shared-contract changes land with
+      their component owner and affected-consumer review;
 - [ ] Common/product dependency direction still passes;
 - [ ] no entire legacy package was copied;
 - [ ] no new universal registry or `common/core` appeared;
-- [ ] persistent data uses existing Schema/Artifact/Trajectory contracts;
+- [ ] persistent data uses existing component/Artifact/Trajectory contracts;
 - [ ] large or tensor payloads are retained by reference, not embedded in JSONL;
 - [ ] optional runtime imports remain lazy and owner-local;
 - [ ] `third_party/verl` is unchanged; any other `third_party/` change is a

@@ -5,10 +5,14 @@ Learning, and Evolving.
 
 ## Ownership
 
+- `artifacts/`: serializable artifact references and array descriptors.
 - `generation/`: one model generation and backend adapters (Issue #185).
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
 - `trajectory/`: complete episode capture, read-back, and persistence.
+
+Persistent records live in the owning component's `schemas.py`; Common has no
+global schema package.
 
 ## Forbidden
 
