@@ -41,6 +41,7 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.execution.workspace import WorkspaceLease, WorkspaceProvider
 from alphaapollo.common.trajectory.recorder import (
     EnvironmentCapture,
@@ -51,7 +52,6 @@ from alphaapollo.common.trajectory.recorder import (
     ensure_safe_environment_input,
     sanitize_capture_value,
 )
-from alphaapollo.schema.models import ToolCallRecord
 
 
 @dataclass(frozen=True, slots=True)

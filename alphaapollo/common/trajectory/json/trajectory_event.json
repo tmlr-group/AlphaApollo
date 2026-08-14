@@ -2,7 +2,7 @@
   "$defs": {
     "ArtifactRef": {
       "additionalProperties": false,
-      "description": "One durable occurrence of content-addressed artifact data.\n\nThe hash identifies the immutable bytes. The remaining fields describe this\noccurrence so provenance and contamination labels are not lost when an\n``Artifact`` is reduced to a reference inside a trajectory event.",
+      "description": "One durable occurrence of content-addressed artifact data.",
       "properties": {
         "contamination_flags": {
           "items": {
@@ -95,7 +95,7 @@
     },
     "CostProgressRecord": {
       "additionalProperties": false,
-      "description": "Phase-compatible per-step cost delta or accumulated total.",
+      "description": "Per-step resource delta or accumulated total.",
       "properties": {
         "artifacts_produced": {
           "default": 0,
@@ -226,173 +226,40 @@
       "title": "ProvenanceRef",
       "type": "object"
     },
-    "RepairableFailure": {
-      "additionalProperties": false,
-      "properties": {
-        "code": {
-          "title": "Code",
-          "type": "string"
-        },
-        "evidence": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ArtifactRef"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "message": {
-          "title": "Message",
-          "type": "string"
-        }
-      },
-      "required": [
-        "code",
-        "message"
-      ],
-      "title": "RepairableFailure",
-      "type": "object"
-    },
-    "Verdict": {
+    "TrajectoryEventType": {
       "enum": [
-        "pass",
-        "fail",
-        "inconclusive"
+        "ProblemUnderstood",
+        "ProblemDecomposed",
+        "HypothesisCreated",
+        "EvidenceAdded",
+        "ClaimVerified",
+        "ToolCalled",
+        "ToolFailed",
+        "BranchForked",
+        "BranchPruned",
+        "VerifierPassed",
+        "VerifierFailed",
+        "AssumptionChanged",
+        "SkillApplied",
+        "ArtifactGenerated",
+        "HumanIntervened",
+        "SolutionPackaged"
       ],
-      "title": "Verdict",
+      "title": "TrajectoryEventType",
       "type": "string"
-    },
-    "VerifierLayer": {
-      "enum": [
-        "weak",
-        "executable",
-        "scientific",
-        "formal",
-        "meta"
-      ],
-      "title": "VerifierLayer",
-      "type": "string"
-    },
-    "VerifierResult": {
-      "additionalProperties": false,
-      "properties": {
-        "cost": {
-          "$ref": "#/$defs/CostProgressRecord"
-        },
-        "details": {
-          "additionalProperties": true,
-          "title": "Details",
-          "type": "object"
-        },
-        "false_positive_risk": {
-          "default": 1.0,
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "title": "False Positive Risk",
-          "type": "number"
-        },
-        "layer": {
-          "$ref": "#/$defs/VerifierLayer"
-        },
-        "score": {
-          "title": "Score",
-          "type": "number"
-        },
-        "trust_level": {
-          "maximum": 4,
-          "minimum": 0,
-          "title": "Trust Level",
-          "type": "integer"
-        },
-        "verdict": {
-          "$ref": "#/$defs/Verdict"
-        },
-        "verifier_id": {
-          "title": "Verifier Id",
-          "type": "string"
-        },
-        "witness": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ArtifactRef"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        }
-      },
-      "required": [
-        "verifier_id",
-        "layer",
-        "trust_level",
-        "verdict",
-        "score"
-      ],
-      "title": "VerifierResult",
-      "type": "object"
-    },
-    "VoteSummary": {
-      "additionalProperties": false,
-      "properties": {
-        "n": {
-          "minimum": 0,
-          "title": "N",
-          "type": "integer"
-        },
-        "n_fail": {
-          "default": 0,
-          "minimum": 0,
-          "title": "N Fail",
-          "type": "integer"
-        },
-        "n_inconclusive": {
-          "default": 0,
-          "minimum": 0,
-          "title": "N Inconclusive",
-          "type": "integer"
-        },
-        "n_pass": {
-          "default": 0,
-          "minimum": 0,
-          "title": "N Pass",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "n"
-      ],
-      "title": "VoteSummary",
-      "type": "object"
     }
   },
-  "additionalProperties": false,
+  "additionalProperties": true,
+  "description": "Append-only audit envelope compatible with historical v3 records.",
   "properties": {
-    "cost": {
-      "$ref": "#/$defs/CostProgressRecord"
-    },
-    "details": {
-      "additionalProperties": true,
-      "title": "Details",
-      "type": "object"
-    },
-    "failures": {
+    "artifact_refs": {
       "items": {
-        "$ref": "#/$defs/RepairableFailure"
+        "$ref": "#/$defs/ArtifactRef"
       },
-      "title": "Failures",
+      "title": "Artifact Refs",
       "type": "array"
     },
-    "is_solve": {
-      "default": false,
-      "title": "Is Solve",
-      "type": "boolean"
-    },
-    "report_text": {
+    "branch_id": {
       "anyOf": [
         {
           "type": "string"
@@ -402,40 +269,81 @@
         }
       ],
       "default": null,
-      "title": "Report Text"
+      "title": "Branch Id"
     },
-    "results": {
-      "items": {
-        "$ref": "#/$defs/VerifierResult"
-      },
-      "title": "Results",
-      "type": "array"
+    "cost_delta": {
+      "$ref": "#/$defs/CostProgressRecord"
     },
-    "trust_level": {
-      "default": 0,
-      "maximum": 4,
-      "minimum": 0,
-      "title": "Trust Level",
-      "type": "integer"
+    "event_id": {
+      "title": "Event Id",
+      "type": "string"
     },
-    "verdict": {
-      "$ref": "#/$defs/Verdict"
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
     },
-    "votes": {
+    "provenance": {
       "anyOf": [
         {
-          "$ref": "#/$defs/VoteSummary"
+          "$ref": "#/$defs/ProvenanceRef"
         },
         {
           "type": "null"
         }
       ],
       "default": null
+    },
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sequence": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sequence"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "title": "Timestamp",
+      "type": "string"
+    },
+    "trajectory_schema_version": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Trajectory Schema Version"
+    },
+    "type": {
+      "$ref": "#/$defs/TrajectoryEventType"
     }
   },
   "required": [
-    "verdict"
+    "type",
+    "event_id",
+    "session_id",
+    "timestamp"
   ],
-  "title": "VerificationReport",
+  "title": "TrajectoryEvent",
   "type": "object"
 }

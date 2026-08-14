@@ -10,11 +10,11 @@ from typing import Any
 
 import numpy as np
 
+from alphaapollo.common.artifacts.schemas import ArrayArtifact
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.schema import (
-    ArrayArtifact,
+from alphaapollo.learning.adapters.schemas import (
     InferenceCaptureRecord,
-    require_supported_schema,
+    require_supported_inference_schema,
 )
 
 CORE_ROLLOUT_TENSOR_FIELDS = frozenset(
@@ -43,7 +43,7 @@ class DataProtoRestoreError(RuntimeError):
 
 
 class DataProtoAdapter:
-    """Learning-owned view over Common's immutable inference record."""
+    """Learning-owned view over a durable inference capture record."""
 
     def __init__(
         self,
@@ -64,7 +64,7 @@ class DataProtoAdapter:
 
     def restore(self, record: InferenceCaptureRecord) -> Any:
         try:
-            require_supported_schema(record.schema_version)
+            require_supported_inference_schema(record.schema_version)
         except ValueError as exc:
             raise DataProtoRestoreError(
                 f"unsupported inference record schema {record.schema_version}"

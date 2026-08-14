@@ -31,7 +31,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION, TrajectoryEventType
+from alphaapollo.common.trajectory.schemas import (
+    TRAJECTORY_SCHEMA_VERSION,
+    TrajectoryEventType,
+)
 
 # This reducer reads the serialized, versioned tool id. Importing the Common
 # execution aggregate would allocate platform-specific sandbox dependencies at

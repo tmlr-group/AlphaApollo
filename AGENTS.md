@@ -5,7 +5,6 @@ This file applies to the whole repository. Prefer the nearest nested `AGENTS.md`
 ## Project map
 
 - `alphaapollo/common/`: shared runtime primitives and cross-cutting infrastructure.
-- `alphaapollo/schema/`: shared data contracts and exported JSON schemas.
 - `alphaapollo/reasoning/`: reasoning agents, verifiers, environments, and execution logic.
 - `alphaapollo/learning/`: training integrations and on/off-policy learning workflows.
 - `alphaapollo/workflows/`: user-facing workflow composition and presets.
@@ -38,12 +37,12 @@ Start with targeted tests, then run the relevant repository checks:
 ruff check alphaapollo tests
 ruff format --check alphaapollo tests
 python -m pytest -q
-python -m alphaapollo.schema.export
+python -m alphaapollo._schema_export
 python -m compileall -q alphaapollo tests
 git diff --check
 ```
 
-Schema changes must include regenerated schema artifacts. Changes that touch optional GPU, environment, or training integrations should document any checks that could not run locally.
+Component schema changes must include regenerated adjacent JSON Schema artifacts. Changes that touch optional GPU, environment, or training integrations should document any checks that could not run locally.
 
 ## Contribution and review
 

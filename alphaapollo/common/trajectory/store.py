@@ -11,15 +11,14 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.common.trajectory.episode import TrajectoryQuery
-from alphaapollo.schema import (
+from alphaapollo.common.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
-    ArtifactRef,
-    ProvenanceRef,
     TrajectoryEvent,
     TrajectoryRef,
-    require_supported_schema,
+    require_supported_trajectory_event_schema,
 )
 
 logger = logging.getLogger(__name__)
@@ -197,7 +196,7 @@ class TrajectoryStore:
     @staticmethod
     def _validate_schema_version(event: TrajectoryEvent) -> None:
         try:
-            require_supported_schema(event.schema_version)
+            require_supported_trajectory_event_schema(event.schema_version)
         except ValueError as exc:
             raise TrajectoryStoreError(
                 f"unsupported trajectory schema_version {event.schema_version!r}: {exc}"

@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.reasoning.eval.batch import (
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
@@ -19,7 +20,6 @@ from alphaapollo.reasoning.eval.trajectory_metrics import (
     materialize_trajectory_metrics,
     trajectory_digest,
 )
-from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION
 
 
 def _write_result(

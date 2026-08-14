@@ -27,6 +27,7 @@ if __package__ in {None, ""}:
 
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.common.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
 from alphaapollo.reasoning.eval.aime import (
     check_aime_answer,
     load_aime2024,
@@ -43,7 +44,6 @@ from alphaapollo.reasoning.verification import (
     VerificationRequest,
     VerificationResult,
 )
-from alphaapollo.schema import TrajectoryEvent, TrajectoryEventType
 from alphaapollo.workflows import (
     CONFIG_VERSION,
     RoleConfig,

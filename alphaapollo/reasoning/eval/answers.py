@@ -3,7 +3,7 @@
 The candidate carries the solver's **full solution** in ``answer_text`` so the
 verifier can audit the reasoning line by line (per D-06). The checkable final answer
 is derived from that solution on demand -- here -- at the points that consume "the
-answer": the eval scorer, the packaged ``SolutionPackage.final_answer``, and a
+answer": the eval scorer, the packaged workflow result, and a
 certifying verifier's recompute. Keeping one extractor means those consumers agree.
 
 ``extract_boxed_answer`` returns the last balanced ``\\boxed{...}`` content, normalized

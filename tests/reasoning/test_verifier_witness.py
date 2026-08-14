@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef
 from alphaapollo.reasoning.eval.answers import extract_boxed_answer
 from alphaapollo.reasoning.verification import (
     DeterministicVerifier,
@@ -16,7 +17,6 @@ from alphaapollo.reasoning.verification import (
     VerificationRequest,
     WitnessRecorder,
 )
-from alphaapollo.schema import ArtifactRef, ProvenanceRef
 
 
 class MemoryWitnessStore:

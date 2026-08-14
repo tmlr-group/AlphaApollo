@@ -60,7 +60,7 @@
     },
     "ArtifactRef": {
       "additionalProperties": false,
-      "description": "One durable occurrence of content-addressed artifact data.\n\nThe hash identifies the immutable bytes. The remaining fields describe this\noccurrence so provenance and contamination labels are not lost when an\n``Artifact`` is reduced to a reference inside a trajectory event.",
+      "description": "One durable occurrence of content-addressed artifact data.",
       "properties": {
         "contamination_flags": {
           "items": {
@@ -248,7 +248,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Validated base inference record used for audit and later training.",
+  "description": "Validated backend-neutral record restored into a Learning container.",
   "properties": {
     "backend_metadata": {
       "additionalProperties": true,

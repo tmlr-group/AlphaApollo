@@ -14,8 +14,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
-from alphaapollo.schema import ArtifactRef
-from alphaapollo.schema.json_value import require_json_value
+from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
 
 _TOOL_ERROR_STAGES = frozenset({"parse", "catalog", "policy", "acquire"})
 
