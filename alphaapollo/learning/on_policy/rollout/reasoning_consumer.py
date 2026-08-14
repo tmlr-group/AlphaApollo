@@ -148,7 +148,10 @@ class LegacyVectorEnvironmentBatch:
         # TEMPORARY(#201): legacy vector managers require one action for every
         # slot. Completed slots receive an ignored empty action; the returned
         # transition is discarded by the Reasoning active mask.
-        text_actions = [str(action) if active and action is not None else "" for action, active in zip(actions, active_mask, strict=True)]
+        text_actions = [
+            str(action) if active and action is not None else ""
+            for action, active in zip(actions, active_mask, strict=True)
+        ]
         observations, rewards, dones, infos = self._manager.step(text_actions)
         text = observations.get("text")
         anchors = observations.get("anchor")
@@ -470,7 +473,9 @@ def _tool_calling(info: Mapping[str, Any]) -> bool:
         return bool(tool_infos.get("tool_calling", False))
     if isinstance(tool_infos, Sequence) and not isinstance(tool_infos, (str, bytes)):
         return any(
-            bool(item.get("tool_calling", False)) for item in tool_infos if isinstance(item, Mapping)
+            bool(item.get("tool_calling", False))
+            for item in tool_infos
+            if isinstance(item, Mapping)
         )
     return False
 

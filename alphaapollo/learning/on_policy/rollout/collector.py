@@ -32,6 +32,10 @@ from verl.utils.model import compute_position_id_with_mask
 from verl.utils.ray_utils import get_event_loop
 
 from alphaapollo.learning.adapters import RolloutDataProtoAdapter
+from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
+    LearningTrajectoryBatch,
+    ReasoningRolloutConsumer,
+)
 from alphaapollo.learning.on_policy.rollout.utils import (
     filter_group_data,
     process_image,
@@ -39,10 +43,6 @@ from alphaapollo.learning.on_policy.rollout.utils import (
     torch_to_numpy,
 )
 from alphaapollo.learning.rollout_contract import RolloutBatch
-from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
-    LearningTrajectoryBatch,
-    ReasoningRolloutConsumer,
-)
 from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
 )
