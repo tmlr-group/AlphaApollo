@@ -16,7 +16,7 @@ from alphaapollo.common.environment.alfworld.prompts import (
     ALFWORLD_TEMPLATE,
     ALFWORLD_TEMPLATE_NO_HIS,
 )
-from alphaapollo.common.environment.config_utils import boolean, value_or_default
+from alphaapollo.common.environment.registry import boolean, value_or_default
 from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
     to_numpy,

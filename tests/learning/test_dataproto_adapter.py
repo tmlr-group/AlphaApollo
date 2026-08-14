@@ -6,12 +6,12 @@ import numpy as np
 import pytest
 
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.generation import InferenceCaptureInput, InferenceRecorder
 from alphaapollo.learning.adapters import (
     OUTPUT_TO_INPUT_TENSOR_FIELD,
     DataProtoAdapter,
     DataProtoRestoreError,
 )
+from tests.learning.capture_fixtures import inference_record
 
 
 class FakeDataProto:
@@ -40,13 +40,12 @@ def _record(tmp_path):
     raw_prompt_ids = np.empty(2, dtype=object)
     raw_prompt_ids[0] = [1, 2]
     raw_prompt_ids[1] = [3, 4, 5]
-    record = InferenceRecorder(store).capture(
-        InferenceCaptureInput(
-            model="m",
-            tensor_batch=_rollout_tensors(),
-            non_tensor_batch={"raw_prompt_ids": raw_prompt_ids},
-            meta_info={"eos_token_id": 2},
-        )
+    record = inference_record(
+        store,
+        tensor_batch=_rollout_tensors(),
+        non_tensor_batch={"raw_prompt_ids": raw_prompt_ids},
+        meta_info={"eos_token_id": 2},
+        model="m",
     )
     return store, record
 
@@ -60,21 +59,15 @@ def _adapter(store):
 
 
 def _aligned_record(tmp_path):
-    class Proto:
-        def __init__(self, batch):
-            self.batch = batch
-            self.non_tensor_batch = {}
-            self.meta_info = {}
-
     store = ArtifactStore(tmp_path)
-    recorder = InferenceRecorder(store)
-    _, stored = recorder.run_rollout_and_capture(
-        lambda _prompts: Proto(_rollout_tensors(batch_size=2)),
-        Proto({"input_ids": np.array([[1, 2]])}),
+    record = inference_record(
+        store,
+        tensor_batch=_rollout_tensors(batch_size=2),
+        input_batch_size=1,
+        output_to_input=np.array([0, 0], dtype=np.int64),
         model="m",
-        sample_mapping_factory=lambda _prompts, _outputs: [0, 0],
     )
-    return store, stored.record
+    return store, record
 
 
 def test_restore_round_trips_tensor_object_and_meta_fields(tmp_path) -> None:
@@ -213,7 +206,7 @@ def test_torch_restore_preserves_bfloat16_and_rejects_byte_order(tmp_path) -> No
         "attention_mask": torch.ones((1, 4), dtype=torch.int64),
         "position_ids": torch.arange(4, dtype=torch.int64).reshape(1, 4),
     }
-    record = InferenceRecorder(store).capture(InferenceCaptureInput(model="m", tensor_batch=fields))
+    record = inference_record(store, tensor_batch=fields, model="m")
     restored = DataProtoAdapter(store, dataproto_class=FakeDataProto).restore(record)["tensors"]
     for key, original in fields.items():
         assert restored[key].dtype == original.dtype

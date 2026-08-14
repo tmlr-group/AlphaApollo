@@ -4,12 +4,12 @@ import json
 
 import pytest
 
-from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
-from alphaapollo.common.execution.tools import (
+from alphaapollo.common.environment.default.projection import (
     format_tool_response,
     format_tool_response_payload,
     tool_response_payload,
 )
+from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
 
 
 def _decode_observation(observation: str) -> dict:

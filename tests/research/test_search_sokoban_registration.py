@@ -10,9 +10,9 @@ import numpy as np
 from omegaconf import OmegaConf
 
 from alphaapollo.common.environment.search import SearchSession, search_projection
-from alphaapollo.common.environment.search.envs import _exact_match
+from alphaapollo.common.environment.search.environment import _exact_match
 from alphaapollo.common.environment.sokoban import sokoban_projection
-from alphaapollo.common.environment.sokoban.envs import SokobanWorker
+from alphaapollo.common.environment.sokoban.environment import SokobanWorker
 from alphaapollo.learning.temporary_environment.managers.search import (
     TemporarySearchEnvironmentManager,
 )

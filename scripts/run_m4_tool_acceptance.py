@@ -21,7 +21,7 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -132,76 +132,6 @@ CASES = (
         expected_final="m4_entry.txt",
     ),
 )
-
-
-@dataclass(frozen=True, slots=True)
-class _DirectGenerationResponse:
-    """Direct-response projection used only for the pre-#189 Common backend."""
-
-    request_id: str
-    group_id: str
-    sample_id: int
-    content: str
-    reasoning_content: str | None = None
-    finish_reason: str | None = None
-    tool_calls: tuple[object, ...] = ()
-    usage: Mapping[str, Any] = field(default_factory=dict)
-    backend_metadata: Mapping[str, Any] = field(default_factory=dict)
-
-
-class _LegacyGenerationBatchAdapter:
-    """Keep this executable usable until #189 is the repository baseline.
-
-    The canonical Runtime sees only the one-request/one-response batch contract.
-    This script-local adapter can be deleted as soon as Common exposes
-    ``OpenAICompatibleGenerationBackend`` on the target branch.
-    """
-
-    def __init__(self, delegate: object) -> None:
-        self._delegate = delegate
-
-    def generate_batch(self, requests: Sequence[object]) -> list[_DirectGenerationResponse]:
-        from alphaapollo.common.generation.types import GenerationRequest, SamplingOptions
-
-        responses: list[_DirectGenerationResponse] = []
-        for request in requests:
-            sampling = request.sampling  # type: ignore[attr-defined]
-            legacy_request = GenerationRequest(
-                model=request.model,  # type: ignore[attr-defined]
-                messages=request.messages,  # type: ignore[attr-defined]
-                sampling=SamplingOptions(
-                    temperature=sampling.temperature,
-                    max_tokens=sampling.max_tokens,
-                    n=1,
-                ),
-                tools=getattr(request, "tools", ()),
-                tool_choice=getattr(request, "tool_choice", None),
-                provider_options=getattr(request, "provider_options", {}),
-            )
-            response = self._delegate.generate(legacy_request)  # type: ignore[attr-defined]
-            candidates = tuple(getattr(response, "candidates", ()))
-            if len(candidates) != 1:
-                raise RuntimeError(
-                    "legacy OpenAI-compatible backend must return exactly one candidate"
-                )
-            candidate = candidates[0]
-            responses.append(
-                _DirectGenerationResponse(
-                    request_id=request.request_id,  # type: ignore[attr-defined]
-                    group_id=request.group_id,  # type: ignore[attr-defined]
-                    sample_id=request.sample_id,  # type: ignore[attr-defined]
-                    content=candidate.content,
-                    reasoning_content=getattr(candidate, "reasoning_content", None),
-                    finish_reason=getattr(candidate, "finish_reason", None),
-                    tool_calls=tuple(getattr(candidate, "tool_calls", ()) or ()),
-                    usage=dict(getattr(response, "usage", {}) or {}),
-                    backend_metadata=dict(getattr(response, "backend_metadata", {}) or {}),
-                )
-            )
-        return responses
-
-    def close(self) -> None:
-        _close_generation_backend(self._delegate)
 
 
 class RecordingBackend:
@@ -349,16 +279,10 @@ def _build_store(jsonl_path: Path, artifact_root: Path) -> Any:
 
 
 def _new_openai_backend(*, base_url: str, api_key: str) -> object:
-    """Prefer #189's backend while retaining a temporary old-base executable path."""
+    """Build the canonical one-request/one-response Generation backend."""
 
-    try:
-        from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
-    except ImportError:
-        from alphaapollo.common.generation import OpenAICompatibleBackend
+    from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
 
-        return _LegacyGenerationBatchAdapter(
-            OpenAICompatibleBackend(base_url=base_url, api_key=api_key)
-        )
     return OpenAICompatibleGenerationBackend(base_url=base_url, api_key=api_key)
 
 

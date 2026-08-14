@@ -9,7 +9,6 @@ import json
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -41,74 +40,6 @@ from alphaapollo.workflows import WorkflowExecutor, WorkflowInput
 
 DEFAULT_BASE_URL = "http://127.0.0.1:18901/v1"
 DEFAULT_MODEL = "Qwen/Qwen3.5-27B"
-
-
-@dataclass(frozen=True, slots=True)
-class _DirectResponse:
-    """One-response projection used only on a pre-#189 checkout."""
-
-    request_id: str
-    content: str
-    group_id: str = ""
-    sample_id: int = 0
-    reasoning_content: str | None = None
-    finish_reason: str | None = None
-    tool_calls: tuple[object, ...] = ()
-    usage: Mapping[str, Any] = field(default_factory=dict)
-    backend_metadata: Mapping[str, Any] = field(default_factory=dict)
-
-
-class _LegacyGenerationBatchAdapter:
-    """Confine the old Common response nesting to the application boundary."""
-
-    def __init__(self, delegate: object) -> None:
-        self._delegate = delegate
-
-    def generate_batch(self, requests: Sequence[object]) -> list[_DirectResponse]:
-        from alphaapollo.common.generation.types import GenerationRequest, SamplingOptions
-
-        responses: list[_DirectResponse] = []
-        for request in requests:
-            sampling = request.sampling  # type: ignore[attr-defined]
-            old_request = GenerationRequest(
-                model=request.model,  # type: ignore[attr-defined]
-                messages=request.messages,  # type: ignore[attr-defined]
-                sampling=SamplingOptions(
-                    temperature=sampling.temperature,
-                    max_tokens=sampling.max_tokens,
-                    n=1,
-                ),
-                tools=getattr(request, "tools", ()),
-                tool_choice=getattr(request, "tool_choice", None),
-                provider_options={
-                    **dict(getattr(request, "provider_options", {})),
-                    "top_p": sampling.top_p,
-                },
-            )
-            old_response = self._delegate.generate(old_request)  # type: ignore[attr-defined]
-            candidates = tuple(getattr(old_response, "candidates", ()))
-            if len(candidates) != 1:
-                raise RuntimeError("legacy backend must return exactly one candidate")
-            candidate = candidates[0]
-            responses.append(
-                _DirectResponse(
-                    request_id=request.request_id,  # type: ignore[attr-defined]
-                    group_id=request.group_id,  # type: ignore[attr-defined]
-                    sample_id=request.sample_id,  # type: ignore[attr-defined]
-                    content=candidate.content,
-                    reasoning_content=getattr(candidate, "reasoning_content", None),
-                    finish_reason=getattr(candidate, "finish_reason", None),
-                    tool_calls=tuple(getattr(candidate, "tool_calls", ()) or ()),
-                    usage=dict(getattr(old_response, "usage", {}) or {}),
-                    backend_metadata=dict(getattr(old_response, "backend_metadata", {}) or {}),
-                )
-            )
-        return responses
-
-    def close(self) -> None:
-        close = getattr(self._delegate, "close", None)
-        if callable(close):
-            close()
 
 
 class RecordingBackend:
@@ -163,16 +94,10 @@ class RecordingBackend:
 
 
 def _new_backend(*, base_url: str, api_key: str) -> object:
-    """Use #189 directly when present; isolate the current-base adapter otherwise."""
+    """Build the canonical one-request/one-response Generation backend."""
 
-    try:
-        from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
-    except ImportError:
-        from alphaapollo.common.generation import OpenAICompatibleBackend
+    from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
 
-        return _LegacyGenerationBatchAdapter(
-            OpenAICompatibleBackend(base_url=base_url, api_key=api_key, timeout=900.0)
-        )
     return OpenAICompatibleGenerationBackend(
         base_url=base_url,
         api_key=api_key,

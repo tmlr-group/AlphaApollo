@@ -309,7 +309,7 @@ class _RecordingManager:
         return self.backend
 
 
-def test_default_sandbox_manager_prefers_canonical_common_backend(
+def test_default_sandbox_manager_uses_canonical_common_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class CanonicalManager:
@@ -321,8 +321,6 @@ def test_default_sandbox_manager_prefers_canonical_common_backend(
     docker.SandboxManager = CanonicalManager  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, backends.__name__, backends)
     monkeypatch.setitem(sys.modules, docker.__name__, docker)
-    monkeypatch.setattr(lean4_module.Path, "is_file", lambda _path: True)
-
     manager = lean4_module._default_sandbox_manager()
 
     assert isinstance(manager, CanonicalManager)

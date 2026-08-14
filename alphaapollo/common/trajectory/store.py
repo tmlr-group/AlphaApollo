@@ -11,8 +11,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.trajectory.protocol import TrajectoryQuery
+from alphaapollo.common.execution.workspace import ArtifactStore
+from alphaapollo.common.trajectory.episode import TrajectoryQuery
 from alphaapollo.schema import (
     TRAJECTORY_SCHEMA_VERSION,
     ArtifactRef,

@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import importlib
 import inspect
 import json
 import math
@@ -262,102 +261,6 @@ class _FakeBackend:
 
     def close(self) -> None:
         self._closed = True
-
-
-class _LegacyOpenAIBatchAdapter:
-    """Lift Common's legacy single-call, candidate response into #185's batch seam.
-
-    This adapter is intentionally local to the composition root.  It can be
-    removed once Common's OpenAI backend implements the canonical one-request to
-    one-response ``generate_batch`` contract directly.
-    """
-
-    def __init__(self, backend: object) -> None:
-        self._backend = backend
-        self._closed = False
-
-    def generate_batch(self, requests: Sequence[object]) -> list[_FakeResponse]:
-        if self._closed:
-            raise RuntimeError("OpenAI-compatible backend is closed")
-        materialized = _validate_generation_requests(requests)
-        responses = [self._generate_one(request) for request in materialized]
-        _validate_generation_response_identity(
-            materialized,
-            responses,
-            backend="legacy OpenAI-compatible",
-        )
-        return responses
-
-    def _generate_one(self, request: object) -> _FakeResponse:
-        # Current Common still exposes the pre-#185 request shape (no identity,
-        # nested candidates).  Adapt it here only; Runtime and Workflow never see
-        # that legacy contract.
-        from alphaapollo.common.generation.types import (
-            GenerationRequest as LegacyGenerationRequest,
-        )
-        from alphaapollo.common.generation.types import SamplingOptions as LegacySamplingOptions
-
-        sampling = getattr(request, "sampling", None)
-        provider_options = dict(getattr(request, "provider_options", {}))
-        provider_options.setdefault("top_p", getattr(sampling, "top_p", 1.0))
-        legacy_request = LegacyGenerationRequest(
-            model=request.model,  # type: ignore[attr-defined]
-            messages=request.messages,  # type: ignore[attr-defined]
-            sampling=LegacySamplingOptions(
-                temperature=sampling.temperature,
-                max_tokens=sampling.max_tokens,
-                n=1,
-            ),
-            tools=getattr(request, "tools", ()),
-            tool_choice=getattr(request, "tool_choice", None),
-            provider_options=provider_options,
-        )
-        response = self._backend.generate(legacy_request)  # type: ignore[attr-defined]
-        candidates = getattr(response, "candidates", None)
-        if isinstance(candidates, (str, bytes)) or not isinstance(candidates, Sequence):
-            raise RuntimeError("legacy OpenAI-compatible backend returned no candidate sequence")
-        if len(candidates) != 1:
-            raise RuntimeError(
-                "legacy OpenAI-compatible backend must return exactly one candidate per request"
-            )
-        candidate = candidates[0]
-        content = getattr(candidate, "content", None)
-        if not isinstance(content, str):
-            raise RuntimeError(
-                "legacy OpenAI-compatible backend candidate content must be a string"
-            )
-        tool_calls = getattr(candidate, "tool_calls", ()) or ()
-        if isinstance(tool_calls, (str, bytes)) or not isinstance(tool_calls, Sequence):
-            raise RuntimeError("legacy OpenAI-compatible backend tool_calls must be a sequence")
-        request_id, group_id, sample_id = _generation_identity(request)
-        usage = getattr(response, "usage", {}) or {}
-        metadata = getattr(response, "backend_metadata", {}) or {}
-        if not isinstance(usage, Mapping) or not isinstance(metadata, Mapping):
-            raise RuntimeError("legacy OpenAI-compatible backend returned malformed metadata")
-        reasoning = getattr(candidate, "reasoning_content", None)
-        return _FakeResponse(
-            request_id=request_id,
-            group_id=group_id,
-            sample_id=sample_id,
-            content=content,
-            finish_reason=getattr(candidate, "finish_reason", None),
-            reasoning_content=reasoning if isinstance(reasoning, str) else None,
-            tool_calls=tuple(tool_calls),
-            usage=dict(usage),
-            backend_metadata=dict(metadata),
-        )
-
-    def terminate(self, _reason: str = "workflow_shutdown") -> None:
-        return None
-
-    def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        client = getattr(self._backend, "_client", None)
-        close = getattr(client, "close", None)
-        if callable(close):
-            close()
 
 
 class _OwnedGenerationBackend:
@@ -1108,64 +1011,21 @@ def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> obj
             feedback=options.get("feedback", "fake verifier accepted"),
         )
     canonical_backend_type = _canonical_openai_backend_type()
-    if canonical_backend_type is not None:
-        return _OwnedGenerationBackend(
-            canonical_backend_type(
-                base_url=options["base_url"],
-                api_key=options.get("api_key", "EMPTY"),
-                max_retries=options.get("max_retries", 3),
-                timeout=float(options.get("timeout", 300.0)),
-                return_token_ids=options.get("return_token_ids", False),
-            )
-        )
-    if options.get("return_token_ids", False):
-        raise ConfigError(
-            "openai_compatible return_token_ids=true requires the canonical "
-            "OpenAICompatibleGenerationBackend from #189; the legacy backend cannot "
-            "return token-native generation data"
-        )
-    backend = _LegacyOpenAIBatchAdapter(
-        _legacy_openai_backend_type()(
+    return _OwnedGenerationBackend(
+        canonical_backend_type(
             base_url=options["base_url"],
             api_key=options.get("api_key", "EMPTY"),
             max_retries=options.get("max_retries", 3),
             timeout=float(options.get("timeout", 300.0)),
+            return_token_ids=options.get("return_token_ids", False),
         )
     )
-    return backend
 
 
-def _canonical_openai_backend_type() -> Any | None:
-    module_name = "alphaapollo.common.generation.backends.openai_compatible"
-    module_path = (
-        Path(__file__).resolve().parents[1]
-        / "common"
-        / "generation"
-        / "backends"
-        / "openai_compatible.py"
-    )
-    # Current Common eagerly imports platform-specific modules from its package
-    # initializer.  Check this fixed, repository-owned module path first so an
-    # absent #185 implementation reaches the legacy fallback without importing
-    # that initializer merely to discover that the subpackage is missing.
-    if not module_path.is_file():
-        return None
-    try:
-        module = importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        if exc.name not in {module_name, "alphaapollo.common.generation.backends"}:
-            raise
-        return None
-    backend_type = getattr(module, "OpenAICompatibleGenerationBackend", None)
-    if backend_type is None:
-        raise ImportError(f"{module_name} does not export OpenAICompatibleGenerationBackend")
-    return backend_type
+def _canonical_openai_backend_type() -> Any:
+    from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
 
-
-def _legacy_openai_backend_type() -> Any:
-    from alphaapollo.common.generation.api import OpenAICompatibleBackend
-
-    return OpenAICompatibleBackend
+    return OpenAICompatibleGenerationBackend
 
 
 def _environment_factory(resource: ResourceConfig) -> Any:

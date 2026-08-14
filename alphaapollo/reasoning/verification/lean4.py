@@ -15,7 +15,6 @@ import re
 import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Protocol
 
 from alphaapollo.reasoning._immutable import _freeze_json_mapping
@@ -214,20 +213,9 @@ class SandboxLean4Runner:
 
 
 def _default_sandbox_manager() -> object:
-    """Construct Common's sandbox manager across the pending #195 rename.
+    """Construct the canonical Common sandbox manager lazily."""
 
-    The repository-owned canonical module is preferred as soon as it exists.  The
-    legacy import is retained only while #192 can still be tested against its current
-    base; an import failure inside either selected module remains fail-loud.
-    """
-
-    canonical_module = (
-        Path(__file__).resolve().parents[2] / "common" / "execution" / "backends" / "docker.py"
-    )
-    if canonical_module.is_file():
-        from alphaapollo.common.execution.backends.docker import SandboxManager
-    else:
-        from alphaapollo.common.execution.sandbox.manager import SandboxManager
+    from alphaapollo.common.execution.backends.docker import SandboxManager
 
     return SandboxManager()
 

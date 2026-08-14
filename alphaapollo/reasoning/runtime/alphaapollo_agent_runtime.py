@@ -132,10 +132,8 @@ class _GenerationRequest:
 class _EnvironmentContext:
     """Structural stand-in for the current Common ``EnvironmentContext``.
 
-    Importing ``alphaapollo.common.environment.types`` currently executes the
-    Common Environment aggregate package and eagerly imports Unix-only sandbox
-    dependencies.  Keep this narrow mirror until #186 supplies a portable
-    EnvironmentBatch contract.
+    Keep this narrow mirror until Common supplies the Runtime-only ``sample_id``
+    and ``routing_key`` fields through a portable EnvironmentBatch contract.
     """
 
     session_id: str

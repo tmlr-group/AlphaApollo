@@ -12,7 +12,7 @@ import pathlib
 
 import pytest
 
-from alphaapollo.common.execution.workspace.exporter import (
+from alphaapollo.common.execution.workspace import (
     ExportResult,
     WorkspaceExporter,
     WorkspaceExportError,
@@ -178,7 +178,7 @@ def test_retention_none_keeps_everything(tmp_path):
 
 
 def test_runs_dir_env_override(tmp_path, monkeypatch):
-    from alphaapollo.common.execution.workspace.exporter import RUNS_DIR_ENV
+    from alphaapollo.common.execution.workspace import RUNS_DIR_ENV
 
     monkeypatch.setenv(RUNS_DIR_ENV, str(tmp_path / "from_env"))
     exporter = WorkspaceExporter()

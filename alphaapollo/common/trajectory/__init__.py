@@ -1,16 +1,60 @@
-"""Policy-free trajectory persistence and filtering."""
+"""Episode capture, read-back, and persistence."""
 
-from alphaapollo.common.trajectory.protocol import (
+from alphaapollo.common.trajectory.episode import (
+    EpisodeResult,
+    EpisodeTurn,
     TrajectoryQuery,
     TrajectoryReader,
     TrajectorySink,
 )
+from alphaapollo.common.trajectory.recorder import (
+    EnvironmentCapture,
+    EnvironmentCaptureKind,
+    EnvironmentCaptureRecord,
+    EnvironmentEventKind,
+    EnvironmentEventSink,
+    EnvironmentReplayStep,
+    EnvironmentTrajectoryError,
+    EnvironmentTrajectoryReader,
+    EnvironmentTrajectoryView,
+    EpisodeRecorder,
+    NullEnvironmentEventSink,
+    RecordedEnvironmentEvent,
+    RecordingEnvironmentEventSink,
+    SensitiveEnvironmentInputError,
+    TrajectoryCaptureReader,
+    TrajectoryCaptureStore,
+    TrajectoryEnvironmentEventSink,
+    ensure_safe_environment_input,
+    sanitize_capture_value,
+)
 from alphaapollo.common.trajectory.store import TrajectoryStore, TrajectoryStoreError
 
 __all__ = [
+    "EpisodeRecorder",
+    "EpisodeResult",
+    "EpisodeTurn",
+    "EnvironmentCapture",
+    "EnvironmentCaptureKind",
+    "EnvironmentCaptureRecord",
+    "EnvironmentEventKind",
+    "EnvironmentEventSink",
+    "EnvironmentReplayStep",
+    "EnvironmentTrajectoryError",
+    "EnvironmentTrajectoryReader",
+    "EnvironmentTrajectoryView",
+    "NullEnvironmentEventSink",
+    "RecordedEnvironmentEvent",
+    "RecordingEnvironmentEventSink",
+    "SensitiveEnvironmentInputError",
+    "TrajectoryCaptureReader",
+    "TrajectoryCaptureStore",
+    "TrajectoryEnvironmentEventSink",
     "TrajectoryQuery",
     "TrajectoryReader",
     "TrajectorySink",
     "TrajectoryStore",
     "TrajectoryStoreError",
+    "ensure_safe_environment_input",
+    "sanitize_capture_value",
 ]

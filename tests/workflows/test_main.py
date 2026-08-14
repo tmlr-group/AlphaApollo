@@ -357,38 +357,6 @@ def test_return_token_ids_must_be_bool_before_resource_creation(
     assert created is False
 
 
-def test_return_token_ids_rejects_legacy_backend_before_resource_creation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    raw = _run_mapping(tmp_path)
-    raw["runtimes"]["solver"]["options"]["backend"] = {  # type: ignore[index]
-        "type": "openai_compatible",
-        "options": {
-            "base_url": "http://localhost:8000/v1",
-            "return_token_ids": True,
-        },
-    }
-    config = parse_run_config(raw, base_dir=tmp_path)
-    created = False
-
-    def must_not_create(*_args: object, **_kwargs: object) -> object:
-        nonlocal created
-        created = True
-        raise AssertionError("legacy resources must not be created for token-native mode")
-
-    monkeypatch.setattr(workflow_main, "_canonical_openai_backend_type", lambda: None)
-    monkeypatch.setattr(workflow_main, "_legacy_openai_backend_type", must_not_create)
-    monkeypatch.setattr(workflow_main, "_environment_factory", must_not_create)
-
-    with pytest.raises(ConfigError, match="legacy backend cannot return token-native"):
-        workflow_main.run_workflow(
-            config,
-            inputs=(WorkflowInput("one", "public problem", {"source": "safe"}),),
-        )
-
-    assert created is False
-
-
 def test_main_applies_repeated_safe_overrides(tmp_path: Path) -> None:
     raw = _run_mapping(tmp_path)
     config_path = tmp_path / "run.json"
@@ -972,41 +940,6 @@ def test_build_backend_prefers_canonical_common_backend_and_closes_client(
 
     assert workflow_main._shutdown_resources((backend,)) is None
     assert constructed[0]._client.close_calls == 1  # type: ignore[attr-defined]
-    assert workflow_main._shutdown_resources((backend,)) is None
-    assert constructed[0]._client.close_calls == 1  # type: ignore[attr-defined]
-
-
-@pytest.mark.parametrize("return_token_ids", [None, False])
-def test_build_backend_falls_back_to_legacy_adapter(
-    monkeypatch: pytest.MonkeyPatch, return_token_ids: bool | None
-) -> None:
-    constructed: list[object] = []
-
-    class Client:
-        def __init__(self) -> None:
-            self.close_calls = 0
-
-        def close(self) -> None:
-            self.close_calls += 1
-
-    class LegacyBackend:
-        def __init__(self, **options: object) -> None:
-            self.options = options
-            self._client = Client()
-            constructed.append(self)
-
-    monkeypatch.setattr(workflow_main, "_canonical_openai_backend_type", lambda: None)
-    monkeypatch.setattr(workflow_main, "_legacy_openai_backend_type", lambda: LegacyBackend)
-
-    options: dict[str, object] = {"base_url": "http://legacy.invalid/v1"}
-    if return_token_ids is not None:
-        options["return_token_ids"] = return_token_ids
-    backend = workflow_main._build_backend(
-        {"type": "openai_compatible", "options": options}, verifier_formats={}
-    )
-
-    assert isinstance(backend, workflow_main._LegacyOpenAIBatchAdapter)
-    assert backend._backend is constructed[0]
     assert workflow_main._shutdown_resources((backend,)) is None
     assert constructed[0]._client.close_calls == 1  # type: ignore[attr-defined]
 
