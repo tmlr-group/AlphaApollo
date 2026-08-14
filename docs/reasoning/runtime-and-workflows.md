@@ -142,4 +142,5 @@ respective workstreams.
 
 The native `bash` and compatibility `<python_code>` examples are available as
 `run_aime26_tool.sh` and `run_aime26_cli.sh`. They use the same prepared AIME
-boundary and Workflow persistence path as the vanilla example.
+boundary, vanilla solver-and-verifier Workflow, prompts, and persistence path.
+Only their tool grants and tool-capable Environment settings differ.

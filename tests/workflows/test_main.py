@@ -244,6 +244,35 @@ def test_native_role_tool_resolves_to_runtime_schema(tmp_path: Path) -> None:
     assert [schema["function"]["name"] for schema in schemas] == ["bash"]
 
 
+def test_runtime_tool_grant_applies_only_to_roles_using_that_runtime(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"]["tools"] = ["bash"]  # type: ignore[index]
+    raw["runtimes"]["solver"]["options"]["sampling"]["tool_choice"] = "auto"  # type: ignore[index]
+    raw["environment"] = {"type": "default", "options": {"max_tool_calls": 2}}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    verifier_specs = workflow_main._validate_composition_config(config)
+    workflow = workflow_main._effective_workflow_config(config, verifier_specs)
+    schemas = workflow_main._runtime_tool_schemas(config, verifier_specs, "solver")
+
+    assert config.workflow.roles[0].tools == ()
+    assert workflow.roles[0].tools == ("bash",)
+    assert [schema["function"]["name"] for schema in schemas] == ["bash"]
+
+
+@pytest.mark.parametrize("tools", ["bash", ["bash", "bash"]])
+def test_runtime_tool_grant_rejects_invalid_shape(
+    tmp_path: Path,
+    tools: object,
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"]["tools"] = tools  # type: ignore[index]
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    with pytest.raises(ConfigError, match="options.tools"):
+        workflow_main._validate_composition_config(config)
+
+
 def test_native_role_tool_requires_tool_capable_environment(tmp_path: Path) -> None:
     raw = _run_mapping(tmp_path)
     raw["workflow"]["roles"][0]["tools"] = ["bash"]  # type: ignore[index]

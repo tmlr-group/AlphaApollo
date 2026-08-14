@@ -1,7 +1,6 @@
 version: 1
 
-# No-tool baseline. The referenced preset contains topology only; every
-# application resource is selected below.
+# AIME 2026 solver-and-verifier Workflow. Variants differ only in tool settings.
 workflow: ../../../alphaapollo/workflows/presets/vanilla_reasoning.yaml
 
 dataset:
@@ -10,8 +9,6 @@ dataset:
   split: test
   input_key: statement
   id_key: task_uid
-  # Only #191 PublicInput fields may cross into WorkflowInput. Provenance URLs
-  # and private ground truth live in the separate private artifact.
   metadata_keys: [constraints, domain, prompt]
 
 runtimes:
@@ -32,7 +29,7 @@ runtimes:
           extra_body:
             chat_template_kwargs:
               enable_thinking: true
-      max_turns: 1
+      max_turns: 4
 
   verifier_runtime:
     type: alphaapollo
@@ -60,15 +57,18 @@ verifiers:
       runtime: verifier_runtime
 
 environment:
-  type: text_only
-  options: {}
+  type: default
+  options:
+    max_steps: 4
+    max_tool_calls: 2
+    tool_timeout_s: 30
+    execution_mode: isolated
+    enable_python_code: false
 
 output:
   directory: ../../../runs/aime26_vanilla
   format: jsonl
 
-# Ground truth is loaded only after Workflow execution through the integrity-checked
-# data-preprocessing reader. The example launcher builds this deterministic artifact.
 evaluation:
   dataset_root: ../../../runs/prepared_data
   source_id: aime2026_30

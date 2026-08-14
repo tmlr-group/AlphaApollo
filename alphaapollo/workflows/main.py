@@ -28,7 +28,7 @@ import json
 import math
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -46,6 +46,7 @@ from alphaapollo.workflows.config import (
     ResourceConfig,
     RoleConfig,
     RunConfig,
+    WorkflowConfig,
     _thaw_json,
     parse_run_config,
     read_config_mapping,
@@ -513,7 +514,7 @@ def run_workflow(
     materialized_inputs = (
         load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
-    workflow = Workflow.from_config(config.workflow)
+    workflow = Workflow.from_config(_effective_workflow_config(config, verifier_specs))
     private_rows = None
     if config.evaluation is not None:
         private_rows = load_prepared_private_rows(
@@ -720,13 +721,14 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
         raise ConfigError(f"{where}.type must be 'alphaapollo', got {resource.type!r}")
     options = _closed_options(
         resource.options,
-        allowed={"backend", "model", "sampling", "max_turns"},
+        allowed={"backend", "model", "sampling", "max_turns", "tools"},
         required={"backend", "model"},
         where=f"{where}.options",
     )
     _non_empty_string(options["model"], f"{where}.options.model")
     max_turns = options.get("max_turns", 6)
     _positive_int(max_turns, f"{where}.options.max_turns")
+    _configured_runtime_tools(resource, where=where)
     sampling = _closed_options(
         options.get("sampling", {}),
         allowed={
@@ -1006,7 +1008,7 @@ def _runtime_tool_ids(
     """Return the ordered union of native tools granted through one Runtime."""
 
     roles = {role.id: role for role in config.workflow.roles}
-    selected: list[str] = []
+    selected = list(_configured_runtime_tools(config.runtimes[runtime_name]))
     for step in config.workflow.steps:
         role = roles[step.role]
         if step.kind == "agent":
@@ -1020,6 +1022,44 @@ def _runtime_tool_ids(
             if tool_id not in selected:
                 selected.append(tool_id)
     return tuple(selected)
+
+
+def _configured_runtime_tools(
+    resource: ResourceConfig,
+    *,
+    where: str = "runtime",
+) -> tuple[str, ...]:
+    tools = _thaw_json(resource.options).get("tools", ())
+    if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
+        raise ConfigError(f"{where}.options.tools must be a sequence of tool ids")
+    normalized: list[str] = []
+    for index, tool_id in enumerate(tools):
+        _non_empty_string(tool_id, f"{where}.options.tools[{index}]")
+        normalized.append(tool_id)
+    if len(set(normalized)) != len(normalized):
+        raise ConfigError(f"{where}.options.tools contains duplicate entries")
+    return tuple(normalized)
+
+
+def _effective_workflow_config(
+    config: RunConfig,
+    verifier_specs: Mapping[str, _AgentVerifierSpec | None],
+) -> WorkflowConfig:
+    """Apply runtime tool grants to only the roles executed by that runtime."""
+
+    role_kinds = {step.role: step.kind for step in config.workflow.steps}
+    roles: list[RoleConfig] = []
+    for role in config.workflow.roles:
+        if role_kinds[role.id] == "agent":
+            runtime_name = role.target
+        else:
+            spec = verifier_specs[role.target]
+            runtime_name = None if spec is None else spec.runtime_key
+        configured = (
+            () if runtime_name is None else _configured_runtime_tools(config.runtimes[runtime_name])
+        )
+        roles.append(replace(role, tools=tuple(dict.fromkeys((*role.tools, *configured)))))
+    return replace(config.workflow, roles=tuple(roles))
 
 
 def _runtime_tool_schemas(
@@ -1057,7 +1097,7 @@ def _validate_tool_composition(
         name: _runtime_tool_schemas(config, verifier_specs, name) for name in runtime_names
     }
     if config.environment.type == "text_only" and any(schemas_by_runtime.values()):
-        raise ConfigError("workflow role tools require environment.type='default'")
+        raise ConfigError("native tools require environment.type='default'")
     for name in runtime_names:
         sampling = dict(_thaw_json(config.runtimes[name].options).get("sampling", {}))
         if sampling.get("tool_choice") is not None and not schemas_by_runtime[name]:

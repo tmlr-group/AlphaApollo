@@ -17,7 +17,8 @@ python -m alphaapollo.workflows.main \
   --config examples/workflows/configs/aime26_vanilla.yaml
 ```
 
-Two real-endpoint examples exercise the canonical tool-capable Environment:
+Two real-endpoint variants exercise the canonical tool-capable Environment
+while retaining the same vanilla solver-and-verifier topology and prompts:
 
 ```bash
 # Native OpenAI-compatible bash function call.
@@ -32,9 +33,9 @@ bash examples/workflows/run_aime26_cli.sh \
 ```
 
 The native-tool endpoint must expose OpenAI-compatible tool calls and use the
-model's matching tool-call parser. Both examples execute commands in the
-isolated Common execution backend and retain the tool exchange in the Workflow
-trajectory.
+model's matching tool-call parser. The native variant grants `bash` through the
+solver Runtime options; the compatibility variant enables `<python_code>` in
+the Environment. Both retain tool exchanges in the Workflow trajectory.
 
 The preset in `presets/vanilla_reasoning.yaml` contains no dataset, backend,
 Environment, or persistence settings. The example run recipe supplies those

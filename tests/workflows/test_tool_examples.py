@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import importlib
 from pathlib import Path
 
@@ -35,11 +36,16 @@ def test_native_tool_example_resolves_bash_schema_and_task_grant() -> None:
 
     verifier_specs = workflow_main._validate_composition_config(config)
     schemas = workflow_main._runtime_tool_schemas(config, verifier_specs, "solver")
+    workflow = workflow_main._effective_workflow_config(config, verifier_specs)
+    solver_roles = [role for role in workflow.roles if role.target == "solver"]
+    verifier_roles = [role for role in workflow.roles if role.target == "verifier"]
     environment = workflow_main._environment_factory(config.environment)(
-        AgentTask("tool", "system", "problem", tools=("bash",))
+        AgentTask("tool", "system", "problem", tools=solver_roles[0].tools)
     )
 
     assert [schema["function"]["name"] for schema in schemas] == ["bash"]
+    assert solver_roles and all(role.tools == ("bash",) for role in solver_roles)
+    assert verifier_roles and all(role.tools == () for role in verifier_roles)
     assert environment._environment._tool_bridge._allowed_tool_ids == frozenset({"bash"})
     environment.close()
 
@@ -56,6 +62,39 @@ def test_cli_example_enables_only_python_code_compatibility() -> None:
     assert schemas == ()
     assert environment._environment._tool_bridge._allowed_tool_ids == frozenset({"python"})
     environment.close()
+
+
+def test_aime26_variants_share_the_same_workflow_topology_and_prompts() -> None:
+    configs = [_example(f"aime26_{name}.yaml") for name in ("vanilla", "tool", "cli")]
+    baseline = configs[0].workflow
+
+    for config in configs[1:]:
+        assert config.workflow == baseline
+
+
+def test_aime26_run_configs_differ_only_in_tool_settings_and_output_path() -> None:
+    raw_by_name = {
+        name: read_config_mapping(
+            _ROOT / "examples" / "workflows" / "configs" / f"aime26_{name}.yaml"
+        )
+        for name in ("vanilla", "tool", "cli")
+    }
+
+    assert raw_by_name["vanilla"]["environment"]["options"]["enable_python_code"] is False
+    assert raw_by_name["tool"]["runtimes"]["solver"]["options"]["tools"] == ["bash"]
+    assert raw_by_name["tool"]["runtimes"]["solver"]["options"]["sampling"]["tool_choice"] == "auto"
+    assert raw_by_name["cli"]["environment"]["options"]["enable_python_code"] is True
+
+    normalized = []
+    for raw in raw_by_name.values():
+        value = copy.deepcopy(raw)
+        value["output"]["directory"] = "<variant-output>"
+        value["runtimes"]["solver"]["options"].pop("tools", None)
+        value["runtimes"]["solver"]["options"]["sampling"].pop("tool_choice", None)
+        value["environment"]["options"]["enable_python_code"] = False
+        normalized.append(value)
+
+    assert normalized[1:] == normalized[:-1]
 
 
 def test_tool_launchers_use_the_canonical_workflow_entrypoint() -> None:
