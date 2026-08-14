@@ -22,8 +22,8 @@ absolute path actually used.
 
 ## T1 gene perturbation — STATE ST-HVG-Replogle (K562)
 
-Already present on this machine at `/data0/models/STATE/ST-HVG-Replogle`, put there
-by an earlier pilot on 2026-07-24. **Verified 2026-08-14**: the checkpoint's SHA-256
+Already on this machine, left by an earlier pilot on 2026-07-24; point
+`$STATE_MODEL_DIR` at it. **Verified 2026-08-14**: the checkpoint's SHA-256
 matches the value pinned in `docs/apollo-bio/design.md` §5.4 character for character.
 
 | item | value |
@@ -36,7 +36,7 @@ matches the value pinned in `docs/apollo-bio/design.md` §5.4 character for char
 | total pulled | ~2.5 GB |
 
 ```bash
-export STATE_MODEL_DIR=/data0/models/STATE/ST-HVG-Replogle
+export STATE_MODEL_DIR=/path/to/ST-HVG-Replogle    # wherever you keep it
 hf download arcinstitute/ST-HVG-Replogle \
   --include "MODEL_LICENSE.md" \
   --include "MODEL_ACCEPTABLE_USE_POLICY.md" \
@@ -61,7 +61,7 @@ Then cut the subset the loop reads:
 
 ```bash
 python scripts/prepare_bio_data.py \
-  --release /data0/models/STATE/ST-HVG-Replogle/fewshot/k562 \
+  --release $STATE_MODEL_DIR/fewshot/k562 \
   --out examples/bio/data
 ```
 
@@ -112,6 +112,13 @@ hf download arcinstitute/ST-HVG-Tahoe \
   --local-dir examples/bio/models/state_tahoe
 ```
 
+The two directories the T2 commands below refer to:
+
+```bash
+export TAHOE_MODEL_DIR=examples/bio/models/state_tahoe/fewshot/state_generalization_X_hvg
+export TAHOE_EVAL_DIR=/path/to/st_hvg_tahoe_small/fewshot/state_generalization_X_hvg/eval_best.ckpt
+```
+
 | file | bytes | SHA-256 |
 | --- | --- | --- |
 | `fewshot/.../checkpoints/best.ckpt` | 1,071,782,247 | `18df1558024f2a38...` |
@@ -153,14 +160,14 @@ label against the literal above before the first run.
 >
 > Fetching any of the above therefore needs either the proxy, an internal mirror, or
 > a copy staged by hand. The gene task is unaffected: its weights are already on
-> disk at `/data0/models/STATE`.
+> disk, under `$STATE_MODEL_DIR`.
 
 #### Routes that do work (found 2026-08-14, later the same day)
 
 Only the Hugging Face domain is blocked, and Arc has moved the data off it.
 
-**Zero download.** `/data2/xuan/tmp/st_hvg_tahoe_small` (2.4 GB, left by a pilot on
-2026-07-26) is not weights — it is Arc's *released eval output* for this checkpoint:
+**Zero download.** A 2.4 GB directory left by a pilot on 2026-07-26 (`$TAHOE_EVAL_DIR`
+below) is not weights — it is Arc's *released eval output* for this checkpoint:
 
 ```text
 fewshot/state_generalization_X_hvg/eval_best.ckpt/
@@ -175,9 +182,9 @@ Recomputing Arc's own `pearson_delta` with our `score()` gives 0.9523 against th
 
 ```bash
 python scripts/prepare_tahoe_released.py \
-  --release /data2/xuan/tmp/st_hvg_tahoe_small/fewshot/state_generalization_X_hvg/eval_best.ckpt \
+  --release $TAHOE_EVAL_DIR \
   --cell-line C32 \
-  --model-dir /data2/xuan/tahoe_dl/model/fewshot/state_generalization_X_hvg \
+  --model-dir $TAHOE_MODEL_DIR \
   --out examples/bio/data          # 736 x 2,000; all 735 conditions in the pert map
 ```
 
@@ -220,9 +227,9 @@ files T1 uses from the Replogle release. HDF5 is randomly addressable, so the ro
 are chosen from `obs` first and only those are read, over HTTP ranges:
 
 ```bash
-python scripts/prepare_state_eval.py \
-  --model-dir /data2/xuan/tahoe_dl/model/fewshot/state_generalization_X_hvg \
-  --cell-line C32 --out examples/bio/data      # 1,500 x 2,000, 24 conditions + control
+python scripts/prepare_state_eval.py --task molecular --group C32 \
+  --model-dir $TAHOE_MODEL_DIR \
+  --out examples/bio/data                      # 1,500 x 2,000, 24 conditions + control
 ```
 
 Cells of one condition sit in contiguous runs of 256 — the model's `cell_set_len` —
@@ -244,7 +251,7 @@ export PATH="$HOME/.local/bin:$PATH"
 CUDA_VISIBLE_DEVICES=0 WANDB_MODE=disabled python scripts/run_bio_loop.py \
   --task molecular \
   --adata examples/bio/data/tahoe_C32_real_mini.h5ad \
-  --model-dir /data2/xuan/tahoe_dl/model/fewshot/state_generalization_X_hvg \
+  --model-dir $TAHOE_MODEL_DIR \
   --vc real --rounds 3
 ```
 
@@ -287,7 +294,7 @@ Read off the checkpoint's own `config.yaml`, not guessed: `pert_col: cytokine`,
 that one — so `--group` has exactly one legal value per split.
 
 ```bash
-D=/data2/xuan/parse_dl/model/split_0
+D=/path/to/ST-HVG-Parse/fewshot/split_0
 B=https://huggingface.co/arcinstitute/ST-HVG-Parse/resolve/main/fewshot/split_0
 mkdir -p $D/checkpoints
 for f in var_dims.pkl pert_onehot_map.pt cell_type_onehot_map.pkl config.yaml; do
@@ -411,7 +418,7 @@ export PATH="$HOME/.local/bin:$PATH"
 CUDA_VISIBLE_DEVICES=7 WANDB_MODE=disabled python scripts/run_bio_loop.py \
   --task gene \
   --adata examples/bio/data/k562_real_mini.h5ad \
-  --model-dir /data0/models/STATE/ST-HVG-Replogle/fewshot/k562 \
+  --model-dir $STATE_MODEL_DIR/fewshot/k562 \
   --vc real --rounds 3
 ```
 
@@ -436,12 +443,12 @@ rather than the 24-perturbation mini subset:
 
 ```bash
 python scripts/prepare_bio_data.py \
-  --release /data0/models/STATE/ST-HVG-Replogle/fewshot/k562 \
+  --release $STATE_MODEL_DIR/fewshot/k562 \
   --out /tmp/open_data --perturbations 968 --cells 24     # 23,256 x 2,000
 
 python scripts/run_bio_loop.py --task gene \
   --adata /tmp/open_data/k562_real_mini.h5ad \
-  --model-dir /data0/models/STATE/ST-HVG-Replogle/fewshot/k562 \
+  --model-dir $STATE_MODEL_DIR/fewshot/k562 \
   --vc released --proposer claude --mode open --rounds 6
 ```
 

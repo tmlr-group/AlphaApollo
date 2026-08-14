@@ -155,7 +155,7 @@ TCP   :443                                 Connection timed out
 
 上面那段结论只成立了几个小时。**封锁的是 Hugging Face 这一个域，不是出网本身**，而 Arc 已经把数据搬走了：
 
-**路线 A — 零下载，今天就能跑。** 本机 `/data2/xuan/tmp/st_hvg_tahoe_small`（2.4 GB，7/26 某次 pilot 留下）不是模型权重，是 **Arc 自己发布的 eval 输出**。核实过：`C32_pred_de.csv` / `C32_real_de.csv` 各 1,470,000 行 = 735 个 drug×dose 条件 × 2000 基因，带 `target_mean` 与 `reference_mean`——正好是 `score()` 需要的三个向量；control 字面值就是 `[('DMSO_TF', 0.0, 'uM')]`，与 `PRESETS` 一致。**用我们自己的 `score()` 复算 Arc 的 `pearson_delta`：0.9523 vs 0.9534。** 所以 §2.3 ② 说的「`--vc released` 在 T2 上不成立」只对 `adata_pred/adata_real` 那条路成立，走 released 的 `*_de.csv` 是成立的。
+**路线 A — 零下载，今天就能跑。** 本机上一份 2.4 GB 的目录（7/26 某次 pilot 留下）不是模型权重，是 **Arc 自己发布的 eval 输出**。核实过：`C32_pred_de.csv` / `C32_real_de.csv` 各 1,470,000 行 = 735 个 drug×dose 条件 × 2000 基因，带 `target_mean` 与 `reference_mean`——正好是 `score()` 需要的三个向量；control 字面值就是 `[('DMSO_TF', 0.0, 'uM')]`，与 `PRESETS` 一致。**用我们自己的 `score()` 复算 Arc 的 `pearson_delta`：0.9523 vs 0.9534。** 所以 §2.3 ② 说的「`--vc released` 在 T2 上不成立」只对 `adata_pred/adata_real` 那条路成立，走 released 的 `*_de.csv` 是成立的。
 
 **路线 B — 直连下载。** Arc 已迁到 **Google Cloud 公开桶** `gs://arc-institute-virtual-cell-atlas`（前缀 `tahoe100M/2025-02-25/`），`storage.googleapis.com` 本机直连可达。14 个 plate 全在，最小的 plate3 是 **13.2 GB**（比上表记的 16.2 GB 还小）。checkpoint 则在 **ModelScope** 的 `arcinstitute/ST-HVG-Tahoe`，字节数 `1,071,782,247`，与 HF 记录**完全一致**，已下载完成。
 
@@ -629,7 +629,7 @@ S1/S2 的探针都是**我在外面手动驱动** `probe_bio_agent.py` 的 `star
 | --- | --- | --- |
 | **S0** ✅ | `task.py` + `score.py` + `vc.py` + `loop.py` + 批量 CLI + 33 项测试 | 已达成：两个 `--task` 都用 `--vc fake` 跑通；非法提议被拒且回灌；候选耗尽后是重复拒绝而不是崩 |
 | **S1** ✅ | `probe_bio_agent.py` 分步 CLI；sonnet subagent 跑了 8+8 轮常规、6 轮对抗、8 轮盲测 | 已达成，挖出 2 个真 bug 和 4 处 prompt 缺陷，全部已修并钉成测试——见 §5.1 |
-| **S2a** ✅ | T1 真数据 | 已达成，且**零下载**：`/data0/models/STATE/ST-HVG-Replogle/` 本机已有全套（2.5 GB，7/24 某次 pilot 留下）。checkpoint SHA-256 与 `design.md` §5.4 钉的值逐字符相符；`pert_col` 确为 `gene`、control 确为 `non-targeting`（读出来的，不是猜的）；`prepare_bio_data.py` 五道检查全过，切出 1500×2000 / 24 扰动的 mini subset。见 §5.2 |
+| **S2a** ✅ | T1 真数据 | 已达成，且**零下载**：ST-HVG-Replogle 本机已有全套（2.5 GB，7/24 某次 pilot 留下）。checkpoint SHA-256 与 `design.md` §5.4 钉的值逐字符相符；`pert_col` 确为 `gene`、control 确为 `non-targeting`（读出来的，不是猜的）；`prepare_bio_data.py` 五道检查全过，切出 1500×2000 / 24 扰动的 mini subset。见 §5.2 |
 | **S2b** ✅ | T2 真数据 | 已达成，走的不是计划里那条路：`prepare_tahoe_released.py`（CSV→h5ad，735 个 C32 条件）跑通 `--vc released`；`prepare_state_eval.py` 用 HTTP range 从 69 GB 的 released eval AnnData 里只取 1,500 个细胞（24 MB），跑通 `--vc real`。plate3 已下完并 md5 校验通过，但**它进不了模型**——2,000 维 HVG 的身份没有公开，见 §2.4c |
 | **S3** ✅ | `state_predict` 接真 `state tx infer`（三个任务） | 已达成（gene 任务）：`--vc real --rounds 3` 跑通，每轮一次独立 CLI 调用、约 9 秒、exit 0、各自产物；自跑推理复现 Arc 发布的预测（pearson 差 0.002–0.02）。装 arc-state 必须锁 `torch==2.7.1` 与 `transformers==4.57.6`，见 `examples/bio/README.md`。**molecular 任务同样已达成**（见 §2.4c）：三轮 exit 0、约 10 秒一轮，与 Arc 发布的预测在同一批细胞上对照相符。**cytokine 任务跑通但复现更松**（Δpearson 到 0.154），差距未追查，见 §2.7 |
 | **S4** ✅ | LLM 真正开着闭环跑：`--proposer claude` 一条命令跑完一次 run 并留下 `summary.json`；`--mode open` 把选择题换成发现任务 | 已达成。按秩和统计：**T2 明显优于运气**（317 对随机期望 2208，p≈5e-6），T1 与运气无异（§2.6），**T3 取决于有没有告诉它细胞类型**（94 对 251，p=0.011 对 0.93，见 §2.7） |
