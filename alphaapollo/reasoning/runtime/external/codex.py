@@ -36,13 +36,13 @@ operator's ``~/.codex/config.toml``.
 from __future__ import annotations
 
 import json
-import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -74,40 +74,30 @@ class CodexSession:
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
     ) -> None:
-        if not isinstance(cli, str) or not cli.strip():
-            raise ValueError("cli must be a non-empty string")
         if model is not None and (not isinstance(model, str) or not model.strip()):
             raise ValueError("model must be a non-empty string when provided")
-        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
-            raise ValueError("timeout_s must be a positive number")
         if sandbox not in _SANDBOX_MODES:
             raise ValueError(f"sandbox must be one of {list(_SANDBOX_MODES)}, got {sandbox!r}")
-        for name, value in (("config_overrides", config_overrides), ("extra_args", extra_args)):
-            if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
-                raise TypeError(f"{name} must be a sequence of arguments")
+        if isinstance(config_overrides, (str, bytes)) or not isinstance(config_overrides, Sequence):
+            raise TypeError("config_overrides must be a sequence of arguments")
         for override in config_overrides:
             if not isinstance(override, str) or "=" not in override:
                 raise ValueError("config_overrides entries must look like 'key=value'")
         if not isinstance(ignore_user_config, bool):
             raise TypeError("ignore_user_config must be a bool")
-        if env is not None and not isinstance(env, Mapping):
-            raise TypeError("env must be a mapping")
-
-        self._cli = cli
+        self._settings = CliSettings(
+            cli=cli, timeout_s=timeout_s, env=env, extra_args=extra_args, runner=runner
+        )
         self._model = model
-        self._timeout_s = float(timeout_s)
         self._sandbox = sandbox
         self._config_overrides = tuple(config_overrides)
         self._ignore_user_config = ignore_user_config
-        self._extra_args = tuple(str(argument) for argument in extra_args)
-        self._env = dict(env) if env is not None else None
-        self._runner = runner
         self._closed = False
 
     def argv(self) -> list[str]:
         """Build the exact command line, exposed so tests can assert isolation."""
 
-        argv = [self._cli, "exec", "-", "--json", "--skip-git-repo-check", "--ephemeral"]
+        argv = [self._settings.cli, "exec", "-", "--json", "--skip-git-repo-check", "--ephemeral"]
         if self._ignore_user_config:
             argv.extend(("--ignore-user-config", "--ignore-rules"))
         argv.extend(("-s", self._sandbox))
@@ -115,7 +105,7 @@ class CodexSession:
             argv.extend(("-m", self._model))
         for override in self._config_overrides:
             argv.extend(("-c", override))
-        argv.extend(self._extra_args)
+        argv.extend(self._settings.extra_args)
         return argv
 
     def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
@@ -123,66 +113,18 @@ class CodexSession:
             raise RuntimeError("CodexSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
-        runner = self._runner if self._runner is not None else subprocess.run
+        # Codex has no --system-prompt, so the role's system text is prepended.
         prompt = f"{task.system}\n\n{task.prompt}" if task.system else task.prompt
-        try:
-            completed = runner(
-                self.argv(),
-                input=prompt,
-                capture_output=True,
-                text=True,
-                timeout=self._timeout_s,
-                cwd=str(workspace),
-                env=self._env,
-            )
-        except subprocess.TimeoutExpired as expired:
-            return _with_metadata(
-                parse_exec_json(_decoded(expired.stdout)),
-                termination_reason="timeout",
-                extra={"timeout_s": self._timeout_s, "partial_stream": True},
-                system_inlined=bool(task.system),
-            )
-
-        stdout = getattr(completed, "stdout", "") or ""
-        stderr = getattr(completed, "stderr", "") or ""
-        returncode = int(getattr(completed, "returncode", 0) or 0)
-        outcome = parse_exec_json(stdout)
-        if returncode == 0:
-            return _with_metadata(outcome, system_inlined=bool(task.system))
-        return _with_metadata(
-            outcome,
-            termination_reason="external_error",
-            extra={"returncode": returncode, "stderr": stderr[-2000:]},
-            system_inlined=bool(task.system),
+        run = run_cli(self.argv(), prompt=prompt, workspace=workspace, settings=self._settings)
+        return finalize_outcome(
+            parse_exec_json(run.stdout),
+            run,
+            timeout_s=self._settings.timeout_s,
+            extra={"system_prompt_inlined": bool(task.system)},
         )
 
     def close(self) -> None:
         self._closed = True
-
-
-def _decoded(value: Any) -> str:
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value or ""
-
-
-def _with_metadata(
-    outcome: ExternalRunOutcome,
-    *,
-    termination_reason: str | None = None,
-    extra: Mapping[str, Any] | None = None,
-    system_inlined: bool,
-) -> ExternalRunOutcome:
-    metadata = dict(outcome.provider_metadata)
-    metadata["system_prompt_inlined"] = system_inlined
-    metadata.update(extra or {})
-    return ExternalRunOutcome(
-        final_text=outcome.final_text,
-        events=outcome.events,
-        termination_reason=termination_reason or outcome.termination_reason,
-        usage=outcome.usage,
-        provider_metadata=metadata,
-    )
 
 
 def parse_exec_json(stdout: str) -> ExternalRunOutcome:

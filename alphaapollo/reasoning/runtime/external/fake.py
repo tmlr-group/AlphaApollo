@@ -48,7 +48,6 @@ class FakeExternalSession:
         tool_id: str | None = None,
         tool_arguments: Any = None,
         tool_result: str = "",
-        tool_failed: bool = False,
         termination_reason: str = "final",
         usage: Mapping[str, Any] | None = None,
         echo_prompt: bool = False,
@@ -71,7 +70,6 @@ class FakeExternalSession:
         self._tool_id = tool_id
         self._tool_arguments = tool_arguments if tool_arguments is not None else {}
         self._tool_result = tool_result
-        self._tool_failed = bool(tool_failed)
         self._termination_reason = termination_reason
         self._usage = dict(usage or {})
         self._echo_prompt = bool(echo_prompt)
@@ -108,7 +106,6 @@ class FakeExternalSession:
                     content=self._tool_result,
                     call_id=call_id,
                     tool_id=self._tool_id,
-                    failed=self._tool_failed,
                 )
             )
         answer = f"{self._answer}\n{task.prompt}" if self._echo_prompt else self._answer

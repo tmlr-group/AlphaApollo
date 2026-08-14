@@ -35,13 +35,13 @@ rather than an empty successful answer.
 from __future__ import annotations
 
 import json
-import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -71,40 +71,30 @@ class PiSession:
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
     ) -> None:
-        if not isinstance(cli, str) or not cli.strip():
-            raise ValueError("cli must be a non-empty string")
         for name, value in (("model", model), ("provider", provider), ("thinking", thinking)):
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError(f"{name} must be a non-empty string when provided")
-        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
-            raise ValueError("timeout_s must be a positive number")
         if tool_mode not in _TOOL_MODES:
             raise ValueError(f"tool_mode must be one of {list(_TOOL_MODES)}, got {tool_mode!r}")
-        for name, value in (("tools", tools), ("extra_args", extra_args)):
-            if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
-                raise TypeError(f"{name} must be a sequence of names")
+        if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
+            raise TypeError("tools must be a sequence of names")
         tool_names = tuple(str(tool) for tool in tools)
         if tool_mode == "allowlist" and not tool_names:
             raise ValueError("tool_mode 'allowlist' requires at least one tool name")
-        if env is not None and not isinstance(env, Mapping):
-            raise TypeError("env must be a mapping")
-
-        self._cli = cli
+        self._settings = CliSettings(
+            cli=cli, timeout_s=timeout_s, env=env, extra_args=extra_args, runner=runner
+        )
         self._model = model
         self._provider = provider
         self._thinking = thinking
-        self._timeout_s = float(timeout_s)
         self._tool_mode = tool_mode
         self._tools = tool_names
-        self._extra_args = tuple(str(argument) for argument in extra_args)
-        self._env = dict(env) if env is not None else None
-        self._runner = runner
         self._closed = False
 
     def argv(self, task: AgentTask) -> list[str]:
         """Build the exact command line, exposed so tests can assert isolation."""
 
-        argv = [self._cli, "-p", "--mode", "json", "--no-session", "--no-approve"]
+        argv = [self._settings.cli, "-p", "--mode", "json", "--no-session", "--no-approve"]
         if task.system:
             argv.extend(("--system-prompt", task.system))
         if self._provider is not None:
@@ -119,7 +109,7 @@ class PiSession:
             argv.append("--no-builtin-tools")
         elif self._tool_mode == "allowlist":
             argv.extend(("--tools", ",".join(self._tools)))
-        argv.extend(self._extra_args)
+        argv.extend(self._settings.extra_args)
         return argv
 
     def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
@@ -127,58 +117,15 @@ class PiSession:
             raise RuntimeError("PiSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
-        runner = self._runner if self._runner is not None else subprocess.run
-        try:
-            completed = runner(
-                self.argv(task),
-                input=task.prompt,
-                capture_output=True,
-                text=True,
-                timeout=self._timeout_s,
-                cwd=str(workspace),
-                env=self._env,
-            )
-        except subprocess.TimeoutExpired as expired:
-            partial = expired.stdout
-            if isinstance(partial, bytes):
-                partial = partial.decode("utf-8", errors="replace")
-            return _replace(
-                parse_mode_json(partial or ""),
-                termination_reason="timeout",
-                extra={"timeout_s": self._timeout_s, "partial_stream": True},
-            )
-
-        stdout = getattr(completed, "stdout", "") or ""
-        stderr = getattr(completed, "stderr", "") or ""
-        returncode = int(getattr(completed, "returncode", 0) or 0)
-        outcome = parse_mode_json(stdout)
-        if returncode == 0:
-            return outcome
-        return _replace(
-            outcome,
-            termination_reason="external_error",
-            extra={"returncode": returncode, "stderr": stderr[-2000:]},
+        run = run_cli(
+            self.argv(task), prompt=task.prompt, workspace=workspace, settings=self._settings
+        )
+        return finalize_outcome(
+            parse_mode_json(run.stdout), run, timeout_s=self._settings.timeout_s
         )
 
     def close(self) -> None:
         self._closed = True
-
-
-def _replace(
-    outcome: ExternalRunOutcome,
-    *,
-    termination_reason: str,
-    extra: Mapping[str, Any],
-) -> ExternalRunOutcome:
-    metadata = dict(outcome.provider_metadata)
-    metadata.update(extra)
-    return ExternalRunOutcome(
-        final_text=outcome.final_text,
-        events=outcome.events,
-        termination_reason=termination_reason,
-        usage=outcome.usage,
-        provider_metadata=metadata,
-    )
 
 
 def parse_mode_json(stdout: str) -> ExternalRunOutcome:
