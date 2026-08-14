@@ -1,67 +1,51 @@
 """Typed tool contracts, registry, and built-in implementations."""
 
-from alphaapollo.common.execution.tools.base import (
-    INTERNAL_PYTHON_TOOL_ID,
-    PI_SOURCE,
-    PI_SOURCE_COMMIT,
-    PUBLIC_TOOL_IDS,
-    ExecutionContext,
-    ToolError,
-    ToolExecutor,
-    ToolRequest,
-    ToolResponse,
-    ToolSpec,
-    export_openai_tools,
-    get_tool_spec,
-    list_tool_specs,
-)
-from alphaapollo.common.execution.tools.builtins.files import (
-    EditTool,
-    FindTool,
-    GrepTool,
-    LsTool,
-    ReadTool,
-    WorkspaceTool,
-    WriteTool,
-    build_workspace_command,
-)
-from alphaapollo.common.execution.tools.builtins.shell import (
-    BashTool,
-    PythonCompatibilityTool,
-    PythonTool,
-    build_python_command,
-    wrap_v2_python_code,
-)
-from alphaapollo.common.execution.tools.gateway import ExecutionPolicy
-from alphaapollo.common.execution.tools.registry import ToolCatalog
+from __future__ import annotations
 
-__all__ = [
-    "INTERNAL_PYTHON_TOOL_ID",
-    "PI_SOURCE",
-    "PI_SOURCE_COMMIT",
-    "PUBLIC_TOOL_IDS",
-    "BashTool",
-    "EditTool",
-    "ExecutionContext",
-    "ExecutionPolicy",
-    "FindTool",
-    "GrepTool",
-    "LsTool",
-    "PythonCompatibilityTool",
-    "PythonTool",
-    "ReadTool",
-    "ToolCatalog",
-    "ToolError",
-    "ToolExecutor",
-    "ToolRequest",
-    "ToolResponse",
-    "ToolSpec",
-    "WorkspaceTool",
-    "WriteTool",
-    "build_python_command",
-    "build_workspace_command",
-    "export_openai_tools",
-    "get_tool_spec",
-    "list_tool_specs",
-    "wrap_v2_python_code",
-]
+from importlib import import_module
+from typing import Any
+
+_EXPORTS = {
+    "INTERNAL_PYTHON_TOOL_ID": "alphaapollo.common.execution.tools.base",
+    "PI_SOURCE": "alphaapollo.common.execution.tools.base",
+    "PI_SOURCE_COMMIT": "alphaapollo.common.execution.tools.base",
+    "PUBLIC_TOOL_IDS": "alphaapollo.common.execution.tools.base",
+    "BashTool": "alphaapollo.common.execution.tools.builtins.shell",
+    "CostProgressRecord": "alphaapollo.common.execution.tools.schemas",
+    "EditTool": "alphaapollo.common.execution.tools.builtins.files",
+    "ExecutionContext": "alphaapollo.common.execution.tools.base",
+    "ExecutionPolicy": "alphaapollo.common.execution.tools.gateway",
+    "FindTool": "alphaapollo.common.execution.tools.builtins.files",
+    "GrepTool": "alphaapollo.common.execution.tools.builtins.files",
+    "LsTool": "alphaapollo.common.execution.tools.builtins.files",
+    "PythonCompatibilityTool": "alphaapollo.common.execution.tools.builtins.shell",
+    "PythonTool": "alphaapollo.common.execution.tools.builtins.shell",
+    "ReadTool": "alphaapollo.common.execution.tools.builtins.files",
+    "ToolCallRecord": "alphaapollo.common.execution.tools.schemas",
+    "ToolCatalog": "alphaapollo.common.execution.tools.registry",
+    "ToolError": "alphaapollo.common.execution.tools.base",
+    "ToolExecutor": "alphaapollo.common.execution.tools.base",
+    "ToolRequest": "alphaapollo.common.execution.tools.base",
+    "ToolResponse": "alphaapollo.common.execution.tools.base",
+    "ToolSpec": "alphaapollo.common.execution.tools.base",
+    "WorkspaceTool": "alphaapollo.common.execution.tools.builtins.files",
+    "WriteTool": "alphaapollo.common.execution.tools.builtins.files",
+    "build_python_command": "alphaapollo.common.execution.tools.builtins.shell",
+    "build_workspace_command": "alphaapollo.common.execution.tools.builtins.files",
+    "export_openai_tools": "alphaapollo.common.execution.tools.base",
+    "get_tool_spec": "alphaapollo.common.execution.tools.base",
+    "list_tool_specs": "alphaapollo.common.execution.tools.base",
+    "wrap_v2_python_code": "alphaapollo.common.execution.tools.builtins.shell",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module_name = _EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+__all__ = list(_EXPORTS)

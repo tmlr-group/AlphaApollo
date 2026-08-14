@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.schema import ArtifactRef, ProvenanceRef
 
 
 def test_put_ref_get_round_trip_is_content_addressed(tmp_path: Path) -> None:

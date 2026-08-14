@@ -18,7 +18,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 if TYPE_CHECKING:
     from docker.models.containers import Container

@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef
 from alphaapollo.reasoning.verification import (
     DeterministicVerifier,
     PersistedDeterministicChecker,
@@ -12,7 +13,6 @@ from alphaapollo.reasoning.verification import (
     VerificationRequest,
     WitnessRecorder,
 )
-from alphaapollo.schema import ArtifactRef, ProvenanceRef
 from alphaapollo.workflows.evaluation.graders import extract_final_answer
 
 

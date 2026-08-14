@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from alphaapollo.schema import TrajectoryEvent, TrajectoryEventType
+from alphaapollo.common.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
 
 if TYPE_CHECKING:
     from alphaapollo.common.environment.base import EnvironmentTransition

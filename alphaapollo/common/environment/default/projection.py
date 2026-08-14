@@ -13,6 +13,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
+from alphaapollo.common.artifacts.schemas import require_json_value
 from alphaapollo.common.execution.tools.base import (
     INTERNAL_PYTHON_TOOL_ID,
     ExecutionContext,
@@ -22,7 +23,6 @@ from alphaapollo.common.execution.tools.base import (
 )
 from alphaapollo.common.execution.tools.gateway import ExecutionPolicy
 from alphaapollo.common.execution.tools.registry import ToolCatalog
-from alphaapollo.schema.json_value import require_json_value
 
 _PYTHON_CODE_BLOCK_RE = re.compile(
     r"<python_code\s*>(?P<code>.*?)</python_code\s*>",

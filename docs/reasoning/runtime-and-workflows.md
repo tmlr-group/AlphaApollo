@@ -112,11 +112,10 @@ The remaining sibling-owned seams are explicit:
   Provider-omitted or invalid usage is likewise reported as `partial`; an explicit
   provider-reported zero remains a complete zero.
 
-New Runtime, Verification, and Workflow records live only in their semantic
-packages. This change neither adds records to nor depends on the centralized
-`alphaapollo.schema` package. Existing centralized models remain untouched for
-Common consumers and are explicitly left to the #186/#183 schema-owner
-migration.
+Runtime, Verification, and Workflow records live only in their semantic
+packages. Persistent Common records are likewise owned by component-level
+`schemas.py` modules under artifacts, execution/tools, and trajectory; Learning
+adapter records live with that adapter. There is no centralized schema package.
 
 ## Running the offline example
 

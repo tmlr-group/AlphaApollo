@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 # Resource-cap defaults — kept identical to sandbox_manager.DEFAULT_* so a profile
 # is a pure rename/collection of the current values (verified by the profile tests).
@@ -245,7 +245,8 @@ class SandboxBackend(Protocol):
     """A sandbox backend: run a command, tear down, and export the workspace.
 
     Satisfied by the rootless-Podman, Docker and local-subprocess backends. All
-    three return a persistent :class:`~alphaapollo.schema.models.ToolCallRecord`
+    three return a persistent
+    :class:`~alphaapollo.common.execution.tools.schemas.ToolCallRecord`
     (stdout/stderr/exit_code plus fs_diff/cost evidence); a tool-command failure is
     captured in the record, never raised (the never-crash boundary).
     """
