@@ -53,6 +53,14 @@ class Task:
     # The candidates are the scorable set in both modes -- what changes is whether
     # the proposer gets to see them. Validation is identical either way.
     mode: str = "listed"
+    # What was perturbed, in the operator's words: "K562, a CML line". The loop
+    # cannot read this off the data -- the released Tahoe eval carries the cell
+    # line only in its filename -- and it will not guess. Empty means the context
+    # says so outright rather than quietly omitting it, because in open mode a
+    # proposer that does not know the system is guessing: drug response is
+    # cell-line specific, so the strongest condition in a melanoma line is a BRAF
+    # inhibitor and in another line it is nothing of the sort.
+    system: str = ""
 
 
 def to_pert_value(task: Task, proposal: dict) -> str:
@@ -86,7 +94,9 @@ def checkpoint_perturbations(model_dir: Path) -> set[str] | None:
     return {str(key) for key in torch.load(mapping, map_location="cpu", weights_only=False)}
 
 
-def make_task(name: str, adata: Path, model_dir: Path, *, mode: str = "listed") -> Task:
+def make_task(
+    name: str, adata: Path, model_dir: Path, *, mode: str = "listed", system: str = ""
+) -> Task:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
     preset = PRESETS[name]
@@ -105,4 +115,5 @@ def make_task(name: str, adata: Path, model_dir: Path, *, mode: str = "listed") 
         control=preset["control"],
         candidates=candidates,
         mode=mode,
+        system=system,
     )

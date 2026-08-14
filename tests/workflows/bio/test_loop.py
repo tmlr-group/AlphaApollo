@@ -474,3 +474,20 @@ def test_an_unparseable_reply_is_rejected_rather_than_raised(gene_adata: Path, t
 
     assert record["status"] == "rejected"
     assert record["reason"] == "proposal is missing gene"
+
+
+# --- the biological system, which the loop cannot read off the data ------------
+
+
+def test_the_system_reaches_the_context(gene_adata: Path, tmp_path: Path):
+    task = make_task("gene", gene_adata, tmp_path, system="K562, a CML line")
+
+    assert "Biological system: K562, a CML line." in render_context(task, [])
+
+
+def test_an_unstated_system_is_stated_as_unstated(molecular_adata: Path, tmp_path: Path):
+    """Omitting it silently reads as 'the system does not matter', which is false."""
+    context = render_context(make_task("molecular", molecular_adata, tmp_path, mode="open"), [])
+
+    assert "Biological system: not stated." in context
+    assert "do not assume a lineage" in context

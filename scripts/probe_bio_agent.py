@@ -37,8 +37,9 @@ def load(state_path: Path):
         state["task"],
         Path(state["adata"]),
         Path(state["model_dir"]),
-        # State files written before --mode existed are listed runs.
+        # State files written before these existed are listed runs with no system.
         mode=state.get("mode", "listed"),
+        system=state.get("system", ""),
     )
     return state, task
 
@@ -54,6 +55,7 @@ def main() -> None:
     start.add_argument("--model-dir", type=Path, default=Path("."))
     start.add_argument("--vc", choices=tuple(PREDICTORS), default="fake")
     start.add_argument("--mode", choices=MODES, default="listed")
+    start.add_argument("--system", default="", help='e.g. "K562, a CML line"')
     start.add_argument("--out", type=Path, required=True)
 
     context = sub.add_parser("context")
@@ -75,6 +77,7 @@ def main() -> None:
                     "model_dir": str(args.model_dir),
                     "vc": args.vc,
                     "mode": args.mode,
+                    "system": args.system,
                     "out": str(args.out),
                     "history": [],
                 },

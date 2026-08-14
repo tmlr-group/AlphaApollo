@@ -49,6 +49,12 @@ def main() -> None:
     parser.add_argument("--proposer", choices=("random", "claude"), default="random")
     parser.add_argument("--proposer-model", default="sonnet")
     parser.add_argument("--mode", choices=MODES, default="listed")
+    parser.add_argument(
+        "--system",
+        default="",
+        help='what was perturbed, e.g. "C32, a BRAF-mutant melanoma line"; '
+        "the context says it is unstated rather than omitting it",
+    )
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=Path("runs/bio"))
@@ -57,7 +63,7 @@ def main() -> None:
     run_id = f"abio_{date.today():%Y%m%d}_{uuid.uuid4().hex[:4]}"
     layout = RunDirLayout(args.out / run_id / args.task).ensure()
 
-    task = make_task(args.task, args.adata, args.model_dir, mode=args.mode)
+    task = make_task(args.task, args.adata, args.model_dir, mode=args.mode, system=args.system)
     if args.proposer == "random":
         propose = random_proposer(task, seed=args.seed)
     else:
@@ -76,6 +82,7 @@ def main() -> None:
         "vc": args.vc,
         "proposer": args.proposer if args.proposer == "random" else args.proposer_model,
         "mode": args.mode,
+        "system": args.system,
         "adata": str(args.adata),
         "pert_col": task.pert_col,
         "control": task.control,

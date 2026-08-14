@@ -137,9 +137,28 @@ def _scored_line(task: Task, metrics: dict) -> str:
     )
 
 
+def _system(task: Task) -> str:
+    """What was perturbed. An unstated system is stated as unstated.
+
+    Silently leaving it out reads as "the system does not matter", and in open
+    mode that is wrong enough to decide the run: the largest response in this
+    dataset is a BRAF inhibitor, which nobody proposes without knowing the line
+    is a melanoma. Saying the system is unknown at least lets the proposer widen
+    its reasoning instead of confidently narrowing on the wrong lineage.
+    """
+    if task.system:
+        return f"Biological system: {task.system}."
+    return (
+        "Biological system: not stated. You are not being told which cells these are,"
+        " so do not assume a lineage -- prefer perturbations whose effect does not"
+        " depend on one."
+    )
+
+
 def render_context(task: Task, history: list[dict]) -> str:
     lines = [
         f"Task: {task.name} perturbation prediction.",
+        _system(task),
         f"Control condition: {show(task, task.control)}.",
         "",
         *_goal(task),
