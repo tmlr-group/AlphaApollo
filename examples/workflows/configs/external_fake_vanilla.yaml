@@ -1,0 +1,53 @@
+version: 1
+
+# The vanilla topology driven entirely by external agent runtimes. This recipe
+# uses the scripted `fake` agent, so it runs offline with no CLI, credentials,
+# or network. Swap `agent`/`session` for `external_claude_vanilla.yaml` to drive
+# the real Claude Code CLI through the same composition root.
+workflow: ../../../alphaapollo/workflows/presets/vanilla_reasoning.yaml
+
+dataset:
+  path: ../data/aime2024_smoke1/public.jsonl
+  format: jsonl
+  split: test
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [constraints, domain, prompt]
+
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: fake
+      model: scripted-external
+      concurrency: 1
+      session:
+        answer: "Offline scripted external candidate. Final answer: 204"
+        reasoning: "Scripted reasoning trace."
+        tool_id: bash
+        tool_arguments:
+          command: "python3 -c 'print(204)'"
+        tool_result: "204"
+
+  verifier_runtime:
+    type: external
+    options:
+      agent: fake
+      model: scripted-external
+      session:
+        answer: '{"verdict": "pass", "feedback": "Scripted external verifier accepted the candidate."}'
+
+verifiers:
+  verifier:
+    type: agent
+    options:
+      runtime: verifier_runtime
+
+# Every referenced runtime owns its own loop, so no Environment is composed.
+environment:
+  type: none
+  options: {}
+
+output:
+  directory: ../../../runs/external_fake_vanilla
+  format: jsonl
