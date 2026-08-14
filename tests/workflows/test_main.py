@@ -4,17 +4,47 @@ import asyncio
 import gc
 import importlib
 import json
+import sys
 import weakref
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
 
-from alphaapollo.workflows.config import ConfigError, RunConfig, parse_run_config
+from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig, parse_run_config
 from alphaapollo.workflows.workflow import WorkflowInput
 
 workflow_main = importlib.import_module("alphaapollo.workflows.main")
+
+
+def test_default_environment_uses_stable_common_package_export(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[object] = []
+
+    class TextOnlyToolBridge:
+        pass
+
+    class DefaultEnvironment:
+        def __init__(self, **options: object) -> None:
+            created.append(options)
+
+        def close(self) -> None:
+            return None
+
+    module = ModuleType("alphaapollo.common.environment.default")
+    module.DefaultEnvironment = DefaultEnvironment  # type: ignore[attr-defined]
+    module.TextOnlyToolBridge = TextOnlyToolBridge  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    environment = workflow_main._environment_factory(ResourceConfig(type="default", options={}))(
+        object()
+    )
+    environment.close()
+
+    assert len(created) == 1
+    assert isinstance(created[0]["tool_bridge"], TextOnlyToolBridge)  # type: ignore[index]
 
 
 def _run_mapping(tmp_path: Path) -> dict[str, Any]:

@@ -1141,8 +1141,10 @@ def _environment_factory(resource: ResourceConfig) -> Any:
         if resource.type == "text_only":
             environment: object = _TextOnlyEnvironment()
         else:
-            from alphaapollo.common.environment.default.environment import DefaultEnvironment
-            from alphaapollo.common.environment.default.tool_bridge import TextOnlyToolBridge
+            from alphaapollo.common.environment.default import (
+                DefaultEnvironment,
+                TextOnlyToolBridge,
+            )
 
             environment = DefaultEnvironment(
                 tool_bridge=TextOnlyToolBridge(),
