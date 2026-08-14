@@ -314,3 +314,28 @@ returning something:
 
 (pearson_delta / deg_overlap). The gaps come from STATE sampling cells
 stochastically and from our subset capping each perturbation at 60 cells.
+
+## Looking at a run
+
+```bash
+python scripts/run_bio_ui.py --runs runs/bio     # http://127.0.0.1:7860/
+```
+
+The Workbench reads the run directories under `--runs` — at any depth, so pointing
+it at a tree of scratch runs works as well as at one — and shows the task as it was
+put to the proposer, every round in order, and where the numbers came from.
+
+Three things it does on purpose:
+
+- **Refusals stay in the timeline.** What the proposer asked for and was told is
+  what the next round reasoned from, so a timeline of only the scored rounds would
+  show a run that never happened.
+- **Free misses are dimmed, not hidden.** In `--mode open` a perturbation outside
+  the scorable set costs no round, so the heading counts rounds spent separately
+  from rounds refused for free.
+- **`vc` is displayed beside the run id.** `fake` is a seeded stand-in, `released`
+  reads Arc's published predictions, and only `real` ran the checkpoint here. A
+  screenshot without that field says nothing about whether a model was involved.
+
+It only ever reads. There is no button that starts a run: `run_bio_loop.py` is the
+one way to do that, and a second one would be a second thing to keep correct.

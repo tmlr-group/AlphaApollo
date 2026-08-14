@@ -476,6 +476,25 @@ S1/S2 的探针都是**我在外面手动驱动** `probe_bio_agent.py` 的 `star
 
 `summary.json` 里新增 `proposer` 与 `mode` 两个字段，所以 run 目录本身就说明了那次跑的是谁、用哪种提法——头对头不必靠外部记账。
 
+### 5.4 Workbench：只读地看一次 run，并且没有用 Gradio
+
+`design.md` §7 冻结的是 Gradio `Blocks` 双栏。实现出来的是同样的双栏，但用标准库的 `http.server` 起——`python scripts/run_bio_ui.py --runs runs/bio`。两条理由：
+
+- **这个界面读的是已经跑完的 run**，没有回调、没有流式、没有服务端会话要维护。一页就是一个目录的函数，为此背一个 websocket 运行时不划算。
+- **这台机器上没有 gradio**，装它会在一个已经钉了 vllm / verl / sglang 的 checkout 里重解 fastapi、pydantic 和 huggingface-hub。为了排版承担这个风险不值得。
+
+真正值钱的部分在 `ui/run_view.py`：它把一次 run 变成一个纯 dict，不 import 任何界面框架。要换 Gradio，换的是把这些字段绑到 widget 上，不是重写。
+
+三个刻意的取舍，都是同一条原则——不让截图比 run 本身说得多：
+
+- **被拒的轮次留在时间线里。** proposer 提了什么、被怎么回绝，正是下一轮据以推理的东西；只画计分轮等于展示一次没发生过的 run。
+- **open 模式的免费 miss 是调暗，不是隐藏。** 它不花预算，但它确实是模型提出来的。标题里 spent 与 free 分开计数。
+- **`vc` 和 run id 并排显示。** `fake` 是种子替身、`released` 读 Arc 发布的预测、只有 `real` 在本机跑了 checkpoint。一张不带这个字段的截图，说明不了到底有没有模型参与。
+
+`design.md` §7.1 的 `Run / Stop / Finalize` 和 `--mode live` 没有做：那几个控件驱动的是 v2 workflow，今天能跑的是 `run_bio_loop.py`，加一个按钮去 shell 它等于多出第二条没测过的起跑路径。§7.3 的 `traj.jsonl` 同理——v1 闭环不产 `TrajectoryEvent`，界面读的是它真写下的 `summary.json` 和 artifacts；等 v2 产出 trajectory，加的是 `run_view.py` 里的一个读取函数，组件不动。
+
+判定 open 模式哪一轮是免费的，靠的是回绝语句的开头 `not a candidate: `——这个前缀现在是 `loop.py` 里的一个常量 `NOT_A_CANDIDATE`，只有成员资格回绝会写它。`summary.json` 不存候选集合，所以事后没有别的办法把「猜到另一半库里去了」和「重复提议」区分开。
+
 ## 6. 分步
 
 | 阶段 | 内容 | 完成判据 |
@@ -486,7 +505,8 @@ S1/S2 的探针都是**我在外面手动驱动** `probe_bio_agent.py` 的 `star
 | **S2b** ◐ | T2 真数据：Tahoe 单 plate 切片 + `ST-HVG-Tahoe` 下载 | checkpoint 已下完（字节数与 HF 记录一致）。**零下载那条路已打通并跑出结果**：`prepare_tahoe_released.py` 把 released eval CSV 转成 h5ad，735 个 C32 条件全在 pert map 里，molecular loop 已实跑（见 §2.4b）。plate3 仍在下（13.2 GB），它是 `--vc real` 的前提 |
 | **S3** ✅ | `state_predict` 接真 `state tx infer` | 已达成（gene 任务）：`--vc real --rounds 3` 跑通，每轮一次独立 CLI 调用、约 9 秒、exit 0、各自产物；自跑推理复现 Arc 发布的预测（pearson 差 0.002–0.02）。装 arc-state 必须锁 `torch==2.7.1` 与 `transformers==4.57.6`，见 `examples/bio/README.md`。molecular 任务待数据 |
 | **S4** ✅ | LLM 真正开着闭环跑：`--proposer claude` 一条命令跑完一次 run 并留下 `summary.json`；`--mode open` 把选择题换成发现任务 | 已达成。T1 上与运气无异（见 §2.6），**T2 上明显优于运气**：六轮全部 ≥89 分位、最好一轮 rank 2/735，随机做到这样的概率约 1.7e-6（见 §2.4b） |
-| **v2** | 回到 `design.md`：工具层、Evo 2、`cell-eval`、reviewer（sonnet subagent，见 §5）、UI | — |
+| **UI** ✅ | Workbench：`run_bio_ui.py` 起双栏只读界面，读 run 目录 | 已达成。12 个真实 run（T1/T2、三种 `--vc`、两种 `--mode`）全部渲染；9 项测试，含一项跑真 CLI 再读产物、以及 `?run=` 不能读出 `--runs` 之外。取舍与偏离 `design.md` §7 的理由见 §5.4 |
+| **v2** | 回到 `design.md`：工具层、Evo 2、`cell-eval`、reviewer（sonnet subagent，见 §5） | — |
 
 S0 与 S1 不依赖任何下载和 GPU，可以立刻开始；S2a/S2b 的下载与之并行。
 

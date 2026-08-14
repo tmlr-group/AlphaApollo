@@ -252,6 +252,13 @@ def claude_proposer(*, model: str = "sonnet", timeout: int = 300) -> Proposer:
     return propose
 
 
+# Every refusal for membership opens with this, and only those refusals do. It is
+# the one refusal open mode does not charge for, so a reader of a finished run --
+# the Workbench, or a person -- can tell a free miss from a spent round without
+# the candidate set, which the summary does not carry.
+NOT_A_CANDIDATE = "not a candidate: "
+
+
 def _why_not_a_candidate(task: Task, proposal: dict) -> str:
     """Say which part of the proposal was wrong, not just that something was.
 
@@ -265,21 +272,21 @@ def _why_not_a_candidate(task: Task, proposal: dict) -> str:
     if task.name == "gene":
         if task.mode == "open":
             return (
-                f"not a candidate: {proposal['gene']!r} is not scorable -- either the"
+                f"{NOT_A_CANDIDATE}{proposal['gene']!r} is not scorable -- either the"
                 " checkpoint never saw it or this dataset has no cells for it"
             )
-        return f"not a candidate: no perturbation named {proposal['gene']!r}; pick one listed above"
+        return f"{NOT_A_CANDIDATE}no perturbation named {proposal['gene']!r}; pick one listed above"
 
     triples = [ast.literal_eval(candidate)[0] for candidate in task.candidates]
     doses = ", ".join(f"{conc} {unit}" for drug, conc, unit in triples if drug == proposal["drug"])
     if not doses:
         if task.mode == "open":
-            return f"not a candidate: no scorable data for {proposal['drug']!r} at any dose"
+            return f"{NOT_A_CANDIDATE}no scorable data for {proposal['drug']!r} at any dose"
         drugs = ", ".join(sorted({drug for drug, _, _ in triples}))
-        return f"not a candidate: no drug named {proposal['drug']!r} here; available: {drugs}"
+        return f"{NOT_A_CANDIDATE}no drug named {proposal['drug']!r} here; available: {drugs}"
     if task.mode == "open":
-        return f"not a candidate: {proposal['drug']} is only scorable at {doses}"
-    return f"not a candidate: {proposal['drug']} is listed at {doses} -- copy one of those exactly"
+        return f"{NOT_A_CANDIDATE}{proposal['drug']} is only scorable at {doses}"
+    return f"{NOT_A_CANDIDATE}{proposal['drug']} is listed at {doses} -- copy one of those exactly"
 
 
 def run_round(

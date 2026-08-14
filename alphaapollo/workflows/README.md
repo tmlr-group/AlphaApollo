@@ -40,8 +40,15 @@ python scripts/run_bio_loop.py --task gene \
   --vc real --proposer claude --rounds 3
 ```
 
-`tools/`, `ui/`, `config.py`, `run_demo.py`, `check_results.py` and
-`make_report.py` are **scaffolds** — signatures and contracts, no bodies. They
-exist so the shape of v2 is reviewable before anything is built into it. See
+`ui/` is the Workbench: a read-only two-column view of the runs already on disk,
+served from the standard library by `scripts/run_bio_ui.py --runs runs/bio`. It
+starts nothing and changes nothing — every number on the page came out of a
+`summary.json`, refusals included, which is what stops a screenshot from claiming
+more than the run did. `ui/run_view.py` is the only module that reads the run
+format.
+
+`tools/`, `config.py`, `run_demo.py`, `check_results.py` and `make_report.py` are
+**scaffolds** — signatures and contracts, no bodies. They exist so the shape of
+v2 is reviewable before anything is built into it. See
 `docs/apollo-bio/design.md` §5 for the tree and `docs/apollo-bio/plan.md` for what
 v1 deliberately leaves out.
