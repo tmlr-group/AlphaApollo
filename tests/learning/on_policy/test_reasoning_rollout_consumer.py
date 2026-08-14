@@ -138,18 +138,21 @@ def test_reasoning_consumer_batches_active_trajectories_and_preserves_signals():
         },
     )
 
-    trajectories, rows = consumer.collect(
+    trajectories = consumer.collect(
         gen_batch,
         _VectorEnvironment(),
         group_size=2,
         validate=False,
     )
+    rows = consumer.to_step_rows(trajectories)
 
     assert backend.batch_sizes == [2, 1]
     assert [len(item) for item in rows] == [1, 2]
-    assert trajectories.group_ids[0] == trajectories.group_ids[1]
+    assert trajectories.trajectories[0].group_id == trajectories.trajectories[1].group_id
     assert rows[0][0]["raw_env_reward"] == 1.0
     assert rows[1][0]["is_env_action_valid"] is False
     assert rows[1][1]["done"] is True
     assert rows[0][0]["provenance"].weights_version == "step-3"
     assert rows[0][0]["response_mask"].tolist() == [1, 1, 0]
+    assert rows[1][1]["original_step_index"] == 1
+    assert "rm_scores" not in rows[0][0]

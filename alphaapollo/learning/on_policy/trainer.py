@@ -75,6 +75,11 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         dataloader-yield counter (0-based, persists across epochs)."""
         return batch
 
+    def _postprocess_trajectories(self, trajectories, *, is_train: bool):
+        """Algorithm hook over the stable Learning trajectory contract."""
+
+        return trajectories
+
     def _compute_advantage(self, batch: DataProto, batch_idx: int, metrics: dict) -> DataProto:
         """Compute advantages (default: verl-native compute_advantage).
 
@@ -109,6 +114,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
             actor="policy",
         )
         self.traj_collector.set_generation_backend(backend)
+        self.traj_collector.set_trajectory_postprocessor(self._postprocess_trajectories)
 
     # ------------------------------------------------------------------ fit
     def fit(self):
@@ -192,7 +198,8 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         # singleton GRPO group (verl core_algos.py: len==1 ->
                         # mean=0,std=1 -> advantage=0). The sentinel is deterministic
                         # (not uuid4) so frozen artifacts stay reproducible.
-                        batch.batch["rm_scores"][-_pad_size:] = 0
+                        if "rm_scores" in batch.batch:
+                            batch.batch["rm_scores"][-_pad_size:] = 0
                         for i in range(_pad_size):
                             batch.non_tensor_batch["uid"][-(i + 1)] = (
                                 f"__pad_{self.global_steps}_{i}__"

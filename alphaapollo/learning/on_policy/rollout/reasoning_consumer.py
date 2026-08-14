@@ -23,28 +23,54 @@ from typing import Any
 import numpy as np
 import torch
 
-from alphaapollo.learning.adapters.rollout_tensors import rollout_response_row
+from alphaapollo.learning.adapters.rollout_tensors import build_rollout_row
 from alphaapollo.reasoning.runtime import AgentResult, AgentTask, AlphaApolloAgentRuntime
 
 
 @dataclass(frozen=True, slots=True)
-class LearningTrajectoryBatch:
-    """Stable Learning-owned batch before tensor/DataProto conversion."""
+class LearningTurn:
+    """One framework-neutral step exposed to Learning algorithms."""
 
-    results: tuple[AgentResult, ...]
-    group_ids: tuple[str, ...]
-    trajectory_ids: tuple[str, ...]
-    data_sources: tuple[str, ...]
+    original_step_index: int
+    generated_text: str
+    prompt_token_ids: tuple[int, ...]
+    response_token_ids: tuple[int, ...]
+    rollout_logprobs: tuple[float, ...]
+    observation: Any
+    raw_env_reward: float | None
+    done: bool
+    terminal_success: bool | None
+    termination_reason: str | None
+    response_format_valid: bool
+    env_action_valid: bool
+    environment_metadata: Mapping[str, Any]
+    provenance: Any
+
+
+@dataclass(frozen=True, slots=True)
+class LearningTrajectory:
+    """One complete trajectory independent of Reasoning implementation types."""
+
+    task_id: str
+    trajectory_id: str
+    group_id: str
+    sample_id: int
+    data_source: str
+    initial_observation: Any
+    turns: tuple[LearningTurn, ...]
+    termination_reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class LearningTrajectoryBatch:
+    """Stable algorithm-facing batch before tensor/DataProto conversion."""
+
+    trajectories: tuple[LearningTrajectory, ...]
 
     def __post_init__(self) -> None:
-        sizes = {
-            len(self.results),
-            len(self.group_ids),
-            len(self.trajectory_ids),
-            len(self.data_sources),
-        }
-        if len(sizes) != 1:
-            raise ValueError("Learning trajectory fields must have equal cardinality")
+        identities = [item.trajectory_id for item in self.trajectories]
+        if len(identities) != len(set(identities)):
+            raise ValueError("Learning trajectory identities must be unique")
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +130,10 @@ class LegacyVectorEnvironmentBatch:
         self._last_observations = list(anchors if anchors is not None else text)
         self._batch_size = len(tasks)
         return [
-            (str(observation), _safe_info(info))
+            (
+                str(observation),
+                {**_safe_info(info), "initial_observation": _json_safe(observation)},
+            )
             for observation, info in zip(text, infos, strict=True)
         ]
 
@@ -173,7 +202,7 @@ class ReasoningRolloutConsumer:
         *,
         group_size: int,
         validate: bool,
-    ) -> tuple[LearningTrajectoryBatch, list[list[dict[str, Any]]]]:
+    ) -> LearningTrajectoryBatch:
         batch_size = len(gen_batch.batch)
         trajectory_ids = tuple(uuid.uuid4().hex for _ in range(batch_size))
         group_ids = _group_ids(batch_size, group_size)
@@ -213,35 +242,114 @@ class ReasoningRolloutConsumer:
             provider_options=sampling["provider_options"],
         )
         results = tuple(runtime.run_batch(tasks))
-        trajectories = LearningTrajectoryBatch(
-            results=results,
+        trajectories = self.consume_results(
+            results,
             group_ids=group_ids,
             trajectory_ids=trajectory_ids,
             data_sources=data_sources,
         )
-        return trajectories, self.to_step_rows(trajectories)
+        return trajectories
+
+    def consume_results(
+        self,
+        results: Sequence[AgentResult],
+        *,
+        group_ids: Sequence[str],
+        trajectory_ids: Sequence[str],
+        data_sources: Sequence[str],
+    ) -> LearningTrajectoryBatch:
+        """Convert public Reasoning records into the stable Learning contract."""
+
+        trajectories: list[LearningTrajectory] = []
+        provenance_identity: tuple[Any, ...] | None = None
+        for sample_id, (result, group_id, trajectory_id, data_source) in enumerate(
+            zip(results, group_ids, trajectory_ids, data_sources, strict=True)
+        ):
+            learning_turns: list[LearningTurn] = []
+            for turn in result.turns:
+                response = turn.generation_response
+                transition = turn.environment_transition
+                if (
+                    response.prompt_token_ids is None
+                    or response.response_token_ids is None
+                    or response.response_logprobs is None
+                    or response.provenance is None
+                ):
+                    raise ValueError(
+                        f"trajectory {trajectory_id!r} turn {turn.index} lacks token-native facts"
+                    )
+                _validate_provenance(
+                    response.provenance,
+                    expected_model=str(self.config.actor_rollout_ref.model.path),
+                )
+                current_identity = tuple(
+                    getattr(response.provenance, field)
+                    for field in (
+                        "policy_model",
+                        "tokenizer_id",
+                        "weights_version",
+                        "tokenizer_fingerprint",
+                        "chat_template_fingerprint",
+                        "actor",
+                    )
+                )
+                if provenance_identity is None:
+                    provenance_identity = current_identity
+                elif current_identity != provenance_identity:
+                    raise ValueError("rollout batch mixes incompatible Generation provenance")
+                learning_turns.append(
+                    LearningTurn(
+                        original_step_index=turn.index,
+                        generated_text=response.content,
+                        prompt_token_ids=tuple(response.prompt_token_ids),
+                        response_token_ids=tuple(response.response_token_ids),
+                        rollout_logprobs=tuple(response.response_logprobs),
+                        observation=transition.observation,
+                        raw_env_reward=float(transition.reward),
+                        done=transition.done,
+                        terminal_success=transition.success,
+                        termination_reason=transition.termination_reason,
+                        response_format_valid=transition.response_format_valid,
+                        env_action_valid=transition.env_action_valid,
+                        environment_metadata=dict(transition.metadata),
+                        provenance=response.provenance,
+                    )
+                )
+            init_metadata = result.metadata.get("environment_init", {})
+            trajectories.append(
+                LearningTrajectory(
+                    task_id=result.task_id,
+                    trajectory_id=trajectory_id,
+                    group_id=group_id,
+                    sample_id=(
+                        int(result.turns[0].generation_request.sample_id)
+                        if result.turns
+                        else sample_id
+                    ),
+                    data_source=data_source,
+                    initial_observation=init_metadata.get("initial_observation"),
+                    turns=tuple(learning_turns),
+                    termination_reason=result.termination_reason,
+                )
+            )
+        return LearningTrajectoryBatch(tuple(trajectories))
 
     def to_step_rows(
         self, trajectories: LearningTrajectoryBatch
     ) -> list[list[dict[str, Any]]]:
         rc = self.config.actor_rollout_ref.rollout
         all_rows: list[list[dict[str, Any]]] = []
-        for result, group_id, trajectory_id, data_source in zip(
-            trajectories.results,
-            trajectories.group_ids,
-            trajectories.trajectory_ids,
-            trajectories.data_sources,
-            strict=True,
-        ):
+        for trajectory in trajectories.trajectories:
             rows: list[dict[str, Any]] = []
-            for turn in result.turns:
-                transition = turn.environment_transition
-                tensor_row = rollout_response_row(
-                    turn.generation_response,
+            for turn in trajectory.turns:
+                tensor_row = build_rollout_row(
+                    prompt_ids=turn.prompt_token_ids,
+                    response_ids=turn.response_token_ids,
+                    response_mask=[1] * len(turn.response_token_ids),
                     prompt_length=int(rc.prompt_length),
                     response_length=int(rc.response_length),
                     pad_token_id=int(self.tokenizer.pad_token_id),
-                    reward_score=0.0,
+                    response_logprobs=turn.rollout_logprobs,
                 )
                 row = {
                     key: torch.tensor(
@@ -260,22 +368,28 @@ class ReasoningRolloutConsumer:
                     )
                     for key, value in tensor_row.items()
                 }
-                metadata = dict(transition.metadata)
+                metadata = dict(turn.environment_metadata)
                 row.update(
-                    uid=group_id,
-                    traj_uid=trajectory_id,
-                    data_source=data_source,
-                    rewards=transition.reward,
-                    raw_env_reward=transition.reward,
-                    done=transition.done,
+                    uid=trajectory.group_id,
+                    traj_uid=trajectory.trajectory_id,
+                    data_source=trajectory.data_source,
+                    sample_id=trajectory.sample_id,
+                    original_step_index=turn.original_step_index,
+                    generated_action=turn.generated_text,
+                    observation=turn.observation,
+                    rewards=turn.raw_env_reward,
+                    raw_env_reward=turn.raw_env_reward,
+                    done=turn.done,
                     active_masks=True,
-                    is_response_format_valid=transition.response_format_valid,
-                    is_env_action_valid=transition.env_action_valid,
-                    is_action_valid=transition.action_valid,
+                    is_success_terminal=turn.terminal_success,
+                    termination_reason=turn.termination_reason,
+                    is_response_format_valid=turn.response_format_valid,
+                    is_env_action_valid=turn.env_action_valid,
+                    is_action_valid=turn.response_format_valid and turn.env_action_valid,
                     anchor_obs=metadata.get("anchor_obs"),
                     tool_callings=float(metadata.get("tool_calling", False)),
                     environment_metadata=metadata,
-                    provenance=turn.generation_response.provenance,
+                    provenance=turn.provenance,
                 )
                 rows.append(row)
             all_rows.append(rows)
@@ -361,8 +475,29 @@ def _tool_calling(info: Mapping[str, Any]) -> bool:
     return False
 
 
+def _validate_provenance(value: Any, *, expected_model: str) -> None:
+    required = (
+        "policy_model",
+        "tokenizer_id",
+        "weights_version",
+        "tokenizer_fingerprint",
+        "chat_template_fingerprint",
+        "actor",
+    )
+    if value is None or any(not hasattr(value, field) for field in required):
+        raise ValueError("trainable trajectory requires complete Generation provenance fields")
+    if value.policy_model != expected_model:
+        raise ValueError(
+            f"rollout policy model {value.policy_model!r} does not match {expected_model!r}"
+        )
+    if not isinstance(value.tokenizer_id, str) or not value.tokenizer_id.strip():
+        raise ValueError("rollout provenance requires a tokenizer identity")
+
+
 __all__ = [
+    "LearningTrajectory",
     "LearningTrajectoryBatch",
+    "LearningTurn",
     "LegacyVectorEnvironmentBatch",
     "ReasoningRolloutConsumer",
 ]

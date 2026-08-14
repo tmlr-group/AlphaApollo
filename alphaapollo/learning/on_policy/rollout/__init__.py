@@ -18,6 +18,17 @@
 from alphaapollo.learning.on_policy.rollout.collector import (
     TrajectoryCollector as TrajectoryCollector,
 )
+from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
+    LearningTrajectory as LearningTrajectory,
+    LearningTrajectoryBatch as LearningTrajectoryBatch,
+    LearningTurn as LearningTurn,
+)
 from alphaapollo.learning.on_policy.rollout.utils import adjust_batch as adjust_batch
 
-__all__ = ["TrajectoryCollector", "adjust_batch"]
+__all__ = [
+    "LearningTrajectory",
+    "LearningTrajectoryBatch",
+    "LearningTurn",
+    "TrajectoryCollector",
+    "adjust_batch",
+]

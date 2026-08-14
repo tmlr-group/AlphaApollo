@@ -40,6 +40,7 @@ from alphaapollo.learning.on_policy.rollout.utils import (
 )
 from alphaapollo.learning.rollout_contract import RolloutBatch
 from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
+    LearningTrajectoryBatch,
     ReasoningRolloutConsumer,
 )
 from alphaapollo.learning.temporary_environment.batch_adapter import (
@@ -260,6 +261,8 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         self.tokenizer = tokenizer
         self.processor = processor
         self.reasoning_consumer: ReasoningRolloutConsumer | None = None
+        self.trajectory_postprocessor = None
+        self._rollout_is_train = True
 
     def set_generation_backend(self, backend: Any) -> None:
         """Inject Learning's live rollout backend into the Reasoning producer."""
@@ -269,6 +272,11 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             tokenizer=self.tokenizer,
             config=self.config,
         )
+
+    def set_trajectory_postprocessor(self, postprocessor) -> None:
+        """Set the one shared algorithm hook over Learning trajectory records."""
+
+        self.trajectory_postprocessor = postprocessor
 
     def preprocess_single_sample(
         self,
@@ -534,6 +542,10 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                         )
                     else:
                         score = float(episode_rewards[bs])
+                    if "rm_scores" not in data:
+                        data["rm_scores"] = torch.zeros_like(
+                            data["responses"], dtype=torch.float
+                        )
                     if valid_response_length > 0:
                         data["rm_scores"][valid_response_length - 1] = score
                     # With no valid response token, the row remains all-zero.
@@ -743,12 +755,20 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
 
         assert self.reasoning_consumer is not None
         validate = bool(getattr(gen_batch, "meta_info", {}).get("validate", False))
-        trajectories, total_batch_list = self.reasoning_consumer.collect(
+        trajectories = self.reasoning_consumer.collect(
             gen_batch,
             envs,
             group_size=group_size,
             validate=validate,
         )
+        if self.trajectory_postprocessor is not None:
+            trajectories = self.trajectory_postprocessor(
+                trajectories,
+                is_train=self._rollout_is_train,
+            )
+            if not isinstance(trajectories, LearningTrajectoryBatch):
+                raise TypeError("trajectory postprocessor must return LearningTrajectoryBatch")
+        total_batch_list = self.reasoning_consumer.to_step_rows(trajectories)
         episode_rewards = np.asarray(
             [sum(float(row["raw_env_reward"]) for row in rows) for rows in total_batch_list],
             dtype=np.float32,
@@ -775,7 +795,10 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             episode_rewards,
             episode_lengths,
             success,
-            np.asarray(trajectories.trajectory_ids, dtype=object),
+            np.asarray(
+                [trajectory.trajectory_id for trajectory in trajectories.trajectories],
+                dtype=object,
+            ),
             tool_callings,
         )
 
@@ -901,6 +924,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             DataProto: Final collected trajectory data with metadata.
         """
         group_size = max(int(self.config.env.rollout.n), 1)
+        self._rollout_is_train = is_train
         if is_train and group_size > 1:
             gen_batch = gen_batch.repeat(repeat_times=group_size, interleave=True)
 
