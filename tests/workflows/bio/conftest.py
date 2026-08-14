@@ -2,10 +2,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import anndata
 import numpy as np
 import pandas as pd
 import pytest
+
+# The bio extra is optional (`pip install -e ".[bio]"`), and CI installs the
+# project without it. A bare `import anndata` here does not skip these tests, it
+# aborts collection for the *whole* suite -- pytest stops at the first conftest
+# that raises. Skipping from the conftest skips this directory and leaves the
+# rest of the run intact.
+anndata = pytest.importorskip("anndata", reason="needs the optional bio extra")
 
 # More genes than score.TOP_K, so deg_overlap is a real subset rather than 1.0 always.
 GENES = [f"G{i:03d}" for i in range(120)]
