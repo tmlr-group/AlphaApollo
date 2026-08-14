@@ -25,8 +25,8 @@ from alphaapollo.common.execution.backends.base import (
     StreamingSandboxBackend,
 )
 from alphaapollo.common.execution.tools.base import INTERNAL_PYTHON_TOOL_ID, ToolRequest
+from alphaapollo.common.execution.tools.schemas import CostProgressRecord, ToolCallRecord
 from alphaapollo.common.execution.workspace import ArtifactStore
-from alphaapollo.schema.models import CostProgressRecord, ToolCallRecord
 
 DEFAULT_MAX_LINES = 2_000
 DEFAULT_MAX_BYTES = 50 * 1024

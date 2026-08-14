@@ -9,15 +9,14 @@ Implemented by Architecture Group 0:
   contract derived from the v2 behavior;
 - `alphaapollo.common.generation`: backend-neutral generation records and a
   lazy OpenAI-compatible API transport;
-- `alphaapollo.schema`: minimum Phase-compatible persistent contracts and JSON
-  Schema drift snapshots;
+- component-owned `schemas.py` modules: persistent artifact, tool, trajectory,
+  and Learning-adapter contracts with adjacent JSON Schema drift snapshots;
 - `alphaapollo.common.execution.ArtifactStore`: SHA-256 large-object storage;
 - `alphaapollo.common.trajectory`: append-only JSONL audit persistence and
   neutral event export for owner adapters.
 
-Reasoning, Learning, Evolving, Tool/Sandbox/Workspace, and Workflows are migrated
-later by their owning groups from main, v2, or Phase branches. Their README-only
-directories are ownership anchors, not implementations.
+Reasoning, Learning, Tool/Sandbox/Workspace, and Workflows are owned by their
+respective packages; cross-component composition belongs in `workflows`.
 
 ## Install
 

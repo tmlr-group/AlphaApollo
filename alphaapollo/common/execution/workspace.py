@@ -24,8 +24,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, Protocol, runtime_checkable
 
+from alphaapollo.common.artifacts.schemas import Artifact, ArtifactRef, ProvenanceRef
 from alphaapollo.common.execution.backends.base import VERIFIER_DEFAULT, SandboxProfile
-from alphaapollo.schema import Artifact, ArtifactRef, ProvenanceRef
 
 _SHA256_HEX_LENGTH = 64
 _HEX_CHARS = frozenset("0123456789abcdef")
@@ -446,7 +446,7 @@ class ExportResult:
     """The outcome of one export.
 
     The full debug bundle for one solve: the copied workspace, the trajectory log
-    (if a store was given), the SolutionPackage-referenced artifacts (if a store +
+    (if a store was given), the result-package-referenced artifacts (if a store +
     package were given), and the metadata file. ``traj_path`` / ``artifact_hashes``
     are empty when those inputs were not supplied.
     """
@@ -541,7 +541,7 @@ class WorkspaceExporter:
             runs/<session>/<problem>/<branch>/
                 workspace/        # copied out of the container (always)
                 traj.jsonl        # trajectory log       (if trajectory_store given)
-                artifacts/<hash>  # SolutionPackage-referenced evidence
+                artifacts/<hash>  # result-package-referenced evidence
                                   #                      (if artifact_store+package given)
                 export.json       # metadata + result summary
 
@@ -588,7 +588,7 @@ class WorkspaceExporter:
             if trajectory_store is not None:
                 traj_path = self._copy_trajectory(trajectory_store, staging_dir, warnings)
 
-            # (3) Artifacts — copy only the SolutionPackage-referenced content-
+            # (3) Artifacts — copy only the result-package-referenced content-
             # addressed evidence, never the whole store.
             artifact_hashes: tuple[str, ...] = ()
             package_summary: dict[str, Any] | None = None
@@ -690,7 +690,7 @@ class WorkspaceExporter:
 
     @staticmethod
     def _package_artifact_refs(solution_package: Any) -> list[Any]:
-        """Collect every ArtifactRef reachable from a SolutionPackage (deduped)."""
+        """Collect every ArtifactRef reachable from a result package (deduped)."""
         refs: list[Any] = []
         seen: set[str] = set()
 
@@ -700,7 +700,7 @@ class WorkspaceExporter:
                 seen.add(h)
                 refs.append(ref)
 
-        # Single-ref fields + list fields on the frozen SolutionPackage (§3.5).
+        # Single-ref fields + list fields on a duck-typed result package.
         for attr in ("code", "formal_proof", "experiment"):
             ref = getattr(solution_package, attr, None)
             if ref is not None:
@@ -717,7 +717,7 @@ class WorkspaceExporter:
         run_dir: pathlib.Path,
         warnings: list[str],
     ) -> tuple[str, ...]:
-        """Copy SolutionPackage-referenced artifacts into ``run_dir/artifacts/<hash>``.
+        """Copy result-package artifacts into ``run_dir/artifacts/<hash>``.
 
         Only the package-referenced content-addressed evidence is copied (never the
         whole store). A ref that cannot be fetched is warned, not fatal.
@@ -744,7 +744,7 @@ class WorkspaceExporter:
     def _summarize_package(solution_package: Any) -> dict[str, Any]:
         """Machine-readable result summary: what the solve concluded.
 
-        Pulls the debug-relevant scalar fields off the SolutionPackage; missing
+        Pulls the debug-relevant scalar fields off the result package; missing
         fields degrade to None so this works on partial/duck-typed packages too.
         """
 

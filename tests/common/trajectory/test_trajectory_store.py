@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.common.artifacts.schemas import ProvenanceRef
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.trajectory import (
     TrajectoryQuery,
@@ -17,9 +18,8 @@ from alphaapollo.common.trajectory import (
     TrajectoryStore,
     TrajectoryStoreError,
 )
-from alphaapollo.schema import (
+from alphaapollo.common.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
-    ProvenanceRef,
     TrajectoryEvent,
     TrajectoryEventType,
 )

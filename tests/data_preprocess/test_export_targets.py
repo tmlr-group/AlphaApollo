@@ -89,7 +89,7 @@ def test_aime_alphaapollo_reproduces_the_shipped_snapshot(tmp_path: Path) -> Non
             target.rows(read_prepared(source_id)), tmp_path / f"{source_id}.jsonl"
         )
         original = (
-            resources.files("alphaapollo.reasoning.eval.data")
+            resources.files("alphaapollo.data_preprocess.benchmarks.aime.snapshots")
             .joinpath(f"{source_id}.jsonl")
             .read_bytes()
         )

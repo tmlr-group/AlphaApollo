@@ -17,8 +17,8 @@ from alphaapollo.common.execution.tools import (
     WriteTool,
 )
 from alphaapollo.common.execution.tools.base import ToolRequest
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.execution.workspace import ArtifactStore
-from alphaapollo.schema.models import ToolCallRecord
 
 
 class LocalWorkspaceBackend:

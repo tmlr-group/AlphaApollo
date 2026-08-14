@@ -1,0 +1,76 @@
+version: 1
+
+# AIME 2026 solver-and-verifier Workflow. Variants differ only in tool settings.
+workflow: ../../../alphaapollo/workflows/presets/vanilla_reasoning.yaml
+
+dataset:
+  path: ../../../runs/prepared_data/aime2026_30/v1/public.jsonl
+  format: jsonl
+  split: test
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [constraints, domain, prompt]
+
+runtimes:
+  solver:
+    type: alphaapollo
+    options:
+      backend:
+        type: openai_compatible
+        options:
+          base_url: http://127.0.0.1:8000/v1
+          api_key: EMPTY
+          timeout: 300
+      model: served-model
+      sampling:
+        temperature: 0.0
+        max_tokens: 131072
+        provider_options:
+          extra_body:
+            chat_template_kwargs:
+              enable_thinking: true
+      max_turns: 4
+
+  verifier_runtime:
+    type: alphaapollo
+    options:
+      backend:
+        type: openai_compatible
+        options:
+          base_url: http://127.0.0.1:8000/v1
+          api_key: EMPTY
+          timeout: 300
+      model: served-model
+      sampling:
+        temperature: 0.0
+        max_tokens: 131072
+        provider_options:
+          extra_body:
+            chat_template_kwargs:
+              enable_thinking: true
+      max_turns: 1
+
+verifiers:
+  verifier:
+    type: agent
+    options:
+      runtime: verifier_runtime
+
+environment:
+  type: default
+  options:
+    max_steps: 4
+    max_tool_calls: 2
+    tool_timeout_s: 30
+    execution_mode: isolated
+    enable_python_code: false
+
+output:
+  directory: ../../../runs/aime26_vanilla
+  format: jsonl
+
+evaluation:
+  dataset_root: ../../../runs/prepared_data
+  source_id: aime2026_30
+  version: v1
+  report_name: evaluation.json
