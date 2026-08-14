@@ -1,0 +1,128 @@
+# Apollo-Bio
+
+让一个 LLM 自己决定下一个扰动实验做什么，用预训练的 Virtual Cell 去预测，用真实单细胞数据打分，
+然后把结果回灌给它做下一轮。**要回答的问题只有一个：这个闭环产生的选择，比运气好吗。**
+
+这个问题必须可证伪，所以每一轮都留下 proposal、被拒理由、指标和产物；「跑通了」不算结论，
+分位数和 p 值才算。
+
+---
+
+## 1. 一轮闭环
+
+```
+propose → validate → predict → score → record
+```
+
+`--vc fake | released | real`：种子替身 / 读 Arc 发布的预测 / 在本机跑 checkpoint。
+`--mode listed | open`：印出候选让它选（VC 保真度基准）/ 不给候选让它想（发现任务）。
+`--proposer random | claude`：种子随机走 / sonnet subagent（无工具、替换 system prompt）。
+
+一条命令跑完一次并留下 `summary.json`：
+
+```bash
+python scripts/run_bio_loop.py --task molecular \
+  --adata examples/bio/data/tahoe_C32_real_mini.h5ad \
+  --model-dir /path/to/ST-HVG-Tahoe/fewshot/state_generalization_X_hvg \
+  --vc real --proposer claude --mode open --rounds 6
+```
+
+---
+
+## 2. v1：已完成
+
+| 能力 | 状态 | 证据 |
+| --- | --- | --- |
+| 闭环本体（提议/校验/预测/打分/记录） | ✅ | 两个任务、三种 predictor、两种提法都实跑 |
+| T1 gene（CRISPRi，Replogle K562） | ✅ | `--vc real` 三轮 exit 0、约 9 秒/轮；自跑推理复现 Arc 发布的预测（pearson 差 0.002–0.02） |
+| T2 molecular（drug × dose，Tahoe C32） | ✅ | `--vc real` 三轮 exit 0、约 10 秒/轮；同一批细胞上与 Arc 发布预测对照相符 |
+| LLM 驱动 | ✅ | `--proposer claude`，proposal 合法率与被拒后的改提行为都在 `summary.json` 里 |
+| 发现任务（不给候选） | ✅ | `--mode open`，越界提议免费重试并计数 |
+| Workbench（只读看 run） | ✅ | `run_bio_ui.py`，12 个真实 run 全部渲染 |
+
+**拿到的结论**（细节见 `plan.md` §2.4b、§2.6）：
+
+- **T2 上明显优于运气**：六轮全部 ≥89 分位，最好一轮 rank 2/735，随机做到这样约 1.7e-6。
+- **T1 上与运气无异**。差别不是模型强弱，是任务可答性——原因写在 §2.6，这是个结果不是 bug。
+- **剂量维度真的被用起来了**：被拒并告知合法剂量后改提并命中，T1 上不存在这条信息通道。
+- **一个专家先验被证伪**（核糖体生物合成不是最大效应），这正是闭环该产出的东西。
+
+### 代码
+
+```
+alphaapollo/workflows/bio/
+  task.py      两个任务的差异全在这里（pert_col、control、字段、候选集）
+  vc.py        三个 predictor，都是函数不是类
+  score.py     pearson_delta / deg_overlap / effect_pred / effect_real
+  loop.py      一轮的五步 + 两种提法的 context + claude proposer
+  ui/          Workbench：run_view 出纯 dict，components 出 HTML，app 起服务
+scripts/
+  run_bio_loop.py         批量跑一次 run
+  probe_bio_agent.py      分步驱动（外部 agent 当 proposer）
+  run_bio_ui.py           起 Workbench
+  bio_weights.py          读 checkpoint 的 pert map（torch 只在这里）
+  prepare_bio_data.py     T1 mini subset
+  prepare_tahoe_released.py  T2：eval CSV → h5ad（`--vc released`）
+  prepare_tahoe_eval.py      T2：HTTP range 从 69 GB eval AnnData 取子集（`--vc real`）
+  prepare_tahoe_subset.py    T2：原始 plate 切片（**当前拒绝执行**，见 §4）
+```
+
+约束：`alphaapollo/workflows/` 不许 import torch / ray / vllm / verl / sglang，
+所以读权重的代码在 `scripts/`（`tests/common/test_import_boundaries.py` 钉住）。
+
+---
+
+## 3. v2：待实现
+
+v1 打穿的是**一条竖线**（真数据 → 真模型 → 真 GPU → LLM 真在驱动 → 可证伪的结论）。
+v2 要补的是**横向的工具编排**——`design.md` 描述的那张图。
+
+| 能力 | 为什么要 | 完成判据 |
+| --- | --- | --- |
+| 工具层：7 个 `ToolSpec` + 白名单分发 | 现在 LLM 只会「填一个 JSON」，不会「选一个工具」。选择行为是 v2 要测的东西 | 未列出的 tool name 被拒；每个工具先校验参数再动手；一次 run 的 tool call 全部可追溯 |
+| reviewer 角色 + 一次修复 | 现在没有任何东西复核结论。注入一个参数错误应该能被发现并重试 | 注错→reviewer 报出→自动改一次→通过，全过程在 run 里 |
+| `cell-eval` 接入 | 现在用自写的 `score.py`。对外报数要用领域公认的评测 | 同一个 run 上 `cell-eval` 与 `score.py` 的指标并列，差异有解释 |
+| Evo 2 + `sequence.get` | design 的第二个生物模型，一个字节都还没下 | 锁定 GRCh38 窗口的 FASTA + manifest；variant smoke path 跑通 |
+| `TrajectoryEvent` / `ArtifactRef` | 现在 run 目录是自定义的 `summary.json`，不是 v3 的合同 | Workbench 改读 `traj.jsonl`（`run_view.py` 加一个读取函数，组件不动） |
+| replay | 断网/断 API 时回放**真实历史 run**，显式标记 `REPLAY` | 不是预制动画；标记不可关闭 |
+
+**明确不做**：训练/微调任何模型、Tahoe 全量下载、用 Evo 2 分数替代表达预测、通用 LIMS。
+
+---
+
+## 4. 两个已知欠债
+
+**一、T2 跑的是 Arc 评测用过的细胞，不是没见过的细胞。**
+checkpoint 吃 2,000 维 HVG 空间，而**哪 2,000 个基因没有公开**（`var_dims.pkl` 是全部 62,710；
+eval CSV 与 eval AnnData 都只给下标 0–1999；atlas 桶只有 obs；训练 config 指向 Arc 内网）。
+`state tx preprocess_train` 是从你给的 adata 里现选 HVG，重跑会选出另一组，静默算错。
+plate3 已下完并 md5 校验通过，躺在本地等这件事解决。反解试过，失败了，死路记在 `plan.md` §2.4c。
+
+**二、T1 的 open 模式与运气无异。** 不是 bug，是任务可答性问题，见 `plan.md` §2.6。
+下一步是加第三个任务（`ST-HVG-Parse`，91 个细胞因子 × 免疫细胞类型）来分辨：
+T1/T2 的差别是任务性质，还是这两个数据集的偶然。
+
+---
+
+## 5. 分工
+
+沿用 `design.md` §8 的边界，按**剩余**工作重排：
+
+| Owner | 负责 | 完成判据 |
+| --- | --- | --- |
+| ruiqiu | 工具层与 agent 角色：7 个 `ToolSpec`、白名单分发、reviewer、错误修复、trajectory 事件 | 无 UI 也能从 CLI 走完「选工具→调用→复核→修一次」 |
+| yiming | 数据与评测：`cell-eval` 接入、Evo 2 输入（GRCh38 FASTA + manifest）、HVG 身份、第三个任务的数据 | 指标可复现；checksum 与 manifest 齐全；plate3 能进模型 |
+| xieyi | 展示与打包：Workbench 改读 `traj.jsonl`、产物/证据面板、replay、启动脚本 | UI 展示的每个字段都来自真实 run；故障时可切到明确标记的 replay |
+
+边界：ruiqiu 不写 UI；xieyi 不改模型接线；三人共享的只有 task schema、tool schema 和展示字段。
+
+---
+
+## 6. 记录在哪
+
+- **`design.md`** — 冻结前的完整设计（领域对象、工具 schema、UI 分区、模型版本）。
+  它描述的是 v2 的目标形态；其中 Qwen/Gemma 自托管、`models.yaml`、8/19 现场时间表**已作废**，
+  §7 的 Gradio 与 `traj.jsonl` 两条与实现有偏离，理由在 `plan.md` §5.4。
+- **`plan.md`** — v1 的实施记录，**包括失败的判断和死路**（细胞系并非关键、HVG 反解失败、
+  open 模式四次迭代）。这些不删：它们是这个项目最贵的部分。
+- **`examples/bio/README.md`** — 数据、权重、环境、怎么跑，含实测数字。

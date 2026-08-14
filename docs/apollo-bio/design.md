@@ -1,5 +1,15 @@
 # Apollo-Bio Demo 实施方案
 
+> [!important] 先读 `README.md`
+> 这份文件是**冻结前的完整设计**，描述的是 v2 的目标形态，不是当前实现。已完成什么、
+> 还差什么、谁做什么，看 [`README.md`](README.md)；v1 的实施记录（含失败的判断与死路）
+> 看 [`plan.md`](plan.md)。下面几条与实现有出入，理由都在那两份里：Qwen/Gemma 自托管与
+> `models.yaml` 已作废（§5 全部改为 sonnet subagent），§7 的 Gradio 与 `traj.jsonl` 有
+> 偏离（`plan.md` §5.4），8 月 19 日的现场时间表已过期。
+>
+> §5 的文件树是 **v2 的目标树**。未实现的部分**不在仓库里留空壳**——一个只有
+> `NotImplementedError` 的文件看起来像进度，实际上是要维护的负债；这份文档就是它们的位置。
+
 > [!abstract] 8 月 19 日交付口径
 > Apollo-Bio 接收一个基因扰动任务，自动编排 Scanpy、预训练 STATE Virtual Cell、Evo 2 和 `cell-eval`：准备输入、取得参考 DNA 序列、调用模型推理、比较预测与真实 readout，并生成可追溯报告。全流程在界面中可观察、可追溯、可复现。
 

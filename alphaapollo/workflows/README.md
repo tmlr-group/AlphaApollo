@@ -47,8 +47,8 @@ starts nothing and changes nothing — every number on the page came out of a
 more than the run did. `ui/run_view.py` is the only module that reads the run
 format.
 
-`tools/`, `config.py`, `run_demo.py`, `check_results.py` and `make_report.py` are
-**scaffolds** — signatures and contracts, no bodies. They exist so the shape of
-v2 is reviewable before anything is built into it. See
-`docs/apollo-bio/design.md` §5 for the tree and `docs/apollo-bio/plan.md` for what
-v1 deliberately leaves out.
+Everything here is implemented; there are no stub modules. The v2 layer — the
+seven tools, the reviewer role, `cell-eval`, Evo 2 — lives in
+`docs/apollo-bio/README.md` §3 with its completion criteria, not as files full of
+`NotImplementedError`. An empty module reads as progress, imports, and has to be
+maintained; a document does not.
