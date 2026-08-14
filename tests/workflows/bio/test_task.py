@@ -5,6 +5,7 @@ import ast
 import pytest
 
 from alphaapollo.workflows.bio.task import PRESETS, make_task, perturbations, to_pert_value
+from scripts.bio_weights import checkpoint_perturbations
 from tests.workflows.bio.conftest import DRUG_PERTS, GENE_PERTS
 
 
@@ -66,7 +67,9 @@ def test_perturbations_dedupes_many_cells_per_perturbation(gene_adata):
 
 def test_candidates_are_intersected_with_the_checkpoint_map(gene_adata, checkpoint_dir):
     """A perturbation the checkpoint never saw makes STATE fail or return nonsense."""
-    task = make_task("gene", gene_adata, checkpoint_dir)
+    task = make_task(
+        "gene", gene_adata, checkpoint_dir, trained=checkpoint_perturbations(checkpoint_dir)
+    )
 
     assert set(task.candidates) == {"TP53", "MYC"}
     assert "EGFR" not in task.candidates

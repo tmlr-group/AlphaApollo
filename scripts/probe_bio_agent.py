@@ -27,19 +27,22 @@ from alphaapollo.workflows.bio import (  # noqa: E402
 )
 from alphaapollo.workflows.bio.loop import run_round  # noqa: E402
 from alphaapollo.workflows.bio.vc import state_predict  # noqa: E402
+from scripts.bio_weights import checkpoint_perturbations  # noqa: E402
 
 PREDICTORS = {"fake": fake_predict, "released": released_predict, "real": state_predict}
 
 
 def load(state_path: Path):
     state = json.loads(state_path.read_text())
+    model_dir = Path(state["model_dir"])
     task = make_task(
         state["task"],
         Path(state["adata"]),
-        Path(state["model_dir"]),
+        model_dir,
         # State files written before these existed are listed runs with no system.
         mode=state.get("mode", "listed"),
         system=state.get("system", ""),
+        trained=checkpoint_perturbations(model_dir),
     )
     return state, task
 

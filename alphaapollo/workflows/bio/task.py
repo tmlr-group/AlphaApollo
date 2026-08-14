@@ -84,27 +84,29 @@ def perturbations(adata_path: Path, pert_col: str, control: str) -> tuple[str, .
     return tuple(value for value in seen if value != control)
 
 
-def checkpoint_perturbations(model_dir: Path) -> set[str] | None:
-    """The perturbations the checkpoint was actually trained on, if its map is on disk."""
-    mapping = model_dir / "pert_onehot_map.pt"
-    if not mapping.is_file():
-        return None
-    import torch
-
-    return {str(key) for key in torch.load(mapping, map_location="cpu", weights_only=False)}
-
-
 def make_task(
-    name: str, adata: Path, model_dir: Path, *, mode: str = "listed", system: str = ""
+    name: str,
+    adata: Path,
+    model_dir: Path,
+    *,
+    mode: str = "listed",
+    system: str = "",
+    trained: set[str] | None = None,
 ) -> Task:
+    """Build a task. ``trained`` is the checkpoint's own perturbation set, if known.
+
+    It is passed in rather than read here because reading it needs torch, and
+    this layer may not import torch (scripts/bio_weights.py says why). Passing
+    None keeps every perturbation the dataset has, which is what the fake
+    predictor and the tests want.
+    """
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
     preset = PRESETS[name]
     candidates = perturbations(adata, preset["pert_col"], preset["control"])
     # Proposing a perturbation the checkpoint never saw makes STATE fail or return
     # something meaningless, so the candidate list is the dataset intersected with
-    # the checkpoint's own map whenever that map is available.
-    trained = checkpoint_perturbations(model_dir)
+    # the checkpoint's own map whenever that map is known.
     if trained is not None:
         candidates = tuple(value for value in candidates if value in trained)
     return Task(

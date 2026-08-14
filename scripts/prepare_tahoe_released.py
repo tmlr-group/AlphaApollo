@@ -37,7 +37,8 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from alphaapollo.workflows.bio.task import PRESETS, checkpoint_perturbations  # noqa: E402
+from alphaapollo.workflows.bio.task import PRESETS  # noqa: E402
+from scripts.bio_weights import checkpoint_perturbations  # noqa: E402
 
 PERT_COL = PRESETS["molecular"]["pert_col"]
 CONTROL = PRESETS["molecular"]["control"]

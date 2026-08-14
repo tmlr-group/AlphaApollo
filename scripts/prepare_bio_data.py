@@ -22,6 +22,8 @@ import anndata
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts.bio_weights import checkpoint_perturbations  # noqa: E402
+
 CHECKPOINT_SHA256 = "c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41"
 PERT_COL = "gene"
 CONTROL = "non-targeting"
@@ -33,13 +35,6 @@ def sha256(path: Path) -> str:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
-
-
-def checkpoint_perturbations(release: Path) -> set[str]:
-    import torch
-
-    mapping = torch.load(release / "pert_onehot_map.pt", map_location="cpu", weights_only=False)
-    return {str(key) for key in mapping}
 
 
 def check(release: Path) -> tuple[anndata.AnnData, anndata.AnnData, dict]:
@@ -62,7 +57,7 @@ def check(release: Path) -> tuple[anndata.AnnData, anndata.AnnData, dict]:
     labels = set(real.obs[PERT_COL].astype(str))
     if CONTROL not in labels:
         raise SystemExit(f"no {CONTROL!r} cells in the released data; the loop has no control")
-    outside = labels - checkpoint_perturbations(release)
+    outside = labels - (checkpoint_perturbations(release) or set())
     if outside:
         raise SystemExit(f"{len(outside)} perturbations are absent from the checkpoint map")
 

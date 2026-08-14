@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from alphaapollo.reasoning.rundir import RunDirLayout  # noqa: E402
+from alphaapollo.reasoning.eval.run_dir import RunDirLayout  # noqa: E402
 from alphaapollo.workflows.bio import (  # noqa: E402
     MODES,
     claude_proposer,
@@ -36,6 +36,7 @@ from alphaapollo.workflows.bio import (  # noqa: E402
     run_loop,
     state_predict,
 )
+from scripts.bio_weights import checkpoint_perturbations  # noqa: E402
 
 PREDICTORS = {"fake": fake_predict, "released": released_predict, "real": state_predict}
 
@@ -63,7 +64,14 @@ def main() -> None:
     run_id = f"abio_{date.today():%Y%m%d}_{uuid.uuid4().hex[:4]}"
     layout = RunDirLayout(args.out / run_id / args.task).ensure()
 
-    task = make_task(args.task, args.adata, args.model_dir, mode=args.mode, system=args.system)
+    task = make_task(
+        args.task,
+        args.adata,
+        args.model_dir,
+        mode=args.mode,
+        system=args.system,
+        trained=checkpoint_perturbations(args.model_dir),
+    )
     if args.proposer == "random":
         propose = random_proposer(task, seed=args.seed)
     else:
