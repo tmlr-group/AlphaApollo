@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Run repeatable real-model acceptance for issue #143 M4.2.
 
+The runner exercises the canonical issue-#184 composition path:
+
+    Workflow -> AgentRuntime -> Generation -> Environment -> ToolGateway
+
 Each case advertises only the schemas needed to create its workspace fixture and
 exercise one target public tool. Every seed writes a self-contained evidence
-record with the provider-preserved structured calls, normalized requests,
-canonical execution records, model feedback transcript, final answer, and
-container cleanup result.
+record with provider-preserved structured calls, normalized requests, canonical
+execution records, the model feedback transcript, the final answer, and cleanup.
 """
 
 from __future__ import annotations
@@ -28,23 +31,16 @@ from typing import Any
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from alphaapollo.common.environment import (
-    DefaultEnvironment,
-    GatewayToolBridge,
-    RuntimeEnvironmentAdapter,
-    ToolBridgeResult,
-    TrajectoryEnvironmentEventSink,
+from alphaapollo.reasoning.runtime import AgentResult, AgentTask, AlphaApolloAgentRuntime
+from alphaapollo.workflows import (
+    CONFIG_VERSION,
+    RoleConfig,
+    StepConfig,
+    Workflow,
+    WorkflowConfig,
+    WorkflowExecutor,
+    WorkflowInput,
 )
-from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
-from alphaapollo.common.execution.tools import get_tool_spec
-from alphaapollo.common.generation import (
-    GenerationBackend,
-    GenerationRequest,
-    GenerationResponse,
-    OpenAICompatibleBackend,
-)
-from alphaapollo.reasoning.runtimes import AgentResult, AgentTask, AlphaApolloAgentRuntime
-from alphaapollo.reasoning.session import build_store
 
 PUBLIC_TOOL_IDS = ("read", "bash", "edit", "write", "grep", "find", "ls")
 _SYSTEM = (
@@ -139,34 +135,89 @@ CASES = (
 
 
 class RecordingBackend:
-    """Retain the backend-neutral response that preserves raw tool-call JSON."""
+    """Retain backend-neutral direct requests and responses as JSON evidence."""
 
-    def __init__(self, delegate: GenerationBackend) -> None:
+    def __init__(self, delegate: object) -> None:
         self.delegate = delegate
         self.requests: list[dict[str, Any]] = []
         self.responses: list[dict[str, Any]] = []
 
-    def generate(self, request: GenerationRequest) -> GenerationResponse:
-        self.requests.append(_generation_request_payload(request))
-        response = self.delegate.generate(request)
-        self.responses.append(_generation_response_payload(response))
-        return response
+    def generate_batch(self, requests: Sequence[object]) -> list[object]:
+        materialized = tuple(requests)
+        self.requests.extend(_generation_request_payload(request) for request in materialized)
+        responses = list(self.delegate.generate_batch(materialized))  # type: ignore[attr-defined]
+        self.responses.extend(_generation_response_payload(response) for response in responses)
+        return responses
 
 
 class RecordingBridge:
     """Capture canonical bridge results without changing the production bridge."""
 
-    def __init__(self, delegate: GatewayToolBridge) -> None:
+    def __init__(self, delegate: object, results: list[Any]) -> None:
         self.delegate = delegate
-        self.results: list[ToolBridgeResult] = []
+        self.results = results
 
-    def dispatch(self, action: Any, context: Any) -> ToolBridgeResult:
-        result = self.delegate.dispatch(action, context)
+    def dispatch(self, action: Any, context: Any) -> Any:
+        result = self.delegate.dispatch(action, context)  # type: ignore[attr-defined]
         self.results.append(result)
         return result
 
     def close(self) -> None:
-        self.delegate.close()
+        self.delegate.close()  # type: ignore[attr-defined]
+
+
+class _ToolEnvironment:
+    """Environment-owned provider projection for the canonical singular Runtime."""
+
+    def __init__(self, environment: object) -> None:
+        self._environment = environment
+
+    def init(self, context: object) -> object:
+        return self._environment.init(context)  # type: ignore[attr-defined, no-any-return]
+
+    def step(self, action: object) -> object:
+        return self._environment.step(action)  # type: ignore[attr-defined, no-any-return]
+
+    def project_response(self, response: object) -> dict[str, Any]:
+        message = _generation_response_message(response)
+        return {
+            "id": getattr(response, "request_id", None),
+            "choices": [
+                {
+                    "message": message,
+                    "finish_reason": getattr(response, "finish_reason", None),
+                }
+            ],
+            "usage": dict(getattr(response, "usage", {}) or {}),
+            "backend_metadata": dict(getattr(response, "backend_metadata", {}) or {}),
+        }
+
+    def continuation_messages(
+        self, response: object, transition: object
+    ) -> tuple[Mapping[str, Any], ...]:
+        if bool(getattr(transition, "done", False)):
+            return ()
+        assistant = _generation_response_message(response)
+        calls = assistant.get("tool_calls", [])
+        metadata = getattr(transition, "metadata", {}) or {}
+        request = metadata.get("tool_request") if isinstance(metadata, Mapping) else None
+        call_id = request.get("call_id") if isinstance(request, Mapping) else None
+        matching = [call for call in calls if call.get("id") == call_id]
+        observation = str(getattr(transition, "observation", "") or "")
+        if len(matching) == 1 and isinstance(call_id, str) and call_id:
+            assistant["tool_calls"] = matching
+            return (
+                assistant,
+                {"role": "tool", "tool_call_id": call_id, "content": observation},
+            )
+        assistant.pop("tool_calls", None)
+        return (assistant, {"role": "user", "content": observation})
+
+    def terminate(self, reason: str = "runtime_requested") -> None:
+        self._environment.terminate(reason)  # type: ignore[attr-defined]
+
+    def close(self) -> None:
+        self._environment.close()  # type: ignore[attr-defined]
 
 
 def parse_seeds(value: str) -> tuple[int, ...]:
@@ -195,7 +246,7 @@ def parse_seeds(value: str) -> tuple[int, ...]:
 def classify_attempt(
     case: AcceptanceCase,
     result: AgentResult,
-    bridge_results: Sequence[ToolBridgeResult],
+    bridge_results: Sequence[Any],
     *,
     cleanup_clean: bool,
 ) -> str:
@@ -215,46 +266,75 @@ def classify_attempt(
     return "success"
 
 
+def _build_store(jsonl_path: Path, artifact_root: Path) -> Any:
+    """Build durable evidence without depending on the removed session facade."""
+
+    from alphaapollo.common.execution import ArtifactStore
+    from alphaapollo.common.trajectory import TrajectoryStore
+
+    return TrajectoryStore(
+        jsonl_path=Path(jsonl_path),
+        artifacts=ArtifactStore(Path(artifact_root)),
+    )
+
+
+def _new_openai_backend(*, base_url: str, api_key: str) -> object:
+    """Build the canonical one-request/one-response Generation backend."""
+
+    from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
+
+    return OpenAICompatibleGenerationBackend(base_url=base_url, api_key=api_key)
+
+
+def _close_generation_backend(backend: object) -> None:
+    close = getattr(backend, "close", None)
+    if callable(close):
+        close()
+        return
+    client = getattr(backend, "_client", None)
+    close = getattr(client, "close", None)
+    if callable(close):
+        close()
+
+
 def _runtime(
-    backend: GenerationBackend,
+    backend: object,
     args: argparse.Namespace,
     store: Any,
-    recorded: list[ToolBridgeResult],
+    recorded: list[Any],
     *,
-    actor: str,
-    session_id: str,
     seed: int,
     schemas: tuple[dict[str, Any], ...],
     allowed_tool_ids: tuple[str, ...],
 ) -> AlphaApolloAgentRuntime:
-    def env_factory(round_index: int = 0) -> RuntimeEnvironmentAdapter:
+    from alphaapollo.common.environment import (
+        DefaultEnvironment,
+        GatewayToolBridge,
+        TrajectoryEnvironmentEventSink,
+    )
+    from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
+
+    def environment_factory(_task: AgentTask) -> _ToolEnvironment:
         bridge = RecordingBridge(
             GatewayToolBridge(
                 ToolGateway(runtime=ExecutionRuntime()),
                 max_tool_calls=args.max_tool_calls,
                 allowed_tool_ids=allowed_tool_ids,
-            )
+            ),
+            recorded,
         )
-        bridge.results = recorded
-        env = DefaultEnvironment(
+        environment = DefaultEnvironment(
             tool_bridge=bridge,
             event_sink=TrajectoryEnvironmentEventSink(store),
             execution_mode="isolated",
             tool_timeout_s=args.timeout_s,
         )
-        return RuntimeEnvironmentAdapter(
-            env,
-            session_id=session_id,
-            actor=actor,
-            branch_id=f"candidate/{actor}",
-            round_index=round_index,
-            episode_context={"actor": actor, "acceptance": "issue-143-m4.2"},
-        )
+        return _ToolEnvironment(environment)
 
     return AlphaApolloAgentRuntime(
         backend,
         model=args.model,
-        env_factory=env_factory,
+        environment_factory=environment_factory,
         temperature=args.temperature,
         max_tokens=args.max_tokens,
         max_turns=args.max_turns,
@@ -263,12 +343,95 @@ def _runtime(
     )
 
 
-def _bridge_payload(result: ToolBridgeResult) -> dict[str, Any]:
+def _run_agent(
+    runtime: AlphaApolloAgentRuntime,
+    *,
+    input_id: str,
+    actor: str,
+    system: str,
+    prompt: str,
+    model: str,
+    tool_ids: tuple[str, ...],
+) -> AgentResult:
+    """Run one canonical top-level Workflow step and return its Agent result."""
+
+    workflow = Workflow.from_config(
+        WorkflowConfig(
+            version=CONFIG_VERSION,
+            name="m4_tool_acceptance",
+            roles=(
+                RoleConfig(
+                    id=actor,
+                    target="acceptance_runtime",
+                    system_prompt=system,
+                    model=model,
+                    tools=tool_ids,
+                ),
+            ),
+            steps=(StepConfig(id="run", kind="agent", role=actor, output=True),),
+            entry_step="run",
+        )
+    )
+    result = WorkflowExecutor(
+        workflow,
+        {"acceptance_runtime": runtime},
+        {},
+    ).run(
+        WorkflowInput(
+            input_id=input_id,
+            problem=prompt,
+            metadata={
+                "session_id": input_id,
+                "actor": actor,
+                "branch_id": f"candidate/{actor}",
+                "acceptance": "issue-143-m4.2",
+            },
+        )
+    )
+    if not isinstance(result.output, AgentResult):
+        raise RuntimeError("single-agent acceptance Workflow returned no AgentResult")
+    return result.output
+
+
+def _generation_response_message(response: object) -> dict[str, Any]:
+    content = getattr(response, "content", None)
+    if not isinstance(content, str):
+        raise TypeError("Generation response content must be a string")
+    message: dict[str, Any] = {"role": "assistant", "content": content}
+    reasoning = getattr(response, "reasoning_content", None)
+    if isinstance(reasoning, str):
+        message["reasoning_content"] = reasoning
+    calls = tuple(getattr(response, "tool_calls", ()) or ())
+    if calls:
+        message["tool_calls"] = [_wire_tool_call(call) for call in calls]
+    return message
+
+
+def _wire_tool_call(call: object) -> dict[str, Any]:
+    renderer = getattr(call, "to_openai_tool_call", None)
+    if callable(renderer):
+        rendered = renderer()
+        if not isinstance(rendered, Mapping):
+            raise TypeError("tool call renderer must return a mapping")
+        return dict(rendered)
+    if isinstance(call, Mapping):
+        return dict(call)
+    call_id = getattr(call, "id", None)
+    name = getattr(call, "name", None)
+    arguments = getattr(call, "arguments", None)
+    if not all(isinstance(value, str) for value in (call_id, name, arguments)):
+        raise TypeError("Generation tool call is malformed")
+    return {
+        "id": call_id,
+        "type": getattr(call, "type", "function"),
+        "function": {"name": name, "arguments": arguments},
+    }
+
+
+def _bridge_payload(result: Any) -> dict[str, Any]:
     try:
         model_feedback = result.observation_text()
     except ValueError:
-        # Ordinary assistant turns have no tool observation; retain the raw
-        # model text in the evidence stream instead of dropping the attempt.
         model_feedback = result.model_output or result.refusal_message or ""
     return {
         "request": (
@@ -307,64 +470,118 @@ def _bridge_payload(result: ToolBridgeResult) -> dict[str, Any]:
     }
 
 
-def _agent_result_payload(result: AgentResult) -> dict[str, Any]:
-    turns: list[dict[str, Any]] = []
-    for turn in result.turns:
-        turns.append(
-            {
-                "index": turn.index,
-                "model_input": [dict(message) for message in turn.model_input],
-                "model_output": turn.model_output,
-                "finish_reason": turn.finish_reason,
-                "tool": (
-                    {
-                        "request": dict(turn.tool.request),
-                        "response": (
-                            dict(turn.tool.response) if turn.tool.response is not None else None
-                        ),
-                        "ok": turn.tool.ok,
-                        "error": turn.tool.error,
-                    }
-                    if turn.tool is not None
-                    else None
-                ),
-                "usage": asdict(turn.usage),
-            }
-        )
+def _usage_payload(response: object) -> dict[str, int]:
+    usage = getattr(response, "usage", {}) or {}
+    if not isinstance(usage, Mapping):
+        return {"prompt_tokens": 0, "completion_tokens": 0}
+    prompt = usage.get("prompt_tokens", usage.get("input_tokens", 0))
+    completion = usage.get("completion_tokens", usage.get("output_tokens", 0))
     return {
-        "turns": turns,
+        "prompt_tokens": prompt if isinstance(prompt, int) and not isinstance(prompt, bool) else 0,
+        "completion_tokens": (
+            completion if isinstance(completion, int) and not isinstance(completion, bool) else 0
+        ),
+    }
+
+
+def _result_usage(result: AgentResult) -> dict[str, int]:
+    usage = {"prompt_tokens": 0, "completion_tokens": 0}
+    for turn in result.turns:
+        current = _usage_payload(turn.generation_response)
+        for name in usage:
+            usage[name] += current[name]
+    return usage
+
+
+def _result_tool_counts(result: AgentResult) -> tuple[int, int]:
+    calls = 0
+    failures = 0
+    for turn in result.turns:
+        metadata = getattr(turn.environment_transition, "metadata", {}) or {}
+        if not isinstance(metadata, Mapping) or metadata.get("tool_request") is None:
+            continue
+        calls += 1
+        failures += int(metadata.get("tool_error") is not None)
+    return calls, failures
+
+
+def _turn_payload(turn: object) -> dict[str, Any]:
+    request = turn.generation_request  # type: ignore[attr-defined]
+    response = turn.generation_response  # type: ignore[attr-defined]
+    transition = turn.environment_transition  # type: ignore[attr-defined]
+    metadata = getattr(transition, "metadata", {}) or {}
+    tool_request = metadata.get("tool_request") if isinstance(metadata, Mapping) else None
+    tool_response = metadata.get("tool_response") if isinstance(metadata, Mapping) else None
+    tool_error = metadata.get("tool_error") if isinstance(metadata, Mapping) else None
+    tool = None
+    if tool_request is not None or tool_error is not None:
+        tool = {
+            "request": dict(tool_request) if isinstance(tool_request, Mapping) else None,
+            "response": dict(tool_response) if isinstance(tool_response, Mapping) else None,
+            "ok": tool_response is not None and tool_error is None,
+            "error": dict(tool_error) if isinstance(tool_error, Mapping) else tool_error,
+        }
+    return {
+        "index": turn.index,  # type: ignore[attr-defined]
+        "model_input": [dict(message) for message in request.messages],
+        "model_output": response.content,
+        "finish_reason": getattr(response, "finish_reason", None),
+        "tool": tool,
+        "usage": _usage_payload(response),
+    }
+
+
+def _agent_result_payload(result: AgentResult) -> dict[str, Any]:
+    tool_calls, tool_failures = _result_tool_counts(result)
+    return {
+        "task_id": result.task_id,
+        "turns": [_turn_payload(turn) for turn in result.turns],
         "termination_reason": result.termination_reason,
-        "tool_calls": result.tool_calls,
-        "tool_failures": result.tool_failures,
-        "usage": asdict(result.usage),
+        "tool_calls": tool_calls,
+        "tool_failures": tool_failures,
+        "usage": _result_usage(result),
         "final_response": result.final_text,
     }
 
 
-def _generation_request_payload(request: GenerationRequest) -> dict[str, Any]:
+def _generation_request_payload(request: object) -> dict[str, Any]:
+    sampling = request.sampling  # type: ignore[attr-defined]
     return {
-        "model": request.model,
-        "messages": [dict(message) for message in request.messages],
-        "sampling": asdict(request.sampling),
-        "tools": [dict(tool) for tool in request.tools],
-        "tool_choice": request.tool_choice,
-        "provider_options": dict(request.provider_options),
+        "request_id": getattr(request, "request_id", None),
+        "group_id": getattr(request, "group_id", ""),
+        "sample_id": getattr(request, "sample_id", 0),
+        "model": request.model,  # type: ignore[attr-defined]
+        "messages": [dict(message) for message in request.messages],  # type: ignore[attr-defined]
+        "sampling": asdict(sampling),
+        "tools": [dict(tool) for tool in getattr(request, "tools", ())],
+        "tool_choice": getattr(request, "tool_choice", None),
+        "provider_options": dict(getattr(request, "provider_options", {})),
     }
 
 
-def _generation_response_payload(response: GenerationResponse) -> dict[str, Any]:
+def _generation_response_payload(response: object) -> dict[str, Any]:
+    # Accept the old nested record here as well so historical evidence fixtures
+    # remain readable while new Runtime turns use the direct response shape.
+    candidates = getattr(response, "candidates", None)
+    direct = tuple(candidates) if candidates is not None else (response,)
     return {
+        "request_id": getattr(response, "request_id", None),
+        "group_id": getattr(response, "group_id", ""),
+        "sample_id": getattr(response, "sample_id", 0),
         "candidates": [
             {
                 "content": candidate.content,
-                "reasoning_content": candidate.reasoning_content,
-                "finish_reason": candidate.finish_reason,
-                "tool_calls": [call.to_openai_tool_call() for call in candidate.tool_calls],
+                "reasoning_content": getattr(candidate, "reasoning_content", None),
+                "finish_reason": getattr(candidate, "finish_reason", None),
+                "tool_calls": [
+                    _wire_tool_call(call)
+                    for call in tuple(getattr(candidate, "tool_calls", ()) or ())
+                ],
             }
-            for candidate in response.candidates
+            for candidate in direct
         ],
-        "usage": dict(response.usage),
-        "backend_metadata": dict(response.backend_metadata),
+        "usage": dict(getattr(response, "usage", {}) or {}),
+        "backend_metadata": dict(getattr(response, "backend_metadata", {}) or {}),
     }
 
 
@@ -425,14 +642,16 @@ def _run_case(
     case: AcceptanceCase,
     seed: int,
     args: argparse.Namespace,
-    delegate: GenerationBackend,
+    delegate: object,
     output: Path,
 ) -> dict[str, Any]:
+    from alphaapollo.common.execution.tools import get_tool_spec
+
     attempt_dir = output / "cases" / case.target / f"seed-{seed}"
     attempt_dir.mkdir(parents=True, exist_ok=True)
-    store = build_store(attempt_dir / "trajectory.jsonl", attempt_dir / "artifacts")
+    store = _build_store(attempt_dir / "trajectory.jsonl", attempt_dir / "artifacts")
     backend = RecordingBackend(delegate)
-    bridge_results: list[ToolBridgeResult] = []
+    bridge_results: list[Any] = []
     schemas = tuple(get_tool_spec(tool_id).to_openai_tool() for tool_id in case.tools)
     containers_before = _apollo_containers()
     error: str | None = None
@@ -443,14 +662,20 @@ def _run_case(
             args,
             store,
             bridge_results,
-            actor="solver",
-            session_id=f"m4-{case.target}-seed-{seed}",
             seed=seed,
             schemas=schemas,
             allowed_tool_ids=case.tools,
         )
-        result = runtime.run(AgentTask(system=_SYSTEM, prompt=case.prompt))
-    except Exception as exc:  # noqa: BLE001 - evidence must retain provider/runtime failures
+        result = _run_agent(
+            runtime,
+            input_id=f"m4-{case.target}-seed-{seed}",
+            actor="solver",
+            system=_SYSTEM,
+            prompt=case.prompt,
+            model=args.model,
+            tool_ids=case.tools,
+        )
+    except Exception as exc:  # noqa: BLE001 - evidence retains provider/runtime failures
         error = f"{type(exc).__name__}: {exc}"
     finally:
         store.close()
@@ -483,13 +708,13 @@ def _run_tag_regression(
     actor: str,
     seed: int,
     args: argparse.Namespace,
-    delegate: GenerationBackend,
+    delegate: object,
     output: Path,
 ) -> dict[str, Any]:
     attempt_dir = output / "v2_python" / actor
-    store = build_store(attempt_dir / "trajectory.jsonl", attempt_dir / "artifacts")
+    store = _build_store(attempt_dir / "trajectory.jsonl", attempt_dir / "artifacts")
     backend = RecordingBackend(delegate)
-    bridge_results: list[ToolBridgeResult] = []
+    bridge_results: list[Any] = []
     containers_before = _apollo_containers()
     error: str | None = None
     result: AgentResult | None = None
@@ -499,14 +724,18 @@ def _run_tag_regression(
             args,
             store,
             bridge_results,
-            actor=actor,
-            session_id=f"m4-v2-python-{actor}",
             seed=seed,
             schemas=(),
             allowed_tool_ids=("python",),
         )
-        result = runtime.run(
-            AgentTask(system=_TAG_SYSTEM, prompt="What is 6*7? Run Python before answering.")
+        result = _run_agent(
+            runtime,
+            input_id=f"m4-v2-python-{actor}",
+            actor=actor,
+            system=_TAG_SYSTEM,
+            prompt="What is 6*7? Run Python before answering.",
+            model=args.model,
+            tool_ids=(),
         )
     except Exception as exc:  # noqa: BLE001
         error = f"{type(exc).__name__}: {exc}"
@@ -570,7 +799,7 @@ def main(argv: list[str] | None = None) -> int:
     run_id = args.run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     output = Path(args.output_dir) / run_id
     output.mkdir(parents=True, exist_ok=False)
-    delegate = OpenAICompatibleBackend(base_url=args.base_url, api_key=args.api_key)
+    delegate = _new_openai_backend(base_url=args.base_url, api_key=args.api_key)
     manifest = {
         "issue": 143,
         "milestone": "M4.2",
@@ -591,27 +820,30 @@ def main(argv: list[str] | None = None) -> int:
     _write_json(output / "manifest.json", manifest)
 
     attempts: list[dict[str, Any]] = []
-    for case in selected:
-        for seed in seeds:
-            print(f"[{case.target}] seed={seed}", flush=True)
-            attempt = _run_case(case, seed, args, delegate, output)
-            attempts.append(
-                {
-                    "tool": case.target,
-                    "seed": seed,
-                    "status": attempt["status"],
-                    "evidence": str(
-                        output / "cases" / case.target / f"seed-{seed}" / "evidence.json"
-                    ),
-                }
-            )
-            print(f"[{case.target}] seed={seed} -> {attempt['status']}", flush=True)
-
     tag_results: list[dict[str, Any]] = []
-    if not args.skip_tag_regression:
-        for actor in ("solver", "verifier"):
-            print(f"[v2-python] actor={actor}", flush=True)
-            tag_results.append(_run_tag_regression(actor, seeds[0], args, delegate, output))
+    try:
+        for case in selected:
+            for seed in seeds:
+                print(f"[{case.target}] seed={seed}", flush=True)
+                attempt = _run_case(case, seed, args, delegate, output)
+                attempts.append(
+                    {
+                        "tool": case.target,
+                        "seed": seed,
+                        "status": attempt["status"],
+                        "evidence": str(
+                            output / "cases" / case.target / f"seed-{seed}" / "evidence.json"
+                        ),
+                    }
+                )
+                print(f"[{case.target}] seed={seed} -> {attempt['status']}", flush=True)
+
+        if not args.skip_tag_regression:
+            for actor in ("solver", "verifier"):
+                print(f"[v2-python] actor={actor}", flush=True)
+                tag_results.append(_run_tag_regression(actor, seeds[0], args, delegate, output))
+    finally:
+        _close_generation_backend(delegate)
 
     counts_by_tool: dict[str, dict[str, int]] = {}
     for case in selected:

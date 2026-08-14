@@ -392,7 +392,7 @@ families exported at v3 commit `5fe306d...`.
 | `Ref`, `ArtifactRef`, `ProblemRef`, `ProvenanceRef`, `TrajectoryRef` | retained but revised | typed ID aliases were removed; artifact occurrence metadata is carried on `ArtifactRef` |
 | `CandidateSubmission`, `ProblemView`, `VerificationReport` | replacement/additive minimum bus | canonical Solver→Verifier seam; `ProblemView` contains no success criteria/gold |
 | `InferenceCaptureRecord`, `CapturePolicy`, array/disposition records | new, Learning field semantics co-signed; live backend evidence still pending | backend-neutral capture; Learning owns required-field profiles and DataProto restore |
-| `ProblemSession`, `Workspace` | deferred from shared Schema | Reasoning-owned runtime state; only proven cross-line persistent projections may return to Schema |
+| ephemeral application session state | excluded from shared Schema | only proven cross-line persistent projections may return to Schema |
 | `ProgramNode`, `Edge`, `ProgramGraph`, `BranchState` | deferred | multi-branch/scheduler policy is outside the first single-branch slice |
 | `Checkpoint` | deferred | checkpoint/global resume is outside this phase |
 | `ComponentSpec`, `ToolSpec`, `VerifierSpec`, `AgentSpec`, `RouterSpec` | retired from universal bus | use small owner-specific Protocol/registry seams; do not restore a universal component registry |

@@ -15,43 +15,44 @@
 
 """Real-model structured tool-call demo (#143 M3-Z acceptance evidence).
 
-Drives a served model through the production stack and prints the evidence the
-issue asks for: the schemas that were sent, the raw structured response, the
-normalized ``ToolRequest``, the execution record, the final answer, and the
-container cleanup check.
+Drives a served model through the canonical issue-#184 production stack and
+prints the advertised schemas, model turns, normalized tool exchange, final
+answer, and cleanup result.
 
-    python scripts/demo_structured_tool_call.py \\
+    python scripts/demo_structured_tool_call.py \
         --base-url http://127.0.0.1:18901/v1 --model qwen3.5-27b
 
-The chain is the production one -- nothing here is demo-only:
+The chain is:
 
-    Generation -> AgentRuntime -> Environment -> ToolGateway -> ExecutionRuntime
-    -> rootless Podman -> <tool_response> -> the same model loop -> final answer
+    Workflow -> AgentRuntime -> Generation -> Environment -> ToolGateway
+    -> ExecutionRuntime -> rootless Podman -> model continuation -> final answer
 
-``--tag-regression`` runs the v2 ``<python_code>`` path for both actors instead,
-so the compatibility path can be shown to still work from the same script.
+``--tag-regression`` runs the v2 ``<python_code>`` path for both actors instead.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.environment import (
-    DefaultEnvironment,
-    GatewayToolBridge,
-    RuntimeEnvironmentAdapter,
-    TrajectoryEnvironmentEventSink,
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from alphaapollo.reasoning.runtime import AgentResult
+from scripts.run_m4_tool_acceptance import (
+    _apollo_containers,
+    _build_store,
+    _close_generation_backend,
+    _new_openai_backend,
+    _result_tool_counts,
+    _result_usage,
+    _run_agent,
+    _runtime,
+    _turn_payload,
 )
-from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
-from alphaapollo.common.execution.tools import get_tool_spec
-from alphaapollo.common.generation import OpenAICompatibleBackend
-from alphaapollo.reasoning.runtimes import AgentTask, AlphaApolloAgentRuntime
-from alphaapollo.reasoning.session import build_store
 
 _SOLVER_SYSTEM = (
     "You are a careful assistant with access to a bash tool that runs inside an "
@@ -69,77 +70,29 @@ _TAG_SYSTEM = (
 
 def _redact(base_url: str) -> str:
     """Report the endpoint class, never a credential-bearing URL."""
+
     return base_url.split("://", 1)[0] + "://<endpoint>/v1"
 
 
-def _apollo_containers() -> set[str]:
-    result = subprocess.run(
-        ["podman", "ps", "-a", "--filter", "name=apollo_pod_", "--format", "{{.Names}}"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    return {name for name in result.stdout.splitlines() if name}
-
-
-def _runtime(
-    backend: OpenAICompatibleBackend,
-    args: argparse.Namespace,
-    store: Any,
-    *,
-    actor: str,
-    tools: tuple[dict[str, Any], ...],
-    allowed_tool_ids: tuple[str, ...],
-) -> AlphaApolloAgentRuntime:
-    def env_factory(round_index: int = 0) -> RuntimeEnvironmentAdapter:
-        gateway = ToolGateway(runtime=ExecutionRuntime())
-        bridge = GatewayToolBridge(
-            gateway,
-            max_tool_calls=args.max_tool_calls,
-            allowed_tool_ids=allowed_tool_ids,
-        )
-        env = DefaultEnvironment(
-            tool_bridge=bridge,
-            event_sink=TrajectoryEnvironmentEventSink(store),
-            execution_mode="isolated",
-            tool_timeout_s=args.timeout_s,
-        )
-        return RuntimeEnvironmentAdapter(
-            env,
-            session_id=args.session_id,
-            actor=actor,
-            branch_id=f"candidate/{actor}",
-            round_index=round_index,
-            episode_context={"actor": actor},
-        )
-
-    return AlphaApolloAgentRuntime(
-        backend,
-        model=args.model,
-        env_factory=env_factory,
-        temperature=args.temperature,
-        max_tokens=args.max_tokens,
-        max_turns=args.max_turns,
-        seed=args.seed,
-        tools=tools,
-    )
-
-
-def _report(title: str, result: Any, *, schemas: tuple[dict[str, Any], ...]) -> None:
+def _report(title: str, result: AgentResult, *, schemas: tuple[dict[str, Any], ...]) -> None:
     print(f"\n===== {title} =====")
     print(f"advertised tools: {[tool['function']['name'] for tool in schemas]}")
     for turn in result.turns:
-        print(f"\n-- turn {turn.index}")
-        print(f"model output: {turn.model_output!r}")
-        if turn.tool is None:
+        payload = _turn_payload(turn)
+        print(f"\n-- turn {payload['index']}")
+        print(f"model output: {payload['model_output']!r}")
+        tool = payload["tool"]
+        if tool is None:
             print("tool: (none)")
             continue
-        print(f"normalized request: {json.dumps(turn.tool.request, sort_keys=True)}")
-        print(f"execution record:   {json.dumps(turn.tool.response, sort_keys=True)}")
-        print(f"ok: {turn.tool.ok}  error: {turn.tool.error}")
+        print(f"normalized request: {json.dumps(tool['request'], sort_keys=True)}")
+        print(f"execution record:   {json.dumps(tool['response'], sort_keys=True)}")
+        print(f"ok: {tool['ok']}  error: {tool['error']}")
+    tool_calls, tool_failures = _result_tool_counts(result)
+    usage = _result_usage(result)
     print(f"\ntermination: {result.termination_reason}")
-    print(f"tool calls: {result.tool_calls}  failures: {result.tool_failures}")
-    print(f"usage: {result.usage.prompt_tokens}+{result.usage.completion_tokens}")
+    print(f"tool calls: {tool_calls}  failures: {tool_failures}")
+    print(f"usage: {usage['prompt_tokens']}+{usage['completion_tokens']}")
     print(f"final answer: {result.final_text!r}")
 
 
@@ -156,11 +109,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--session-id", default="m3z-demo")
     parser.add_argument("--output-dir", default="runs/m3z_demo")
-    # The task is deliberately one the model cannot answer from memory and one
-    # that no other tool would serve better: the final answer is evidence that
-    # the tool result actually came back and was read. Listing a directory would
-    # prove neither -- an empty workspace answers "0", which is guessable, and
-    # `ls` is its own tool.
     parser.add_argument(
         "--prompt",
         default=(
@@ -180,10 +128,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    from alphaapollo.common.execution.tools import get_tool_spec
+
     output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=True)
-    store = build_store(output / "trajectory.jsonl", output / "artifacts")
-    backend = OpenAICompatibleBackend(base_url=args.base_url, api_key=args.api_key)
+    store = _build_store(output / "trajectory.jsonl", output / "artifacts")
+    backend = _new_openai_backend(base_url=args.base_url, api_key=args.api_key)
     containers_before = _apollo_containers()
 
     print("model:", args.model)
@@ -205,34 +155,50 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.tag_regression:
             for actor in ("solver", "verifier"):
+                recorded: list[Any] = []
                 runtime = _runtime(
                     backend,
                     args,
                     store,
-                    actor=actor,
-                    tools=(),
+                    recorded,
+                    seed=args.seed,
+                    schemas=(),
                     allowed_tool_ids=("python",),
                 )
-                result = runtime.run(
-                    AgentTask(
-                        system=_TAG_SYSTEM,
-                        prompt="What is 6*7? Verify it by running Python first.",
-                    )
+                result = _run_agent(
+                    runtime,
+                    input_id=f"{args.session_id}-{actor}",
+                    actor=actor,
+                    system=_TAG_SYSTEM,
+                    prompt="What is 6*7? Verify it by running Python first.",
+                    model=args.model,
+                    tool_ids=(),
                 )
                 _report(f"v2 <python_code> regression: {actor}", result, schemas=())
         else:
             schemas = (get_tool_spec("bash").to_openai_tool(),)
+            recorded = []
             runtime = _runtime(
                 backend,
                 args,
                 store,
-                actor="solver",
-                tools=schemas,
+                recorded,
+                seed=args.seed,
+                schemas=schemas,
                 allowed_tool_ids=("bash",),
             )
-            result = runtime.run(AgentTask(system=_SOLVER_SYSTEM, prompt=args.prompt))
+            result = _run_agent(
+                runtime,
+                input_id=args.session_id,
+                actor="solver",
+                system=_SOLVER_SYSTEM,
+                prompt=args.prompt,
+                model=args.model,
+                tool_ids=("bash",),
+            )
             _report("structured bash call", result, schemas=schemas)
-            if result.tool_calls == 0:
+            tool_calls, _ = _result_tool_counts(result)
+            if tool_calls == 0:
                 consumed = False
                 print(
                     "\nNOTE: the model answered without calling a tool. "
@@ -241,8 +207,6 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
             if args.expect:
-                # The expected value is not derivable without running the command,
-                # so a correct final answer is evidence the result reached the model.
                 consumed = args.expect in result.final_text
                 print(
                     f"\nresult consumed by the model: "
@@ -251,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
     finally:
         store.close()
+        _close_generation_backend(backend)
 
     leaked = _apollo_containers() - containers_before
     print(f"container cleanup: {'clean' if not leaked else f'LEAKED {sorted(leaked)}'}")

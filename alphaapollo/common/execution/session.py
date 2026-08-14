@@ -21,7 +21,6 @@ from alphaapollo.common.execution.backends.base import (
     StreamingSandboxBackend,
 )
 from alphaapollo.common.execution.backends.docker import SandboxManager
-from alphaapollo.common.execution.tools.authorization import ExecutionPolicy
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolError,
@@ -37,6 +36,7 @@ from alphaapollo.common.execution.tools.builtins.files import (
     WriteTool,
 )
 from alphaapollo.common.execution.tools.builtins.shell import BashTool, PythonTool
+from alphaapollo.common.execution.tools.gateway import ExecutionPolicy
 from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.schema.models import ToolCallRecord

@@ -199,21 +199,7 @@ class AsyncTrajectoryMixin:
         Reads raw_prompt_ids from non_tensor_batch, drives async LLMServerClient.
         读取 batch.non_tensor_batch["raw_prompt_ids"] 并发调 LLMServerClient.generate。
         """
-        if self.recorder is None:
-            return self._generate_step_uncaptured(batch, validate=validate)
-
-        output, capture = self.recorder.run_rollout_and_capture(
-            lambda prompts: self._generate_step_uncaptured(prompts, validate=validate),
-            batch,
-            model=str(self.config.actor_rollout_ref.model.path),
-            request_id=uuid.uuid4().hex,
-        )
-        manifest_json = capture.manifest_ref.model_dump_json()
-        output.meta_info["inference_capture_manifest"] = manifest_json
-        output.non_tensor_batch["inference_capture_manifest"] = np.full(
-            len(output), manifest_json, dtype=object
-        )
-        return output
+        return self._generate_step_uncaptured(batch, validate=validate)
 
     def _generate_step_uncaptured(self, batch: DataProto, *, validate: bool) -> DataProto:
         sampling_params = _build_sampling_params(
@@ -256,7 +242,6 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         config,
         tokenizer: PreTrainedTokenizer,
         processor=None,
-        recorder=None,
     ):
         """
         Initialize the TrajectoryProcessor class.
@@ -269,7 +254,6 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         self.config = config
         self.tokenizer = tokenizer
         self.processor = processor
-        self.recorder = recorder
 
     def preprocess_single_sample(
         self,

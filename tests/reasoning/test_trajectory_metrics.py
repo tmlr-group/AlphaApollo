@@ -8,6 +8,13 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.common.environment import DefaultEnvironment, TrajectoryEnvironmentEventSink
+from alphaapollo.common.execution import (
+    ArtifactStore,
+    ExecutionContext,
+    ToolRequest,
+    ToolResponse,
+)
+from alphaapollo.common.trajectory import TrajectoryStore
 from alphaapollo.reasoning.eval.trajectory_metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -19,10 +26,26 @@ from alphaapollo.reasoning.eval.trajectory_metrics import (
     refresh_trajectory_metrics,
     trajectory_digest,
 )
-from alphaapollo.reasoning.session import build_store
-from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor
 from alphaapollo.schema import TrajectoryEvent, TrajectoryEventType
 from tests.common.environment.fakes import CanonicalTestToolBridge
+
+
+def build_store(jsonl_path: Path, artifact_root: Path) -> TrajectoryStore:
+    return TrajectoryStore(
+        jsonl_path=jsonl_path,
+        artifacts=ArtifactStore(artifact_root),
+    )
+
+
+class FakeToolExecutor:
+    def execute(self, request: ToolRequest, _context: ExecutionContext) -> ToolResponse:
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout="(fake tool output)",
+            stderr="",
+            exit_code=0,
+        )
 
 
 def _append(store, event_type, branch_id: str, payload: dict) -> None:

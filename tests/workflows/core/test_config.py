@@ -1,0 +1,581 @@
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+import alphaapollo.workflows.config as workflow_config
+from alphaapollo.workflows.config import (
+    ConfigError,
+    EnsembleConfig,
+    ResourceConfig,
+    RunConfig,
+    _thaw_json,
+    load_workflow_config,
+    parse_run_config,
+    parse_workflow_config,
+)
+from alphaapollo.workflows.workflow import Workflow, WorkflowInput
+
+REPOSITORY_ROOT = Path(__file__).parents[3]
+PRESETS = REPOSITORY_ROOT / "alphaapollo" / "workflows" / "presets"
+
+
+def _linear_config() -> dict[str, object]:
+    return {
+        "version": 1,
+        "name": "linear",
+        "roles": [
+            {
+                "id": "solver",
+                "target": "primary",
+                "system_prompt": "Solve the public problem.",
+            }
+        ],
+        "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
+        "entry_step": "solve",
+        "transitions": [],
+    }
+
+
+def _verifier_route_config(
+    transitions: list[dict[str, object]],
+) -> dict[str, object]:
+    return {
+        "version": 1,
+        "name": "verifier_routes",
+        "roles": [
+            {
+                "id": "judge",
+                "target": "judge",
+                "system_prompt": "judge",
+                "input_template": "{candidate}",
+                "output_format": "json",
+            },
+            {"id": "solver", "target": "runtime", "system_prompt": "finish"},
+        ],
+        "steps": [
+            {"id": "judge", "kind": "verifier", "role": "judge"},
+            {"id": "out", "kind": "agent", "role": "solver", "output": True},
+        ],
+        "entry_step": "judge",
+        "transitions": transitions,
+    }
+
+
+@pytest.mark.parametrize("name", ["vanilla_reasoning.yaml", "vanilla_ensemble.yaml"])
+def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
+    config = load_workflow_config(PRESETS / name)
+
+    assert config.version == 1
+    assert config.steps[-1].id == "final"
+    assert config.steps[-1].output is True
+    assert all(role.model is None for role in config.roles)
+    text = (PRESETS / name).read_text(encoding="utf-8")
+    for forbidden in ("dataset:", "runtimes:", "environment:", "output_dir:"):
+        assert forbidden not in text
+    if name == "vanilla_ensemble.yaml":
+        finalizer = next(role for role in config.roles if role.id == "finalizer")
+        assert "Final answer: <answer>" in finalizer.system_prompt
+
+
+def test_config_is_strict_and_rejects_unknown_keys() -> None:
+    raw = _linear_config()
+    raw["python"] = "do_not_execute"
+
+    with pytest.raises(ConfigError, match="unknown workflow config keys"):
+        parse_workflow_config(raw)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("depends_on", ["prepare"]),
+        ("retry", {"steps": ["prepare"], "max_iterations": 1}),
+    ],
+)
+def test_config_rejects_static_dag_step_fields(key: str, value: object) -> None:
+    raw = _linear_config()
+    raw["steps"][0][key] = value  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match=rf"unknown workflow\.steps\[0\] keys.*{key}"):
+        parse_workflow_config(raw)
+
+
+def test_config_rejects_dynamic_template_fields() -> None:
+    raw = _linear_config()
+    raw["steps"][0]["input_template"] = "{problem.__class__}"  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match="unsupported placeholder"):
+        parse_workflow_config(raw)
+
+
+@pytest.mark.parametrize("field", ["upstream_outputs", "upstream_text"])
+def test_config_rejects_static_dag_template_fields(field: str) -> None:
+    raw = _linear_config()
+    raw["steps"][0]["input_template"] = "{" + field + "}"  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match=rf"unsupported placeholder '{field}'"):
+        parse_workflow_config(raw)
+
+
+@pytest.mark.parametrize("candidate_from", ["consume", "future"])
+def test_config_rejects_candidate_not_available_on_first_step_arrival(
+    candidate_from: str,
+) -> None:
+    raw = {
+        "version": 1,
+        "name": "candidate_order",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+        ],
+        "steps": [
+            {"id": "start", "kind": "agent", "role": "solver"},
+            {
+                "id": "consume",
+                "kind": "agent",
+                "role": "solver",
+                "candidate_from": candidate_from,
+            },
+            {"id": "future", "kind": "agent", "role": "solver", "output": True},
+        ],
+        "entry_step": "start",
+        "transitions": [
+            {"source": "start", "target": "consume"},
+            {"source": "consume", "target": "future"},
+        ],
+    }
+
+    with pytest.raises(ConfigError, match="guaranteed to run before"):
+        parse_workflow_config(raw)
+
+
+def test_config_rejects_branch_local_candidate_after_merge() -> None:
+    raw = {
+        "version": 1,
+        "name": "candidate_merge",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+            {
+                "id": "judge",
+                "target": "judge",
+                "system_prompt": "judge",
+                "input_template": "{candidate}",
+                "output_format": "json",
+            },
+        ],
+        "steps": [
+            {"id": "start", "kind": "agent", "role": "solver"},
+            {"id": "branch", "kind": "verifier", "role": "judge"},
+            {"id": "candidate", "kind": "agent", "role": "solver"},
+            {
+                "id": "merge",
+                "kind": "agent",
+                "role": "solver",
+                "candidate_from": "candidate",
+                "output": True,
+            },
+        ],
+        "entry_step": "start",
+        "transitions": [
+            {"source": "start", "target": "branch"},
+            {"source": "branch", "target": "candidate", "condition": "passed"},
+            {"source": "branch", "target": "merge", "condition": "not_passed"},
+            {"source": "candidate", "target": "merge"},
+        ],
+    }
+
+    with pytest.raises(ConfigError, match="guaranteed to run before"):
+        parse_workflow_config(raw)
+
+
+@pytest.mark.parametrize("condition", ["failed", "inconclusive"])
+def test_config_rejects_routes_shadowed_by_unbounded_not_passed(condition: str) -> None:
+    raw = _verifier_route_config(
+        [
+            {"source": "judge", "target": "out", "condition": "not_passed"},
+            {"source": "judge", "target": "out", "condition": condition},
+            {"source": "judge", "target": "out", "condition": "passed"},
+        ]
+    )
+
+    with pytest.raises(ConfigError, match="shadowed by earlier unbounded routes"):
+        parse_workflow_config(raw)
+
+
+def test_config_rejects_finite_route_that_cannot_exhaust_before_fallback() -> None:
+    raw = _verifier_route_config(
+        [
+            {
+                "source": "judge",
+                "target": "out",
+                "condition": "not_passed",
+                "max_iterations": 1,
+            },
+            {"source": "judge", "target": "out", "condition": "failed"},
+            {"source": "judge", "target": "out", "condition": "inconclusive"},
+            {"source": "judge", "target": "out", "condition": "passed"},
+        ]
+    )
+
+    with pytest.raises(ConfigError, match="semantically unreachable"):
+        parse_workflow_config(raw)
+
+
+def test_config_accepts_finite_route_when_target_returns_to_source() -> None:
+    raw = {
+        "version": 1,
+        "name": "bounded_retry",
+        "roles": [
+            {
+                "id": "judge",
+                "target": "judge",
+                "system_prompt": "judge",
+                "input_template": "{candidate}",
+                "output_format": "json",
+            },
+            {"id": "solver", "target": "runtime", "system_prompt": "revise"},
+        ],
+        "steps": [
+            {"id": "judge", "kind": "verifier", "role": "judge"},
+            {"id": "revise", "kind": "agent", "role": "solver"},
+            {"id": "out", "kind": "agent", "role": "solver", "output": True},
+        ],
+        "entry_step": "judge",
+        "transitions": [
+            {"source": "judge", "target": "out", "condition": "passed"},
+            {
+                "source": "judge",
+                "target": "revise",
+                "condition": "not_passed",
+                "max_iterations": 1,
+            },
+            {"source": "judge", "target": "out", "condition": "not_passed"},
+            {"source": "revise", "target": "judge"},
+        ],
+    }
+
+    config = parse_workflow_config(raw)
+
+    assert config.transitions[1].target == "revise"
+
+
+def test_config_accounts_for_return_edge_budget_when_finding_fallback() -> None:
+    raw = {
+        "version": 1,
+        "name": "insufficient_return_budget",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "continue"},
+        ],
+        "steps": [
+            {"id": "start", "kind": "agent", "role": "solver"},
+            {"id": "detour", "kind": "agent", "role": "solver"},
+            {"id": "out", "kind": "agent", "role": "solver", "output": True},
+        ],
+        "entry_step": "start",
+        "transitions": [
+            {"source": "start", "target": "detour", "max_iterations": 2},
+            {"source": "start", "target": "out"},
+            {"source": "detour", "target": "start", "max_iterations": 1},
+            {"source": "detour", "target": "out"},
+        ],
+    }
+
+    with pytest.raises(ConfigError, match="transition 1 from 'start'.*semantically unreachable"):
+        parse_workflow_config(raw)
+
+
+def test_agent_role_rejects_unconsumed_output_format() -> None:
+    raw = _linear_config()
+    raw["roles"][0]["output_format"] = "json"  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match="agent role 'solver'.output_format"):
+        parse_workflow_config(raw)
+
+
+def test_agent_role_requires_system_prompt() -> None:
+    raw = _linear_config()
+    del raw["roles"][0]["system_prompt"]  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match="agent role 'solver'.system_prompt is required"):
+        parse_workflow_config(raw)
+
+
+def test_excessive_edge_budget_fails_before_semantic_state_exploration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _linear_config()
+    raw["steps"] = [
+        {"id": "start", "kind": "agent", "role": "solver"},
+        {"id": "out", "kind": "agent", "role": "solver", "output": True},
+    ]
+    raw["entry_step"] = "start"
+    raw["transitions"] = [
+        {"source": "start", "target": "start", "max_iterations": 1_000_000_000},
+        {"source": "start", "target": "out"},
+    ]
+
+    def must_not_explore(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("oversized edge budgets must fail before state exploration")
+
+    monkeypatch.setattr(
+        workflow_config,
+        "_validate_semantic_route_reachability",
+        must_not_explore,
+    )
+
+    with pytest.raises(ConfigError, match="max_iterations must be between 1 and 100"):
+        parse_workflow_config(raw)
+
+
+def test_semantic_route_state_exploration_has_hard_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _linear_config()
+    raw["steps"] = [
+        {"id": "start", "kind": "agent", "role": "solver"},
+        {"id": "out", "kind": "agent", "role": "solver", "output": True},
+    ]
+    raw["entry_step"] = "start"
+    raw["transitions"] = [
+        {"source": "start", "target": "start", "max_iterations": 3},
+        {"source": "start", "target": "out"},
+    ]
+    monkeypatch.setattr(workflow_config, "_MAX_SEMANTIC_ROUTE_STATES", 2)
+
+    with pytest.raises(ConfigError, match="semantic validation limit of 2 states"):
+        parse_workflow_config(raw)
+
+
+def test_config_accepts_many_low_cost_bounded_transitions() -> None:
+    raw = _linear_config()
+    raw["steps"] = [
+        {"id": "start", "kind": "agent", "role": "solver"},
+        {"id": "out", "kind": "agent", "role": "solver", "output": True},
+    ]
+    raw["entry_step"] = "start"
+    raw["transitions"] = [
+        *({"source": "start", "target": "start", "max_iterations": 1} for _ in range(33)),
+        {"source": "start", "target": "out"},
+    ]
+
+    config = parse_workflow_config(raw)
+
+    assert len(config.transitions) == 34
+
+
+def test_config_rejects_role_without_any_step_consumer() -> None:
+    raw = _linear_config()
+    raw["roles"].append(  # type: ignore[union-attr]
+        {"id": "unused", "target": "other", "system_prompt": "never consumed"}
+    )
+
+    with pytest.raises(ConfigError, match="unused roles.*unused"):
+        parse_workflow_config(raw)
+
+
+def test_role_cannot_be_shared_across_step_kinds() -> None:
+    raw = _linear_config()
+    raw["steps"] = [
+        {"id": "start", "kind": "agent", "role": "solver"},
+        {"id": "out", "kind": "verifier", "role": "solver", "output": True},
+    ]
+    raw["entry_step"] = "start"
+    raw["transitions"] = [{"source": "start", "target": "out"}]
+
+    with pytest.raises(ConfigError, match="cannot be shared by agent and verifier"):
+        parse_workflow_config(raw)
+
+
+def test_verifier_output_format_has_closed_vocabulary() -> None:
+    raw = _verifier_route_config([{"source": "judge", "target": "out", "condition": "always"}])
+    raw["roles"][0]["output_format"] = "definitely-not-a-format"  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match="must be one of.*json.*verdict-line"):
+        parse_workflow_config(raw)
+
+
+@pytest.mark.parametrize(
+    ("configured", "canonical"),
+    [(" JSON ", "json"), ("verdict_line", "verdict-line")],
+)
+def test_verifier_output_format_is_normalized(
+    configured: str,
+    canonical: str,
+) -> None:
+    raw = _verifier_route_config([{"source": "judge", "target": "out", "condition": "always"}])
+    raw["roles"][0]["output_format"] = configured  # type: ignore[index]
+
+    config = parse_workflow_config(raw)
+
+    assert config.roles[0].output_format == canonical
+
+
+def test_config_rejects_unbounded_cycle() -> None:
+    raw = {
+        "version": 1,
+        "name": "cycle",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+            {"id": "judge", "target": "judge", "system_prompt": "judge"},
+        ],
+        "steps": [
+            {"id": "a", "kind": "agent", "role": "solver"},
+            {"id": "b", "kind": "verifier", "role": "judge"},
+            {"id": "out", "kind": "agent", "role": "solver", "output": True},
+        ],
+        "entry_step": "a",
+        "transitions": [
+            {"source": "a", "target": "b"},
+            {"source": "b", "target": "out", "condition": "passed"},
+            {"source": "b", "target": "a", "condition": "not_passed"},
+        ],
+    }
+
+    with pytest.raises(ConfigError, match="cycle without an explicit"):
+        parse_workflow_config(raw)
+
+
+def test_config_requires_one_reachable_terminal_output() -> None:
+    raw = _linear_config()
+    raw["steps"][0]["output"] = False  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match="exactly one output"):
+        parse_workflow_config(raw)
+
+
+def test_workflow_plan_is_immutable_and_indexed() -> None:
+    config = parse_workflow_config(_linear_config())
+    workflow = Workflow.from_config(config)
+
+    assert workflow.get_step("solve") is config.steps[0]
+    assert workflow.output_step_id == "solve"
+    with pytest.raises((AttributeError, TypeError)):
+        workflow._steps["other"] = config.steps[0]  # type: ignore[index]
+
+
+def test_run_config_resolves_paths_and_validates_targets(tmp_path: Path) -> None:
+    preset = tmp_path / "preset.yaml"
+    preset.write_text(
+        """\
+version: 1
+name: run_target
+roles:
+  - id: solver
+    target: primary
+    system_prompt: Solve.
+steps:
+  - id: solve
+    kind: agent
+    role: solver
+    output: true
+entry_step: solve
+transitions: []
+""",
+        encoding="utf-8",
+    )
+    raw = {
+        "version": 1,
+        "workflow": "preset.yaml",
+        "dataset": {
+            "path": "data/tasks.jsonl",
+            "format": "jsonl",
+            "input_key": "question",
+            "id_key": "task_id",
+            "metadata_keys": ["source", "difficulty"],
+        },
+        "runtimes": {"primary": {"type": "fake", "options": {"seed": 7}}},
+        "verifiers": {},
+        "environment": {"type": "default", "options": {"max_steps": 4}},
+        "output": {"directory": "runs/test", "format": "jsonl"},
+    }
+
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert isinstance(config, RunConfig)
+    assert config.workflow.name == "run_target"
+    assert config.dataset.path == (tmp_path / "data" / "tasks.jsonl").resolve()
+    assert config.dataset.metadata_keys == ("source", "difficulty")
+    assert config.output.directory == (tmp_path / "runs" / "test").resolve()
+    assert config.runtimes["primary"].options["seed"] == 7
+    with pytest.raises(TypeError):
+        config.runtimes["primary"].options["seed"] = 9  # type: ignore[index]
+
+
+def test_run_config_does_not_accept_resource_fields_in_topology() -> None:
+    raw = _linear_config()
+    raw["dataset"] = {"path": "answers.jsonl"}
+
+    with pytest.raises(ConfigError, match="unknown workflow config keys"):
+        parse_workflow_config(raw)
+
+
+def test_run_config_rejects_missing_role_target(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+    }
+
+    with pytest.raises(ConfigError, match="unknown runtime 'primary'"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+def test_workflow_input_nested_metadata_is_immutable_and_json_serializable() -> None:
+    metadata = {"source": {"name": "a"}, "tags": ["math", {"level": 2}]}
+
+    workflow_input = WorkflowInput(input_id="one", problem="problem", metadata=metadata)
+
+    assert json.loads(json.dumps(workflow_input.metadata)) == metadata
+    with pytest.raises(TypeError, match="do not support mutation"):
+        workflow_input.metadata["source"]["name"] = "changed"  # type: ignore[index]
+
+
+def test_resource_options_support_deepcopy_and_explicit_mutable_thaw() -> None:
+    resource = ResourceConfig(
+        type="openai",
+        options={
+            "sampling": {
+                "provider_options": {
+                    "response_format": {"type": "json_schema"},
+                    "stop": ["END"],
+                }
+            }
+        },
+    )
+
+    copied = copy.deepcopy(dict(resource.options))
+    assert copied == resource.options
+
+    thawed = _thaw_json(resource.options)
+    assert thawed == {
+        "sampling": {
+            "provider_options": {
+                "response_format": {"type": "json_schema"},
+                "stop": ["END"],
+            }
+        }
+    }
+    assert isinstance(thawed["sampling"]["provider_options"]["stop"], list)
+    thawed["sampling"]["provider_options"]["response_format"]["type"] = "text"
+    assert resource.options["sampling"]["provider_options"]["response_format"]["type"] == (
+        "json_schema"
+    )
+
+
+def test_ensemble_requires_an_explicit_valid_replica_count() -> None:
+    with pytest.raises(TypeError, match="replicas"):
+        EnsembleConfig()  # type: ignore[call-arg]
+
+    assert EnsembleConfig(replicas=2).replicas == 2
+
+    declared = EnsembleConfig(replicas=3, selection_key="declared_answer")
+    assert declared.selection_key == "declared_answer"
+    with pytest.raises(ConfigError, match="selection_key"):
+        EnsembleConfig(replicas=3, selection_key="python:callable")

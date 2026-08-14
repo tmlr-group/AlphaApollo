@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, runtime_checkable
@@ -95,18 +96,18 @@ class GenerationMessageLLM:
             provider_options["timeout"] = timeout_s
         response = self._backend.generate(
             GenerationRequest(
+                request_id=uuid.uuid4().hex,
                 model=self._model,
                 messages=messages,
                 sampling=self._sampling,
                 provider_options=provider_options,
             )
         )
-        candidate = response.first
-        if candidate.finish_reason == "length":
+        if response.finish_reason == "length":
             raise MessageLLMError("reflection completion was truncated")
-        if candidate.finish_reason not in (None, "", "stop", "tool_calls"):
-            raise MessageLLMError(f"reflection completion stopped with {candidate.finish_reason}")
-        content = candidate.content
+        if response.finish_reason not in (None, "", "stop", "tool_calls"):
+            raise MessageLLMError(f"reflection completion stopped with {response.finish_reason}")
+        content = response.content
         if self._strip_inline_thinking and "</think>" in content:
             content = content.rsplit("</think>", 1)[1]
         elif self._strip_inline_thinking and content.lstrip().startswith("<think>"):

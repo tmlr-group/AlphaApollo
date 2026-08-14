@@ -11,6 +11,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
 _COMMON_ROOT = _PACKAGE_ROOT / "common"
 _SCHEMA_ROOT = _PACKAGE_ROOT / "schema"
+_REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
+_WORKFLOWS_ROOT = _PACKAGE_ROOT / "workflows"
 _PRODUCTS = ("reasoning", "learning", "evolving")
 _PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
 _ISSUE_186_FILES = {
@@ -45,8 +47,8 @@ _ISSUE_186_FILES = {
     "execution/session.py",
     "execution/workspace.py",
     "execution/tools/__init__.py",
-    "execution/tools/authorization.py",
     "execution/tools/base.py",
+    "execution/tools/gateway.py",
     "execution/tools/registry.py",
     "execution/tools/builtins/__init__.py",
     "execution/tools/builtins/shell.py",
@@ -145,10 +147,15 @@ def test_common_tree_matches_issue_186() -> None:
     actual = {
         path.relative_to(_COMMON_ROOT).as_posix()
         for root in ("environment", "execution", "trajectory")
-        for path in (_COMMON_ROOT / root).rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts
+        for path in (_COMMON_ROOT / root).rglob("*.py")
+        if "__pycache__" not in path.parts
     }
     assert actual == _ISSUE_186_FILES
+
+
+def test_task_environment_provenance_is_retained() -> None:
+    for task_name in ("alfworld", "search", "sokoban", "webshop"):
+        assert (_COMMON_ROOT / "environment" / task_name / "UPSTREAM.md").is_file()
 
 
 def test_common_has_no_product_line_imports() -> None:
@@ -164,7 +171,7 @@ def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Pa
             [
                 "from alphaapollo import learning as le",
                 "from .. import evolving",
-                "from ..reasoning import verifier",
+                "from ..reasoning import obsolete_component",
                 "import importlib",
                 'importlib.import_module("alphaapollo.learning.adapters")',
                 'importlib.import_module(".adapters", package="alphaapollo.learning")',
@@ -179,7 +186,7 @@ def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Pa
     assert "alphaapollo.learning" in imports
     assert "alphaapollo.evolving" in imports
     assert "alphaapollo.reasoning" in imports
-    assert "alphaapollo.reasoning.verifier" in imports
+    assert "alphaapollo.reasoning.obsolete_component" in imports
     assert "alphaapollo.learning.adapters" in imports
     assert "alphaapollo.evolving.memory" in imports
 
@@ -201,13 +208,57 @@ def test_schema_has_no_common_product_or_runtime_imports() -> None:
 def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
     for product in _PRODUCTS:
         forbidden = {prefix for prefix in _PRODUCT_PREFIXES if prefix != f"alphaapollo.{product}"}
-        forbidden.add("alphaapollo.workflows")
+        # Evaluation is an application package and may compose top-level
+        # Workflows; Runtime/Verification remain the lower Reasoning layers.
+        if product != "reasoning":
+            forbidden.add("alphaapollo.workflows")
         assert _find_violations(_PACKAGE_ROOT / product, forbidden) == []
 
 
 def test_lower_layers_do_not_import_workflows() -> None:
-    for root in (_SCHEMA_ROOT, _COMMON_ROOT, *(_PACKAGE_ROOT / name for name in _PRODUCTS)):
+    for root in (
+        _SCHEMA_ROOT,
+        _COMMON_ROOT,
+        _REASONING_ROOT / "runtime",
+        _REASONING_ROOT / "verification",
+        _PACKAGE_ROOT / "learning",
+        _PACKAGE_ROOT / "evolving",
+    ):
         assert _find_violations(root, {"alphaapollo.workflows"}) == []
+
+
+def test_reasoning_and_workflows_have_no_training_or_gpu_imports() -> None:
+    forbidden = {"torch", "ray", "tensordict", "verl", "vllm", "sglang"}
+    assert _find_violations(_REASONING_ROOT, forbidden) == []
+    assert _find_violations(_WORKFLOWS_ROOT, forbidden) == []
+
+
+def test_new_reasoning_and_workflow_contracts_do_not_use_global_schema() -> None:
+    for root in (
+        _REASONING_ROOT / "runtime",
+        _REASONING_ROOT / "verification",
+        _WORKFLOWS_ROOT,
+    ):
+        assert _find_violations(root, {"alphaapollo.schema"}) == []
+
+
+def test_reasoning_and_workflows_import_without_gpu_or_provider_packages() -> None:
+    script = """
+import sys
+for name in ('openai', 'torch', 'ray', 'tensordict', 'verl', 'vllm', 'sglang'):
+    sys.modules[name] = None
+import alphaapollo.reasoning
+import alphaapollo.reasoning.runtime
+import alphaapollo.reasoning.verification
+import alphaapollo.workflows
+import alphaapollo.workflows.main
+print('OK')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "OK"
 
 
 def test_common_imports_without_gpu_or_provider_packages() -> None:

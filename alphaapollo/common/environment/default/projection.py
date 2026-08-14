@@ -13,7 +13,6 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from alphaapollo.common.execution.tools.authorization import ExecutionPolicy
 from alphaapollo.common.execution.tools.base import (
     INTERNAL_PYTHON_TOOL_ID,
     ExecutionContext,
@@ -21,6 +20,7 @@ from alphaapollo.common.execution.tools.base import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.tools.gateway import ExecutionPolicy
 from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.schema.json_value import require_json_value
 

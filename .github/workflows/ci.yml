@@ -50,15 +50,20 @@ jobs:
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
           python -m pip install -e ".[learning,test]" packaging
-      - name: Exercise tensor capture and Learning runtime contracts
+      - name: Exercise Generation-to-Learning tensor and runtime contracts
         run: |
           python -c "import torch; print(torch.__version__)"
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" \
             python -c "from verl.protocol import DataProto; print(DataProto.__name__)"
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" python -m pytest -q \
-            tests/common/generation/test_capture.py \
+            tests/common/generation/test_base.py \
+            tests/common/generation/test_openai_compatible.py \
+            tests/common/generation/test_review_hardening.py \
+            tests/common/generation/test_verl_llm_server.py \
             tests/learning/test_dataproto_adapter.py \
             tests/learning/test_real_verl_dataproto.py \
+            tests/learning/test_rollout_response_bridge.py \
+            tests/learning/test_rollout_tensors.py \
             tests/learning/on_policy/test_runtime_contract.py
 
   wheel:

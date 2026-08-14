@@ -177,10 +177,12 @@ def test_generation_message_llm_caps_per_request_timeout() -> None:
 
         def generate(self, request):
             self.timeout_s = request.provider_options["timeout"]
-            from alphaapollo.common.generation import GenerationCandidate, GenerationResponse
+            from alphaapollo.common.generation import GenerationResponse
 
             return GenerationResponse(
-                candidates=(GenerationCandidate(content="ok", finish_reason="stop"),)
+                request_id=request.request_id,
+                content="ok",
+                finish_reason="stop",
             )
 
     backend = Backend()

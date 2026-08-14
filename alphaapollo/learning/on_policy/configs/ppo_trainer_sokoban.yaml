@@ -13,9 +13,6 @@ alphaapollo:
   invalid_action_penalty_coef: 0.1
   normalize_by_length: false
   reward_manager: episode
-  capture:
-    enabled: true
-    artifact_dir: ${oc.env:AA_CAPTURE_DIR,outputs/inference-captures}
 
 env:
   env_name: sokoban
