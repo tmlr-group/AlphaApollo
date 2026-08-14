@@ -20,18 +20,24 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from alphaapollo.reasoning.runtime.external.claude_code import ClaudeCodeSession
+from alphaapollo.reasoning.runtime.external.codex import CodexSession
 from alphaapollo.reasoning.runtime.external.fake import FakeExternalSession
+from alphaapollo.reasoning.runtime.external.pi import PiSession
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentSession
 
 __all__ = [
     "ClaudeCodeSession",
+    "CodexSession",
     "FakeExternalSession",
+    "PiSession",
     "available_agents",
     "session_factory",
 ]
 
 _AGENTS: dict[str, type[Any]] = {
     "claude_code": ClaudeCodeSession,
+    "codex": CodexSession,
+    "pi": PiSession,
     "fake": FakeExternalSession,
 }
 

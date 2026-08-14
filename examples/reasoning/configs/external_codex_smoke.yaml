@@ -1,0 +1,68 @@
+version: 1
+
+# LIVE recipe: the vanilla topology driven by the real Codex CLI.
+#
+# Requires `codex` on PATH and working CLI credentials. It runs one problem
+# through four agent steps, so it costs four CLI invocations per run; the
+# offline counterpart is `external_fake_vanilla.yaml`.
+#
+#   python -m alphaapollo.workflows.main \
+#     --config examples/reasoning/configs/external_codex_smoke.yaml
+#
+# Differences from the Claude Code recipe, both forced by the CLI:
+#   * Codex has no --system-prompt, so the role's system text is prepended to
+#     the prompt and the trajectory records `system_prompt_inlined`.
+#   * Codex cannot disable its own shell; `sandbox` bounds what it can reach
+#     instead. Treat Codex and Claude Code as different conditions, not as a
+#     matched pair.
+#
+# To point Codex at a locally served model, add config_overrides instead of
+# editing ~/.codex/config.toml, for example:
+#   config_overrides:
+#     - model_provider=vllm
+#     - 'model_providers.vllm.base_url="http://127.0.0.1:8000/v1"'
+#     - 'model_providers.vllm.wire_api="responses"'
+workflow: ../../../alphaapollo/workflows/presets/vanilla_reasoning.yaml
+
+dataset:
+  path: ../data/aime2024_smoke1/public.jsonl
+  format: jsonl
+  split: test
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [constraints, domain, prompt]
+
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: default
+      concurrency: 1
+      session:
+        sandbox: workspace-write
+        timeout_s: 300
+
+  verifier_runtime:
+    type: external
+    options:
+      agent: codex
+      model: default
+      session:
+        # A verifier that only judges text needs no write access.
+        sandbox: read-only
+        timeout_s: 300
+
+verifiers:
+  verifier:
+    type: agent
+    options:
+      runtime: verifier_runtime
+
+environment:
+  type: none
+  options: {}
+
+output:
+  directory: ../../../runs/external_codex_smoke
+  format: jsonl

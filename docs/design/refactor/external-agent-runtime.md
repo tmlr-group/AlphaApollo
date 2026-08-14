@@ -6,7 +6,7 @@
 >
 > **跟踪 issue：[#197](https://github.com/tmlr-group/AlphaApollo/issues/197)**（`[Proposal] [Reasoning] ExternalAgentRuntime: run Codex and pi behind the AgentRuntime contract`）。#184 把 "Adding Codex/pi adapters before a concrete external integration issue exists" 列为 non-goal，#197 就是它要求的那个 issue；本文是 #197 的设计输入。
 >
-> **实现进度（2026-08-14，分支 `feat/reasoning-external-agent-runtime`）：** P0-1、P0-2 与第一个真实 session 已落地，见 §8。第一个接入的 agent 是 **Claude Code** 而不是 Codex/pi——它在本机可直接跑真实端到端验证，是最快能证明契约成立的那一个；Codex 与 pi 按原计划排在其后。
+> **实现进度（2026-08-14，分支 `feat/reasoning-external-agent-runtime`）：** P0-1、P0-2 与三个真实 session（Claude Code / Codex / pi）已落地，见 §8。工具桥接（bridged-mcp / bridged-ext）仍未做。
 
 ---
 
@@ -465,25 +465,41 @@ environment:
 | 内容 | 位置 |
 |---|---|
 | `ExternalAgentRuntime` + `ExternalAgentSession` 协议 + 纯投影函数 `project_outcome` | `alphaapollo/reasoning/runtime/external_agent_runtime.py` |
-| Claude Code session（`claude -p --output-format stream-json`，prompt 走 stdin） | `alphaapollo/reasoning/runtime/external/claude_code.py` |
-| 离线脚本化 session | `alphaapollo/reasoning/runtime/external/fake.py` |
-| 闭合注册表 | `alphaapollo/reasoning/runtime/external/__init__.py` |
+| Claude Code session（`claude -p --output-format stream-json`） | `alphaapollo/reasoning/runtime/external/claude_code.py` |
+| Codex session（`codex exec - --json`） | `alphaapollo/reasoning/runtime/external/codex.py` |
+| pi session（`pi -p --mode json`） | `alphaapollo/reasoning/runtime/external/pi.py` |
+| 离线脚本化 session + 闭合注册表 | `alphaapollo/reasoning/runtime/external/{fake,__init__}.py` |
 | `runtime.type: external` + `environment.type: none` 接线与交叉校验 | `alphaapollo/workflows/main.py` |
-| 离线 / live 两份示例配置 | `examples/reasoning/configs/external_{fake_vanilla,claude_smoke}.yaml` |
-| 88 个测试（含真实录制的 stream-json fixture + 可选 live 测试） | `tests/reasoning/runtime/test_external_*.py`、`tests/workflows/test_external_runtime.py` |
+| 离线 + 两份 live 示例配置 | `examples/reasoning/configs/external_{fake_vanilla,claude_smoke,codex_smoke}.yaml` |
+| 多 agent live 对比脚本 | `scripts/run_external_agent_smoke.py` |
+| 140 个测试（三份真实录制 fixture + 可选 live 测试） | `tests/reasoning/runtime/test_external_*.py`、`tests/workflows/test_external_runtime.py` |
+
+三个 agent 的实测差异（这些是契约可见的差异，不是风格差异）：
+
+| | Claude Code | Codex | pi |
+|---|---|---|---|
+| system prompt | `--system-prompt` 替换 | **无此 flag，只能拼进 prompt**，记 `system_prompt_inlined` | `--system-prompt` |
+| 独占工具面 | ✅ `--tools ""` | ❌ 原生 shell 关不掉 | ✅ `--no-builtin-tools` |
+| 配置隔离 | ✅ `--safe-mode` 干净 | ⚠️ `--ignore-user-config` 仍加载 `$CODEX_HOME/agents/*.toml`，实测 32 条 warning | ✅ `--no-session --no-approve` |
+| 失败方式 | `result.subtype` 明确 | `turn.failed` | **静默**：provider 拒绝时 exit 0 + 空 assistant 消息 |
+
+由此产生的三个实现决定：Codex 的 32 条 startup warning 收进 `startup_warnings` 元数据而**不**变成 observation（否则凭空多出几十个 turn）；Codex 的一条 `command_execution` 记录同时是调用和结果，拆成 `tool_call` + `tool_result` 两个事件；pi 的静默失败判为 `external_error` + `empty_response`，不当作"成功但答案为空"。
 
 与本文原计划的三处偏差，均为实现中发现的更优解：
 
-1. **第一个接入 Claude Code 而非 Codex/pi。** 本机可直接跑真实端到端验证；Codex/pi 的接入面调研结论不变。
+1. **先接 Claude Code 再接 Codex/pi。** 本机可直接验真，最快证明契约成立。
 2. **未知事件的处理从「fail loudly」改为「显式记录」。** 未知顶层事件与未知 content block 进 `provider_metadata["unhandled_event_types"]`，而**畸形 JSON 行仍然抛错**。理由：厂商随时会加新事件类型，直接抛错会让一次 CLI 升级打断整批实验；记录下来同样满足"不静默丢弃"，且 drift 可见。
-3. **请求 messages 是重建的。** 外部 agent 的真实上下文我们看不到，`GenerationRequest.messages` 又不允许为空，因此按观测到的事件重建一份 transcript 并打上 `messages_reconstructed: true`，既能给 SFT 导出用，又不冒充权威记录。
+3. **请求 messages 是重建的。** 外部 agent 的真实上下文我们看不到，`GenerationRequest.messages` 又不允许为空，因此按观测到的事件重建一份 transcript 并打上 `messages_reconstructed: true`。
 
 真实验证（非 mock）：
 
-- `claude` CLI 2.1.231，Sonnet；`ExternalAgentRuntime` 直接驱动，AIME 2024 第 60 题解出 **204**，3 个 turn，含 2 次 Bash 工具往返，工具结果正确落在对应 turn 的 observation 上。
-- 完整 vanilla workflow（`problem → propose → verify → final`）跑通，verifier 判定 `pass`，最终答案 `\boxed{204}`，4 条轨迹全部标注 `policy_source=external_agent` / `trainable=false`，合计约 $0.067。
+- **Claude Code**（CLI 2.1.231, Sonnet）：AIME 2024 第 60 题 → **204**，3 turn，2 次 Bash 往返。
+- **Codex**（codex-cli 0.147.0）：同题 → **204**，2 turn，1 次 shell 往返。
+- **完整 vanilla workflow**（`problem → propose → verify → final`）在 Claude Code 与 Codex 上各跑通一次，verifier 均判 `pass`，最终答案均为 204，8 条轨迹全部 `policy_source=external_agent` / `trainable=false`。
+- **对比脚本** `scripts/run_external_agent_smoke.py --agents claude_code,codex`：两者均 `ok` / `correct=True`（12.2s vs 57.3s），全部 turn 非可训练。
+- **pi**：本机 `~/.pi/agent/auth.json` 只有已过期的 `openai-codex` OAuth，**live 未跑通**。其解析器用一份真实捕获的 provider-rejection 流验证（并因此发现了静默失败这一行为），工具往返用按官方文档构造的 fixture 验证，文件名显式标注 `_constructed`。
 
-尚未实现（按 #197 的 PR 切分继续）：`bridged-mcp` / `bridged-ext` 工具桥接、`CodexSession`、`PiSession`、Learning 侧 `policy_source` 闸门。
+尚未实现（按 #197 的 PR 切分继续）：`bridged-mcp` / `bridged-ext` 工具桥接、Learning 侧 `policy_source` 闸门。
 
 ## 9. 参考
 

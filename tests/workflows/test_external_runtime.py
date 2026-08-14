@@ -227,12 +227,25 @@ class TestEndToEnd:
         assert "alphaapollo-external-" not in trajectory
 
 
-def test_shipped_example_config_validates() -> None:
-    mapping = workflow_main.read_config_mapping(EXAMPLE_CONFIG)
-    config = parse_run_config(mapping, base_dir=EXAMPLE_CONFIG.parent)
+@pytest.mark.parametrize(
+    ("filename", "agent"),
+    [
+        ("external_fake_vanilla.yaml", "fake"),
+        ("external_claude_smoke.yaml", "claude_code"),
+        ("external_codex_smoke.yaml", "codex"),
+    ],
+)
+def test_shipped_example_configs_validate(filename: str, agent: str) -> None:
+    # The live recipes cost real CLI invocations, so validate them here instead
+    # of running them; a broken shipped config should fail in CI, not in a lab.
+    path = EXAMPLE_CONFIG.parent / filename
+    config = parse_run_config(
+        workflow_main.read_config_mapping(path), base_dir=EXAMPLE_CONFIG.parent
+    )
     assert config.environment.type == "none"
     assert {name: resource.type for name, resource in config.runtimes.items()} == {
         "solver": "external",
         "verifier_runtime": "external",
     }
+    assert all(dict(resource.options)["agent"] == agent for resource in config.runtimes.values())
     workflow_main._validate_composition_config(config)

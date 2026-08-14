@@ -83,26 +83,57 @@ session per task, no shared forward pass. Failures propagate as they do in the
 AlphaApollo runtime; sessions and workspaces are released on success, failure,
 and cancellation, and a cleanup failure never masks the error that caused it.
 
-The shipped session is Claude Code (`agent: claude_code`), driven through
-`claude -p --output-format stream-json` with the prompt on stdin. `--safe-mode`
-and `--no-session-persistence` are on by default: without them a run silently
-inherits the operator's CLAUDE.md, hooks, plugins, skills, and MCP servers, and
-is no longer reproducible. Unknown event types and content blocks are recorded
-in `unhandled_event_types` instead of being dropped, so a CLI upgrade shows up
-as visible drift rather than a shorter trajectory. Tool bridging (exposing
-AlphaApollo's own `ToolGateway` to the external agent) is not implemented yet;
-`role.tools` therefore remains rejected for external runtimes too.
+Three agents ship, each on its vendor's own documented headless seam, plus a
+scripted `fake` for offline runs:
 
-Two runnable recipes:
+| `agent` | Command | System prompt | Exclusive tool surface |
+|---|---|---|---|
+| `claude_code` | `claude -p --output-format stream-json` | `--system-prompt` replaces | yes — `--tools ""` |
+| `codex` | `codex exec - --json` | none; inlined into the prompt | no — its shell cannot be disabled |
+| `pi` | `pi -p --mode json` | `--system-prompt` | yes — `--no-builtin-tools` |
+
+The differences are contract-visible, not cosmetic. Codex records
+`system_prompt_inlined` so no reader assumes it received a separate system
+message, and it cannot be made a matched condition against the other two while
+its own shell stays reachable. pi's seven built-in tool ids are exactly this
+repository's `PUBLIC_TOOL_IDS` — they were vendored from it — so a bridged pi
+run can present a byte-identical model-facing tool surface to the native path.
+
+Isolation is on by default and load-bearing: Claude Code runs with
+`--safe-mode` and `--no-session-persistence`, Codex with `--ephemeral`,
+`--ignore-user-config`, and `--ignore-rules`, pi with `--no-session` and
+`--no-approve`. Without them a run inherits whatever the operator's machine has
+configured. Codex is only partly isolable — `--ignore-user-config` still loads
+`$CODEX_HOME/agents/*.toml`, whose parse failures arrive as non-fatal `error`
+items; those are counted in the trajectory metadata rather than turned into
+observations, because startup noise must not invent turns.
+
+Failures that vendors report quietly are surfaced: pi exits zero with an empty
+assistant message when a provider rejects the request, which is recorded as
+`external_error` with `empty_response`, not as a successful empty answer.
+Unknown event types are recorded in `unhandled_event_types` instead of being
+dropped, so a CLI upgrade shows up as visible drift rather than a shorter
+trajectory, while a malformed line still fails loudly.
+
+Tool bridging (exposing AlphaApollo's own `ToolGateway` to the external agent)
+is not implemented yet, so `role.tools` remains rejected for external runtimes
+too; each agent uses its own native tools for now.
+
+Runnable recipes:
 
 ```bash
 # Offline: scripted external agent, no CLI, credentials, or network.
 python -m alphaapollo.workflows.main \
   --config examples/reasoning/configs/external_fake_vanilla.yaml
 
-# Live: the real Claude Code CLI on one problem (four CLI invocations).
+# Live workflows: one problem, four CLI invocations each.
 python -m alphaapollo.workflows.main \
   --config examples/reasoning/configs/external_claude_smoke.yaml
+python -m alphaapollo.workflows.main \
+  --config examples/reasoning/configs/external_codex_smoke.yaml
+
+# Live comparison: the same task through several agents, side by side.
+python scripts/run_external_agent_smoke.py --agents claude_code,codex --out runs/smoke
 ```
 
 ## Workflow and verification contracts

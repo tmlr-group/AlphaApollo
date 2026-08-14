@@ -66,6 +66,7 @@ __all__ = [
     "ExternalEvent",
     "ExternalRunOutcome",
     "encode_arguments",
+    "flatten_content_blocks",
     "project_outcome",
 ]
 
@@ -519,3 +520,25 @@ def encode_arguments(value: Any) -> str:
     if isinstance(value, str):
         return value
     return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def flatten_content_blocks(content: Any) -> str:
+    """Flatten MCP-style content blocks into the text an observation carries.
+
+    Claude Code tool results and Codex MCP tool results share this shape, so a
+    non-text block is preserved as JSON instead of being dropped.
+    """
+
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, Sequence) and not isinstance(content, (bytes, bytearray)):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, Mapping) and block.get("type") == "text":
+                parts.append(str(block.get("text") or ""))
+            else:
+                parts.append(json.dumps(copy.deepcopy(block), ensure_ascii=False, default=str))
+        return "\n".join(parts)
+    return str(content)

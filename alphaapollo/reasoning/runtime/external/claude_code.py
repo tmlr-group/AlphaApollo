@@ -28,7 +28,6 @@ happens to have configured.
 
 from __future__ import annotations
 
-import copy
 import json
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -41,6 +40,7 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
     encode_arguments,
+    flatten_content_blocks,
 )
 
 __all__ = ["ClaudeCodeSession", "parse_stream_json"]
@@ -334,26 +334,10 @@ def _user_events(record: Mapping[str, Any], unhandled: list[str]) -> list[Extern
         events.append(
             ExternalEvent(
                 kind="tool_result",
-                content=_tool_result_text(block.get("content")),
+                content=flatten_content_blocks(block.get("content")),
                 call_id=str(call_id) if call_id else None,
                 failed=bool(block.get("is_error")),
                 raw=block,
             )
         )
     return events
-
-
-def _tool_result_text(content: Any) -> str:
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, Sequence) and not isinstance(content, (bytes, bytearray)):
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, Mapping) and block.get("type") == "text":
-                parts.append(str(block.get("text") or ""))
-            else:
-                parts.append(json.dumps(copy.deepcopy(block), ensure_ascii=False, default=str))
-        return "\n".join(parts)
-    return str(content)
