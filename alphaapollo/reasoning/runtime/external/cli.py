@@ -38,6 +38,9 @@ __all__ = ["CliRun", "CliSettings", "finalize_outcome", "run_cli"]
 #: Enough stderr to diagnose a failure without pasting a whole log into a record.
 _STDERR_LIMIT = 2000
 
+#: How long to wait for the pipes after killing the group, before giving up.
+_DRAIN_TIMEOUT_S = 10.0
+
 
 @dataclass(frozen=True, slots=True)
 class CliSettings:
@@ -130,9 +133,14 @@ def _spawn(
         stdout, stderr = process.communicate(prompt, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         _kill_process_group(process)
-        stdout, stderr = process.communicate()
-        return CliRun(_decoded(stdout), _decoded(stderr), returncode=-1, timed_out=True)
-    return CliRun(_decoded(stdout), _decoded(stderr), process.returncode or 0, timed_out=False)
+        try:
+            # Bounded, because anything still holding the pipe after a group
+            # kill would otherwise hang the batch rather than merely slow it.
+            stdout, stderr = process.communicate(timeout=_DRAIN_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            stdout, stderr = "", "partial stream unreadable: the process tree outlived its kill"
+        return CliRun(stdout, stderr, returncode=-1, timed_out=True)
+    return CliRun(stdout, stderr, process.returncode, timed_out=False)
 
 
 def _kill_process_group(process: subprocess.Popen[str]) -> None:
@@ -173,9 +181,3 @@ def finalize_outcome(
         usage=outcome.usage,
         provider_metadata=metadata,
     )
-
-
-def _decoded(value: Any) -> str:
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value or ""

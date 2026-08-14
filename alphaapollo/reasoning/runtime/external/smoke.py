@@ -48,18 +48,9 @@ from pathlib import Path
 from shutil import which
 from typing import Any
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-if str(REPOSITORY_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPOSITORY_ROOT))
-
-from alphaapollo.reasoning.runtime.agent_runtime import AgentResult, AgentTask  # noqa: E402
-from alphaapollo.reasoning.runtime.external import (  # noqa: E402
-    alphaapollo_bridge,
-    session_factory,
-)
-from alphaapollo.reasoning.runtime.external_agent_runtime import (  # noqa: E402
-    ExternalAgentRuntime,
-)
+from alphaapollo.reasoning.runtime.agent_runtime import AgentResult, AgentTask
+from alphaapollo.reasoning.runtime.external import alphaapollo_bridge, session_factory
+from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 
 # AIME 2024 problem 60, the same record the offline example uses.
 PROBLEM = (

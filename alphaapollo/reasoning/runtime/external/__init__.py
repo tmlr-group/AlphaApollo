@@ -12,18 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Concrete external agent sessions and the closed registry that selects them."""
+"""The closed registry the composition root selects an external agent through."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from alphaapollo.reasoning.runtime.external.agents.claude_code import ClaudeCodeSession
-from alphaapollo.reasoning.runtime.external.agents.codex import CodexSession
-from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
-from alphaapollo.reasoning.runtime.external.agents.pi import PiSession
-from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+from alphaapollo.reasoning.runtime.external.agents import (
+    ClaudeCodeSession,
+    CodexSession,
+    FakeExternalSession,
+    PiSession,
+)
+from alphaapollo.reasoning.runtime.external.bridge import (
     alphaapollo_bridge,
     normalize_mcp_servers,
 )
