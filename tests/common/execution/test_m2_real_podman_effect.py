@@ -22,7 +22,7 @@ from alphaapollo.common.execution import (
     ExecutionRuntime,
     ToolRequest,
 )
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 
 def _podman(*args: str) -> subprocess.CompletedProcess[str]:

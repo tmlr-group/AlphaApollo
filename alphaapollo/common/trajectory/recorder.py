@@ -17,9 +17,9 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef, require_json_value
 from alphaapollo.common.trajectory.episode import EpisodeResult, EpisodeTurn, TrajectoryQuery
-from alphaapollo.schema import ArtifactRef, ProvenanceRef, TrajectoryEvent, TrajectoryEventType
-from alphaapollo.schema.json_value import require_json_value
+from alphaapollo.common.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
 
 if TYPE_CHECKING:
     from alphaapollo.common.environment.base import EnvironmentSession, EnvironmentTransition

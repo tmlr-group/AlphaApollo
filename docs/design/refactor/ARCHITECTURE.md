@@ -1,7 +1,7 @@
 # AlphaApollo v3 Architecture
 
-Status: Architecture Group 0 implemented draft. Weikai, Chentao, and affected
-module owners must review the boundaries before large-scale migration.
+Status: living architecture note. The initial Group 0 design below has been
+updated where later implementation established different package boundaries.
 
 This is the single architecture document for the clean refactor branch. It
 combines the target tree, dependency rules, ownership, shared contracts, data
@@ -19,7 +19,7 @@ and owns its own algorithms.
 The first integration target remains one auditable single-branch loop:
 
 ```text
-Problem → propose → verifier feedback → revise → SolutionPackage
+WorkflowInput → AgentRuntime → VerificationResult → WorkflowResult
                                       └→ ordered trajectory records
 ```
 
@@ -30,42 +30,40 @@ runtime are not prerequisites for this slice.
 
 ```text
 alphaapollo/
-├── schema/                         # stable serialized cross-module contracts
 ├── common/                         # policy-free shared mechanisms
-│   ├── environment/               # minimal v2-compatible Env lifecycle
-│   ├── generation/                # text-generation transport and safe inference capture
+│   ├── artifacts/schemas.py        # artifact records and references
+│   ├── environment/               # v2-compatible Env lifecycle
+│   ├── generation/                # text-generation transport
 │   ├── execution/
-│   │   ├── artifact_store.py      # implemented large-object storage
-│   │   ├── tools/                 # owner migration target
-│   │   ├── sandbox/               # owner migration target
-│   │   └── workspace/             # owner migration target
-│   └── trajectory/                # append-only JSONL persistence
-├── reasoning/                      # Solver/loop policy; Verifier policy in this draft
-├── learning/                       # DataProto adapter, rollout, reward, trainer
-├── evolving/                       # evolution, memory, skills, agent policy
+│   │   ├── tools/schemas.py        # tool execution records
+│   │   ├── backends/               # Docker/Podman execution
+│   │   └── workspace.py            # workspace and ArtifactStore implementation
+│   └── trajectory/schemas.py       # event records and JSONL persistence
+├── reasoning/                      # agent runtime, verification, evaluation
+├── learning/
+│   └── adapters/schemas.py         # Learning capture records
 └── workflows/                      # composition root and user entry points
 
 third_party/                        # reviewed external code only
 ```
 
-The current branch intentionally contains no copied legacy `core/`, concrete
-GPU rollout, trainer, reasoning loop, tool registry, or sandbox implementation.
-It supplies the reviewed package skeleton and shared foundation. Reasoning,
-Learning, Evolving, Tools, and Sandbox/Workspace owners migrate their own
-capabilities through their existing roadmap issues; Group 0 does not port those
-implementations for them.
+This is an ownership map, not a complete file listing. The current branch has
+real Reasoning, Learning, tool, backend, and Workflow implementations. It does
+not retain the legacy `core/` tree, the global `schema/` package, or empty
+product placeholders.
 
 ## 3. Dependency direction
 
 ```text
-workflows → {reasoning | learning | evolving} → common → schema
+workflows → {reasoning | learning | evolving} → common
 ```
 
 Rules:
 
 1. `common` cannot import Reasoning, Learning, or Evolving.
 2. Product lines do not import one another's concrete policy.
-3. `schema` cannot import torch, verl, vLLM, SGLang, Ray, or product code.
+3. Persistent schemas live with their semantic owner and cannot import a
+   higher policy layer or optional heavy runtime.
 4. `workflows` chooses implementations and injects dependencies.
 5. Heavy optional runtimes are imported lazily inside owner adapters.
 6. A capability enters Common only after two real consumers need the same
@@ -97,10 +95,10 @@ untracked planning file is not required to reproduce these assignments.
 |---|---|---|
 | target tree, dependency and merge gate | Jinbo drafts → Weikai reviews → Chentao signs off; Learning and Evolving leads co-sign their boundaries | implemented draft |
 | Common Environment/text-generation transport | **current assignment:** Jinbo; Architecture review by Weikai and Chentao | implemented; review pending |
-| inference capture manifest/mechanism | **current assignment:** Jinbo drafts; Learning co-signs training semantics; Weikai and Chentao review the shared boundary | implemented; field semantics co-signed by Xiangyu at `5e796b8`; live backend evidence pending |
+| inference capture record and restore | Learning owns the record, required-field profile, and DataProto adapter | restore implemented; a production capture writer is not currently wired |
 | ArtifactStore | Weikai and Jiaxuan own the Pair A capability; Weikai reviews the security boundary; current base implementation by Jinbo | implemented; owner review pending |
 | TrajectoryStore and replay semantics | Jinbo and Shiyang; Chentao reviews loop semantics; Weikai and Chentao review the shared contract | implemented base; Reasoning integration pending |
-| persistent Schema contracts | Jinbo is contract owner; Weikai and Chentao review; Xiao and Xuan co-sign Learning/Evolving fields | implemented; freeze pending |
+| persistent component contracts | each component owner; affected consumers review wire-format changes | implemented with adjacent snapshots |
 | Reasoning/Solver/Verifier loop policy | Chentao is Part I line lead; Jinbo and Shiyang implement; Chentao reviews; PR owner Jinbo; final review Weikai and Chentao | owner migration; Verifier package placement OPEN |
 | Learning/DataProto, rollout, reward and trainer | Xiao is line lead; Xiangyu and Jiang own post-training; Tangyu owns pre-training; Zongze owns text optimization | adapter seeded; runtime migration |
 | Evolving orchestration and memory | Xuan is line lead; Tian and Yicheng own multi-agent orchestration; Jiang owns memory | owner migration |
@@ -117,22 +115,27 @@ merge guide in the same reviewed change.
 
 ## 5. Shared contracts
 
-The stable minimum Schema contains:
+There is no global `alphaapollo.schema` package. The persistent contracts proven
+by current producers and consumers live with their owners:
 
-- `ProblemSpec` and ground-truth-free `ProblemView`;
-- `CandidateSubmission` with parent candidate lineage;
-- `ToolCallRecord` and `ArtifactRef`;
-- `VerificationReport`, `VerifierResult`, and repairable feedback;
-- append-only `TrajectoryEvent`;
-- `SolutionPackage`;
-- `InferenceCaptureRecord` and safe array artifact descriptors.
+- artifact records, safe array descriptors, and `ArtifactRef` under
+  `common.artifacts.schemas`;
+- `ToolCallRecord` and its cost record under `common.execution.tools.schemas`;
+- append-only `TrajectoryEvent` and `TrajectoryRef` under
+  `common.trajectory.schemas`;
+- `InferenceCaptureRecord` and capture policy under
+  `learning.adapters.schemas`.
 
+Their generated JSON Schema snapshots sit in an adjacent `json/` directory.
 Runtime provider objects, prompts as policy, and the verl `DataProto` class do
-not enter Schema.
+not enter these persistent schemas. The old global `ProblemSpec`, `ProblemView`,
+`CandidateSubmission`, `VerificationReport`, and `SolutionPackage` were retired:
+the current runtime, verification, and workflow packages use their own semantic
+records and had no callers for those global models.
 
-`ProblemRef`, `ArtifactRef`, `TrajectoryRef`, and `ProvenanceRef` intentionally
-share the same serialized shape. Their subclasses provide semantic names to
-readers and static type checkers; they are not distinct wire formats.
+`ArtifactRef`, `TrajectoryRef`, and `ProvenanceRef` intentionally share the same
+base serialized shape. Their subclasses provide semantic names to readers and
+static type checkers; they are not distinct wire formats.
 
 The principal runtime seams are:
 
@@ -156,18 +159,16 @@ Common has no public provider-client escape hatch that bypasses
 The first slice freezes synchronous structural protocols only:
 
 ```text
-Workflow projects ProblemSpec -> GT-free ProblemView
-Solver.propose(ProblemView) -> CandidateSubmission
-Solver.revise(ProblemView, CandidateSubmission, VerificationReport) -> CandidateSubmission
-Verifier.verify(CandidateSubmission) -> VerificationReport
+WorkflowExecutor.run(WorkflowInput) -> WorkflowResult
+AgentRuntime.run(AgentTask) -> AgentResult
+Verifier.verify(VerificationRequest) -> VerificationResult
 ToolExecutor.execute(ToolRequest, ExecutionContext) -> ToolResponse
 ```
 
-`VerificationReport.failures[].message` is the sole feedback channel consumed
-by revise. `report_text`, `details` and individual results remain audit/debug
-information. Async adapters may be added later without changing these durable
-records. Concrete registry, sandbox, workspace and verifier policies remain in
-their owner PRs.
+`VerificationResult.feedback` is the explicit feedback channel consumed by a
+workflow transition. `details` and witnesses remain audit information. These
+records are in-process semantic contracts; only data that is actually persisted
+belongs in a component `schemas.py`.
 
 ## 6. Three data planes
 
@@ -180,7 +181,7 @@ universal object.
 | audit persistence | `TrajectoryEvent` JSONL | ordered semantic history, replay, lineage and debugging |
 | large objects | `ArtifactStore` + `ArtifactRef` | tokens, arrays, code, files, long completions, tool output and snapshots |
 
-Connection:
+Intended connection:
 
 ```text
 vLLM/SGLang/API
@@ -195,9 +196,12 @@ vLLM/SGLang/API
 Compatibility is currently based on AlphaApollo v2 commit
 `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d`. Its
 `DataProto.save_to_disk()` uses pickle, so it is not the durable source of
-truth. Group 0 stores a backend-neutral manifest using JSON, safe NumPy, raw
-tensor bytes, explicit dtype/shape/device/byte order, and content hashes. The
-Learning adapter reconstructs an installed verl `DataProto` with `from_dict`.
+truth. `InferenceCaptureRecord` can describe a backend-neutral manifest using
+JSON, safe NumPy, raw tensor bytes, explicit dtype/shape/device/byte order, and
+content hashes. `DataProtoAdapter` reconstructs an installed verl `DataProto`
+with `from_dict`. The repository currently has this restore path and test
+fixtures, but no production capture writer; a future rollout integration must
+create and persist the manifest atomically before relying on this flow.
 
 The durable record does not globally require one fixed training profile.
 Learning's default DataProto adapter currently requires these five core rollout
@@ -232,28 +236,15 @@ runtime tensor batch by default. A Learning consumer may opt into the reserved
 Generation transport preserves response and reasoning strings byte-for-byte.
 Whitespace normalization belongs to a presentation or owner-policy layer, not
 Common, because re-tokenization and log-prob alignment require the raw text.
-Typed `GenerationResponse.backend_metadata` is merged into per-key backend
-capture automatically. Credential-like nested semantic fields are redacted at
-the offending key while the surrounding prompt/response remains auditable.
-
-All additional presented tensor, non-tensor, meta, semantic, and allowlisted
-raw fields are either saved or explicitly marked `unavailable`, `omitted`, or
-`rejected`; there is no silent loss.
-
-Capture presets are `none`, `semantic`, `training`, and `full`. Exclusion wins
-over inclusion. Raw provider fields additionally need an explicit opt-in and
-allowlist, and credential-like values are rejected.
-
-`InferenceRecorder.run_rollout_and_capture` saves the input manifest before
-invoking the backend, so an exception cannot lose pre-mutation
-`raw_prompt_ids`. Input and output have separate batch sizes. When `n > 1`, the
-Learning adapter must supply an explicit output-row-to-input-row mapping; the
-recorder refuses to guess repeat order.
+Any future capture writer must explicitly record omitted/rejected fields, redact
+credential-like data, preserve the input before backend mutation, and require an
+explicit output-row-to-input-row mapping when `n > 1`; none of those guarantees
+should be inferred from the record model alone.
 
 Rewards, old/reference log probabilities, advantages, and returns are normally
 produced after inference. Their revision contract is deferred to a
 Learning-owned PR; no incomplete revision model is part of the frozen public
-Schema in this foundation.
+component schemas in this foundation.
 
 ## 7. Trajectory semantics
 
@@ -308,7 +299,8 @@ separate concerns.
 
 Implemented on `refactor/architecture-vnext`:
 
-- minimum compatible Schema and eight generated JSON Schema snapshots;
+- component-owned artifact, tool, trajectory, and Learning adapter schemas with
+  four generated JSON Schema snapshots;
 - v2-compatible Environment contract;
 - OpenAI-compatible generation backend;
 - safe inference input/output capture and initial DataProto restore adapter;
@@ -327,22 +319,15 @@ Validation:
 ruff check alphaapollo tests
 ruff format --check alphaapollo tests
 pytest -q
-python -m alphaapollo.schema.export
+python -m alphaapollo._schema_export
 python -m compileall -q alphaapollo tests
 python -m build --wheel
 ```
 
-On local Python 3.13, foundation commit
-`553b30c90a1c0736960f05f0aaedc11b49915484` passes Ruff, schema snapshot and
-compile checks, `72 passed, 2 skipped`, and wheel inspection confirms all eight
-JSON Schema resources are packaged. `.github/workflows/ci.yml` reproduces the
-checks on Python 3.10 and 3.13 and verifies the built wheel. Remote CI cannot be
-claimed green until this unpushed branch is published; after publication, a
-repository administrator must make its checks required before owner PRs merge.
-
-The same suite on A800 Python 3.10 with `CUDA_VISIBLE_DEVICES=""` reports
-`72 passed, 2 skipped`. A separate existing torch 2.10 environment passed
-int64/bfloat16 raw-byte round trips with `torch.cuda.is_initialized() == False`;
+`.github/workflows/ci.yml` reproduces these checks on Python 3.10 and 3.13,
+verifies the component-owned snapshots, and checks their installed-wheel
+resources. Pull requests must record their own observed validation results;
+historical counts are not evidence for a new change.
 no GPU was reserved or initialized.
 
 Claude Code's first whole-repository release review found contract-loss,
@@ -363,7 +348,7 @@ Deferred until owner migration/review:
 - scheduler, branch search, global budget, checkpoint and UI;
 - universal registry and wholesale legacy compatibility.
 
-Reviewers should decide before Schema/interface freeze:
+Reviewers should decide before component-contract/interface freeze:
 
 1. which Learning-owned capture profiles require optional fields such as
    `rollout_log_probs`, and whether the input/output `input_ids` semantics are
@@ -374,8 +359,8 @@ Reviewers should decide before Schema/interface freeze:
 4. retention/privacy/encryption for prompts, ground truth and tool/verifier data;
 5. the minimum policy-free interfaces needed for #108 and #102 to migrate Tools
    and Sandbox/Workspace without importing Reasoning policy into Common;
-6. whether any persistent field needs compatibility adjustment before Schema
-   freeze;
+6. whether any persistent field needs compatibility adjustment before component
+   contract freeze;
 7. whether Learning needs durable post-rollout rewards/advantages, and therefore
    must propose the revision writer, schema snapshot and chain validator;
 8. whether reusable Verifier mechanisms live in `common/` or all Verifier code

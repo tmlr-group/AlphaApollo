@@ -2,7 +2,7 @@
   "$defs": {
     "ArtifactRef": {
       "additionalProperties": false,
-      "description": "One durable occurrence of content-addressed artifact data.\n\nThe hash identifies the immutable bytes. The remaining fields describe this\noccurrence so provenance and contamination labels are not lost when an\n``Artifact`` is reduced to a reference inside a trajectory event.",
+      "description": "One durable occurrence of content-addressed artifact data.",
       "properties": {
         "contamination_flags": {
           "items": {
@@ -93,43 +93,87 @@
       "title": "ArtifactRef",
       "type": "object"
     },
-    "Domain": {
-      "enum": [
-        "math",
-        "physics",
-        "bio",
-        "code",
-        "formal",
-        "science",
-        "other"
-      ],
-      "title": "Domain",
-      "type": "string"
-    },
-    "ProblemView": {
+    "CostProgressRecord": {
       "additionalProperties": false,
-      "description": "Ground-truth-free problem projection visible to Solver and Verifier.",
+      "description": "Per-step resource delta or accumulated total.",
       "properties": {
-        "constraints": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Constraints",
-          "type": "array"
+        "artifacts_produced": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Artifacts Produced",
+          "type": "integer"
         },
-        "domain": {
-          "$ref": "#/$defs/Domain",
-          "default": "math"
+        "branch_progress_score": {
+          "default": 0.0,
+          "title": "Branch Progress Score",
+          "type": "number"
         },
-        "statement": {
-          "title": "Statement",
-          "type": "string"
+        "budget_consumed_fraction": {
+          "default": 0.0,
+          "title": "Budget Consumed Fraction",
+          "type": "number"
+        },
+        "cache_hits": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Cache Hits",
+          "type": "integer"
+        },
+        "cpu_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Cpu S",
+          "type": "number"
+        },
+        "gpu_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Gpu S",
+          "type": "number"
+        },
+        "reasoning_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Reasoning Tokens",
+          "type": "integer"
+        },
+        "sandbox_time_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Sandbox Time S",
+          "type": "number"
+        },
+        "tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tokens",
+          "type": "integer"
+        },
+        "tool_calls": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tool Calls",
+          "type": "integer"
+        },
+        "trust_level_improvement": {
+          "default": 0,
+          "title": "Trust Level Improvement",
+          "type": "integer"
+        },
+        "verifier_calls": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Verifier Calls",
+          "type": "integer"
+        },
+        "wall_clock_s": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Wall Clock S",
+          "type": "number"
         }
       },
-      "required": [
-        "statement"
-      ],
-      "title": "ProblemView",
+      "title": "CostProgressRecord",
       "type": "object"
     },
     "ProvenanceRef": {
@@ -184,10 +228,12 @@
     }
   },
   "additionalProperties": false,
+  "description": "Canonical audit record for one attempted tool execution.",
   "properties": {
-    "answer_text": {
-      "title": "Answer Text",
-      "type": "string"
+    "args": {
+      "additionalProperties": true,
+      "title": "Args",
+      "type": "object"
     },
     "artifacts": {
       "items": {
@@ -196,71 +242,50 @@
       "title": "Artifacts",
       "type": "array"
     },
-    "branch_id": {
-      "default": "main",
-      "title": "Branch Id",
-      "type": "string"
+    "cost": {
+      "$ref": "#/$defs/CostProgressRecord"
     },
-    "candidate_id": {
-      "title": "Candidate Id",
-      "type": "string"
-    },
-    "declared_format": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Declared Format"
-    },
-    "parent_candidate_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Parent Candidate Id"
-    },
-    "problem_view": {
-      "$ref": "#/$defs/ProblemView"
-    },
-    "round": {
+    "exit_code": {
       "default": 0,
-      "minimum": 0,
-      "title": "Round",
+      "title": "Exit Code",
       "type": "integer"
     },
-    "session_id": {
-      "title": "Session Id",
-      "type": "string"
+    "fs_diff": {
+      "additionalProperties": true,
+      "title": "Fs Diff",
+      "type": "object"
     },
-    "workspace_snapshot_ref": {
+    "sandbox": {
       "anyOf": [
         {
-          "type": "string"
+          "additionalProperties": true,
+          "type": "object"
         },
         {
           "type": "null"
         }
       ],
       "default": null,
-      "title": "Workspace Snapshot Ref"
+      "title": "Sandbox"
+    },
+    "stderr": {
+      "default": "",
+      "title": "Stderr",
+      "type": "string"
+    },
+    "stdout": {
+      "default": "",
+      "title": "Stdout",
+      "type": "string"
+    },
+    "tool_id": {
+      "title": "Tool Id",
+      "type": "string"
     }
   },
   "required": [
-    "candidate_id",
-    "session_id",
-    "answer_text",
-    "problem_view"
+    "tool_id"
   ],
-  "title": "CandidateSubmission",
+  "title": "ToolCallRecord",
   "type": "object"
 }

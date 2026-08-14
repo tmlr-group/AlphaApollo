@@ -23,8 +23,8 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.schema.models import ToolCallRecord
 from tests.common.environment.fakes import CanonicalTestToolBridge
 
 

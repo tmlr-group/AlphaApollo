@@ -38,8 +38,8 @@ from alphaapollo.common.execution.tools.builtins.files import (
 from alphaapollo.common.execution.tools.builtins.shell import BashTool, PythonTool
 from alphaapollo.common.execution.tools.gateway import ExecutionPolicy
 from alphaapollo.common.execution.tools.registry import ToolCatalog
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.execution.workspace import ArtifactStore
-from alphaapollo.schema.models import ToolCallRecord
 
 ToolInvocationResult = ToolCallRecord | ToolError
 

@@ -10,7 +10,6 @@ from pathlib import Path
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
 _COMMON_ROOT = _PACKAGE_ROOT / "common"
-_SCHEMA_ROOT = _PACKAGE_ROOT / "schema"
 _REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
 _WORKFLOWS_ROOT = _PACKAGE_ROOT / "workflows"
 _PRODUCTS = ("reasoning", "learning", "evolving")
@@ -50,12 +49,14 @@ _ISSUE_186_FILES = {
     "execution/tools/base.py",
     "execution/tools/gateway.py",
     "execution/tools/registry.py",
+    "execution/tools/schemas.py",
     "execution/tools/builtins/__init__.py",
     "execution/tools/builtins/shell.py",
     "execution/tools/builtins/files.py",
     "trajectory/__init__.py",
     "trajectory/episode.py",
     "trajectory/recorder.py",
+    "trajectory/schemas.py",
     "trajectory/store.py",
 }
 
@@ -130,9 +131,9 @@ def test_target_packages_are_real_and_importable() -> None:
     targets = (
         "alphaapollo.reasoning",
         "alphaapollo.learning",
-        "alphaapollo.evolving",
         "alphaapollo.workflows",
         "alphaapollo.common.environment.default",
+        "alphaapollo.common.artifacts",
         "alphaapollo.common.execution.backends",
         "alphaapollo.common.execution.tools",
         "alphaapollo.common.execution.tools.builtins",
@@ -191,18 +192,9 @@ def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Pa
     assert "alphaapollo.evolving.memory" in imports
 
 
-def test_schema_has_no_common_product_or_runtime_imports() -> None:
-    forbidden = {
-        "alphaapollo.common",
-        *_PRODUCT_PREFIXES,
-        "alphaapollo.workflows",
-        "verl",
-        "torch",
-        "ray",
-        "vllm",
-        "sglang",
-    }
-    assert _find_violations(_SCHEMA_ROOT, forbidden) == []
+def test_global_schema_package_is_removed() -> None:
+    assert not (_PACKAGE_ROOT / "schema").exists()
+    assert _find_violations(_PACKAGE_ROOT, {"alphaapollo.schema"}) == []
 
 
 def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
@@ -217,7 +209,6 @@ def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
 
 def test_lower_layers_do_not_import_workflows() -> None:
     for root in (
-        _SCHEMA_ROOT,
         _COMMON_ROOT,
         _REASONING_ROOT / "runtime",
         _REASONING_ROOT / "verification",
@@ -231,15 +222,6 @@ def test_reasoning_and_workflows_have_no_training_or_gpu_imports() -> None:
     forbidden = {"torch", "ray", "tensordict", "verl", "vllm", "sglang"}
     assert _find_violations(_REASONING_ROOT, forbidden) == []
     assert _find_violations(_WORKFLOWS_ROOT, forbidden) == []
-
-
-def test_new_reasoning_and_workflow_contracts_do_not_use_global_schema() -> None:
-    for root in (
-        _REASONING_ROOT / "runtime",
-        _REASONING_ROOT / "verification",
-        _WORKFLOWS_ROOT,
-    ):
-        assert _find_violations(root, {"alphaapollo.schema"}) == []
 
 
 def test_reasoning_and_workflows_import_without_gpu_or_provider_packages() -> None:
@@ -267,11 +249,11 @@ import sys
 for name in ('docker', 'openai', 'torch', 'ray', 'verl', 'vllm', 'sglang'):
     sys.modules[name] = None
 import alphaapollo.common
+import alphaapollo.common.artifacts
 import alphaapollo.common.environment
 import alphaapollo.common.execution
 import alphaapollo.common.generation
 import alphaapollo.common.trajectory
-import alphaapollo.schema
 print('OK')
 """
     result = subprocess.run(

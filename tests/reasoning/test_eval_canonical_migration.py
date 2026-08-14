@@ -12,6 +12,7 @@ import pytest
 import alphaapollo.reasoning.eval.batch as batch_module
 import alphaapollo.reasoning.eval.harness as harness_module
 import alphaapollo.workflows.main as workflow_main
+from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.reasoning.eval.aime import AimeProblem, load_aime2024
 from alphaapollo.reasoning.eval.batch import run_batch
 from alphaapollo.reasoning.eval.config import (
@@ -28,7 +29,6 @@ from alphaapollo.reasoning.eval.trajectory_metrics import (
 )
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.workflows.ensemble import select_result
 from alphaapollo.workflows.workflow import StepResult, WorkflowResult
 

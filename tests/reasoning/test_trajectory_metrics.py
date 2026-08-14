@@ -15,6 +15,7 @@ from alphaapollo.common.execution import (
     ToolResponse,
 )
 from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.common.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
 from alphaapollo.reasoning.eval.trajectory_metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -26,7 +27,6 @@ from alphaapollo.reasoning.eval.trajectory_metrics import (
     refresh_trajectory_metrics,
     trajectory_digest,
 )
-from alphaapollo.schema import TrajectoryEvent, TrajectoryEventType
 from tests.common.environment.fakes import CanonicalTestToolBridge
 
 

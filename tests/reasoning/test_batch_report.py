@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.reasoning.eval.aime import AimeProblem
 from alphaapollo.reasoning.eval.batch import RunRecord, run_batch
 from alphaapollo.reasoning.eval.config import EvaluationConfigError
@@ -24,7 +25,6 @@ from alphaapollo.reasoning.eval.trajectory_metrics import (
     METRICS_REDUCER_VERSION,
     trajectory_digest,
 )
-from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION
 
 
 def _config(k: int, limit: int) -> dict:

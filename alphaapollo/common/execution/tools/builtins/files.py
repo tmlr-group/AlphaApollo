@@ -19,8 +19,8 @@ from typing import Any
 from alphaapollo.common.execution.backends.base import CancellationToken, OutputSink, SandboxBackend
 from alphaapollo.common.execution.tools.base import ToolRequest
 from alphaapollo.common.execution.tools.builtins.shell import BashTool
+from alphaapollo.common.execution.tools.schemas import CostProgressRecord, ToolCallRecord
 from alphaapollo.common.execution.workspace import ArtifactStore
-from alphaapollo.schema.models import CostProgressRecord, ToolCallRecord
 
 _CONTROL_PREFIX = "__ALPHAAPOLLO_TOOL_ERROR__"
 _ARTIFACT_PREFIX = "__ALPHAAPOLLO_TOOL_ARTIFACT__"

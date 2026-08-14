@@ -1,11 +1,4 @@
-"""Durable inference capture contracts.
-
-These models describe validated, backend-neutral records. A stored manifest is
-the immutable, content-addressed source of truth. The in-memory Pydantic model
-is frozen at its top level, but nested Python containers are not an integrity
-boundary; callers needing a durable snapshot must use the hash-bound manifest.
-A verl DataProto is an optional runtime view reconstructed from that manifest.
-"""
+"""Durable records consumed by Learning adapters."""
 
 from __future__ import annotations
 
@@ -14,19 +7,27 @@ from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from alphaapollo.schema.json_value import require_json_value
-from alphaapollo.schema.refs import ArtifactRef
-from alphaapollo.schema.version import SCHEMA_VERSION
+from alphaapollo.common.artifacts.schemas import ArrayArtifact, ArtifactRef, require_json_value
 
-_STRICT = ConfigDict(extra="forbid", validate_assignment=True)
+INFERENCE_SCHEMA_VERSION = "1.0"
+SUPPORTED_INFERENCE_SCHEMA_MAJOR = 1
 _STRICT_FROZEN = ConfigDict(extra="forbid", validate_assignment=True, frozen=True)
 
 
-class CapturePreset(str, Enum):
-    NONE = "none"
-    SEMANTIC = "semantic"
-    TRAINING = "training"
-    FULL = "full"
+def inference_schema_major(version: str) -> int:
+    try:
+        return int(version.split(".", maxsplit=1)[0])
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError(f"invalid inference schema version {version!r}") from exc
+
+
+def require_supported_inference_schema(version: str) -> None:
+    major = inference_schema_major(version)
+    if major != SUPPORTED_INFERENCE_SCHEMA_MAJOR:
+        raise ValueError(
+            "unsupported inference schema major "
+            f"{major}; reader supports {SUPPORTED_INFERENCE_SCHEMA_MAJOR}"
+        )
 
 
 class CaptureStatus(str, Enum):
@@ -34,22 +35,6 @@ class CaptureStatus(str, Enum):
     UNAVAILABLE = "unavailable"
     OMITTED = "omitted"
     REJECTED = "rejected"
-
-
-class CapturePolicy(BaseModel):
-    """Select durable fields without silently widening raw-data capture."""
-
-    model_config = _STRICT
-
-    preset: CapturePreset = CapturePreset.TRAINING
-    include_fields: frozenset[str] = Field(default_factory=frozenset)
-    exclude_fields: frozenset[str] = Field(default_factory=frozenset)
-    capture_raw_backend: bool = False
-    raw_backend_allowlist: frozenset[str] = Field(default_factory=frozenset)
-    max_raw_field_bytes: int = Field(default=1_000_000, ge=1)
-    # Required training fields are selected by a Learning-owned profile. The
-    # durable Common record itself accepts any safely encoded tensor set.
-    required_tensor_fields: frozenset[str] = Field(default_factory=frozenset)
 
 
 class CaptureDisposition(BaseModel):
@@ -61,27 +46,14 @@ class CaptureDisposition(BaseModel):
     detail: str | None = None
 
 
-class ArrayArtifact(BaseModel):
-    """A safe array artifact; no pickle or executable object graph."""
-
-    model_config = _STRICT_FROZEN
-
-    artifact: ArtifactRef
-    encoding: Literal["numpy-npy", "torch-raw", "json-array"]
-    dtype: str
-    shape: list[int]
-    device: str | None = None
-    byte_order: Literal["little", "big"] = "little"
-
-
 class InferenceCaptureRecord(BaseModel):
-    """Validated base inference record used for audit and later training."""
+    """Validated backend-neutral record restored into a Learning container."""
 
     model_config = _STRICT_FROZEN
 
     record_id: str
     created_at: AwareDatetime
-    schema_version: str = SCHEMA_VERSION
+    schema_version: str = INFERENCE_SCHEMA_VERSION
     hash_algorithm: Literal["sha256"] = "sha256"
     session_id: str | None = None
     request_id: str | None = None
@@ -127,11 +99,15 @@ class InferenceCaptureRecord(BaseModel):
         return self
 
 
+SCHEMA_MODELS: dict[str, type[BaseModel]] = {"inference_capture_record": InferenceCaptureRecord}
+
 __all__ = [
-    "ArrayArtifact",
     "CaptureDisposition",
-    "CapturePolicy",
-    "CapturePreset",
     "CaptureStatus",
+    "INFERENCE_SCHEMA_VERSION",
     "InferenceCaptureRecord",
+    "SCHEMA_MODELS",
+    "SUPPORTED_INFERENCE_SCHEMA_MAJOR",
+    "inference_schema_major",
+    "require_supported_inference_schema",
 ]

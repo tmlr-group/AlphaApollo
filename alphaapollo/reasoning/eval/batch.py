@@ -32,6 +32,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.trajectory.schemas import (
+    TRAJECTORY_SCHEMA_VERSION,
+    TrajectoryEventType,
+)
 from alphaapollo.reasoning.eval.aime import DATASETS, AimeProblem, check_aime_answer, load_dataset
 from alphaapollo.reasoning.eval.answers import extract_final_answer
 from alphaapollo.reasoning.eval.config import (
@@ -52,7 +56,6 @@ from alphaapollo.reasoning.eval.trajectory_metrics import (
 )
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION, TrajectoryEventType
 from alphaapollo.workflows.ensemble import (
     declared_answers_equivalent,
     extract_declared_answer,

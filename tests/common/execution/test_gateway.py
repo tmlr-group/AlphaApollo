@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.environment.default.projection import format_tool_response, normalize
 from alphaapollo.common.execution import (
     CancellationToken,
@@ -19,8 +20,7 @@ from alphaapollo.common.execution import (
     ToolResponse,
 )
 from alphaapollo.common.execution.backends.base import OutputChunk
-from alphaapollo.schema import ArtifactRef
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 
 class RecordingBackend:

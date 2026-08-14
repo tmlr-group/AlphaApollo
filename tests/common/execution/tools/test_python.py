@@ -13,7 +13,7 @@ from alphaapollo.common.execution.tools import (
     build_python_command,
     wrap_v2_python_code,
 )
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 
 class RecordingBackend:
