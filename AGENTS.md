@@ -8,7 +8,6 @@ This file applies to the whole repository. Prefer the nearest nested `AGENTS.md`
 - `alphaapollo/schema/`: shared data contracts and exported JSON schemas.
 - `alphaapollo/reasoning/`: reasoning agents, verifiers, environments, and execution logic.
 - `alphaapollo/learning/`: training integrations and on/off-policy learning workflows.
-- `alphaapollo/evolving/`: evolution-oriented components and policies.
 - `alphaapollo/workflows/`: user-facing workflow composition and presets.
 - `tests/`: unit, contract, and integration coverage organized by the same domains.
 - `docs/`, `examples/`, and `config/`: user guidance and runnable configuration examples.

@@ -130,7 +130,6 @@ def test_target_packages_are_real_and_importable() -> None:
     targets = (
         "alphaapollo.reasoning",
         "alphaapollo.learning",
-        "alphaapollo.evolving",
         "alphaapollo.workflows",
         "alphaapollo.common.environment.default",
         "alphaapollo.common.execution.backends",
