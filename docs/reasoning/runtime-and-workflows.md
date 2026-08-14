@@ -29,10 +29,8 @@ all owned slots on normal completion, truncation, failure, or cancellation.
 
 The Generation-facing seam follows PR #189: one request maps to one response,
 `generate_batch()` preserves cardinality and identity, and responses do not
-contain nested candidates. Until that sibling PR lands, the current-main build
-keeps a pre-#189 request/backend adapter behind feature discovery. A committed
-stacked-contract test exercises PR #189's concrete records and backend base; on
-the combined tree the canonical path is selected and the adapter is not used.
+contain nested candidates. The canonical path uses the concrete Generation
+records and backend base now present on `main`.
 
 PR #195 supplies the #186 Common registry, gateway, Environment projection, and
 isolated execution contracts. Per-slot batching and the active-mask scheduler
@@ -97,11 +95,8 @@ implementation.
 Answer extraction and scoring live under `alphaapollo.workflows.evaluation` rather
 than appearing as core Reasoning contracts.
 
-The remaining sibling-owned seams are explicit:
-
-- rebase onto #189 and remove the pre-#189 private request records and backend
-  adapter after that PR lands;
-- replace bare trajectory ids and add a partial-run recorder when the durable
+The remaining sibling-owned persistence seam is explicit: replace bare
+trajectory ids and add a partial-run recorder when the durable
   Workflow persistence contract is extended. Failed evaluation cells currently
   mark metric evidence `unavailable` and rerun instead of claiming a false
   complete zero-cost trace. Provider-omitted or invalid usage is likewise

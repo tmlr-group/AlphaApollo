@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
+from alphaapollo.workflows.evaluation.answers import extract_final_answer
+
 __all__ = ["GraderError", "extract_final_answer", "grade_answer"]
 
 
@@ -12,60 +14,7 @@ class GraderError(ValueError):
     """A grading record or candidate answer is unsupported."""
 
 
-_BOXED = "\\boxed{"
-_ANSWER = re.compile(
-    r"(?:final\s+answer|answer)\s*(?:is|=|:)\s*\$?\s*([+-]?\d+)\b",
-    re.IGNORECASE,
-)
-_STANDALONE_INTEGER = re.compile(r"[+-]?\d+")
 _INTEGER = re.compile(r"[+-]?\d+(?:\.0+)?")
-_ANSWER_HEADING = re.compile(r"(?:final\s+answer|answer)\s*:\s*", re.IGNORECASE)
-_INTEGER_TOKEN = re.compile(r"(?<!\d)[+-]?\d+(?!\d)")
-
-
-def _boxed(text: str) -> str | None:
-    start = text.rfind(_BOXED)
-    if start < 0:
-        return None
-    depth = 1
-    chars: list[str] = []
-    for char in text[start + len(_BOXED) :]:
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return "".join(chars).strip()
-        chars.append(char)
-    return None
-
-
-def extract_final_answer(text: str | None) -> str | None:
-    """Extract the last explicit final answer without searching arbitrary prose."""
-
-    if not text:
-        return None
-    boxed = _boxed(text)
-    if boxed is not None:
-        return boxed
-    tail = text[-600:]
-    statements = list(_ANSWER.finditer(tail))
-    if statements:
-        return statements[-1].group(1)
-    headings = list(_ANSWER_HEADING.finditer(tail))
-    if headings:
-        # Models often render a short conclusion below an ``Answer:`` heading,
-        # e.g. ``Answer:\nThe result is **204** minutes``. Search only that
-        # bounded answer section rather than arbitrary reasoning prose.
-        section = tail[headings[-1].end() : headings[-1].end() + 200]
-        match = _INTEGER_TOKEN.search(section)
-        if match:
-            return match.group(0)
-    for line in reversed(tail.splitlines()):
-        candidate = line.strip().strip("$*` ").rstrip(".").strip()
-        if _STANDALONE_INTEGER.fullmatch(candidate):
-            return candidate
-    return None
 
 
 def _integer(value: str | None) -> int | None:
