@@ -728,15 +728,18 @@ def _validate_composition_config(
                 raise ConfigError(
                     f"verifier target {target!r} is shared by conflicting role configurations"
                 )
-        if resource.type != "agent":
+        if resource.type == "lean4":
+            for role in unique_roles:
+                _validate_lean4_role(role)
             resolved[target] = None
             continue
+        system_prompt = _validate_agent_verifier_role(first)
         options = _thaw_json(resource.options)
         runtime_key = options["runtime"]
         runtime_model = dict(config.runtimes[runtime_key].options)["model"]
         try:
             verifier_config = AgentVerifierConfig(
-                system_prompt=first.system_prompt,
+                system_prompt=system_prompt,
                 input_template=first.input_template or "",
                 role=first.id,
                 model=first.model or runtime_model,
@@ -756,6 +759,37 @@ def _validate_composition_config(
     # error before run_workflow creates a backend.
     _fake_verifier_formats(resolved)
     return resolved
+
+
+def _validate_agent_verifier_role(role: RoleConfig) -> str:
+    where = f"agent verifier role {role.id!r}"
+    system_prompt = _non_empty_string(role.system_prompt, f"{where}.system_prompt")
+    if role.input_template is None or not role.input_template.strip():
+        raise ConfigError(f"{where}.input_template must be a non-empty string")
+    if role.output_format not in {"json", "verdict-line"}:
+        raise ConfigError(
+            f"{where}.output_format must be 'json' or 'verdict-line', got {role.output_format!r}"
+        )
+    return system_prompt
+
+
+def _validate_lean4_role(role: RoleConfig) -> None:
+    """Reject AgentVerifier-only role fields for a deterministic verifier."""
+
+    configured: list[str] = []
+    if role.system_prompt is not None:
+        configured.append("system_prompt")
+    if role.model is not None:
+        configured.append("model")
+    if role.input_template is not None:
+        configured.append("input_template")
+    if role.output_format is not None:
+        configured.append("output_format")
+    if configured:
+        raise ConfigError(
+            f"lean4 verifier role {role.id!r} cannot configure AgentVerifier-only fields: "
+            f"{configured}"
+        )
 
 
 def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:

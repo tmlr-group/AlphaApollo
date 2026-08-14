@@ -40,6 +40,7 @@ from dataclasses import dataclass, field, is_dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
 from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentResult,
     AgentRuntime,
@@ -155,7 +156,14 @@ class _EnvironmentContext:
 @dataclass(frozen=True, slots=True)
 class _EnvironmentInit:
     observation: Any
-    metadata: dict[str, Any] = field(default_factory=dict)
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "metadata",
+            _freeze_json_mapping(self.metadata, where="Environment init metadata"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,7 +177,7 @@ class _EnvironmentTransition:
     response_format_valid: bool = True
     env_action_valid: bool = True
     termination_reason: str | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
+    metadata: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def action_valid(self) -> bool:
@@ -196,7 +204,11 @@ class _EnvironmentTransition:
         if not isinstance(self.metadata, Mapping):
             raise TypeError("Environment transition metadata must be a mapping")
         object.__setattr__(self, "reward", reward)
-        object.__setattr__(self, "metadata", copy.deepcopy(dict(self.metadata)))
+        object.__setattr__(
+            self,
+            "metadata",
+            _freeze_json_mapping(self.metadata, where="Environment transition metadata"),
+        )
 
 
 def _close_best_effort(resource: Any) -> None:
@@ -412,6 +424,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     break
                 active_slots = [slot for slot in slots if slot.active]
                 requests = [self._request_for(slot) for slot in active_slots]
+                _validate_generation_requests(requests)
                 responses = list(self._generation.generate_batch(requests))
                 _validate_generation_responses(requests, responses)
 
@@ -643,7 +656,7 @@ def _init_environment(environment: Any, task: AgentTask, *, seed: int | None) ->
         required = []
     if len(required) >= 2:
         return init(task.system, task.prompt)
-    metadata = copy.deepcopy(dict(task.metadata))
+    metadata = _thaw_json(task.metadata)
     resolved_seed = _task_seed(task, seed)
     return init(
         _EnvironmentContext(
@@ -664,16 +677,25 @@ def _init_environment(environment: Any, task: AgentTask, *, seed: int | None) ->
     )
 
 
-def _normalize_init(result: Any) -> Any:
-    if hasattr(result, "observation") and hasattr(result, "metadata"):
-        return result
+def _normalize_init(result: Any) -> _EnvironmentInit:
+    """Validate every supported init shape into one Runtime-owned record."""
+
     if isinstance(result, tuple) and len(result) == 2:
         observation, metadata = result
-        metadata = {} if metadata is None else metadata
-        if not isinstance(metadata, Mapping):
-            raise TypeError("legacy Environment init metadata must be a mapping")
-        return _EnvironmentInit(observation, copy.deepcopy(dict(metadata)))
-    raise TypeError("Environment init must return observation and metadata")
+    else:
+        if isinstance(result, type) or not is_dataclass(result):
+            raise TypeError(
+                "Environment init must return a typed init record or (observation, metadata) tuple"
+            )
+        missing = [name for name in ("observation", "metadata") if not hasattr(result, name)]
+        if missing:
+            raise TypeError("Environment init record is missing field(s): " + ", ".join(missing))
+        observation = result.observation
+        metadata = result.metadata
+    metadata = {} if metadata is None else metadata
+    if not isinstance(metadata, Mapping):
+        raise TypeError("Environment init metadata must be a mapping")
+    return _EnvironmentInit(observation, copy.deepcopy(dict(metadata)))
 
 
 def _normalize_transition(result: Any) -> _EnvironmentTransition:
@@ -849,6 +871,27 @@ def _generation_identity(record: Any, *, label: str) -> tuple[str, str, int]:
     if isinstance(sample_id, bool) or not isinstance(sample_id, int) or sample_id < 0:
         raise RuntimeError(f"{label} sample_id must be a non-negative integer")
     return request_id, group_id, sample_id
+
+
+def _validate_generation_requests(requests: Sequence[Any]) -> None:
+    """Reject colliding request/sample identities before provider work starts."""
+
+    seen_request_ids: set[str] = set()
+    seen_samples: set[tuple[str, int]] = set()
+    for index, request in enumerate(requests):
+        request_id, group_id, sample_id = _generation_identity(
+            request, label=f"Generation request {index}"
+        )
+        if request_id in seen_request_ids:
+            raise RuntimeError(f"duplicate Generation request_id {request_id!r} in batch")
+        seen_request_ids.add(request_id)
+        if group_id:
+            sample_key = (group_id, sample_id)
+            if sample_key in seen_samples:
+                raise RuntimeError(
+                    f"duplicate Generation (group_id, sample_id) {sample_key!r} in batch"
+                )
+            seen_samples.add(sample_key)
 
 
 def _validate_generation_responses(requests: Sequence[Any], responses: Sequence[Any]) -> None:

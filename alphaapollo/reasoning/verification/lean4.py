@@ -9,7 +9,6 @@ runner; no GPU, model backend, or agent Runtime is involved.
 from __future__ import annotations
 
 import base64
-import copy
 import hashlib
 import math
 import re
@@ -19,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from alphaapollo.reasoning._immutable import _freeze_json_mapping
 from alphaapollo.reasoning.verification.base import (
     VerificationRequest,
     VerificationResult,
@@ -80,7 +80,7 @@ class Lean4Source:
 
 @dataclass(frozen=True, slots=True)
 class Lean4RunResult:
-    """Small, execution-package-independent projection of a Lean invocation."""
+    """Small Lean invocation projection with immutable JSON audit details."""
 
     exit_code: int
     stdout: str = ""
@@ -94,7 +94,11 @@ class Lean4RunResult:
             raise TypeError("stdout and stderr must be strings")
         if not isinstance(self.details, Mapping):
             raise TypeError("details must be a mapping")
-        object.__setattr__(self, "details", copy.deepcopy(dict(self.details)))
+        object.__setattr__(
+            self,
+            "details",
+            _freeze_json_mapping(self.details, where="details"),
+        )
 
 
 class Lean4SourceBuilder(Protocol):

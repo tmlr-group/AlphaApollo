@@ -231,6 +231,101 @@ def test_role_tools_fail_before_resource_creation(
     assert created is False
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("system_prompt", "ignored prompt"),
+        ("model", "ignored-model"),
+        ("input_template", "{candidate}"),
+        ("output_format", "json"),
+    ],
+)
+def test_lean4_rejects_agent_verifier_role_fields_before_resource_creation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: str,
+) -> None:
+    raw = _run_mapping(tmp_path)
+    role = raw["workflow"]["roles"][0]  # type: ignore[index]
+    role.pop("system_prompt")
+    role.update({"target": "judge", field: value})
+    raw["workflow"]["steps"][0]["kind"] = "verifier"  # type: ignore[index]
+    raw["verifiers"] = {"judge": {"type": "lean4", "options": {}}}
+    config = parse_run_config(raw, base_dir=tmp_path)
+    created = False
+
+    def must_not_create(*_args: object, **_kwargs: object) -> object:
+        nonlocal created
+        created = True
+        raise AssertionError("resources must not be created for an invalid verifier role")
+
+    monkeypatch.setattr(workflow_main, "_environment_factory", must_not_create)
+    monkeypatch.setattr(workflow_main, "_build_backend", must_not_create)
+
+    with pytest.raises(ConfigError, match=rf"AgentVerifier-only fields.*{field}"):
+        workflow_main.run_workflow(config, inputs=())
+
+    assert created is False
+
+
+def test_lean4_accepts_role_without_agent_verifier_fields(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    role = raw["workflow"]["roles"][0]  # type: ignore[index]
+    role.pop("system_prompt")
+    role.update({"target": "judge"})
+    raw["workflow"]["steps"][0]["kind"] = "verifier"  # type: ignore[index]
+    raw["verifiers"] = {"judge": {"type": "lean4", "options": {}}}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert workflow_main._validate_composition_config(config) == {"judge": None}
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("system_prompt", "", "system_prompt must be a non-empty string"),
+        ("input_template", "", "input_template must be a non-empty string"),
+        ("output_format", None, "output_format must be 'json' or 'verdict-line'"),
+    ],
+)
+def test_agent_verifier_requires_consumable_role_fields_before_resource_creation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: object,
+    message: str,
+) -> None:
+    raw = _run_mapping(tmp_path)
+    role = raw["workflow"]["roles"][0]  # type: ignore[index]
+    role.update(
+        {
+            "target": "judge",
+            "system_prompt": "judge",
+            "input_template": "{candidate}",
+            "output_format": "json",
+            field: value,
+        }
+    )
+    raw["workflow"]["steps"][0]["kind"] = "verifier"  # type: ignore[index]
+    raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "solver"}}}
+    config = parse_run_config(raw, base_dir=tmp_path)
+    created = False
+
+    def must_not_create(*_args: object, **_kwargs: object) -> object:
+        nonlocal created
+        created = True
+        raise AssertionError("resources must not be created for an invalid verifier role")
+
+    monkeypatch.setattr(workflow_main, "_environment_factory", must_not_create)
+    monkeypatch.setattr(workflow_main, "_build_backend", must_not_create)
+
+    with pytest.raises(ConfigError, match=message):
+        workflow_main.run_workflow(config, inputs=())
+
+    assert created is False
+
+
 def test_return_token_ids_must_be_bool_before_resource_creation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -632,7 +727,7 @@ def test_dataset_mapping_exposes_only_public_input_fields(tmp_path: Path) -> Non
     for result in results:
         output = result.steps[0].output
         assert isinstance(output, workflow_main.AgentResult)
-        assert output.metadata["constraints"] == []
+        assert output.metadata["constraints"] == ()
         assert output.metadata["domain"] == "math"
         assert output.metadata["prompt"] == ""
         assert "gold_answer" not in output.metadata

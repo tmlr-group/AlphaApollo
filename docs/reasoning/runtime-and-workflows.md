@@ -56,7 +56,12 @@ backend work.
 `WorkflowExecutor` interprets `agent` and `verifier` steps from validated YAML.
 Slots at the same step and target are dispatched through one `run_batch()` or
 `verify_batch()` call. Ordered transitions provide branching and explicitly
-bounded revision loops; ensemble selection is deterministic. An ensemble must
+bounded revision loops. Validation explores ordered routing together with its
+finite edge budgets, so a fallback is accepted only when execution can actually
+return to the source enough times to exhaust earlier matching routes. Validation
+fails closed above 100 uses per edge or 100,000 explored routing states rather
+than allowing adversarial configuration to make parsing unbounded. Ensemble
+selection is deterministic. An ensemble must
 declare whether it groups exact output text or an explicitly declared answer;
 empty/unparseable branches abstain instead of winning a vote. A terminal
 verifier branch is eligible only when its verdict is `pass`, and the shipped
@@ -65,7 +70,12 @@ declared-answer preset requires an explicit `Final answer: <answer>` marker.
 `AgentVerifier` only renders configured input, calls its injected
 `AgentRuntime.run_batch()`, and normalizes configured structured output.
 `Lean4Verifier` implements the same `Verifier` result contract without using a
-model runtime. Its trusted source template must contain exactly one active
+model runtime. Role fields are validated against their consumer: agent steps
+cannot declare `output_format`, agent-backed verifier roles require a prompt,
+input template, and `json` or `verdict-line` output, and Lean4 roles must leave
+those AgentVerifier-only fields unset, including omitting `system_prompt`.
+Changing the verifier role/resource does not change the Workflow step or
+transition graph. Lean4's trusted source template must contain exactly one active
 `{{proof}}` hole as the complete body of a theorem, lemma, or example; only
 closing `end` commands for surrounding namespaces/sections may follow. Comments,
 strings, quotations, and metaprogramming declarations cannot host the hole. Every

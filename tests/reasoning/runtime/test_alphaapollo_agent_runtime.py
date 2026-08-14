@@ -447,6 +447,26 @@ def test_invalid_transition_record_values_fail_loudly(
     assert events[-1] == ("a", "close", None)
 
 
+def test_normalized_transition_metadata_is_isolated_and_immutable() -> None:
+    source = {"nested": {"value": 1}}
+
+    transition = runtime_module._normalize_transition(
+        _Transition(
+            observation="answer",
+            reward=1.0,
+            done=True,
+            termination_reason="final",
+            metadata=source,
+            success=True,
+        )
+    )
+    source["nested"]["value"] = 2
+
+    assert transition.metadata == {"nested": {"value": 1}}
+    with pytest.raises(TypeError, match="do not support mutation"):
+        transition.metadata["nested"]["value"] = 3
+
+
 def test_common_model_output_termination_normalizes_to_final() -> None:
     events: list[tuple[str, str, Any]] = []
     backend = _Backend({"a": [_Response("unused", "answer")]})
@@ -614,6 +634,48 @@ def test_generation_response_cardinality_mismatch_is_rejected_before_step() -> N
     assert not any(kind == "step" for _, kind, _ in events)
 
 
+def test_duplicate_generation_sample_identity_is_rejected_before_backend_call() -> None:
+    events: list[tuple[str, str, Any]] = []
+    backend = _Backend({task_id: [_Response("unused", "never")] for task_id in ("a", "b")})
+    environments = {task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")}
+
+    with pytest.raises(RuntimeError, match=r"duplicate Generation \(group_id, sample_id\)"):
+        _runtime(backend, environments).run_batch(
+            [
+                _task("a", prompt="same", routing_key="shared", sample_id=0),
+                _task("b", prompt="same", routing_key="shared", sample_id=0),
+            ]
+        )
+
+    assert backend.batches == []
+    assert not any(kind == "step" for _, kind, _ in events)
+    assert {task for task, kind, _ in events if kind == "terminate"} == {"a", "b"}
+    assert {task for task, kind, _ in events if kind == "close"} == {"a", "b"}
+
+
+def test_distinct_generation_sample_ids_share_one_group() -> None:
+    events: list[tuple[str, str, Any]] = []
+    backend = _Backend(
+        {
+            "a": [_Response("unused", "sample zero")],
+            "b": [_Response("unused", "sample one")],
+        }
+    )
+    environments = {task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")}
+
+    results = _runtime(backend, environments).run_batch(
+        [
+            _task("a", prompt="same", routing_key="shared", sample_id=0),
+            _task("b", prompt="same", routing_key="shared", sample_id=1),
+        ]
+    )
+
+    requests = backend.batches[0]
+    assert requests[0].group_id == requests[1].group_id
+    assert [request.sample_id for request in requests] == [0, 1]
+    assert [result.final_text for result in results] == ["sample zero", "sample one"]
+
+
 def test_only_generate_batch_is_the_supported_generation_entrypoint() -> None:
     events: list[tuple[str, str, Any]] = []
 
@@ -779,6 +841,91 @@ def test_partial_init_failure_terminates_started_slots_and_closes_every_environm
         ("b", "close"),
         ("c", "close"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("init_result", "message"),
+    [
+        (
+            SimpleNamespace(observation="x", metadata="not-a-mapping"),
+            "typed init record",
+        ),
+        (_Init("x", "not-a-mapping"), "metadata must be a mapping"),
+    ],
+)
+def test_invalid_environment_init_record_fails_before_generation_and_cleans_up(
+    init_result: Any, message: str
+) -> None:
+    events: list[tuple[str, str, Any]] = []
+
+    class InvalidInitEnvironment(_Environment):
+        def init(self, context: Any) -> Any:
+            events.append((context.task_id, "init", None))
+            return init_result
+
+    backend = _Backend({"a": [_Response("unused", "never")]})
+    environment = InvalidInitEnvironment("a", [_final()], events)
+
+    with pytest.raises(TypeError, match=message):
+        _runtime(backend, {"a": environment}).run(_task("a"))
+
+    assert backend.batches == []
+    assert events == [
+        ("a", "init", None),
+        ("a", "terminate", "runtime_error"),
+        ("a", "close", None),
+    ]
+
+
+def test_environment_init_shapes_normalize_to_private_copied_record() -> None:
+    source = {"nested": {"value": 1}}
+
+    typed = runtime_module._normalize_init(_Init("typed", source))
+    legacy = runtime_module._normalize_init(("legacy", None))
+    source["nested"]["value"] = 2
+
+    assert isinstance(typed, runtime_module._EnvironmentInit)
+    assert typed.observation == "typed"
+    assert typed.metadata == {"nested": {"value": 1}}
+    with pytest.raises(TypeError, match="do not support mutation"):
+        typed.metadata["nested"]["value"] = 3
+    assert isinstance(legacy, runtime_module._EnvironmentInit)
+    assert legacy.observation == "legacy"
+    assert legacy.metadata == {}
+
+
+def test_environment_context_receives_mutable_thawed_task_payload() -> None:
+    events: list[tuple[str, str, Any]] = []
+    captured: list[Any] = []
+
+    class MutatingEnvironment(_Environment):
+        def init(self, context: Any) -> _Init:
+            captured.append(context)
+            context.task_payload["items"].append("environment")
+            context.environment_config["limits"]["turns"] = 2
+            context.metadata["labels"].append("environment")
+            return super().init(context)
+
+    backend = _Backend({"a": [_Response("unused", "done")]})
+    environment = MutatingEnvironment("a", [_final()], events)
+    task = _task(
+        "a",
+        task_payload={"items": ["caller"]},
+        environment_config={"limits": {"turns": 1}},
+        labels=["caller"],
+    )
+
+    _runtime(backend, {"a": environment}).run(task)
+
+    context = captured[0]
+    assert context.task_payload == {"items": ["caller", "environment"]}
+    assert context.environment_config == {"limits": {"turns": 2}}
+    assert context.metadata == {"labels": ["caller", "environment"]}
+    assert task.metadata == {
+        "task_payload": {"items": ("caller",)},
+        "environment_config": {"limits": {"turns": 1}},
+        "labels": ("caller",),
+    }
 
 
 def test_native_environment_batch_receives_complete_mixed_active_masks() -> None:

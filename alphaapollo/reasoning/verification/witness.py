@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
 from alphaapollo.reasoning.verification.base import VerificationRequest
 
 WITNESS_MEDIA_TYPE = "application/vnd.alphaapollo.verification-witness+json"
@@ -23,7 +24,7 @@ _CREATED_BY_PREFIX = "reasoning.verification.deterministic:"
 
 @dataclass(frozen=True, slots=True)
 class RecomputeResult:
-    """An independently recomputed result before witness persistence."""
+    """An independently recomputed result with immutable audit details."""
 
     passed: bool
     recompute_log: tuple[str, ...] = ()
@@ -50,11 +51,13 @@ class RecomputeResult:
         log = tuple(self.recompute_log)
         if any(not isinstance(line, str) or not line.strip() for line in log):
             raise ValueError("recompute_log entries must be non-empty strings")
-        details = dict(self.details)
-        _canonical_json(details)
         object.__setattr__(self, "recompute_log", log)
         object.__setattr__(self, "false_positive_risk", float(self.false_positive_risk))
-        object.__setattr__(self, "details", details)
+        object.__setattr__(
+            self,
+            "details",
+            _freeze_json_mapping(self.details, where="details"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,7 +144,7 @@ class WitnessRecorder:
                 "feedback": result.feedback,
             },
             "recompute_log": list(result.recompute_log),
-            "details": dict(result.details),
+            "details": _thaw_json(result.details),
         }
         reference = self._store.put_blob(
             _canonical_json(document),
@@ -231,7 +234,7 @@ def request_fingerprint(request: VerificationRequest) -> str:
         "sample_id": request.sample_id,
         "sampling_seed": request.sampling_seed,
         "routing_key": request.routing_key,
-        "metadata": dict(request.metadata),
+        "metadata": _thaw_json(request.metadata),
     }
     return hashlib.sha256(_canonical_json(payload)).hexdigest()
 

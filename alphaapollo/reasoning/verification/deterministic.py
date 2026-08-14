@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from alphaapollo.reasoning._immutable import _freeze_json_mapping
 from alphaapollo.reasoning.verification.base import (
     VerificationRequest,
     VerificationResult,
@@ -45,7 +45,7 @@ class DeterministicVerificationError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class DeterministicCheck:
-    """A checker result after optional persistence and binding validation."""
+    """A checker result with immutable details after binding validation."""
 
     passed: bool
     feedback: str = ""
@@ -71,13 +71,12 @@ class DeterministicCheck:
             raise TypeError("false_positive_risk must be numeric")
         if not 0.0 <= self.false_positive_risk <= 1.0:
             raise ValueError("false_positive_risk must be in [0, 1]")
-        details = dict(self.details)
-        try:
-            json.dumps(details, allow_nan=False)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("details must contain JSON values") from exc
         object.__setattr__(self, "false_positive_risk", float(self.false_positive_risk))
-        object.__setattr__(self, "details", details)
+        object.__setattr__(
+            self,
+            "details",
+            _freeze_json_mapping(self.details, where="details"),
+        )
 
 
 class PersistedDeterministicChecker:

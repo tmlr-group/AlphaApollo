@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from alphaapollo.reasoning._immutable import _thaw_json
 from alphaapollo.reasoning.runtime.agent_runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification.base import (
     VerificationContractError,
@@ -104,7 +105,7 @@ class AgentVerifier(Verifier):
         return _validate_result_batch(requests, results, verifier=type(self).__name__)
 
     def _task_for(self, request: VerificationRequest) -> AgentTask:
-        metadata = copy.deepcopy(dict(request.metadata))
+        metadata = _thaw_json(request.metadata)
         metadata.update(
             {
                 "verification_request_id": request.request_id,
@@ -248,9 +249,7 @@ def _render_input(config: AgentVerifierConfig, request: VerificationRequest) -> 
         "request_id": request.request_id,
         "problem": request.problem,
         "candidate": request.candidate,
-        "metadata": json.dumps(
-            dict(request.metadata), sort_keys=True, ensure_ascii=False, default=str
-        ),
+        "metadata": json.dumps(_thaw_json(request.metadata), sort_keys=True, ensure_ascii=False),
         "role": config.role,
         "model": config.model,
         "tools": json.dumps(config.tools, ensure_ascii=False),

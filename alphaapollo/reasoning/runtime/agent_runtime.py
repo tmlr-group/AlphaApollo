@@ -23,12 +23,13 @@ it.  Durable persistence is deliberately outside this in-process contract.
 
 from __future__ import annotations
 
-import copy
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from alphaapollo.reasoning._immutable import _freeze_json_mapping
 
 __all__ = [
     "AgentResult",
@@ -78,9 +79,10 @@ class AgentTask:
     and ``prompt`` are the initial chat turns. Model routing, Workflow branch,
     round, sample, seed, and granted tool names are explicit policy fields; an
     empty ``tools`` tuple grants no tools, regardless of which schemas the Runtime
-    has available. Metadata carries auxiliary Environment payload and attribution;
-    it must not be parsed to recover branch/round/sample/seed/routing identity or
-    used to smuggle answer keys into a Runtime.
+    has available. Metadata carries an isolated, recursively immutable JSON
+    payload for auxiliary Environment input and attribution; it must not be
+    parsed to recover branch/round/sample/seed/routing identity or used to
+    smuggle answer keys into a Runtime.
     """
 
     task_id: str
@@ -123,7 +125,11 @@ class AgentTask:
         if not isinstance(self.metadata, Mapping):
             raise TypeError("metadata must be a mapping")
         object.__setattr__(self, "tools", tools)
-        object.__setattr__(self, "metadata", copy.deepcopy(dict(self.metadata)))
+        object.__setattr__(
+            self,
+            "metadata",
+            _freeze_json_mapping(self.metadata, where="metadata"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,7 +155,7 @@ class AgentTurn:
 
 @dataclass(frozen=True, slots=True)
 class AgentResult:
-    """One task's terminal outcome and complete ordered trajectory."""
+    """One task's terminal outcome, immutable metadata, and ordered trajectory."""
 
     task_id: str
     final_text: str
@@ -172,7 +178,11 @@ class AgentResult:
         if not isinstance(self.metadata, Mapping):
             raise TypeError("metadata must be a mapping")
         object.__setattr__(self, "turns", turns)
-        object.__setattr__(self, "metadata", copy.deepcopy(dict(self.metadata)))
+        object.__setattr__(
+            self,
+            "metadata",
+            _freeze_json_mapping(self.metadata, where="metadata"),
+        )
 
 
 class AgentRuntime(ABC):

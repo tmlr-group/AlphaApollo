@@ -21,6 +21,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from alphaapollo.reasoning._immutable import _thaw_json
 from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentResult,
     AgentTask,
@@ -114,9 +115,9 @@ class _TrajectorySlot:
     def result(self) -> AgentResult:
         if self.active or self.termination_reason is None:
             raise RuntimeError("cannot produce a result for an active trajectory slot")
-        metadata = copy.deepcopy(dict(self.task.metadata))
+        metadata = _thaw_json(self.task.metadata)
         if self.environment_init is not None and self.environment_init.metadata:
-            metadata["environment_init"] = copy.deepcopy(self.environment_init.metadata)
+            metadata["environment_init"] = _thaw_json(self.environment_init.metadata)
         return AgentResult(
             task_id=self.task.task_id,
             final_text=self.final_text,

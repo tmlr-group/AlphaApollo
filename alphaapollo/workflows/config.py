@@ -60,11 +60,13 @@ __all__ = [
 CONFIG_VERSION = 1
 _STEP_KINDS = frozenset({"agent", "verifier"})
 _TRANSITION_CONDITIONS = frozenset({"always", "passed", "failed", "inconclusive", "not_passed"})
+_AGENT_VERIFIER_OUTPUT_FORMATS = frozenset({"json", "verdict-line"})
 _ENSEMBLE_STRATEGIES = frozenset({"first", "majority_vote"})
 _ENSEMBLE_SELECTION_KEYS = frozenset({"exact_text", "declared_answer"})
 _DATASET_FORMATS = frozenset({"json", "jsonl", "parquet"})
 _OUTPUT_FORMATS = frozenset({"json", "jsonl"})
 _MAX_LOOP_ITERATIONS = 100
+_MAX_SEMANTIC_ROUTE_STATES = 100_000
 _MAX_ENSEMBLE_REPLICAS = 64
 _TEMPLATE_FIELDS = frozenset(
     {
@@ -95,12 +97,14 @@ class RoleConfig:
     ``target`` is a key in ``RunConfig.runtimes`` for agent steps and in
     ``RunConfig.verifiers`` for verifier steps.  Verifier prompt rendering is
     configured here so verifier implementations contain no built-in Workflow
-    prompts.
+    prompts.  A role belongs to exactly one step kind: ``output_format`` is
+    meaningful only for an agent-backed verifier and deterministic verifiers
+    reject all AgentVerifier-only prompt/model fields during composition.
     """
 
     id: str
     target: str
-    system_prompt: str
+    system_prompt: str | None = None
     model: str | None = None
     tools: tuple[str, ...] = ()
     input_template: str | None = None
@@ -109,7 +113,8 @@ class RoleConfig:
     def __post_init__(self) -> None:
         _require_identifier(self.id, "role.id")
         _require_identifier(self.target, f"role {self.id!r}.target")
-        _require_string(self.system_prompt, f"role {self.id!r}.system_prompt")
+        if self.system_prompt is not None:
+            _require_string(self.system_prompt, f"role {self.id!r}.system_prompt")
         if self.model is not None:
             _require_non_empty_string(self.model, f"role {self.id!r}.model")
         object.__setattr__(
@@ -123,6 +128,11 @@ class RoleConfig:
             _validate_template(self.input_template, where=f"role {self.id!r}.input_template")
         if self.output_format is not None:
             _require_non_empty_string(self.output_format, f"role {self.id!r}.output_format")
+            object.__setattr__(
+                self,
+                "output_format",
+                self.output_format.strip().lower().replace("_", "-"),
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +278,34 @@ class WorkflowConfig:
                         f"step {step.id!r}.candidate_from must reference an agent step"
                     )
 
+        role_kinds: dict[str, set[str]] = {role_id: set() for role_id in roles}
+        for step in self.steps:
+            role_kinds[step.role].add(step.kind)
+        unused_roles = sorted(role_id for role_id, kinds in role_kinds.items() if not kinds)
+        if unused_roles:
+            raise ConfigError(f"workflow contains unused roles: {unused_roles}")
+        for role_id, kinds in role_kinds.items():
+            if len(kinds) != 1:
+                raise ConfigError(f"role {role_id!r} cannot be shared by agent and verifier steps")
+            role = roles[role_id]
+            kind = next(iter(kinds))
+            if kind == "agent":
+                if role.system_prompt is None:
+                    raise ConfigError(f"agent role {role_id!r}.system_prompt is required")
+                if role.output_format is not None:
+                    raise ConfigError(
+                        f"agent role {role_id!r}.output_format has no agent-step consumer"
+                    )
+            if (
+                kind == "verifier"
+                and role.output_format is not None
+                and role.output_format not in _AGENT_VERIFIER_OUTPUT_FORMATS
+            ):
+                raise ConfigError(
+                    f"verifier role {role_id!r}.output_format must be one of "
+                    f"{sorted(_AGENT_VERIFIER_OUTPUT_FORMATS)}, got {role.output_format!r}"
+                )
+
         outgoing: dict[str, list[tuple[int, TransitionConfig]]] = {step_id: [] for step_id in steps}
         for index, transition in enumerate(self.transitions):
             if transition.source not in steps:
@@ -309,6 +347,7 @@ class WorkflowConfig:
                 _validate_total_routing(steps[source], indexed)
         _validate_output_reachability(output_step.id, steps, outgoing)
         _validate_bounded_cycles(self.steps, self.transitions)
+        _validate_semantic_route_reachability(self.entry_step, steps, outgoing)
 
 
 @dataclass(frozen=True, slots=True)
@@ -551,11 +590,11 @@ def _parse_role(value: Any, index: int) -> RoleConfig:
         "output_format",
     }
     _reject_unknown(raw, allowed, where)
-    _require_keys(raw, {"id", "target", "system_prompt"}, where)
+    _require_keys(raw, {"id", "target"}, where)
     return RoleConfig(
         id=_raw_string(raw["id"], f"{where}.id"),
         target=_raw_string(raw["target"], f"{where}.target"),
-        system_prompt=_raw_string(raw["system_prompt"], f"{where}.system_prompt"),
+        system_prompt=_optional_string(raw.get("system_prompt"), f"{where}.system_prompt"),
         model=_optional_string(raw.get("model"), f"{where}.model"),
         tools=_raw_string_tuple(raw.get("tools", ()), f"{where}.tools"),
         input_template=_optional_string(raw.get("input_template"), f"{where}.input_template"),
@@ -710,6 +749,75 @@ def _validate_ordered_routes(source: str, indexed: Sequence[tuple[int, Transitio
             )
         if transition.max_iterations is None:
             permanently_covered.update(matched)
+
+
+def _validate_semantic_route_reachability(
+    entry: str,
+    steps: Mapping[str, StepConfig],
+    outgoing: Mapping[str, Sequence[tuple[int, TransitionConfig]]],
+) -> None:
+    """Require every declared route to be selectable under the executor contract.
+
+    Ordered finite routes do not automatically make their fallbacks reachable:
+    their budgets can only be exhausted if execution returns to the source.  We
+    therefore explore the finite executor state (current step plus bounded-edge
+    counts) over every possible typed step outcome.  This accepts genuine
+    bounded revise loops while rejecting routes hidden behind a one-shot branch
+    whose target can never return to its source.
+    """
+
+    all_routes = {index for indexed in outgoing.values() for index, _transition in indexed}
+    if not all_routes:
+        return
+    pending: list[tuple[str, frozenset[tuple[int, int]]]] = [(entry, frozenset())]
+    visited: set[tuple[str, frozenset[tuple[int, int]]]] = set()
+    selected_routes: set[int] = set()
+
+    while pending:
+        step_id, counts = pending.pop()
+        state = (step_id, counts)
+        if state in visited:
+            continue
+        if len(visited) >= _MAX_SEMANTIC_ROUTE_STATES:
+            raise ConfigError(
+                "workflow ordered routing exceeds the semantic validation limit of "
+                f"{_MAX_SEMANTIC_ROUTE_STATES} states; reduce bounded routes or their budgets"
+            )
+        visited.add(state)
+        step = steps[step_id]
+        count_by_index = dict(counts)
+        outcomes = ("pass", "fail", "inconclusive") if step.kind == "verifier" else ("agent",)
+        for outcome in outcomes:
+            selected: tuple[int, TransitionConfig] | None = None
+            for index, transition in outgoing[step_id]:
+                if transition.max_iterations is not None and (
+                    count_by_index.get(index, 0) >= transition.max_iterations
+                ):
+                    continue
+                if _config_condition_matches(transition.condition, outcome):
+                    selected = (index, transition)
+                    break
+            if selected is None:
+                continue
+            index, transition = selected
+            selected_routes.add(index)
+            if selected_routes == all_routes:
+                return
+            next_counts = counts
+            if transition.max_iterations is not None:
+                updated = dict(counts)
+                updated[index] = updated.get(index, 0) + 1
+                next_counts = frozenset(updated.items())
+            if transition.target is not None:
+                pending.append((transition.target, next_counts))
+
+    for indexed in outgoing.values():
+        for index, transition in indexed:
+            if index not in selected_routes:
+                raise ConfigError(
+                    f"transition {index} from {transition.source!r} is semantically unreachable "
+                    "under ordered routing and edge budgets"
+                )
 
 
 def _validate_total_routing(

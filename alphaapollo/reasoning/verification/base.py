@@ -9,13 +9,13 @@ how a judgment was produced.
 
 from __future__ import annotations
 
-import copy
 import hashlib
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from alphaapollo.reasoning._immutable import _freeze_json_mapping
 from alphaapollo.reasoning.runtime.agent_runtime import AgentResult
 
 VerificationVerdict = Literal["pass", "fail", "inconclusive"]
@@ -38,8 +38,8 @@ class VerificationRequest:
     producing in-process result when one exists; it is intentionally a string until
     Common freezes a durable reference contract. Branch/round/sample/routing fields
     carry execution identity through an AgentVerifier without asking it to interpret
-    arbitrary metadata. ``metadata`` is attribution only and must not override any
-    authoritative field.
+    arbitrary metadata. ``metadata`` is recursively immutable JSON attribution
+    only and must not override any authoritative field.
     """
 
     request_id: str
@@ -77,7 +77,11 @@ class VerificationRequest:
             raise TypeError("sampling_seed must be an integer when provided")
         if not isinstance(self.routing_key, str):
             raise TypeError("routing_key must be a string")
-        object.__setattr__(self, "metadata", copy.deepcopy(dict(self.metadata)))
+        object.__setattr__(
+            self,
+            "metadata",
+            _freeze_json_mapping(self.metadata, where="metadata"),
+        )
         object.__setattr__(self, "candidate_sha256", _candidate_fingerprint(self.candidate))
 
 
@@ -93,7 +97,8 @@ class VerificationResult:
     ``agent_result`` is retained by identity rather than projected into another
     wrapper.  This keeps the complete agent trajectory reachable from the Workflow
     result while deterministic verifiers simply leave it as ``None``.  Certification
-    facts have one typed owner here rather than being duplicated in ``details``.
+    facts have one typed owner here rather than being duplicated in ``details``;
+    ``details`` is normalized to recursively immutable JSON audit data.
 
     ``witness`` is deliberately opaque until Common owns a durable artifact-reference
     contract under #186.  A deterministic verifier may expose the handle returned by
@@ -158,7 +163,11 @@ class VerificationResult:
         object.__setattr__(self, "verdict", verdict)
         object.__setattr__(self, "candidate_sha256", _candidate_fingerprint(self.candidate))
         object.__setattr__(self, "false_positive_risk", float(self.false_positive_risk))
-        object.__setattr__(self, "details", copy.deepcopy(dict(self.details)))
+        object.__setattr__(
+            self,
+            "details",
+            _freeze_json_mapping(self.details, where="details"),
+        )
 
 
 class Verifier(ABC):
