@@ -31,7 +31,6 @@ ENV/
 # Local agent/planning state
 .claude/
 .planning/
-AGENTS.md
 CLAUDE.md
 
 # Runtime output
@@ -41,3 +40,7 @@ results/
 tmp/
 *.out
 *.log
+
+# Local workflow run artifacts (trajectories, per-run result.json, reports).
+# Runs are reproducible from the config + seed; the outputs are not source.
+runs/

@@ -7,13 +7,13 @@ import sys
 import pytest
 
 from alphaapollo.common.execution import ToolRequest
-from alphaapollo.common.execution.sandbox.protocols import SandboxBackend
+from alphaapollo.common.execution.backends.base import SandboxBackend
 from alphaapollo.common.execution.tools import (
     PythonCompatibilityTool,
     build_python_command,
     wrap_v2_python_code,
 )
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 
 class RecordingBackend:

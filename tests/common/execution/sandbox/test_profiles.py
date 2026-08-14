@@ -17,8 +17,8 @@ import dataclasses
 
 import pytest
 
-from alphaapollo.common.execution.sandbox import manager as sandbox_manager
-from alphaapollo.common.execution.sandbox.profiles import (
+from alphaapollo.common.execution.backends import docker as sandbox_manager
+from alphaapollo.common.execution.backends.base import (
     LEAN_DEFAULT,
     PODMAN_DEFAULT,
     PYTHON_DEFAULT,
@@ -160,7 +160,7 @@ if __name__ == "__main__":
 def test_profile_accepts_and_rejects_cpus() -> None:
     import dataclasses
 
-    from alphaapollo.common.execution.sandbox.profiles import (
+    from alphaapollo.common.execution.backends.base import (
         LEAN_DEFAULT,
         SandboxProfileError,
     )

@@ -31,7 +31,7 @@ jobs:
       - run: ruff check alphaapollo tests
       - run: ruff format --check alphaapollo tests
       - run: python -m pytest -q
-      - run: python -m alphaapollo.schema.export
+      - run: python -m alphaapollo._schema_export
       - run: python -m compileall -q alphaapollo tests
 
   torch-contract:
@@ -50,15 +50,20 @@ jobs:
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
           python -m pip install -e ".[learning,test]" packaging
-      - name: Exercise tensor capture and Learning runtime contracts
+      - name: Exercise Generation-to-Learning tensor and runtime contracts
         run: |
           python -c "import torch; print(torch.__version__)"
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" \
             python -c "from verl.protocol import DataProto; print(DataProto.__name__)"
           PYTHONPATH="third_party/verl${PYTHONPATH:+:$PYTHONPATH}" python -m pytest -q \
-            tests/common/generation/test_capture.py \
+            tests/common/generation/test_base.py \
+            tests/common/generation/test_openai_compatible.py \
+            tests/common/generation/test_review_hardening.py \
+            tests/common/generation/test_verl_llm_server.py \
             tests/learning/test_dataproto_adapter.py \
             tests/learning/test_real_verl_dataproto.py \
+            tests/learning/test_rollout_response_bridge.py \
+            tests/learning/test_rollout_tensors.py \
             tests/learning/on_policy/test_runtime_contract.py
 
   wheel:
@@ -77,18 +82,20 @@ jobs:
           python - <<'PY'
           from importlib.resources import files
 
-          from alphaapollo.schema.export import MODELS
+          from alphaapollo._schema_export import SCHEMA_OWNERS
 
-          expected = {f"{name}.json" for name in MODELS}
-          packaged = {
-              item.name
-              for item in files("alphaapollo.schema").joinpath("json").iterdir()
-              if item.name.endswith(".json")
-          }
-          assert packaged == expected, (
-              f"packaged schema mismatch: missing={sorted(expected - packaged)}, "
-              f"unexpected={sorted(packaged - expected)}"
-          )
+          for owner in SCHEMA_OWNERS:
+              expected = {f"{name}.json" for name in owner.models}
+              packaged = {
+                  item.name
+                  for item in files(owner.package).joinpath("json").iterdir()
+                  if item.name.endswith(".json")
+              }
+              assert packaged == expected, (
+                  f"{owner.package} schema mismatch: "
+                  f"missing={sorted(expected - packaged)}, "
+                  f"unexpected={sorted(packaged - expected)}"
+              )
           assert files("alphaapollo.learning.on_policy").joinpath(
               "configs/ppo_trainer_sokoban.yaml"
           ).is_file()

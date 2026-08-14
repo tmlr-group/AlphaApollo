@@ -13,7 +13,7 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 
 class _ExecutorRuntime:

@@ -14,7 +14,7 @@ Tool/Sandbox.
 | Solver/Verifier workspace lifecycle | Injected `WorkspaceProvider` and distinct, idempotently released `WorkspaceLease` objects | `test_workspace_lifecycle.py` |
 | Tool coordination boundary | Production `GatewayToolBridge` calls Tool-owned `normalize` and an injected `ToolGateway`; Environment does not construct Gateway/runtime/sandbox configuration | `test_gateway_tool_bridge.py` |
 | Tool outcome to observation | Stable tagged success/failure/timeout observations with attempted status, stdout/stderr, exit code, artifacts and typed stage/code | `test_agent_environment.py` |
-| AgentRuntime contract | `AgentRuntimeEnvironmentAdapter` maps resolved identity to `init(system, prompt)`, exposes canonical tool metadata, and fails loud on non-final termination | `test_runtime_adapter.py` |
+| AgentRuntime contract | `RuntimeEnvironmentAdapter` maps resolved identity to `init(system, prompt)`, exposes canonical tool metadata, and fails loud on non-final termination | `test_runtime_adapter.py` |
 | Tool budget | Resolved `max_tool_calls` counts malformed calls, refuses excess calls without execution/failure accounting, and asks the model to finalize | Gateway bridge and Agent Environment tests |
 | Full interaction trajectory | Model input/output, raw provider response and usage, tool request/response/error, full `ToolCallRecord`, observation, final output, actor, round, step, termination and artifacts | `test_trajectory_capture.py` |
 | Opaque upstream snapshots | Runtime/tool snapshots can be supplied in `episode_context` and are captured without Environment defining their schema | Full-capture and real sandbox integration tests |
@@ -46,7 +46,7 @@ uses its production boundary directly. The remaining owners must freeze:
    - task/model/budget/tool-permission config types;
    - stable run/sample ID and resume policy;
    - final composition of resolved values into `GatewayToolBridge`,
-     `AgentEnvironment`, and `AgentRuntimeEnvironmentAdapter`;
+     `DefaultEnvironment`, and `RuntimeEnvironmentAdapter`;
    - whether runtime snapshots remain in `episode_context` or move to shared schema.
 2. **Tool / Sandbox workspace composition**
    - materialization of `ExecutionContext.workspace_snapshot_ref` into a sandbox;

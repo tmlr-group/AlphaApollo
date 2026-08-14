@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.common.execution.sandbox.lifecycle import (
+from alphaapollo.common.execution.backends.base import (
+    PYTHON_DEFAULT,
+    VERIFIER_DEFAULT,
     SandboxLifecycle,
     SandboxLifecycleError,
     SandboxLifecycleManager,
 )
-from alphaapollo.common.execution.sandbox.profiles import PYTHON_DEFAULT, VERIFIER_DEFAULT
 
 
 class _FakeBackend:

@@ -1,4 +1,4 @@
-"""Pinned-verl contract tests for rollout, reward, and durable capture."""
+"""Pinned-verl contracts for rollout generation, reward, and configuration."""
 
 from __future__ import annotations
 
@@ -11,11 +11,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
-from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.generation import InferenceRecorder
-from alphaapollo.learning.adapters import CORE_ROLLOUT_TENSOR_FIELDS
-from alphaapollo.schema import ArtifactRef, CapturePolicy, CapturePreset
 
 torch = pytest.importorskip("torch")
 DataProto = pytest.importorskip("verl").DataProto
@@ -70,14 +65,7 @@ def test_assemble_step_dataproto_preserves_padding_contract() -> None:
     assert result.batch["rollout_log_probs"].tolist() == [[-0.25, -0.5, 0.0]]
 
 
-def test_rollout_capture_keeps_manifest_reference(tmp_path: Path) -> None:
-    recorder = InferenceRecorder(
-        ArtifactStore(tmp_path / "artifacts"),
-        CapturePolicy(
-            preset=CapturePreset.TRAINING,
-            required_tensor_fields=CORE_ROLLOUT_TENSOR_FIELDS,
-        ),
-    )
+def test_rollout_without_recorder_returns_generated_batch() -> None:
     config = SimpleNamespace(
         actor_rollout_ref=SimpleNamespace(model=SimpleNamespace(path="test/model"))
     )
@@ -87,7 +75,7 @@ def test_rollout_capture_keeps_manifest_reference(tmp_path: Path) -> None:
             assert validate is True
             return _rollout_output()
 
-    collector = StubCollector(config, tokenizer=None, recorder=recorder)
+    collector = StubCollector(config, tokenizer=None)
     input_batch = DataProto.from_single_dict(
         {
             "dummy_tensor": torch.zeros(1, 1),
@@ -97,14 +85,10 @@ def test_rollout_capture_keeps_manifest_reference(tmp_path: Path) -> None:
     )
 
     output = collector.generate_step(input_batch, validate=True)
-    manifest = output.non_tensor_batch["inference_capture_manifest"][0]
-    reference = ArtifactRef.model_validate_json(manifest)
-    record = recorder.load_record(reference)
 
-    assert CORE_ROLLOUT_TENSOR_FIELDS <= record.tensor_batch.keys()
-    assert record.input_manifest_ref is not None
-    assert record.output_manifest_ref is not None
-    assert output.meta_info["inference_capture_manifest"] == manifest
+    assert output.batch["responses"].tolist() == [[12, 0]]
+    assert "inference_capture_manifest" not in output.meta_info
+    assert "inference_capture_manifest" not in output.non_tensor_batch
 
 
 def test_episode_reward_and_invalid_action_penalty_handle_empty_response() -> None:
@@ -196,7 +180,6 @@ def test_sokoban_config_resolves_against_pinned_verl() -> None:
     combined = result.stdout + result.stderr
     assert result.returncode == 0, combined[:4000]
     assert "env_name: sokoban" in combined
-    assert "inference-captures" in combined
 
 
 def test_split_validity_signals_survive_rollout_collection() -> None:

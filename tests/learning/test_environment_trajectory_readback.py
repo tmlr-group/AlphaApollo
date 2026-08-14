@@ -4,13 +4,13 @@ import ast
 import inspect
 from pathlib import Path
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.environment import (
     DefaultEnvironment,
     EnvironmentCaptureKind,
     EnvironmentTrajectoryReader,
     TrajectoryEnvironmentEventSink,
 )
-from alphaapollo.common.environment import trajectory as environment_trajectory
 from alphaapollo.common.execution import (
     ArtifactStore,
     ExecutionContext,
@@ -18,7 +18,7 @@ from alphaapollo.common.execution import (
     ToolResponse,
 )
 from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.schema import ArtifactRef
+from alphaapollo.common.trajectory import recorder as environment_trajectory
 from tests.common.environment.fakes import CanonicalTestToolBridge
 
 

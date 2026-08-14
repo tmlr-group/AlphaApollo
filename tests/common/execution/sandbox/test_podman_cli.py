@@ -14,8 +14,9 @@ import time
 
 import pytest
 
-from alphaapollo.common.execution.sandbox import podman_cli
-from alphaapollo.common.execution.sandbox.podman_cli import (
+from alphaapollo.common.execution.backends import podman as podman_cli
+from alphaapollo.common.execution.backends.base import CancellationToken
+from alphaapollo.common.execution.backends.podman import (
     WORKSPACE,
     PodmanCliError,
     PodmanResult,
@@ -27,7 +28,6 @@ from alphaapollo.common.execution.sandbox.podman_cli import (
     run_container,
     streaming_runner,
 )
-from alphaapollo.common.execution.sandbox.protocols import CancellationToken
 
 
 class _FakeRunner:

@@ -10,6 +10,7 @@ from alphaapollo.common.environment import (
     EnvironmentEventKind,
     EnvironmentLifecycleError,
     EnvironmentState,
+    ExecutorToolBridge,
     FakeToolBridge,
     RecordingEnvironmentEventSink,
     ToolBridgeResult,
@@ -22,8 +23,8 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.schema.models import ToolCallRecord
 from tests.common.environment.fakes import CanonicalTestToolBridge
 
 
@@ -133,6 +134,9 @@ def test_preflight_failure_is_structured_and_not_attempted() -> None:
     }
     assert "tool_response" not in result["metadata"]
     assert "tool_record" not in result["metadata"]
+    assert result.response_format_valid is False
+    assert result.env_action_valid is False
+    assert result.action_valid is False
 
 
 def test_sandbox_acquisition_failure_is_structured_and_not_attempted() -> None:
@@ -159,6 +163,9 @@ def test_sandbox_acquisition_failure_is_structured_and_not_attempted() -> None:
     assert observation["attempted"] is False
     assert observation["error_stage"] == "acquire"
     assert observation["error_code"] == "sandbox_unavailable"
+    assert result.response_format_valid is True
+    assert result.env_action_valid is True
+    assert result.action_valid is True
 
 
 def test_tool_budget_refusal_continues_without_counting_as_failure() -> None:
@@ -183,6 +190,9 @@ def test_tool_budget_refusal_continues_without_counting_as_failure() -> None:
     assert result["metadata"]["tool_refused"] == "tool_budget_exhausted"
     assert "tool_request" not in result["metadata"]
     assert "tool_error" not in result["metadata"]
+    assert result.response_format_valid is True
+    assert result.env_action_valid is False
+    assert result.action_valid is False
     assert [event.kind for event in events.events][-2:] == [
         EnvironmentEventKind.TOOL_REFUSED,
         EnvironmentEventKind.OBSERVATION_EMITTED,
@@ -227,7 +237,88 @@ def test_nonzero_execution_is_structured() -> None:
     assert result["metadata"]["tool_error"]["code"] == "nonzero_exit"
     assert result["metadata"]["tool_error"]["attempted"] is True
     assert result["metadata"]["tool_record"]["exit_code"] == 1
+    assert '"code": "nonzero_exit"' in result["observations"]
+    assert '"stage": "execute"' in result["observations"]
+    assert '"stderr": "boom"' in result["observations"]
     assert result["done"] is False
+    assert result.response_format_valid is True
+    assert result.env_action_valid is True
+    assert result.action_valid is True
+
+
+def test_policy_rejection_is_an_invalid_environment_action() -> None:
+    request = ToolRequest(
+        call_id="call-policy",
+        tool_id="python",
+        arguments={"code": "print(1)"},
+        source="python_code",
+    )
+    env = DefaultEnvironment(
+        tool_bridge=FakeToolBridge(
+            [
+                ToolBridgeResult(
+                    request=request,
+                    error=ToolError(
+                        stage="policy",
+                        code="tool_not_granted",
+                        message="tool is not granted",
+                        call_id=request.call_id,
+                        tool_id=request.tool_id,
+                    ),
+                )
+            ]
+        )
+    )
+    env.init(session_id="policy-rejection", actor="solver")
+
+    result = env.step("ignored by deterministic fake")
+
+    assert result.response_format_valid is True
+    assert result.env_action_valid is False
+    assert result.action_valid is False
+
+
+@pytest.mark.parametrize("feedback_mode", ["generic", "missing"])
+def test_feedback_ablation_keeps_failed_tool_turn_non_terminal(
+    feedback_mode: str,
+) -> None:
+    request = ToolRequest(
+        call_id="call-ablation",
+        tool_id="python",
+        arguments={"code": "raise RuntimeError"},
+        source="python_code",
+    )
+    result = ToolBridgeResult(
+        request=request,
+        response=ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stderr="secret host detail",
+            exit_code=1,
+        ),
+        record=ToolCallRecord(
+            tool_id=request.tool_id,
+            args=request.arguments,
+            stderr="secret host detail",
+            exit_code=1,
+        ),
+    )
+    env = DefaultEnvironment(
+        tool_bridge=FakeToolBridge([result]),
+        feedback_mode=feedback_mode,  # type: ignore[arg-type]
+    )
+    env.init(session_id=f"feedback-{feedback_mode}", actor="solver")
+
+    step = env.step("<python_code>raise RuntimeError</python_code>")
+
+    assert step["done"] is False
+    assert step["metadata"]["observation"]["kind"] == "tool_error"
+    assert "secret host detail" not in step["observations"]
+    if feedback_mode == "generic":
+        assert "generic_failure" in step["observations"]
+    else:
+        assert '"attempted": true' in step["observations"]
+        assert "nonzero_exit" not in step["observations"]
 
 
 def test_timeout_is_structured_and_does_not_expose_exception_detail() -> None:
@@ -315,6 +406,7 @@ def test_executor_response_identity_mismatch_fails_closed() -> None:
 
     observation = result["metadata"]["observation"]
     assert result["done"] is True
+    assert result.success is False
     assert observation["kind"] == "environment_error"
     assert observation["error_stage"] == "internal"
     assert observation["error_code"] == "environment_internal_error"
@@ -389,6 +481,53 @@ def test_environment_close_releases_optional_tool_bridge_lifecycle() -> None:
 
     assert bridge.closed is True
     assert bridge.close_count == 1
+
+
+def test_executor_tool_bridge_close_is_idempotent() -> None:
+    class ClosableExecutor(_PythonExecutor):
+        def __init__(self) -> None:
+            super().__init__()
+            self.close_count = 0
+
+        def close(self) -> None:
+            self.close_count += 1
+
+    executor = ClosableExecutor()
+    bridge = ExecutorToolBridge(executor)
+    env = DefaultEnvironment(tool_bridge=bridge)
+    env.init(session_id="executor-cleanup", actor="solver")
+
+    env.close()
+    env.close()
+
+    assert executor.close_count == 1
+    with pytest.raises(RuntimeError, match="closed"):
+        bridge.dispatch(
+            "answer",
+            ExecutionContext(session_id="executor-cleanup", actor="solver"),
+        )
+
+
+def test_executor_tool_bridge_failed_close_can_be_retried() -> None:
+    class RetryableExecutor(_PythonExecutor):
+        def __init__(self) -> None:
+            super().__init__()
+            self.close_count = 0
+
+        def close(self) -> None:
+            self.close_count += 1
+            if self.close_count == 1:
+                raise RuntimeError("temporary cleanup failure")
+
+    executor = RetryableExecutor()
+    bridge = ExecutorToolBridge(executor)
+
+    with pytest.raises(RuntimeError, match="temporary cleanup failure"):
+        bridge.close()
+    bridge.close()
+    bridge.close()
+
+    assert executor.close_count == 2
 
 
 def test_solver_and_verifier_sessions_are_isolated() -> None:

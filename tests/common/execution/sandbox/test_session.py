@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.common.execution.sandbox.session import SandboxSession, SandboxSessionError
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.session import SandboxSession, SandboxSessionError
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 
 class _FakeBackend:

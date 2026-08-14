@@ -1,73 +1,51 @@
-"""Atomic tool schemas, ingress adapters, catalog, and pre-execution policy."""
+"""Typed tool contracts, registry, and built-in implementations."""
 
-from alphaapollo.common.execution.tools.bash import BashTool
-from alphaapollo.common.execution.tools.catalog import ToolCatalog
-from alphaapollo.common.execution.tools.edit import EditTool
-from alphaapollo.common.execution.tools.find import FindTool
-from alphaapollo.common.execution.tools.grep import GrepTool
-from alphaapollo.common.execution.tools.ingress import (
-    ToolNormalizationResult,
-    normalize,
-    normalize_tool_input,
-)
-from alphaapollo.common.execution.tools.ls import LsTool
-from alphaapollo.common.execution.tools.policy import ExecutionPolicy
-from alphaapollo.common.execution.tools.preflight import (
-    ToolPreflightResult,
-    prepare_tool_request,
-)
-from alphaapollo.common.execution.tools.python import (
-    PythonCompatibilityTool,
-    PythonTool,
-    build_python_command,
-    wrap_v2_python_code,
-)
-from alphaapollo.common.execution.tools.read import ReadTool
-from alphaapollo.common.execution.tools.specs import (
-    INTERNAL_PYTHON_TOOL_ID,
-    PI_SOURCE,
-    PI_SOURCE_COMMIT,
-    PUBLIC_TOOL_IDS,
-    ToolSpec,
-    export_openai_tools,
-    get_tool_spec,
-    list_tool_specs,
-)
-from alphaapollo.common.execution.tools.tool_response import (
-    format_tool_response,
-    format_tool_response_payload,
-    tool_response_payload,
-)
-from alphaapollo.common.execution.tools.write import WriteTool
+from __future__ import annotations
 
-__all__ = [
-    "INTERNAL_PYTHON_TOOL_ID",
-    "PI_SOURCE",
-    "PI_SOURCE_COMMIT",
-    "PUBLIC_TOOL_IDS",
-    "ExecutionPolicy",
-    "BashTool",
-    "EditTool",
-    "FindTool",
-    "GrepTool",
-    "LsTool",
-    "PythonCompatibilityTool",
-    "PythonTool",
-    "ReadTool",
-    "ToolCatalog",
-    "ToolNormalizationResult",
-    "ToolPreflightResult",
-    "ToolSpec",
-    "export_openai_tools",
-    "format_tool_response",
-    "format_tool_response_payload",
-    "get_tool_spec",
-    "list_tool_specs",
-    "normalize",
-    "normalize_tool_input",
-    "prepare_tool_request",
-    "build_python_command",
-    "tool_response_payload",
-    "wrap_v2_python_code",
-    "WriteTool",
-]
+from importlib import import_module
+from typing import Any
+
+_EXPORTS = {
+    "INTERNAL_PYTHON_TOOL_ID": "alphaapollo.common.execution.tools.base",
+    "PI_SOURCE": "alphaapollo.common.execution.tools.base",
+    "PI_SOURCE_COMMIT": "alphaapollo.common.execution.tools.base",
+    "PUBLIC_TOOL_IDS": "alphaapollo.common.execution.tools.base",
+    "BashTool": "alphaapollo.common.execution.tools.builtins.shell",
+    "CostProgressRecord": "alphaapollo.common.execution.tools.schemas",
+    "EditTool": "alphaapollo.common.execution.tools.builtins.files",
+    "ExecutionContext": "alphaapollo.common.execution.tools.base",
+    "ExecutionPolicy": "alphaapollo.common.execution.tools.gateway",
+    "FindTool": "alphaapollo.common.execution.tools.builtins.files",
+    "GrepTool": "alphaapollo.common.execution.tools.builtins.files",
+    "LsTool": "alphaapollo.common.execution.tools.builtins.files",
+    "PythonCompatibilityTool": "alphaapollo.common.execution.tools.builtins.shell",
+    "PythonTool": "alphaapollo.common.execution.tools.builtins.shell",
+    "ReadTool": "alphaapollo.common.execution.tools.builtins.files",
+    "ToolCallRecord": "alphaapollo.common.execution.tools.schemas",
+    "ToolCatalog": "alphaapollo.common.execution.tools.registry",
+    "ToolError": "alphaapollo.common.execution.tools.base",
+    "ToolExecutor": "alphaapollo.common.execution.tools.base",
+    "ToolRequest": "alphaapollo.common.execution.tools.base",
+    "ToolResponse": "alphaapollo.common.execution.tools.base",
+    "ToolSpec": "alphaapollo.common.execution.tools.base",
+    "WorkspaceTool": "alphaapollo.common.execution.tools.builtins.files",
+    "WriteTool": "alphaapollo.common.execution.tools.builtins.files",
+    "build_python_command": "alphaapollo.common.execution.tools.builtins.shell",
+    "build_workspace_command": "alphaapollo.common.execution.tools.builtins.files",
+    "export_openai_tools": "alphaapollo.common.execution.tools.base",
+    "get_tool_spec": "alphaapollo.common.execution.tools.base",
+    "list_tool_specs": "alphaapollo.common.execution.tools.base",
+    "wrap_v2_python_code": "alphaapollo.common.execution.tools.builtins.shell",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module_name = _EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+__all__ = list(_EXPORTS)

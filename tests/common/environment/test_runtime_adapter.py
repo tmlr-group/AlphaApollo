@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import pytest
+
 from alphaapollo.common.environment import (
     DefaultEnvironment,
     EnvironmentEventKind,
+    EnvironmentRuntimeError,
     FakeToolBridge,
     RecordingEnvironmentEventSink,
     RuntimeEnvironmentAdapter,
     ToolBridgeResult,
 )
 from alphaapollo.common.execution import ToolRequest, ToolResponse
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 
 def _tool_result() -> ToolBridgeResult:
@@ -104,9 +107,24 @@ def test_runtime_adapter_preserves_environment_owned_non_final_termination() -> 
     result = adapter.step("<python_code>6 * 7</python_code>")
 
     assert result["done"] is True
+    assert result["metadata"]["success"] is False
     assert result["metadata"]["termination_reason"] == "max_steps"
     assert environment.session is not None
     assert environment.session.termination_reason == "max_steps"
+
+
+def test_runtime_adapter_raises_for_terminal_internal_error() -> None:
+    environment = DefaultEnvironment(tool_bridge=FakeToolBridge([]))
+    adapter = RuntimeEnvironmentAdapter(
+        environment,
+        session_id="internal-error",
+        actor="solver",
+    )
+    adapter.init("Solve.", "Problem.")
+
+    with pytest.raises(EnvironmentRuntimeError, match="internal_error") as error:
+        adapter.step("<python_code>print(42)</python_code>")
+    assert error.value.termination_reason == "internal_error"
 
 
 def test_runtime_adapter_persists_runtime_termination_before_close() -> None:

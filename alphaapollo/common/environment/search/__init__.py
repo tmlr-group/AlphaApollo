@@ -1,7 +1,7 @@
-"""Search-R1-style environment registration ported from verl-agent."""
+"""Search Environment."""
 
-from alphaapollo.common.environment.search.environment import SearchEnvironment
-from alphaapollo.common.environment.search.envs import (
+from alphaapollo.common.environment.search.environment import (
+    SearchEnvironment,
     SearchSession,
     SearchVectorEnv,
     build_search_envs,

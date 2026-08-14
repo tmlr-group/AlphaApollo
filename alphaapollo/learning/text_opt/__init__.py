@@ -13,13 +13,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Text-based optimization: sample -> evaluate -> text mutation (no verl, no gradient).
-
-Optimizes prompt / skill / harness text rather than model parameters. Reuses the
-inference/eval lines as external components (sampling via ``reasoning.session_llm``,
-evaluation via ``verifiers.graph``); the optimizer itself (TextGrad / GEPA / SkillOpt)
-lives under ``optimizers``.
-
-Skeleton only. Coordination with the self-evolution line (``evolving`` — skills /
-memory) is deferred: GEPA / SkillOpt may relocate there if they share that substrate.
-"""
+"""Text optimization with official TextGrad, GEPA, and SkillOpt adapters."""

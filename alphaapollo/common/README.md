@@ -3,12 +3,16 @@
 `alphaapollo.common` contains policy-free infrastructure shared by Reasoning,
 Learning, and Evolving.
 
-## Allowed
+## Ownership
 
-- small backend-neutral protocols;
-- runtime-neutral request/response records;
-- environment lifecycle contracts;
-- execution and persistence primitives owned through architecture review.
+- `artifacts/`: serializable artifact references and array descriptors.
+- `generation/`: one model generation and backend adapters (Issue #185).
+- `environment/`: task action projection and Environment transitions.
+- `execution/`: typed tools, isolated backends, sessions, and workspaces.
+- `trajectory/`: complete episode capture, read-back, and persistence.
+
+Persistent records live in the owning component's `schemas.py`; Common has no
+global schema package.
 
 ## Forbidden
 

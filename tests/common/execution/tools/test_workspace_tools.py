@@ -7,9 +7,7 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.common.execution.artifact_store import ArtifactStore
-from alphaapollo.common.execution.protocols import ToolRequest
-from alphaapollo.common.execution.sandbox.protocols import CancellationToken
+from alphaapollo.common.execution.backends.base import CancellationToken
 from alphaapollo.common.execution.tools import (
     EditTool,
     FindTool,
@@ -18,7 +16,9 @@ from alphaapollo.common.execution.tools import (
     ReadTool,
     WriteTool,
 )
-from alphaapollo.schema.models import ToolCallRecord
+from alphaapollo.common.execution.tools.base import ToolRequest
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
+from alphaapollo.common.execution.workspace import ArtifactStore
 
 
 class LocalWorkspaceBackend:

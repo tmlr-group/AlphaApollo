@@ -12,58 +12,46 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Backend-neutral generation contracts and API transports."""
+"""Single-generation generation contract and pluggable backends (Issue #185)."""
 
-from alphaapollo.common.generation.api import (
+from alphaapollo.common.generation.backends.openai_compatible import (
+    OpenAICompatibleGenerationBackend,
+)
+from alphaapollo.common.generation.backends.verl_llm_server import (
+    VerlLLMServerGenerationBackend,
+)
+from alphaapollo.common.generation.base import (
+    POLICY_SOURCE_LOCAL_ENGINE,
+    POLICY_SOURCE_REMOTE_ENGINE,
+    BackendCapabilities,
+    CapabilityError,
+    GenerationBackend,
     GenerationError,
-    OpenAICompatibleBackend,
-)
-from alphaapollo.common.generation.capture import (
-    CaptureCompletenessError,
-    CaptureError,
-    InferenceCaptureInput,
-    InferenceRecorder,
-    RolloutAlignmentError,
-    RolloutExecutionError,
-    StoredInferenceCapture,
-    UnsafeCaptureValue,
-)
-from alphaapollo.common.generation.fleet import (
-    ModelEndpoint,
-    ModelRegistry,
-    load_registry,
-)
-from alphaapollo.common.generation.protocol import GenerationBackend
-from alphaapollo.common.generation.routing import FleetBackend
-from alphaapollo.common.generation.types import (
-    GenerationCandidate,
     GenerationRequest,
     GenerationResponse,
-    RequestContext,
+    Provenance,
     SamplingOptions,
-    ToolCallRequest,
+    ToolCall,
+    fingerprint,
+    require_trainable,
+    verify_batch_identity,
 )
 
 __all__ = [
-    "CaptureCompletenessError",
-    "CaptureError",
-    "FleetBackend",
+    "POLICY_SOURCE_LOCAL_ENGINE",
+    "POLICY_SOURCE_REMOTE_ENGINE",
+    "BackendCapabilities",
+    "CapabilityError",
+    "OpenAICompatibleGenerationBackend",
+    "Provenance",
     "GenerationBackend",
-    "GenerationCandidate",
     "GenerationError",
     "GenerationRequest",
     "GenerationResponse",
-    "InferenceCaptureInput",
-    "InferenceRecorder",
-    "ModelEndpoint",
-    "ModelRegistry",
-    "OpenAICompatibleBackend",
-    "RequestContext",
-    "RolloutAlignmentError",
-    "RolloutExecutionError",
     "SamplingOptions",
-    "StoredInferenceCapture",
-    "ToolCallRequest",
-    "UnsafeCaptureValue",
-    "load_registry",
+    "ToolCall",
+    "VerlLLMServerGenerationBackend",
+    "fingerprint",
+    "require_trainable",
+    "verify_batch_identity",
 ]
