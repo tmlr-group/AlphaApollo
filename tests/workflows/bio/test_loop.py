@@ -71,7 +71,7 @@ def test_non_candidate_is_rejected_without_predicting(molecular_adata: Path, tmp
 
     assert history[0]["status"] == "rejected"
     assert "not a candidate" in history[0]["reason"]
-    assert history[0]["pert"] == "[('Aspirin',1.0,'uM')]"
+    assert history[0]["pert"] == "[('Aspirin', 1.0, 'uM')]"
     assert predict.calls == []
 
 
@@ -97,7 +97,7 @@ def test_repeated_proposal_is_rejected(molecular_adata: Path, tmp_path: Path):
 
     assert [record["status"] for record in history] == ["scored", "rejected"]
     assert "already tried" in history[1]["reason"]
-    assert predict.calls == ["[('Paclitaxel',1.0,'uM')]"]
+    assert predict.calls == ["[('Paclitaxel', 1.0, 'uM')]"]
 
 
 def test_missing_field_is_rejected(molecular_adata: Path, tmp_path: Path):
@@ -188,7 +188,7 @@ def test_an_integer_concentration_still_matches_a_candidate(molecular_adata: Pat
         task, {"drug": "Paclitaxel", "conc": 1, "unit": "uM"}, [], fake_predict, out_dir=tmp_path
     )
 
-    assert record["pert"] == "[('Paclitaxel',1.0,'uM')]"
+    assert record["pert"] == "[('Paclitaxel', 1.0, 'uM')]"
     assert record["status"] == "scored"
 
 

@@ -10,11 +10,14 @@ import pytest
 # More genes than score.TOP_K, so deg_overlap is a real subset rather than 1.0 always.
 GENES = [f"G{i:03d}" for i in range(120)]
 GENE_PERTS = ["non-targeting", "TP53", "MYC", "EGFR"]
+# Literals copied verbatim from ST-HVG-Tahoe's pert_onehot_map.pt: the repr of a
+# one-element list of tuples, with ", " separators. (R)-Verapamil is kept because its
+# own parentheses and hyphen are exactly what a hand-rolled formatter gets wrong.
 DRUG_PERTS = [
-    "DMSO_TF",
-    "[('8-Hydroxyquinoline',0.05,'uM')]",
-    "[('Paclitaxel',1.0,'uM')]",
-    "[('Doxorubicin',0.5,'uM')]",
+    "[('DMSO_TF', 0.0, 'uM')]",
+    "[('(R)-Verapamil (hydrochloride)', 0.05, 'uM')]",
+    "[('Paclitaxel', 1.0, 'uM')]",
+    "[('Doxorubicin', 0.5, 'uM')]",
 ]
 
 

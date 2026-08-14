@@ -19,9 +19,9 @@ def _proposal(literal: str) -> dict:
     [
         (
             {"drug": "8-Hydroxyquinoline", "conc": 0.05, "unit": "uM"},
-            "[('8-Hydroxyquinoline',0.05,'uM')]",
+            "[('8-Hydroxyquinoline', 0.05, 'uM')]",
         ),
-        ({"drug": "Paclitaxel", "conc": 1.0, "unit": "uM"}, "[('Paclitaxel',1.0,'uM')]"),
+        ({"drug": "Paclitaxel", "conc": 1.0, "unit": "uM"}, "[('Paclitaxel', 1.0, 'uM')]"),
     ],
 )
 def test_molecular_pert_value_is_exact_tahoe_literal(molecular_adata, tmp_path, proposal, expected):
@@ -49,8 +49,12 @@ def test_make_task_gene_uses_preset_and_drops_control(gene_adata, tmp_path):
 
 def test_make_task_molecular_uses_preset_and_drops_control(molecular_adata, tmp_path):
     task = make_task("molecular", molecular_adata, tmp_path)
-    assert (task.name, task.pert_col, task.control) == ("molecular", "drugname_drugconc", "DMSO_TF")
-    assert task.candidates == tuple(p for p in DRUG_PERTS if p != "DMSO_TF")
+    assert (task.name, task.pert_col, task.control) == (
+        "molecular",
+        "drugname_drugconc",
+        "[('DMSO_TF', 0.0, 'uM')]",
+    )
+    assert task.candidates == tuple(p for p in DRUG_PERTS if "DMSO_TF" not in p)
 
 
 def test_perturbations_dedupes_many_cells_per_perturbation(gene_adata):

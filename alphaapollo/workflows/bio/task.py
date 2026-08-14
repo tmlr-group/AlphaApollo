@@ -21,9 +21,12 @@ PRESETS = {
         "control": "non-targeting",
         "fields": ("gene",),
     },
+    # The control is a full literal, not a bare name: that is how it appears in
+    # ST-HVG-Tahoe's pert_onehot_map.pt. Confirm it against the obs column of the
+    # actual Tahoe slice before the first real run.
     "molecular": {
         "pert_col": "drugname_drugconc",
-        "control": "DMSO_TF",
+        "control": "[('DMSO_TF', 0.0, 'uM')]",
         "fields": ("drug", "conc", "unit"),
     },
 }
@@ -43,11 +46,14 @@ def to_pert_value(task: Task, proposal: dict) -> str:
     """Render a proposal as the literal that goes into ``pert_col``."""
     if task.name == "gene":
         return proposal["gene"]
-    # Tahoe writes this as a one-element list of tuples; the literal must match
-    # character for character or STATE silently falls through to control.
+    # Tahoe stores this as the repr of a one-element list of tuples, so building the
+    # same object and reprint it is both shorter and exactly right -- including the
+    # ", " separators and drug names carrying their own quotes and parentheses, e.g.
+    # "[('(R)-Verapamil (hydrochloride)', 0.05, 'uM')]". Hand-formatting the string
+    # dropped those spaces and matched nothing.
     # float() so a proposal saying 1 rather than 1.0 still renders as "1.0" --
     # an LLM writes the bare integer often, and the mismatch is invisible.
-    return f"[('{proposal['drug']}',{float(proposal['conc'])},'{proposal['unit']}')]"
+    return str([(proposal["drug"], float(proposal["conc"]), proposal["unit"])])
 
 
 def perturbations(adata_path: Path, pert_col: str, control: str) -> tuple[str, ...]:

@@ -38,7 +38,7 @@ def render_context(task: Task, history: list[dict]) -> str:
     fields = ", ".join(PRESETS[task.name]["fields"])
     lines = [
         f"Task: {task.name} perturbation prediction.",
-        f"Control condition: {task.control}.",
+        f"Control condition: {show(task, task.control)}.",
         "",
         "Goal: find the perturbation whose predicted response best matches the real one.",
         "  pearson_delta  correlation between the predicted and the real change from"

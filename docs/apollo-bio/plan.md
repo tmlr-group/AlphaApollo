@@ -100,19 +100,38 @@ T2 那行必须逐字符复刻 Tahoe 的字面格式——拼错的话 STATE 匹
 
 本版做法：**只取一个 plate / 一个 cell line 的切片**（Tahoe 的 plate 编号 1–14），streaming 读取后落成一个小 h5ad，走与 T1 完全相同的 mini-subset 流程。新增 `scripts/prepare_tahoe_subset.py`。切片必须同时包含 `DMSO_TF` 对照与若干药物处理细胞，否则闭环没有 control 也没有 held-out real。
 
-### 2.3 ⚠️ T2 待核实项
+### 2.3 T2 已核实（2026-08-14）
 
-`arcinstitute/ST-Tahoe` 的存在与调用形式已确认：
+之前标为待核实的五项已全部查清，完整记录在 `examples/bio/README.md`。三个结论值得单独拎出来：
 
-```bash
-state tx infer \
-  --model_dir <ST-Tahoe_PATH> \
-  --pert_col drugname_drugconc \
-  --adata <INPUT>.h5ad \
-  --output <OUTPUT_DIR>
+**① 仓库名是错的。** `arcinstitute/ST-Tahoe` 返回 **404，根本不存在**——公开摘要里那个名字是错的。真实仓库是 `arcinstitute/ST-HVG-Tahoe`（2000 HVG 空间，与我们已有的 `ST-HVG-Replogle` 同构）与 `ST-SE-Tahoe`（state embedding 空间）。revision `ca6b751972493f8448e3256d1340ae70ad43e1e7`，非 gated，仓内带 `MODEL_LICENSE.md`。
+
+**② 整库 514 GB，但推理只需 ~1.08 GB。** 随发布的 `adata_pred/adata_real` 是 **69.35 GB × 2**（fewshot）或 111.23 GB × 2（zeroshot），所以让 T1 白嫖的 `--vc released` 捷径在 T2 上不成立。
+
+**③ `drugname_drugconc` 的字面格式我原先写错了。** checkpoint 真实 pert map 里是：
+
+```text
+[('(R)-Verapamil (hydrochloride)', 0.05, 'uM')]
+[('DMSO_TF', 0.0, 'uM')]
 ```
 
-但**文件清单、固定 revision、checkpoint SHA-256、许可证、embed-key 与 obs 字段要求尚未核到**——Hugging Face 页面对匿名抓取返回 401。执行 S2 时必须由下载者当场记录这五项并写进 manifest，格式对齐 `design.md` §5.4 给 `ST-HVG-Replogle` 的那份。**在核实之前，不要把 T2 的任何数字写进对外材料。**
+**逗号后有空格**，而我按网页摘要拼的是 `[('Paclitaxel',1.0,'uM')]`——没有空格，在生产里会静默匹配不到任何扰动。control 也不是裸的 `DMSO_TF` 而是完整字面值。
+
+修法反而更简单：`to_pert_value` 直接构造 Python 对象取 repr（`str([(drug, float(conc), unit)])`），天然带 `", "` 分隔，也天然处理 `(R)-Verapamil (hydrochloride)` 这种自带括号引号的药名。**拿真实 pert map 的 1138 个 key 逐个反解再渲染，1138/1138 逐字符还原。** 测试夹具也换成了真实字面值，并特意保留 `(R)-Verapamil` 作边界用例。
+
+这条是「照着二手资料写、不对 ground truth 验证」会付出什么代价的直接证据——也说明 `design.md` 把这五项标成必须当场核实是对的。
+
+### 2.4 T2 表达数据：仍未决
+
+没有小份 Tahoe 数据。按代价排序：
+
+| 来源 | 体积 | 说明 |
+| --- | --- | --- |
+| `arcinstitute/Tahoe-Preprint` `holdout_plate3.h5` | 16.2 GB | 最小的自足单元；14 个 holdout plate，16–61 GB |
+| `tahoebio/Tahoe-100M` | ~429 GB parquet | 可 streaming，只拉到用的 shard；但要自己重建成 checkpoint 的 2000 HVG 空间 |
+| `arcinstitute/State-Tahoe-Filtered` | 3.3 TB | 不考虑 |
+
+`design.md` §6.3 明令不全量下载，所以是「一个 16.2 GB 的 plate」与「streaming 切片」二选一。无论选哪个，第一次真跑前都要拿实际 `obs` 列确认 control 标签与上面的字面值一致。
 
 ### 2.4 两个任务串行，不并行
 
