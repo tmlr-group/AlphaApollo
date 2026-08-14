@@ -10,6 +10,7 @@ how a judgment was produced.
 from __future__ import annotations
 
 import copy
+import hashlib
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -33,14 +34,25 @@ class VerificationRequest:
     ``request_id`` is the authoritative identity.  Adapters must copy it to the
     corresponding downstream task/check and return it unchanged.  ``problem`` and
     ``candidate`` are intentionally plain text: dataset conversion and Workflow
-    state projection happen above Reasoning.  ``metadata`` is attribution only and
-    must not override any of the three authoritative fields.
+    state projection happen above Reasoning.  ``candidate_ref`` identifies the
+    producing in-process result when one exists; it is intentionally a string until
+    Common freezes a durable reference contract. Branch/round/sample/routing fields
+    carry execution identity through an AgentVerifier without asking it to interpret
+    arbitrary metadata. ``metadata`` is attribution only and must not override any
+    authoritative field.
     """
 
     request_id: str
     problem: str
     candidate: str
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    candidate_ref: str | None = None
+    branch_id: str = "main"
+    round_index: int = 0
+    sample_id: int = 0
+    sampling_seed: int | None = None
+    routing_key: str = ""
+    candidate_sha256: str = field(init=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_id, str) or not self.request_id.strip():
@@ -51,12 +63,32 @@ class VerificationRequest:
             raise TypeError("candidate must be a string")
         if not isinstance(self.metadata, Mapping):
             raise TypeError("metadata must be a mapping")
+        if self.candidate_ref is not None and (
+            not isinstance(self.candidate_ref, str) or not self.candidate_ref.strip()
+        ):
+            raise ValueError("candidate_ref must be a non-empty string when provided")
+        if not isinstance(self.branch_id, str) or not self.branch_id.strip():
+            raise ValueError("branch_id must be a non-empty string")
+        _require_non_negative_int(self.round_index, "round_index")
+        _require_non_negative_int(self.sample_id, "sample_id")
+        if self.sampling_seed is not None and (
+            isinstance(self.sampling_seed, bool) or not isinstance(self.sampling_seed, int)
+        ):
+            raise TypeError("sampling_seed must be an integer when provided")
+        if not isinstance(self.routing_key, str):
+            raise TypeError("routing_key must be a string")
         object.__setattr__(self, "metadata", copy.deepcopy(dict(self.metadata)))
+        object.__setattr__(self, "candidate_sha256", _candidate_fingerprint(self.candidate))
 
 
 @dataclass(frozen=True, slots=True)
 class VerificationResult:
     """Normalized verifier output with optional evidence and agent provenance.
+
+    ``candidate`` and ``candidate_ref`` bind the judgment to the exact input and
+    its producing result; ``candidate_sha256`` is derived locally and cannot be
+    supplied by a verifier.  Batch validation rejects any binding that differs
+    from the corresponding :class:`VerificationRequest`.
 
     ``agent_result`` is retained by identity rather than projected into another
     wrapper.  This keeps the complete agent trajectory reachable from the Workflow
@@ -70,6 +102,9 @@ class VerificationResult:
 
     request_id: str
     verdict: VerificationVerdict | str
+    candidate: str
+    candidate_ref: str | None = None
+    candidate_sha256: str = field(init=False)
     feedback: str = ""
     details: Mapping[str, Any] = field(default_factory=dict)
     agent_result: AgentResult | None = None
@@ -86,6 +121,12 @@ class VerificationResult:
         verdict = self.verdict.strip().lower()
         if verdict not in _VERDICTS:
             raise ValueError("verdict must be pass, fail, or inconclusive")
+        if not isinstance(self.candidate, str):
+            raise TypeError("candidate must be a string")
+        if self.candidate_ref is not None and (
+            not isinstance(self.candidate_ref, str) or not self.candidate_ref.strip()
+        ):
+            raise ValueError("candidate_ref must be a non-empty string when provided")
         if not isinstance(self.feedback, str):
             raise TypeError("feedback must be a string")
         if not isinstance(self.details, Mapping):
@@ -115,6 +156,7 @@ class VerificationResult:
                 "false_positive_risk == 0, and a witness"
             )
         object.__setattr__(self, "verdict", verdict)
+        object.__setattr__(self, "candidate_sha256", _candidate_fingerprint(self.candidate))
         object.__setattr__(self, "false_positive_risk", float(self.false_positive_risk))
         object.__setattr__(self, "details", copy.deepcopy(dict(self.details)))
 
@@ -164,7 +206,47 @@ def _validate_result_batch(
                 f"{verifier}.verify_batch() changed request identity at index {index}: "
                 f"expected {request.request_id!r}, got {result.request_id!r}"
             )
+        if result.candidate != request.candidate:
+            raise VerificationContractError(
+                f"{verifier}.verify_batch() changed candidate at index {index}"
+            )
+        if result.candidate_ref != request.candidate_ref:
+            raise VerificationContractError(
+                f"{verifier}.verify_batch() changed candidate_ref at index {index}: "
+                f"expected {request.candidate_ref!r}, got {result.candidate_ref!r}"
+            )
+        if result.candidate_sha256 != request.candidate_sha256:
+            raise VerificationContractError(
+                f"{verifier}.verify_batch() changed candidate digest at index {index}"
+            )
+        if result.certified:
+            # Import lazily to keep the base records independent of the witness
+            # implementation during module initialization.
+            from alphaapollo.reasoning.verification.witness import request_fingerprint
+
+            witness_request_sha256 = getattr(result.witness, "request_sha256", None)
+            try:
+                expected_request_sha256 = request_fingerprint(request)
+            except (TypeError, ValueError) as exc:
+                raise VerificationContractError(
+                    f"{verifier}.verify_batch() certified an unfingerprintable request "
+                    f"at index {index}"
+                ) from exc
+            if witness_request_sha256 != expected_request_sha256:
+                raise VerificationContractError(
+                    f"{verifier}.verify_batch() returned a certificate not bound to "
+                    f"the request at index {index}"
+                )
     return results
+
+
+def _candidate_fingerprint(candidate: str) -> str:
+    return hashlib.sha256(candidate.encode("utf-8")).hexdigest()
+
+
+def _require_non_negative_int(value: object, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
 
 
 __all__ = [

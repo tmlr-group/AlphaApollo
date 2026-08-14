@@ -25,7 +25,6 @@ import json
 import os
 import time
 import uuid
-from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -48,12 +47,16 @@ from alphaapollo.reasoning.eval.trajectory_metrics import (
     METRICS_EVIDENCE_UNAVAILABLE,
     TrajectoryEvidenceError,
     materialize_trajectory_metrics,
-    reduce_trajectory,
+    reduce_trajectory_evidence,
     refresh_trajectory_metrics,
 )
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION, TrajectoryEventType
+from alphaapollo.workflows.ensemble import (
+    declared_answers_equivalent,
+    extract_declared_answer,
+)
 from alphaapollo.workflows.main import load_prepared_inputs, run_workflow
 from alphaapollo.workflows.workflow import WorkflowInput, WorkflowResult
 
@@ -131,12 +134,32 @@ class RunRecord:
     n_branches: int | None = None
     vote: dict[str, Any] | None = None
     retries_exhausted: tuple[str, ...] | None = None
+    metrics_evidence_status: str = field(default=METRICS_EVIDENCE_COMPLETE, kw_only=True)
+    metrics_evidence_gaps: tuple[str, ...] = field(default=(), kw_only=True)
+
+    def __post_init__(self) -> None:
+        if self.metrics_evidence_status not in {
+            METRICS_EVIDENCE_COMPLETE,
+            METRICS_EVIDENCE_PARTIAL,
+            METRICS_EVIDENCE_UNAVAILABLE,
+        }:
+            raise ValueError(f"invalid metrics evidence status {self.metrics_evidence_status!r}")
+        if isinstance(self.metrics_evidence_gaps, (str, bytes)):
+            raise TypeError("metrics_evidence_gaps must be a sequence of strings")
+        gaps = tuple(self.metrics_evidence_gaps)
+        if any(not isinstance(gap, str) or not gap for gap in gaps):
+            raise ValueError("metrics_evidence_gaps must contain non-empty strings")
+        if self.metrics_evidence_status == METRICS_EVIDENCE_COMPLETE and gaps:
+            raise ValueError("complete metrics evidence cannot declare gaps")
+        object.__setattr__(self, "metrics_evidence_gaps", gaps)
 
     def to_json(self) -> dict[str, Any]:
         data = {key: getattr(self, key) for key in self.__slots__ if key != "resumed"}
         for key in _PLAN_MODE_FIELDS:
             if data.get(key) is None:
                 data.pop(key, None)
+        if not self.metrics_evidence_gaps:
+            data.pop("metrics_evidence_gaps", None)
         return data
 
 
@@ -390,7 +413,17 @@ def _run_cell(
         # failure that may have happened after provider work.  The row is explicitly
         # unavailable and is never resumable.  A true partial lower bound is held for
         # #186's canonical recorder contract.
-        record = _failure_record(cell, wall, traj_path, expected_plan_mode)
+        record = _failure_record(
+            cell,
+            wall,
+            traj_path,
+            expected_plan_mode,
+            metrics_evidence_status=(
+                METRICS_EVIDENCE_PARTIAL
+                if traj_path.exists() and traj_path.stat().st_size
+                else METRICS_EVIDENCE_UNAVAILABLE
+            ),
+        )
         _write_result(
             result_path,
             record,
@@ -398,20 +431,25 @@ def _run_cell(
             expected_digest,
             fingerprint,
             error=f"{type(exc).__name__}: {exc}",
-            metrics_evidence_status=(
-                METRICS_EVIDENCE_PARTIAL
-                if traj_path.exists() and traj_path.stat().st_size
-                else METRICS_EVIDENCE_UNAVAILABLE
-            ),
         )
         return record
     wall = time.perf_counter() - start
 
     metrics = _metrics(outcome, normalized)
     try:
-        metrics = replace(metrics, **asdict(reduce_trajectory(traj_path)))
+        trajectory_metrics, evidence_gaps = reduce_trajectory_evidence(traj_path)
+        metrics = replace(metrics, **asdict(trajectory_metrics))
+        metrics_evidence_status = (
+            METRICS_EVIDENCE_PARTIAL if evidence_gaps else METRICS_EVIDENCE_COMPLETE
+        )
     except TrajectoryEvidenceError as exc:
-        record = _failure_record(cell, wall, traj_path, expected_plan_mode)
+        record = _failure_record(
+            cell,
+            wall,
+            traj_path,
+            expected_plan_mode,
+            metrics_evidence_status=METRICS_EVIDENCE_UNAVAILABLE,
+        )
         _write_result(
             result_path,
             record,
@@ -419,13 +457,18 @@ def _run_cell(
             expected_digest,
             fingerprint,
             error=f"trajectory metrics: {exc}",
-            metrics_evidence_status=METRICS_EVIDENCE_UNAVAILABLE,
         )
         return record
     try:
         correct = check_aime_answer(metrics.final_answer, cell.problem.gold_answer)
     except Exception as exc:  # noqa: BLE001 - scoring failures remain cell-local
-        record = _failure_record(cell, wall, traj_path, expected_plan_mode)
+        record = _failure_record(
+            cell,
+            wall,
+            traj_path,
+            expected_plan_mode,
+            metrics_evidence_status=metrics_evidence_status,
+        )
         _write_result(
             result_path,
             record,
@@ -433,7 +476,6 @@ def _run_cell(
             expected_digest,
             fingerprint,
             error=f"scoring: {type(exc).__name__}: {exc}",
-            metrics_evidence_status=METRICS_EVIDENCE_COMPLETE,
         )
         return record
 
@@ -463,6 +505,8 @@ def _run_cell(
         plan_mode=metrics.plan_mode,
         n_branches=metrics.n_branches,
         vote=metrics.vote,
+        metrics_evidence_status=metrics_evidence_status,
+        metrics_evidence_gaps=evidence_gaps,
     )
     _write_result(
         result_path,
@@ -471,7 +515,6 @@ def _run_cell(
         expected_digest,
         fingerprint,
         error=None,
-        metrics_evidence_status=METRICS_EVIDENCE_COMPLETE,
     )
     return record
 
@@ -530,44 +573,65 @@ def _metrics(outcome: WorkflowResult, config: EvaluationRunConfig) -> _Metrics:
         termination_reason=termination_reason,
         plan_mode=None if selection == "single" else selection,
         n_branches=ensemble.replicas if ensemble is not None else None,
-        vote=_ensemble_vote(outcome) if ensemble is not None else None,
+        vote=(
+            _ensemble_vote(outcome, selection_key=ensemble.selection_key)
+            if ensemble is not None
+            else None
+        ),
     )
 
 
-def _ensemble_vote(outcome: WorkflowResult) -> dict[str, Any]:
-    final_by_branch: dict[int, str | None] = {}
+def _ensemble_vote(outcome: WorkflowResult, *, selection_key: str) -> dict[str, Any]:
+    final_by_branch: dict[int, str] = {}
     for step in outcome.steps:
         if step.step_id == outcome.selected_step_id:
-            text = _output_text(step.output)
-            final_by_branch[step.branch_index] = extract_final_answer(text) or (
-                text.strip() or None
-            )
-    groups: dict[str, list[int]] = defaultdict(list)
-    display: dict[str, str] = {}
+            final_by_branch[step.branch_index] = _output_text(step.output)
+    groups: list[dict[str, Any]] = []
     abstained: list[int] = []
-    for branch, answer in sorted(final_by_branch.items()):
-        if answer is None:
+    for branch, text in sorted(final_by_branch.items()):
+        stripped = text.strip()
+        if selection_key == "exact_text":
+            answer = extract_final_answer(text) or (stripped or None)
+            group_key = stripped or None
+        elif selection_key == "declared_answer":
+            answer = extract_declared_answer(text)
+            group_key = answer
+        else:  # pragma: no cover - protected by EnsembleConfig validation
+            raise ValueError(f"unsupported ensemble selection key {selection_key!r}")
+        if answer is None or group_key is None:
             abstained.append(branch)
             continue
-        # Canonical majority selection keys AgentResult by stripped full text.  The
-        # final step text is therefore the audit key; display uses the scoreable
-        # answer when one is extractable.
-        step = next(
-            item
-            for item in outcome.steps
-            if item.step_id == outcome.selected_step_id and item.branch_index == branch
+        matching = next(
+            (
+                group
+                for group in groups
+                if (
+                    group["key"] == group_key
+                    if selection_key == "exact_text"
+                    else declared_answers_equivalent(group["answer"], answer)
+                )
+            ),
+            None,
         )
-        full_text = _output_text(step.output).strip()
-        groups[full_text].append(branch)
-        display[full_text] = answer
-    selected = extract_final_answer(_output_text(outcome.output)) or (
-        _output_text(outcome.output).strip() or None
+        if matching is None:
+            groups.append({"key": group_key, "answer": answer, "branches": [branch]})
+        else:
+            matching["branches"].append(branch)
+    selected_text = _output_text(outcome.output)
+    selected = (
+        extract_declared_answer(selected_text)
+        if selection_key == "declared_answer"
+        else extract_final_answer(selected_text) or (selected_text.strip() or None)
     )
     return {
         "winner": selected,
         "groups": [
-            {"answer": display[key], "count": len(branches), "branches": branches}
-            for key, branches in groups.items()
+            {
+                "answer": group["answer"],
+                "count": len(group["branches"]),
+                "branches": group["branches"],
+            }
+            for group in groups
         ],
         "abstained": abstained,
     }
@@ -577,7 +641,10 @@ def _output_text(output: object) -> str:
     if isinstance(output, AgentResult):
         return output.final_text
     if isinstance(output, VerificationResult):
-        return output.agent_result.final_text if output.agent_result is not None else ""
+        # The agent result, when present, is the verifier's judgment JSON and
+        # trajectory.  The scoreable solution is the candidate to which that
+        # judgment is cryptographically/identically bound.
+        return output.candidate
     return ""
 
 
@@ -598,25 +665,36 @@ def _write_trajectory_projection(
         branch_id = f"branch-{step.branch_index}"
         round_index = step.iteration - 1
         for turn in agent.turns:
-            usage = getattr(turn.generation_response, "usage", {})
-            usage = usage if isinstance(usage, Mapping) else {}
-            prompt_tokens = _token_count(usage, "prompt_tokens")
-            completion_tokens = _token_count(usage, "completion_tokens")
+            raw_usage = getattr(turn.generation_response, "usage", None)
+            usage = raw_usage if isinstance(raw_usage, Mapping) else {}
+            prompt_tokens, prompt_error = _token_count(usage, "prompt_tokens")
+            completion_tokens, completion_error = _token_count(usage, "completion_tokens")
+            usage_errors = [
+                error for error in (prompt_error, completion_error) if error is not None
+            ]
+            if raw_usage is not None and not isinstance(raw_usage, Mapping):
+                usage_errors.insert(0, "model_usage: provider usage is not a mapping")
+            payload: dict[str, Any] = {
+                "role": role,
+                "round": round_index,
+                "turn": turn.index,
+                "capture_kind": "model_interaction",
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "workflow_step_id": step.step_id,
+                "task_id": agent.task_id,
+            }
+            if usage_errors:
+                # Counts remain conservative integer lower bounds for the current
+                # report schema, while the durable gap prevents them from being
+                # mistaken for provider-reported zero usage.
+                payload["event_errors"] = usage_errors
             events.append(
                 _trajectory_event(
                     session_id=session_id,
                     branch_id=branch_id,
                     event_type=TrajectoryEventType.EVIDENCE_ADDED,
-                    payload={
-                        "role": role,
-                        "round": round_index,
-                        "turn": turn.index,
-                        "capture_kind": "model_interaction",
-                        "prompt_tokens": prompt_tokens,
-                        "completion_tokens": completion_tokens,
-                        "workflow_step_id": step.step_id,
-                        "task_id": agent.task_id,
-                    },
+                    payload=payload,
                 )
             )
             tool_event = _tool_event_payload(
@@ -667,9 +745,13 @@ def _trajectory_event(
     }
 
 
-def _token_count(usage: Mapping[str, Any], key: str) -> int:
-    value = usage.get(key, 0)
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+def _token_count(usage: Mapping[str, Any], key: str) -> tuple[int, str | None]:
+    if key not in usage:
+        return 0, f"model_usage.{key}: provider did not report this count"
+    value = usage[key]
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value, None
+    return 0, f"model_usage.{key}: provider returned an invalid count"
 
 
 def _tool_event_payload(
@@ -722,6 +804,8 @@ def _failure_record(
     wall: float,
     traj_path: Path,
     plan_mode: str | None = None,
+    *,
+    metrics_evidence_status: str = METRICS_EVIDENCE_UNAVAILABLE,
 ) -> RunRecord:
     record = RunRecord(
         problem_id=cell.problem.id,
@@ -747,11 +831,25 @@ def _failure_record(
         trajectory_location=str(traj_path.resolve()),
         resumed=False,
         plan_mode=plan_mode,
+        metrics_evidence_status=metrics_evidence_status,
     )
-    try:
-        return replace(record, **asdict(reduce_trajectory(traj_path)))
-    except TrajectoryEvidenceError:
+    if metrics_evidence_status == METRICS_EVIDENCE_UNAVAILABLE:
         return record
+    try:
+        metrics, gaps = reduce_trajectory_evidence(traj_path)
+    except TrajectoryEvidenceError:
+        return replace(record, metrics_evidence_status=METRICS_EVIDENCE_UNAVAILABLE)
+    resolved_status = (
+        METRICS_EVIDENCE_PARTIAL
+        if metrics_evidence_status == METRICS_EVIDENCE_PARTIAL or gaps
+        else METRICS_EVIDENCE_COMPLETE
+    )
+    return replace(
+        record,
+        **asdict(metrics),
+        metrics_evidence_status=resolved_status,
+        metrics_evidence_gaps=gaps,
+    )
 
 
 def _write_result(
@@ -762,7 +860,6 @@ def _write_result(
     fingerprint: str,
     *,
     error: str | None,
-    metrics_evidence_status: str,
 ) -> None:
     payload = {
         **record.to_json(),
@@ -771,21 +868,17 @@ def _write_result(
         "config_digest": expected_digest,
         "problem_fingerprint": fingerprint,
     }
-    if metrics_evidence_status not in {
-        METRICS_EVIDENCE_COMPLETE,
-        METRICS_EVIDENCE_PARTIAL,
-        METRICS_EVIDENCE_UNAVAILABLE,
-    }:
-        raise ValueError(f"invalid metrics evidence status {metrics_evidence_status!r}")
     if error is not None:
         payload["error"] = error
     trajectory = Path(record.trajectory_location)
-    if metrics_evidence_status == METRICS_EVIDENCE_UNAVAILABLE:
+    if record.metrics_evidence_status == METRICS_EVIDENCE_UNAVAILABLE:
         payload["metrics_evidence_status"] = METRICS_EVIDENCE_UNAVAILABLE
     else:
         try:
             payload = materialize_trajectory_metrics(
-                payload, trajectory, status=metrics_evidence_status
+                payload,
+                trajectory,
+                status=record.metrics_evidence_status,
             )
         except TrajectoryEvidenceError as exc:
             if error is None:
@@ -839,7 +932,11 @@ def _load_record(
     except TrajectoryEvidenceError:
         return None
     if evidence_status is None:
-        data["metrics_evidence_status"] = METRICS_EVIDENCE_COMPLETE
+        data["metrics_evidence_status"] = (
+            METRICS_EVIDENCE_PARTIAL
+            if data.get("metrics_evidence_gaps")
+            else METRICS_EVIDENCE_COMPLETE
+        )
         refreshed = True
     if data.get("metrics_evidence_status") != METRICS_EVIDENCE_COMPLETE:
         return None
@@ -875,6 +972,8 @@ def _load_record(
             retries_exhausted=(
                 tuple(data["retries_exhausted"]) if data.get("retries_exhausted") else None
             ),
+            metrics_evidence_status=data.get("metrics_evidence_status", METRICS_EVIDENCE_COMPLETE),
+            metrics_evidence_gaps=tuple(data.get("metrics_evidence_gaps", ())),
         )
-    except KeyError:
+    except (KeyError, TypeError, ValueError):
         return None

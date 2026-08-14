@@ -20,7 +20,6 @@ roles:
 
   - id: verifier
     target: verifier
-    verifier_type: agent
     tools: []
     system_prompt: >-
       Independently check the candidate against the public problem. Return only

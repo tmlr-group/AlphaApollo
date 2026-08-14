@@ -88,6 +88,8 @@ def test_persisted_recompute_witness_certifies_and_is_candidate_bound() -> None:
     assert witness is not None
     document = checker.recorder.read(witness, request=original)
     assert document["producer_kind"] == "deterministic_checker"
+    assert document["candidate"]["candidate_sha256"] == original.candidate_sha256
+    assert document["candidate"]["candidate_ref"] is None
     assert document["recompute_log"][0] == "evaluate 40 + 2 exactly"
     assert json.loads(store.get_blob(witness.reference)) == document
 

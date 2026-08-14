@@ -100,8 +100,9 @@ class _Backend:
         self.batches.append(list(requests))
         responses: list[_Response] = []
         for request in requests:
-            turn = int(request.request_id.rsplit(":", 1)[1])
-            item = self.scripts[request.group_id][turn]
+            task_id, turn_value = request.request_id.rsplit(":", 1)
+            turn = int(turn_value)
+            item = self.scripts[task_id][turn]
             if isinstance(item, BaseException):
                 raise item
             responses.append(
@@ -205,16 +206,25 @@ class _Environment:
 
 def _task(task_id: str, **metadata: Any) -> AgentTask:
     model = metadata.pop("model", None)
+    prompt = metadata.pop("prompt", f"problem {task_id}")
     routing_key = metadata.pop("routing_key", "")
     tools = tuple(metadata.pop("tools", ()))
+    branch_id = metadata.pop("branch_id", "main")
+    round_index = metadata.pop("round_index", 0)
+    sample_id = metadata.pop("sample_id", 0)
+    sampling_seed = metadata.pop("sampling_seed", None)
     return AgentTask(
         task_id=task_id,
         system="solve",
-        prompt=f"problem {task_id}",
+        prompt=prompt,
         model=model,
         routing_key=routing_key,
         tools=tools,
         metadata=metadata,
+        branch_id=branch_id,
+        round_index=round_index,
+        sample_id=sample_id,
+        sampling_seed=sampling_seed,
     )
 
 
@@ -287,7 +297,8 @@ def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps(
     first_turn = results[0].turns[0]
     assert first_turn.generation_request is backend.batches[0][0]
     assert first_turn.generation_response is backend.response_batches[0][0]
-    assert first_turn.environment_transition is environments["slow"].transitions[0]
+    assert first_turn.environment_transition is not environments["slow"].transitions[0]
+    assert first_turn.environment_transition.observation == "42"
     assert first_turn.generation_request.request_id == "slow:0"
     assert first_turn.generation_response.tool_calls[0].id == call_id
     assert not hasattr(first_turn, "rollout_request")
@@ -325,6 +336,83 @@ def test_max_turns_terminates_only_still_active_slots() -> None:
     assert result.termination_reason == "max_turns"
     assert len(result.turns) == 2
     assert ("a", "terminate", "max_turns") in events
+    assert events[-1] == ("a", "close", None)
+
+
+def test_max_turn_termination_is_one_shot_when_environment_terminate_fails() -> None:
+    events: list[tuple[str, str, Any]] = []
+    call_id = "loop"
+    backend = _Backend(
+        {"a": [_Response("unused", "", tool_calls=(_Call(call_id),), finish_reason="tool_calls")]}
+    )
+    environment = _Environment(
+        "a",
+        [_tool(call_id)],
+        events,
+        terminate_failure=RuntimeError("terminate failed"),
+    )
+
+    with pytest.raises(RuntimeError, match="terminate failed"):
+        _runtime(backend, {"a": environment}, max_turns=1).run(_task("a"))
+
+    assert [(kind, reason) for _, kind, reason in events if kind == "terminate"] == [
+        ("terminate", "max_turns")
+    ]
+    assert events[-1] == ("a", "close", None)
+
+
+def test_terminal_transition_does_not_request_continuation_messages() -> None:
+    events: list[tuple[str, str, Any]] = []
+
+    class TerminalEnvironment(_Environment):
+        def continuation_messages(
+            self, response: _Response, transition: _Transition
+        ) -> Sequence[Mapping[str, Any]]:
+            raise AssertionError((response, transition))
+
+    environment = TerminalEnvironment("a", [_final("answer")], events)
+
+    result = _runtime(_Backend({"a": [_Response("unused", "answer")]}), {"a": environment}).run(
+        _task("a")
+    )
+
+    assert result.final_text == "answer"
+    assert result.termination_reason == "final"
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"done": "false"}, "done must be a bool"),
+        ({"reward": "not-a-number"}, "reward must be a finite number"),
+    ],
+)
+def test_invalid_transition_record_values_fail_loudly(
+    changes: Mapping[str, Any], message: str
+) -> None:
+    events: list[tuple[str, str, Any]] = []
+    values: dict[str, Any] = {
+        "observation": "answer",
+        "reward": 1.0,
+        "done": True,
+        "termination_reason": "final",
+        "metadata": {},
+        "success": True,
+        "response_format_valid": True,
+        "env_action_valid": True,
+    }
+    values.update(changes)
+    invalid = _Transition(**values)  # type: ignore[arg-type]
+    environment = _Environment("a", [invalid], events)
+
+    with pytest.raises(TypeError, match=message):
+        _runtime(_Backend({"a": [_Response("unused", "answer")]}), {"a": environment}).run(
+            _task("a")
+        )
+
+    assert [(kind, reason) for _, kind, reason in events if kind == "terminate"] == [
+        ("terminate", "runtime_error")
+    ]
     assert events[-1] == ("a", "close", None)
 
 
@@ -838,6 +926,109 @@ def test_generation_request_surface_matches_pr_189_contract() -> None:
     assert result.final_text == "compatible"
 
 
+def test_generation_and_environment_identity_is_typed_stable_and_sample_specific() -> None:
+    captured_batches: list[list[Any]] = []
+    contexts: dict[str, Any] = {}
+
+    class EchoBackend:
+        def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
+            captured_batches.append(list(requests))
+            return [_echo(request) for request in requests]
+
+    class IdentityEnvironment(_Environment):
+        def init(self, context: Any) -> _Init:
+            contexts[self.task_id] = context
+            return super().init(context)
+
+    def run(tasks: Sequence[AgentTask]) -> None:
+        events: list[tuple[str, str, Any]] = []
+        environments = {
+            task.task_id: IdentityEnvironment(task.task_id, [_final()], events) for task in tasks
+        }
+        AlphaApolloAgentRuntime(
+            EchoBackend(),
+            model="fake",
+            environment_factory=lambda task: environments[task.task_id],
+            seed=100,
+        ).run_batch(tasks)
+
+    grouped_a = _task(
+        "a",
+        branch_id="branch-0",
+        round_index=2,
+        sample_id=0,
+        routing_key="input:solve:iteration-3",
+        prompt="shared problem",
+    )
+    grouped_b = _task(
+        "b",
+        branch_id="branch-4",
+        round_index=2,
+        sample_id=4,
+        routing_key="input:solve:iteration-3",
+        prompt="shared problem",
+    )
+    run((grouped_a, grouped_b))
+    batch_request = captured_batches[-1][1]
+
+    assert captured_batches[-1][0].group_id == captured_batches[-1][1].group_id
+    assert captured_batches[-1][0].group_id.startswith("input:solve:iteration-3:0:")
+    assert [request.sample_id for request in captured_batches[-1]] == [0, 4]
+    assert [request.provider_options["seed"] for request in captured_batches[-1]] == [100, 104]
+    assert contexts["b"].branch_id == "branch-4"
+    assert contexts["b"].round_index == 2
+    assert contexts["b"].sample_id == 4
+    assert contexts["b"].seed == 104
+    assert contexts["b"].routing_key == "input:solve:iteration-3"
+
+    run((grouped_b,))
+    single_request = captured_batches[-1][0]
+    assert (single_request.group_id, single_request.sample_id) == (
+        batch_request.group_id,
+        batch_request.sample_id,
+    )
+    assert single_request.provider_options["seed"] == batch_request.provider_options["seed"]
+
+    different_prompt = AgentTask(
+        task_id="c",
+        system="solve",
+        prompt="a different prompt",
+        routing_key="input:solve:iteration-3",
+        sample_id=5,
+    )
+    run((grouped_a, different_prompt))
+    assert captured_batches[-1][0].group_id != captured_batches[-1][1].group_id
+
+
+def test_generation_group_changes_between_turns_and_explicit_task_seed_wins() -> None:
+    events: list[tuple[str, str, Any]] = []
+    call_id = "tool"
+    backend = _Backend(
+        {
+            "a": [
+                _Response("unused", "", tool_calls=(_Call(call_id),), finish_reason="tool_calls"),
+                _Response("unused", "answer"),
+            ]
+        }
+    )
+    environment = _Environment("a", [_tool(call_id), _final()], events)
+    runtime = AlphaApolloAgentRuntime(
+        backend,
+        model="fake",
+        environment_factory=lambda _task: environment,
+        seed=100,
+    )
+
+    runtime.run(_task("a", routing_key="stable-group", sample_id=2, sampling_seed=999))
+
+    requests = [batch[0] for batch in backend.batches]
+    assert [request.sample_id for request in requests] == [2, 2]
+    assert requests[0].group_id.startswith("stable-group:0:")
+    assert requests[1].group_id.startswith("stable-group:1:")
+    assert requests[0].group_id != requests[1].group_id
+    assert [request.provider_options["seed"] for request in requests] == [999, 999]
+
+
 def test_task_tool_grants_filter_runtime_schemas_and_empty_grants_none() -> None:
     events: list[tuple[str, str, Any]] = []
     captured: list[list[Any]] = []
@@ -918,6 +1109,14 @@ def test_task_execution_policy_is_explicit_and_validated() -> None:
         AgentTask("task", "system", "prompt", routing_key=1)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="duplicate"):
         AgentTask("task", "system", "prompt", tools=("python", "python"))
+    with pytest.raises(ValueError, match="branch_id"):
+        AgentTask("task", "system", "prompt", branch_id="")
+    with pytest.raises(ValueError, match="round_index"):
+        AgentTask("task", "system", "prompt", round_index=-1)
+    with pytest.raises(ValueError, match="sample_id"):
+        AgentTask("task", "system", "prompt", sample_id=True)
+    with pytest.raises(TypeError, match="sampling_seed"):
+        AgentTask("task", "system", "prompt", sampling_seed="7")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("temperature", [True, math.inf, -math.inf, math.nan, "0.5"])

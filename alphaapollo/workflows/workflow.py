@@ -28,6 +28,7 @@ from alphaapollo.workflows.config import (
     StepConfig,
     TransitionConfig,
     WorkflowConfig,
+    _freeze_json_mapping,
 )
 
 __all__ = [
@@ -140,7 +141,11 @@ class WorkflowInput:
             raise ValueError("problem must be a non-empty string")
         if not isinstance(self.metadata, Mapping):
             raise TypeError("metadata must be a mapping")
-        object.__setattr__(self, "metadata", _freeze_mapping(self.metadata))
+        object.__setattr__(
+            self,
+            "metadata",
+            _freeze_json_mapping(self.metadata, "workflow input.metadata"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,20 +215,6 @@ class WorkflowResult:
         ):
             raise ValueError("an output-less result cannot declare a selected step or branch")
         object.__setattr__(self, "trajectory_refs", _child_trajectory_refs(self.steps))
-
-
-def _freeze_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
-    return MappingProxyType({str(key): _freeze_value(item) for key, item in value.items()})
-
-
-def _freeze_value(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return _freeze_mapping(value)
-    if isinstance(value, list | tuple):
-        return tuple(_freeze_value(item) for item in value)
-    if isinstance(value, set | frozenset):
-        return frozenset(_freeze_value(item) for item in value)
-    return value
 
 
 def _child_trajectory_refs(steps: tuple[StepResult, ...]) -> tuple[str, ...]:

@@ -55,6 +55,8 @@ class FakeVerifier(Verifier):
             VerificationResult(
                 request_id=request.request_id,
                 verdict=self.verdict(request),
+                candidate=request.candidate,
+                candidate_ref=request.candidate_ref,
                 feedback=f"feedback:{request.candidate}",
             )
             for request in batch
@@ -284,6 +286,9 @@ def test_generic_verifier_step_interchanges_agent_and_lean4_implementations() ->
     assert type(agent_judgment) is type(lean_judgment) is VerificationResult
     assert agent_judgment.request_id == lean_judgment.request_id == expected_request_id
     assert agent_judgment.verdict == lean_judgment.verdict == "pass"
+    expected_candidate_ref = "swap:branch-0:propose:iteration-1"
+    assert agent_judgment.candidate_ref == lean_judgment.candidate_ref == expected_candidate_ref
+    assert agent_judgment.candidate_sha256 == lean_judgment.candidate_sha256
     assert [step.step_id for step in agent_result.steps] == ["propose", "verify", "accepted"]
     assert [step.step_id for step in lean_result.steps] == ["propose", "verify", "accepted"]
     assert agent_runtime.batches[0][0].task_id == expected_request_id
@@ -329,18 +334,85 @@ def test_ensemble_selection_is_stable_and_preserves_branch_steps() -> None:
     assert len(runtime.batches[0]) == 3
 
 
-def test_verifier_ensemble_majority_votes_only_on_verdict() -> None:
+def test_agent_ensemble_votes_on_declared_answer_and_empty_outputs_abstain() -> None:
+    raw = {
+        "version": 1,
+        "name": "answer_vote",
+        "ensemble": {
+            "replicas": 3,
+            "strategy": "majority_vote",
+            "selection_key": "declared_answer",
+        },
+        "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
+        "steps": [
+            {
+                "id": "answer",
+                "kind": "agent",
+                "role": "solver",
+                "input_template": "{branch_index}",
+                "output": True,
+            }
+        ],
+        "entry_step": "answer",
+        "transitions": [],
+    }
+    outputs = {
+        0: "wrong reasoning\nFinal answer: 7",
+        1: "method A\nFinal answer: 42",
+        2: "method B\nThe final answer is 42.0",
+    }
+    runtime = FakeRuntime(lambda task: outputs[task.sample_id])
+    result = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": runtime},
+        verifiers={},
+    ).run(WorkflowInput(input_id="vote-answer", problem="P"))
+
+    assert isinstance(result.output, AgentResult)
+    assert result.output.final_text == outputs[1]
+    assert result.selected_branch_index == 1
+    assert [task.branch_id for task in runtime.batches[0]] == [
+        "branch-0",
+        "branch-1",
+        "branch-2",
+    ]
+    assert [task.round_index for task in runtime.batches[0]] == [0, 0, 0]
+    assert [task.sample_id for task in runtime.batches[0]] == [0, 1, 2]
+    assert len({task.routing_key for task in runtime.batches[0]}) == 1
+
+    empty_runtime = FakeRuntime(lambda task: "Final answer: valid" if task.sample_id == 2 else "")
+    empty_result = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": empty_runtime},
+        verifiers={},
+    ).run(WorkflowInput(input_id="vote-empty", problem="P"))
+    assert isinstance(empty_result.output, AgentResult)
+    assert empty_result.output.final_text == "Final answer: valid"
+    assert empty_result.selected_branch_index == 2
+
+    all_empty = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": FakeRuntime(lambda _task: "")},
+        verifiers={},
+    )
+    with pytest.raises(WorkflowExecutionError, match="non-abstaining"):
+        all_empty.run(WorkflowInput(input_id="vote-all-empty", problem="P"))
+
+
+def test_terminal_verifier_ensemble_votes_on_bound_candidate_not_verdict() -> None:
     class BranchVerifier(Verifier):
         def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
             outcomes = {
-                0: ("fail", "minority feedback"),
-                1: ("pass", "first majority feedback"),
-                2: ("pass", "second majority feedback"),
+                0: ("pass", "first pass"),
+                1: ("pass", "second pass"),
+                2: ("fail", "failed duplicate"),
             }
             return [
                 VerificationResult(
                     request_id=request.request_id,
                     verdict=outcomes[request.metadata["branch_index"]][0],
+                    candidate=request.candidate,
+                    candidate_ref=request.candidate_ref,
                     feedback=outcomes[request.metadata["branch_index"]][1],
                 )
                 for request in requests
@@ -349,29 +421,43 @@ def test_verifier_ensemble_majority_votes_only_on_verdict() -> None:
     raw = {
         "version": 1,
         "name": "verifier_ensemble",
-        "ensemble": {"replicas": 3, "strategy": "majority_vote"},
+        "ensemble": {
+            "replicas": 3,
+            "strategy": "majority_vote",
+            "selection_key": "declared_answer",
+        },
         "roles": [
+            {"id": "solver", "target": "solver", "system_prompt": "solve"},
             {
                 "id": "judge",
                 "target": "judge",
                 "system_prompt": "judge",
                 "input_template": "{problem}\n{candidate}",
                 "output_format": "json",
-            }
+            },
         ],
-        "steps": [{"id": "verify", "kind": "verifier", "role": "judge", "output": True}],
-        "entry_step": "verify",
-        "transitions": [],
+        "steps": [
+            {"id": "solve", "kind": "agent", "role": "solver"},
+            {"id": "verify", "kind": "verifier", "role": "judge", "output": True},
+        ],
+        "entry_step": "solve",
+        "transitions": [{"source": "solve", "target": "verify"}],
+    }
+    candidates = {
+        0: "Reasoning A. Final answer: A",
+        1: "Reasoning B1. Final answer: B",
+        2: "Reasoning B2. Final answer: B",
     }
     result = WorkflowExecutor(
         Workflow.from_config(parse_workflow_config(raw)),
-        runtimes={},
+        runtimes={"solver": FakeRuntime(lambda task: candidates[task.sample_id])},
         verifiers={"judge": BranchVerifier()},
     ).run(WorkflowInput(input_id="vote", problem="P"))
 
     assert isinstance(result.output, VerificationResult)
     assert result.output.verdict == "pass"
-    assert result.output.feedback == "first majority feedback"
+    assert result.output.feedback == "second pass"
+    assert result.output.candidate == candidates[1]
     assert result.selected_branch_index == 1
 
 
@@ -411,6 +497,8 @@ def test_workflow_result_retains_agent_and_verifier_trajectory_ids() -> None:
                 VerificationResult(
                     request_id=request.request_id,
                     verdict="pass",
+                    candidate=request.candidate,
+                    candidate_ref=request.candidate_ref,
                     agent_result=AgentResult(
                         task_id=request.request_id,
                         final_text='{"verdict":"pass"}',

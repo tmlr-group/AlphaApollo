@@ -30,11 +30,13 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import importlib
 import inspect
+import json
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, is_dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -140,7 +142,9 @@ class _EnvironmentContext:
     task_id: str
     branch_id: str = "main"
     round_index: int = 0
+    sample_id: int = 0
     seed: int | None = None
+    routing_key: str = ""
     system_prompt: str = ""
     user_prompt: str = ""
     task_payload: dict[str, Any] = field(default_factory=dict)
@@ -170,6 +174,29 @@ class _EnvironmentTransition:
     @property
     def action_valid(self) -> bool:
         return self.response_format_valid and self.env_action_valid
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.done, bool):
+            raise TypeError("Environment transition done must be a bool")
+        reward = _transition_reward(self.reward)
+        if self.success is not None and not isinstance(self.success, bool):
+            raise TypeError("Environment transition success must be a bool when provided")
+        if not self.done and self.success is not None:
+            raise ValueError("success is defined only for terminal Environment transitions")
+        for name in ("response_format_valid", "env_action_valid"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"Environment transition {name} must be a bool")
+        if self.done:
+            if not isinstance(self.termination_reason, str) or not self.termination_reason.strip():
+                raise ValueError("terminal Environment transitions require a termination reason")
+        elif self.termination_reason is not None:
+            raise ValueError(
+                "non-terminal Environment transitions cannot have a termination reason"
+            )
+        if not isinstance(self.metadata, Mapping):
+            raise TypeError("Environment transition metadata must be a mapping")
+        object.__setattr__(self, "reward", reward)
+        object.__setattr__(self, "metadata", copy.deepcopy(dict(self.metadata)))
 
 
 def _close_best_effort(resource: Any) -> None:
@@ -238,7 +265,7 @@ class _PerSlotEnvironmentBatch:
                 continue
             if action is None:
                 raise RuntimeError("active Environment slot received no action")
-            transitions[index] = _normalize_transition(environment.step(action))
+            transitions[index] = environment.step(action)
         return transitions
 
     def projector(self, slot_index: int) -> EnvironmentProjector:
@@ -317,6 +344,8 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             raise ValueError("max_turns must be at least one")
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
             raise ValueError("max_tokens must be positive")
+        if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+            raise TypeError("seed must be an integer when provided")
         if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
             raise TypeError("tools must be a sequence of mappings")
         if any(not isinstance(tool, Mapping) for tool in tools):
@@ -405,9 +434,11 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 )
                 for slot, request, response in zip(active_slots, requests, responses, strict=True):
                     transition = _normalize_transition(transitions[slot.position])
-                    continuation = _normalize_messages(
-                        projectors[slot.position].continuation_messages(response, transition)
-                    )
+                    continuation = ()
+                    if not transition.done:
+                        continuation = _normalize_messages(
+                            projectors[slot.position].continuation_messages(response, transition)
+                        )
                     slot.record(
                         AgentTurn(
                             index=slot.next_turn_index,
@@ -423,7 +454,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
 
             remaining_mask = [slot.active for slot in slots]
             if any(remaining_mask):
-                environment_batch.terminate(remaining_mask, "max_turns")
+                _terminate_slots_once(environment_batch, slots, remaining_mask, "max_turns")
                 for slot in slots:
                     if slot.active:
                         slot.finish("max_turns")
@@ -434,7 +465,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             reason = "cancelled" if _is_cancellation(exc) else "runtime_error"
             try:
                 if any(active_mask):
-                    environment_batch.terminate(active_mask, reason)
+                    _terminate_slots_once(environment_batch, slots, active_mask, reason)
             except BaseException:
                 pass
             raise
@@ -471,19 +502,31 @@ class AlphaApolloAgentRuntime(AgentRuntime):
 
     def _request_for(self, slot: _TrajectorySlot) -> Any:
         task_model = slot.task.model or self._model
+        turn_index = slot.next_turn_index
         granted_schemas = tuple(
             copy.deepcopy(self._tool_schemas_by_name[name]) for name in slot.task.tools
         )
+        provider_options = copy.deepcopy(self._provider_options)
+        effective_seed = _task_seed(slot.task, self._seed)
+        if effective_seed is not None:
+            provider_options["seed"] = effective_seed
+        messages = slot.message_snapshot()
         return self._generation_request_type(
-            request_id=f"{slot.task.task_id}:{slot.next_turn_index}",
+            request_id=f"{slot.task.task_id}:{turn_index}",
             model=task_model,
-            messages=slot.message_snapshot(),
+            messages=messages,
             sampling=self._sampling,
-            group_id=slot.task.task_id,
-            sample_id=slot.position,
+            group_id=_generation_group_id(
+                task=slot.task,
+                turn_index=turn_index,
+                model=task_model,
+                messages=messages,
+                tools=granted_schemas,
+            ),
+            sample_id=slot.task.sample_id,
             tools=granted_schemas,
             tool_choice=self._tool_choice if granted_schemas else None,
-            provider_options=copy.deepcopy(self._provider_options),
+            provider_options=provider_options,
             routing_key=slot.task.routing_key,
         )
 
@@ -495,6 +538,24 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 raise ValueError(
                     f"AgentTask {task.task_id!r} grants tools without Runtime schemas: {unknown}"
                 )
+
+
+def _terminate_slots_once(
+    environment_batch: _EnvironmentBatch,
+    slots: Sequence[_TrajectorySlot],
+    candidate_mask: Sequence[bool],
+    reason: str,
+) -> None:
+    """Invoke Runtime-driven termination at most once for every trajectory slot."""
+
+    if len(candidate_mask) != len(slots):
+        raise RuntimeError("Runtime termination mask cardinality mismatch")
+    termination_mask = [
+        bool(candidate) and slot.claim_termination()
+        for slot, candidate in zip(slots, candidate_mask, strict=True)
+    ]
+    if any(termination_mask):
+        environment_batch.terminate(termination_mask, reason)
 
 
 def _generation_record_types() -> tuple[type[Any], type[Any]]:
@@ -583,14 +644,17 @@ def _init_environment(environment: Any, task: AgentTask, *, seed: int | None) ->
     if len(required) >= 2:
         return init(task.system, task.prompt)
     metadata = copy.deepcopy(dict(task.metadata))
+    resolved_seed = _task_seed(task, seed)
     return init(
         _EnvironmentContext(
             session_id=str(metadata.pop("session_id", task.task_id)),
             actor=str(metadata.pop("actor", metadata.pop("role", "agent"))),
             task_id=task.task_id,
-            branch_id=str(metadata.pop("branch_id", "main")),
-            round_index=_metadata_int(task.metadata, "round", default=0),
-            seed=seed,
+            branch_id=task.branch_id,
+            round_index=task.round_index,
+            sample_id=task.sample_id,
+            seed=resolved_seed,
+            routing_key=task.routing_key,
             system_prompt=task.system,
             user_prompt=task.prompt,
             task_payload=copy.deepcopy(metadata.pop("task_payload", {})),
@@ -612,41 +676,146 @@ def _normalize_init(result: Any) -> Any:
     raise TypeError("Environment init must return observation and metadata")
 
 
-def _normalize_transition(result: Any) -> Any:
+def _normalize_transition(result: Any) -> _EnvironmentTransition:
+    """Project a pre-#195 transition through one strict temporary adapter.
+
+    Current Environments return either the legacy mapping contract or an object
+    record matching ``EnvironmentTransition``.  Runtime never retains either
+    object directly: both paths validate every lifecycle field and produce the
+    same private transition record.  Once #195 lands, this adapter can be
+    replaced by an exact canonical type check at this single boundary.
+    """
+
     if result is None:
         raise RuntimeError("active Environment slot returned no transition")
-    required = ("observation", "reward", "done", "termination_reason", "metadata")
-    if all(hasattr(result, name) for name in required):
+    if isinstance(result, _EnvironmentTransition):
         return result
-    if not isinstance(result, Mapping):
-        raise TypeError("Environment step must return a transition or legacy mapping")
+    if isinstance(result, Mapping):
+        return _adapt_legacy_transition(result)
+    return _adapt_transition_record(result)
+
+
+def _adapt_legacy_transition(result: Mapping[str, Any]) -> _EnvironmentTransition:
+    """Validate and convert the one supported pre-#195 mapping contract."""
+
     try:
         observation = result["observations"]
-        reward = float(result["reward"])
+        reward = result["reward"]
         done = result["done"]
-    except (KeyError, TypeError, ValueError) as exc:
+    except KeyError as exc:
         raise TypeError("legacy Environment transition is malformed") from exc
-    if not isinstance(done, bool):
-        raise TypeError("Environment transition done must be a bool")
-    metadata_value = result.get("metadata") or {}
+    metadata_value = result.get("metadata")
+    metadata_value = {} if metadata_value is None else metadata_value
     if not isinstance(metadata_value, Mapping):
         raise TypeError("Environment transition metadata must be a mapping")
     metadata = copy.deepcopy(dict(metadata_value))
     termination_reason = metadata.get("termination_reason")
     if done and not termination_reason:
         termination_reason = "completed"
-    if not done:
-        termination_reason = None
     return _EnvironmentTransition(
         observation=copy.deepcopy(observation),
         reward=reward,
         done=done,
-        success=metadata.get("success") if done else None,
-        response_format_valid=bool(metadata.get("response_format_valid", True)),
-        env_action_valid=bool(metadata.get("env_action_valid", True)),
-        termination_reason=str(termination_reason) if termination_reason else None,
+        success=metadata.get("success"),
+        response_format_valid=metadata.get("response_format_valid", True),
+        env_action_valid=metadata.get("env_action_valid", True),
+        termination_reason=termination_reason,
         metadata=metadata,
     )
+
+
+def _adapt_transition_record(result: Any) -> _EnvironmentTransition:
+    """Strictly adapt the current object record without retaining a duck type."""
+
+    if isinstance(result, type) or not is_dataclass(result):
+        raise TypeError("Environment step must return a typed transition record or legacy mapping")
+    required = (
+        "observation",
+        "reward",
+        "done",
+        "success",
+        "response_format_valid",
+        "env_action_valid",
+        "termination_reason",
+        "metadata",
+    )
+    missing = [name for name in required if not hasattr(result, name)]
+    if missing:
+        raise TypeError("Environment transition record is missing field(s): " + ", ".join(missing))
+    return _EnvironmentTransition(
+        observation=copy.deepcopy(result.observation),
+        reward=result.reward,
+        done=result.done,
+        success=result.success,
+        response_format_valid=result.response_format_valid,
+        env_action_valid=result.env_action_valid,
+        termination_reason=result.termination_reason,
+        metadata=result.metadata,
+    )
+
+
+def _transition_reward(value: Any) -> float:
+    if isinstance(value, (bool, str, bytes)):
+        raise TypeError("Environment transition reward must be a finite number")
+    try:
+        reward = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise TypeError("Environment transition reward must be a finite number") from exc
+    if not math.isfinite(reward):
+        raise ValueError("Environment transition reward must be finite")
+    return reward
+
+
+def _task_seed(task: AgentTask, runtime_seed: int | None) -> int | None:
+    if task.sampling_seed is not None:
+        return task.sampling_seed
+    if runtime_seed is None:
+        return None
+    return runtime_seed + task.sample_id
+
+
+def _generation_group_id(
+    *,
+    task: AgentTask,
+    turn_index: int,
+    model: str,
+    messages: Sequence[Mapping[str, Any]],
+    tools: Sequence[Mapping[str, Any]],
+) -> str:
+    """Identify one prompt group independently of batch position and branch id."""
+
+    payload = json.dumps(
+        _identity_json_value(
+            {
+                "model": model,
+                "messages": messages,
+                "tools": tools,
+            }
+        ),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+    owner = task.routing_key or task.task_id
+    return f"{owner}:{turn_index}:{digest}"
+
+
+def _identity_json_value(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, bool)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("generation identity cannot contain non-finite numbers")
+        return value
+    if isinstance(value, Mapping):
+        if any(not isinstance(key, str) for key in value):
+            raise TypeError("generation identity mappings require string keys")
+        return {key: _identity_json_value(item) for key, item in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_identity_json_value(item) for item in value]
+    raise TypeError(f"generation identity cannot encode a value of type {type(value).__name__}")
 
 
 def _align_transitions(
@@ -736,12 +905,6 @@ def _termination_reason(transition: Any) -> str:
     if reason in (None, "", "completed", "model_output"):
         return "final"
     return str(reason)
-
-
-def _metadata_int(metadata: Mapping[str, Any], key: str, *, default: int) -> int:
-    value = metadata.get(key, default)
-    valid = isinstance(value, int) and not isinstance(value, bool) and value >= 0
-    return value if valid else default
 
 
 def _is_cancellation(exc: BaseException) -> bool:

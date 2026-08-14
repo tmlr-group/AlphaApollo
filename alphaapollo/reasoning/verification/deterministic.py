@@ -170,6 +170,8 @@ class DeterministicVerifier(Verifier):
         return VerificationResult(
             request_id=request.request_id,
             verdict="pass" if check.passed else "fail",
+            candidate=request.candidate,
+            candidate_ref=request.candidate_ref,
             feedback=_sanitize_feedback(check.feedback),
             details={**dict(check.details), "deterministic": True},
             trust_level=check.trust_level,
@@ -301,6 +303,8 @@ def _inconclusive(
     return VerificationResult(
         request_id=request.request_id,
         verdict="inconclusive",
+        candidate=request.candidate,
+        candidate_ref=request.candidate_ref,
         feedback=_sanitize_feedback(feedback),
         details={**dict(details), "deterministic": True},
     )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,9 +12,15 @@ import pytest
 from alphaapollo.reasoning.eval.aime import AimeProblem
 from alphaapollo.reasoning.eval.batch import RunRecord, run_batch
 from alphaapollo.reasoning.eval.config import EvaluationConfigError
-from alphaapollo.reasoning.eval.report import build_report, mcnemar_exact_p
+from alphaapollo.reasoning.eval.report import (
+    build_report,
+    format_report_markdown,
+    mcnemar_exact_p,
+)
 from alphaapollo.reasoning.eval.trajectory_metrics import (
     METRICS_EVIDENCE_COMPLETE,
+    METRICS_EVIDENCE_PARTIAL,
+    METRICS_EVIDENCE_UNAVAILABLE,
     METRICS_REDUCER_VERSION,
     trajectory_digest,
 )
@@ -217,6 +224,45 @@ def test_report_pass_rates_and_paired_delta() -> None:
     assert report["paired"]["aggregate_pass_at_1_delta"] == pytest.approx(0.5)
 
 
+def test_report_labels_incomplete_token_counts_as_lower_bounds() -> None:
+    complete = _rec("1", "no_tool", 0, True)
+    partial = replace(
+        complete,
+        seed=1,
+        prompt_tokens=0,
+        completion_tokens=0,
+        metrics_evidence_status=METRICS_EVIDENCE_PARTIAL,
+        metrics_evidence_gaps=("model_usage.prompt_tokens: missing",),
+    )
+    unavailable = replace(
+        complete,
+        seed=2,
+        prompt_tokens=0,
+        completion_tokens=0,
+        metrics_evidence_status=METRICS_EVIDENCE_UNAVAILABLE,
+    )
+
+    report = build_report(
+        [complete, partial, unavailable],
+        model="fake",
+        config_digest="d",
+        seed_base=0,
+        k=3,
+    )
+    tokens = report["conditions"]["no_tool"]["tokens"]
+
+    assert tokens["prompt"] == 10
+    assert tokens["completion"] == 5
+    assert tokens["evidence_status"] == METRICS_EVIDENCE_PARTIAL
+    assert tokens["evidence_counts"] == {
+        METRICS_EVIDENCE_COMPLETE: 1,
+        METRICS_EVIDENCE_PARTIAL: 1,
+        METRICS_EVIDENCE_UNAVAILABLE: 1,
+    }
+    assert tokens["counts_are_lower_bounds"] is True
+    assert "lower bound" in format_report_markdown(report)
+
+
 def test_unscoreable_counts_against_pass_at_1() -> None:
     records = [_rec("1", "no_tool", 0, None), _rec("1", "no_tool", 1, True)]
     summary = build_report(records, model="fake", config_digest="d", seed_base=0, k=2)[
@@ -293,7 +339,11 @@ def test_mcnemar_exact_values() -> None:
     assert mcnemar_exact_p(2, 2) == 1.0
 
 
-def test_complete_cache_over_reported_event_gap_is_rerun(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stored_status", [METRICS_EVIDENCE_COMPLETE, None])
+def test_cache_over_reported_event_gap_is_rerun(
+    tmp_path: Path,
+    stored_status: str | None,
+) -> None:
     config = _config(k=1, limit=1)
     run_batch(config, workdir=tmp_path, problems=_problems()[:1])
     run_dir = tmp_path / "no_tool" / "p0000" / "sample-000"
@@ -310,7 +360,10 @@ def test_complete_cache_over_reported_event_gap_is_rerun(tmp_path: Path) -> None
     traj_path.write_text(traj_path.read_text() + json.dumps(event) + "\n")
     result = json.loads(result_path.read_text())
     result["trajectory_digest"] = trajectory_digest(traj_path)
-    result["metrics_evidence_status"] = METRICS_EVIDENCE_COMPLETE
+    if stored_status is None:
+        result.pop("metrics_evidence_status", None)
+    else:
+        result["metrics_evidence_status"] = stored_status
     result_path.write_text(json.dumps(result))
 
     assert run_batch(config, workdir=tmp_path, problems=_problems()[:1])[0].resumed is False

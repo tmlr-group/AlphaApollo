@@ -220,7 +220,6 @@ def e3_workflow(*, max_rounds: int) -> Workflow:
                     id="verifier",
                     target="verifier",
                     system_prompt="Independently recompute the candidate from public data.",
-                    verifier_type="deterministic",
                 ),
                 RoleConfig(
                     id="selector",

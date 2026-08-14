@@ -24,6 +24,7 @@ it.  Durable persistence is deliberately outside this in-process contract.
 from __future__ import annotations
 
 import copy
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -42,16 +43,44 @@ def _require_non_negative_int(value: int, *, name: str) -> None:
         raise ValueError(f"{name} must be a non-negative integer")
 
 
+def _validate_transition_shape(value: Any) -> None:
+    """Validate the stable transition facts retained by a public ``AgentTurn``."""
+
+    required = ("observation", "reward", "done", "termination_reason", "metadata")
+    if any(not hasattr(value, name) for name in required):
+        raise TypeError("environment_transition must satisfy the EnvironmentTransition shape")
+    if not isinstance(value.done, bool):
+        raise TypeError("environment_transition.done must be a bool")
+    reward = value.reward
+    if isinstance(reward, (bool, str, bytes)):
+        raise TypeError("environment_transition.reward must be a finite number")
+    try:
+        normalized_reward = float(reward)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise TypeError("environment_transition.reward must be a finite number") from exc
+    if not math.isfinite(normalized_reward):
+        raise ValueError("environment_transition.reward must be finite")
+    reason = value.termination_reason
+    if value.done:
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("terminal environment transitions require a termination reason")
+    elif reason is not None:
+        raise ValueError("non-terminal environment transitions cannot have a termination reason")
+    if not isinstance(value.metadata, Mapping):
+        raise TypeError("environment_transition.metadata must be a mapping")
+
+
 @dataclass(frozen=True, slots=True)
 class AgentTask:
     """One ground-truth-free role invocation.
 
     ``task_id`` is the stable identity echoed by :class:`AgentResult`. ``system``
-    and ``prompt`` are the initial chat turns. Model routing and granted tool names
-    are explicit policy fields; an empty ``tools`` tuple grants no tools, regardless
-    of which schemas the Runtime has available. Metadata is attribution and
-    Environment context only and must not be used to smuggle answer keys into a
-    Runtime.
+    and ``prompt`` are the initial chat turns. Model routing, Workflow branch,
+    round, sample, seed, and granted tool names are explicit policy fields; an
+    empty ``tools`` tuple grants no tools, regardless of which schemas the Runtime
+    has available. Metadata carries auxiliary Environment payload and attribution;
+    it must not be parsed to recover branch/round/sample/seed/routing identity or
+    used to smuggle answer keys into a Runtime.
     """
 
     task_id: str
@@ -61,6 +90,10 @@ class AgentTask:
     routing_key: str = ""
     tools: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    branch_id: str = "main"
+    round_index: int = 0
+    sample_id: int = 0
+    sampling_seed: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.task_id, str) or not self.task_id.strip():
@@ -72,6 +105,14 @@ class AgentTask:
             raise ValueError("model must be a non-empty string when provided")
         if not isinstance(self.routing_key, str):
             raise TypeError("routing_key must be a string")
+        if not isinstance(self.branch_id, str) or not self.branch_id.strip():
+            raise ValueError("branch_id must be a non-empty string")
+        _require_non_negative_int(self.round_index, name="round_index")
+        _require_non_negative_int(self.sample_id, name="sample_id")
+        if self.sampling_seed is not None and (
+            isinstance(self.sampling_seed, bool) or not isinstance(self.sampling_seed, int)
+        ):
+            raise TypeError("sampling_seed must be an integer when provided")
         if isinstance(self.tools, (str, bytes)) or not isinstance(self.tools, Sequence):
             raise TypeError("tools must be a sequence of names")
         tools = tuple(self.tools)
@@ -103,9 +144,7 @@ class AgentTurn:
 
     def __post_init__(self) -> None:
         _require_non_negative_int(self.index, name="index")
-        required = ("observation", "reward", "done", "termination_reason", "metadata")
-        if any(not hasattr(self.environment_transition, name) for name in required):
-            raise TypeError("environment_transition must satisfy the EnvironmentTransition shape")
+        _validate_transition_shape(self.environment_transition)
 
 
 @dataclass(frozen=True, slots=True)

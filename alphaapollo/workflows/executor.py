@@ -23,10 +23,13 @@ from types import MappingProxyType
 
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification import (
+    VerificationContractError,
     VerificationRequest,
     VerificationResult,
     Verifier,
 )
+from alphaapollo.reasoning.verification.base import _validate_result_batch
+from alphaapollo.workflows.config import _thaw_json
 from alphaapollo.workflows.ensemble import select_result
 from alphaapollo.workflows.workflow import (
     StepResult,
@@ -173,24 +176,14 @@ class WorkflowExecutor:
         verifier = self._verifiers[target]
         requests = [self._verification_request(slot) for slot in slots]
         outputs = verifier.verify_batch(requests)
-        if not isinstance(outputs, list):
-            raise WorkflowExecutionError(f"verifier {target!r}.verify_batch() must return a list")
-        if len(outputs) != len(requests):
-            raise WorkflowExecutionError(
-                f"verifier {target!r}.verify_batch() returned {len(outputs)} results for "
-                f"{len(requests)} requests"
+        try:
+            return _validate_result_batch(
+                requests,
+                outputs,
+                verifier=f"verifier {target!r}",
             )
-        for index, (request, output) in enumerate(zip(requests, outputs, strict=True)):
-            if not isinstance(output, VerificationResult):
-                raise WorkflowExecutionError(
-                    f"verifier {target!r} result {index} is not a VerificationResult"
-                )
-            if output.request_id != request.request_id:
-                raise WorkflowExecutionError(
-                    f"verifier {target!r} changed request identity at index {index}: "
-                    f"expected {request.request_id!r}, got {output.request_id!r}"
-                )
-        return outputs
+        except VerificationContractError as exc:
+            raise WorkflowExecutionError(str(exc)) from exc
 
     def _agent_task(self, slot: _ExecutionSlot) -> AgentTask:
         step = self.workflow.get_step(slot.current_step)
@@ -218,19 +211,39 @@ class WorkflowExecutor:
                 tools=role.tools,
             ),
             model=role.model,
+            routing_key=(
+                f"{slot.workflow_input.input_id}:{self.workflow.name}:"
+                f"{step.id}:iteration-{iteration}"
+            ),
             tools=role.tools,
             metadata=metadata,
+            branch_id=f"branch-{slot.branch_index}",
+            round_index=iteration - 1,
+            sample_id=slot.branch_index,
         )
 
     def _verification_request(self, slot: _ExecutionSlot) -> VerificationRequest:
         step = self.workflow.get_step(slot.current_step)
         iteration = slot.step_counts.get(step.id, 0) + 1
         request_id = _invocation_id(slot, step.id, iteration)
+        candidate_result = _candidate_result(slot, step.candidate_from)
         return VerificationRequest(
             request_id=request_id,
             problem=slot.workflow_input.problem,
-            candidate=_candidate_text(slot, step.candidate_from),
+            candidate=(
+                candidate_result.final_text
+                if candidate_result is not None
+                else slot.workflow_input.problem
+            ),
             metadata=_invocation_metadata(slot, step.id, iteration, self.workflow.name),
+            candidate_ref=(candidate_result.task_id if candidate_result is not None else None),
+            branch_id=f"branch-{slot.branch_index}",
+            round_index=iteration - 1,
+            sample_id=slot.branch_index,
+            routing_key=(
+                f"{slot.workflow_input.input_id}:{self.workflow.name}:"
+                f"{step.id}:iteration-{iteration}"
+            ),
         )
 
     def _record_and_advance(
@@ -311,7 +324,22 @@ class WorkflowExecutor:
                     if self.workflow.config.ensemble is not None
                     else "first"
                 )
-                selected = select_result(outputs, strategy=strategy)
+                selection_key = (
+                    self.workflow.config.ensemble.selection_key
+                    if self.workflow.config.ensemble is not None
+                    else "exact_text"
+                )
+                try:
+                    selected = select_result(
+                        outputs,
+                        strategy=strategy,
+                        selection_key=selection_key,
+                    )
+                except ValueError as exc:
+                    raise WorkflowExecutionError(
+                        f"workflow {self.workflow.name!r} could not select a result for "
+                        f"input {workflow_input.input_id!r}: {exc}"
+                    ) from exc
                 selected_branch = next(
                     slot.branch_index for slot in slots if slot.output is selected
                 )
@@ -382,7 +410,7 @@ def _invocation_metadata(
     workflow_name: str,
 ) -> dict[str, object]:
     return {
-        **dict(slot.workflow_input.metadata),
+        **_thaw_json(slot.workflow_input.metadata),
         "workflow_input_id": slot.workflow_input.input_id,
         "workflow_name": workflow_name,
         "workflow_step_id": step_id,
@@ -426,6 +454,14 @@ def _render_template(
 
 
 def _candidate_text(slot: _ExecutionSlot, candidate_from: str | None) -> str:
+    result = _candidate_result(slot, candidate_from)
+    return result.final_text if result is not None else slot.workflow_input.problem
+
+
+def _candidate_result(
+    slot: _ExecutionSlot,
+    candidate_from: str | None,
+) -> AgentResult | None:
     if candidate_from is not None:
         for result in reversed(slot.history):
             if result.step_id == candidate_from:
@@ -433,15 +469,15 @@ def _candidate_text(slot: _ExecutionSlot, candidate_from: str | None) -> str:
                     raise WorkflowExecutionError(
                         f"candidate source {candidate_from!r} did not produce AgentResult"
                     )
-                return result.output.final_text
+                return result.output
         raise WorkflowExecutionError(
             f"candidate source {candidate_from!r} has not run on input "
             f"{slot.workflow_input.input_id!r}, branch {slot.branch_index}"
         )
     for result in reversed(slot.history):
         if isinstance(result.output, AgentResult):
-            return result.output.final_text
-    return slot.workflow_input.problem
+            return result.output
+    return None
 
 
 def _latest_feedback(slot: _ExecutionSlot) -> str:

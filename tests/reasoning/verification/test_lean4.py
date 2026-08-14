@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import sys
+import types
 from dataclasses import dataclass
 
 import pytest
@@ -14,6 +16,7 @@ from alphaapollo.reasoning.verification import (
     VerificationResult,
     build_lean4_command,
 )
+from alphaapollo.reasoning.verification import lean4 as lean4_module
 
 
 def _request(request_id: str, candidate: str = "by decide") -> VerificationRequest:
@@ -81,7 +84,68 @@ def test_lean4_runner_results_share_shape_and_preserve_batch_order() -> None:
     assert results[0].false_positive_risk == 0.0
     assert results[0].witness is not None
     assert results[1].feedback == "type mismatch"
+    assert results[1].trust_level == 2
+    assert results[1].false_positive_risk == 0.0
     assert results[2].details["failure_stage"] == "runner"
+    assert all(
+        result.candidate == request.candidate
+        for result, request in zip(results, requests, strict=True)
+    )
+    assert all(
+        result.candidate_sha256 == request.candidate_sha256
+        for result, request in zip(results, requests, strict=True)
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "failure_class"),
+    [
+        (Lean4RunResult(exit_code=124, stderr="timed out"), "timeout"),
+        (Lean4RunResult(exit_code=130, stderr="command cancelled"), "cancellation"),
+        (Lean4RunResult(exit_code=-1, details={"transport_error": "closed"}), "transport"),
+        (Lean4RunResult(exit_code=1, details={"cleanup_error": "RuntimeError"}), "cleanup"),
+    ],
+)
+def test_infrastructure_outcomes_are_inconclusive(
+    record: Lean4RunResult,
+    failure_class: str,
+) -> None:
+    class Runner:
+        def run(self, _source: str) -> Lean4RunResult:
+            return record
+
+    result = Lean4Verifier(Runner(), store=_MemoryStore()).verify(_request("infra"))
+
+    assert result.verdict == "inconclusive"
+    assert result.trust_level == 0
+    assert result.false_positive_risk == 1.0
+    assert result.witness is None
+    assert result.certified is False
+    assert result.details["failure_stage"] == "runner"
+    assert result.details["failure_class"] == failure_class
+
+
+@pytest.mark.parametrize(
+    ("error", "failure_class"),
+    [
+        (TimeoutError(), "timeout"),
+        (ConnectionError(), "transport"),
+    ],
+)
+def test_runner_infrastructure_exceptions_are_inconclusive(
+    error: Exception,
+    failure_class: str,
+) -> None:
+    class Runner:
+        def run(self, _source: str) -> Lean4RunResult:
+            raise error
+
+    result = Lean4Verifier(Runner()).verify(_request("runner-error"))
+
+    assert result.verdict == "inconclusive"
+    assert result.trust_level == 0
+    assert result.false_positive_risk == 1.0
+    assert result.details["failure_class"] == failure_class
 
 
 def test_forbidden_proof_is_a_deterministic_failure_without_execution() -> None:
@@ -167,6 +231,25 @@ class _RecordingManager:
     def acquire(self, kind: str, *, network=None, **kwargs):  # noqa: ANN001, ANN201
         self.calls.append((kind, network, kwargs))
         return self.backend
+
+
+def test_default_sandbox_manager_prefers_canonical_common_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class CanonicalManager:
+        pass
+
+    backends = types.ModuleType("alphaapollo.common.execution.backends")
+    backends.__path__ = []  # type: ignore[attr-defined]
+    docker = types.ModuleType("alphaapollo.common.execution.backends.docker")
+    docker.SandboxManager = CanonicalManager  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, backends.__name__, backends)
+    monkeypatch.setitem(sys.modules, docker.__name__, docker)
+    monkeypatch.setattr(lean4_module.Path, "is_file", lambda _path: True)
+
+    manager = lean4_module._default_sandbox_manager()
+
+    assert isinstance(manager, CanonicalManager)
 
 
 def test_sandbox_runner_is_no_network_and_never_embeds_raw_source() -> None:

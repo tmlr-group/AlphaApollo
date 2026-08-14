@@ -16,6 +16,7 @@ import re
 import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 from alphaapollo.reasoning.verification.base import (
@@ -39,6 +40,7 @@ _FORBIDDEN_PROOF_RE = re.compile(
 _MAX_DIAGNOSTICS = 16_384
 _DEFAULT_LEAN_IMAGE = "alphaapollo-lean:v4.24.0"
 _DEFAULT_LEAN_TIMEOUT_S = 300.0
+_RUNNER_SETUP_EXIT_CODES = frozenset({125, 126, 127})
 
 
 class Lean4InputError(ValueError):
@@ -146,9 +148,7 @@ class SandboxLean4Runner:
         # contract and agent-verifier import path.  A real sandbox is created only
         # when a caller explicitly constructs this runner.
         if sandbox_manager is None:
-            from alphaapollo.common.execution.sandbox.manager import SandboxManager
-
-            manager = SandboxManager()
+            manager = _default_sandbox_manager()
         else:
             manager = sandbox_manager
         if not hasattr(manager, "acquire") or not callable(manager.acquire):
@@ -196,6 +196,25 @@ class SandboxLean4Runner:
             stderr=diagnostic,
             details={**dict(result.details), "cleanup_error": type(cleanup_error).__name__},
         )
+
+
+def _default_sandbox_manager() -> object:
+    """Construct Common's sandbox manager across the pending #195 rename.
+
+    The repository-owned canonical module is preferred as soon as it exists.  The
+    legacy import is retained only while #192 can still be tested against its current
+    base; an import failure inside either selected module remains fail-loud.
+    """
+
+    canonical_module = (
+        Path(__file__).resolve().parents[2] / "common" / "execution" / "backends" / "docker.py"
+    )
+    if canonical_module.is_file():
+        from alphaapollo.common.execution.backends.docker import SandboxManager
+    else:
+        from alphaapollo.common.execution.sandbox.manager import SandboxManager
+
+    return SandboxManager()
 
 
 class Lean4Verifier(Verifier):
@@ -280,12 +299,29 @@ class Lean4Verifier(Verifier):
                 details={
                     "checker_id": self.checker_id,
                     "failure_stage": "runner",
+                    "failure_class": _exception_failure_class(exc),
                     "error_type": type(exc).__name__,
                     "template_sha256": built.template_sha256,
                     "proof_sha256": built.proof_sha256,
                     "source_sha256": _sha256(built.source),
                 },
             ) from exc
+
+        infrastructure_failure = _infrastructure_failure(record)
+        if infrastructure_failure is not None:
+            raise DeterministicVerificationError(
+                f"Lean4 {infrastructure_failure} prevented verification",
+                details={
+                    **dict(record.details),
+                    "checker_id": self.checker_id,
+                    "failure_stage": "runner",
+                    "failure_class": infrastructure_failure,
+                    "exit_code": record.exit_code,
+                    "template_sha256": built.template_sha256,
+                    "proof_sha256": built.proof_sha256,
+                    "source_sha256": _sha256(built.source),
+                },
+            )
 
         passed = record.exit_code == 0
         diagnostic = _bounded(record.stderr or record.stdout)
@@ -399,6 +435,48 @@ def _coerce_run_result(value: object) -> Lean4RunResult:
         stderr=getattr(value, "stderr", "") or "",
         details=details,
     )
+
+
+def _infrastructure_failure(record: Lean4RunResult) -> str | None:
+    """Classify runner failures that say nothing about candidate correctness."""
+
+    details = dict(record.details)
+    status = str(details.get("status", "")).strip().lower()
+    error_code = str(details.get("error_code", "")).strip().lower()
+    if (
+        record.exit_code == 124
+        or details.get("timed_out") is True
+        or details.get("timeout") is True
+        or status in {"timeout", "timed_out"}
+        or error_code == "execution_timeout"
+    ):
+        return "timeout"
+    if (
+        record.exit_code == 130
+        or details.get("cancelled") is True
+        or details.get("canceled") is True
+        or status in {"cancelled", "canceled"}
+        or error_code == "execution_cancelled"
+    ):
+        return "cancellation"
+    if "cleanup_error" in details:
+        return "cleanup"
+    if record.exit_code < 0 or "transport_error" in details or "backend_error" in details:
+        return "transport"
+    if record.exit_code in _RUNNER_SETUP_EXIT_CODES or record.exit_code >= 128:
+        return "execution"
+    return None
+
+
+def _exception_failure_class(exc: Exception) -> str:
+    error_name = type(exc).__name__.lower()
+    if isinstance(exc, TimeoutError) or "timeout" in error_name:
+        return "timeout"
+    if "cancel" in error_name:
+        return "cancellation"
+    if isinstance(exc, (ConnectionError, OSError)):
+        return "transport"
+    return "execution"
 
 
 def _strip_lean_comments_and_strings(source: str) -> str:

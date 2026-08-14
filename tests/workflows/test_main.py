@@ -177,7 +177,6 @@ def test_role_tools_fail_before_resource_creation(
                 "target": "judge",
                 "input_template": "{problem}\n{candidate}",
                 "output_format": "json",
-                "verifier_type": "agent",
             }
         )
         raw["workflow"]["steps"][0]["kind"] = "verifier"  # type: ignore[index]
@@ -331,9 +330,16 @@ def test_injected_fake_run_preserves_order_persists_and_cleans_up(
     ]
     result_lines = (tmp_path / "output" / "workflow_results.jsonl").read_text().splitlines()
     trajectory_lines = (tmp_path / "output" / "trajectories.jsonl").read_text().splitlines()
-    assert [json.loads(line)["input_id"] for line in result_lines] == ["second", "first"]
+    persisted_results = [json.loads(line) for line in result_lines]
+    assert [row["input_id"] for row in persisted_results] == ["second", "first"]
+    assert all(row["workflow_result_schema_version"] == 1 for row in persisted_results)
+    assert all("turns" not in row["output"] for row in persisted_results)
+    assert all("turns" not in row["steps"][0]["output"] for row in persisted_results)
+    assert all("final_text" not in row["steps"][0]["output"] for row in persisted_results)
     trajectories = [json.loads(line) for line in trajectory_lines]
     assert len(trajectories) == 2
+    assert trajectories[0]["agent_trajectory_schema_version"] == 1
+    assert persisted_results[0]["trajectory_refs"] == [trajectories[0]["task_id"]]
     assert trajectories[0]["turns"][0]["generation_request"]["messages"][1]["content"] == (
         "second problem"
     )
@@ -341,6 +347,91 @@ def test_injected_fake_run_preserves_order_persists_and_cleans_up(
     assert len(backend_closes) == 1
     assert len({id(resource) for resource in environment_closes}) == 2
     assert len(wrapper_closes) == 2
+
+
+def test_nested_metadata_and_provider_options_cross_runtime_boundary(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    sampling = raw["runtimes"]["solver"]["options"]["sampling"]  # type: ignore[index]
+    sampling["provider_options"] = {
+        "response_format": {"type": "json_object"},
+        "stop": ["END"],
+    }
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    results = workflow_main.run_workflow(
+        config,
+        inputs=(
+            WorkflowInput(
+                "nested",
+                "public problem",
+                {"source": {"name": "prepared"}, "tags": ["math", {"level": 2}]},
+            ),
+        ),
+    )
+
+    assert results[0].status == "completed"
+    persisted = json.loads((tmp_path / "output" / "workflow_results.jsonl").read_text())
+    assert persisted["output"]["metadata"]["source"] == {"name": "prepared"}
+
+
+def test_generation_persistence_projection_does_not_reflect_unknown_attributes() -> None:
+    response = SimpleNamespace(
+        request_id="request-1",
+        group_id="group-1",
+        sample_id=0,
+        content="public output",
+        usage={"prompt_tokens": 0, "completion_tokens": 0},
+        backend_metadata={},
+        private_backend_handle="must-not-be-persisted",
+    )
+
+    record = workflow_main._generation_response_record(response)
+
+    assert record["content"] == "public output"
+    assert "private_backend_handle" not in record
+
+
+def test_environment_observation_uses_explicit_to_dict_projection() -> None:
+    class Observation:
+        def to_dict(self) -> dict[str, object]:
+            return {"kind": "model_output", "content": "public output"}
+
+    transition = SimpleNamespace(
+        observation=Observation(),
+        reward=0.0,
+        done=True,
+        success=True,
+        response_format_valid=True,
+        env_action_valid=True,
+        termination_reason="model_output",
+        metadata={},
+    )
+
+    record = workflow_main._environment_transition_record(transition)
+
+    assert record["observation"] == {"kind": "model_output", "content": "public output"}
+
+
+def test_persistence_validates_all_records_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results = workflow_main.run_workflow(
+        _config(tmp_path),
+        inputs=(WorkflowInput("one", "first problem"),),
+    )
+    output = tmp_path / "output"
+    for path in output.iterdir():
+        path.unlink()
+
+    def invalid_trajectory(_result: object) -> dict[str, object]:
+        raise TypeError("invalid trajectory")
+
+    monkeypatch.setattr(workflow_main, "_agent_trajectory_record", invalid_trajectory)
+
+    with pytest.raises(TypeError, match="invalid trajectory"):
+        workflow_main._persist_results(_config(tmp_path), results)
+
+    assert list(output.iterdir()) == []
 
 
 def test_runtime_releases_environments_before_persistence(
@@ -504,11 +595,11 @@ def test_dataset_mapping_exposes_only_public_input_fields(tmp_path: Path) -> Non
     for result in results:
         output = result.steps[0].output
         assert isinstance(output, workflow_main.AgentResult)
-        assert output.metadata["constraints"] == ()
+        assert output.metadata["constraints"] == []
         assert output.metadata["domain"] == "math"
         assert output.metadata["prompt"] == ""
         assert "gold_answer" not in output.metadata
-        serialized = json.dumps(workflow_main._jsonable(result))
+        serialized = json.dumps(workflow_main._workflow_result_record(result))
         assert "secret" not in serialized
         assert "example.invalid" not in serialized
         assert "private derivation" not in serialized
@@ -528,7 +619,6 @@ def test_fake_agent_verifier_emits_valid_json_and_persists_trajectory(tmp_path: 
                 "tools": [],
                 "input_template": "Problem: {problem}\nCandidate: {candidate}",
                 "output_format": "json",
-                "verifier_type": "agent",
             }
         ],
         "steps": [{"id": "verify", "kind": "verifier", "role": "judge", "output": True}],
@@ -838,7 +928,6 @@ def test_conflicting_roles_cannot_share_agent_verifier_target(tmp_path: Path) ->
                 "model": "m",
                 "input_template": "{problem} {candidate}",
                 "output_format": "json",
-                "verifier_type": "agent",
             },
             {
                 "id": "judge_two",
@@ -847,7 +936,6 @@ def test_conflicting_roles_cannot_share_agent_verifier_target(tmp_path: Path) ->
                 "model": "m",
                 "input_template": "{problem} {candidate}",
                 "output_format": "json",
-                "verifier_type": "agent",
             },
         ],
         "steps": [

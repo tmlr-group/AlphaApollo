@@ -13,7 +13,7 @@ import re
 import string
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 from alphaapollo.reasoning.runtime.agent_runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification.base import (
@@ -23,8 +23,6 @@ from alphaapollo.reasoning.verification.base import (
     Verifier,
     _validate_result_batch,
 )
-
-AgentVerifierOutputFormat = Literal["json", "verdict-line"]
 
 _TEMPLATE_FIELDS = frozenset(
     ("request_id", "problem", "candidate", "metadata", "role", "model", "tools")
@@ -53,7 +51,7 @@ class AgentVerifierConfig:
     role: str
     model: str
     tools: tuple[str, ...]
-    output_format: AgentVerifierOutputFormat | str
+    output_format: str
 
     def __post_init__(self) -> None:
         for name in ("system_prompt", "input_template", "role", "model"):
@@ -118,8 +116,13 @@ class AgentVerifier(Verifier):
             system=self.config.system_prompt,
             prompt=_render_input(self.config, request),
             model=self.config.model,
+            routing_key=request.routing_key,
             tools=self.config.tools,
             metadata=metadata,
+            branch_id=request.branch_id,
+            round_index=request.round_index,
+            sample_id=request.sample_id,
+            sampling_seed=request.sampling_seed,
         )
 
     def _normalize(
@@ -132,6 +135,8 @@ class AgentVerifier(Verifier):
             return VerificationResult(
                 request_id=request.request_id,
                 verdict="inconclusive",
+                candidate=request.candidate,
+                candidate_ref=request.candidate_ref,
                 feedback=(
                     f"verifier agent terminated with reason {reason!r}; "
                     "its output was not evaluated"
@@ -154,6 +159,8 @@ class AgentVerifier(Verifier):
             return VerificationResult(
                 request_id=request.request_id,
                 verdict="inconclusive",
+                candidate=request.candidate,
+                candidate_ref=request.candidate_ref,
                 feedback=f"invalid verifier output: {exc}",
                 details={
                     "output_format": self.config.output_format,
@@ -168,6 +175,8 @@ class AgentVerifier(Verifier):
         return VerificationResult(
             request_id=request.request_id,
             verdict=verdict,
+            candidate=request.candidate,
+            candidate_ref=request.candidate_ref,
             feedback=feedback,
             details={
                 **parsed_details,
@@ -317,4 +326,4 @@ def _parse_verdict_line(text: str) -> tuple[str, str, dict[str, Any]]:
     return verdicts[0], feedback, {}
 
 
-__all__ = ["AgentVerifier", "AgentVerifierConfig", "AgentVerifierOutputFormat"]
+__all__ = ["AgentVerifier", "AgentVerifierConfig"]

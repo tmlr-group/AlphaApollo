@@ -3,7 +3,6 @@
 from alphaapollo.reasoning.verification.agent import (
     AgentVerifier,
     AgentVerifierConfig,
-    AgentVerifierOutputFormat,
 )
 from alphaapollo.reasoning.verification.base import (
     VerificationContractError,
@@ -33,13 +32,6 @@ from alphaapollo.reasoning.verification.lean4 import (
     build_lean4_command,
     extract_lean4_proof,
 )
-from alphaapollo.reasoning.verification.majority import (
-    MajorityVerifier,
-    ToolResultCache,
-    VerifierRunOutcome,
-    aggregate_verifier_judgments,
-    cache_key,
-)
 from alphaapollo.reasoning.verification.witness import (
     WITNESS_KIND,
     WITNESS_MEDIA_TYPE,
@@ -54,7 +46,6 @@ from alphaapollo.reasoning.verification.witness import (
 __all__ = [
     "AgentVerifier",
     "AgentVerifierConfig",
-    "AgentVerifierOutputFormat",
     "DeterministicCheck",
     "DeterministicVerificationError",
     "DeterministicVerifier",
@@ -66,27 +57,22 @@ __all__ = [
     "Lean4SourceBuilder",
     "Lean4TemplateError",
     "Lean4Verifier",
-    "MajorityVerifier",
     "PersistedDeterministicChecker",
     "RecomputeResult",
     "SandboxLean4Runner",
     "TemplateLean4SourceBuilder",
-    "ToolResultCache",
     "ValidatedWitness",
     "VerificationContractError",
     "VerificationRequest",
     "VerificationResult",
     "VerificationVerdict",
     "Verifier",
-    "VerifierRunOutcome",
     "WITNESS_KIND",
     "WITNESS_MEDIA_TYPE",
     "WITNESS_SCHEMA_VERSION",
     "WitnessRecorder",
-    "aggregate_verifier_judgments",
     "assert_safe_lean4_proof",
     "build_lean4_command",
-    "cache_key",
     "extract_lean4_proof",
     "request_fingerprint",
     "witness_reference",

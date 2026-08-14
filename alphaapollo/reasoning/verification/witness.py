@@ -130,6 +130,8 @@ class WitnessRecorder:
             "checker": {"id": self.checker_id, "version": self.checker_version},
             "candidate": {
                 "request_id": request.request_id,
+                "candidate_ref": request.candidate_ref,
+                "candidate_sha256": request.candidate_sha256,
                 "request_sha256": request_sha256,
             },
             "result": {
@@ -205,6 +207,8 @@ class WitnessRecorder:
         if request is not None:
             expected = {
                 "request_id": request.request_id,
+                "candidate_ref": request.candidate_ref,
+                "candidate_sha256": request.candidate_sha256,
                 "request_sha256": request_fingerprint(request),
             }
             if candidate != expected:
@@ -221,6 +225,12 @@ def request_fingerprint(request: VerificationRequest) -> str:
         "request_id": request.request_id,
         "problem": request.problem,
         "candidate": request.candidate,
+        "candidate_ref": request.candidate_ref,
+        "branch_id": request.branch_id,
+        "round_index": request.round_index,
+        "sample_id": request.sample_id,
+        "sampling_seed": request.sampling_seed,
+        "routing_key": request.routing_key,
         "metadata": dict(request.metadata),
     }
     return hashlib.sha256(_canonical_json(payload)).hexdigest()

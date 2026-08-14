@@ -150,6 +150,8 @@ for rp in sorted(root.glob("*/p*/sample-*/result.json")):
             retries_exhausted=(
                 tuple(d["retries_exhausted"]) if d.get("retries_exhausted") else None
             ),
+            metrics_evidence_status=evidence_status,
+            metrics_evidence_gaps=tuple(d.get("metrics_evidence_gaps", ())),
         )
     )
 

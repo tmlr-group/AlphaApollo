@@ -17,7 +17,6 @@ from alphaapollo.workflows.config import (
     StepConfig,
     TransitionConfig,
     WorkflowConfig,
-    load_config,
     load_run_config,
     load_workflow_config,
 )
@@ -42,7 +41,6 @@ __all__ = [
     "WorkflowExecutor",
     "WorkflowInput",
     "WorkflowResult",
-    "load_config",
     "load_run_config",
     "load_workflow_config",
 ]

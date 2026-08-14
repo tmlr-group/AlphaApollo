@@ -1,17 +1,22 @@
 from __future__ import annotations
 
+import copy
+import json
 from pathlib import Path
 
 import pytest
 
 from alphaapollo.workflows.config import (
     ConfigError,
+    EnsembleConfig,
+    ResourceConfig,
     RunConfig,
+    _thaw_json,
     load_workflow_config,
     parse_run_config,
     parse_workflow_config,
 )
-from alphaapollo.workflows.workflow import Workflow
+from alphaapollo.workflows.workflow import Workflow, WorkflowInput
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESETS = REPOSITORY_ROOT / "alphaapollo" / "workflows" / "presets"
@@ -333,3 +338,57 @@ def test_run_config_rejects_missing_role_target(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError, match="unknown runtime 'primary'"):
         parse_run_config(raw, base_dir=tmp_path)
+
+
+def test_workflow_input_nested_metadata_is_immutable_and_json_serializable() -> None:
+    metadata = {"source": {"name": "a"}, "tags": ["math", {"level": 2}]}
+
+    workflow_input = WorkflowInput(input_id="one", problem="problem", metadata=metadata)
+
+    assert json.loads(json.dumps(workflow_input.metadata)) == metadata
+    with pytest.raises(TypeError, match="do not support mutation"):
+        workflow_input.metadata["source"]["name"] = "changed"  # type: ignore[index]
+
+
+def test_resource_options_support_deepcopy_and_explicit_mutable_thaw() -> None:
+    resource = ResourceConfig(
+        type="openai",
+        options={
+            "sampling": {
+                "provider_options": {
+                    "response_format": {"type": "json_schema"},
+                    "stop": ["END"],
+                }
+            }
+        },
+    )
+
+    copied = copy.deepcopy(dict(resource.options))
+    assert copied == resource.options
+
+    thawed = _thaw_json(resource.options)
+    assert thawed == {
+        "sampling": {
+            "provider_options": {
+                "response_format": {"type": "json_schema"},
+                "stop": ["END"],
+            }
+        }
+    }
+    assert isinstance(thawed["sampling"]["provider_options"]["stop"], list)
+    thawed["sampling"]["provider_options"]["response_format"]["type"] = "text"
+    assert resource.options["sampling"]["provider_options"]["response_format"]["type"] == (
+        "json_schema"
+    )
+
+
+def test_ensemble_requires_an_explicit_valid_replica_count() -> None:
+    with pytest.raises(TypeError, match="replicas"):
+        EnsembleConfig()  # type: ignore[call-arg]
+
+    assert EnsembleConfig(replicas=2).replicas == 2
+
+    declared = EnsembleConfig(replicas=3, selection_key="declared_answer")
+    assert declared.selection_key == "declared_answer"
+    with pytest.raises(ConfigError, match="selection_key"):
+        EnsembleConfig(replicas=3, selection_key="python:callable")

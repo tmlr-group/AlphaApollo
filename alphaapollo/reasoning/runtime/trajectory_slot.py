@@ -40,6 +40,7 @@ class _TrajectorySlot:
     turns: list[AgentTurn] = field(default_factory=list)
     environment_init: Any | None = None
     active: bool = False
+    termination_requested: bool = False
     final_text: str = ""
     termination_reason: str | None = None
 
@@ -101,6 +102,14 @@ class _TrajectorySlot:
             raise ValueError("termination reason must be non-empty")
         self.active = False
         self.termination_reason = reason
+
+    def claim_termination(self) -> bool:
+        """Claim the one allowed Runtime-driven terminate call for this slot."""
+
+        if self.termination_requested:
+            return False
+        self.termination_requested = True
+        return True
 
     def result(self) -> AgentResult:
         if self.active or self.termination_reason is None:

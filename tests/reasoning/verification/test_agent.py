@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from alphaapollo.reasoning.runtime import AgentResult
@@ -8,6 +10,8 @@ from alphaapollo.reasoning.verification import (
     AgentVerifierConfig,
     VerificationContractError,
     VerificationRequest,
+    VerificationResult,
+    Verifier,
 )
 
 
@@ -44,7 +48,18 @@ def test_agent_verifier_delegates_one_ordered_batch_and_preserves_identity() -> 
     )
     verifier = AgentVerifier(runtime, _config())
     requests = [
-        VerificationRequest("req-b", "2+2?", "5", {"workflow_input_id": "b"}),
+        VerificationRequest(
+            "req-b",
+            "2+2?",
+            "5",
+            {"workflow_input_id": "b"},
+            candidate_ref="solve-b",
+            branch_id="branch-3",
+            round_index=2,
+            sample_id=3,
+            sampling_seed=103,
+            routing_key="input:verify:iteration-3",
+        ),
         VerificationRequest("req-a", "2+2?", "4", {"workflow_input_id": "a"}),
     ]
 
@@ -55,6 +70,9 @@ def test_agent_verifier_delegates_one_ordered_batch_and_preserves_identity() -> 
     assert results[0].feedback == "arithmetic"
     assert results[0].details["line"] == 2
     assert results[0].agent_result is not None
+    assert results[0].candidate == "5"
+    assert results[0].candidate_ref == "solve-b"
+    assert results[0].candidate_sha256 == requests[0].candidate_sha256
 
     assert len(runtime.calls) == 1
     tasks = runtime.calls[0]
@@ -65,6 +83,11 @@ def test_agent_verifier_delegates_one_ordered_batch_and_preserves_identity() -> 
     assert tasks[0].model == "local-test-model"
     assert tasks[0].tools == ("python",)
     assert tasks[0].metadata["workflow_input_id"] == "b"
+    assert tasks[0].branch_id == "branch-3"
+    assert tasks[0].round_index == 2
+    assert tasks[0].sample_id == 3
+    assert tasks[0].sampling_seed == 103
+    assert tasks[0].routing_key == "input:verify:iteration-3"
 
 
 @pytest.mark.parametrize(
@@ -164,6 +187,50 @@ def test_runtime_cardinality_mismatch_is_a_contract_error() -> None:
 
     with pytest.raises(VerificationContractError, match="returned 1 results for 2"):
         verifier.verify_batch(requests)
+
+
+def test_verifier_contract_rejects_candidate_or_source_rebinding() -> None:
+    request = VerificationRequest(
+        "req",
+        "problem",
+        "candidate",
+        candidate_ref="solver-result",
+    )
+
+    class RebindingVerifier(Verifier):
+        def verify_batch(self, _requests):  # noqa: ANN001
+            return [
+                VerificationResult(
+                    request_id="req",
+                    verdict="pass",
+                    candidate="different candidate",
+                    candidate_ref="different-result",
+                )
+            ]
+
+    with pytest.raises(VerificationContractError, match="changed candidate"):
+        RebindingVerifier().verify(request)
+
+
+def test_verifier_contract_rejects_certificate_for_another_request() -> None:
+    request = VerificationRequest("req", "problem", "candidate")
+
+    class RebindingVerifier(Verifier):
+        def verify_batch(self, _requests):  # noqa: ANN001
+            return [
+                VerificationResult(
+                    request_id=request.request_id,
+                    verdict="pass",
+                    candidate=request.candidate,
+                    trust_level=2,
+                    false_positive_risk=0.0,
+                    witness=SimpleNamespace(request_sha256="f" * 64),
+                    certified=True,
+                )
+            ]
+
+    with pytest.raises(VerificationContractError, match="certificate not bound"):
+        RebindingVerifier().verify(request)
 
 
 def test_config_requires_caller_prompt_and_rejects_unsafe_template_fields() -> None:

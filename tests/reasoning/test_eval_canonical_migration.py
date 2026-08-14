@@ -3,12 +3,15 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import alphaapollo.reasoning.eval.batch as batch_module
 import alphaapollo.reasoning.eval.harness as harness_module
+import alphaapollo.workflows.main as workflow_main
 from alphaapollo.reasoning.eval.aime import AimeProblem, load_aime2024
 from alphaapollo.reasoning.eval.batch import run_batch
 from alphaapollo.reasoning.eval.config import (
@@ -18,10 +21,15 @@ from alphaapollo.reasoning.eval.config import (
 from alphaapollo.reasoning.eval.harness import run_aime2024
 from alphaapollo.reasoning.eval.main import _max_rounds
 from alphaapollo.reasoning.eval.main import main as run_eval_cli
-from alphaapollo.reasoning.eval.trajectory_metrics import METRICS_REDUCER_VERSION
-from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.eval.trajectory_metrics import (
+    METRICS_EVIDENCE_COMPLETE,
+    METRICS_REDUCER_VERSION,
+    materialize_trajectory_metrics,
+)
+from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION
+from alphaapollo.workflows.ensemble import select_result
 from alphaapollo.workflows.workflow import StepResult, WorkflowResult
 
 
@@ -139,6 +147,201 @@ def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
 
     resumed = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])
     assert resumed[0].resumed is True
+
+
+def test_fresh_batch_returns_partial_usage_evidence_in_memory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = workflow_main._FakeBackend._generate_one
+
+    def without_usage(self, request):  # noqa: ANN001, ANN202 - private test seam
+        return replace(original(self, request), usage={})
+
+    monkeypatch.setattr(workflow_main._FakeBackend, "_generate_one", without_usage)
+    config = parse_config(_mapping(tmp_path))
+
+    record = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])[0]
+    persisted = json.loads(
+        (tmp_path / "run/no_tool/p0000/sample-000/result.json").read_text(encoding="utf-8")
+    )
+
+    assert record.prompt_tokens == record.completion_tokens == 0
+    assert record.metrics_evidence_status == "partial"
+    assert record.metrics_evidence_gaps
+    assert persisted["metrics_evidence_status"] == record.metrics_evidence_status
+    assert persisted["metrics_evidence_gaps"] == list(record.metrics_evidence_gaps)
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected_status", "expected_prompt", "has_gap"),
+    [
+        (
+            {"prompt_tokens": 0, "completion_tokens": 0},
+            "complete",
+            0,
+            False,
+        ),
+        ({}, "partial", 0, True),
+        (
+            {"prompt_tokens": "unknown", "completion_tokens": 2},
+            "partial",
+            0,
+            True,
+        ),
+    ],
+)
+def test_canonical_usage_projection_distinguishes_zero_from_missing_or_invalid(
+    tmp_path: Path,
+    usage: dict[str, object],
+    expected_status: str,
+    expected_prompt: int,
+    has_gap: bool,
+) -> None:
+    transition = SimpleNamespace(
+        observation="",
+        reward=0.0,
+        done=True,
+        termination_reason="model_output",
+        metadata={},
+    )
+    turn = AgentTurn(
+        index=0,
+        generation_request=object(),
+        generation_response=SimpleNamespace(usage=usage),
+        environment_transition=transition,
+    )
+    agent = AgentResult(
+        task_id="usage:solve:1:0",
+        final_text="The final answer is 2",
+        turns=(turn,),
+    )
+    outcome = WorkflowResult(
+        input_id="usage",
+        workflow_name="usage-evidence",
+        steps=(
+            StepResult(
+                input_id="usage",
+                step_id="solve",
+                role="solver",
+                iteration=1,
+                branch_index=0,
+                output=agent,
+            ),
+        ),
+        output=agent,
+        selected_step_id="solve",
+        selected_branch_index=0,
+        status="completed",
+    )
+    trajectory = tmp_path / "usage.jsonl"
+
+    batch_module._write_trajectory_projection(outcome, trajectory, session_id="usage")
+    materialized = materialize_trajectory_metrics({}, trajectory, status=METRICS_EVIDENCE_COMPLETE)
+
+    assert materialized["prompt_tokens"] == expected_prompt
+    assert materialized["metrics_evidence_status"] == expected_status
+    assert ("metrics_evidence_gaps" in materialized) is has_gap
+
+
+@pytest.mark.parametrize(
+    "agent_result",
+    [
+        None,
+        AgentResult(
+            task_id="verifier-agent",
+            final_text='{"verdict":"pass","feedback":"accepted"}',
+        ),
+    ],
+)
+def test_eval_scores_bound_candidate_from_any_terminal_verifier(
+    agent_result: AgentResult | None,
+) -> None:
+    result = VerificationResult(
+        request_id="verify",
+        verdict="pass",
+        candidate="Reasoning. The final answer is 42",
+        agent_result=agent_result,
+    )
+
+    assert batch_module._output_text(result) == result.candidate
+
+
+def test_eval_declared_answer_vote_groups_equivalent_answers_and_abstains_empty() -> None:
+    outputs = (
+        AgentResult(task_id="branch-0", final_text="Reasoning A. The final answer is 42"),
+        AgentResult(task_id="branch-1", final_text=r"Reasoning B. \boxed{\frac{84}{2}}"),
+        AgentResult(task_id="branch-2", final_text="  "),
+    )
+    outcome = WorkflowResult(
+        input_id="vote",
+        workflow_name="ensemble",
+        steps=tuple(
+            StepResult(
+                input_id="vote",
+                step_id="solve",
+                role="solver",
+                iteration=1,
+                branch_index=index,
+                output=output,
+            )
+            for index, output in enumerate(outputs)
+        ),
+        output=outputs[0],
+        selected_step_id="solve",
+        selected_branch_index=0,
+        status="completed",
+    )
+
+    vote = batch_module._ensemble_vote(outcome, selection_key="declared_answer")
+
+    assert vote["winner"] == "42"
+    assert vote["groups"] == [{"answer": "42", "count": 2, "branches": [0, 1]}]
+    assert vote["abstained"] == [2]
+
+
+def test_terminal_verifier_vote_audit_matches_candidate_selection() -> None:
+    outputs = (
+        VerificationResult("verify-0", "pass", "Final answer: A"),
+        VerificationResult("verify-1", "pass", "Reasoning B1. Final answer: B"),
+        VerificationResult("verify-2", "fail", "Reasoning B2. Final answer: B"),
+    )
+    selected = select_result(
+        outputs,
+        strategy="majority_vote",
+        selection_key="declared_answer",
+    )
+    outcome = WorkflowResult(
+        input_id="verifier-vote",
+        workflow_name="ensemble",
+        steps=tuple(
+            StepResult(
+                input_id="verifier-vote",
+                step_id="verify",
+                role="verifier",
+                iteration=1,
+                branch_index=index,
+                output=output,
+            )
+            for index, output in enumerate(outputs)
+        ),
+        output=selected,
+        selected_step_id="verify",
+        selected_branch_index=outputs.index(selected),
+        status="completed",
+    )
+
+    vote = batch_module._ensemble_vote(outcome, selection_key="declared_answer")
+
+    assert selected is outputs[1]
+    assert vote == {
+        "winner": "B",
+        "groups": [
+            {"answer": "A", "count": 1, "branches": [0]},
+            {"answer": "B", "count": 2, "branches": [1, 2]},
+        ],
+        "abstained": [],
+    }
 
 
 def test_eval_uses_declared_public_dataset_and_binds_private_gold(tmp_path: Path) -> None:
@@ -320,7 +523,6 @@ def test_max_rounds_uses_transition_iteration_bound(tmp_path: Path) -> None:
                 "id": "judge",
                 "target": "judge",
                 "system_prompt": "Check.",
-                "verifier_type": "lean4",
             },
         ],
         "steps": [
@@ -368,6 +570,7 @@ def test_harness_does_not_transfer_intermediate_certificate_to_finalizer(
     certified_intermediate = VerificationResult(
         request_id="verify",
         verdict="pass",
+        candidate="The final answer is 42",
         trust_level=2,
         false_positive_risk=0.0,
         witness=object(),

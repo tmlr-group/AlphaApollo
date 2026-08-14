@@ -34,11 +34,13 @@ keeps a pre-#189 request/backend adapter behind feature discovery. A committed
 stacked-contract test exercises PR #189's concrete records and backend base; on
 the combined tree the canonical path is selected and the adapter is not used.
 
-Issue #186 has no implementation PR yet, so the Environment projection and
-transition records remain narrow, replaceable seams. Per-slot batching and the
-active-mask scheduler remain Reasoning-owned; Runtime does not decode tool
-calls, and the injected Environment projection owns conversion of Generation
-responses to actions and continuation messages.
+PR #195 is the pending implementation of the #186 Common contracts. Until it
+lands, Environment projection and transition records remain narrow, replaceable
+seams on this branch. Per-slot batching and the active-mask scheduler remain
+Reasoning-owned; Runtime does not decode tool calls, and the injected Environment
+projection owns conversion of Generation responses to actions and continuation
+messages. The canonical transition and sandbox shapes from #195 are covered by
+stack-oriented adapters without eagerly importing Common execution dependencies.
 
 The application composition root does not resolve named Workflow tools until
 #186 supplies the Common tool registry, gateway, and projection contracts. It
@@ -54,12 +56,16 @@ backend work.
 `WorkflowExecutor` interprets `agent` and `verifier` steps from validated YAML.
 Slots at the same step and target are dispatched through one `run_batch()` or
 `verify_batch()` call. Ordered transitions provide branching and explicitly
-bounded revision loops; ensemble selection is deterministic.
+bounded revision loops; ensemble selection is deterministic. An ensemble must
+declare whether it groups exact output text or an explicitly declared answer;
+empty/unparseable branches abstain instead of winning a vote.
 
 `AgentVerifier` only renders configured input, calls its injected
 `AgentRuntime.run_batch()`, and normalizes configured structured output.
 `Lean4Verifier` implements the same `Verifier` result contract without using a
-model runtime.
+model runtime. Every verification result retains the exact candidate, its digest,
+and its producing result reference, so a verdict or witness cannot be reassigned
+to a different final answer.
 
 ## Migration and schema boundary
 
@@ -85,10 +91,12 @@ The remaining sibling-owned seams are explicit:
 - rebase onto #189 and remove the pre-#189 private request records and backend
   adapter after that PR lands;
 - replace local Environment projection/transition records, bare trajectory ids,
-  and the missing partial-run recorder with #186's canonical contracts;
-- enable configuration-driven real tools only after #186 supplies the registry
+  and the missing partial-run recorder when PR #195's canonical contracts land;
+- enable configuration-driven real tools only after PR #195 supplies the registry
   and gateway. Failed evaluation cells currently mark metric evidence
   `unavailable` and rerun instead of claiming a false complete zero-cost trace.
+  Provider-omitted or invalid usage is likewise reported as `partial`; an explicit
+  provider-reported zero remains a complete zero.
 
 New Runtime, Verification, and Workflow records live only in their semantic
 packages. This change neither adds records to nor depends on the centralized
@@ -115,8 +123,9 @@ The example intentionally uses the fake backend and a text-only Environment, so
 it requires neither a GPU nor an external service. Its run config points to a
 PR-#191-compatible `public.jsonl` shape; ground truth, grading, and lineage fields
 are absent rather than filtered at prompt time. Results are written to
-`runs/aime24_vanilla/workflow_results.jsonl`, and complete child trajectories to
-`runs/aime24_vanilla/trajectories.jsonl`.
+`runs/aime24_vanilla/workflow_results.jsonl` as versioned summaries and trajectory
+references. Complete Generation/Environment turns have a single persistence owner
+in `runs/aime24_vanilla/trajectories.jsonl`.
 
 For a real OpenAI-compatible endpoint, select `openai_compatible` in each
 runtime's backend options and provide `base_url` plus the resolved model. Dataset

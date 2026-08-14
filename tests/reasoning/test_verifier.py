@@ -8,14 +8,11 @@ import pytest
 from alphaapollo.reasoning.verification import (
     DeterministicCheck,
     DeterministicVerifier,
-    MajorityVerifier,
     PersistedDeterministicChecker,
     RecomputeResult,
-    ToolResultCache,
     ValidatedWitness,
     VerificationRequest,
     VerificationResult,
-    VerifierRunOutcome,
     request_fingerprint,
 )
 
@@ -70,6 +67,8 @@ def test_persisted_deterministic_evidence_is_the_only_certifying_path() -> None:
     assert result.false_positive_risk == 0.0
     assert result.certified is True
     assert result.witness is not None
+    assert result.candidate == request().candidate
+    assert result.candidate_sha256 == request().candidate_sha256
     assert seen == [request()]
 
 
@@ -135,94 +134,8 @@ def test_verification_result_rejects_impossible_certification_state() -> None:
         VerificationResult(
             request_id="candidate-1",
             verdict="pass",
+            candidate="The candidate derives the answer as 42.",
             trust_level=2,
             false_positive_risk=0.0,
             certified=True,
         )
-
-
-def test_majority_vote_caps_trust_and_early_stops() -> None:
-    calls: list[int] = []
-
-    def run(_request, _context, _cache, index):  # noqa: ANN001
-        calls.append(index)
-        return VerifierRunOutcome(verdict="pass", findings=("looks good",))
-
-    result = MajorityVerifier(run, n_runs=5, early_stop_after=3).verify(request())
-
-    assert calls == [0, 1, 2]
-    assert result.verdict == "pass"
-    assert result.trust_level == 1
-    assert result.certified is False
-    assert result.details["votes"]["pass"] == 3
-    assert result.details["early_stopped"] is True
-
-
-def test_majority_does_not_stop_before_remaining_votes_can_overturn_leader() -> None:
-    verdicts = iter(["pass"] * 3 + ["fail"] * 4)
-    calls: list[int] = []
-
-    def run(_request, _context, _cache, index):  # noqa: ANN001
-        calls.append(index)
-        return VerifierRunOutcome(verdict=next(verdicts))
-
-    result = MajorityVerifier(run, n_runs=7, early_stop_after=3).verify(request())
-
-    assert calls == list(range(7))
-    assert result.verdict == "fail"
-    assert result.details["early_stopped"] is False
-
-
-def test_majority_tie_is_inconclusive_and_feedback_is_deduplicated() -> None:
-    outcomes = iter(
-        [
-            VerifierRunOutcome(verdict="pass"),
-            VerifierRunOutcome(verdict="fail", findings=("bad step",)),
-            VerifierRunOutcome(verdict="pass"),
-            VerifierRunOutcome(verdict="fail", findings=("bad step",)),
-            VerifierRunOutcome(verdict="inconclusive"),
-        ]
-    )
-
-    result = MajorityVerifier(lambda *_args: next(outcomes), n_runs=5, early_stop_after=0).verify(
-        request()
-    )
-
-    assert result.verdict == "inconclusive"
-    assert result.details["disagreement"] is True
-
-
-def test_majority_never_promotes_claimed_deterministic_evidence() -> None:
-    claimed = VerifierRunOutcome(
-        verdict="pass",
-        evidence_trust=4,
-        witness=object(),
-        false_positive_risk=0.0,
-    )
-
-    result = MajorityVerifier(lambda *_args: claimed, n_runs=1).verify(request())
-
-    assert result.trust_level == 1
-    assert result.false_positive_risk == 1.0
-    assert result.witness is None
-    assert result.certified is False
-    assert result.details["vote_results"][0]["evidence_trust"] == 1
-
-
-def test_tool_cache_never_caches_llm_and_is_scoped_by_snapshot() -> None:
-    cache = ToolResultCache()
-
-    cache.put("pytest", {"cmd": "pytest"}, "snapshot-a", {"exit": 0})
-    assert cache.get("pytest", {"cmd": "pytest"}, "snapshot-a") == {"exit": 0}
-    assert cache.get("pytest", {"cmd": "pytest"}, "snapshot-b") is None
-    cache.put("llm_judge", {"prompt": "x"}, "snapshot-a", "pass")
-    assert cache.get("llm_judge", {"prompt": "x"}, "snapshot-a") is None
-
-
-def test_explicit_empty_tool_cache_allowlist_disables_every_tool() -> None:
-    cache = ToolResultCache(frozenset())
-
-    cache.put("pytest", {}, None, "result")
-
-    assert cache.get("pytest", {}, None) is None
-    assert cache.stats()["entries"] == 0

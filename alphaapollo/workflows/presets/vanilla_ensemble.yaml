@@ -6,6 +6,7 @@ name: vanilla_ensemble
 ensemble:
   replicas: 5
   strategy: majority_vote
+  selection_key: declared_answer
 
 roles:
   - id: problem_analyst
@@ -24,7 +25,6 @@ roles:
 
   - id: verifier
     target: verifier
-    verifier_type: agent
     tools: []
     system_prompt: >-
       Independently check the candidate against the public problem. Return only

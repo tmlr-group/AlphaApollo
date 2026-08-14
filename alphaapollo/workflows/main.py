@@ -23,8 +23,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import dataclasses
-import enum
 import importlib
 import inspect
 import json
@@ -35,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
 
-from alphaapollo.reasoning.runtime import AgentResult, AlphaApolloAgentRuntime
+from alphaapollo.reasoning.runtime import AgentResult, AgentTurn, AlphaApolloAgentRuntime
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
     AgentVerifierConfig,
@@ -49,13 +47,17 @@ from alphaapollo.workflows.config import (
     ResourceConfig,
     RoleConfig,
     RunConfig,
+    _thaw_json,
     parse_run_config,
     read_config_mapping,
 )
 from alphaapollo.workflows.executor import WorkflowExecutor
-from alphaapollo.workflows.workflow import Workflow, WorkflowInput, WorkflowResult
+from alphaapollo.workflows.workflow import StepResult, Workflow, WorkflowInput, WorkflowResult
 
 __all__ = ["load_prepared_inputs", "main", "run_workflow"]
+
+_WORKFLOW_RESULT_SCHEMA_VERSION = 1
+_AGENT_TRAJECTORY_SCHEMA_VERSION = 1
 
 
 class _ArgumentExit(Exception):
@@ -470,7 +472,9 @@ def _provider_response_action(response: object) -> dict[str, Any]:
     ):
         value = getattr(response, name, None)
         if value is not None:
-            action[name] = _jsonable(value)
+            action[name] = (
+                _generation_provenance_record(value) if name == "provenance" else _json_value(value)
+            )
     return action
 
 
@@ -724,15 +728,10 @@ def _validate_composition_config(
                 raise ConfigError(
                     f"verifier target {target!r} is shared by conflicting role configurations"
                 )
-        if first.verifier_type is not None and first.verifier_type != resource.type:
-            raise ConfigError(
-                f"verifier role {first.id!r} selects {first.verifier_type!r}, but target "
-                f"{target!r} has type {resource.type!r}"
-            )
         if resource.type != "agent":
             resolved[target] = None
             continue
-        options = dict(resource.options)
+        options = _thaw_json(resource.options)
         runtime_key = options["runtime"]
         runtime_model = dict(config.runtimes[runtime_key].options)["model"]
         try:
@@ -1003,7 +1002,6 @@ def _verifier_role_signature(role: RoleConfig) -> tuple[object, ...]:
         role.tools,
         role.input_template,
         role.output_format,
-        role.verifier_type,
     )
 
 
@@ -1042,7 +1040,7 @@ def _build_runtime(
     environment_factory: Any,
     verifier_formats: Mapping[str, str],
 ) -> tuple[object, object]:
-    options = dict(resource.options)
+    options = _thaw_json(resource.options)
     backend = _build_backend(options["backend"], verifier_formats=verifier_formats)
     sampling = dict(options.get("sampling", {}))
     try:
@@ -1065,7 +1063,7 @@ def _build_runtime(
 
 
 def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> object:
-    raw = dict(value)  # semantic validation has already required a mapping
+    raw = _thaw_json(value)  # semantic validation has already required a mapping
     backend_type = raw["type"]
     options = dict(raw.get("options", {}))
     if backend_type == "fake":
@@ -1137,7 +1135,7 @@ def _legacy_openai_backend_type() -> Any:
 
 
 def _environment_factory(resource: ResourceConfig) -> Any:
-    options = dict(resource.options)
+    options = _thaw_json(resource.options)
 
     def create(_task: object) -> _OwnedEnvironment:
         if resource.type == "text_only":
@@ -1167,7 +1165,7 @@ def _build_verifier(
     if resource.type == "agent":
         assert spec is not None
         return AgentVerifier(runtimes[spec.runtime_key], spec.config), ()  # type: ignore[arg-type]
-    options = dict(resource.options)
+    options = _thaw_json(resource.options)
     runner = SandboxLean4Runner(
         image=options.get("image", "alphaapollo-lean:v4.24.0"),
         command=tuple(options.get("command", ("lake", "env", "lean"))),
@@ -1339,15 +1337,106 @@ def _validate_injected_inputs(inputs: Sequence[WorkflowInput]) -> tuple[Workflow
 
 
 def _persist_results(config: RunConfig, results: Sequence[WorkflowResult]) -> None:
+    # ``workflow_results`` is the versioned orchestration index.  It deliberately
+    # contains only output summaries and stable task-id references; complete model
+    # turns have exactly one owner in ``trajectories.jsonl`` below.
+    result_records = [_workflow_result_record(result) for result in results]
+    trajectories = [_agent_trajectory_record(result) for result in _trajectory_results(results)]
+    if config.output.format == "jsonl":
+        result_name = "workflow_results.jsonl"
+        result_payload = _encode_jsonl(result_records)
+    else:
+        result_name = "workflow_results.json"
+        result_payload = _encode_json(result_records)
+    trajectory_payload = _encode_jsonl(trajectories)
+
+    # Complete both projections and JSON encodings before the first filesystem
+    # write.  A malformed provider/Environment record therefore cannot leave a
+    # Workflow index that points at a missing trajectory file.
     directory = config.output.directory
     directory.mkdir(parents=True, exist_ok=True)
-    result_records = [_jsonable(result) for result in results]
-    if config.output.format == "jsonl":
-        _write_jsonl(directory / "workflow_results.jsonl", result_records)
-    else:
-        _write_json(directory / "workflow_results.json", result_records)
-    trajectories = [_jsonable(result) for result in _trajectory_results(results)]
-    _write_jsonl(directory / "trajectories.jsonl", trajectories)
+    (directory / result_name).write_text(result_payload, encoding="utf-8")
+    (directory / "trajectories.jsonl").write_text(trajectory_payload, encoding="utf-8")
+
+
+def _workflow_result_record(result: WorkflowResult) -> dict[str, Any]:
+    """Project one in-process result onto the stable orchestration file shape."""
+
+    return {
+        "workflow_result_schema_version": _WORKFLOW_RESULT_SCHEMA_VERSION,
+        "input_id": result.input_id,
+        "workflow_name": result.workflow_name,
+        "status": result.status,
+        "selected_step_id": result.selected_step_id,
+        "selected_branch_index": result.selected_branch_index,
+        "trajectory_refs": list(result.trajectory_refs),
+        "output": (
+            None
+            if result.output is None
+            else _workflow_output_record(result.output, include_payload=True)
+        ),
+        "steps": [_step_result_record(step) for step in result.steps],
+    }
+
+
+def _step_result_record(step: StepResult) -> dict[str, Any]:
+    # StepResult is intentionally not reflected: adding an in-process field must
+    # not silently mutate the durable file format.
+    return {
+        "input_id": step.input_id,
+        "step_id": step.step_id,
+        "role": step.role,
+        "iteration": step.iteration,
+        "branch_index": step.branch_index,
+        "output": _workflow_output_record(step.output, include_payload=False),
+    }
+
+
+def _workflow_output_record(
+    output: AgentResult | VerificationResult,
+    *,
+    include_payload: bool,
+) -> dict[str, Any]:
+    if isinstance(output, AgentResult):
+        record: dict[str, Any] = {
+            "kind": "agent",
+            "task_id": output.task_id,
+            "trajectory_ref": output.task_id,
+            "termination_reason": output.termination_reason,
+        }
+        if include_payload:
+            record.update(
+                {
+                    "final_text": output.final_text,
+                    "metadata": _json_mapping(output.metadata, where="AgentResult.metadata"),
+                }
+            )
+        return record
+    agent_ref = output.agent_result.task_id if output.agent_result is not None else None
+    record = {
+        "kind": "verification",
+        "request_id": output.request_id,
+        "verdict": output.verdict,
+        "candidate_ref": output.candidate_ref,
+        "candidate_sha256": output.candidate_sha256,
+        "agent_trajectory_ref": agent_ref,
+        "trust_level": output.trust_level,
+        "false_positive_risk": output.false_positive_risk,
+        "witness": _witness_record(output.witness),
+        "certified": output.certified,
+    }
+    if include_payload:
+        record.update(
+            {
+                "candidate": output.candidate,
+                "feedback": output.feedback,
+                "details": _json_mapping(
+                    output.details,
+                    where="VerificationResult.details",
+                ),
+            }
+        )
+    return record
 
 
 def _trajectory_results(results: Sequence[WorkflowResult]) -> list[AgentResult]:
@@ -1368,62 +1457,185 @@ def _trajectory_results(results: Sequence[WorkflowResult]) -> list[AgentResult]:
     return ordered
 
 
-def _write_json(path: Path, value: object) -> None:
-    encoded = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-    path.write_text(encoded, encoding="utf-8")
+def _agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
+    """Project the complete Agent trajectory without reflecting runtime objects."""
+
+    return {
+        "agent_trajectory_schema_version": _AGENT_TRAJECTORY_SCHEMA_VERSION,
+        "task_id": result.task_id,
+        "final_text": result.final_text,
+        "termination_reason": result.termination_reason,
+        "metadata": _json_mapping(result.metadata, where="AgentResult.metadata"),
+        "turns": [_agent_turn_record(turn) for turn in result.turns],
+    }
 
 
-def _write_jsonl(path: Path, values: Sequence[object]) -> None:
+def _agent_turn_record(turn: AgentTurn) -> dict[str, Any]:
+    return {
+        "index": turn.index,
+        "generation_request": _generation_request_record(turn.generation_request),
+        "generation_response": _generation_response_record(turn.generation_response),
+        "environment_transition": _environment_transition_record(turn.environment_transition),
+    }
+
+
+def _generation_request_record(request: object) -> dict[str, Any]:
+    sampling = getattr(request, "sampling", None)
+    if sampling is None:
+        raise TypeError("generation request has no sampling record")
+    return {
+        "request_id": _required_string_attribute(request, "request_id"),
+        "model": _required_string_attribute(request, "model"),
+        "messages": _json_value(getattr(request, "messages", ())),
+        "sampling": {
+            "temperature": _json_value(sampling.temperature),
+            "max_tokens": _json_value(sampling.max_tokens),
+            "top_p": _json_value(getattr(sampling, "top_p", 1.0)),
+        },
+        "group_id": _json_value(getattr(request, "group_id", "")),
+        "sample_id": _json_value(getattr(request, "sample_id", 0)),
+        "tools": _json_value(getattr(request, "tools", ())),
+        "tool_choice": _json_value(getattr(request, "tool_choice", None)),
+        "provider_options": _json_mapping(
+            getattr(request, "provider_options", {}),
+            where="GenerationRequest.provider_options",
+        ),
+        "routing_key": _json_value(getattr(request, "routing_key", "")),
+    }
+
+
+def _generation_response_record(response: object) -> dict[str, Any]:
+    return {
+        "request_id": _required_string_attribute(response, "request_id"),
+        "group_id": _json_value(getattr(response, "group_id", "")),
+        "sample_id": _json_value(getattr(response, "sample_id", 0)),
+        "content": _json_value(response.content),
+        "reasoning_content": _json_value(getattr(response, "reasoning_content", None)),
+        "finish_reason": _json_value(getattr(response, "finish_reason", None)),
+        "tool_calls": [
+            _wire_generation_tool_call(call) for call in (getattr(response, "tool_calls", ()) or ())
+        ],
+        "usage": _json_mapping(getattr(response, "usage", {}), where="GenerationResponse.usage"),
+        "backend_metadata": _json_mapping(
+            getattr(response, "backend_metadata", {}),
+            where="GenerationResponse.backend_metadata",
+        ),
+        "prompt_token_ids": _json_value(getattr(response, "prompt_token_ids", None)),
+        "response_token_ids": _json_value(getattr(response, "response_token_ids", None)),
+        "response_logprobs": _json_value(getattr(response, "response_logprobs", None)),
+        "provenance": _generation_provenance_record(getattr(response, "provenance", None)),
+    }
+
+
+def _generation_provenance_record(provenance: object | None) -> dict[str, Any] | None:
+    if provenance is None:
+        return None
+    return {
+        "policy_model": _required_string_attribute(provenance, "policy_model"),
+        "tokenizer_id": _required_string_attribute(provenance, "tokenizer_id"),
+        "weights_version": _json_value(getattr(provenance, "weights_version", "")),
+        "tokenizer_fingerprint": _json_value(getattr(provenance, "tokenizer_fingerprint", "")),
+        "chat_template_fingerprint": _json_value(
+            getattr(provenance, "chat_template_fingerprint", "")
+        ),
+        "actor": _json_value(getattr(provenance, "actor", "")),
+    }
+
+
+def _environment_transition_record(transition: object) -> dict[str, Any]:
+    return {
+        "observation": _environment_observation_record(transition.observation),
+        "reward": _json_value(transition.reward),
+        "done": _json_value(transition.done),
+        "success": _json_value(getattr(transition, "success", None)),
+        "response_format_valid": _json_value(getattr(transition, "response_format_valid", True)),
+        "env_action_valid": _json_value(getattr(transition, "env_action_valid", True)),
+        "termination_reason": _json_value(transition.termination_reason),
+        "metadata": _json_mapping(transition.metadata, where="EnvironmentTransition.metadata"),
+    }
+
+
+def _environment_observation_record(observation: object) -> Any:
+    """Project #195's explicit observation record without reflecting objects."""
+
+    to_dict = getattr(observation, "to_dict", None)
+    if callable(to_dict):
+        projected = to_dict()
+        if not isinstance(projected, Mapping):
+            raise TypeError("Environment observation to_dict() must return a mapping")
+        return _json_mapping(projected, where="EnvironmentObservation.to_dict()")
+    return _json_value(observation)
+
+
+def _witness_record(witness: object | None) -> Any:
+    if witness is None or isinstance(witness, (str, int, float, bool, Mapping, list, tuple)):
+        return _json_value(witness)
+    reference = getattr(witness, "reference", witness)
+    reference_fields = {
+        name: _json_value(getattr(reference, name, None))
+        for name in (
+            "id",
+            "location",
+            "version",
+            "hash",
+            "type",
+            "created_by",
+            "contamination_flags",
+        )
+    }
+    if reference_fields["id"] is None:
+        raise TypeError(f"cannot persist witness of type {type(witness).__name__}")
+    return {
+        "request_sha256": _json_value(getattr(witness, "request_sha256", None)),
+        "checker_id": _json_value(getattr(witness, "checker_id", None)),
+        "checker_version": _json_value(getattr(witness, "checker_version", None)),
+        "reference": reference_fields,
+    }
+
+
+def _required_string_attribute(value: object, name: str) -> str:
+    result = getattr(value, name, None)
+    if not isinstance(result, str):
+        raise TypeError(f"{type(value).__name__}.{name} must be a string")
+    return result
+
+
+def _json_mapping(value: object, *, where: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{where} must be a mapping")
+    return {str(key): _json_value(item) for key, item in value.items()}
+
+
+def _encode_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+
+
+def _encode_jsonl(values: Sequence[object]) -> str:
     lines = [
         json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False) for value in values
     ]
-    encoded = "\n".join(lines) + ("\n" if lines else "")
-    path.write_text(encoded, encoding="utf-8")
+    return "\n".join(lines) + ("\n" if lines else "")
 
 
-def _jsonable(value: object) -> Any:
+def _json_value(value: object) -> Any:
+    """Normalize already-structured JSON values without object reflection."""
+
     if value is None or isinstance(value, (str, int, bool)):
         return value
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ValueError("cannot persist non-finite float")
         return value
-    if isinstance(value, enum.Enum):
-        return _jsonable(value.value)
     if isinstance(value, Path):
         return str(value)
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {
-            item.name: _jsonable(getattr(value, item.name)) for item in dataclasses.fields(value)
-        }
     if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
+        return {str(key): _json_value(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_jsonable(item) for item in value]
+        return [_json_value(item) for item in value]
     if isinstance(value, (set, frozenset)):
-        converted = [_jsonable(item) for item in value]
+        converted = [_json_value(item) for item in value]
         return sorted(converted, key=lambda item: json.dumps(item, sort_keys=True))
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        try:
-            dumped = model_dump(mode="json")
-        except TypeError:
-            dumped = model_dump()
-        return _jsonable(dumped)
-    item = getattr(value, "item", None)
-    if callable(item):
-        try:
-            return _jsonable(item())
-        except (TypeError, ValueError):
-            pass
-    attributes = getattr(value, "__dict__", None)
-    if isinstance(attributes, dict):
-        return {
-            str(key): _jsonable(item)
-            for key, item in attributes.items()
-            if not str(key).startswith("_")
-        }
-    raise TypeError(f"cannot persist value of type {type(value).__name__}")
+    raise TypeError(f"cannot encode non-JSON value of type {type(value).__name__}")
 
 
 def _shutdown_resources(resources: Sequence[object]) -> BaseException | None:

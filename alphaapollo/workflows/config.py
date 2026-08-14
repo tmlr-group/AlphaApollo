@@ -50,7 +50,6 @@ __all__ = [
     "StepConfig",
     "TransitionConfig",
     "WorkflowConfig",
-    "load_config",
     "load_run_config",
     "load_workflow_config",
     "parse_run_config",
@@ -62,6 +61,7 @@ CONFIG_VERSION = 1
 _STEP_KINDS = frozenset({"agent", "verifier"})
 _TRANSITION_CONDITIONS = frozenset({"always", "passed", "failed", "inconclusive", "not_passed"})
 _ENSEMBLE_STRATEGIES = frozenset({"first", "majority_vote"})
+_ENSEMBLE_SELECTION_KEYS = frozenset({"exact_text", "declared_answer"})
 _DATASET_FORMATS = frozenset({"json", "jsonl", "parquet"})
 _OUTPUT_FORMATS = frozenset({"json", "jsonl"})
 _MAX_LOOP_ITERATIONS = 100
@@ -105,7 +105,6 @@ class RoleConfig:
     tools: tuple[str, ...] = ()
     input_template: str | None = None
     output_format: str | None = None
-    verifier_type: str | None = None
 
     def __post_init__(self) -> None:
         _require_identifier(self.id, "role.id")
@@ -124,8 +123,6 @@ class RoleConfig:
             _validate_template(self.input_template, where=f"role {self.id!r}.input_template")
         if self.output_format is not None:
             _require_non_empty_string(self.output_format, f"role {self.id!r}.output_format")
-        if self.verifier_type is not None:
-            _require_identifier(self.verifier_type, f"role {self.id!r}.verifier_type")
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,8 +192,9 @@ class TransitionConfig:
 class EnsembleConfig:
     """Repeat the whole topology and select one ordered branch result."""
 
-    replicas: int = 1
+    replicas: int
     strategy: str = "majority_vote"
+    selection_key: str = "exact_text"
 
     def __post_init__(self) -> None:
         _require_int(
@@ -209,6 +207,11 @@ class EnsembleConfig:
             raise ConfigError(
                 f"ensemble.strategy must be one of {sorted(_ENSEMBLE_STRATEGIES)}, "
                 f"got {self.strategy!r}"
+            )
+        if self.selection_key not in _ENSEMBLE_SELECTION_KEYS:
+            raise ConfigError(
+                "ensemble.selection_key must be one of "
+                f"{sorted(_ENSEMBLE_SELECTION_KEYS)}, got {self.selection_key!r}"
             )
 
 
@@ -359,7 +362,7 @@ class ResourceConfig:
         _require_identifier(self.type, "resource.type")
         if not isinstance(self.options, Mapping):
             raise ConfigError("resource.options must be a mapping")
-        object.__setattr__(self, "options", _freeze_mapping(self.options, "resource.options"))
+        object.__setattr__(self, "options", _freeze_json_mapping(self.options, "resource.options"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -535,17 +538,6 @@ def load_run_config(path: str | Path) -> RunConfig:
     return parse_run_config(read_config_mapping(source), base_dir=source.parent)
 
 
-def load_config(path: str | Path) -> WorkflowConfig | RunConfig:
-    """Load either supported config kind based on its strict root keys."""
-
-    source = Path(path).resolve()
-    raw = read_config_mapping(source)
-    run_markers = {"dataset", "runtimes", "verifiers", "environment", "output"}
-    if run_markers.intersection(raw):
-        return parse_run_config(raw, base_dir=source.parent)
-    return parse_workflow_config(raw)
-
-
 def _parse_role(value: Any, index: int) -> RoleConfig:
     where = f"workflow.roles[{index}]"
     raw = _mapping(value, where)
@@ -557,7 +549,6 @@ def _parse_role(value: Any, index: int) -> RoleConfig:
         "tools",
         "input_template",
         "output_format",
-        "verifier_type",
     }
     _reject_unknown(raw, allowed, where)
     _require_keys(raw, {"id", "target", "system_prompt"}, where)
@@ -569,7 +560,6 @@ def _parse_role(value: Any, index: int) -> RoleConfig:
         tools=_raw_string_tuple(raw.get("tools", ()), f"{where}.tools"),
         input_template=_optional_string(raw.get("input_template"), f"{where}.input_template"),
         output_format=_optional_string(raw.get("output_format"), f"{where}.output_format"),
-        verifier_type=_optional_string(raw.get("verifier_type"), f"{where}.verifier_type"),
     )
 
 
@@ -622,11 +612,15 @@ def _parse_transition(value: Any, index: int) -> TransitionConfig:
 def _parse_ensemble(value: Any) -> EnsembleConfig:
     where = "workflow.ensemble"
     raw = _mapping(value, where)
-    _reject_unknown(raw, {"replicas", "strategy"}, where)
+    _reject_unknown(raw, {"replicas", "strategy", "selection_key"}, where)
     _require_keys(raw, {"replicas"}, where)
     return EnsembleConfig(
         replicas=_raw_int(raw["replicas"], f"{where}.replicas"),
         strategy=_raw_string(raw.get("strategy", "majority_vote"), f"{where}.strategy"),
+        selection_key=_raw_string(
+            raw.get("selection_key", "exact_text"),
+            f"{where}.selection_key",
+        ),
     )
 
 
@@ -884,13 +878,36 @@ def _resource_mapping(value: Any, where: str) -> Mapping[str, ResourceConfig]:
     return MappingProxyType(resources)
 
 
-def _freeze_mapping(value: Mapping[str, Any], where: str) -> Mapping[str, Any]:
+class _FrozenJsonDict(dict[str, Any]):
+    """A recursively frozen mapping that remains JSON/deepcopy compatible."""
+
+    @staticmethod
+    def _immutable(*_args: object, **_kwargs: object) -> None:
+        raise TypeError("frozen JSON mappings do not support mutation")
+
+    __delitem__ = _immutable
+    __ior__ = _immutable
+    __setitem__ = _immutable
+    clear = _immutable
+    pop = _immutable
+    popitem = _immutable
+    setdefault = _immutable
+    update = _immutable
+
+    def __copy__(self) -> _FrozenJsonDict:
+        return self
+
+    def __deepcopy__(self, _memo: dict[int, Any]) -> _FrozenJsonDict:
+        return self
+
+
+def _freeze_json_mapping(value: Mapping[str, Any], where: str) -> Mapping[str, Any]:
     frozen: dict[str, Any] = {}
     for key, item in value.items():
         if not isinstance(key, str):
             raise ConfigError(f"{where} keys must be strings")
         frozen[key] = _freeze_value(item, f"{where}.{key}")
-    return MappingProxyType(frozen)
+    return _FrozenJsonDict(frozen)
 
 
 def _freeze_value(value: Any, where: str) -> Any:
@@ -901,10 +918,25 @@ def _freeze_value(value: Any, where: str) -> Any:
             raise ConfigError(f"{where} must not contain NaN or infinity")
         return value
     if isinstance(value, Mapping):
-        return _freeze_mapping(value, where)
+        return _freeze_json_mapping(value, where)
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         return tuple(_freeze_value(item, f"{where}[]") for item in value)
     raise ConfigError(f"{where} must contain only JSON-compatible values")
+
+
+def _thaw_json(value: Any) -> Any:
+    """Return mutable plain JSON containers at a Config-to-runtime boundary.
+
+    Config records keep recursively immutable JSON values.  Consumers that hand
+    options to mutable third-party SDKs should explicitly thaw them instead of
+    relying on ``deepcopy`` implementation details.
+    """
+
+    if isinstance(value, Mapping):
+        return {key: _thaw_json(item) for key, item in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_thaw_json(item) for item in value]
+    return value
 
 
 def _resolve_path(value: Any, base_dir: Path, where: str) -> Path:
