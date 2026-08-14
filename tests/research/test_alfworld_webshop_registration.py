@@ -314,6 +314,30 @@ def test_webshop_client_implements_session_protocol():
     ]
 
 
+def test_webshop_client_retains_session_when_close_fails_for_retry():
+    delete_attempts = 0
+
+    def transport(method, path, payload):
+        nonlocal delete_attempts
+        if method == "POST":
+            return {"session_id": "session-1", "observation": "Search"}
+        delete_attempts += 1
+        if delete_attempts == 1:
+            raise RuntimeError("temporary delete failure")
+        return {}
+
+    client = WebShopClient("http://webshop.test/", transport=transport)
+    client.reset(goal_idx=None, seed=0, split="test")
+
+    with pytest.raises(RuntimeError, match="temporary delete failure"):
+        client.close()
+    assert client.session_id == "session-1"
+
+    client.close()
+    assert client.session_id is None
+    assert delete_attempts == 2
+
+
 def test_webshop_http_transport_accepts_empty_delete_response(monkeypatch):
     client_module = importlib.import_module("alphaapollo.common.environment.webshop.client")
 

@@ -109,11 +109,9 @@ class WebShopClient:
                 info[key] = response[key]
         return str(response["observation"]), info
 
-    def close(self):
+    def close(self) -> None:
         if self.session_id is None:
             return
         session = quote(self.session_id, safe="")
-        try:
-            self._transport("DELETE", f"/sessions/{session}", None)
-        finally:
-            self.session_id = None
+        self._transport("DELETE", f"/sessions/{session}", None)
+        self.session_id = None

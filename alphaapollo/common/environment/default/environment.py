@@ -661,6 +661,13 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
 
     def close(self) -> None:
         if self._session is None:
+            close = getattr(self._tool_bridge, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    logger.exception("tool bridge cleanup failed before environment init")
+                    return
             self._closed_without_session = True
             return
         session = self._session

@@ -483,6 +483,17 @@ def test_environment_close_releases_optional_tool_bridge_lifecycle() -> None:
     assert bridge.close_count == 1
 
 
+def test_environment_close_before_init_releases_tool_bridge() -> None:
+    bridge = _ClosableBridge()
+    env = DefaultEnvironment(tool_bridge=bridge)
+
+    env.close()
+    env.close()
+
+    assert env.state is EnvironmentState.CLOSED
+    assert bridge.close_count == 1
+
+
 def test_executor_tool_bridge_close_is_idempotent() -> None:
     class ClosableExecutor(_PythonExecutor):
         def __init__(self) -> None:
