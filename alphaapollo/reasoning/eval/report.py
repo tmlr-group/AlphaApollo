@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Aggregation report for VanillaWorkflow capability and feedback experiments.
+"""Aggregation report for canonical Reasoning Workflow evaluation experiments.
 
 Turns the flat ``RunRecord`` list from the batch runner into the report #154/#158
 require: pass@1 (sample accuracy), pass@k, per-problem correct counts, paired
@@ -32,8 +32,8 @@ is undefined on and reports how many via ``dropped_unscoreable_pairs``.
 Plan modes (#160) are reported additively: when runs carry a plan mode, a
 ``plan_mode`` block records which mode produced them, the code-owned branch count,
 and -- for consensus -- the per-run vote (winner, group answers with their vote
-counts and member branches, abstentions). A vanilla report is byte-for-byte the
-report it was before plan modes existed: no such key, no changed field.
+counts and member branches, abstentions). Token totals retain their numeric fields
+but carry evidence status so incomplete provider usage is visibly a lower bound.
 """
 
 from __future__ import annotations
@@ -43,7 +43,12 @@ from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
 
-from alphaapollo.reasoning.eval.batch import RunRecord
+from alphaapollo.reasoning.eval.batch import (
+    METRICS_EVIDENCE_COMPLETE,
+    METRICS_EVIDENCE_PARTIAL,
+    METRICS_EVIDENCE_UNAVAILABLE,
+    RunRecord,
+)
 
 __all__ = ["build_report", "format_report_markdown", "mcnemar_exact_p"]
 
@@ -266,6 +271,20 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
         r for r in records if (r.solver_python_tool_failures + r.verifier_python_tool_failures) > 0
     ]
     correct_after_failure = sum(1 for r in runs_with_failure if r.correct is True)
+    evidence_counts = {
+        status: sum(1 for record in records if record.metrics_evidence_status == status)
+        for status in (
+            METRICS_EVIDENCE_COMPLETE,
+            METRICS_EVIDENCE_PARTIAL,
+            METRICS_EVIDENCE_UNAVAILABLE,
+        )
+    }
+    if evidence_counts[METRICS_EVIDENCE_COMPLETE] == n:
+        aggregate_evidence_status = METRICS_EVIDENCE_COMPLETE
+    elif evidence_counts[METRICS_EVIDENCE_UNAVAILABLE] == n:
+        aggregate_evidence_status = METRICS_EVIDENCE_UNAVAILABLE
+    else:
+        aggregate_evidence_status = METRICS_EVIDENCE_PARTIAL
 
     return {
         "n_runs": n,
@@ -315,6 +334,12 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
         "tokens": {
             "prompt": sum(r.prompt_tokens for r in records),
             "completion": sum(r.completion_tokens for r in records),
+            # Existing integer totals remain additive and backward compatible.
+            # They are authoritative only when every contributing ledger is
+            # complete; otherwise they are explicitly labelled lower bounds.
+            "evidence_status": aggregate_evidence_status,
+            "evidence_counts": evidence_counts,
+            "counts_are_lower_bounds": (aggregate_evidence_status != METRICS_EVIDENCE_COMPLETE),
         },
         "wall_seconds": sum(r.wall_seconds for r in records),
         "per_problem": per_problem,
@@ -401,7 +426,7 @@ def mcnemar_exact_p(b: int, c: int) -> float:
 def format_report_markdown(report: dict[str, Any]) -> str:
     prov = report["provenance"]
     lines = [
-        "# VanillaWorkflow AIME paired report",
+        "# AlphaApollo Workflow AIME paired report",
         "",
         f"- model: `{prov['model']}`  | config: `{prov['config_digest']}`  "
         f"| code: `{prov.get('code_sha') or 'n/a'}`",
@@ -413,16 +438,34 @@ def format_report_markdown(report: dict[str, Any]) -> str:
         "## Per condition",
         "",
         "| condition | pass@1 | pass@32 | problems | correct | unscoreable | typed-fail (err) |"
-        " max-turns | revised | tokens (c) | wall (s) |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        " max-turns | revised | tokens (c) | token evidence | wall (s) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for name, summary in report["conditions"].items():
+        token_evidence = summary["tokens"]
+        evidence_counts = token_evidence.get(
+            "evidence_counts",
+            {
+                METRICS_EVIDENCE_COMPLETE: summary.get("n_runs", 0),
+                METRICS_EVIDENCE_PARTIAL: 0,
+                METRICS_EVIDENCE_UNAVAILABLE: 0,
+            },
+        )
+        evidence_label = token_evidence.get("evidence_status", METRICS_EVIDENCE_COMPLETE)
+        if token_evidence.get("counts_are_lower_bounds", False):
+            evidence_label += (
+                " (lower bound; "
+                f"complete={evidence_counts[METRICS_EVIDENCE_COMPLETE]}, "
+                f"partial={evidence_counts[METRICS_EVIDENCE_PARTIAL]}, "
+                f"unavailable={evidence_counts[METRICS_EVIDENCE_UNAVAILABLE]})"
+            )
         lines.append(
             f"| {name} | {summary['pass_at_1']:.3f} | {summary['pass_at_k']:.3f} | "
             f"{summary['n_problems']} | {summary['n_correct']} | {summary['n_unscoreable']} | "
             f"{summary['n_error_runs']} | {summary['n_max_turns_runs']} | "
             f"{summary['n_revised_runs']} | "
-            f"{summary['tokens']['completion']} | {summary['wall_seconds']:.1f} |"
+            f"{summary['tokens']['completion']} | {evidence_label} | "
+            f"{summary['wall_seconds']:.1f} |"
         )
 
     lines += [

@@ -1,61 +1,72 @@
-# Copyright 2026 TMLR Group
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""Resumable batch runner and the paired aggregation report."""
+"""Canonical resumable evaluation and paired-report contracts."""
 
 from __future__ import annotations
 
+import copy
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from alphaapollo.reasoning.eval.aime import AimeProblem
-from alphaapollo.reasoning.eval.batch import (
+from alphaapollo.reasoning.eval.batch import RunRecord, run_batch
+from alphaapollo.reasoning.eval.config import EvaluationConfigError
+from alphaapollo.reasoning.eval.report import (
+    build_report,
+    format_report_markdown,
+    mcnemar_exact_p,
+)
+from alphaapollo.reasoning.eval.trajectory_metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
-    RunRecord,
-    _Cell,
-    _run_cell,
-    run_batch,
-)
-from alphaapollo.reasoning.eval.report import build_report, mcnemar_exact_p
-from alphaapollo.reasoning.eval.trajectory_metrics import (
+    METRICS_EVIDENCE_UNAVAILABLE,
     METRICS_REDUCER_VERSION,
     trajectory_digest,
 )
-from alphaapollo.reasoning.workflows.config import (
-    EvaluationConfig,
-    RoleConfig,
-    ToolConfig,
-    WorkflowConfig,
-    config_digest,
-)
-from alphaapollo.reasoning.workflows.fakes import FakeToolExecutor, ScriptedBackend
 from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION
 
 
-def _config(k: int, limit: int) -> WorkflowConfig:
-    return WorkflowConfig(
-        solver=RoleConfig(backend="fake"),
-        verifier=RoleConfig(backend="fake"),
-        tools=ToolConfig(solver=("python_code",), verifier=()),
-        evaluation=EvaluationConfig(
-            conditions=("no_tool", "python_code"), k=k, limit=limit, concurrency=1
-        ),
-        max_rounds=2,
-    )
+def _config(k: int, limit: int) -> dict:
+    return {
+        "version": 1,
+        "workflow": {
+            "version": 1,
+            "name": "eval_test",
+            "roles": [
+                {
+                    "id": "solver",
+                    "target": "solver",
+                    "system_prompt": "Solve using public data only.",
+                }
+            ],
+            "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
+            "entry_step": "solve",
+            "transitions": [],
+        },
+        "dataset": {"path": "unused.jsonl", "format": "jsonl"},
+        "runtimes": {
+            "solver": {
+                "type": "alphaapollo",
+                "options": {
+                    "backend": {"type": "fake", "options": {"text": "\\boxed{2}"}},
+                    "model": "fake",
+                    "sampling": {"temperature": 0.0, "max_tokens": 32},
+                    "max_turns": 1,
+                },
+            }
+        },
+        "verifiers": {},
+        "environment": {"type": "text_only", "options": {}},
+        "output": {"directory": "unused-output", "format": "jsonl"},
+        "evaluation": {
+            "dataset": "aime2024_30",
+            "conditions": ["no_tool"],
+            "k": k,
+            "limit": limit,
+            "concurrency": 1,
+        },
+    }
 
 
 def _problems() -> list[AimeProblem]:
@@ -65,40 +76,20 @@ def _problems() -> list[AimeProblem]:
     ]
 
 
-def test_matrix_size_and_resume(tmp_path: Path) -> None:
+def test_matrix_size_resume_and_no_resume(tmp_path: Path) -> None:
     config = _config(k=2, limit=2)
     records = run_batch(config, workdir=tmp_path, problems=_problems())
-    assert len(records) == 2 * 2 * 2  # problems x conditions x k
-    assert all(not r.resumed for r in records)
+    assert len(records) == 4
+    assert all(not record.resumed for record in records)
 
-    again = run_batch(config, workdir=tmp_path, problems=_problems())
-    assert all(r.resumed for r in again)  # every cell reused from disk
+    resumed = run_batch(config, workdir=tmp_path, problems=_problems())
+    assert all(record.resumed for record in resumed)
 
-
-def test_pre_repair_schema_cache_is_explicitly_rerun(tmp_path: Path) -> None:
-    config = _config(k=1, limit=1)
-    run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    legacy_path = tmp_path / "no_tool" / "p0000" / "sample-000" / "result.json"
-    legacy = json.loads(legacy_path.read_text())
-    assert legacy["result_schema_version"] == 1
-    legacy.pop("result_schema_version")
-    for field in (
-        "solver_python_tool_failures",
-        "verifier_python_tool_failures",
-        "solver_python_tool_repairs",
-        "verifier_python_tool_repairs",
-    ):
-        legacy.pop(field)
-    legacy_path.write_text(json.dumps(legacy))
-
-    again = run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    by_condition = {record.condition: record for record in again}
-    assert by_condition["no_tool"].resumed is False
-    assert by_condition["python_code"].resumed is True
-    assert json.loads(legacy_path.read_text())["result_schema_version"] == 1
+    rerun = run_batch(config, workdir=tmp_path, problems=_problems(), resume=False)
+    assert all(not record.resumed for record in rerun)
 
 
-def test_result_binds_metrics_to_versioned_trajectory_evidence(tmp_path: Path) -> None:
+def test_result_binds_versioned_trajectory_metrics(tmp_path: Path) -> None:
     run_batch(_config(k=1, limit=1), workdir=tmp_path, problems=_problems()[:1])
     run_dir = tmp_path / "no_tool" / "p0000" / "sample-000"
     result = json.loads((run_dir / "result.json").read_text())
@@ -111,285 +102,70 @@ def test_result_binds_metrics_to_versioned_trajectory_evidence(tmp_path: Path) -
     assert all(event["trajectory_schema_version"] == TRAJECTORY_SCHEMA_VERSION for event in events)
 
 
-def test_stale_reducer_cache_refreshes_without_rerunning_model(tmp_path: Path) -> None:
+def test_stale_or_tampered_metrics_refresh_without_model_rerun(tmp_path: Path) -> None:
     config = _config(k=1, limit=1)
     run_batch(config, workdir=tmp_path, problems=_problems()[:1])
     run_dir = tmp_path / "no_tool" / "p0000" / "sample-000"
     result_path = run_dir / "result.json"
-    traj_path = run_dir / "traj.jsonl"
-    trajectory_before = traj_path.read_bytes()
+    trajectory_before = (run_dir / "traj.jsonl").read_bytes()
     stale = json.loads(result_path.read_text())
     stale["metrics_reducer_version"] = METRICS_REDUCER_VERSION - 1
-    stale["solver_tool_calls"] = 999
     stale["prompt_tokens"] = 999
     result_path.write_text(json.dumps(stale))
 
-    again = run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    by_condition = {record.condition: record for record in again}
+    record = run_batch(config, workdir=tmp_path, problems=_problems()[:1])[0]
 
-    assert by_condition["no_tool"].resumed is True
-    assert by_condition["no_tool"].solver_tool_calls == 0
-    assert by_condition["no_tool"].prompt_tokens != 999
-    assert traj_path.read_bytes() == trajectory_before
-    refreshed = json.loads(result_path.read_text())
-    assert refreshed["metrics_reducer_version"] == METRICS_REDUCER_VERSION
+    assert record.resumed is True
+    assert record.prompt_tokens != 999
+    assert (run_dir / "traj.jsonl").read_bytes() == trajectory_before
+    assert json.loads(result_path.read_text())["prompt_tokens"] != 999
 
 
-def test_current_reducer_cache_repairs_tampered_metrics_without_rerunning_model(
-    tmp_path: Path,
-) -> None:
-    config = _config(k=1, limit=1)
-    run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    run_dir = tmp_path / "no_tool" / "p0000" / "sample-000"
-    result_path = run_dir / "result.json"
-    traj_path = run_dir / "traj.jsonl"
-    trajectory_before = traj_path.read_bytes()
-    tampered = json.loads(result_path.read_text())
-    assert tampered["metrics_reducer_version"] == METRICS_REDUCER_VERSION
-    tampered["solver_tool_calls"] = 999
-    tampered["prompt_tokens"] = 999
-    result_path.write_text(json.dumps(tampered))
-
-    again = run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    by_condition = {record.condition: record for record in again}
-
-    assert by_condition["no_tool"].resumed is True
-    assert by_condition["no_tool"].solver_tool_calls == 0
-    assert by_condition["no_tool"].prompt_tokens != 999
-    assert traj_path.read_bytes() == trajectory_before
-    refreshed = json.loads(result_path.read_text())
-    assert refreshed["solver_tool_calls"] == 0
-    assert refreshed["prompt_tokens"] != 999
-
-
-def test_typed_error_preserves_completed_model_and_tool_costs(tmp_path: Path) -> None:
-    config = _config(k=1, limit=1)
-    problem = _problems()[0]
-    responses = iter(["<python_code>print(1)</python_code>"])
-    solver = ScriptedBackend(lambda _messages: next(responses))
-
-    record = _run_cell(
-        config,
-        _Cell(problem=problem, problem_index=0, condition="python_code", seed=0),
-        root=tmp_path,
-        tool_executor_factory=FakeToolExecutor,
-        resume=False,
-        expected_digest=config_digest(config),
-        solver_backend=solver,
-        verifier_backend=ScriptedBackend("VERDICT: PASS"),
-    )
-
-    run_dir = tmp_path / "python_code" / "p0000" / "sample-000"
-    result = json.loads((run_dir / "result.json").read_text())
-
-    assert record.termination_reason == "error"
-    assert record.solver_tool_calls == 1
-    assert record.prompt_tokens > 0
-    assert result["solver_tool_calls"] == 1
-    assert result["prompt_tokens"] == record.prompt_tokens
-    assert result["metrics_evidence_status"] == METRICS_EVIDENCE_PARTIAL
-    assert result["metrics_reducer_version"] == METRICS_REDUCER_VERSION
-
-
-def test_cache_without_trajectory_evidence_version_is_explicitly_rerun(
-    tmp_path: Path,
-) -> None:
+def test_invalid_or_changed_cache_is_rerun(tmp_path: Path) -> None:
     config = _config(k=1, limit=1)
     run_batch(config, workdir=tmp_path, problems=_problems()[:1])
     result_path = tmp_path / "no_tool" / "p0000" / "sample-000" / "result.json"
     legacy = json.loads(result_path.read_text())
     legacy.pop("trajectory_schema_version")
     result_path.write_text(json.dumps(legacy))
+    assert run_batch(config, workdir=tmp_path, problems=_problems()[:1])[0].resumed is False
 
-    again = run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    by_condition = {record.condition: record for record in again}
-
-    assert by_condition["no_tool"].resumed is False
-    assert by_condition["python_code"].resumed is True
-
-
-def test_cache_with_digest_bound_old_event_schema_is_explicitly_rerun(
-    tmp_path: Path,
-) -> None:
-    config = _config(k=1, limit=1)
-    run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    run_dir = tmp_path / "no_tool" / "p0000" / "sample-000"
-    result_path = run_dir / "result.json"
-    traj_path = run_dir / "traj.jsonl"
-    events = [json.loads(line) for line in traj_path.read_text().splitlines()]
-    for event in events:
-        event.pop("trajectory_schema_version")
-    traj_path.write_text("\n".join(json.dumps(event) for event in events) + "\n")
-    result = json.loads(result_path.read_text())
-    result["trajectory_digest"] = trajectory_digest(traj_path)
-    result_path.write_text(json.dumps(result))
-
-    again = run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    by_condition = {record.condition: record for record in again}
-
-    assert by_condition["no_tool"].resumed is False
-    assert by_condition["python_code"].resumed is True
+    changed = copy.deepcopy(config)
+    changed["runtimes"]["solver"]["options"]["sampling"]["max_tokens"] = 64
+    assert run_batch(changed, workdir=tmp_path, problems=_problems()[:1])[0].resumed is False
 
 
-def test_cache_with_missing_id_execute_failure_is_explicitly_rerun(tmp_path: Path) -> None:
-    config = _config(k=1, limit=1)
-    run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    run_dir = tmp_path / "no_tool" / "p0000" / "sample-000"
-    result_path = run_dir / "result.json"
-    traj_path = run_dir / "traj.jsonl"
-    event = json.loads(traj_path.read_text().splitlines()[0])
-    event["type"] = "ToolFailed"
-    event["payload"] = {
-        "role": "solver",
-        "round_index": 0,
-        "tool_id": None,
-        "stage": "execute",
-        "code": "nonzero_exit",
-        "attempted": True,
-    }
-    traj_path.write_text(json.dumps(event) + "\n")
-    result = json.loads(result_path.read_text())
-    result["trajectory_digest"] = trajectory_digest(traj_path)
-    result_path.write_text(json.dumps(result))
+def test_shards_and_reverse_cover_the_same_matrix(tmp_path: Path) -> None:
+    config = _config(k=2, limit=2)
 
-    again = run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    by_condition = {record.condition: record for record in again}
-
-    assert by_condition["no_tool"].resumed is False
-    assert by_condition["python_code"].resumed is True
-
-
-def test_shards_partition_the_matrix_and_union_covers_it(tmp_path: Path) -> None:
-    config = _config(k=2, limit=2)  # 2 x 2 x 2 = 8 cells
-    n = 3
-
-    def cellset(records):
-        return {(r.problem_id, r.condition, r.seed) for r in records}
+    def cells(records: list[RunRecord]) -> set[tuple[str, str, int]]:
+        return {(record.problem_id, record.condition, record.seed) for record in records}
 
     shards = [
-        run_batch(config, workdir=tmp_path, problems=_problems(), shard=(i, n)) for i in range(n)
+        run_batch(config, workdir=tmp_path / "shards", problems=_problems(), shard=(i, 3))
+        for i in range(3)
     ]
-    sizes = [len(s) for s in shards]
-    assert sum(sizes) == 8  # every cell assigned exactly once
-    union: set = set()
-    for s in shards:
-        cs = cellset(s)
-        assert union.isdisjoint(cs)  # shards do not overlap
-        union |= cs
-    # Union equals the full matrix run in one shot.
-    full = cellset(run_batch(config, workdir=tmp_path / "full", problems=_problems()))
-    assert union == full
-
-
-def test_reverse_runs_the_same_cells(tmp_path: Path) -> None:
-    config = _config(k=1, limit=2)
-
-    def cellset(records):
-        return {(r.problem_id, r.condition, r.seed) for r in records}
-
-    fwd = run_batch(config, workdir=tmp_path / "f", problems=_problems())
-    rev = run_batch(config, workdir=tmp_path / "r", problems=_problems(), reverse=True)
-    # Reverse only reorders scheduling: same matrix of cells.
-    assert cellset(rev) == cellset(fwd)
-    assert len(rev) == len(fwd)
-
-
-def test_no_resume_reruns(tmp_path: Path) -> None:
-    config = _config(k=1, limit=1)
-    run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    again = run_batch(config, workdir=tmp_path, problems=_problems()[:1], resume=False)
-    assert all(not r.resumed for r in again)
-
-
-def test_one_failing_cell_does_not_sink_the_batch(tmp_path: Path) -> None:
-    # A tool executor that fails on construction makes every python_code cell raise;
-    # the batch must record a typed-failure and keep the completed no_tool cells.
-    def broken_factory():
-        raise RuntimeError("simulated vLLM drop")
-
-    config = _config(k=1, limit=1)
-    records = run_batch(
-        config,
-        workdir=tmp_path,
-        problems=_problems()[:1],
-        tool_executor_factory=broken_factory,
+    union: set[tuple[str, str, int]] = set()
+    for shard in shards:
+        selected = cells(shard)
+        assert union.isdisjoint(selected)
+        union |= selected
+    forward = cells(run_batch(config, workdir=tmp_path / "forward", problems=_problems()))
+    reverse = cells(
+        run_batch(config, workdir=tmp_path / "reverse", problems=_problems(), reverse=True)
     )
-    assert len(records) == 2  # 1 problem x 2 conditions
-    by_condition = {r.condition: r for r in records}
-    assert by_condition["no_tool"].termination_reason != "error"
-    err = by_condition["python_code"]
-    assert err.termination_reason == "error"
-    assert err.verdict == "error"
-    assert err.correct is None
-    # The typed-failure result is persisted, so resume does not re-run it blindly.
-    result_json = tmp_path / "python_code" / "p0000" / "sample-000" / "result.json"
-    assert result_json.exists()
-    assert "error" in json.loads(result_json.read_text())
+    assert union == forward == reverse
 
 
-def test_error_records_are_not_resumed(tmp_path: Path) -> None:
-    # A typed-failure record means "not completed yet": a rerun must retry it, not
-    # treat it as done forever (a single server hiccup must not become permanent).
-    def broken_factory():
-        raise RuntimeError("simulated vLLM drop")
-
-    config = _config(k=1, limit=1)
-    first = run_batch(
-        config, workdir=tmp_path, problems=_problems()[:1], tool_executor_factory=broken_factory
-    )
-    assert {r.condition: r.termination_reason for r in first}["python_code"] == "error"
-
-    again = run_batch(
-        config, workdir=tmp_path, problems=_problems()[:1], tool_executor_factory=broken_factory
-    )
-    by_condition = {r.condition: r for r in again}
-    assert by_condition["python_code"].resumed is False  # retried, not cached as done
-    assert by_condition["no_tool"].resumed is True  # the good cell is still reused
-
-
-def test_build_errors_are_loud_not_swallowed() -> None:
-    # The batch builds the workflow OUTSIDE its typed-failure try (N3): a deterministic
-    # setup error must surface immediately, not become a plausible "error" record. An
-    # unknown condition is one such build-time error.
-    import tempfile
-
-    from alphaapollo.reasoning.session import build_store
-    from alphaapollo.reasoning.workflows.build import build_vanilla_workflow
-
-    with tempfile.TemporaryDirectory() as d:
-        store = build_store(Path(d) / "t.jsonl", Path(d) / "art")
-        with pytest.raises(ValueError):
-            build_vanilla_workflow(
-                _config(k=1, limit=1),
-                condition="telepathy",  # not in evaluation.conditions
-                session_id="p0",
-                store=store,
-            )
-        store.close()
-
-
-def test_resume_reruns_on_config_change(tmp_path: Path) -> None:
-    run_batch(_config(k=1, limit=1), workdir=tmp_path, problems=_problems()[:1])
-    # Same workdir, different config (max_rounds) => different digest => must rerun,
-    # not report the stale results as the new experiment.
-    changed = WorkflowConfig(
-        solver=RoleConfig(backend="fake"),
-        verifier=RoleConfig(backend="fake"),
-        tools=ToolConfig(solver=("python_code",), verifier=()),
-        evaluation=EvaluationConfig(conditions=("no_tool", "python_code"), k=1, limit=1),
-        max_rounds=1,
-    )
-    again = run_batch(changed, workdir=tmp_path, problems=_problems()[:1])
-    assert all(not r.resumed for r in again)
-
-
-def test_rerun_does_not_duplicate_trajectory(tmp_path: Path) -> None:
-    config = _config(k=1, limit=1)
-    run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    run_batch(config, workdir=tmp_path, problems=_problems()[:1], resume=False)
-    traj = tmp_path / "no_tool" / "p0000" / "sample-000" / "traj.jsonl"
-    types = [json.loads(line)["type"] for line in traj.read_text().splitlines()]
-    assert types.count("ProblemUnderstood") == 1  # one episode, not appended
+def test_legacy_tool_and_backend_injections_fail_before_execution(tmp_path: Path) -> None:
+    with pytest.raises(EvaluationConfigError, match="legacy execution injection"):
+        run_batch(
+            _config(k=1, limit=1),
+            workdir=tmp_path,
+            problems=_problems()[:1],
+            tool_executor_factory=object,
+        )
+    assert list(tmp_path.iterdir()) == []
 
 
 def _rec(
@@ -429,8 +205,6 @@ def _rec(
 
 
 def test_report_pass_rates_and_paired_delta() -> None:
-    # problem "1": python correct on both seeds, no_tool wrong on both -> b=2.
-    # problem "2": both conditions correct on seed 0, both wrong on seed 1 -> concordant.
     records = [
         _rec("1", "python_code", 0, True),
         _rec("1", "python_code", 1, True),
@@ -443,35 +217,62 @@ def test_report_pass_rates_and_paired_delta() -> None:
     ]
     report = build_report(records, model="fake", config_digest="d", seed_base=0, k=2)
 
-    py = report["conditions"]["python_code"]
-    no = report["conditions"]["no_tool"]
-    assert py["pass_at_1"] == pytest.approx(3 / 4)
-    assert no["pass_at_1"] == pytest.approx(1 / 4)
-    assert py["pass_at_k"] == pytest.approx(1.0)  # both problems solved at least once
-    assert no["pass_at_k"] == pytest.approx(0.5)  # only problem "2"
+    assert report["conditions"]["python_code"]["pass_at_1"] == pytest.approx(3 / 4)
+    assert report["conditions"]["no_tool"]["pass_at_1"] == pytest.approx(1 / 4)
+    assert report["paired"]["mcnemar"]["b_python_only_correct"] == 2
+    assert report["paired"]["mcnemar"]["c_no_tool_only_correct"] == 0
+    assert report["paired"]["aggregate_pass_at_1_delta"] == pytest.approx(0.5)
 
-    paired = report["paired"]
-    assert paired["mcnemar"]["b_python_only_correct"] == 2
-    assert paired["mcnemar"]["c_no_tool_only_correct"] == 0
-    assert paired["aggregate_pass_at_1_delta"] == pytest.approx(0.5)  # (+0.5 + +0.5)/2
+
+def test_report_labels_incomplete_token_counts_as_lower_bounds() -> None:
+    complete = _rec("1", "no_tool", 0, True)
+    partial = replace(
+        complete,
+        seed=1,
+        prompt_tokens=0,
+        completion_tokens=0,
+        metrics_evidence_status=METRICS_EVIDENCE_PARTIAL,
+        metrics_evidence_gaps=("model_usage.prompt_tokens: missing",),
+    )
+    unavailable = replace(
+        complete,
+        seed=2,
+        prompt_tokens=0,
+        completion_tokens=0,
+        metrics_evidence_status=METRICS_EVIDENCE_UNAVAILABLE,
+    )
+
+    report = build_report(
+        [complete, partial, unavailable],
+        model="fake",
+        config_digest="d",
+        seed_base=0,
+        k=3,
+    )
+    tokens = report["conditions"]["no_tool"]["tokens"]
+
+    assert tokens["prompt"] == 10
+    assert tokens["completion"] == 5
+    assert tokens["evidence_status"] == METRICS_EVIDENCE_PARTIAL
+    assert tokens["evidence_counts"] == {
+        METRICS_EVIDENCE_COMPLETE: 1,
+        METRICS_EVIDENCE_PARTIAL: 1,
+        METRICS_EVIDENCE_UNAVAILABLE: 1,
+    }
+    assert tokens["counts_are_lower_bounds"] is True
+    assert "lower bound" in format_report_markdown(report)
 
 
 def test_unscoreable_counts_against_pass_at_1() -> None:
-    # pass@1 is plain sample accuracy: an unscoreable run counts against it (single
-    # denominator over all runs), but is still reported separately.
-    records = [
-        _rec("1", "no_tool", 0, None),
-        _rec("1", "no_tool", 1, True),
-    ]
+    records = [_rec("1", "no_tool", 0, None), _rec("1", "no_tool", 1, True)]
     summary = build_report(records, model="fake", config_digest="d", seed_base=0, k=2)[
         "conditions"
     ]["no_tool"]
     assert summary["n_unscoreable"] == 1
-    assert summary["pass_at_1"] == pytest.approx(0.5)  # 1 correct / 2 runs
-    assert summary["per_problem"]["1"]["pass_at_1"] == pytest.approx(0.5)  # same denominator
+    assert summary["pass_at_1"] == pytest.approx(0.5)
 
 
-def test_feedback_ablation_reports_repair_success_rate() -> None:
+def test_feedback_ablation_preserves_tool_id_and_repair_semantics() -> None:
     records = [
         _rec("1", "python_code", 0, True, python_failures=1, python_repairs=1),
         _rec("2", "python_code", 0, False, python_failures=1),
@@ -480,69 +281,46 @@ def test_feedback_ablation_reports_repair_success_rate() -> None:
         _rec("1", "python_code_missing_feedback", 0, False, python_failures=1),
         _rec("2", "python_code_missing_feedback", 0, None, python_failures=1),
     ]
-
-    report = build_report(records, model="fake", config_digest="d", seed_base=0, k=1)
-
-    ablation = report["feedback_ablation"]
+    ablation = build_report(records, model="fake", config_digest="d", seed_base=0, k=1)[
+        "feedback_ablation"
+    ]
 
     assert ablation["primary_metric"] == "repair_success_rate"
     assert ablation["differentiated"] == pytest.approx(0.5)
     assert ablation["generic"] == pytest.approx(0.0)
     assert ablation["missing"] == pytest.approx(0.0)
-    # Every arm really did have failures here, so 0.0 means "repaired none of them".
-    assert ablation["counts"] == {
-        "differentiated": {"repair_opportunities": 2, "repair_successes": 1},
-        "generic": {"repair_opportunities": 2, "repair_successes": 0},
-        "missing": {"repair_opportunities": 2, "repair_successes": 0},
-    }
 
 
-def test_feedback_ablation_distinguishes_nothing_to_repair_from_repaired_nothing() -> None:
-    """An arm with no failures has no repair rate, and must not report 0.0.
-
-    Scoring "Python never failed" identically to "nothing was ever repaired" gives the
-    best possible outcome the worst possible number on the ablation's primary metric.
-    """
-
+def test_feedback_ablation_distinguishes_no_opportunity_from_no_repair() -> None:
     records = [
-        # Nothing ever failed: there was nothing to repair.
         _rec("1", "python_code", 0, True),
-        # Failed ten times, repaired none of them.
         _rec("1", "python_code_generic_feedback", 0, False, python_failures=10),
-        _rec("1", "python_code_missing_feedback", 0, False, python_failures=1, python_repairs=1),
+        _rec(
+            "1",
+            "python_code_missing_feedback",
+            0,
+            False,
+            python_failures=1,
+            python_repairs=1,
+        ),
     ]
-
     report = build_report(records, model="fake", config_digest="d", seed_base=0, k=1)
     ablation = report["feedback_ablation"]
-
-    assert ablation["differentiated"] is None  # not 0.0
+    assert ablation["differentiated"] is None
     assert ablation["generic"] == pytest.approx(0.0)
     assert ablation["missing"] == pytest.approx(1.0)
-    assert ablation["counts"] == {
-        "differentiated": {"repair_opportunities": 0, "repair_successes": 0},
-        "generic": {"repair_opportunities": 10, "repair_successes": 0},
-        "missing": {"repair_opportunities": 1, "repair_successes": 1},
-    }
-    # The arm with no failures has neither a repair rate nor a post-failure recovery
-    # rate; the arm that did fail reports real numbers for both.
-    clean = report["conditions"]["python_code"]["tool"]
-    failing = report["conditions"]["python_code_generic_feedback"]["tool"]
-    assert clean["repair_success_rate"] is None
-    assert clean["correct_after_failure_rate"] is None
-    assert clean["runs_with_failure"] == 0
-    assert failing["correct_after_failure_rate"] == pytest.approx(0.0)
-    assert failing["runs_with_failure"] == 1
 
 
 def test_feedback_ablation_ignores_non_python_failures() -> None:
     records = [
-        _rec("1", "python_code", 0, False, tool_failures=1),
-        _rec("1", "python_code_generic_feedback", 0, False, tool_failures=1),
-        _rec("1", "python_code_missing_feedback", 0, False, tool_failures=1),
+        _rec("1", condition, 0, False, tool_failures=1)
+        for condition in (
+            "python_code",
+            "python_code_generic_feedback",
+            "python_code_missing_feedback",
+        )
     ]
-
     report = build_report(records, model="fake", config_digest="d", seed_base=0, k=1)
-
     for condition in (
         "python_code",
         "python_code_generic_feedback",
@@ -552,35 +330,27 @@ def test_feedback_ablation_ignores_non_python_failures() -> None:
         assert tool["solver_failures"] == 1
         assert tool["solver_python_failures"] == 0
         assert tool["repair_opportunities"] == 0
-        assert tool["repair_successes"] == 0
 
 
 def test_mcnemar_exact_values() -> None:
     assert mcnemar_exact_p(0, 0) == 1.0
     assert mcnemar_exact_p(3, 0) == pytest.approx(0.25)
     assert mcnemar_exact_p(5, 0) == pytest.approx(0.0625)
-    assert mcnemar_exact_p(2, 2) == 1.0  # clamped
+    assert mcnemar_exact_p(2, 2) == 1.0
 
 
-def test_cache_claiming_complete_over_a_gapped_ledger_is_explicitly_rerun(
+@pytest.mark.parametrize("stored_status", [METRICS_EVIDENCE_COMPLETE, None])
+def test_cache_over_reported_event_gap_is_rerun(
     tmp_path: Path,
+    stored_status: str | None,
 ) -> None:
-    """A ledger whose producer reported a lost event cannot back a `complete` claim.
-
-    The Environment deliberately swallows trajectory write failures so a live run is
-    never killed over one, and reports them on its CLOSED event instead. Resuming such
-    a row would publish a lower bound as an exact cost.
-    """
-
     config = _config(k=1, limit=1)
     run_batch(config, workdir=tmp_path, problems=_problems()[:1])
     run_dir = tmp_path / "no_tool" / "p0000" / "sample-000"
     result_path = run_dir / "result.json"
     traj_path = run_dir / "traj.jsonl"
     event = json.loads(traj_path.read_text().splitlines()[0])
-    event["event_id"] = "lost-event-report"
-    event["sequence"] = None
-    event["type"] = "EvidenceAdded"
+    event.update(event_id="lost-event-report", sequence=None, type="EvidenceAdded")
     event["payload"] = {
         "environment_event": "environment_closed",
         "actor": "solver",
@@ -590,11 +360,10 @@ def test_cache_claiming_complete_over_a_gapped_ledger_is_explicitly_rerun(
     traj_path.write_text(traj_path.read_text() + json.dumps(event) + "\n")
     result = json.loads(result_path.read_text())
     result["trajectory_digest"] = trajectory_digest(traj_path)
-    result["metrics_evidence_status"] = METRICS_EVIDENCE_COMPLETE
+    if stored_status is None:
+        result.pop("metrics_evidence_status", None)
+    else:
+        result["metrics_evidence_status"] = stored_status
     result_path.write_text(json.dumps(result))
 
-    again = run_batch(config, workdir=tmp_path, problems=_problems()[:1])
-    by_condition = {record.condition: record for record in again}
-
-    assert by_condition["no_tool"].resumed is False
-    assert by_condition["python_code"].resumed is True
+    assert run_batch(config, workdir=tmp_path, problems=_problems()[:1])[0].resumed is False

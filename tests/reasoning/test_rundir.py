@@ -1,10 +1,10 @@
-"""Phase-0 run_dir layout: harness / dump_run / generation all address one layout."""
+"""Evaluation and generation capture address one canonical run-directory layout."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from alphaapollo.reasoning import RunDirLayout
+from alphaapollo.reasoning.eval.run_dir import RunDirLayout
 
 
 def test_layout_paths_are_stable(tmp_path: Path) -> None:

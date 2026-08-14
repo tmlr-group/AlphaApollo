@@ -31,8 +31,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.tools.specs import INTERNAL_PYTHON_TOOL_ID
 from alphaapollo.schema import TRAJECTORY_SCHEMA_VERSION, TrajectoryEventType
+
+# This reducer reads the serialized, versioned tool id. Importing the Common
+# execution aggregate would allocate platform-specific sandbox dependencies at
+# evaluation import time; the on-disk value is deliberately the stable string.
+INTERNAL_PYTHON_TOOL_ID = "python"
 
 __all__ = [
     "METRICS_EVIDENCE_COMPLETE",
@@ -60,7 +64,6 @@ METRICS_EVIDENCE_PARTIAL = "partial"
 METRICS_EVIDENCE_UNAVAILABLE = "unavailable"
 _REJECTED_TOOL_ID = "__rejected_tool_call__"
 _REJECTED_CANONICALIZATION_STATUS = "rejected_before_resolution"
-_ENVIRONMENT_CLOSED = "environment_closed"
 
 
 class TrajectoryEvidenceError(ValueError):
@@ -165,8 +168,11 @@ def reduce_trajectory_evidence(path: Path) -> tuple[TrajectoryMetrics, tuple[str
         if not isinstance(payload, dict):
             raise TrajectoryEvidenceError(f"event {event['event_id']} has a non-object payload")
 
-        if payload.get("environment_event") == _ENVIRONMENT_CLOSED:
-            gaps.extend(_evidence_errors(payload, event["event_id"]))
+        # Producers may discover an evidence gap at any event boundary.  In
+        # particular, a completed model interaction with omitted/invalid provider
+        # usage is still a valid lower-bound event, but it cannot support a
+        # ``complete`` token-cost claim.
+        gaps.extend(_evidence_errors(payload, event["event_id"]))
 
         if (
             event_type == TrajectoryEventType.EVIDENCE_ADDED.value
