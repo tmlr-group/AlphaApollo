@@ -1,0 +1,25 @@
+version: 1
+name: tool_reasoning
+
+roles:
+  - id: solver
+    target: solver
+    tools: [bash]
+    system_prompt: >-
+      Solve the public math problem carefully. You have a bash tool running in
+      an isolated workspace. Your first response must be exactly one bash tool
+      call that checks a useful computation; do not solve the problem or provide
+      prose before that call. After receiving the tool output, finish the
+      solution and state the final answer clearly without another tool call.
+
+steps:
+  - id: solve
+    kind: agent
+    role: solver
+    output: true
+    input_template: |-
+      Public problem:
+      {problem}
+
+entry_step: solve
+transitions: []

@@ -161,7 +161,7 @@ def test_main_returns_two_for_prepared_dataset_errors_before_resource_creation(
     ("sampling_change", "message"),
     (
         ({"temperature": -0.1}, "temperature must be finite and non-negative"),
-        ({"tool_choice": "auto"}, "requires the #186 tool-schema registry"),
+        ({"tool_choice": "auto"}, "tool_choice requires role tools"),
     ),
 )
 def test_sampling_config_errors_before_backend_creation(
@@ -193,7 +193,7 @@ def test_sampling_config_errors_before_backend_creation(
 
 
 @pytest.mark.parametrize("step_kind", ["agent", "verifier"])
-def test_role_tools_fail_before_resource_creation(
+def test_internal_python_cannot_be_declared_as_a_native_role_tool(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     step_kind: str,
@@ -222,13 +222,51 @@ def test_role_tools_fail_before_resource_creation(
     monkeypatch.setattr(workflow_main, "_environment_factory", must_not_create)
     monkeypatch.setattr(workflow_main, "_build_backend", must_not_create)
 
-    with pytest.raises(ConfigError, match=r"role 'solver'\.tools requires the #186"):
+    with pytest.raises(ConfigError, match="tool 'python' is not a native model tool"):
         workflow_main.run_workflow(
             config,
             inputs=(WorkflowInput("one", "public problem", {"source": "safe"}),),
         )
 
     assert created is False
+
+
+def test_native_role_tool_resolves_to_runtime_schema(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["workflow"]["roles"][0]["tools"] = ["bash"]  # type: ignore[index]
+    raw["runtimes"]["solver"]["options"]["sampling"]["tool_choice"] = "auto"  # type: ignore[index]
+    raw["environment"] = {"type": "default", "options": {"max_tool_calls": 2}}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    verifier_specs = workflow_main._validate_composition_config(config)
+    schemas = workflow_main._runtime_tool_schemas(config, verifier_specs, "solver")
+
+    assert [schema["function"]["name"] for schema in schemas] == ["bash"]
+
+
+def test_native_role_tool_requires_tool_capable_environment(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["workflow"]["roles"][0]["tools"] = ["bash"]  # type: ignore[index]
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    with pytest.raises(ConfigError, match="environment.type='default'"):
+        workflow_main._validate_composition_config(config)
+
+
+def test_default_environment_enables_explicit_python_code_compatibility() -> None:
+    from alphaapollo.reasoning.runtime import AgentTask
+
+    environment = workflow_main._environment_factory(
+        ResourceConfig(
+            type="default",
+            options={"enable_python_code": True, "max_tool_calls": 2},
+        )
+    )(AgentTask("one", "use Python", "1 + 1"))
+
+    bridge = environment._environment._tool_bridge
+    assert bridge._allowed_tool_ids == frozenset({"python"})
+    assert bridge._max_tool_calls == 2
+    environment.close()
 
 
 @pytest.mark.parametrize(

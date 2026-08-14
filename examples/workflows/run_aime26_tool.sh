@@ -3,8 +3,8 @@ set -euo pipefail
 
 python -m alphaapollo.data_preprocess \
   --out runs/prepared_data \
-  build aime2024_30
+  build aime2026_30
 
 python -m alphaapollo.workflows.main \
-  --config examples/workflows/configs/aime24_vanilla.yaml \
+  --config examples/workflows/configs/aime26_tool.yaml \
   "$@"

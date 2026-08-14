@@ -34,22 +34,19 @@ keeps a pre-#189 request/backend adapter behind feature discovery. A committed
 stacked-contract test exercises PR #189's concrete records and backend base; on
 the combined tree the canonical path is selected and the adapter is not used.
 
-PR #195 is the pending implementation of the #186 Common contracts. Until it
-lands, Environment projection and transition records remain narrow, replaceable
-seams on this branch. Per-slot batching and the active-mask scheduler remain
-Reasoning-owned; Runtime does not decode tool calls, and the injected Environment
-projection owns conversion of Generation responses to actions and continuation
-messages. The canonical transition and sandbox shapes from #195 are covered by
-stack-oriented adapters without eagerly importing Common execution dependencies.
+PR #195 supplies the #186 Common registry, gateway, Environment projection, and
+isolated execution contracts. Per-slot batching and the active-mask scheduler
+remain Reasoning-owned; Runtime passes provider tool calls through unchanged,
+and the injected Environment owns normalization, execution, and continuation
+messages.
 
-The application composition root does not resolve named Workflow tools until
-#186 supplies the Common tool registry, gateway, and projection contracts. It
-therefore rejects non-empty `role.tools` and `sampling.tool_choice` before
-allocating a backend instead of silently running a tool-configured recipe
-without schemas. Programmatic Runtime callers may inject concrete schemas and
-an Environment-owned projector directly; each `AgentTask.tools` grant is then
-enforced as a schema subset, and an unknown grant fails before Environment or
-backend work.
+The application composition root resolves `role.tools` through Common's
+canonical `ToolCatalog`, supplies the corresponding OpenAI-compatible schemas to
+the Runtime, and grants each Environment only the current task's tools. Unknown
+or internal-only native tools fail before backend allocation. The compatibility
+`<python_code>` ingress is separately opt-in through
+`environment.options.enable_python_code`; it is never advertised as a native
+provider tool.
 
 ## Workflow and verification contracts
 
@@ -104,43 +101,45 @@ The remaining sibling-owned seams are explicit:
 
 - rebase onto #189 and remove the pre-#189 private request records and backend
   adapter after that PR lands;
-- replace local Environment projection/transition records, bare trajectory ids,
-  and the missing partial-run recorder when PR #195's canonical contracts land;
-- enable configuration-driven real tools only after PR #195 supplies the registry
-  and gateway. Failed evaluation cells currently mark metric evidence
-  `unavailable` and rerun instead of claiming a false complete zero-cost trace.
-  Provider-omitted or invalid usage is likewise reported as `partial`; an explicit
-  provider-reported zero remains a complete zero.
+- replace bare trajectory ids and add a partial-run recorder when the durable
+  Workflow persistence contract is extended. Failed evaluation cells currently
+  mark metric evidence `unavailable` and rerun instead of claiming a false
+  complete zero-cost trace. Provider-omitted or invalid usage is likewise
+  reported as `partial`; an explicit provider-reported zero remains a complete
+  zero.
 
 Runtime, Verification, and Workflow records live only in their semantic
 packages. Persistent Common records are likewise owned by component-level
 `schemas.py` modules under artifacts, execution/tools, and trajectory; Learning
 adapter records live with that adapter. There is no centralized schema package.
 
-## Running the offline example
+## Running the AIME 2026 examples
 
 From the repository root:
 
 ```bash
-bash examples/workflows/run_aime24_vanilla.sh
+bash examples/workflows/run_aime26_vanilla.sh
 ```
 
 This delegates directly to:
 
 ```bash
 python -m alphaapollo.workflows.main \
-  --config examples/workflows/configs/aime24_vanilla.yaml
+  --config examples/workflows/configs/aime26_vanilla.yaml
 ```
 
-The example intentionally uses the fake backend and a text-only Environment, so
-it requires neither a GPU nor an external service. Its run config points to a
-PR-#191-compatible `public.jsonl` shape; ground truth, grading, and lineage fields
-are absent rather than filtered at prompt time. Results are written to
-`runs/aime24_vanilla/workflow_results.jsonl` as versioned summaries and trajectory
+The vanilla example is the no-tool baseline. Its run config points to a
+PR-#191-compatible prepared `public.jsonl`; ground truth, grading, and lineage
+fields are absent rather than filtered at prompt time. Results are written to
+`runs/aime26_vanilla/workflow_results.jsonl` as versioned summaries and trajectory
 references. Complete Generation/Environment turns have a single persistence owner
-in `runs/aime24_vanilla/trajectories.jsonl`.
+in `runs/aime26_vanilla/trajectories.jsonl`.
 
 For a real OpenAI-compatible endpoint, select `openai_compatible` in each
 runtime's backend options and provide `base_url` plus the resolved model. Dataset
 preprocessing and evaluation scoring remain separate commands owned by their
 respective workstreams.
+
+The native `bash` and compatibility `<python_code>` examples are available as
+`run_aime26_tool.sh` and `run_aime26_cli.sh`. They use the same prepared AIME
+boundary and Workflow persistence path as the vanilla example.

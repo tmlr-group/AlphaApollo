@@ -1,0 +1,50 @@
+version: 1
+
+# Native function-tool example. The served endpoint must support OpenAI-compatible
+# tool calls and be launched with the matching model tool parser.
+workflow: ../../../alphaapollo/workflows/presets/tool_reasoning.yaml
+
+dataset:
+  path: ../../../runs/prepared_data/aime2026_30/v1/public.jsonl
+  format: jsonl
+  split: test
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [constraints, domain, prompt]
+
+runtimes:
+  solver:
+    type: alphaapollo
+    options:
+      backend:
+        type: openai_compatible
+        options:
+          base_url: http://127.0.0.1:8000/v1
+          api_key: EMPTY
+          timeout: 300
+      model: served-model
+      sampling:
+        temperature: 0.0
+        max_tokens: 4096
+        tool_choice: auto
+      max_turns: 4
+
+verifiers: {}
+
+environment:
+  type: default
+  options:
+    max_steps: 4
+    max_tool_calls: 2
+    tool_timeout_s: 30
+    execution_mode: isolated
+
+output:
+  directory: ../../../runs/aime26_tool
+  format: jsonl
+
+evaluation:
+  dataset_root: ../../../runs/prepared_data
+  source_id: aime2026_30
+  version: v1
+  report_name: evaluation.json
