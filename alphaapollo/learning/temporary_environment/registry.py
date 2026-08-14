@@ -13,7 +13,7 @@ from functools import partial
 
 from omegaconf import OmegaConf
 
-from alphaapollo.common.environment.config_utils import (
+from alphaapollo.common.environment.registry import (
     finite_float,
     integer,
     string_choice,

@@ -6,6 +6,10 @@ from typing import Any
 
 import pytest
 
+from alphaapollo.common.environment.default.projection import (
+    normalize,
+    normalize_tool_input,
+)
 from alphaapollo.common.execution import (
     ExecutionContext,
     ToolError,
@@ -13,11 +17,7 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.common.execution.tools import (
-    INTERNAL_PYTHON_TOOL_ID,
-    normalize,
-    normalize_tool_input,
-)
+from alphaapollo.common.execution.tools import INTERNAL_PYTHON_TOOL_ID
 
 
 def _tool_call(

@@ -17,6 +17,8 @@ was the same branch's former `alphaapollo/core/generation/multi_turn_rollout/` a
 Learning. Algorithm implementations are deliberately excluded from this shared
 base and land in their own PRs.
 
-Every rollout step stores a safe inference manifest through Common's
-`InferenceRecorder`; the resulting artifact reference travels with the runtime
-batch. Pickled `DataProto` objects are not the durable record.
+Generation no longer owns rollout capture. The on-policy collector therefore
+returns its live `DataProto` directly; durable training capture is deferred to a
+separate Learning-owned boundary. `DataProtoAdapter` continues to restore
+existing schema-valid `InferenceCaptureRecord` archives without requiring the
+retired Common recorder API.

@@ -10,9 +10,13 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.common.execution.sandbox.podman_backend import PodmanBackend, PodmanBackendError
-from alphaapollo.common.execution.sandbox.podman_cli import PodmanCliError, PodmanResult
-from alphaapollo.common.execution.sandbox.profiles import LEAN_DEFAULT, PYTHON_DEFAULT
+from alphaapollo.common.execution.backends.base import LEAN_DEFAULT, PYTHON_DEFAULT
+from alphaapollo.common.execution.backends.podman import (
+    PodmanBackend,
+    PodmanBackendError,
+    PodmanCliError,
+    PodmanResult,
+)
 from alphaapollo.schema.models import ToolCallRecord
 
 

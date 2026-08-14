@@ -12,7 +12,7 @@ from typing import Any
 
 from omegaconf import OmegaConf
 
-from alphaapollo.common.environment.config_utils import boolean, integer, value_or_default
+from alphaapollo.common.environment.registry import boolean, integer, value_or_default
 from alphaapollo.common.environment.webshop.projection import available_action_strings
 from alphaapollo.common.environment.webshop.prompts import (
     WEBSHOP_TEMPLATE,

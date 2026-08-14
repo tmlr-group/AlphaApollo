@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from alphaapollo.common.execution import ArtifactStore, ToolRequest
-from alphaapollo.common.execution.sandbox.protocols import SandboxBackend
+from alphaapollo.common.execution.backends.base import SandboxBackend
 from alphaapollo.common.execution.tools import BashTool
 from alphaapollo.schema.models import ToolCallRecord
 

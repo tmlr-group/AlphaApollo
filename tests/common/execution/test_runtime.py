@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
+from alphaapollo.common.environment.default.projection import prepare_tool_request
 from alphaapollo.common.execution import ExecutionContext, ExecutionRuntime, ToolError, ToolRequest
-from alphaapollo.common.execution.tools import prepare_tool_request
 from alphaapollo.schema.models import CostProgressRecord, ToolCallRecord
 
 

@@ -30,8 +30,6 @@ Design rules:
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from verl.trainer.main_ppo import TaskRunner, create_rl_dataset, create_rl_sampler
 
 
@@ -120,33 +118,15 @@ class AlphaApolloTaskRunner(TaskRunner):
         processor = hf_processor(local_path, trust_remote_code=trust, use_fast=True)
 
         # --- AlphaApollo injection: envs + traj_collector ---
-        from alphaapollo.common.execution import ArtifactStore
-        from alphaapollo.common.generation import InferenceRecorder
-        from alphaapollo.learning.adapters import CORE_ROLLOUT_TENSOR_FIELDS
         from alphaapollo.learning.on_policy.registry import trainer_class_for
         from alphaapollo.learning.on_policy.rollout import TrajectoryCollector
         from alphaapollo.learning.temporary_environment.registry import make_envs
-        from alphaapollo.schema import CapturePolicy, CapturePreset
 
         envs, val_envs = make_envs(config)
-        capture_config = config.alphaapollo.get("capture", {})
-        recorder = None
-        if capture_config.get("enabled", True):
-            artifact_dir = Path(
-                str(capture_config.get("artifact_dir", "outputs/inference-captures"))
-            )
-            recorder = InferenceRecorder(
-                ArtifactStore(artifact_dir),
-                CapturePolicy(
-                    preset=CapturePreset.TRAINING,
-                    required_tensor_fields=CORE_ROLLOUT_TENSOR_FIELDS,
-                ),
-            )
         traj_collector = TrajectoryCollector(
             config=config,
             tokenizer=tokenizer,
             processor=processor,
-            recorder=recorder,
         )
 
         # GRPO grouping is via env.rollout.n; verl rollout.n MUST be 1

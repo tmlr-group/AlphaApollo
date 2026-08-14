@@ -1,19 +1,16 @@
 from __future__ import annotations
 
-from alphaapollo.common.environment import ToolBridgeResult
-from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
-from alphaapollo.common.generation import (
-    GenerationCandidate,
-    GenerationResponse,
-    ToolCallRequest,
-)
-from alphaapollo.reasoning.runtimes import AgentResult, TokenUsage
-from alphaapollo.schema.models import ToolCallRecord
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any
+
+from alphaapollo.reasoning.runtime import AgentResult, AgentTask
 from scripts.run_m4_tool_acceptance import (
     CASES,
     PUBLIC_TOOL_IDS,
     _generation_response_payload,
     _redacted_argv,
+    _run_agent,
     classify_attempt,
     parse_seeds,
 )
@@ -21,27 +18,61 @@ from scripts.run_m4_tool_acceptance import (
 
 def _agent_result(final_text: str) -> AgentResult:
     return AgentResult(
+        task_id="acceptance-task",
         final_text=final_text,
         turns=(),
         termination_reason="final",
-        usage=TokenUsage(),
     )
 
 
-def _executed(tool_id: str, *, exit_code: int = 0) -> ToolBridgeResult:
-    request = ToolRequest(
-        call_id=f"call-{tool_id}",
-        tool_id=tool_id,
-        arguments={},
-        source="openai_tool_call",
+def _bridge_result(
+    tool_id: str | None = None,
+    *,
+    exit_code: int | None = None,
+    error: object | None = None,
+) -> SimpleNamespace:
+    request = None if tool_id is None else SimpleNamespace(tool_id=tool_id)
+    response = (
+        None
+        if tool_id is None or exit_code is None
+        else SimpleNamespace(tool_id=tool_id, exit_code=exit_code)
     )
-    response = ToolResponse(
-        call_id=request.call_id,
-        tool_id=tool_id,
-        exit_code=exit_code,
-    )
-    record = ToolCallRecord(tool_id=tool_id, exit_code=exit_code)
-    return ToolBridgeResult(request=request, response=response, record=record)
+    return SimpleNamespace(request=request, response=response, error=error)
+
+
+@dataclass(frozen=True)
+class _ToolCall:
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True)
+class _Response:
+    request_id: str
+    content: str
+    group_id: str = ""
+    sample_id: int = 0
+    finish_reason: str | None = None
+    tool_calls: tuple[_ToolCall, ...] = ()
+    usage: dict[str, int] = field(default_factory=dict)
+    backend_metadata: dict[str, Any] = field(default_factory=dict)
+
+
+class _EchoRuntime:
+    def __init__(self) -> None:
+        self.tasks: list[AgentTask] = []
+
+    def run_batch(self, tasks: tuple[AgentTask, ...] | list[AgentTask]) -> list[AgentResult]:
+        self.tasks.extend(tasks)
+        return [
+            AgentResult(
+                task_id=task.task_id,
+                final_text=task.prompt,
+                termination_reason="final",
+            )
+            for task in tasks
+        ]
 
 
 def test_acceptance_matrix_covers_each_public_tool_once() -> None:
@@ -59,9 +90,7 @@ def test_classification_distinguishes_required_m4_buckets() -> None:
     case = CASES[0]
     assert classify_attempt(case, _agent_result(""), [], cleanup_clean=True) == "no_call"
 
-    parse_error = ToolBridgeResult(
-        error=ToolError(stage="parse", code="invalid_arguments_json", message="bad JSON")
-    )
+    parse_error = _bridge_result(error=SimpleNamespace(stage="parse"))
     assert (
         classify_attempt(case, _agent_result(""), [parse_error], cleanup_clean=True)
         == "parse_failure"
@@ -71,7 +100,7 @@ def test_classification_distinguishes_required_m4_buckets() -> None:
         classify_attempt(
             case,
             _agent_result(case.expected_final),
-            [_executed(case.target, exit_code=1)],
+            [_bridge_result(case.target, exit_code=1)],
             cleanup_clean=True,
         )
         == "execution_failure"
@@ -80,7 +109,7 @@ def test_classification_distinguishes_required_m4_buckets() -> None:
         classify_attempt(
             case,
             _agent_result("forgot the result"),
-            [_executed(case.target)],
+            [_bridge_result(case.target, exit_code=0)],
             cleanup_clean=True,
         )
         == "result_not_consumed"
@@ -89,7 +118,7 @@ def test_classification_distinguishes_required_m4_buckets() -> None:
         classify_attempt(
             case,
             _agent_result(case.expected_final),
-            [_executed(case.target)],
+            [_bridge_result(case.target, exit_code=0)],
             cleanup_clean=True,
         )
         == "success"
@@ -98,7 +127,7 @@ def test_classification_distinguishes_required_m4_buckets() -> None:
         classify_attempt(
             case,
             _agent_result(case.expected_final),
-            [_executed(case.target)],
+            [_bridge_result(case.target, exit_code=0)],
             cleanup_clean=False,
         )
         == "cleanup_failure"
@@ -107,18 +136,15 @@ def test_classification_distinguishes_required_m4_buckets() -> None:
 
 def test_generation_evidence_preserves_provider_argument_json_verbatim() -> None:
     arguments = '{ "command" : "printf 42" }'
-    response = GenerationResponse(
-        candidates=(
-            GenerationCandidate(
-                content="",
-                finish_reason="tool_calls",
-                tool_calls=(
-                    ToolCallRequest(
-                        id="provider-call-id",
-                        name="bash",
-                        arguments=arguments,
-                    ),
-                ),
+    response = _Response(
+        request_id="request-id",
+        content="",
+        finish_reason="tool_calls",
+        tool_calls=(
+            _ToolCall(
+                id="provider-call-id",
+                name="bash",
+                arguments=arguments,
             ),
         ),
         backend_metadata={"response_id": "response-id"},
@@ -129,7 +155,30 @@ def test_generation_evidence_preserves_provider_argument_json_verbatim() -> None
     tool_call = payload["candidates"][0]["tool_calls"][0]
     assert tool_call["id"] == "provider-call-id"
     assert tool_call["function"]["arguments"] == arguments
+    assert payload["request_id"] == "request-id"
     assert payload["backend_metadata"]["response_id"] == "response-id"
+
+
+def test_single_agent_acceptance_uses_top_level_workflow_contract() -> None:
+    runtime = _EchoRuntime()
+
+    result = _run_agent(
+        runtime,  # type: ignore[arg-type]
+        input_id="m4-bash-seed-0",
+        actor="solver",
+        system="use the granted tool",
+        prompt="compute it",
+        model="model-id",
+        tool_ids=("bash",),
+    )
+
+    assert result.final_text == "compute it"
+    assert len(runtime.tasks) == 1
+    task = runtime.tasks[0]
+    assert task.model == "model-id"
+    assert task.tools == ("bash",)
+    assert task.metadata["session_id"] == "m4-bash-seed-0"
+    assert task.metadata["actor"] == "solver"
 
 
 def test_recorded_command_redacts_api_key_forms() -> None:

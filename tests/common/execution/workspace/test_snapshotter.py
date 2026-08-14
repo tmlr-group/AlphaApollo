@@ -17,7 +17,7 @@ import subprocess
 
 import pytest
 
-from alphaapollo.common.execution.workspace.snapshotter import SnapshotError, WorkspaceSnapshotter
+from alphaapollo.common.execution.workspace import SnapshotError, WorkspaceSnapshotter
 
 
 def _read_tree(root: pathlib.Path) -> dict[str, bytes]:

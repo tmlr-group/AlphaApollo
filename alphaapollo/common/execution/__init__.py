@@ -1,28 +1,24 @@
-"""Policy-free execution contracts and persistence primitives."""
+"""Tool execution, isolated backends, sessions, and workspaces."""
 
-from alphaapollo.common.execution.artifact_store import ArtifactStore
-from alphaapollo.common.execution.gateway import (
+from alphaapollo.common.execution.backends.base import CancellationToken, OutputChunk, OutputSink
+from alphaapollo.common.execution.session import (
+    ExecutionRuntime,
+    ExecutionRuntimeSession,
+    SandboxSession,
+    SandboxSessionError,
     ToolGateway,
     ToolGatewayResult,
     ToolGatewaySession,
+    ToolInvocationResult,
 )
-from alphaapollo.common.execution.protocols import (
+from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolError,
     ToolExecutor,
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.common.execution.runtime import (
-    ExecutionRuntime,
-    ExecutionRuntimeSession,
-    ToolInvocationResult,
-)
-from alphaapollo.common.execution.sandbox.protocols import (
-    CancellationToken,
-    OutputChunk,
-    OutputSink,
-)
+from alphaapollo.common.execution.workspace import ArtifactStore, WorkspaceLease, WorkspaceProvider
 
 __all__ = [
     "ArtifactStore",
@@ -32,6 +28,8 @@ __all__ = [
     "ExecutionRuntimeSession",
     "OutputChunk",
     "OutputSink",
+    "SandboxSession",
+    "SandboxSessionError",
     "ToolError",
     "ToolExecutor",
     "ToolGateway",
@@ -40,4 +38,6 @@ __all__ = [
     "ToolInvocationResult",
     "ToolRequest",
     "ToolResponse",
+    "WorkspaceLease",
+    "WorkspaceProvider",
 ]
