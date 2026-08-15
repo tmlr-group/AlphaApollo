@@ -34,6 +34,12 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/workspace.py` is the stable workspace import facade. Its internal
   implementations are separated under `execution/_workspace/` into artifact
   storage, leases, snapshots, host exports, and disposable verifier staging.
+- `execution/output.py` owns backend-neutral bounded output capture and rendering.
+  Podman runners and shell tools depend on this lower-level primitive instead
+  of backends importing tool builtins.
+- `execution/tools/builtins/shell.py` is the stable shell-tool facade. Bash
+  adaptation and compatibility Python execution live under
+  `execution/tools/builtins/_shell/`.
 - `execution/tools/builtins/files.py` is the stable workspace-tool facade.
   Worker source, command construction, and host-side adapters live separately
   under `execution/tools/builtins/_files/`.
