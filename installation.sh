@@ -214,6 +214,13 @@ PY
 if [ "$SKIP_VERIFY" -eq 1 ]; then
   log "--skip-verify given; stopping before the test suite."
 else
+  # Verify the way a user runs it -- with the venv activated. The workspace
+  # tools shell out to a bare `python`, which on hosts that ship only
+  # `python3` exists solely as $VENV_DIR/bin/python. Calling pytest by
+  # absolute path without this leaves the venv off PATH and 19 workspace-tool
+  # tests fail with "/bin/sh: python: command not found".
+  export PATH="$VENV_DIR/bin:$PATH"
+  export VIRTUAL_ENV="$VENV_DIR"
   log "importing the package and the workflow entry point"
   $VPY -c 'import alphaapollo, alphaapollo.workflows.main as m; print("alphaapollo", alphaapollo.__version__ if hasattr(alphaapollo,"__version__") else "(no __version__)", "workflow entry:", m.__name__)'
 
