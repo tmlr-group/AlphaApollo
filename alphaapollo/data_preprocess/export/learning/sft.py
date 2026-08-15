@@ -16,8 +16,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from alphaapollo.data_preprocess.export.base import (
-    prompt_digest,
-    render_user_prompt,
+    render_prompt_messages,
     write_jsonl,
 )
 from alphaapollo.data_preprocess.records import PreparedTask
@@ -30,23 +29,24 @@ def to_sft_rows(
     *,
     system_prompt: str | None = None,
     user_template: str = "{statement}",
+    prompt_ref: str | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for task in tasks:
         if not task.private.reference_solution.strip():
             continue
-        user_content = render_user_prompt(task, user_template)
-        messages = [
-            {"role": "user", "content": user_content},
-            {"role": "assistant", "content": task.private.reference_solution},
-        ]
-        if system_prompt:
-            messages.insert(0, {"role": "system", "content": system_prompt})
+        messages, provenance = render_prompt_messages(
+            task,
+            system_prompt=system_prompt,
+            user_template=user_template,
+            prompt_ref=prompt_ref,
+        )
+        messages.append({"role": "assistant", "content": task.private.reference_solution})
         rows.append(
             {
                 "data_source": task.identity.source_id,
                 "task_uid": task.identity.task_uid,
-                "prompt_digest": prompt_digest(system_prompt, user_content),
+                **provenance,
                 "messages": messages,
             }
         )
@@ -64,10 +64,14 @@ class SftTarget:
 
     system_prompt: str | None = None
     user_template: str = "{statement}"
+    prompt_ref: str | None = None
 
     def rows(self, tasks: Iterable[PreparedTask]) -> list[dict[str, Any]]:
         return to_sft_rows(
-            tasks, system_prompt=self.system_prompt, user_template=self.user_template
+            tasks,
+            system_prompt=self.system_prompt,
+            user_template=self.user_template,
+            prompt_ref=self.prompt_ref,
         )
 
     def write(self, rows: Sequence[Mapping[str, Any]], destination: Path) -> Path:

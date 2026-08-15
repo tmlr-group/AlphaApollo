@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from alphaapollo.workflows.config import (
     ConfigError,
     EnsembleConfig,
     ResourceConfig,
+    RoleConfig,
     RunConfig,
     _thaw_json,
     load_workflow_config,
@@ -86,6 +88,42 @@ def test_config_is_strict_and_rejects_unknown_keys() -> None:
     raw["python"] = "do_not_execute"
 
     with pytest.raises(ConfigError, match="unknown workflow config keys"):
+        parse_workflow_config(raw)
+
+
+def test_role_prompt_ref_resolves_shared_prompt_content() -> None:
+    raw = _linear_config()
+    raw["roles"] = [{"id": "solver", "target": "primary", "prompt_ref": "roles.model_default"}]
+
+    role = parse_workflow_config(raw).roles[0]
+
+    assert role.prompt_ref == "roles.model_default"
+    assert role.system_prompt == ""
+    assert role.input_template == "{problem}"
+    assert replace(role, tools=("bash",)).prompt_ref == "roles.model_default"
+
+
+def test_role_prompt_ref_preserves_the_existing_positional_constructor() -> None:
+    role = RoleConfig("solver", "primary", "system", "model")
+
+    assert role.system_prompt == "system"
+    assert role.model == "model"
+    assert role.prompt_ref is None
+
+
+def test_role_rejects_ambiguous_inline_and_referenced_prompts() -> None:
+    raw = _linear_config()
+    raw["roles"][0]["prompt_ref"] = "roles.proposer"  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match="cannot combine prompt_ref"):
+        parse_workflow_config(raw)
+
+
+def test_role_rejects_unknown_prompt_ref_during_config_parsing() -> None:
+    raw = _linear_config()
+    raw["roles"] = [{"id": "solver", "target": "primary", "prompt_ref": "roles.missing"}]
+
+    with pytest.raises(ConfigError, match="unknown prompt_ref"):
         parse_workflow_config(raw)
 
 

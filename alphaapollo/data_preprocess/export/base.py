@@ -21,6 +21,7 @@ from alphaapollo.data_preprocess.records import PreparedTask
 __all__ = [
     "ExportTarget",
     "prompt_digest",
+    "render_prompt_messages",
     "render_user_prompt",
     "write_jsonl",
     "write_parquet",
@@ -42,10 +43,52 @@ def prompt_digest(system_prompt: str | None, user_prompt: str) -> str:
     that a source prompt overrode never took part, so it must not move the value.
     """
 
-    from alphaapollo.data_preprocess.identity import canonical_json, sha256_hex
+    from alphaapollo.common.prompts import prompt_digest as common_prompt_digest
 
-    payload = {"system_prompt": system_prompt or "", "user_prompt": user_prompt}
-    return sha256_hex(canonical_json(payload))[:16]
+    return common_prompt_digest(system_prompt, user_prompt)
+
+
+def render_prompt_messages(
+    task: PreparedTask,
+    *,
+    system_prompt: str | None = None,
+    user_template: str = "{statement}",
+    prompt_ref: str | None = None,
+) -> tuple[list[dict[str, str]], dict[str, str | int]]:
+    """Render one export prompt from either inline fields or a shared resource."""
+
+    provenance: dict[str, str | int] = {}
+    if prompt_ref is not None:
+        if system_prompt is not None or user_template != "{statement}":
+            raise ValueError(
+                "prompt_ref cannot be combined with system_prompt or a custom user_template"
+            )
+        from alphaapollo.common.prompts import resolve_prompt
+
+        spec = resolve_prompt(prompt_ref)
+        if task.public.prompt:
+            user_content = task.public.prompt
+        else:
+            fields = spec.variables["user_template"]
+            supported = {"problem", "statement"}
+            unsupported = sorted(fields - supported)
+            if unsupported:
+                raise ValueError(
+                    f"prompt {prompt_ref!r} needs variables unavailable during dataset export: "
+                    f"{unsupported}"
+                )
+            values = {name: task.public.statement for name in fields}
+            user_content = spec.render_user(**values)
+        system_prompt = spec.system
+        provenance.update(prompt_ref=spec.prompt_ref, prompt_version=spec.version)
+    else:
+        user_content = render_user_prompt(task, user_template)
+
+    messages = [{"role": "user", "content": user_content}]
+    if system_prompt:
+        messages.insert(0, {"role": "system", "content": system_prompt})
+    provenance["prompt_digest"] = prompt_digest(system_prompt, user_content)
+    return messages, provenance
 
 
 @runtime_checkable

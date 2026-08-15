@@ -14,15 +14,14 @@ from omegaconf import OmegaConf
 
 from alphaapollo.common.environment.registry import boolean, integer, value_or_default
 from alphaapollo.common.environment.webshop.projection import available_action_strings
-from alphaapollo.common.environment.webshop.prompts import (
-    WEBSHOP_TEMPLATE,
-    WEBSHOP_TEMPLATE_NO_HIS,
-)
+from alphaapollo.common.prompts import resolve_prompt
 from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
     to_numpy,
 )
 from alphaapollo.learning.temporary_environment.memory import SimpleMemory
+
+_PROMPT = resolve_prompt("environments.webshop")
 
 
 class TemporaryWebShopEnvironmentManager(TemporaryEnvironmentManagerBase):
@@ -133,13 +132,13 @@ class TemporaryWebShopEnvironmentManager(TemporaryEnvironmentManagerBase):
             action_lines = available_action_strings(self.available_actions[index])
             actions = "\n".join(f"- {action}" for action in action_lines)
             if init or history_length <= 0:
-                prompt = WEBSHOP_TEMPLATE_NO_HIS.format(
+                prompt = _PROMPT.render_user(
                     task_description=self.tasks[index],
                     current_observation=observation,
                     available_actions=actions,
                 )
             else:
-                prompt = WEBSHOP_TEMPLATE.format(
+                prompt = _PROMPT.render_continuation(
                     task_description=self.tasks[index],
                     step_count=len(self.memory[index]),
                     history_length=valid_lengths[index],
