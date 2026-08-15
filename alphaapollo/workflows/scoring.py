@@ -127,18 +127,18 @@ def run_cell(
     if traj_path.exists():
         traj_path.write_text("", encoding="utf-8")
     session_id = f"p{cell.problem_index:04d}-{cell.condition}-s{cell.seed:03d}"
-    # ``cell.problem`` is a ``ScoredTask``: it holds the gold answer. Only fields
-    # that ``align_public_inputs_with_private_gold`` has already restricted to
-    # public content may be read here, because everything in a ``WorkflowInput``
-    # reaches the model. Adding a field to this metadata is adding it to the
-    # prompt side of the public/private boundary; check where it came from first.
+    # ``cell.problem`` is a ``ScoredTask``: it holds the gold answer. Everything
+    # in a ``WorkflowInput`` reaches the model, so this reads the task's own
+    # public projection rather than picking fields off it here. The rule for what
+    # may cross lives on ``ScoredTask.public_view``, next to the gold field, where
+    # someone adding a field to that class will see it.
     workflow_input = (
         cell.public_input
         if cell.public_input is not None
         else WorkflowInput(
             input_id=session_id,
             problem=cell.problem.problem,
-            metadata={"problem_id": cell.problem.id, "year": cell.problem.year},
+            metadata=cell.problem.public_view(),
         )
     )
     cell_config = run_config_for_cell(

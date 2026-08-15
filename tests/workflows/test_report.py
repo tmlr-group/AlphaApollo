@@ -70,8 +70,8 @@ def _config(k: int, limit: int) -> dict:
 
 def _problems() -> list[ScoredTask]:
     return [
-        ScoredTask(id="a", problem="1+1?", gold_answer="2", year="2024", url=""),
-        ScoredTask(id="b", problem="2+2?", gold_answer="4", year="2024", url=""),
+        ScoredTask(id="a", problem="1+1?", gold_answer="2", metadata={"year": "2024"}),
+        ScoredTask(id="b", problem="2+2?", gold_answer="4", metadata={"year": "2024"}),
     ]
 
 

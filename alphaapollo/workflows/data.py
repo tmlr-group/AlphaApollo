@@ -536,6 +536,29 @@ class Cell:
     public_input: WorkflowInput | None = None
 
 
+# ``PreparedExample.extra`` is a PRIVATE column (see
+# ``data_preprocess.core.PRIVATE_FIELDS``) and an unbounded one: ``prepare_aime``
+# fills it with every raw column it did not map, so a source row carrying a
+# ``solution`` field puts the worked solution -- answer included -- in there, and
+# ``prepare_custom_data`` fills it with whatever ``metadata_keys`` an operator
+# named. Copying it wholesale into ``ScoredTask.metadata`` would therefore hand
+# the model strictly more than the old ``year`` field did, and would do it
+# silently the first time someone prepares a dataset with a richer source row.
+# So the crossing is an allowlist: a key is model-visible only once it is named
+# here, and naming one is the moment to check that it cannot imply the answer.
+_PUBLIC_TASK_METADATA_KEYS = frozenset({"year"})
+
+
+def _public_task_metadata(extra: Mapping[str, object]) -> dict[str, str]:
+    """Project a private prepared row's ``extra`` onto its model-visible keys."""
+
+    return {
+        key: str(extra[key])
+        for key in sorted(_PUBLIC_TASK_METADATA_KEYS)
+        if extra.get(key) not in (None, "")
+    }
+
+
 def align_public_inputs_with_private_gold(
     config: RunConfig,
     inputs: Sequence[WorkflowInput],
@@ -575,8 +598,7 @@ def align_public_inputs_with_private_gold(
             id=task.task_uid,
             problem=task.statement,
             gold_answer=task.answer,
-            year=str(task.extra.get("year", "")),
-            url=task.source_uri,
+            metadata=_public_task_metadata(task.extra),
             grader_id=task.grader_id,
         )
         for task in tasks
@@ -604,17 +626,17 @@ def align_public_inputs_with_private_gold(
         # ``scoring.run_cell`` falls back to building a ``WorkflowInput`` out of
         # this task when no public input was injected, so whatever sits in these
         # fields can reach the model's process. Carrying the public ``problem``
-        # (already checked equal above) and dropping the private ``source_uri``
-        # means that path can only ever surface public text. Collapsing this into
-        # ``private`` would look like a simplification and would open a leak.
+        # (already checked equal above) means that path can only ever surface
+        # public text; ``metadata`` was already narrowed to the allowlist above.
+        # Collapsing this into ``private`` would look like a simplification and
+        # would open a leak.
         aligned.append(
             (
                 ScoredTask(
                     id=private.id,
                     problem=item.problem,
                     gold_answer=private.gold_answer,
-                    year=private.year,
-                    url="",
+                    metadata=private.metadata,
                     grader_id=private.grader_id,
                 ),
                 item,
