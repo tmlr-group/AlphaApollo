@@ -14,6 +14,7 @@ from alphaapollo.common.environment import (
     available_environments,
 )
 from alphaapollo.common.environment.alfworld import AlfWorldEnvironment
+from alphaapollo.common.environment.robocasa import RoboCasaEnvironment
 from alphaapollo.common.environment.search import SearchEnvironment
 from alphaapollo.common.environment.sokoban import SokobanEnvironment
 from alphaapollo.common.environment.webshop import WebShopEnvironment
@@ -38,6 +39,23 @@ class _AlfWorldWorker:
     def step(self, action: str):
         assert action == "go north"
         return "goal", 1.0, True, {"won": True, "admissible_commands": []}
+
+    def close(self) -> None:
+        pass
+
+
+class _RoboCasaWorker:
+    task_name = "pick_place_counter_to_cabinet"
+
+    def reset(self, seed: int, task_config: dict[str, Any] | None = None):
+        assert seed == 7
+        assert task_config is not None and task_config["task_name"] == self.task_name
+        return "scene", {"won": False, "data_source": "robocasa", "task_name": self.task_name}
+
+    def step(self, skill):
+        assert skill is not None and skill.name == "pick_place"
+        assert skill.args == {"object": "bowl", "location": "counter"}
+        return "scene-done", 1.0, True, {"won": True, "action_is_effective": True}
 
     def close(self) -> None:
         pass
@@ -116,6 +134,12 @@ class _WebShopClient:
             True,
         ),
         (
+            RoboCasaEnvironment(_RoboCasaWorker()),
+            _context(task_name="pick_place_counter_to_cabinet"),
+            '<think>plan</think><action>pick_place(object="bowl", location="counter")</action>',
+            True,
+        ),
+        (
             WebShopEnvironment(_WebShopClient()),
             _context(goal_idx=3, split="test"),
             "<think>find it</think><action>search[red mug]</action>",
@@ -173,7 +197,14 @@ def test_runtime_adapter_preserves_task_owned_termination() -> None:
 
 
 def test_builtin_registry_is_task_agnostic_and_complete() -> None:
-    assert available_environments() == ("alfworld", "default", "search", "sokoban", "webshop")
+    assert available_environments() == (
+        "alfworld",
+        "default",
+        "robocasa",
+        "search",
+        "sokoban",
+        "webshop",
+    )
 
 
 class _Executor:

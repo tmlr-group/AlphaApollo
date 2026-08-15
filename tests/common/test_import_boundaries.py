@@ -31,6 +31,9 @@ _ISSUE_186_REQUIRED_FILES = {
     "environment/alfworld/__init__.py",
     "environment/alfworld/environment.py",
     "environment/alfworld/projection.py",
+    "environment/robocasa/__init__.py",
+    "environment/robocasa/environment.py",
+    "environment/robocasa/projection.py",
     "environment/search/__init__.py",
     "environment/search/environment.py",
     "environment/search/projection.py",
@@ -167,7 +170,7 @@ def test_common_tree_contains_issue_186_contract() -> None:
 
 
 def test_task_environment_provenance_is_retained() -> None:
-    for task_name in ("alfworld", "search", "sokoban", "webshop"):
+    for task_name in ("alfworld", "robocasa", "search", "sokoban", "webshop"):
         assert (_COMMON_ROOT / "environment" / task_name / "UPSTREAM.md").is_file()
 
 
