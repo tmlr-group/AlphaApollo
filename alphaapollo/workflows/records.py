@@ -343,6 +343,18 @@ class RunRecord:
     plan_mode: str | None = None
     n_branches: int | None = None
     vote: dict[str, Any] | None = None
+    # RESERVED, currently never written: the verifiers whose bounded retry edge
+    # was spent without ever passing. #160's DAG engine filled it from its
+    # ``plan_audit``; that engine was retired and the canonical WorkflowExecutor
+    # has not been given a producer, so ``report._plan_mode_summary``'s
+    # "retries exhausted" section cannot fire today and no result.json carries
+    # the key. The signal is still available -- ``WorkflowExecutor``
+    # ``_select_transition`` is exactly where a ``not_passed`` budget runs out
+    # and the terminal fallback is taken -- and is worth restoring, because
+    # without it an answer produced after four failed verifications and a
+    # first-time clean pass are the same row. Kept rather than deleted so the
+    # reader in ``report`` keeps its contract; see ``tests/workflows/
+    # test_report.py::test_the_retries_exhausted_section_has_a_reader_but_no_producer``.
     retries_exhausted: tuple[str, ...] | None = None
     metrics_evidence_status: str = field(default=METRICS_EVIDENCE_COMPLETE, kw_only=True)
     metrics_evidence_gaps: tuple[str, ...] = field(default=(), kw_only=True)

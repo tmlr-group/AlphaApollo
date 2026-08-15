@@ -580,8 +580,13 @@ def format_report_markdown(report: dict[str, Any]) -> str:
     lines += [
         "## Per condition",
         "",
-        "| condition | pass@1 | pass@32 | problems | correct | unscoreable | typed-fail (err) |"
-        " max-turns | revised | tokens (c) | token evidence | wall (s) |",
+        # The pass@k column is "solved by at least one of this problem's runs", so
+        # its k is the run's own sample count. It was a hardcoded 32 and read as a
+        # claim about how many samples were drawn whatever k actually was. The
+        # parameter is spelled out rather than substituted into the name, so a k=1
+        # report does not print two columns both headed `pass@1`.
+        f"| condition | pass@1 | pass@k (k={prov['k']}) | problems | correct | unscoreable |"
+        " typed-fail (err) | max-turns | revised | tokens (c) | token evidence | wall (s) |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for name, summary in report["conditions"].items():

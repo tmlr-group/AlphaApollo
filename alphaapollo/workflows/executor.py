@@ -59,6 +59,18 @@ class _ExecutionSlot:
     output: WorkflowStepOutput | None = None
     completed: bool = False
 
+    @property
+    def key(self) -> tuple[int, int]:
+        """The slot's identity in a batch: one branch of one input.
+
+        Scheduling matches a group's outputs back to its slots by this value
+        rather than by object identity, so the match survives a slot being
+        rebuilt (a frozen record replaced rather than mutated) instead of
+        depending on every slot staying alive for the whole run.
+        """
+
+        return (self.input_index, self.branch_index)
+
 
 class WorkflowExecutor:
     """Interpret one immutable plan over injected Runtime and Verifier registries.
@@ -115,18 +127,18 @@ class WorkflowExecutor:
                 role = self.workflow.get_role(step.role)
                 grouped.setdefault((step.kind, step.id, role.target), []).append(slot)
 
-            produced: dict[int, WorkflowStepOutput] = {}
+            produced: dict[tuple[int, int], WorkflowStepOutput] = {}
             for (kind, _step_id, target), slots in grouped.items():
                 if kind == "agent":
                     outputs = self._run_agent_group(target, slots)
                 else:
                     outputs = self._run_verifier_group(target, slots)
                 for slot, output in zip(slots, outputs, strict=True):
-                    produced[id(slot)] = output
+                    produced[slot.key] = output
 
             next_active: list[_ExecutionSlot] = []
             for slot in active:
-                self._record_and_advance(slot, produced[id(slot)])
+                self._record_and_advance(slot, produced[slot.key])
                 if not slot.completed:
                     next_active.append(slot)
             active = next_active
