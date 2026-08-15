@@ -55,7 +55,7 @@ def render_prompt_messages(
     user_template: str = "{statement}",
     prompt_ref: str | None = None,
 ) -> tuple[list[dict[str, str]], dict[str, str | int]]:
-    """Render one export prompt from either inline fields or a shared resource."""
+    """Render one export prompt from either inline fields or a complete shared resource."""
 
     provenance: dict[str, str | int] = {}
     if prompt_ref is not None:
@@ -66,19 +66,20 @@ def render_prompt_messages(
         from alphaapollo.common.prompts import resolve_prompt
 
         spec = resolve_prompt(prompt_ref)
-        if task.public.prompt:
-            user_content = task.public.prompt
-        else:
-            fields = spec.variables["user_template"]
-            supported = {"problem", "statement"}
-            unsupported = sorted(fields - supported)
-            if unsupported:
-                raise ValueError(
-                    f"prompt {prompt_ref!r} needs variables unavailable during dataset export: "
-                    f"{unsupported}"
-                )
-            values = {name: task.public.statement for name in fields}
-            user_content = spec.render_user(**values)
+        fields = spec.variables["user_template"]
+        supported = {"problem", "statement"}
+        unsupported = sorted(fields - supported)
+        if unsupported:
+            raise ValueError(
+                f"prompt {prompt_ref!r} needs variables unavailable during dataset export: "
+                f"{unsupported}"
+            )
+        available = {
+            "problem": task.public.prompt or task.public.statement,
+            "statement": task.public.statement,
+        }
+        values = {name: available[name] for name in fields}
+        user_content = spec.render_user(**values)
         system_prompt = spec.system
         provenance.update(prompt_ref=spec.prompt_ref, prompt_version=spec.version)
     else:

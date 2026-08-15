@@ -288,6 +288,12 @@ class WorkflowConfig:
         for step in self.steps:
             if step.role not in roles:
                 raise ConfigError(f"step {step.id!r} references unknown role {step.role!r}")
+            role = roles[step.role]
+            if role.prompt_ref is not None and step.input_template is not None:
+                raise ConfigError(
+                    f"step {step.id!r}.input_template cannot override prompt_ref "
+                    f"{role.prompt_ref!r} owned by role {role.id!r}"
+                )
             if step.candidate_from is not None:
                 source = steps.get(step.candidate_from)
                 if source is None:

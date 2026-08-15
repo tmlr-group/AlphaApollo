@@ -247,6 +247,28 @@ def test_shared_prompt_ref_is_reused_and_recorded_by_training_exports() -> None:
     ]
 
 
+def test_source_prompt_is_input_to_a_shared_resource_instead_of_overriding_it() -> None:
+    task = _task("0", answer="1", solution="derivation")
+    task = task.model_copy(
+        update={"public": task.public.model_copy(update={"prompt": "source-owned prompt"})}
+    )
+
+    row = SftTarget(prompt_ref="roles.problem_analyst").rows([task])[0]
+
+    assert row["messages"][1]["content"] == "Public problem:\nsource-owned prompt"
+    assert row["prompt_ref"] == "roles.problem_analyst"
+
+
+def test_source_prompt_does_not_bypass_unavailable_resource_variables() -> None:
+    task = _task("0", answer="1", solution="derivation")
+    task = task.model_copy(
+        update={"public": task.public.model_copy(update={"prompt": "source-owned prompt"})}
+    )
+
+    with pytest.raises(ValueError, match="variables unavailable.*candidate"):
+        VerlTarget(prompt_ref="roles.proposer").rows([task])
+
+
 def test_prompt_ref_preserves_the_verl_target_positional_constructor() -> None:
     target = VerlTarget("system", "Q: {statement}", "math", "rule")
 

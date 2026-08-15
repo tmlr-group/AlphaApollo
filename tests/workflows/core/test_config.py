@@ -26,6 +26,7 @@ from alphaapollo.workflows.workflow import Workflow, WorkflowInput
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESETS = REPOSITORY_ROOT / "alphaapollo" / "workflows" / "presets"
+CANONICAL_PRESETS = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset"
 EXAMPLE_CONFIGS = REPOSITORY_ROOT / "examples" / "workflows" / "configs"
 
 
@@ -101,9 +102,16 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
         "output",
         "evaluation",
     }
-    assert config.workflow == load_workflow_config(PRESETS / "vanilla_reasoning.yaml")
+    assert config.workflow == load_workflow_config(CANONICAL_PRESETS / "vanilla_reasoning.yaml")
     assert config.environment.options["enable_python_code"] is True
     assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 131072
+
+
+def test_legacy_workflow_preset_is_a_compatibility_mirror() -> None:
+    canonical = load_workflow_config(CANONICAL_PRESETS / "vanilla_reasoning.yaml")
+    legacy = load_workflow_config(PRESETS / "vanilla_reasoning.yaml")
+
+    assert legacy == canonical
 
 
 def test_packaged_hydra_groups_are_installed_as_resources() -> None:
@@ -209,6 +217,15 @@ def test_role_rejects_unknown_prompt_ref_during_config_parsing() -> None:
     raw["roles"] = [{"id": "solver", "target": "primary", "prompt_ref": "roles.missing"}]
 
     with pytest.raises(ConfigError, match="unknown prompt_ref"):
+        parse_workflow_config(raw)
+
+
+def test_step_cannot_override_a_role_prompt_ref_user_template() -> None:
+    raw = _linear_config()
+    raw["roles"] = [{"id": "solver", "target": "primary", "prompt_ref": "roles.model_default"}]
+    raw["steps"][0]["input_template"] = "Step override: {problem}"  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match="input_template cannot override prompt_ref"):
         parse_workflow_config(raw)
 
 
