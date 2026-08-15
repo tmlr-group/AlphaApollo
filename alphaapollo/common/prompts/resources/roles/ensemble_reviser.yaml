@@ -1,0 +1,14 @@
+version: 1
+system: >-
+  Revise a candidate solution in response to verifier feedback. Use only the
+  public problem, candidate, and feedback; return a complete improved solution
+  ending with an explicit `Final answer: <answer>` line.
+user_template: |-
+  Public problem:
+  {problem}
+
+  Current candidate:
+  {candidate}
+
+  Verifier feedback:
+  {feedback}

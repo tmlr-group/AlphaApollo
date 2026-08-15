@@ -20,8 +20,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from alphaapollo.data_preprocess.export.base import (
-    prompt_digest,
-    render_user_prompt,
+    render_prompt_messages,
     write_parquet,
 )
 from alphaapollo.data_preprocess.identity import canonical_json
@@ -51,6 +50,7 @@ def to_verl_row(
     *,
     system_prompt: str | None = None,
     user_template: str = "{statement}",
+    prompt_ref: str | None = None,
     ability: str | None = None,
     reward_style: str = "rule",
 ) -> dict[str, Any]:
@@ -67,10 +67,12 @@ def to_verl_row(
     statement = task.public.statement
     ground_truth = task.private.answer
     data_source = task.identity.source_id
-    user_content = render_user_prompt(task, user_template)
-    messages = [{"role": "user", "content": user_content}]
-    if system_prompt:
-        messages.insert(0, {"role": "system", "content": system_prompt})
+    messages, prompt_provenance = render_prompt_messages(
+        task,
+        system_prompt=system_prompt,
+        user_template=user_template,
+        prompt_ref=prompt_ref,
+    )
     return {
         "data_source": data_source,
         "prompt": messages,
@@ -85,7 +87,7 @@ def to_verl_row(
             "gt_traj": task.private.reference_solution,
             "data_source": data_source,
             # The prompt is not dataset content, so the row records which one built it.
-            "prompt_digest": prompt_digest(system_prompt, user_content),
+            **prompt_provenance,
         },
         # v2 carried arbitrary per-record metadata as a JSON string; `extra` is ours.
         "metadata": canonical_json(dict(task.private.extra)) if task.private.extra else None,
@@ -104,6 +106,7 @@ def to_verl_rows(
     *,
     system_prompt: str | None = None,
     user_template: str = "{statement}",
+    prompt_ref: str | None = None,
     ability: str | None = None,
     reward_style: str = "rule",
 ) -> list[dict[str, Any]]:
@@ -112,6 +115,7 @@ def to_verl_rows(
             task,
             system_prompt=system_prompt,
             user_template=user_template,
+            prompt_ref=prompt_ref,
             ability=ability,
             reward_style=reward_style,
         )
@@ -142,12 +146,14 @@ class VerlTarget:
     user_template: str = "{statement}"
     ability: str | None = None
     reward_style: str = "rule"
+    prompt_ref: str | None = None
 
     def rows(self, tasks: Iterable[PreparedTask]) -> list[dict[str, Any]]:
         return to_verl_rows(
             tasks,
             system_prompt=self.system_prompt,
             user_template=self.user_template,
+            prompt_ref=self.prompt_ref,
             ability=self.ability,
             reward_style=self.reward_style,
         )

@@ -14,12 +14,14 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from alphaapollo.common.environment.search.prompts import SEARCH_TEMPLATE, SEARCH_TEMPLATE_NO_HIS
+from alphaapollo.common.prompts import resolve_prompt
 from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
     to_numpy,
 )
 from alphaapollo.learning.temporary_environment.memory import SearchMemory
+
+_PROMPT = resolve_prompt("environments.search")
 
 
 class TemporarySearchEnvironmentManager(TemporaryEnvironmentManagerBase):
@@ -72,10 +74,10 @@ class TemporarySearchEnvironmentManager(TemporaryEnvironmentManagerBase):
         prompts = []
         for index, task in enumerate(self.tasks):
             if init or history_length <= 0:
-                prompts.append(SEARCH_TEMPLATE_NO_HIS.format(task_description=task))
+                prompts.append(_PROMPT.render_user(task_description=task))
             else:
                 prompts.append(
-                    SEARCH_TEMPLATE.format(
+                    _PROMPT.render_continuation(
                         task_description=task,
                         memory_context=contexts[index],
                         step_count=len(self.memory[index]),

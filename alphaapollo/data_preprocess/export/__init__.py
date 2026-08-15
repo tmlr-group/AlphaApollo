@@ -18,6 +18,7 @@ from alphaapollo.data_preprocess.benchmarks.aime.adapter import (
 from alphaapollo.data_preprocess.export.base import (
     ExportTarget,
     prompt_digest,
+    render_prompt_messages,
     render_user_prompt,
     write_jsonl,
     write_parquet,
@@ -50,6 +51,7 @@ __all__ = [
     "build_target",
     "list_targets",
     "prompt_digest",
+    "render_prompt_messages",
     "render_user_prompt",
     "target_options",
     "to_aime_alphaapollo_rows",

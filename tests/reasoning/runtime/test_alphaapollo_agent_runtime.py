@@ -207,6 +207,7 @@ class _Environment:
 
 def _task(task_id: str, **metadata: Any) -> AgentTask:
     model = metadata.pop("model", None)
+    system = metadata.pop("system", "solve")
     prompt = metadata.pop("prompt", f"problem {task_id}")
     routing_key = metadata.pop("routing_key", "")
     tools = tuple(metadata.pop("tools", ()))
@@ -216,7 +217,7 @@ def _task(task_id: str, **metadata: Any) -> AgentTask:
     sampling_seed = metadata.pop("sampling_seed", None)
     return AgentTask(
         task_id=task_id,
-        system="solve",
+        system=system,
         prompt=prompt,
         model=model,
         routing_key=routing_key,
@@ -285,6 +286,16 @@ def test_agent_turn_reuses_the_common_episode_contract() -> None:
     assert isinstance(turn, EpisodeTurn)
     assert turn.env_reward == transition.reward
     assert not hasattr(turn, "__dict__")
+
+
+def test_empty_system_uses_the_model_default_without_an_empty_message() -> None:
+    events: list[tuple[str, str, Any]] = []
+    backend = _Backend({"default": [_Response("unused", "answer")]})
+    environment = _Environment("default", [_final()], events)
+
+    _runtime(backend, {"default": environment}).run(_task("default", system=""))
+
+    assert backend.batches[0][0].messages == ({"role": "user", "content": "problem default"},)
 
 
 @pytest.mark.parametrize(

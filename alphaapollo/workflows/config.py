@@ -38,6 +38,8 @@ from string import Formatter
 from types import MappingProxyType
 from typing import Any
 
+from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
+
 __all__ = [
     "CONFIG_VERSION",
     "ConfigError",
@@ -110,10 +112,28 @@ class RoleConfig:
     tools: tuple[str, ...] = ()
     input_template: str | None = None
     output_format: str | None = None
+    prompt_ref: str | None = None
 
     def __post_init__(self) -> None:
         _require_identifier(self.id, "role.id")
         _require_identifier(self.target, f"role {self.id!r}.target")
+        if self.prompt_ref is not None:
+            _require_non_empty_string(self.prompt_ref, f"role {self.id!r}.prompt_ref")
+            try:
+                prompt = resolve_prompt(self.prompt_ref)
+            except PromptConfigError as exc:
+                raise ConfigError(f"role {self.id!r}.prompt_ref is invalid: {exc}") from exc
+            resolved_input = prompt.user_template if prompt.user_template else None
+            if self.system_prompt is not None and self.system_prompt != prompt.system:
+                raise ConfigError(
+                    f"role {self.id!r}.system_prompt does not match {self.prompt_ref!r}"
+                )
+            if self.input_template is not None and self.input_template != resolved_input:
+                raise ConfigError(
+                    f"role {self.id!r}.input_template does not match {self.prompt_ref!r}"
+                )
+            object.__setattr__(self, "system_prompt", prompt.system)
+            object.__setattr__(self, "input_template", resolved_input)
         if self.system_prompt is not None:
             _require_string(self.system_prompt, f"role {self.id!r}.system_prompt")
         if self.model is not None:
@@ -616,6 +636,7 @@ def _parse_role(value: Any, index: int) -> RoleConfig:
     allowed = {
         "id",
         "target",
+        "prompt_ref",
         "system_prompt",
         "model",
         "tools",
@@ -624,9 +645,14 @@ def _parse_role(value: Any, index: int) -> RoleConfig:
     }
     _reject_unknown(raw, allowed, where)
     _require_keys(raw, {"id", "target"}, where)
+    if raw.get("prompt_ref") is not None and any(
+        raw.get(name) is not None for name in ("system_prompt", "input_template")
+    ):
+        raise ConfigError(f"{where} cannot combine prompt_ref with system_prompt or input_template")
     return RoleConfig(
         id=_raw_string(raw["id"], f"{where}.id"),
         target=_raw_string(raw["target"], f"{where}.target"),
+        prompt_ref=_optional_string(raw.get("prompt_ref"), f"{where}.prompt_ref"),
         system_prompt=_optional_string(raw.get("system_prompt"), f"{where}.system_prompt"),
         model=_optional_string(raw.get("model"), f"{where}.model"),
         tools=_raw_string_tuple(raw.get("tools", ()), f"{where}.tools"),

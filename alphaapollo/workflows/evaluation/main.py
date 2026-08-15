@@ -201,6 +201,7 @@ _STRING_KEYS = frozenset(
         "model",
         "base_url",
         "api_key",
+        "prompt_ref",
         "system_prompt",
         "dataset",
         "kind",

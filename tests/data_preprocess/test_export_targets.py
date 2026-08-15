@@ -227,3 +227,39 @@ def test_an_unset_system_prompt_adds_no_system_message() -> None:
     for row in (VerlTarget().rows([task])[0], SftTarget().rows([task])[0]):
         messages = row.get("prompt") or row["messages"]
         assert all(message["role"] != "system" for message in messages)
+
+
+def test_shared_prompt_ref_is_reused_and_recorded_by_training_exports() -> None:
+    task = _task("0", answer="1", solution="derivation")
+
+    verl = VerlTarget(prompt_ref="roles.model_default").rows([task])[0]
+    assert verl["prompt"] == [{"role": "user", "content": "statement 0"}]
+    assert verl["extra_info"]["prompt_ref"] == "roles.model_default"
+    assert verl["extra_info"]["prompt_version"] == 1
+
+    sft = SftTarget(prompt_ref="roles.problem_analyst").rows([task])[0]
+    assert sft["prompt_ref"] == "roles.problem_analyst"
+    assert sft["prompt_version"] == 1
+    assert [message["role"] for message in sft["messages"]] == [
+        "system",
+        "user",
+        "assistant",
+    ]
+
+
+def test_prompt_ref_preserves_the_verl_target_positional_constructor() -> None:
+    target = VerlTarget("system", "Q: {statement}", "math", "rule")
+
+    assert target.ability == "math"
+    assert target.reward_style == "rule"
+    assert target.prompt_ref is None
+
+
+def test_export_rejects_ambiguous_inline_and_referenced_prompts() -> None:
+    task = _task("0", answer="1", solution="derivation")
+
+    with pytest.raises(ValueError, match="cannot be combined"):
+        VerlTarget(
+            prompt_ref="roles.model_default",
+            system_prompt="inline",
+        ).rows([task])
