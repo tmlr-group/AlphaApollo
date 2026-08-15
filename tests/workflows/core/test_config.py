@@ -23,6 +23,7 @@ from alphaapollo.workflows.config import (
     parse_workflow_config,
 )
 from alphaapollo.workflows.records import Workflow, WorkflowInput
+from alphaapollo.workflows.resources import validate_composition_config
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESETS = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset"
@@ -226,13 +227,22 @@ def test_scored_run_accepts_an_environment_without_in_loop_grading(tmp_path: Pat
     assert "grader_id" not in config.environment.options
 
 
-def test_unscored_run_still_allows_in_loop_grading(tmp_path: Path) -> None:
-    """Without `scoring`, in-loop grading is the training affordance it was built as."""
+def test_an_unscored_run_is_refused_in_loop_grading_too(tmp_path: Path) -> None:
+    """No Workflow config composes in-loop grading, with or without `scoring`.
+
+    ``parse_run_config`` keeps the key because ``ResourceConfig.options`` is a
+    free-form JSON mapping; the Environment schema is where the accepted keys are
+    named, and it does not name this one. The parse-time refusal above exists only
+    to give a scored recipe an error that names the boundary it crossed, so both
+    halves are pinned here: the key survives parsing, and composition rejects it.
+    """
 
     config = load_run_config(_scored_primary(tmp_path, scoring=False, grader_id=True))
 
     assert config.scoring is None
     assert config.environment.options["grader_id"] == "integer_answer"
+    with pytest.raises(ConfigError, match="environment.options contains unknown keys"):
+        validate_composition_config(config)
 
 
 def test_hydra_composition_does_not_bypass_strict_run_config_keys(tmp_path: Path) -> None:

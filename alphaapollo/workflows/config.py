@@ -25,6 +25,19 @@ Both loaders reject unknown keys.  Configuration is data only: transitions use
 a closed condition vocabulary and prompt templates use simple named
 placeholders.  Python expressions, imports, attribute traversal, and ``eval``
 are never accepted.
+
+The records, their parsers, and the graph checks stay in one module on purpose.
+Two config schemas once both claimed the ``evaluation:`` key and the two entry
+points scored against different gold; the fix was one recipe with one authority,
+and splitting the record from the parser that is the only thing allowed to build
+it would reopen the seam this package exists to close.  Read it by section:
+
+1. records          -- the immutable ``*Config`` dataclasses and their invariants
+2. loading          -- reading a mapping and resolving a Hydra defaults list
+3. parsers          -- mapping -> record, rejecting unknown keys
+4. graph validation -- routing, reachability, and bounded-cycle checks
+5. primitives       -- frozen JSON values and the small ``_require_*`` guards
+6. repeated-run     -- digest, per-cell binding, and the condition label
 """
 
 from __future__ import annotations
@@ -93,6 +106,9 @@ _TEMPLATE_FIELDS = frozenset(
         "tools",
     }
 )
+
+
+# ---- 1. Configuration records ---------------------------------------------
 
 
 class ConfigError(ValueError):
@@ -542,6 +558,9 @@ class RunConfig:
                 )
 
 
+# ---- 2. Loading and Hydra composition -------------------------------------
+
+
 def read_config_mapping(path: str | Path) -> dict[str, Any]:
     """Read a JSON/YAML object without interpreting it as a config record."""
 
@@ -730,6 +749,9 @@ def load_run_config(path: str | Path) -> RunConfig:
     return parse_run_config(compose_config_mapping(source), base_dir=source.parent)
 
 
+# ---- 3. Mapping-to-record parsers -----------------------------------------
+
+
 def _parse_role(value: Any, index: int) -> RoleConfig:
     where = f"workflow.roles[{index}]"
     raw = _mapping(value, where)
@@ -902,6 +924,9 @@ def _parse_scoring(value: Any, base_dir: Path) -> ScoringConfig:
     )
 
 
+# ---- 4. Template and graph validation -------------------------------------
+
+
 def _reject_in_loop_grading(environment: Any) -> None:
     """Refuse an Environment that grades inside the episode of a scored run.
 
@@ -909,9 +934,13 @@ def _reject_in_loop_grading(environment: Any) -> None:
     the gold answer, which means gold must be handed to the process running the
     model. That is correct for RL training and fatal next to ``scoring``: an
     evaluated run's whole guarantee is that the public projection reaches the
-    model and the private one reaches only the scorer. Accepting the option and
-    quietly withholding gold would be worse -- the config would read as honoured
-    while doing nothing -- so this fails loudly instead.
+    model and the private one reaches only the scorer.
+
+    ``resources._validate_environment_resource`` refuses the key for *every*
+    Workflow config, scored or not, because this package composes only the
+    out-of-loop path. This check exists so a scored recipe fails at parse time
+    naming the boundary it crossed, rather than later with a generic unknown-key
+    message; it is a better error, not the only one.
     """
 
     if not isinstance(environment, Mapping):
@@ -921,8 +950,8 @@ def _reject_in_loop_grading(environment: Any) -> None:
         raise ConfigError(
             "environment.options.grader_id grades inside the episode, which would put "
             "gold answers in the model's process; a config with scoring grades out of "
-            "loop from the private projection, so remove the option here and keep it "
-            "for training configs"
+            "loop from the private projection, so remove the option -- Workflow configs "
+            "do not compose in-loop grading at all"
         )
 
 
@@ -1185,6 +1214,9 @@ def _validate_candidate_availability(
             )
 
 
+# ---- 5. Frozen JSON values and primitive guards ---------------------------
+
+
 def _resource_mapping(value: Any, where: str) -> Mapping[str, ResourceConfig]:
     if not isinstance(value, Mapping):
         raise ConfigError(f"{where} must be a mapping")
@@ -1386,7 +1418,7 @@ def _require_int(
         raise ConfigError(f"{where} must be between {minimum} and {maximum}")
 
 
-# ---- Repeated-run helpers -------------------------------------------------
+# ---- 6. Repeated-run helpers ----------------------------------------------
 
 
 def coerce_config(value: object, *, base_dir: str | Path | None = None) -> RunConfig:

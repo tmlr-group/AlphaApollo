@@ -16,6 +16,17 @@
 
 The registry is closed: configuration selects named implementations but never
 imports Python objects or evaluates executable expressions.
+
+Validation, construction, and release stay in one module because they are one
+lifecycle: what a config is allowed to declare is exactly what this module knows
+how to build and, on any failure, how to shut down.  Splitting the checks away
+from the constructor is how an accepted option ends up with nothing building it.
+Read it by section:
+
+1. adapters   -- the owned Environment/backend wrappers and the offline fake
+2. validation -- cross-resource checks; the only thing that decides "is this legal"
+3. building   -- config -> live Runtime, Verifier, Environment factory
+4. lifecycle  -- ``ExecutionResources``, ordered shutdown, and the entry points
 """
 
 from __future__ import annotations
@@ -43,10 +54,17 @@ from alphaapollo.workflows.config import (
     WorkflowConfig,
     _thaw_json,
 )
-from alphaapollo.workflows.data import _generation_provenance_record, _json_value
+from alphaapollo.workflows.data import (
+    _generation_provenance_record,
+    _json_value,
+    _wire_generation_tool_call,
+)
 from alphaapollo.workflows.records import Workflow
 
 __all__ = ["ExecutionResources", "compose_resources", "validate_composition_config"]
+
+
+# ---- 1. Owned adapters and the offline fake backend -----------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,28 +389,6 @@ def _generation_response_message(response: object) -> dict[str, Any]:
     return message
 
 
-def _wire_generation_tool_call(call: object) -> dict[str, Any]:
-    renderer = getattr(call, "to_openai_tool_call", None)
-    if callable(renderer):
-        rendered = renderer()
-        if not isinstance(rendered, Mapping):
-            raise TypeError("tool call renderer must return a mapping")
-        return dict(rendered)
-    if isinstance(call, Mapping):
-        return dict(call)
-    call_id = getattr(call, "id", None)
-    name = getattr(call, "name", None)
-    arguments = getattr(call, "arguments", None)
-    call_type = getattr(call, "type", "function")
-    if not all(isinstance(value, str) for value in (call_id, name, arguments, call_type)):
-        raise TypeError("Generation response tool call is malformed")
-    return {
-        "id": call_id,
-        "type": call_type,
-        "function": {"name": name, "arguments": arguments},
-    }
-
-
 def _default_continuation_messages(
     response: object, transition: object
 ) -> tuple[Mapping[str, Any], ...]:
@@ -424,6 +420,9 @@ def _validate_continuation_messages(value: object) -> tuple[Mapping[str, Any], .
             raise TypeError("Environment continuation messages must be mappings")
         messages.append(dict(message))
     return tuple(messages)
+
+
+# ---- 2. Cross-resource validation -----------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -1060,6 +1059,9 @@ def _validate_tool_composition(
         )
 
 
+# ---- 3. Construction ------------------------------------------------------
+
+
 def _build_runtime(
     name: str,
     resource: ResourceConfig,
@@ -1179,17 +1181,21 @@ def _environment_factory(resource: ResourceConfig) -> Any:
             else:
                 tool_bridge = TextOnlyToolBridge()
 
+            # ``DefaultEnvironment.grader_id`` is deliberately not wired here.
+            # It makes the Environment produce reward from the gold answer, which
+            # puts gold inside the process running the model -- a training
+            # affordance, and the opposite of what this package guarantees. So
+            # ``_validate_environment_resource`` does not list ``grader_id`` among
+            # the accepted ``environment.options`` at all, with or without a
+            # ``scoring`` block, and passing it through here would be reading a key
+            # that composition has already refused. Granting it later is a
+            # deliberate change that has to answer the leak question first.
             environment = DefaultEnvironment(
                 tool_bridge=tool_bridge,
                 max_steps=options.get("max_steps"),
                 tool_timeout_s=options.get("tool_timeout_s"),
                 execution_mode=options.get("execution_mode", "default"),
                 feedback_mode=options.get("feedback_mode", "differentiated"),
-                # In-loop grading is a training affordance: it needs gold inside
-                # the episode to produce a reward. Evaluation grades out of loop,
-                # so a config carrying a `scoring` block refuses this option
-                # outright in `config._reject_in_loop_grading`.
-                grader_id=options.get("grader_id"),
             )
         wrapped = _OwnedEnvironment(environment)
         return wrapped
@@ -1293,6 +1299,9 @@ def _last_message_content(messages: object, role: str) -> str:
             content = message.get("content", "")
             return content if isinstance(content, str) else str(content)
     return ""
+
+
+# ---- 4. Lifecycle and entry points ----------------------------------------
 
 
 @dataclass(slots=True)
