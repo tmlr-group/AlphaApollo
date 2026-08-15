@@ -11,10 +11,10 @@ import itertools
 from dataclasses import dataclass
 from pathlib import Path
 
+from alphaapollo.common.grader import extract_final_answer
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.evaluation.aime import AimeProblem, check_aime_answer
-from alphaapollo.workflows.evaluation.answers import extract_final_answer
 from alphaapollo.workflows.evaluation.batch import (
     _final_output_verification,
     _write_trajectory_projection,

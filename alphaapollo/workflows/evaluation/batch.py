@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.grader import extract_final_answer, get_grader, grade
 from alphaapollo.common.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEventType,
@@ -43,11 +44,7 @@ from alphaapollo.workflows.ensemble import (
     declared_answers_equivalent,
     extract_declared_answer,
 )
-from alphaapollo.workflows.evaluation.aime import (
-    AimeProblem,
-    check_aime_answer,
-)
-from alphaapollo.workflows.evaluation.answers import extract_final_answer
+from alphaapollo.workflows.evaluation.aime import AimeProblem
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     EvaluationRunConfig,
@@ -301,11 +298,13 @@ def _align_public_inputs_with_private_gold(
         raise EvaluationConfigError(
             f"could not load prepared dataset {prepared.source_id!r}: {exc}"
         ) from exc
-    unsupported = sorted({task.grader_id for task in tasks if task.grader_id != "integer_answer"})
-    if unsupported:
-        raise EvaluationConfigError(
-            f"AIME evaluation requires grader_id='integer_answer', got {unsupported}"
-        )
+    # Fail before any cell runs if the dataset asks for a grader this build has
+    # no implementation for; discovering it per-cell would waste a whole matrix.
+    for grader_id in sorted({task.grader_id for task in tasks}):
+        try:
+            get_grader(grader_id)
+        except ValueError as exc:
+            raise EvaluationConfigError(str(exc)) from exc
     private_rows = [
         AimeProblem(
             id=task.task_uid,
@@ -313,6 +312,7 @@ def _align_public_inputs_with_private_gold(
             gold_answer=task.answer,
             year=str(task.extra.get("year", "")),
             url=task.source_uri,
+            grader_id=task.grader_id,
         )
         for task in tasks
     ]
@@ -343,6 +343,7 @@ def _align_public_inputs_with_private_gold(
                     gold_answer=private.gold_answer,
                     year=private.year,
                     url="",
+                    grader_id=private.grader_id,
                 ),
                 item,
             )
@@ -475,7 +476,11 @@ def _run_cell(
         )
         return record
     try:
-        correct = check_aime_answer(metrics.final_answer, cell.problem.gold_answer)
+        correct = grade(
+            metrics.final_answer,
+            cell.problem.gold_answer,
+            grader_id=cell.problem.grader_id,
+        )
     except Exception as exc:  # noqa: BLE001 - scoring failures remain cell-local
         record = _failure_record(
             cell,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from alphaapollo.workflows.evaluation.answers import answers_equivalent, normalize_final_answer
+from alphaapollo.common.grader import answers_equivalent, normalize_final_answer
 
 # ---- normalize_final_answer: one class of noise per test ----
 

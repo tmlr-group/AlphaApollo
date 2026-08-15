@@ -16,11 +16,14 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Sequence
-from fractions import Fraction
 from typing import TypeVar
 
+from alphaapollo.common.grader import (
+    declared_answers_equivalent,
+    extract_declared_answer,
+)
+from alphaapollo.common.grader.declared import declared_answer_key
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 
@@ -33,13 +36,6 @@ __all__ = [
 
 T = TypeVar("T")
 WorkflowOutput = AgentResult | VerificationResult
-
-_ANSWER_LINE = re.compile(
-    r"(?:the\s+)?(?:final\s+)?answer\s*(?:is|=|:)\s*([^\r\n]+)"
-    r"|(?:最终答案|答案)\s*(?:是|=|:|：)\s*([^\r\n]+)",
-    re.IGNORECASE,
-)
-_SIMPLE_FRACTION = re.compile(r"\\[dt]?frac\{([+-]?\d+)\}\{([+-]?\d+)\}")
 
 
 def majority_vote(
@@ -112,81 +108,5 @@ def _output_key(value: WorkflowOutput, selection_key: str) -> object | None:
         return (f"{kind}-text", text)
     if selection_key == "declared_answer":
         answer = extract_declared_answer(text)
-        return None if answer is None else (f"{kind}-answer", _normalize_answer(answer))
+        return None if answer is None else (f"{kind}-answer", declared_answer_key(answer))
     raise ValueError(f"unsupported ensemble selection key {selection_key!r}")
-
-
-def extract_declared_answer(text: str) -> str | None:
-    """Extract a deliberately declared answer without importing an eval policy.
-
-    This reducer recognizes common, task-agnostic answer markers.  Dataset-specific
-    scoring remains in the evaluation package; the Workflow layer only needs a
-    stable key so independent reasoning traces that explicitly declare the same
-    answer vote together.
-    """
-
-    boxed = _last_boxed(text)
-    if boxed is not None:
-        return _usable_declared_answer(boxed)
-    matches = tuple(_ANSWER_LINE.finditer(text))
-    if not matches:
-        return None
-    match = matches[-1]
-    answer = match.group(1) or match.group(2)
-    return _usable_declared_answer(answer)
-
-
-def declared_answers_equivalent(left: str | None, right: str | None) -> bool:
-    """Compare two explicit answer values with the reducer's exact semantics."""
-
-    if left is None or right is None:
-        return False
-    usable_left = _usable_declared_answer(left)
-    usable_right = _usable_declared_answer(right)
-    return (
-        usable_left is not None
-        and usable_right is not None
-        and _normalize_answer(usable_left) == _normalize_answer(usable_right)
-    )
-
-
-def _last_boxed(text: str) -> str | None:
-    marker = "\\boxed{"
-    start = text.rfind(marker)
-    if start < 0:
-        return None
-    depth = 1
-    value: list[str] = []
-    for char in text[start + len(marker) :]:
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return "".join(value)
-        value.append(char)
-    return None
-
-
-def _usable_declared_answer(value: str) -> str | None:
-    stripped = value.strip()
-    if not stripped:
-        return None
-    kind, normalized = _normalize_answer(stripped)
-    if kind == "text" and not normalized:
-        return None
-    return stripped
-
-
-def _normalize_answer(value: str) -> tuple[str, object]:
-    normalized = value.strip().strip("$*` ").rstrip(".,;:!?").strip().casefold()
-    fraction = _SIMPLE_FRACTION.fullmatch(normalized)
-    try:
-        numeric = (
-            Fraction(int(fraction.group(1)), int(fraction.group(2)))
-            if fraction is not None
-            else Fraction(normalized)
-        )
-    except (ValueError, ZeroDivisionError):
-        return ("text", normalized)
-    return ("number", numeric)

@@ -6,6 +6,7 @@ import json
 import pytest
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef
+from alphaapollo.common.grader import extract_final_answer
 from alphaapollo.reasoning.verification import (
     DeterministicVerifier,
     PersistedDeterministicChecker,
@@ -13,7 +14,6 @@ from alphaapollo.reasoning.verification import (
     VerificationRequest,
     WitnessRecorder,
 )
-from alphaapollo.workflows.evaluation.answers import extract_final_answer
 
 
 class MemoryWitnessStore:

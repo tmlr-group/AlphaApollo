@@ -31,6 +31,7 @@ mcp = ["mcp>=1.27,<2"]
 test = [
     "pytest>=7.0",
     "pyarrow>=15",
+    "sympy>=1.12",
     "pyyaml>=6.0",
     "hydra-core>=1.3",
     "omegaconf>=2.3",
@@ -41,6 +42,7 @@ dev = [
     "openai>=1.0",
     "pytest>=7.0",
     "pyarrow>=15",
+    "sympy>=1.12",
     "ruff==0.15.6",
     "pyyaml>=6.0",
     "hydra-core>=1.3",
@@ -67,6 +69,8 @@ learning = [
 environments = ["omegaconf>=2.3", "requests>=2.31"]
 # Dataset preparation is optional for runtime-only installations.
 data = ["datasets>=2.16", "pyarrow>=15"]
+# Symbolic answer grading; integer-answer benchmarks never need it.
+math = ["sympy>=1.12"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
 data-parquet = ["pyarrow>=15"]
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
