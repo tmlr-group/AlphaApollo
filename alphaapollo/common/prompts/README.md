@@ -36,9 +36,59 @@ initial = prompt.render_user(task_description="What is AlphaApollo?")
 keys, and derives each template's required variables from its `{placeholders}`.
 Rendering rejects missing and unexpected variables.
 
-An empty `system` means no system message. Use `roles.model_default` when the
-model should receive only the rendered user message and its own provider chat
-template should supply any model-native defaults.
+`prompt_ref` names a complete resource, not a default that later configuration
+may partially replace. It owns both `system` and `user_template`. A Workflow
+step cannot override the referenced user template. During dataset export,
+`task.public.prompt` (when present) is passed as the value of `{problem}` rather
+than replacing the resource template; `{statement}` remains the raw public
+statement.
+
+An empty `system` means no system message. `roles.model_default` therefore sends
+only its rendered user message. This makes no promise that a provider or model
+will add a semantic default system instruction.
+
+Only resources packaged below `alphaapollo.common.prompts.resources` can be
+resolved by `prompt_ref`. Project-defined prompt text remains supported through
+the inline fields offered by each consumer; arbitrary filesystem paths and
+plugin search paths are intentionally outside the current resolver contract.
+
+## Versions and digests
+
+`version` is an author-maintained revision number, not a historical version
+selector. Any change to `system`, `user_template`, `continuation_template`, or
+`visual_template` that can change rendered text—including whitespace—must
+increment it. Comments and formatting outside scalar values do not. Historical
+reproduction uses the Git commit containing the resource together with the
+recorded `prompt_digest`; the resolver always loads the resource in the current
+installation.
+
+`prompt_digest` is a digest of the rendered first-turn system/user text only. It
+does not cover tool schemas, continuation or visual prompts, provider chat
+templates, model identity, or sampling parameters, and must not be treated as a
+complete Generation request fingerprint.
+
+## Consumer variables
+
+Prompt syntax is validated centrally, while each consumer owns the variables it
+can supply. Built-in resources and consumers have these contracts:
+
+| Resource or consumer | Template | Available variables |
+| --- | --- | --- |
+| Workflow `roles.*` | `user_template` | `branch_index`, `candidate`, `feedback`, `input_id`, `iteration`, `metadata`, `model`, `previous_output`, `problem`, `request_id`, `role`, `tools` |
+| Dataset export with `prompt_ref` | `user_template` | `problem`, `statement` |
+| `environments.alfworld` | initial | `current_observation`, `admissible_actions` |
+| `environments.alfworld` | continuation | `task_description`, `step_count`, `history_length`, `action_history`, `current_observation`, `admissible_actions` |
+| `environments.search` | initial | `task_description` |
+| `environments.search` | continuation | `task_description`, `step_count`, `memory_context` |
+| `environments.sokoban` | initial | `current_observation` |
+| `environments.sokoban` | continuation | `step_count`, `history_length`, `action_history`, `current_step`, `current_observation` |
+| `environments.sokoban` | visual | none |
+| `environments.webshop` | initial | `task_description`, `current_observation`, `available_actions` |
+| `environments.webshop` | continuation | `task_description`, `step_count`, `history_length`, `action_history`, `current_observation`, `available_actions` |
+
+A referenced resource is rejected if its placeholders exceed its consumer's
+available variables. Contract tests render every variant of every packaged
+resource with the variables supplied by its corresponding consumer.
 
 ## Tool schemas
 
@@ -66,5 +116,6 @@ copy tool names, parameters, or descriptions.
    reference and version.
 
 Inline Workflow prompts remain supported for compatibility. A role must use
-either `prompt_ref` or inline `system_prompt`/`input_template`; combining them
-is rejected instead of relying on implicit precedence or string merging.
+either `prompt_ref` or inline `system_prompt`/`input_template`; combining them,
+including a step-level input override, is rejected instead of relying on
+implicit precedence or string merging.
