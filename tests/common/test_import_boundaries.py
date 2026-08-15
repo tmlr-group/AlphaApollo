@@ -97,7 +97,9 @@ def _imports(path: Path, *, package_root: Path = _PACKAGE_ROOT) -> list[str]:
                 base = node.module or ""
             if base:
                 names.append(base)
-                names.extend(f"{base}.{alias.name}" for alias in node.names if alias.name != "*")
+                names.extend(
+                    f"{base}.{alias.name}" for alias in node.names if alias.name != "*"
+                )
         elif isinstance(node, ast.Call):
             function = node.func
             is_dynamic_import = (
@@ -118,10 +120,14 @@ def _imports(path: Path, *, package_root: Path = _PACKAGE_ROOT) -> list[str]:
                     if len(node.args) > 1 and isinstance(node.args[1], ast.Constant):
                         package_name = node.args[1].value
                     for keyword in node.keywords:
-                        if keyword.arg == "package" and isinstance(keyword.value, ast.Constant):
+                        if keyword.arg == "package" and isinstance(
+                            keyword.value, ast.Constant
+                        ):
                             package_name = keyword.value.value
                     if isinstance(package_name, str):
-                        dynamic_name = importlib.util.resolve_name(dynamic_name, package_name)
+                        dynamic_name = importlib.util.resolve_name(
+                            dynamic_name, package_name
+                        )
                 names.append(dynamic_name)
     return names
 
@@ -130,7 +136,9 @@ def _find_violations(root: Path, forbidden: set[str]) -> list[str]:
     violations: list[str] = []
     for path in root.rglob("*.py"):
         for name in _imports(path):
-            if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden):
+            if any(
+                name == prefix or name.startswith(prefix + ".") for prefix in forbidden
+            ):
                 violations.append(f"{path.relative_to(_PACKAGE_ROOT)}: {name}")
     return violations
 
@@ -171,7 +179,9 @@ def test_common_has_no_product_line_imports() -> None:
     assert _find_violations(_COMMON_ROOT, _PRODUCT_PREFIXES) == []
 
 
-def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Path) -> None:
+def test_boundary_parser_catches_alias_relative_and_dynamic_imports(
+    tmp_path: Path,
+) -> None:
     root = tmp_path / "alphaapollo"
     source = root / "common" / "probe.py"
     source.parent.mkdir(parents=True)
@@ -207,7 +217,9 @@ def test_global_schema_package_is_removed() -> None:
 
 def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
     for product in _PRODUCTS:
-        forbidden = {prefix for prefix in _PRODUCT_PREFIXES if prefix != f"alphaapollo.{product}"}
+        forbidden = {
+            prefix for prefix in _PRODUCT_PREFIXES if prefix != f"alphaapollo.{product}"
+        }
         # Evaluation is an application package and may compose top-level
         # Workflows; Runtime/Verification remain the lower Reasoning layers.
         if product != "reasoning":
