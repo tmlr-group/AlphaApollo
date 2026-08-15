@@ -187,7 +187,7 @@ def run_cell(
         return record
     wall = time.perf_counter() - start
 
-    scoring_enabled = normalized.scoring is not None or cell.public_input is None
+    scoring_enabled = normalized.scoring is not None or cell.injected
     metrics = _metrics(
         outcome,
         normalized,
