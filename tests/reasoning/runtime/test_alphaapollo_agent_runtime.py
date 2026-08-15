@@ -835,6 +835,7 @@ def test_partial_init_failure_terminates_started_slots_and_closes_every_environm
     assert [(task, kind) for task, kind, _ in events if kind == "terminate"] == [
         ("a", "terminate"),
         ("b", "terminate"),
+        ("c", "terminate"),
     ]
     assert [(task, kind) for task, kind, _ in events if kind == "close"] == [
         ("a", "close"),
