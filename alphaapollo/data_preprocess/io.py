@@ -29,6 +29,7 @@ __all__ = [
     "read_manifest",
     "read_prepared",
     "read_records",
+    "resolve_hub_revision",
     "source_fingerprint",
     "write_manifest",
     "write_records",
@@ -192,6 +193,28 @@ def load_source(
     if missing:
         raise ValueError(f"Hugging Face dataset {data_source!r} has no splits {missing}")
     return {split: [dict(row) for row in dataset[split]] for split in splits}
+
+
+def resolve_hub_revision(data_source: str) -> str:
+    """Return the commit a Hub dataset currently resolves to.
+
+    Callers should not have to paste a SHA to get a reproducible build. Resolving
+    it here and recording it in the manifest keeps the guarantee -- a finished
+    build always names the exact commit it read -- without making the caller look
+    it up. Two builds a week apart will differ, and the fingerprint will say so.
+    """
+
+    try:
+        from huggingface_hub import HfApi
+    except ImportError as exc:
+        raise RuntimeError(
+            "resolving a Hub revision requires huggingface_hub; install AlphaApollo with "
+            "`pip install -e '.[data]'`"
+        ) from exc
+    revision = HfApi().dataset_info(data_source).sha
+    if not revision:
+        raise ValueError(f"Hugging Face dataset {data_source!r} reported no commit sha")
+    return str(revision)
 
 
 def source_fingerprint(

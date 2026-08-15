@@ -10,6 +10,7 @@ from alphaapollo.data_preprocess import (
     OutputFormat,
     canonical_json,
     default_root,
+    io,
     read_manifest,
     read_prepared,
     read_records,
@@ -193,11 +194,40 @@ def test_custom_metadata_cannot_include_answer_column(tmp_path: Path) -> None:
         )
 
 
-def test_hugging_face_source_requires_revision(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="exact revision"):
-        prepare_aime(
-            data_source="owner/repository",
-            revision=None,
-            output_root=tmp_path,
-            output_format="jsonl",
-        )
+def test_a_hub_source_records_the_commit_it_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller should not have to paste a SHA to get a reproducible build.
+
+    The commit is resolved at build time and written to the manifest, so a
+    finished build still names exactly what it read.
+    """
+
+    import alphaapollo.data_preprocess.prepare_aime as module
+
+    resolved = "0" * 40
+    monkeypatch.setattr(module, "resolve_hub_revision", lambda _source: resolved)
+    monkeypatch.setattr(
+        io,
+        "load_source",
+        lambda data_source, *, revision, splits: {splits[0]: _aime_rows()},
+    )
+    monkeypatch.setattr(io, "source_fingerprint", lambda *_args, **_kwargs: resolved)
+
+    prepared = prepare_aime(
+        data_source="owner/repository",
+        revision=None,
+        output_root=tmp_path,
+        dataset_name="hub_test",
+        splits=("test",),
+        output_format="jsonl",
+    )
+
+    assert read_manifest(prepared.manifest_path).source_revision == resolved
+    assert read_prepared("hub_test", "v1", tmp_path)[0].source_revision == resolved
+
+
+def test_a_local_source_needs_no_revision(tmp_path: Path) -> None:
+    prepared = _prepare_aime_jsonl(tmp_path)
+
+    assert read_manifest(prepared.manifest_path).source_revision is None
