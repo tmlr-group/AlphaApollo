@@ -30,6 +30,14 @@ def test_aime26_examples_fit_their_turn_budget_without_a_thinking_trace() -> Non
     that would exceed `max_model_len`. At 65536 with `max_turns: 4` the ceiling
     is about 15,800 whatever the prompt is, which is why 60000 could never have
     worked. Thinking is off for the same budget: a trace is retained too.
+
+    This asserts the term the config owns. Retained tool results are the term it
+    does not: now that the tool arms tell the solver what it holds, each
+    `<tool_response>` is retained too, and the tool's own 50KB-per-stream cap can
+    exceed the 17,536 tokens this bound leaves over. Each tool arm's `max_tokens`
+    comment records the measured sizes and the Environment-side cap that would
+    close it; do not close it by lowering `max_tokens`, which is smaller than the
+    completions these solutions need.
     """
 
     for name in ("vanilla", "tool", "cli"):
@@ -84,7 +92,19 @@ def test_aime26_variants_override_the_general_base_directly() -> None:
     assert set(raw["vanilla"]) == common
     assert set(raw["tool"]) == common | {"environment"}
     assert set(raw["cli"]) == common
-    assert all(value["defaults"] == ["workflow", "_self_"] for value in raw.values())
+    # A tool arm selects the preset whose role prompts state the tool it grants.
+    # Vanilla keeps the packaged default, which is what makes it the baseline.
+    assert raw["vanilla"]["defaults"] == ["workflow", "_self_"]
+    assert raw["tool"]["defaults"] == [
+        "workflow",
+        {"override preset@workflow": "python_code_reasoning"},
+        "_self_",
+    ]
+    assert raw["cli"]["defaults"] == [
+        "workflow",
+        {"override preset@workflow": "bash_reasoning"},
+        "_self_",
+    ]
     assert list(config_dir.glob("*/*.yaml")) == []
 
 
@@ -131,15 +151,45 @@ def test_tool_example_enables_only_python_code_compatibility() -> None:
     environment.close()
 
 
-def test_aime26_variants_share_the_same_workflow_topology_and_prompts() -> None:
-    configs = [_example(f"aime26_{name}.yaml") for name in ("vanilla", "tool", "cli")]
-    baseline = configs[0].workflow
+def test_aime26_variants_share_one_topology_and_differ_only_in_tool_prompts() -> None:
+    """One topology, three prompt sets: the arms differ by the tool text alone.
 
-    for config in configs[1:]:
-        assert config.workflow == baseline
+    The three used to share their prompts outright, which is what made the tool
+    arms measure the no-tool condition: a solver handed `bash` was never told.
+    Vanilla still resolves the packaged `roles.*`, so its numbers stay
+    comparable with every run recorded before the tool arms were told.
+    """
+
+    configs = {name: _example(f"aime26_{name}.yaml") for name in ("vanilla", "tool", "cli")}
+    baseline = configs["vanilla"].workflow
+
+    for name, config in configs.items():
+        workflow = config.workflow
+        assert workflow.steps == baseline.steps, name
+        assert workflow.transitions == baseline.transitions, name
+        assert workflow.entry_step == baseline.entry_step, name
+        assert [(role.id, role.target) for role in workflow.roles] == [
+            (role.id, role.target) for role in baseline.roles
+        ], name
+
+    prompts = {
+        name: {role.id: role.system_prompt for role in config.workflow.roles}
+        for name, config in configs.items()
+    }
+    solver_ids = [role.id for role in baseline.roles if role.target == "solver"]
+    assert solver_ids == ["problem_analyst", "proposer", "reviser", "finalizer"]
+    for role_id in solver_ids:
+        assert "`bash` tool" in prompts["cli"][role_id]
+        assert "<python_code>" in prompts["tool"][role_id]
+        assert prompts["vanilla"][role_id] not in (
+            prompts["cli"][role_id],
+            prompts["tool"][role_id],
+        )
+    # The verifier holds no grant on either arm, so all three share one prompt.
+    assert len({prompts[name]["verifier"] for name in prompts}) == 1
 
 
-def test_aime26_run_configs_differ_only_in_tool_settings_and_output_path() -> None:
+def test_aime26_run_configs_differ_only_in_tool_settings_prompts_and_output_path() -> None:
     raw_by_name = {
         name: compose_config_mapping(
             _ROOT / "examples" / "aime" / "configs" / f"aime26_{name}.yaml"
@@ -159,6 +209,9 @@ def test_aime26_run_configs_differ_only_in_tool_settings_and_output_path() -> No
         value["runtimes"]["solver"]["options"].pop("tools", None)
         value["runtimes"]["solver"]["options"]["sampling"].pop("tool_choice", None)
         value["environment"]["options"]["enable_python_code"] = False
+        # The composed preset is the arm's role prompts; that they differ by the
+        # tool text and nothing else is pinned above, not repeated here.
+        value.pop("workflow")
         normalized.append(value)
 
     assert normalized[1:] == normalized[:-1]
