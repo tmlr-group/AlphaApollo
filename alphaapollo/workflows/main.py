@@ -1356,6 +1356,10 @@ def _environment_factory(resource: ResourceConfig) -> Any:
                 tool_timeout_s=options.get("tool_timeout_s"),
                 execution_mode=options.get("execution_mode", "default"),
                 feedback_mode=options.get("feedback_mode", "differentiated"),
+                # In-loop grading is a training affordance: it needs gold inside
+                # the episode to produce a reward. Evaluation grades out of loop
+                # and its config parser refuses this option outright.
+                grader_id=options.get("grader_id"),
             )
         wrapped = _OwnedEnvironment(environment)
         return wrapped

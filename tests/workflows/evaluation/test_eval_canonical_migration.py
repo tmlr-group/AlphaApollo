@@ -754,3 +754,24 @@ def test_report_counts_certified_answers_that_score_wrong() -> None:
     assert summary["n_certified_correct"] == 1
     # Unscoreable-but-certified counts too: it was claimed proven and was not.
     assert summary["n_false_positive_certifications"] == 2
+
+
+def test_evaluation_refuses_an_environment_that_grades_in_loop(tmp_path: Path) -> None:
+    """Gold must never reach the process running the model during evaluation.
+
+    Accepting the option and quietly withholding gold would be worse: the config
+    would read as honoured while doing nothing.
+    """
+
+    raw = _mapping(tmp_path)
+    raw["environment"] = {"type": "default", "options": {"grader_id": "integer_answer"}}
+
+    with pytest.raises(EvaluationConfigError, match="grades inside the episode"):
+        parse_config(raw)
+
+
+def test_evaluation_accepts_an_environment_without_in_loop_grading(tmp_path: Path) -> None:
+    raw = _mapping(tmp_path)
+    raw["environment"] = {"type": "default", "options": {"max_steps": 4}}
+
+    assert parse_config(raw).run.environment.options["max_steps"] == 4

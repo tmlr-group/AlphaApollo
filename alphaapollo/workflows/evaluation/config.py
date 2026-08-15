@@ -140,6 +140,7 @@ def parse_config(
         )
     matrix_raw = mapping.pop("matrix", None)
     _reject_matrix_keys_under_evaluation(mapping.get("evaluation"))
+    _reject_in_loop_grading(mapping.get("environment"))
     try:
         run = parse_run_config(mapping, base_dir=root)
     except ConfigError as exc:
@@ -151,6 +152,29 @@ def parse_config(
     )
     evaluation = _parse_evaluation(matrix_raw, default_dataset=default_dataset)
     return EvaluationRunConfig(run=run, evaluation=evaluation)
+
+
+def _reject_in_loop_grading(environment: Any) -> None:
+    """Refuse an Environment that grades inside the episode.
+
+    ``environment.options.grader_id`` makes the Environment produce reward from
+    the gold answer, which means gold must be handed to the process running the
+    model. That is correct for RL training and fatal here: evaluation's whole
+    guarantee is that the public projection reaches the model and the private one
+    reaches only the scorer. Accepting the option and quietly withholding gold
+    would be worse -- the config would look honoured while silently doing
+    nothing -- so this fails loudly instead.
+    """
+
+    if not isinstance(environment, Mapping):
+        return
+    options = environment.get("options")
+    if isinstance(options, Mapping) and options.get("grader_id") is not None:
+        raise EvaluationConfigError(
+            "environment.options.grader_id grades inside the episode, which would put "
+            "gold answers in the model's process; evaluation scores out of loop, so "
+            "remove it here and keep it for training configs"
+        )
 
 
 def _reject_matrix_keys_under_evaluation(value: Any) -> None:
