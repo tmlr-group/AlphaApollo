@@ -215,7 +215,7 @@ class SandboxLean4Runner:
 def _default_sandbox_manager() -> object:
     """Construct the canonical Common sandbox manager lazily."""
 
-    from alphaapollo.common.execution.backends.docker import SandboxManager
+    from alphaapollo.common.execution.backends.manager import SandboxManager
 
     return SandboxManager()
 

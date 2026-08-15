@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
-# Resource-cap defaults — kept identical to sandbox_manager.DEFAULT_* so a profile
+# Resource-cap defaults — kept identical to local.DEFAULT_* so a profile
 # is a pure rename/collection of the current values (verified by the profile tests).
 _DEFAULT_TIMEOUT_SECONDS = 30
 _DEFAULT_CPU_SECONDS = 30
@@ -28,6 +28,10 @@ _DEFAULT_MAX_OPEN_FILES = 64
 
 class SandboxProfileError(Exception):
     """Raised on a malformed profile (fail-loud, never a silent bad config)."""
+
+
+class SandboxError(Exception):
+    """Raised for sandbox acquisition/configuration failures (fail-loud)."""
 
 
 @dataclass(frozen=True)
@@ -126,7 +130,7 @@ class SandboxProfile:
 
 # ---------------------------------------------------------------------------
 # Preset profiles — the named catalog. Resource values mirror the current
-# sandbox_manager.DEFAULT_* so adopting a profile changes no existing behaviour.
+# local.DEFAULT_* so adopting a profile changes no existing behaviour.
 # ---------------------------------------------------------------------------
 
 #: Host-local Python answer-compute (AIME). Mirrors LocalSubprocessBackend defaults.

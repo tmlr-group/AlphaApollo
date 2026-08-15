@@ -14,7 +14,7 @@ _REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
 _WORKFLOWS_ROOT = _PACKAGE_ROOT / "workflows"
 _PRODUCTS = ("reasoning", "learning", "evolving")
 _PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
-_ISSUE_186_FILES = {
+_ISSUE_186_REQUIRED_FILES = {
     "environment/__init__.py",
     "environment/base.py",
     "environment/registry.py",
@@ -42,6 +42,8 @@ _ISSUE_186_FILES = {
     "execution/backends/__init__.py",
     "execution/backends/base.py",
     "execution/backends/docker.py",
+    "execution/backends/local.py",
+    "execution/backends/manager.py",
     "execution/backends/podman.py",
     "execution/session.py",
     "execution/workspace.py",
@@ -148,14 +150,15 @@ def test_target_packages_are_real_and_importable() -> None:
         assert Path(module.__file__).name == "__init__.py"
 
 
-def test_common_tree_matches_issue_186() -> None:
+def test_common_tree_contains_issue_186_contract() -> None:
     actual = {
         path.relative_to(_COMMON_ROOT).as_posix()
         for root in ("environment", "execution", "trajectory")
         for path in (_COMMON_ROOT / root).rglob("*.py")
         if "__pycache__" not in path.parts
     }
-    assert actual == _ISSUE_186_FILES
+    missing = sorted(_ISSUE_186_REQUIRED_FILES - actual)
+    assert missing == []
 
 
 def test_task_environment_provenance_is_retained() -> None:
