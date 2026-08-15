@@ -19,8 +19,9 @@ Learning, and Evolving.
 Some established modules intentionally expose more than one closely related
 primitive. Their filenames are kept stable for import compatibility:
 
-- `environment/default/environment.py` contains the generic tool-capable
-  Environment together with the bridges that connect it to tool execution.
+- `environment/default/environment.py` is the stable default Environment facade.
+  Tool bridges, the single-episode lifecycle, and outcome projection live in
+  focused sibling modules under `environment/default/`.
 - `execution/backends/docker.py` owns the Docker CLI environment and backend.
   `backends/local.py` owns host-local subprocess execution,
   `backends/manager.py` selects a backend, and `backends/podman.py` owns
