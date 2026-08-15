@@ -163,7 +163,7 @@ class AgentVerifier(Verifier):
                 verdict="inconclusive",
                 candidate=request.candidate,
                 candidate_ref=request.candidate_ref,
-                feedback=f"invalid verifier output: {exc}",
+                feedback=f"{_unreadable_reason(agent_result)}: {exc}",
                 details={
                     "output_format": self.config.output_format,
                     "role": self.config.role,
@@ -189,6 +189,27 @@ class AgentVerifier(Verifier):
             },
             agent_result=agent_result,
         )
+
+
+def _unreadable_reason(agent_result: AgentResult) -> str:
+    """Name why a judgment could not be read, distinguishing truncation.
+
+    A reply the sampler cut off at ``max_tokens`` still arrives with
+    ``termination_reason == "final"``: the Environment that ends the episode
+    never sees the backend's ``finish_reason``. Measured on AIME 2026, one
+    verifier spent all 12,000 completion tokens deliberating inside a JSON
+    string and was cut mid-token, so the only evidence that its judgment was
+    incomplete rather than malformed lives on the last generation response. Say
+    which it was, because raising the budget fixes one and never the other.
+    """
+
+    turns = agent_result.turns
+    if turns and getattr(turns[-1].generation_response, "finish_reason", None) == "length":
+        return (
+            "invalid verifier output (the reply was cut off at the sampling "
+            "max_tokens limit, so no complete judgment was ever emitted)"
+        )
+    return "invalid verifier output"
 
 
 def _coerce_requests(
@@ -271,7 +292,11 @@ def _parse_json(text: str) -> tuple[str, str, dict[str, Any]]:
             parse_constant=_reject_json_constant,
         )
     except json.JSONDecodeError as exc:
-        raise ValueError("expected one JSON object with no surrounding text") from exc
+        # Carry the decoder's own complaint: it is the only thing that says
+        # *why* a judgment was discarded, and ``parse_error`` is all a reader of
+        # the record gets. "Invalid \\escape" and "Unterminated string" have
+        # different causes and different fixes.
+        raise ValueError(f"expected one JSON object with no surrounding text: {exc}") from exc
     if not isinstance(payload, dict):
         raise ValueError("JSON verifier output must be an object")
     unknown = set(payload) - _JSON_FIELDS

@@ -36,7 +36,10 @@ runtimes:
       agent: fake
       model: scripted-external
       session:
-        answer: '{"verdict": "pass", "feedback": "Scripted external verifier accepted the candidate."}'
+        # Verdict lines, matching `roles.verifier` and the preset's
+        # `output_format`. A scripted JSON object would be discarded at parse
+        # and this offline example would record `inconclusive` forever.
+        answer: "VERDICT: PASS\nFEEDBACK: Scripted external verifier accepted the candidate."
 
 output:
   directory: ../../../runs/external_fake_vanilla

@@ -3,6 +3,14 @@ name: vanilla_ensemble
 
 # Each replica executes this same topology independently. The reducer selects
 # the earliest candidate among tied majority answers, so selection is stable.
+#
+# This preset deliberately keeps `final` as its output step while the three
+# single-branch presets end on a terminal `certify` verifier. `selection._output_key`
+# abstains for any terminal VerificationResult whose verdict is not `pass`, so a
+# terminal verifier here would silently shrink the electorate to the branches the
+# verifier accepted -- and `majority_vote` raises when every branch abstains,
+# turning "the verifier was unsure five times" into a failed cell. Binding a
+# verdict to the ensemble winner needs its own selection contract, not this edit.
 ensemble:
   replicas: 5
   strategy: majority_vote
@@ -23,7 +31,10 @@ roles:
     target: verifier
     tools: []
     prompt_ref: roles.verifier
-    output_format: json
+    # Verdict lines for the same reason as the solver presets: `roles.verifier`
+    # is one shared prompt and it now asks for verdict lines, so a preset left
+    # on `json` would fail to parse every reply.
+    output_format: verdict-line
 
   - id: reviser
     target: solver

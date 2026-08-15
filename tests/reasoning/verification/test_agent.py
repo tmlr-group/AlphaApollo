@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
     AgentVerifierConfig,
@@ -26,6 +26,21 @@ class RecordingRuntime:
             AgentResult(task_id=task.task_id, final_text=self.outputs[task.task_id])
             for task in tasks
         ]
+
+
+def _turn_finishing_on(finish_reason: str) -> AgentTurn:
+    return AgentTurn(
+        index=0,
+        generation_request=object(),
+        generation_response=SimpleNamespace(finish_reason=finish_reason, usage={}),
+        environment_transition=SimpleNamespace(
+            observation="",
+            reward=0.0,
+            done=True,
+            termination_reason="model_output",
+            metadata={},
+        ),
+    )
 
 
 def _config(*, output_format: str = "json") -> AgentVerifierConfig:
@@ -140,6 +155,79 @@ def test_non_final_runtime_result_is_inconclusive_without_parsing(
     assert result.details["parse_skipped"] is True
     assert "forged" not in result.details
     assert result.agent_result is produced
+
+
+# Captured from `runs/viz_py_tools` on `main` (AIME 2026, qwen3.5-27b, three
+# problems x two tool arms). Six of eleven verifier replies were discarded at
+# `json.loads`; five of those failed on exactly these escapes, written by a
+# model that had just been asked to check a geometry proof. The text is the
+# feedback the model produced, quoted rather than invented, because a
+# constructed fixture could only confirm what we already believed.
+_CAPTURED_LATEX_FEEDBACK = (
+    "The condition for a sphere of radius $r$ centered at $(x, y, r)$ to lie "
+    "inside a hemisphere of radius $R$ is that the distance from the origin to "
+    "the farthest point on the small sphere must be $\\le R$. This leads to "
+    "$\\sqrt{x^2+y^2+r^2} + r \\le R$, and the density $\\rho$ follows."
+)
+
+
+def test_latex_feedback_still_yields_its_verdict_under_verdict_lines() -> None:
+    """LaTeX in the feedback must not be able to discard the verdict.
+
+    JSON asks the model to escape every backslash inside a free-text string
+    while we are specifically asking it to write mathematics, and `\\le`,
+    `\\sqrt`, and `\\rho` are all invalid JSON escapes. Verdict lines need no
+    escaping, so the same judgment survives.
+    """
+
+    reply = f"VERDICT: PASS\nFEEDBACK: {_CAPTURED_LATEX_FEEDBACK}"
+    request = VerificationRequest("req", "problem", "candidate")
+
+    result = AgentVerifier(
+        RecordingRuntime({"req": reply}), _config(output_format="verdict-line")
+    ).verify(request)
+
+    assert result.verdict == "pass"
+    assert result.feedback == _CAPTURED_LATEX_FEEDBACK
+    assert "parse_error" not in result.details
+
+    # The same judgment, written as the JSON the old prompt asked for, is what
+    # the measured run threw away. Pinned so the regression is legible if the
+    # shipped format is ever moved back.
+    as_json = f'{{"verdict": "pass", "feedback": "{_CAPTURED_LATEX_FEEDBACK}"}}'
+    discarded = AgentVerifier(RecordingRuntime({"req": as_json}), _config()).verify(request)
+
+    assert discarded.verdict == "inconclusive"
+    assert "Invalid \\escape" in discarded.details["parse_error"]
+
+
+def test_a_reply_cut_off_at_max_tokens_is_named_as_truncated() -> None:
+    """Truncation and malformation need different fixes, so they read differently.
+
+    A reply the sampler cut off still arrives with ``termination_reason ==
+    "final"``: the Environment that ends the episode never sees the backend's
+    ``finish_reason``. Measured on AIME 2026 problem p0002, one verifier spent
+    all 12,000 completion tokens deliberating inside a JSON string and was cut
+    mid-token, and the record could not say so.
+    """
+
+    truncated = AgentResult(
+        task_id="req",
+        final_text='{\n  "verdict": "fail",\n  "feedback": "The candidate',
+        turns=(_turn_finishing_on("length"),),
+    )
+
+    class TruncatingRuntime:
+        def run_batch(self, _tasks):  # noqa: ANN001
+            return [truncated]
+
+    result = AgentVerifier(TruncatingRuntime(), _config()).verify(
+        VerificationRequest("req", "problem", "candidate")
+    )
+
+    assert result.verdict == "inconclusive"
+    assert "max_tokens" in result.feedback
+    assert result.details["parse_error"]
 
 
 def test_verdict_line_parser_requires_one_unambiguous_verdict() -> None:

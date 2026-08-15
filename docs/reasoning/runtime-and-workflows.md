@@ -193,6 +193,39 @@ verification result retains the exact candidate, its digest, and its producing
 result reference, so a verdict or witness cannot be reassigned to a different
 final answer.
 
+That binding is why the three single-branch solver presets end on a terminal
+`certify` verifier step rather than on the finalizer. A judgment is scored only
+when it is bound to the selected output, and an agent finalizer rewrites the
+text an earlier verifier saw, so a preset ending on `final` records
+`inconclusive` regardless of what its verifier said. Judging the finalizer's own
+output makes the binding hold by construction. `vanilla_ensemble` deliberately
+still ends on `final`: `selection._output_key` abstains for any terminal
+verification whose verdict is not `pass`, which would silently shrink the
+electorate and fail the run outright when every branch abstains. Two
+consequences of the terminal step are worth knowing: a run's verifier-round
+count now includes the certification call, so a first-try pass reports two
+rounds, and `certified` stays `false` — `VerificationResult` accepts a
+certificate only with `trust_level >= 2`, zero false-positive risk, and a
+witness, none of which `AgentVerifier` supplies. Passing is not certifying.
+
+The shipped verifier role asks for `verdict-line` output rather than JSON.
+Its candidates are mathematics, so its feedback is too, and JSON requires the
+model to escape every backslash inside a free-text string: on three AIME 2026
+problems across two tool arms, 6 of 11 verifier replies were discarded at
+`json.loads`, five of them on `\le`, `\sqrt`, or `\rho`. Verdict lines need no
+escaping, and putting the verdict on the first line keeps it readable when a
+reply is cut off at the sampling limit. The prompt and the parser must agree —
+a prompt demanding JSON under a `verdict-line` parser discards 100% of
+judgments — so a test pins that every shipped verifier role's prompt names the
+format its `output_format` selects. `verdict-line` carries no structured
+`details` object; nothing consumed the JSON `details` field, which was never
+persisted in `canonical/workflow_results.jsonl`.
+
+A reply that could not be read is recorded as `inconclusive`, because that is
+the only verdict the contract allows, and counted separately in the report as
+`unreadable verifier outputs` so it does not read as a verifier that
+deliberated and declined to decide.
+
 ## Migration and schema boundary
 
 This refactor removes the old top-level `ReasoningWorkflow` protocol, plural
