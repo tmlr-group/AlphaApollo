@@ -119,12 +119,11 @@ class ReasoningRolloutConsumer:
                 branch_id="learning",
                 sample_id=index % max(group_size, 1),
                 sampling_seed=_sampling_seed(self.config, index),
-                metadata={
-                    "data_source": data_sources[index],
-                    "environment_slot": index,
-                    "environment_seed": environment_seed_base + index // max(group_size, 1),
-                    "task_payload": payloads[index],
-                },
+                environment_slot=index,
+                environment_seed=environment_seed_base
+                + index // max(group_size, 1),
+                environment_payload=payloads[index],
+                metadata={"data_source": data_sources[index]},
             )
             for index in range(batch_size)
         ]

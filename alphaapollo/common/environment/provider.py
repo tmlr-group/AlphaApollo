@@ -7,7 +7,7 @@ wrapper per trajectory; it never depends on a vector reset/step API.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any, Callable
 
 from omegaconf import OmegaConf
@@ -38,7 +38,10 @@ from alphaapollo.common.environment.search.prompts import (
     SEARCH_TEMPLATE,
     SEARCH_TEMPLATE_NO_HIS,
 )
-from alphaapollo.common.environment.sokoban import SokobanEnvironment, build_sokoban_envs
+from alphaapollo.common.environment.sokoban import (
+    SokobanEnvironment,
+    build_sokoban_envs,
+)
 from alphaapollo.common.environment.sokoban.prompts import (
     SOKOBAN_TEMPLATE,
     SOKOBAN_TEMPLATE_NO_HIS,
@@ -62,19 +65,23 @@ class EnvironmentProvider:
         self,
         pool: Any,
         builder: Callable[[int, Mapping[str, Any]], BaseEnvironment[Any, str]],
+        *,
+        before_batch: Callable[[], None] | None = None,
     ) -> None:
         self._pool = pool
         self._builder = builder
+        self._before_batch = before_batch
         self._closed = False
 
     def environment_factory(self, task: Any) -> BaseEnvironment[Any, str]:
         if self._closed:
             raise RuntimeError("cannot create an Environment from a closed provider")
-        metadata = getattr(task, "metadata", {})
-        slot = int(metadata.get("environment_slot", -1))
+        slot = int(getattr(task, "environment_slot", -1))
         if slot < 0 or slot >= int(self._pool.batch_size):
             raise ValueError(f"invalid environment_slot {slot}")
-        payload = metadata.get("task_payload", {})
+        if slot == 0 and self._before_batch is not None:
+            self._before_batch()
+        payload = getattr(task, "environment_payload", {})
         if not isinstance(payload, Mapping):
             raise TypeError("task_payload must be a mapping")
         return self._builder(slot, payload)
@@ -185,7 +192,9 @@ class _WebShopClientProxy:
 class _PresentedEnvironment(BaseEnvironment[str, str]):
     """Add benchmark prompts/history around one canonical task Environment."""
 
-    def __init__(self, inner: BaseEnvironment[Any, str], *, name: str, config: Any) -> None:
+    def __init__(
+        self, inner: BaseEnvironment[Any, str], *, name: str, config: Any
+    ) -> None:
         self._inner = inner
         self._name = name
         self._config = config
@@ -258,7 +267,9 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
             )
         if self._name == "sokoban":
             if init or not history:
-                return SOKOBAN_TEMPLATE_NO_HIS.format(current_observation=self._observation)
+                return SOKOBAN_TEMPLATE_NO_HIS.format(
+                    current_observation=self._observation
+                )
             return SOKOBAN_TEMPLATE.format(
                 step_count=len(self._history),
                 history_length=len(history),
@@ -287,11 +298,14 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
             )
         available = "\n".join(
             f"- {action}"
-            for action in available_action_strings(metadata.get("available_actions", {}))
+            for action in available_action_strings(
+                metadata.get("available_actions", {})
+            )
         )
         observation_limit = integer(
             value_or_default(
-                OmegaConf.select(self._config, "env.webshop.max_observation_chars"), 12000
+                OmegaConf.select(self._config, "env.webshop.max_observation_chars"),
+                12000,
             ),
             name="env.webshop.max_observation_chars",
             minimum=0,
@@ -320,10 +334,19 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
         )
 
 
-def make_environment_providers(config: Any) -> tuple[EnvironmentProvider, EnvironmentProvider]:
+def make_environment_providers(
+    config: Any,
+) -> tuple[EnvironmentProvider, EnvironmentProvider]:
     """Create train/validation providers without exposing vector APIs to callers."""
 
     group_n = integer(config.env.rollout.n, name="env.rollout.n", minimum=1)
+    validation_repeats = integer(
+        value_or_default(
+            OmegaConf.select(config, "actor_rollout_ref.rollout.val_kwargs.n"), 1
+        ),
+        name="actor_rollout_ref.rollout.val_kwargs.n",
+        minimum=1,
+    )
     return (
         _make_provider(
             config,
@@ -334,7 +357,7 @@ def make_environment_providers(config: Any) -> tuple[EnvironmentProvider, Enviro
         _make_provider(
             config,
             is_train=False,
-            env_num=int(config.data.val_batch_size),
+            env_num=int(config.data.val_batch_size) * validation_repeats,
             group_n=1,
         ),
     )
@@ -371,7 +394,9 @@ def _make_provider(
             for value in OmegaConf.select(config, "env.sokoban.dim_room") or [6, 6]
         )
         mode = string_choice(
-            value_or_default(OmegaConf.select(config, "env.sokoban.mode"), "tiny_rgb_array"),
+            value_or_default(
+                OmegaConf.select(config, "env.sokoban.mode"), "tiny_rgb_array"
+            ),
             name="env.sokoban.mode",
             choices={"tiny_rgb_array", "list", "state", "rgb_array"},
         )
@@ -385,13 +410,19 @@ def _make_provider(
             env_kwargs={
                 "dim_room": dimensions,
                 "num_boxes": integer(
-                    value_or_default(OmegaConf.select(config, "env.sokoban.num_boxes"), 1),
+                    value_or_default(
+                        OmegaConf.select(config, "env.sokoban.num_boxes"), 1
+                    ),
                     name="env.sokoban.num_boxes",
                     minimum=1,
                 ),
-                "max_steps": integer(config.env.max_steps, name="env.max_steps", minimum=1),
+                "max_steps": integer(
+                    config.env.max_steps, name="env.max_steps", minimum=1
+                ),
                 "search_depth": integer(
-                    value_or_default(OmegaConf.select(config, "env.sokoban.search_depth"), 30),
+                    value_or_default(
+                        OmegaConf.select(config, "env.sokoban.search_depth"), 30
+                    ),
                     name="env.sokoban.search_depth",
                     minimum=1,
                 ),
@@ -421,7 +452,9 @@ def _make_provider(
             choices={"eval_in_distribution", "eval_out_of_distribution"},
         )
         reward_scale = finite_float(
-            value_or_default(OmegaConf.select(config, "env.alfworld.reward_scale"), 1.0),
+            value_or_default(
+                OmegaConf.select(config, "env.alfworld.reward_scale"), 1.0
+            ),
             name="env.alfworld.reward_scale",
             minimum=0.0,
         )
@@ -459,9 +492,12 @@ def _make_provider(
             env_config=config.env,
             resources_per_worker=resources,
         )
-        goals = pool._sample_group_goals(pool.batch_size)
+        goals: list[int] = []
         local = hasattr(pool, "workers")
         resources_by_slot = pool.workers if local else pool.clients
+
+        def prepare_batch() -> None:
+            goals[:] = pool._sample_group_goals(pool.batch_size)
 
         def build(slot: int, payload: Mapping[str, Any]):
             del payload
@@ -483,7 +519,7 @@ def _make_provider(
             )
             return _PresentedEnvironment(inner, name="webshop", config=config)
 
-        return EnvironmentProvider(pool, build)
+        return EnvironmentProvider(pool, build, before_batch=prepare_batch)
     raise ValueError(f"Environment {config.env.env_name} not supported")
 
 

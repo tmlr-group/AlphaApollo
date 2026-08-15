@@ -79,10 +79,9 @@ class AgentTask:
     and ``prompt`` are the initial chat turns. Model routing, Workflow branch,
     round, sample, seed, and granted tool names are explicit policy fields; an
     empty ``tools`` tuple grants no tools, regardless of which schemas the Runtime
-    has available. Metadata carries an isolated, recursively immutable JSON
-    payload for auxiliary Environment input and attribution; it must not be
-    parsed to recover branch/round/sample/seed/routing identity or used to
-    smuggle answer keys into a Runtime.
+    has available. Environment payload and seed are explicit inputs that are
+    passed to ``Environment.init`` but never echoed into ``AgentResult.metadata``.
+    General metadata remains ground-truth-free attribution context.
     """
 
     task_id: str
@@ -96,6 +95,9 @@ class AgentTask:
     round_index: int = 0
     sample_id: int = 0
     sampling_seed: int | None = None
+    environment_slot: int = 0
+    environment_seed: int | None = None
+    environment_payload: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.task_id, str) or not self.task_id.strip():
@@ -115,6 +117,12 @@ class AgentTask:
             isinstance(self.sampling_seed, bool) or not isinstance(self.sampling_seed, int)
         ):
             raise TypeError("sampling_seed must be an integer when provided")
+        _require_non_negative_int(self.environment_slot, name="environment_slot")
+        if self.environment_seed is not None and (
+            isinstance(self.environment_seed, bool)
+            or not isinstance(self.environment_seed, int)
+        ):
+            raise TypeError("environment_seed must be an integer when provided")
         if isinstance(self.tools, (str, bytes)) or not isinstance(self.tools, Sequence):
             raise TypeError("tools must be a sequence of names")
         tools = tuple(self.tools)
@@ -124,11 +132,21 @@ class AgentTask:
             raise ValueError("tools must not contain duplicate names")
         if not isinstance(self.metadata, Mapping):
             raise TypeError("metadata must be a mapping")
+        if not isinstance(self.environment_payload, Mapping):
+            raise TypeError("environment_payload must be a mapping")
         object.__setattr__(self, "tools", tools)
         object.__setattr__(
             self,
             "metadata",
             _freeze_json_mapping(self.metadata, where="metadata"),
+        )
+        object.__setattr__(
+            self,
+            "environment_payload",
+            _freeze_json_mapping(
+                self.environment_payload,
+                where="environment_payload",
+            ),
         )
 
 
