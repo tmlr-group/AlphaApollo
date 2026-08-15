@@ -430,6 +430,17 @@ def prepare_dataset(
     # Import lazily so ``io`` can use the public models without a module cycle.
     from alphaapollo.data_preprocess import io
 
+    destination = io.dataset_dir(
+        request.dataset_name,
+        request.dataset_version,
+        root=request.output_root,
+    )
+    # ``error`` is answerable from the destination alone, so refuse before
+    # reading the source. Fingerprinting hashes every local split file, which is
+    # work spent on a build that was never allowed to be published.
+    if destination.exists() and request.if_exists is ExistingPolicy.ERROR:
+        raise FileExistsError(f"prepared dataset already exists: {destination}")
+
     source_fingerprint = io.source_fingerprint(
         request.data_source,
         revision=request.revision,
@@ -445,23 +456,15 @@ def prepare_dataset(
             )
         )
     )[:16]
-    destination = io.dataset_dir(
-        request.dataset_name,
-        request.dataset_version,
-        root=request.output_root,
-    )
 
-    if destination.exists():
-        if request.if_exists is ExistingPolicy.ERROR:
-            raise FileExistsError(f"prepared dataset already exists: {destination}")
-        if request.if_exists is ExistingPolicy.REUSE:
-            prepared = io.open_dataset(destination)
-            if prepared.build_id != build_id:
-                raise ValueError(
-                    f"existing dataset at {destination} was built from a different spec; "
-                    "use a new dataset_version or if_exists='refresh'"
-                )
-            return prepared
+    if destination.exists() and request.if_exists is ExistingPolicy.REUSE:
+        prepared = io.open_dataset(destination)
+        if prepared.build_id != build_id:
+            raise ValueError(
+                f"existing dataset at {destination} was built from a different spec; "
+                "use a new dataset_version or if_exists='refresh'"
+            )
+        return prepared
 
     raw_splits = io.load_source(
         request.data_source,
