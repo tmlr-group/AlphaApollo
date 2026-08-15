@@ -26,8 +26,10 @@ primitive. Their filenames are kept stable for import compatibility:
   `backends/manager.py` selects a backend, and `backends/podman.py` owns
   rootless Podman command mechanics. The former imports from `docker.py` remain
   available as compatibility aliases.
-- `execution/session.py` owns execution lifecycles and the Environment-facing
-  tool gateway. `execution/tools/gateway.py` owns pre-execution authorization.
+- `execution/session.py` is the stable session import facade. Backend borrowing,
+  runtime sessions, the Environment-facing tool gateway, and the legacy session
+  live in focused `execution/_session/` modules. `execution/tools/gateway.py`
+  owns pre-execution authorization.
 - `execution/workspace.py` owns local artifact storage, workspace leases,
   snapshots, exports, and disposable verifier staging.
 - `trajectory/recorder.py` owns episode assembly, Environment capture,
