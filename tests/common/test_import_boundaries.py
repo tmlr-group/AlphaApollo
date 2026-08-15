@@ -254,16 +254,28 @@ print('OK')
 
 
 def test_common_imports_without_gpu_or_provider_packages() -> None:
+    # Also blocks every package Common reaches only behind an extra
+    # (`environments`, `math`, `sokoban`, `data`): importing Common, listing the
+    # environment registry, and resolving a grader must all work on a base
+    # install. A task environment that needs one of them raises when its factory
+    # is resolved, not when the package is imported.
     script = """
 import sys
-for name in ('docker', 'openai', 'torch', 'ray', 'verl', 'vllm', 'sglang'):
+for name in (
+    'docker', 'openai', 'torch', 'ray', 'verl', 'vllm', 'sglang',
+    'requests', 'sympy', 'gym', 'gym_sokoban', 'pyarrow', 'datasets',
+):
     sys.modules[name] = None
 import alphaapollo.common
 import alphaapollo.common.artifacts
 import alphaapollo.common.environment
 import alphaapollo.common.execution
 import alphaapollo.common.generation
+import alphaapollo.common.grader
+import alphaapollo.common.prompts
 import alphaapollo.common.trajectory
+assert alphaapollo.common.environment.available_environments()
+assert alphaapollo.common.grader.available_graders()
 print('OK')
 """
     result = subprocess.run(
