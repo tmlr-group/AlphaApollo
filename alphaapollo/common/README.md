@@ -31,6 +31,9 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/workspace.py` is the stable workspace import facade. Its internal
   implementations are separated under `execution/_workspace/` into artifact
   storage, leases, snapshots, host exports, and disposable verifier staging.
+- `execution/tools/builtins/files.py` is the stable workspace-tool facade.
+  Worker source, command construction, and host-side adapters live separately
+  under `execution/tools/builtins/_files/`.
 - `trajectory/recorder.py` owns episode assembly, Environment capture,
   sanitization, persistence adapters, and capture read-back.
 
