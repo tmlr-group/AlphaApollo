@@ -484,3 +484,19 @@ class TestProcessGroup:
                 return
             time.sleep(0.05)
         raise AssertionError(f"pid {grandchild} outlived the process group")
+
+    def test_a_kill_mid_record_keeps_the_records_that_completed(self, tmp_path: Path) -> None:
+        # The kill lands wherever the CLI's stdout buffer was, so a real timeout
+        # usually ends mid-record. Every vendor parser rejects a malformed line
+        # and the Runtime is fail-fast, so keeping the fragment would abort the
+        # whole batch on a defect the timeout itself created.
+        run = run_cli(
+            ["bash", "-c", r"""printf '{"type":"a"}\n{"type":"par'; sleep 60"""],
+            prompt="",
+            workspace=tmp_path,
+            settings=CliSettings(cli="bash", timeout_s=0.5),
+        )
+
+        assert run.timed_out is True
+        assert run.stdout == '{"type":"a"}\n'
+        assert run.dropped_partial_record is True
