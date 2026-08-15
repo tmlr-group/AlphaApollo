@@ -26,13 +26,12 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.workflows.config import ConfigError
+from alphaapollo.workflows.config import ConfigError, compose_config_mapping
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     coerce_config,
     config_digest,
     parse_config,
-    read_config_mapping,
 )
 from alphaapollo.workflows.evaluation.report import build_report, format_report_markdown
 from alphaapollo.workflows.evaluation.report.context import (
@@ -114,10 +113,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    # read_config_mapping is inside the guard too: a missing PyYAML or a malformed
-    # file must print the intended one-line config error, not a raw traceback.
+    # Composition is inside the guard too: a missing PyYAML, a malformed file, or
+    # an unresolvable Hydra group must print the intended one-line config error,
+    # not a raw traceback. Compose rather than read raw, so this CLI accepts the
+    # same recipes as `workflows.main` -- including the packaged `defaults:`
+    # groups the shipped examples are built from.
     try:
-        raw = read_config_mapping(args.config)
+        raw = compose_config_mapping(args.config)
         _apply_overrides(raw, args.overrides)
         config = parse_config(raw, base_dir=Path(args.config).resolve().parent)
     except ConfigError as exc:

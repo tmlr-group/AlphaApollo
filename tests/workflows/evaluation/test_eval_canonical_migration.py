@@ -785,3 +785,27 @@ def test_evaluation_accepts_an_environment_without_in_loop_grading(tmp_path: Pat
     raw["environment"] = {"type": "default", "options": {"max_steps": 4}}
 
     assert parse_config(raw).run.environment.options["max_steps"] == 4
+
+
+def test_the_eval_cli_composes_the_same_recipes_as_the_workflow_cli() -> None:
+    """Both CLIs must accept the shipped examples.
+
+    The examples are built from packaged Hydra groups via `defaults:`. Reading
+    the file raw leaves that key in place and `parse_run_config` rejects it, so
+    the evaluation CLI silently could not run any example config while the
+    workflow CLI could.
+    """
+
+    import inspect
+
+    from alphaapollo.workflows.evaluation import cli
+
+    source = inspect.getsource(cli.main)
+    assert "compose_config_mapping" in source
+    assert "read_config_mapping(" not in source
+
+    config_dir = Path(__file__).parents[3] / "examples/aime/configs"
+    for name in ("vanilla", "tool", "cli"):
+        raw = compose_config_mapping(config_dir / f"aime26_{name}.yaml")
+        assert "defaults" not in raw, name
+        parse_config(raw, base_dir=config_dir)

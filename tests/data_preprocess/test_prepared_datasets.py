@@ -256,3 +256,13 @@ def test_the_cli_refuses_to_guess_the_dataset() -> None:
         main([])
 
     assert exit_info.value.code == 2
+
+
+def test_reader_api_accepts_plain_string_paths(tmp_path: Path) -> None:
+    """These are the package's public entry points; a str path is the obvious call."""
+
+    prepared = _prepare_aime_jsonl(tmp_path)
+
+    assert read_records(str(prepared.public_splits["test"]))
+    assert read_manifest(str(prepared.manifest_path)).build_id
+    assert read_prepared("aime_test", "v1", str(tmp_path / "prepared"))

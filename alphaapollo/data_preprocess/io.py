@@ -55,11 +55,11 @@ def dataset_dir(
     dataset_name: str,
     dataset_version: str,
     *,
-    root: Path | None = None,
+    root: Path | str | None = None,
 ) -> Path:
     """Return the stable logical directory for a prepared dataset version."""
 
-    base = (root or default_root()).expanduser().resolve()
+    base = Path(root).expanduser().resolve() if root else default_root()
     return (
         base
         / _safe_segment(dataset_name, "dataset_name")
@@ -87,10 +87,10 @@ def _require_pyarrow() -> tuple[Any, Any]:
     return pa, pq
 
 
-def read_records(path: Path) -> list[dict[str, Any]]:
+def read_records(path: Path | str) -> list[dict[str, Any]]:
     """Read a Parquet, JSONL, or JSON record file based on its suffix."""
 
-    path = path.expanduser().resolve()
+    path = Path(path).expanduser().resolve()
     format_ = _format_from_path(path)
     if format_ is OutputFormat.PARQUET:
         _, pq = _require_pyarrow()
@@ -270,8 +270,8 @@ def write_manifest(manifest: DatasetManifest, path: Path) -> Path:
     return path
 
 
-def read_manifest(path: Path) -> DatasetManifest:
-    return DatasetManifest.model_validate_json(path.read_text(encoding="utf-8"))
+def read_manifest(path: Path | str) -> DatasetManifest:
+    return DatasetManifest.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 
 def commit_directory(staged: Path, destination: Path, *, replace: bool) -> None:
@@ -295,10 +295,10 @@ def commit_directory(staged: Path, destination: Path, *, replace: bool) -> None:
             shutil.rmtree(backup)
 
 
-def open_dataset(path: Path) -> PreparedDataset:
+def open_dataset(path: Path | str) -> PreparedDataset:
     """Open and integrity-check one concrete prepared dataset directory."""
 
-    path = path.expanduser().resolve()
+    path = Path(path).expanduser().resolve()
     manifest_path = path / "manifest.json"
     manifest = read_manifest(manifest_path)
     public: dict[str, Path] = {}
@@ -333,7 +333,7 @@ def open_dataset(path: Path) -> PreparedDataset:
 def read_prepared(
     dataset_name: str,
     dataset_version: str = "v1",
-    root: Path | None = None,
+    root: Path | str | None = None,
     *,
     split: str | None = None,
 ) -> list[PreparedExample]:
