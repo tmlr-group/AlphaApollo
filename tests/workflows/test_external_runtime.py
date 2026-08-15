@@ -19,7 +19,7 @@ from alphaapollo.workflows.config import ConfigError, RunConfig, parse_run_confi
 workflow_main = importlib.import_module("alphaapollo.workflows.main")
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-EXAMPLE_CONFIG = REPOSITORY_ROOT / "examples/workflows/configs/external_fake_vanilla.yaml"
+EXAMPLE_CONFIG = REPOSITORY_ROOT / "examples/aime/configs/external_fake_vanilla.yaml"
 
 
 def _external_runtime(**session_options: Any) -> dict[str, Any]:

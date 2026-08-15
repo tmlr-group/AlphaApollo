@@ -17,13 +17,13 @@ workflow_main = importlib.import_module("alphaapollo.workflows.main")
 
 
 def _example(name: str):
-    return load_run_config(_ROOT / "examples" / "workflows" / "configs" / name)
+    return load_run_config(_ROOT / "examples" / "aime" / "configs" / name)
 
 
 def test_aime26_examples_use_128k_thinking_generation() -> None:
     for name in ("vanilla", "tool", "cli"):
         raw = compose_config_mapping(
-            _ROOT / "examples" / "workflows" / "configs" / f"aime26_{name}.yaml"
+            _ROOT / "examples" / "aime" / "configs" / f"aime26_{name}.yaml"
         )
         for runtime in raw["runtimes"].values():
             sampling = runtime["options"]["sampling"]
@@ -37,7 +37,7 @@ def test_aime26_examples_use_128k_thinking_generation() -> None:
 
 
 def test_aime26_variants_override_the_general_base_directly() -> None:
-    config_dir = _ROOT / "examples" / "workflows" / "configs"
+    config_dir = _ROOT / "examples" / "aime" / "configs"
     raw = {
         name: read_config_mapping(config_dir / f"aime26_{name}.yaml")
         for name in ("vanilla", "tool", "cli")
@@ -52,7 +52,7 @@ def test_aime26_variants_override_the_general_base_directly() -> None:
 
 
 def test_cli_override_applies_after_hydra_composition() -> None:
-    config_dir = _ROOT / "examples" / "workflows" / "configs"
+    config_dir = _ROOT / "examples" / "aime" / "configs"
     raw = compose_config_mapping(config_dir / "aime26_tool.yaml")
 
     workflow_main._apply_override(raw, "runtimes.solver.options.model=override-model")
@@ -105,7 +105,7 @@ def test_aime26_variants_share_the_same_workflow_topology_and_prompts() -> None:
 def test_aime26_run_configs_differ_only_in_tool_settings_and_output_path() -> None:
     raw_by_name = {
         name: compose_config_mapping(
-            _ROOT / "examples" / "workflows" / "configs" / f"aime26_{name}.yaml"
+            _ROOT / "examples" / "aime" / "configs" / f"aime26_{name}.yaml"
         )
         for name in ("vanilla", "tool", "cli")
     }
@@ -133,6 +133,6 @@ def test_tool_launchers_use_the_canonical_workflow_entrypoint() -> None:
         "run_aime26_tool.sh",
         "run_aime26_cli.sh",
     ):
-        script = (_ROOT / "examples" / "workflows" / name).read_text(encoding="utf-8")
+        script = (_ROOT / "examples" / "aime" / name).read_text(encoding="utf-8")
         assert "python -m alphaapollo.data_preprocess.prepare_aime" in script
         assert "python -m alphaapollo.workflows.main" in script

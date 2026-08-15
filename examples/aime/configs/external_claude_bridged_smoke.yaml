@@ -7,7 +7,7 @@ version: 1
 # non-bridged counterpart is `external_claude_smoke.yaml`.
 #
 #   python -m alphaapollo.workflows.main \
-#     --config examples/workflows/configs/external_claude_bridged_smoke.yaml
+#     --config examples/aime/configs/external_claude_bridged_smoke.yaml
 #
 # `runtimes.solver.options.tools` means exactly what it means for an
 # `alphaapollo` runtime -- these AlphaApollo tools, through the same catalog,

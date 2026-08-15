@@ -131,20 +131,20 @@ Runnable recipes:
 ```bash
 # Offline: scripted external agent, no CLI, credentials, or network.
 python -m alphaapollo.workflows.main \
-  --config examples/workflows/configs/external_fake_vanilla.yaml
+  --config examples/aime/configs/external_fake_vanilla.yaml
 
 # Live workflows: one problem, four CLI invocations each.
 python -m alphaapollo.workflows.main \
-  --config examples/workflows/configs/external_claude_smoke.yaml
+  --config examples/aime/configs/external_claude_smoke.yaml
 python -m alphaapollo.workflows.main \
-  --config examples/workflows/configs/external_codex_smoke.yaml
+  --config examples/aime/configs/external_codex_smoke.yaml
 
 # Live comparison: the same task through several agents, side by side.
 python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex --out runs/smoke
 
 # Bridged: the agent solves with AlphaApollo's tools instead of its own.
 python -m alphaapollo.workflows.main \
-  --config examples/workflows/configs/external_claude_bridged_smoke.yaml
+  --config examples/aime/configs/external_claude_bridged_smoke.yaml
 python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex,pi --bridged
 ```
 
@@ -219,14 +219,14 @@ adapter records live with that adapter. There is no centralized schema package.
 From the repository root:
 
 ```bash
-bash examples/workflows/run_aime26_vanilla.sh
+bash examples/aime/run_aime26_vanilla.sh
 ```
 
 This delegates directly to:
 
 ```bash
 python -m alphaapollo.workflows.main \
-  --config examples/workflows/configs/aime26_vanilla.yaml
+  --config examples/aime/configs/aime26_vanilla.yaml
 ```
 
 The vanilla example is the no-tool baseline. Its run config points to a

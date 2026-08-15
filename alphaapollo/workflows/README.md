@@ -7,14 +7,14 @@ prepared dataset, runtimes, verifiers, an Environment, and an output directory.
 Run the no-tool AIME 2026 baseline from the repository root:
 
 ```bash
-bash examples/workflows/run_aime26_vanilla.sh
+bash examples/aime/run_aime26_vanilla.sh
 ```
 
 The shell file is only a convenience wrapper for the canonical entry point:
 
 ```bash
 python -m alphaapollo.workflows.main \
-  --config examples/workflows/configs/aime26_vanilla.yaml
+  --config examples/aime/configs/aime26_vanilla.yaml
 ```
 
 Two real-endpoint variants exercise the canonical tool-capable Environment
@@ -22,12 +22,12 @@ while retaining the same vanilla solver-and-verifier topology and prompts:
 
 ```bash
 # Text-protocol <python_code> compatibility path.
-bash examples/workflows/run_aime26_tool.sh \
+bash examples/aime/run_aime26_tool.sh \
   --set runtimes.solver.options.backend.options.base_url=http://127.0.0.1:8000/v1 \
   --set runtimes.solver.options.model=served-model
 
 # Native OpenAI-compatible bash command-line tool.
-bash examples/workflows/run_aime26_cli.sh \
+bash examples/aime/run_aime26_cli.sh \
   --set runtimes.solver.options.backend.options.base_url=http://127.0.0.1:8000/v1 \
   --set runtimes.solver.options.model=served-model
 ```
