@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from alphaapollo.common.execution.backends.base import LEAN_DEFAULT, SandboxBackend
+from alphaapollo.common.execution.backends.base import LEAN_DEFAULT, SandboxBackend, SandboxError
 from alphaapollo.common.execution.backends.local import LocalSubprocessBackend
 
 _LOCAL_KINDS = frozenset({"python"})
@@ -36,7 +36,9 @@ class SandboxManager:
         Args:
             kind: Registered local or container backend kind.
             network: Optional network policy. ``False`` disables container
-                networking; ``None`` retains the backend-specific default.
+                networking; ``None`` retains the backend-specific default. The
+                local subprocess backend has no network namespace, so it accepts
+                only ``True`` (which is what it already does) or ``None``.
             **kwargs: Backend-specific options such as resource limits, image,
                 instance id, workspace, profile, or command runner.
 
@@ -45,8 +47,27 @@ class SandboxManager:
             ValueError: If ``kind`` or its backend configuration is invalid.
             SandboxProfileError: If a supplied profile targets a different backend
                 family than the one ``kind`` selects.
+            SandboxError: If the selected backend cannot provide the requested
+                network policy, or two inputs declare it at once.
         """
         if kind in _LOCAL_KINDS:
+            if network is False:
+                # Note the polarity: it is the RESTRICTIVE request this backend
+                # cannot provide. It runs the command as an ordinary host process,
+                # which has the host's network whatever this option says, so
+                # ``network=False`` would read as honoured while providing nothing;
+                # ``network=True`` is exactly what it does and is accepted below.
+                # ``acquire`` forwards caller kwargs verbatim here and never applies
+                # a profile, so a value that arrives was typed by a caller.
+                raise SandboxError(
+                    "network=False cannot be honoured by the local subprocess backend: it "
+                    "runs the command as a host process with no network namespace, so the "
+                    "sandbox keeps the host's network at any setting. Note that it is the "
+                    "restrictive value that is refused here, not the permissive one — "
+                    "network=True describes what this backend already provides. Acquire the "
+                    "podman backend, whose --network none is a real namespace, or drop the "
+                    "option to accept host networking."
+                )
             return LocalSubprocessBackend(**kwargs)
         if kind in _DOCKER_KINDS:
             from alphaapollo.common.execution.backends.docker import DockerBackend
@@ -57,9 +78,23 @@ class SandboxManager:
                 # dispatcher: a second copy here would let the two disagree
                 # about which toolchain a `lean` acquisition actually runs.
                 image = LEAN_DEFAULT.image if kind == "lean" else "ubuntu:22.04"
+            if network is not None and "network_mode" in kwargs:
+                # Both declare the same property, and the caller means both. Docker's
+                # own mode used to win by ``setdefault``, so network=False plus
+                # network_mode="host" ran on the host network with the stricter
+                # request silently discarded.
+                raise SandboxError(
+                    f"network={network!r} and network_mode={kwargs['network_mode']!r} both "
+                    "declare this sandbox's network policy. Pass one: network is the "
+                    "portable policy every kind understands, network_mode is Docker's own "
+                    "setting."
+                )
             policy = network if network is not None else (False if kind == "lean" else None)
             mode = _network_mode(policy)
             if mode is not None:
+                # ``setdefault`` now only ever fills in a derived default (``lean``
+                # runs without egress unless told otherwise), because the case where
+                # it would have overridden a stated ``network`` was refused above.
                 kwargs.setdefault("network_mode", mode)
             return DockerBackend(image=image, tool_id=kind, **kwargs)
         if kind in _PODMAN_KINDS:

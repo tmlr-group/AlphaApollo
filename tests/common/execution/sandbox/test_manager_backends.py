@@ -198,6 +198,63 @@ def test_local_exec_normal_command_is_unaffected_by_group_cleanup() -> None:
 
 
 # --------------------------------------------------------------------------
+# Network policy on the docker branch (no docker daemon: record the arguments)
+# --------------------------------------------------------------------------
+@pytest.fixture
+def recorded_docker(monkeypatch):
+    """Capture what SandboxManager would build, without a docker daemon."""
+    built: dict = {}
+
+    class _RecordingDockerBackend:
+        def __init__(self, **kwargs):
+            built.clear()
+            built.update(kwargs)
+
+    monkeypatch.setattr(mgr, "DockerBackend", _RecordingDockerBackend)
+    return built
+
+
+@pytest.mark.parametrize(
+    ("kind", "kwargs", "expected"),
+    [
+        # A stated policy is honoured in both directions...
+        ("cli", {"network": False}, "none"),
+        ("lean", {"network": False}, "none"),
+        ("cli", {"network": True}, None),
+        ("lean", {"network": True}, None),
+        # ...and an omitted one leaves each kind's own default: lean compiles
+        # without egress, everything else keeps Docker's bridge.
+        ("lean", {}, "none"),
+        ("cli", {}, None),
+    ],
+)
+def test_docker_branch_honours_the_network_policy(recorded_docker, kind, kwargs, expected) -> None:
+    """Unlike the local backend, Docker can provide both answers — so it is never refused."""
+    mgr.SandboxManager().acquire(kind, **kwargs)
+    assert recorded_docker.get("network_mode") == expected
+
+
+def test_docker_branch_refuses_two_declarations_of_one_policy(recorded_docker) -> None:
+    """``network`` and ``network_mode`` both set this property, so stating both is an error.
+
+    ``network_mode`` used to win by ``setdefault``: ``network=False`` with
+    ``network_mode="host"`` ran on the host network and discarded the stricter
+    request without a word. Precedence is the wrong answer for two deliberately
+    stated inputs, so the combination is refused and names both sides.
+    """
+    with pytest.raises(SandboxError) as excinfo:
+        mgr.SandboxManager().acquire("cli", network=False, network_mode="host")
+    message = str(excinfo.value)
+    assert "network=False" in message
+    assert "network_mode='host'" in message
+    assert recorded_docker == {}  # refused before the backend was built
+
+    # A kind's derived default is not a declaration, so overriding it still works.
+    mgr.SandboxManager().acquire("lean", network_mode="host")
+    assert recorded_docker["network_mode"] == "host"
+
+
+# --------------------------------------------------------------------------
 # DockerBackend (no docker daemon: bypass __init__, inject fake env)
 # --------------------------------------------------------------------------
 class _FakeEnvResult:
