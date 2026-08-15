@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 import alphaapollo.workflows.evaluation.run.cell as cell_module
+import alphaapollo.workflows.evaluation.run.projection as projection_module
 import alphaapollo.workflows.main as workflow_main
 from alphaapollo.common.grader import get_grader
 from alphaapollo.common.trajectory.metrics import (
@@ -240,7 +241,7 @@ def test_canonical_usage_projection_distinguishes_zero_from_missing_or_invalid(
     )
     trajectory = tmp_path / "usage.jsonl"
 
-    cell_module._write_trajectory_projection(outcome, trajectory, session_id="usage")
+    projection_module.write_trajectory_projection(outcome, trajectory, session_id="usage")
     materialized = materialize_trajectory_metrics({}, trajectory, status=METRICS_EVIDENCE_COMPLETE)
 
     assert materialized["prompt_tokens"] == expected_prompt

@@ -19,7 +19,7 @@ from alphaapollo.common.trajectory.metrics import (
     TrajectoryEvidenceError,
     refresh_trajectory_metrics,
 )
-from alphaapollo.workflows.evaluation.report.aggregate import build_report, format_report_markdown
+from alphaapollo.workflows.evaluation.report import build_report, format_report_markdown
 from alphaapollo.workflows.evaluation.run.runner import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
