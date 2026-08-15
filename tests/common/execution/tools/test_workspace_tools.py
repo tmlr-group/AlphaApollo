@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import shutil
 import subprocess
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.execution.backends.base import CancellationToken
+from alphaapollo.common.execution.output import DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES
 from alphaapollo.common.execution.tools import (
     EditTool,
     FindTool,
@@ -24,6 +26,49 @@ from alphaapollo.common.execution.workspace import ArtifactStore
 
 def test_embedded_workspace_worker_is_valid_python() -> None:
     compile(_WORKSPACE_WORKER, "<workspace_tool>", "exec")
+
+
+def _worker_constant(name: str) -> int:
+    """Read one module-level integer constant out of the in-sandbox worker source.
+
+    The worker cannot be imported here: it resolves ``WORKSPACE_ROOT`` at module
+    level inside the sandbox. Its constant assignments are evaluated in order
+    instead, so a value defined in terms of an earlier one still resolves.
+    """
+
+    namespace: dict[str, Any] = {}
+    for node in ast.parse(_WORKSPACE_WORKER).body:
+        if not isinstance(node, ast.Assign):
+            continue
+        targets = [target.id for target in node.targets if isinstance(target, ast.Name)]
+        try:
+            value = eval(  # noqa: S307 - repository-owned worker source
+                compile(ast.Expression(node.value), "<workspace_tool>", "eval"), {}, namespace
+            )
+        except Exception:  # noqa: BLE001 - a non-constant assignment is not a constant
+            continue
+        for target in targets:
+            namespace[target] = value
+        if name in targets:
+            assert isinstance(value, int), f"{name} must stay an integer cap"
+            return value
+    raise AssertionError(f"the workspace worker no longer defines {name}")
+
+
+def test_worker_output_caps_match_the_host_side_accumulator() -> None:
+    """The worker's head-oriented caps must fit inside the host's tail truncation.
+
+    The worker runs inside the sandbox and cannot import
+    ``execution.output``, so it restates the caps. Its own comment states the
+    relation this pins: the worker reserves room below the caps for an
+    actionable notice, so that a host-side ``truncate_tail`` at the same limits
+    never tail-truncates a head-oriented workspace result.
+    """
+
+    assert _worker_constant("MAX_LINES") == DEFAULT_MAX_LINES
+    assert _worker_constant("MAX_BYTES") == DEFAULT_MAX_BYTES
+    assert _worker_constant("CONTENT_MAX_LINES") < DEFAULT_MAX_LINES
+    assert _worker_constant("CONTENT_MAX_BYTES") < DEFAULT_MAX_BYTES
 
 
 class LocalWorkspaceBackend:
