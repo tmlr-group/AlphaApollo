@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import importlib.resources
 import json
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 import alphaapollo.workflows.config as workflow_config
 from alphaapollo.workflows.config import (
     ConfigError,
+    DatasetConfig,
     EnsembleConfig,
     ResourceConfig,
     RoleConfig,
@@ -28,6 +31,7 @@ from alphaapollo.workflows.resources import validate_composition_config
 REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESETS = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset"
 EXAMPLE_CONFIGS = REPOSITORY_ROOT / "examples" / "aime" / "configs"
+EXAMPLE_YAMLS = sorted(EXAMPLE_CONFIGS.glob("*.yaml"))
 
 
 def _linear_config() -> dict[str, object]:
@@ -86,6 +90,58 @@ def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
     if name == "vanilla_ensemble.yaml":
         finalizer = next(role for role in config.roles if role.id == "finalizer")
         assert "Final answer: <answer>" in finalizer.system_prompt
+
+
+def test_the_packaged_dataset_group_declares_the_dataclass_defaults() -> None:
+    """One semantic unit, two places that state it. Pin that they agree.
+
+    `alphaapollo/configs/dataset/default.yaml` is the discoverable form an
+    operator copies; `DatasetConfig` is what actually applies when a recipe omits
+    a key. They agree today and nothing made them, so a future edit to either
+    would resolve by whichever path a caller took rather than failing.
+
+    `path` is deliberately absent from the comparison: the group marks it with
+    Hydra's mandatory-value token and the dataclass gives it no default, which is
+    the same statement in each dialect.
+    """
+
+    packaged = yaml.safe_load(
+        (REPOSITORY_ROOT / "alphaapollo" / "configs" / "dataset" / "default.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    fields = {field.name: field for field in dataclasses.fields(DatasetConfig)}
+
+    assert packaged["path"] == "???"
+    assert fields["path"].default is dataclasses.MISSING
+    assert set(packaged) == set(fields)
+    declared = DatasetConfig(path=Path("unused.jsonl"))
+    for name in sorted(set(packaged) - {"path"}):
+        value = packaged[name]
+        if isinstance(value, list):
+            value = tuple(value)
+        assert value == getattr(declared, name), name
+
+
+def test_the_example_config_sweep_is_not_silently_empty() -> None:
+    """Guard the parametrization below: a moved directory must fail, not vanish."""
+
+    assert len(EXAMPLE_YAMLS) >= 7
+
+
+@pytest.mark.parametrize("example", EXAMPLE_YAMLS, ids=lambda path: path.name)
+def test_every_shipped_example_composes_into_a_strict_run_config(example: Path) -> None:
+    """A packaged group could be renamed and only the one named example notice.
+
+    Two of the seven examples were reached by a test; the rest were composed by
+    nobody. Parametrizing over the directory means a new example is covered the
+    moment it lands rather than when someone remembers to name it here.
+    """
+
+    config = load_run_config(example)
+
+    assert config.version == 1
+    assert config.dataset.path.suffix in {".json", ".jsonl", ".parquet"}
 
 
 def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
