@@ -307,7 +307,9 @@ def test_the_pass_at_k_column_names_the_run_s_own_k() -> None:
 
     ``pass_at_k`` is "solved by at least one of this problem's runs", so its k is
     ``execution.samples``. The column was labelled ``pass@32`` unconditionally,
-    which read as a claim about the run rather than as a column name.
+    which read as a claim about the run rather than as a column name. k=1 is in
+    the sweep because that is where a naive substitution prints two columns both
+    headed ``pass@1``.
     """
 
     for k in (1, 2, 32):
@@ -318,8 +320,11 @@ def test_the_pass_at_k_column_names_the_run_s_own_k() -> None:
             seed_base=0,
             k=k,
         )
+        header = format_report_markdown(report).split("\n")
 
-        assert f"| pass@1 | pass@{k} |" in format_report_markdown(report)
+        assert f"| condition | pass@1 | pass@k (k={k}) |" in "\n".join(header)
+        columns = next(line for line in header if line.startswith("| condition |")).split("|")
+        assert len(columns) == len(set(column.strip() for column in columns)) + 1
 
 
 def test_the_retries_exhausted_section_has_a_reader_but_no_producer() -> None:
