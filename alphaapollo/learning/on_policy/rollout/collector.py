@@ -77,11 +77,13 @@ def _trajectory_success_metrics(
                 "pick_clean_then_place_in_recep",
             ):
                 if task_type in gamefile:
-                    metrics.setdefault(
-                        f"alfworld/{task_type}_success_rate", []
-                    ).append(won)
+                    metrics.setdefault(f"alfworld/{task_type}_success_rate", []).append(
+                        won
+                    )
                     break
-    return {key: np.asarray(values, dtype=np.float32) for key, values in metrics.items()}
+    return {
+        key: np.asarray(values, dtype=np.float32) for key, values in metrics.items()
+    }
 
 
 def _attach_action_validity_signals(batch, infos, batch_size: int) -> None:

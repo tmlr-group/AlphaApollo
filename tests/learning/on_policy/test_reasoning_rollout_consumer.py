@@ -161,7 +161,9 @@ def test_reasoning_consumer_batches_active_trajectories_and_preserves_signals():
 
     assert backend.batch_sizes == [2, 1]
     assert [len(item) for item in rows] == [1, 2]
-    assert trajectories.trajectories[0].group_id == trajectories.trajectories[1].group_id
+    assert (
+        trajectories.trajectories[0].group_id == trajectories.trajectories[1].group_id
+    )
     assert rows[0][0]["raw_env_reward"] == 1.0
     assert rows[1][0]["is_env_action_valid"] is False
     assert rows[1][1]["done"] is True

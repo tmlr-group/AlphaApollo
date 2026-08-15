@@ -523,6 +523,7 @@ def test_webshop_local_builder_rejects_invalid_falsy_config(monkeypatch, key, va
             env_config=env_config,
         )
 
+
 def test_webshop_local_builder_rejects_validation_overlap(monkeypatch):
     local_module = importlib.import_module(
         "alphaapollo.common.environment.webshop.environment"

@@ -42,7 +42,10 @@ def _render(env: Any, mode: str):
     if mode == "state":
         return _state_grid(env)
     if mode in {"list", "tiny_rgb_array"}:
-        rows = [" ".join(_GRID.get(int(cell), "?") for cell in row) for row in _state_grid(env)]
+        rows = [
+            " ".join(_GRID.get(int(cell), "?") for cell in row)
+            for row in _state_grid(env)
+        ]
         return rows if mode == "list" else "\n".join(rows)
     if mode == "rgb_array":
         try:
@@ -68,7 +71,9 @@ class SokobanWorker:
         try:
             from gym_sokoban.envs.sokoban_env import SokobanEnv
         except ImportError as exc:
-            raise ImportError("Sokoban support requires: pip install -e '.[sokoban]'") from exc
+            raise ImportError(
+                "Sokoban support requires: pip install -e '.[sokoban]'"
+            ) from exc
         options = dict(env_kwargs)
         search_depth = int(options.pop("search_depth", 30))
         options.setdefault("num_gen_steps", search_depth)
@@ -146,7 +151,9 @@ class SokobanVectorEnv:
         self.is_train = is_train
         self._reset_count = 0
         actor_type = ray.remote(**dict(resources_per_worker))(SokobanWorker)
-        self.workers = [actor_type.remote(mode, dict(env_kwargs)) for _ in range(self.batch_size)]
+        self.workers = [
+            actor_type.remote(mode, dict(env_kwargs)) for _ in range(self.batch_size)
+        ]
         self._done = np.zeros(self.batch_size, dtype=bool)
         self._last_obs: list[Any] = [None] * self.batch_size
         self._last_infos: list[dict[str, Any]] = [{} for _ in range(self.batch_size)]
@@ -163,11 +170,16 @@ class SokobanVectorEnv:
 
     def reset(self, kwargs: Sequence[Mapping[str, Any]] | None = None):
         if kwargs is not None and len(kwargs) > self.batch_size:
-            raise ValueError(f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}")
+            raise ValueError(
+                f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}"
+            )
         self._active_size = len(kwargs) if kwargs is not None else self.batch_size
         seeds = self._group_seeds(self._active_size)
         results = self._ray.get(
-            [self.workers[index].reset.remote(seeds[index]) for index in range(self._active_size)]
+            [
+                self.workers[index].reset.remote(seeds[index])
+                for index in range(self._active_size)
+            ]
         )
         observations, infos = map(list, zip(*results, strict=False))
         self._done[:] = False
@@ -178,7 +190,9 @@ class SokobanVectorEnv:
 
     def step(self, actions: Sequence[int]):
         if len(actions) != self._active_size:
-            raise ValueError(f"Expected {self._active_size} actions, got {len(actions)}")
+            raise ValueError(
+                f"Expected {self._active_size} actions, got {len(actions)}"
+            )
         active = [index for index in range(self._active_size) if not self._done[index]]
         results = self._ray.get(
             [self.workers[index].step.remote(int(actions[index])) for index in active]
@@ -207,7 +221,10 @@ class SokobanVectorEnv:
         if env_idx is not None:
             return self._ray.get(self.workers[env_idx].render.remote(mode))
         return self._ray.get(
-            [self.workers[index].render.remote(mode) for index in range(self._active_size)]
+            [
+                self.workers[index].render.remote(mode)
+                for index in range(self._active_size)
+            ]
         )
 
     def close(self):
@@ -251,7 +268,9 @@ class SokobanEnvironment(BaseEnvironment[Any, str]):
 
     def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
         if self._active or self._closed:
-            raise RuntimeError("Sokoban environment cannot be initialized in its current state")
+            raise RuntimeError(
+                "Sokoban environment cannot be initialized in its current state"
+            )
         observation, info = self._worker.reset(context.seed or 0)
         self._active = True
         return EnvironmentInitResult(observation=observation, metadata=info)
@@ -267,7 +286,9 @@ class SokobanEnvironment(BaseEnvironment[Any, str]):
         observation, reward, done, info = self._worker.step(projected[0])
         metadata = dict(info or {})
         success = bool(metadata.get("won", False)) if done else None
-        reason = metadata.get("termination_reason") or ("success" if success else "task_terminated")
+        reason = metadata.get("termination_reason") or (
+            "success" if success else "task_terminated"
+        )
         if done:
             self._active = False
         return EnvironmentTransition(
@@ -276,7 +297,8 @@ class SokobanEnvironment(BaseEnvironment[Any, str]):
             done=bool(done),
             success=success,
             response_format_valid=bool(format_valid[0]),
-            env_action_valid=bool(env_valid[0]) and bool(metadata.get("action_is_effective", True)),
+            env_action_valid=bool(env_valid[0])
+            and bool(metadata.get("action_is_effective", True)),
             termination_reason=str(reason) if done else None,
             metadata=metadata,
         )
