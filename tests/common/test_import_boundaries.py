@@ -14,6 +14,13 @@ _REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
 _WORKFLOWS_ROOT = _PACKAGE_ROOT / "workflows"
 _PRODUCTS = ("reasoning", "learning", "evolving")
 _PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
+# The #186 layout contract, minus the four `environment/<task>/prompts.py`
+# modules. Prompt centralization (b53dee3c) moved every environment prompt into
+# `common/prompts/resources/environments/*.yaml`, reached through
+# `resolve_prompt`; the per-task modules were left behind holding only aliases
+# to the resolved templates, which nothing imported. Removing them keeps
+# `resolve_prompt` the single way to read a prompt, so no consumer can format a
+# raw template and bypass the resolver's variable validation.
 _ISSUE_186_REQUIRED_FILES = {
     "environment/__init__.py",
     "environment/base.py",
@@ -24,20 +31,16 @@ _ISSUE_186_REQUIRED_FILES = {
     "environment/alfworld/__init__.py",
     "environment/alfworld/environment.py",
     "environment/alfworld/projection.py",
-    "environment/alfworld/prompts.py",
     "environment/search/__init__.py",
     "environment/search/environment.py",
     "environment/search/projection.py",
-    "environment/search/prompts.py",
     "environment/sokoban/__init__.py",
     "environment/sokoban/environment.py",
     "environment/sokoban/projection.py",
-    "environment/sokoban/prompts.py",
     "environment/webshop/__init__.py",
     "environment/webshop/client.py",
     "environment/webshop/environment.py",
     "environment/webshop/projection.py",
-    "environment/webshop/prompts.py",
     "execution/__init__.py",
     "execution/backends/__init__.py",
     "execution/backends/base.py",
