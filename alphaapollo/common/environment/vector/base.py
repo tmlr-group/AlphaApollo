@@ -256,6 +256,8 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, np.generic):
         return value.item()
     if isinstance(value, np.ndarray):
+        if value.ndim == 0:
+            return _json_safe(value.item())
         return [_json_safe(item) for item in value.tolist()]
     if isinstance(value, Mapping):
         return {str(key): _json_safe(item) for key, item in value.items()}
