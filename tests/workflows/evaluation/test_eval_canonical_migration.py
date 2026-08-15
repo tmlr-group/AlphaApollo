@@ -8,41 +8,44 @@ from types import SimpleNamespace
 
 import pytest
 
-import alphaapollo.workflows.evaluation.batch as batch_module
-import alphaapollo.workflows.evaluation.harness as harness_module
+import alphaapollo.workflows.evaluation.run.cell as cell_module
+import alphaapollo.workflows.evaluation.run.projection as projection_module
 import alphaapollo.workflows.main as workflow_main
+from alphaapollo.common.grader import get_grader
+from alphaapollo.common.trajectory.metrics import (
+    METRICS_EVIDENCE_COMPLETE,
+    METRICS_REDUCER_VERSION,
+    materialize_trajectory_metrics,
+)
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.data_preprocess import read_records
 from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.workflows.config import parse_run_config
+from alphaapollo.workflows.config import compose_config_mapping
 from alphaapollo.workflows.ensemble import select_result
-from alphaapollo.workflows.evaluation.aime import AimeProblem
-from alphaapollo.workflows.evaluation.batch import run_batch
+from alphaapollo.workflows.evaluation.cli import main as run_eval_cli
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     parse_config,
 )
-from alphaapollo.workflows.evaluation.harness import run_aime2024
-from alphaapollo.workflows.evaluation.main import _max_rounds
-from alphaapollo.workflows.evaluation.main import main as run_eval_cli
-from alphaapollo.workflows.evaluation.trajectory_metrics import (
-    METRICS_EVIDENCE_COMPLETE,
-    METRICS_REDUCER_VERSION,
-    materialize_trajectory_metrics,
-)
+from alphaapollo.workflows.evaluation.report import build_report
+from alphaapollo.workflows.evaluation.report.context import _max_rounds
+from alphaapollo.workflows.evaluation.run.record import RunRecord
+from alphaapollo.workflows.evaluation.run.runner import run_batch
+from alphaapollo.workflows.evaluation.task import AimeProblem
 from alphaapollo.workflows.workflow import StepResult, WorkflowResult
 
 
 def test_eval_execution_modules_do_not_import_the_legacy_stack() -> None:
-    package = Path(batch_module.__file__).parent
+    package = Path(cell_module.__file__).parents[1]
     forbidden = tuple(
         f"alphaapollo.reasoning.{name}"
         for name in ("workflows", "runtimes", "loop", "session", "solver", "verifier")
     )
     violations: list[str] = []
-    for name in ("batch.py", "config.py", "harness.py", "main.py"):
+    modules = ("plan.py", "config.py", "cli.py", "run/cell.py", "run/record.py", "run/runner.py")
+    for name in modules:
         tree = ast.parse((package / name).read_text(encoding="utf-8"))
         imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
         imports.extend(
@@ -111,7 +114,7 @@ def _mapping(tmp_path: Path, *, k: int = 1, concurrency: int = 1) -> dict:
         "verifiers": {},
         "environment": {"type": "text_only", "options": {}},
         "output": {"directory": str(tmp_path / "configured")},
-        "evaluation": {
+        "matrix": {
             "dataset": "aime2024_30",
             "conditions": ["no_tool"],
             "k": k,
@@ -238,7 +241,7 @@ def test_canonical_usage_projection_distinguishes_zero_from_missing_or_invalid(
     )
     trajectory = tmp_path / "usage.jsonl"
 
-    batch_module._write_trajectory_projection(outcome, trajectory, session_id="usage")
+    projection_module.write_trajectory_projection(outcome, trajectory, session_id="usage")
     materialized = materialize_trajectory_metrics({}, trajectory, status=METRICS_EVIDENCE_COMPLETE)
 
     assert materialized["prompt_tokens"] == expected_prompt
@@ -266,8 +269,7 @@ def test_eval_scores_bound_candidate_from_any_terminal_verifier(
         agent_result=agent_result,
     )
 
-    assert batch_module._output_text(result) == result.candidate
-    assert harness_module._output_text(result) == result.candidate
+    assert cell_module._output_text(result) == result.candidate
 
 
 def test_batch_propagates_only_verdict_bound_to_final_agent_output(tmp_path: Path) -> None:
@@ -298,10 +300,10 @@ def test_batch_propagates_only_verdict_bound_to_final_agent_output(tmp_path: Pat
             status="completed",
         )
 
-    rewritten = batch_module._metrics(outcome(finalizer), config)
-    copied = batch_module._metrics(outcome(copied_finalizer), config)
-    changed_candidate = batch_module._metrics(outcome(rewritten_source), config)
-    bound = batch_module._metrics(
+    rewritten = cell_module._metrics(outcome(finalizer), config)
+    copied = cell_module._metrics(outcome(copied_finalizer), config)
+    changed_candidate = cell_module._metrics(outcome(rewritten_source), config)
+    bound = cell_module._metrics(
         WorkflowResult(
             input_id="p0000",
             workflow_name="binding-test",
@@ -353,7 +355,11 @@ def test_eval_declared_answer_vote_groups_equivalent_answers_and_abstains_empty(
         status="completed",
     )
 
-    vote = batch_module._ensemble_vote(outcome, selection_key="declared_answer")
+    vote = cell_module._ensemble_vote(
+        outcome,
+        selection_key="declared_answer",
+        extract=get_grader("integer_answer").extract,
+    )
 
     assert vote["winner"] == "42"
     assert vote["groups"] == [{"answer": "42", "count": 2, "branches": [0, 1]}]
@@ -391,7 +397,11 @@ def test_terminal_verifier_vote_audit_matches_candidate_selection() -> None:
         status="completed",
     )
 
-    vote = batch_module._ensemble_vote(outcome, selection_key="declared_answer")
+    vote = cell_module._ensemble_vote(
+        outcome,
+        selection_key="declared_answer",
+        extract=get_grader("integer_answer").extract,
+    )
 
     assert selected is outputs[0]
     assert vote == {
@@ -432,15 +442,12 @@ def test_eval_uses_declared_public_dataset_and_binds_private_gold(tmp_path: Path
         "id_key": "task_uid",
         "metadata_keys": [],
     }
-    # The prepared-dataset pointer lives on RunConfig.evaluation. The evaluation
-    # CLI's parse_config pops the same ``evaluation`` key for its matrix, so this
-    # binding is exercised through the canonical run config directly.
     raw["evaluation"] = {
         "dataset_root": str(dataset_root),
         "source_id": "aime_test",
         "version": "v1",
     }
-    config = parse_run_config(raw)
+    config = parse_config(raw)
 
     records = run_batch(config, workdir=tmp_path / "declared")
 
@@ -463,7 +470,7 @@ def test_eval_uses_declared_public_dataset_and_binds_private_gold(tmp_path: Path
     )
     raw["dataset"]["path"] = str(substituted)
     with pytest.raises(EvaluationConfigError, match="does not match private evaluation statement"):
-        run_batch(parse_run_config(raw), workdir=tmp_path / "mismatch")
+        run_batch(parse_config(raw), workdir=tmp_path / "mismatch")
     assert not (tmp_path / "mismatch").exists()
 
 
@@ -481,7 +488,7 @@ def test_resume_repairs_tampered_metrics_without_model_rerun(
     def forbidden(*_args, **_kwargs):
         raise AssertionError("resume unexpectedly reran the model")
 
-    monkeypatch.setattr(batch_module, "run_workflow", forbidden)
+    monkeypatch.setattr(cell_module, "run_workflow", forbidden)
     resumed = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])
     assert resumed[0].resumed is True
     assert resumed[0].prompt_tokens == expected
@@ -509,14 +516,14 @@ def test_legacy_mapping_is_rejected_before_workdir_or_resources(
         "version": 1,
         "solver": {"backend": "fake"},
         "verifier": {"kind": "llm_as_judge", "backend": "fake"},
-        "evaluation": {"conditions": ["no_tool"]},
+        "matrix": {"conditions": ["no_tool"]},
     }
     workdir = tmp_path / "must-not-exist"
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("legacy config reached canonical resource composition")
 
-    monkeypatch.setattr(batch_module, "run_workflow", forbidden)
+    monkeypatch.setattr(cell_module, "run_workflow", forbidden)
     with pytest.raises(EvaluationConfigError, match="legacy.*unsupported"):
         run_batch(legacy, workdir=workdir, problems=[_problem()])
     assert not workdir.exists()
@@ -524,7 +531,7 @@ def test_legacy_mapping_is_rejected_before_workdir_or_resources(
 
 def test_condition_must_match_configured_workflow_resources(tmp_path: Path) -> None:
     raw = _mapping(tmp_path)
-    raw["evaluation"]["conditions"] = ["python_code"]
+    raw["matrix"]["conditions"] = ["python_code"]
     config = parse_config(raw)
     workdir = tmp_path / "must-not-exist"
     with pytest.raises(EvaluationConfigError, match="does not match the configured Workflow"):
@@ -548,17 +555,6 @@ def test_shards_and_reverse_preserve_the_same_matrix(tmp_path: Path) -> None:
     assert cells(shard_zero) | cells(shard_one) == cells(forward)
 
 
-def test_harness_uses_canonical_batch_and_allocates_disjoint_runs(tmp_path: Path) -> None:
-    config = parse_config(_mapping(tmp_path))
-    first = run_aime2024(config, workdir=tmp_path / "harness", problems=[_problem()])
-    second = run_aime2024(config, workdir=tmp_path / "harness", problems=[_problem()])
-
-    assert first.n == second.n == 1
-    assert first.n_certified == second.n_certified == 0
-    assert (tmp_path / "harness/run-0000/p0000.jsonl").is_file()
-    assert (tmp_path / "harness/run-0001/p0000.jsonl").is_file()
-
-
 def test_failure_after_provider_work_is_not_materialized_as_complete_zero_cost(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -570,7 +566,7 @@ def test_failure_after_provider_work_is_not_materialized_as_complete_zero_cost(
     def fail_after_one_turn(*_args, **_kwargs):
         raise FailedAfterOneTurn("provider failed after one completed turn")
 
-    monkeypatch.setattr(batch_module, "run_workflow", fail_after_one_turn)
+    monkeypatch.setattr(cell_module, "run_workflow", fail_after_one_turn)
     records = run_batch(config, workdir=tmp_path / "partial", problems=[_problem()])
 
     assert records[0].termination_reason == "error"
@@ -634,106 +630,6 @@ def test_max_rounds_uses_transition_iteration_bound(tmp_path: Path) -> None:
     assert _max_rounds(config) == 3
 
 
-def test_harness_does_not_transfer_intermediate_certificate_to_finalizer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config = parse_config(_mapping(tmp_path))
-    certified_intermediate = VerificationResult(
-        request_id="verify",
-        verdict="pass",
-        candidate="The final answer is 42",
-        trust_level=2,
-        false_positive_risk=0.0,
-        witness=object(),
-        certified=True,
-    )
-    final = AgentResult(task_id="final", final_text="The final answer is 917")
-    workflow_result = WorkflowResult(
-        input_id="p0000",
-        workflow_name="binding-test",
-        steps=(
-            StepResult(
-                input_id="p0000",
-                step_id="verify",
-                role="verifier",
-                iteration=1,
-                branch_index=0,
-                output=certified_intermediate,
-            ),
-            StepResult(
-                input_id="p0000",
-                step_id="final",
-                role="finalizer",
-                iteration=1,
-                branch_index=0,
-                output=final,
-            ),
-        ),
-        output=final,
-        selected_step_id="final",
-        selected_branch_index=0,
-        status="completed",
-    )
-    monkeypatch.setattr(harness_module, "run_workflow", lambda *_args, **_kwargs: [workflow_result])
-    monkeypatch.setattr(
-        harness_module, "_write_trajectory_projection", lambda *_args, **_kwargs: None
-    )
-
-    report = run_aime2024(config, workdir=tmp_path / "binding", problems=[_problem()])
-
-    assert report.n_correct == 1
-    assert report.n_certified == 0
-    assert report.false_positive_certifications == 0
-
-
-def test_harness_preserves_terminal_verifier_answer_and_certificate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config = parse_config(_mapping(tmp_path))
-    terminal = VerificationResult(
-        request_id="verify",
-        verdict="pass",
-        candidate="The final answer is 917",
-        candidate_ref="draft",
-        trust_level=2,
-        false_positive_risk=0.0,
-        witness=object(),
-        certified=True,
-    )
-    workflow_result = WorkflowResult(
-        input_id="p0000",
-        workflow_name="terminal-verifier",
-        steps=(
-            StepResult(
-                input_id="p0000",
-                step_id="verify",
-                role="verifier",
-                iteration=1,
-                branch_index=0,
-                output=terminal,
-            ),
-        ),
-        output=terminal,
-        selected_step_id="verify",
-        selected_branch_index=0,
-        status="completed",
-    )
-    monkeypatch.setattr(harness_module, "run_workflow", lambda *_args, **_kwargs: [workflow_result])
-    monkeypatch.setattr(
-        harness_module, "_write_trajectory_projection", lambda *_args, **_kwargs: None
-    )
-
-    report = run_aime2024(config, workdir=tmp_path / "terminal", problems=[_problem()])
-    metrics = batch_module._metrics(workflow_result, config)
-
-    assert report.n_correct == 1
-    assert report.n_certified == 1
-    assert report.n_certified_correct == 1
-    assert report.results[0].outcome.final_answer == "917"
-    assert metrics.final_answer == "917"
-    assert metrics.verdict == "pass"
-
-
 def test_eval_cli_reports_missing_prepared_dataset_as_config_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -746,3 +642,146 @@ def test_eval_cli_reports_missing_prepared_dataset_as_config_error(
     assert "config error:" in captured.err
     assert "requires a prepared dataset" in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_evaluation_block_reaches_the_run_config_through_the_eval_cli_parser() -> None:
+    """Both CLIs must read one recipe the same way.
+
+    ``evaluation`` names the prepared build that owns the private gold, and
+    ``matrix`` names this runner's sweep. They previously shared one key, which
+    left ``RunConfig.evaluation`` unset here and rejected the shipped examples.
+    """
+
+    config_dir = Path(__file__).parents[3] / "examples/workflows/configs"
+    for name in ("vanilla", "tool", "cli"):
+        path = config_dir / f"aime26_{name}.yaml"
+        config = parse_config(compose_config_mapping(path), base_dir=path.parent)
+
+        assert config.run.evaluation is not None, name
+        assert config.run.evaluation.source_id == "aime2026_30"
+        assert config.evaluation.conditions == ("no_tool",)
+
+
+def test_matrix_keys_left_under_evaluation_name_their_new_home(tmp_path: Path) -> None:
+    raw = _mapping(tmp_path)
+    raw["evaluation"] = {"conditions": ["no_tool"], "k": 2}
+
+    with pytest.raises(EvaluationConfigError, match=r"belong under a top-level 'matrix' block"):
+        parse_config(raw)
+
+
+def test_certification_is_recorded_separately_from_the_verdict(tmp_path: Path) -> None:
+    """A passing verdict is weaker than a certification.
+
+    Only certification claims the answer was proven, so the two are recorded as
+    distinct fields; collapsing them would hide verifier false positives.
+    """
+
+    config = parse_config(_mapping(tmp_path))
+    answer = AgentResult(task_id="draft", final_text="The final answer is 42")
+
+    def outcome(certified: bool) -> WorkflowResult:
+        # Certification is contract-guarded: it needs a passing verdict, a
+        # trusted checker, zero false-positive risk, and a witness.
+        verification = VerificationResult(
+            request_id="verify",
+            verdict="pass",
+            candidate=answer.final_text,
+            candidate_ref=answer.task_id,
+            trust_level=2 if certified else 0,
+            false_positive_risk=0.0 if certified else 1.0,
+            witness=object() if certified else None,
+            certified=certified,
+        )
+        return WorkflowResult(
+            input_id="p0000",
+            workflow_name="certification-test",
+            steps=(
+                StepResult("p0000", "draft", "solver", 1, 0, answer),
+                StepResult("p0000", "verify", "verifier", 1, 0, verification),
+            ),
+            output=answer,
+            selected_step_id="draft",
+            selected_branch_index=0,
+            status="completed",
+        )
+
+    uncertified = cell_module._metrics(outcome(False), config)
+    certified = cell_module._metrics(outcome(True), config)
+
+    assert uncertified.verdict == certified.verdict == "pass"
+    assert uncertified.certified is False
+    assert certified.certified is True
+
+
+def test_report_counts_certified_answers_that_score_wrong() -> None:
+    """A verifier that certifies a wrong answer must be visible in the report.
+
+    This is the failure the benchmark most needs to surface; without its own
+    counter it reads as ordinary model error.
+    """
+
+    def record(problem_id: str, *, certified: bool, correct: bool | None) -> RunRecord:
+        return RunRecord(
+            problem_id=problem_id,
+            problem_index=0,
+            condition="no_tool",
+            seed=0,
+            final_answer="42",
+            correct=correct,
+            verdict="pass",
+            certified=certified,
+            rounds=1,
+            termination_reason="model_output",
+            solver_tool_calls=0,
+            verifier_tool_calls=0,
+            solver_tool_failures=0,
+            verifier_tool_failures=0,
+            prompt_tokens=1,
+            completion_tokens=1,
+            wall_seconds=0.0,
+            trajectory_location="traj.jsonl",
+            resumed=False,
+        )
+
+    report = build_report(
+        [
+            record("p0", certified=True, correct=True),
+            record("p1", certified=True, correct=False),
+            record("p2", certified=True, correct=None),
+            record("p3", certified=False, correct=False),
+        ],
+        model="m",
+        config_digest="d",
+        seed_base=0,
+        k=1,
+        code_sha="sha",
+        decoding={},
+    )
+    summary = report["conditions"]["no_tool"]
+
+    assert summary["n_certified"] == 3
+    assert summary["n_certified_correct"] == 1
+    # Unscoreable-but-certified counts too: it was claimed proven and was not.
+    assert summary["n_false_positive_certifications"] == 2
+
+
+def test_evaluation_refuses_an_environment_that_grades_in_loop(tmp_path: Path) -> None:
+    """Gold must never reach the process running the model during evaluation.
+
+    Accepting the option and quietly withholding gold would be worse: the config
+    would read as honoured while doing nothing.
+    """
+
+    raw = _mapping(tmp_path)
+    raw["environment"] = {"type": "default", "options": {"grader_id": "integer_answer"}}
+
+    with pytest.raises(EvaluationConfigError, match="grades inside the episode"):
+        parse_config(raw)
+
+
+def test_evaluation_accepts_an_environment_without_in_loop_grading(tmp_path: Path) -> None:
+    raw = _mapping(tmp_path)
+    raw["environment"] = {"type": "default", "options": {"max_steps": 4}}
+
+    assert parse_config(raw).run.environment.options["max_steps"] == 4

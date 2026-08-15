@@ -489,7 +489,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if config.evaluation is None:
             run_workflow(config, inputs=prepared_inputs)
         else:
-            from alphaapollo.workflows.evaluation.main import run_evaluation
+            from alphaapollo.workflows.evaluation.cli import run_evaluation
 
             run_evaluation(config, workdir=config.output.directory)
     except (KeyboardInterrupt, asyncio.CancelledError):
@@ -1356,6 +1356,10 @@ def _environment_factory(resource: ResourceConfig) -> Any:
                 tool_timeout_s=options.get("tool_timeout_s"),
                 execution_mode=options.get("execution_mode", "default"),
                 feedback_mode=options.get("feedback_mode", "differentiated"),
+                # In-loop grading is a training affordance: it needs gold inside
+                # the episode to produce a reward. Evaluation grades out of loop
+                # and its config parser refuses this option outright.
+                grader_id=options.get("grader_id"),
             )
         wrapped = _OwnedEnvironment(environment)
         return wrapped

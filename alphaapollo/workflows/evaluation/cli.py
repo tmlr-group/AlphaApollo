@@ -3,7 +3,7 @@
 One command runs the whole matrix (problems x conditions x k), resumably, and
 writes a paired report:
 
-    python -m alphaapollo.workflows.evaluation.main \
+    python -m alphaapollo.workflows.evaluation.cli \
         --config examples/reasoning/configs/aime24_vanilla.yaml
 
 Offline (default `fake` backends) it needs no server. For a real run, override the
@@ -21,14 +21,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
 import threading
 from pathlib import Path
 from typing import Any
 
 from alphaapollo.workflows.config import ConfigError
-from alphaapollo.workflows.evaluation.batch import RunRecord, run_batch
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     coerce_config,
@@ -37,6 +35,14 @@ from alphaapollo.workflows.evaluation.config import (
     read_config_mapping,
 )
 from alphaapollo.workflows.evaluation.report import build_report, format_report_markdown
+from alphaapollo.workflows.evaluation.report.context import (
+    decoding_summary,
+    git_sha,
+    model_label,
+    resource_summary,
+)
+from alphaapollo.workflows.evaluation.run.record import RunRecord
+from alphaapollo.workflows.evaluation.run.runner import run_batch
 from alphaapollo.workflows.main import load_prepared_inputs
 
 __all__ = ["main", "run_evaluation"]
@@ -63,25 +69,15 @@ def run_evaluation(
         shard=shard,
         reverse=reverse,
     )
-    solver_options, verifier_options, verifier_label = _resource_summary(normalized)
-    solver_sampling = solver_options.get("sampling", {})
-    verifier_sampling = verifier_options.get("sampling", {})
+    solver_options, verifier_options, verifier_label = resource_summary(normalized)
     report = build_report(
         records,
-        model=f"solver={solver_options.get('model', 'unknown')},verifier={verifier_label}",
+        model=model_label(solver_options, verifier_label),
         config_digest=config_digest(normalized),
         seed_base=normalized.evaluation.seed_base,
         k=normalized.evaluation.k,
-        code_sha=_git_sha(),
-        decoding={
-            "temperature": solver_sampling.get("temperature"),
-            "solver_max_tokens": solver_sampling.get("max_tokens"),
-            "verifier_max_tokens": verifier_sampling.get("max_tokens"),
-            "verifier_kind": _verifier_kind(normalized),
-            "max_rounds": _max_rounds(normalized),
-            "solver_max_turns": solver_options.get("max_turns"),
-            "verifier_max_turns": verifier_options.get("max_turns"),
-        },
+        code_sha=git_sha(),
+        decoding=decoding_summary(normalized, solver_options, verifier_options),
     )
     root.mkdir(parents=True, exist_ok=True)
     run_config = normalized.run.evaluation
@@ -251,57 +247,6 @@ def _matrix_size(config) -> int:
     limit = config.evaluation.limit
     problems = min(limit, total) if limit is not None else total
     return problems * len(config.evaluation.conditions) * config.evaluation.k
-
-
-def _resource_summary(config) -> tuple[dict[str, Any], dict[str, Any], str]:
-    roles = {role.id: role for role in config.run.workflow.roles}
-    agent_targets = [
-        roles[step.role].target for step in config.run.workflow.steps if step.kind == "agent"
-    ]
-    solver_target = agent_targets[0]
-    solver_options = dict(config.run.runtimes[solver_target].options)
-
-    verifier_steps = [step for step in config.run.workflow.steps if step.kind == "verifier"]
-    if not verifier_steps:
-        return solver_options, {}, "none"
-    verifier_target = roles[verifier_steps[0].role].target
-    verifier_resource = config.run.verifiers[verifier_target]
-    if verifier_resource.type == "lean4":
-        image = dict(verifier_resource.options).get("image", "alphaapollo-lean:v4.24.0")
-        return solver_options, {}, f"lean4:{image}"
-    runtime_target = dict(verifier_resource.options)["runtime"]
-    verifier_options = dict(config.run.runtimes[runtime_target].options)
-    return solver_options, verifier_options, str(verifier_options.get("model", runtime_target))
-
-
-def _verifier_kind(config) -> str:
-    roles = {role.id: role for role in config.run.workflow.roles}
-    for step in config.run.workflow.steps:
-        if step.kind == "verifier":
-            return config.run.verifiers[roles[step.role].target].type
-    return "none"
-
-
-def _max_rounds(config) -> int:
-    transition_retries = [
-        transition.max_iterations
-        for transition in config.run.workflow.transitions
-        if transition.condition == "not_passed" and transition.max_iterations is not None
-    ]
-    return 1 + max(transition_retries, default=0)
-
-
-def _git_sha() -> str | None:
-    try:
-        out = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return out.stdout.strip() or None
-    except (OSError, subprocess.CalledProcessError):
-        return None
 
 
 if __name__ == "__main__":

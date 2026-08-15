@@ -4,26 +4,13 @@ from importlib import import_module
 from typing import Any
 
 _LAZY_EXPORTS = {
-    name: ("alphaapollo.workflows.evaluation.aime", name)
+    name: ("alphaapollo.workflows.evaluation.task", name)
     for name in (
         "AimeProblem",
         "check_aime_answer",
         "normalize_integer_answer",
     )
 }
-_LAZY_EXPORTS.update(
-    {
-        name: ("alphaapollo.workflows.evaluation.harness", name)
-        for name in (
-            "BenchmarkOutcome",
-            "BenchmarkReport",
-            "FalsePositiveCertificationError",
-            "ProblemResult",
-            "run_aime2024",
-        )
-    }
-)
-
 __all__ = [
     *_LAZY_EXPORTS,
 ]

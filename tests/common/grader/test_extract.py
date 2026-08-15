@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from alphaapollo.workflows.evaluation.answers import extract_boxed_answer, extract_final_answer
+from alphaapollo.common.grader import extract_boxed_answer, extract_final_answer
 
 
 def test_extracts_simple_boxed_value() -> None:

@@ -8,15 +8,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from alphaapollo.workflows.evaluation import (
     AimeProblem,
     check_aime_answer,
     normalize_integer_answer,
-    run_aime2024,
 )
-from alphaapollo.workflows.evaluation.config import parse_config
 
 
 def _problem(gold: str = "204") -> AimeProblem:
@@ -35,12 +31,6 @@ def test_package_no_longer_ships_gold_answers() -> None:
     assert not hasattr(evaluation, "load_dataset")
     assert not hasattr(evaluation, "DATASETS")
     assert normalize_integer_answer("204") == 204
-
-
-def test_harness_requires_explicit_problems(tmp_path: Path) -> None:
-    config = parse_config(_canonical_mapping(tmp_path))
-    with pytest.raises(ValueError, match="problems is required"):
-        run_aime2024(config, workdir=tmp_path / "runs")
 
 
 def test_checker_is_integer_normalized() -> None:
@@ -106,24 +96,5 @@ def _canonical_mapping(tmp_path: Path) -> dict:
         "verifiers": {},
         "environment": {"type": "text_only", "options": {}},
         "output": {"directory": str(tmp_path / "configured")},
-        "evaluation": {"dataset": "aime2024_30", "conditions": ["no_tool"]},
+        "matrix": {"dataset": "aime2024_30", "conditions": ["no_tool"]},
     }
-
-
-def test_harness_accepts_only_canonical_config_and_scores_out_of_band(tmp_path: Path) -> None:
-    report = run_aime2024(
-        parse_config(_canonical_mapping(tmp_path)),
-        workdir=tmp_path / "runs",
-        problems=[_problem()],
-    )
-
-    assert report.n == 1
-    assert report.n_correct == 1
-    assert report.n_certified == 0
-    assert report.false_positive_certifications == 0
-
-
-def test_harness_rejects_negative_limit_before_execution(tmp_path: Path) -> None:
-    config = parse_config(_canonical_mapping(tmp_path))
-    with pytest.raises(ValueError, match="non-negative"):
-        run_aime2024(config, workdir=tmp_path, problems=[_problem()], limit=-1)
