@@ -37,8 +37,9 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/tools/builtins/files.py` is the stable workspace-tool facade.
   Worker source, command construction, and host-side adapters live separately
   under `execution/tools/builtins/_files/`.
-- `trajectory/recorder.py` owns episode assembly, Environment capture,
-  sanitization, persistence adapters, and capture read-back.
+- `trajectory/recorder.py` is the stable recording facade. Episode assembly,
+  capture contracts, sinks, bounded sanitization, and typed replay live in
+  focused `trajectory/_recorder/` modules.
 
 Within these modules, section comments make contract and lifecycle boundaries
 explicit, while private helpers stay close to the code they support. Canonical
