@@ -1,7 +1,14 @@
 # Unowned examples
 
-Nothing in this directory is covered by a test or has been run against the
-current code. It is kept only because documentation still references it.
+Nothing in this directory has been run against the current code. It is kept only
+because documentation still references it.
+
+One file is read by a test, which is not the same as being exercised by one:
+`tests/research/test_alfworld_webshop_registration.py` asserts that
+`configs/environments/alfworld_textworld.yaml` uses `$ALFWORLD_DATA` instead of
+a machine-specific absolute path. That pins one property of its text; it never
+loads the config or starts the environment, so the file still leaves here only
+under the four steps below.
 
 The underscore prefix is deliberate: this is a holding area, not a category of
 example. A reader scanning `examples/` should not mistake it for something that
@@ -23,8 +30,8 @@ is worse than having none: it costs a reader their time before it fails.
 
 ## Why these, specifically
 
-Every file here was reachable only from a `docs/` page — no test, no code path,
-no script in this repository invokes it. The one example that had *no* reference
+Every file here was reachable only from a `docs/` page — no code path and no
+script in this repository invokes it. The one example that had *no* reference
 at all (`environment_trajectory_smoke.py`) was deleted rather than moved here,
 since nothing recorded what it was for.
 

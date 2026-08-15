@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -247,7 +248,7 @@ def source_fingerprint(
 
 
 def file_sha256(path: Path) -> str:
-    digest = __import__("hashlib").sha256()
+    digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
@@ -271,7 +272,16 @@ def write_manifest(manifest: DatasetManifest, path: Path) -> Path:
 
 
 def read_manifest(path: Path | str) -> DatasetManifest:
-    return DatasetManifest.model_validate_json(Path(path).read_text(encoding="utf-8"))
+    """Parse one manifest, naming the file whenever it cannot be read as one."""
+
+    source = Path(path)
+    # A missing file already raises ``FileNotFoundError`` naming the path. A
+    # truncated or schema-drifted one otherwise surfaces as a bare JSON or
+    # pydantic error the caller cannot trace back to a build directory.
+    try:
+        return DatasetManifest.model_validate_json(source.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"malformed prepared dataset manifest {source}: {exc}") from exc
 
 
 def commit_directory(staged: Path, destination: Path, *, replace: bool) -> None:
@@ -353,12 +363,28 @@ def read_prepared(
         private_by_uid = {row.get("task_uid"): row for row in private_rows}
         if len(private_by_uid) != len(private_rows):
             raise ValueError(f"duplicate private task_uid in split {split_name!r}")
-        for public in public_rows:
+        public_path = prepared.public_splits[split_name]
+        for position, public in enumerate(public_rows):
             uid = public.get("task_uid")
             private = private_by_uid.pop(uid, None)
             if private is None:
-                raise ValueError(f"missing private row for task_uid {uid!r}")
-            examples.append(example_from_rows(public, private))
+                raise ValueError(
+                    f"missing private row for task_uid {uid!r} "
+                    f"(split {split_name!r}, row {position} of {public_path})"
+                )
+            # A schema or content mismatch is reported by the row it came from.
+            # ``example_from_rows`` only sees two mappings, so on its own it can
+            # say what is wrong but not which of thousands of rows is wrong.
+            try:
+                examples.append(example_from_rows(public, private))
+            except ValueError as exc:
+                raise ValueError(
+                    f"malformed prepared row in split {split_name!r} at row {position} "
+                    f"(task_uid {uid!r}, {public_path}): {exc}"
+                ) from exc
         if private_by_uid:
-            raise ValueError(f"orphaned private task_uids: {sorted(private_by_uid)}")
+            raise ValueError(
+                f"orphaned private task_uids in split {split_name!r} "
+                f"({prepared.private_splits[split_name]}): {sorted(private_by_uid)}"
+            )
     return examples

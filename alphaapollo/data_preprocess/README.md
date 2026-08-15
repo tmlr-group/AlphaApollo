@@ -22,13 +22,17 @@ python -m alphaapollo.data_preprocess.prepare_aime \
 `--data-source` takes a Hub repo id or a local `.parquet`/`.jsonl`/`.json` path.
 For a Hub source, the current commit is resolved and written to the manifest, so
 a build always records exactly what it read without you having to look up a SHA.
-Pass `--revision` to pin an older commit.
+Pass `--revision` to pin an older commit. A local source is fingerprinted by its
+content and has no commit, so `--revision` is refused there rather than recorded
+as provenance the build does not have.
 
 Choose another output format when needed:
 
 ```bash
-python -m alphaapollo.data_preprocess.prepare_aime --format jsonl
-python -m alphaapollo.data_preprocess.prepare_aime --format json
+python -m alphaapollo.data_preprocess.prepare_aime \
+  --data-source MathArena/aime_2026 --dataset-name aime2026_30 --format jsonl
+python -m alphaapollo.data_preprocess.prepare_aime \
+  --data-source MathArena/aime_2026 --dataset-name aime2026_30 --format json
 ```
 
 Prepared data is written below `$ALPHAAPOLLO_DATA_DIR` when set, otherwise
@@ -159,7 +163,7 @@ Optional:
 | `--output-root` | `$ALPHAAPOLLO_DATA_DIR` or `~/.alphaapollo/data_preprocess` | Root the build is written under. |
 | `--dataset-name` | `custom_data` | Name the build is stored and referenced under; also the `source_id` hashed into `task_uid`. |
 | `--dataset-version` | `v1` | Version directory under the name. |
-| `--revision` | resolved | Pin a Hub commit. Ignored for local sources, which are fingerprinted by content. |
+| `--revision` | resolved | Pin a Hub commit. Refused for a local source, which is fingerprinted by content and has no commit to name. |
 | `--splits` | `train` | Comma-separated split names to build. |
 | `--format` | `parquet` | `parquet`, `jsonl`, or `json`. |
 | `--if-exists` | `reuse` | `reuse`, `refresh`, or `error`. |
@@ -186,6 +190,13 @@ because both of those are published in the public row:
 
 ```text
 ValueError: answer_key 'final_answer' is also used as ['id_key']; those columns are published in the public row and must not carry the answer
+```
+
+A `--revision` may not accompany a local `--data-source`. Both sides are named,
+before the source is read:
+
+```text
+ValueError: revision '0000...' was given for the local source './questions.jsonl'; a local file has no Hub commit and is fingerprinted by its content, so recording the revision would claim provenance the build does not have
 ```
 
 Finally, `--id-key` is required as soon as `--splits` names more than one split,

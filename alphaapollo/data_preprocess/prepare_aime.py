@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -74,12 +75,17 @@ def prepare(
     """Prepare AIME rows while keeping answer-bearing fields private."""
 
     local_source = Path(data_source).expanduser().exists()
-    if revision is None and not local_source:
-        # Resolve now so the manifest names the exact commit that was read, even
-        # though the caller did not have to look it up.
-        revision = resolve_hub_revision(data_source)
+    if revision is not None and local_source:
+        raise ValueError(
+            f"revision {revision!r} was given for the local source {data_source!r}; a local "
+            "file has no Hub commit and is fingerprinted by its content, so recording the "
+            "revision would claim provenance the build does not have"
+        )
     format_value = OutputFormat(output_format)
     policy = ExistingPolicy(if_exists)
+    # Build the request first: everything the caller stated is validated here,
+    # before resolving a Hub commit spends a network round trip on a request
+    # that cannot produce a build.
     request = BuildRequest(
         dataset_name=dataset_name,
         dataset_version=dataset_version,
@@ -90,6 +96,11 @@ def prepare(
         output_format=format_value,
         if_exists=policy,
     )
+    if revision is None and not local_source:
+        # Resolve now so the manifest names the exact commit that was read, even
+        # though the caller did not have to look it up.
+        revision = resolve_hub_revision(data_source)
+        request = replace(request, revision=revision)
     source_uri = (
         Path(data_source).expanduser().resolve().as_uri()
         if local_source
@@ -154,7 +165,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--revision",
-        help="Pin a Hub commit. Omitted, the current one is resolved and recorded.",
+        help="Pin a Hub commit. Omitted, the current one is resolved and recorded. "
+        "Refused for a local source, which has no commit to name.",
     )
     parser.add_argument("--output-root", type=Path, default=default_root())
     parser.add_argument(

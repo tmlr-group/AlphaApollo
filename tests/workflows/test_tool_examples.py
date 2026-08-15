@@ -165,11 +165,22 @@ def test_aime26_run_configs_differ_only_in_tool_settings_and_output_path() -> No
 
 
 def test_tool_launchers_use_the_canonical_workflow_entrypoint() -> None:
+    """Every launcher prepares the same build and runs the same entry point.
+
+    The prepared build, the repository root, and the local-endpoint proxy
+    handling live in one sourced prelude rather than in three copies, so this
+    asserts each launcher reaches them through it.
+    """
+
+    prelude = _ROOT / "examples" / "aime" / "_aime26_common.sh"
+    assert "python -m alphaapollo.data_preprocess.prepare_aime" in prelude.read_text(
+        encoding="utf-8"
+    )
     for name in (
         "run_aime26_vanilla.sh",
         "run_aime26_tool.sh",
         "run_aime26_cli.sh",
     ):
         script = (_ROOT / "examples" / "aime" / name).read_text(encoding="utf-8")
-        assert "python -m alphaapollo.data_preprocess.prepare_aime" in script
+        assert "_aime26_common.sh" in script
         assert "python -m alphaapollo.workflows.main" in script

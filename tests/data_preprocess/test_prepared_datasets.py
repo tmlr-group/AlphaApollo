@@ -363,6 +363,105 @@ def test_a_local_source_needs_no_revision(tmp_path: Path) -> None:
     assert read_manifest(prepared.manifest_path).source_revision is None
 
 
+@pytest.mark.parametrize("preparer", ["aime", "custom"])
+def test_a_local_source_refuses_a_revision(tmp_path: Path, preparer: str) -> None:
+    """A revision on a local build names a commit the build never read.
+
+    It is not ignored: it reaches `manifest.source_revision`, every private row's
+    `source_revision`, and `build_id`. Accepting it would let a build claim
+    provenance for a commit whose bytes it may not contain.
+    """
+
+    source = _write_jsonl(tmp_path / "aime.jsonl", _aime_rows())
+    kwargs: dict[str, object] = {
+        "data_source": str(source),
+        "output_root": tmp_path / "prepared",
+        "revision": "0" * 40,
+        "splits": ("test",),
+        "output_format": OutputFormat.JSONL,
+    }
+    with pytest.raises(ValueError, match="a local file has no Hub commit"):
+        if preparer == "aime":
+            prepare_aime(dataset_name="aime_test", **kwargs)  # type: ignore[arg-type]
+        else:
+            prepare_custom_data(  # type: ignore[arg-type]
+                dataset_name="custom_test",
+                question_key="problem",
+                answer_key="answer",
+                **kwargs,
+            )
+
+    assert not (tmp_path / "prepared").exists()
+
+
+def test_an_existing_build_is_refused_before_the_source_is_read(tmp_path: Path) -> None:
+    """`if_exists='error'` is answerable from the destination alone.
+
+    Fingerprinting first would hash every split file for a build that was never
+    allowed to be published.
+    """
+
+    _prepare_aime_jsonl(tmp_path)
+    calls: list[str] = []
+    original = io.source_fingerprint
+
+    def _counting(*args: object, **kwargs: object) -> str:
+        calls.append("fingerprint")
+        return original(*args, **kwargs)  # type: ignore[arg-type]
+
+    io.source_fingerprint = _counting  # type: ignore[assignment]
+    try:
+        with pytest.raises(FileExistsError):
+            _prepare_aime_jsonl(tmp_path, policy=ExistingPolicy.ERROR)
+    finally:
+        io.source_fingerprint = original  # type: ignore[assignment]
+
+    assert calls == []
+
+
+def test_a_malformed_prepared_row_names_the_record_it_came_from(tmp_path: Path) -> None:
+    """A schema mismatch must be traceable to one row, not just to a field name."""
+
+    prepared = _prepare_aime_jsonl(tmp_path)
+    private_path = prepared.private_splits["test"]
+    rows = read_records(private_path)
+    rows[1]["answer_space"] = "integer"
+    _write_jsonl(private_path, rows)
+    manifest = read_manifest(prepared.manifest_path)
+    split = manifest.splits["test"]
+    io.write_manifest(
+        manifest.model_copy(
+            update={
+                "splits": {
+                    "test": split.model_copy(
+                        update={"private_sha256": io.file_sha256(private_path)}
+                    )
+                }
+            }
+        ),
+        prepared.manifest_path,
+    )
+
+    with pytest.raises(ValueError) as failure:
+        read_prepared("aime_test", "v1", tmp_path / "prepared")
+
+    message = str(failure.value)
+    assert "row 1" in message
+    assert "'test'" in message
+    assert rows[1]["task_uid"] in message
+    assert "answer_space" in message
+
+
+def test_a_malformed_manifest_names_the_file(tmp_path: Path) -> None:
+    prepared = _prepare_aime_jsonl(tmp_path)
+    prepared.manifest_path.write_text('{"dataset_name": ', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="malformed prepared dataset manifest") as failure:
+        read_prepared("aime_test", "v1", tmp_path / "prepared")
+
+    assert str(prepared.manifest_path) in str(failure.value)
+
+
 def test_the_dataset_identity_must_be_stated(tmp_path: Path) -> None:
     """`prepare_aime` knows how to normalize an AIME row, not which year to build.
 
