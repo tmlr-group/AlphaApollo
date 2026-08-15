@@ -110,6 +110,76 @@ def test_manager_refuses_an_explicitly_requested_process_cap() -> None:
         backend.release()
 
 
+def test_manager_refuses_an_explicitly_requested_absence_of_network() -> None:
+    """``network=False`` is refused here, and the polarity is the point.
+
+    The local backend runs the command as an ordinary host process, so it has the
+    host's network at every setting of this option. That makes the *restrictive*
+    request the impossible one — the reverse of how a refusal usually reads — and
+    the one that must not be silently accepted, because a caller who asked for no
+    network and was given the host's would never learn it from the result. The
+    permissive value describes what this backend does, so it is honoured, and an
+    omitted option requests nothing and is unaffected.
+    """
+    with pytest.raises(SandboxError) as excinfo:
+        SandboxManager().acquire("python", network=False)
+    message = str(excinfo.value)
+    assert "network=False" in message
+    assert "no network namespace" in message
+    assert "restrictive value that is refused" in message  # the polarity, stated
+    assert "podman" in message  # where the capability lives
+
+    # network=True and an omitted network are the same acquisition, and both run.
+    for kwargs in ({"network": True}, {}):
+        backend = SandboxManager().acquire("python", **kwargs)
+        try:
+            assert backend.exec("print('ok')").stdout.strip() == "ok"
+        finally:
+            backend.release()
+
+
+#: Assign a source address for a route to TEST-NET-1 without sending a packet: a
+#: UDP ``connect`` only selects the route. The address it yields is the host's, so
+#: running it inside and outside the sandbox compares the two network views.
+_SOURCE_ADDRESS_PROBE = (
+    "import socket\n"
+    "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+    "s.connect(('192.0.2.1', 53))\n"  # TEST-NET-1: routable, answers nothing
+    "print(s.getsockname()[0])\n"
+    "s.close()\n"
+)
+
+
+def test_the_local_backend_really_does_have_the_host_network() -> None:
+    """The refusal above rests on a measurement, not on an assumption.
+
+    If this backend did bound the network, refusing ``network=False`` would be
+    wrong. It does not: the sandbox resolves the same host source address this test
+    process does, so the two share one network namespace and ``network=False``
+    could only ever have been a claim. The host is the control, and the check skips
+    where the host itself has no route to compare against.
+    """
+    try:
+        expected = subprocess.run(  # noqa: S603 — fixed argv, our own probe
+            [sys.executable, "-c", _SOURCE_ADDRESS_PROBE],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:  # pragma: no cover — host networking stalled
+        pytest.skip("host source-address probe did not complete")
+    if expected.returncode != 0:
+        pytest.skip(f"host has no route to compare against: {expected.stderr.strip()}")
+
+    backend = SandboxManager().acquire("python")
+    try:
+        record = backend.exec(_SOURCE_ADDRESS_PROBE)
+    finally:
+        backend.release()
+    assert record.exit_code == 0, record.stderr
+    assert record.stdout.strip() == expected.stdout.strip()
+
+
 # --------------------------------------------------------------------------
 # The caps that do apply, and the ones the host refuses
 # --------------------------------------------------------------------------

@@ -110,6 +110,44 @@ def test_blank_image_rejected() -> None:
         SandboxProfile(name="x", kind="docker", image="   ")
 
 
+def test_kind_must_name_a_known_backend_family() -> None:
+    """``kind`` is matched against the backend at acquisition, so it is a closed set.
+
+    A kind outside ``local_subprocess`` / ``podman`` / ``docker`` names no backend
+    and could therefore never match one; catching the typo at construction beats
+    refusing it at acquire time with the same message.
+    """
+    with pytest.raises(SandboxProfileError, match="names no backend family"):
+        SandboxProfile(name="x", kind="podmn")
+
+
+def test_local_subprocess_profile_carries_no_container_only_field() -> None:
+    """``image`` and ``cpus`` are container-only, and the rule is enforced, not documented.
+
+    The local subprocess backend runs the host interpreter under rlimits: it has no
+    image to pull and no cgroup to rate-limit with. A local profile carrying either
+    would read as configuration and change nothing, so construction refuses it —
+    the only place the conflict is visible, since no local profile is ever handed
+    to a backend that could report it.
+    """
+    with pytest.raises(SandboxProfileError, match="cannot run an image"):
+        SandboxProfile(name="x", kind="local_subprocess", image="python:3.11-slim")
+    with pytest.raises(SandboxProfileError, match="cpus"):
+        SandboxProfile(name="x", kind="local_subprocess", cpus=0.5)
+    # Container kinds keep both, and every preset already satisfies the rule.
+    assert SandboxProfile(name="x", kind="podman", image="img", cpus=0.5).cpus == 0.5
+
+
+def test_require_kind_refuses_a_foreign_backend_and_passes_its_own() -> None:
+    """``require_kind`` names both sides of the conflict, and stays silent on a match."""
+    with pytest.raises(SandboxProfileError) as excinfo:
+        PYTHON_DEFAULT.require_kind("podman")
+    message = str(excinfo.value)
+    assert "kind='local_subprocess'" in message
+    assert "'podman' backend was selected" in message
+    assert PODMAN_DEFAULT.require_kind("podman") is None  # a match is silent
+
+
 # --- get_profile / list_profiles ---------------------------------------------
 def test_get_profile_known_and_unknown() -> None:
     assert get_profile("python_default") is PYTHON_DEFAULT

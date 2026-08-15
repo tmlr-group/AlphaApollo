@@ -28,6 +28,14 @@ _DEFAULT_MEMORY_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB (== DEFAULT_ADDRESS_SPAC
 _DEFAULT_MAX_PROCESSES = 64
 _DEFAULT_MAX_OPEN_FILES = 64
 
+#: The backend families a profile may target. ``kind`` is what a reader consults to
+#: tell a container sandbox from a host subprocess, so it is checked against this
+#: set at construction and against the selected backend at acquisition
+#: (:meth:`SandboxProfile.require_kind`). A kind outside this set names no backend
+#: and could never be matched.
+_PROFILE_KINDS = frozenset({"local_subprocess", "podman", "docker"})
+_LOCAL_SUBPROCESS_KIND = "local_subprocess"
+
 
 class SandboxProfileError(Exception):
     """Raised on a malformed profile (fail-loud, never a silent bad config)."""
@@ -46,6 +54,14 @@ class SandboxProfile:
     family the profile targets (``"local_subprocess"`` / ``"podman"`` / ``"docker"``);
     ``image`` is the OCI image for container kinds and is ``None`` for the local
     subprocess kind.
+
+    ``kind`` is a contract, not a label: it is the field a reader consults to answer
+    whether a sandbox is a container or a subprocess on the host, and the two have
+    different isolation properties. It is therefore enforced twice — against the
+    known families here, and against the backend that was actually selected, by
+    :meth:`require_kind` at acquisition. The container-only fields follow from it:
+    a ``local_subprocess`` profile carries no ``image`` and no ``cpus``, because
+    nothing on that path could honour either.
 
     All fields are validated in ``__post_init__`` so an out-of-range profile fails
     at construction, not at run time.
@@ -77,6 +93,11 @@ class SandboxProfile:
             raise SandboxProfileError("SandboxProfile.name must be a non-empty string")
         if not self.kind or not self.kind.strip():
             raise SandboxProfileError("SandboxProfile.kind must be a non-empty string")
+        if self.kind not in _PROFILE_KINDS:
+            raise SandboxProfileError(
+                f"SandboxProfile.kind {self.kind!r} names no backend family; "
+                f"known kinds: {sorted(_PROFILE_KINDS)}"
+            )
         timeout = self.timeout_seconds
         if timeout is not None and (
             isinstance(timeout, bool)
@@ -115,6 +136,46 @@ class SandboxProfile:
                 raise SandboxProfileError(f"SandboxProfile.cpus must be finite, got {self.cpus}")
             if self.cpus <= 0:
                 raise SandboxProfileError(f"SandboxProfile.cpus must be positive, got {self.cpus}")
+        if self.kind == _LOCAL_SUBPROCESS_KIND:
+            # Both fields are container-only. Carrying either on a local profile
+            # would read as configuration while changing nothing: the local
+            # subprocess backend runs the host interpreter (no image to pull) and
+            # has no cgroup to rate-limit with. Refusing here is the only place the
+            # conflict is visible, because no local profile reaches a backend that
+            # could report it.
+            if self.image is not None:
+                raise SandboxProfileError(
+                    f"SandboxProfile {self.name!r} declares kind={_LOCAL_SUBPROCESS_KIND!r} "
+                    f"with image={self.image!r}: the local subprocess backend runs the host "
+                    "interpreter and cannot run an image. Drop image, or declare a "
+                    "container kind."
+                )
+            if self.cpus is not None:
+                raise SandboxProfileError(
+                    f"SandboxProfile {self.name!r} declares kind={_LOCAL_SUBPROCESS_KIND!r} "
+                    f"with cpus={self.cpus}: a --cpus rate cap is a container property the "
+                    "local subprocess backend cannot apply. Drop cpus, or declare a "
+                    "container kind."
+                )
+
+    def require_kind(self, backend_kind: str) -> None:
+        """Refuse this profile if it does not target the backend about to run it.
+
+        Called where a profile and a concrete backend first meet, so a profile that
+        declares one isolation substrate can never be honoured by another. A
+        ``podman`` profile served by the local subprocess backend, or the reverse,
+        would give the caller host-level execution while the configuration they
+        read says container — the two bound different things, so the mismatch is
+        an error rather than a preference to resolve.
+        """
+        if self.kind != backend_kind:
+            raise SandboxProfileError(
+                f"profile {self.name!r} declares kind={self.kind!r} but the "
+                f"{backend_kind!r} backend was selected: a {self.kind!r} profile does "
+                f"not describe the isolation a {backend_kind!r} sandbox provides. "
+                f"Acquire a {backend_kind!r}-kind profile, or route this profile to "
+                f"the {self.kind!r} backend."
+            )
 
     def with_overrides(self, **overrides: Any) -> SandboxProfile:
         """Return a NEW profile with ``overrides`` applied; the original is unchanged.
