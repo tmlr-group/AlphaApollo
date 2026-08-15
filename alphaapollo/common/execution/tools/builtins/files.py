@@ -3,7 +3,13 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"Sandboxed workspace file, edit, search, and listing tools."
+"""Sandboxed workspace file, edit, search, and listing tools.
+
+``_WORKSPACE_WORKER`` is a self-contained Python program injected into the
+sandbox because the baseline image does not install AlphaApollo. Host-side
+adapters begin after that source block and normalize its bounded output into
+the common tool records.
+"""
 
 from __future__ import annotations
 
@@ -27,6 +33,7 @@ _ARTIFACT_PREFIX = "__ALPHAAPOLLO_TOOL_ARTIFACT__"
 _ARTIFACT_PLACEHOLDER = "__ALPHAAPOLLO_TOOL_ARTIFACT_ID__"
 logger = logging.getLogger(__name__)
 
+# Sandboxed worker source ----------------------------------------------------
 # Keep this worker self-contained: the Podman baseline is python:3.11-slim and
 # deliberately has no dependency on rg/fd/pathspec or a host bind mount.
 _WORKSPACE_WORKER = r"""
@@ -681,6 +688,7 @@ except Exception:
 """
 
 
+# Host-side command and tool adapters ---------------------------------------
 def build_workspace_command(
     tool_id: str,
     arguments: dict[str, Any],

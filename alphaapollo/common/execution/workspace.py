@@ -3,7 +3,11 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"Execution workspace leases, artifacts, snapshots, exports, and verifier staging."
+"""Execution workspace leases, artifacts, snapshots, exports, and verifier staging.
+
+The stable module is ordered by lifecycle: content-addressed artifacts,
+workspace ownership, snapshots, host exports, then disposable verifier staging.
+"""
 
 from __future__ import annotations
 
@@ -48,6 +52,7 @@ def _validate_sha256_digest(digest: str | None) -> str:
     return digest
 
 
+# Content-addressed artifacts ------------------------------------------------
 class ArtifactStore:
     """Local write-once store at ``root/<digest[:2]>/<digest>``."""
 
@@ -214,6 +219,7 @@ class ArtifactStore:
         return content
 
 
+# Workspace ownership --------------------------------------------------------
 class WorkspaceLease:
     """Opaque workspace reference plus an idempotent release callback."""
 
@@ -257,6 +263,7 @@ class WorkspaceProvider(Protocol):
 logger = logging.getLogger(__name__)
 
 
+# Snapshots ------------------------------------------------------------------
 class SnapshotError(Exception):
     """Raised when a workspace snapshot/restore operation fails (fail-loud)."""
 
@@ -289,7 +296,7 @@ class WorkspaceSnapshotter:
         """Snapshot ``workspace`` (a host directory) → a deterministic ref string.
 
         The ref is ``sha256`` over canonical, timestamp-free tar bytes, so an
-        identical tree always produces an identical ref (XCUT-04).
+        identical tree always produces an identical ref.
         """
         root = pathlib.Path(workspace)
         if not root.is_dir():
@@ -389,7 +396,7 @@ class WorkspaceSnapshotter:
             for path in files:
                 arcname = path.relative_to(root).as_posix()
                 info = tar.gettarinfo(str(path), arcname=arcname)
-                # Zero out non-content metadata for determinism (XCUT-04).
+                # Zero out non-content metadata for determinism.
                 info.mtime = 0
                 info.uid = 0
                 info.gid = 0
@@ -437,6 +444,7 @@ _DEFAULT_MAX_RUNS = 50
 _DEFAULT_CONTAINER_WORKSPACE = "/workspace"
 
 
+# Host exports ---------------------------------------------------------------
 class WorkspaceExportError(Exception):
     """Raised when a workspace export fails (fail-loud, never a partial export)."""
 
@@ -821,6 +829,7 @@ class WorkspaceExporter:
         return leaves
 
 
+# Disposable verifier staging -----------------------------------------------
 class VerifierWorkspaceError(Exception):
     """Raised on an invalid verifier-workspace operation (fail-loud)."""
 

@@ -3,7 +3,11 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"Default tool-capable Environment and its execution bridge."
+"""Default tool-capable Environment and its execution bridges.
+
+The module defines the normalized bridge result first, concrete bridge
+adapters second, and the single-episode Environment lifecycle last.
+"""
 
 from __future__ import annotations
 
@@ -54,6 +58,7 @@ from alphaapollo.common.trajectory.recorder import (
 )
 
 
+# Bridge result contract -----------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class ToolBridgeResult:
     """Normalized result for zero or one tool call.
@@ -177,6 +182,7 @@ class ToolBridge(Protocol):
     def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult: ...
 
 
+# Bridge implementations -----------------------------------------------------
 class GatewayToolBridge:
     """Production adapter for one already-composed downstream ToolGateway.
 
@@ -423,6 +429,7 @@ logger = logging.getLogger(__name__)
 Cleanup = Callable[[EnvironmentSession], None]
 
 
+# Environment lifecycle ------------------------------------------------------
 class DefaultEnvironment(BaseEnvironment[str, Any]):
     """One policy-free episode between an agent runtime and atomic tools.
 
@@ -507,20 +514,7 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             round_index = context.round_index
             initial_observation = context.user_prompt
             workspace_snapshot_ref = context.metadata.get("workspace_snapshot_ref")
-            episode_context = {
-                key: value
-                for key, value in context.metadata.items()
-                if key != "workspace_snapshot_ref"
-            }
-            episode_context["system_prompt"] = context.system_prompt
-            if context.task_id is not None:
-                episode_context["task_id"] = context.task_id
-            if context.seed is not None:
-                episode_context["seed"] = context.seed
-            if context.task_payload:
-                episode_context["task_payload"] = context.task_payload
-            if context.environment_config:
-                episode_context["environment_config"] = context.environment_config
+            episode_context = _episode_context_from(context)
         if session_id is None or actor is None:
             raise TypeError("session_id and actor are required")
         if self._session is not None or self._closed_without_session:
@@ -540,21 +534,12 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
                 "workspace_snapshot_ref": workspace_snapshot_ref,
             }
         )
-        if workspace_snapshot_ref is None and self._workspace_provider is not None:
-            lease = self._workspace_provider.acquire(
-                session_id=session_id,
-                actor=actor,
-                branch_id=branch_id,
-            )
-            if not isinstance(lease, WorkspaceLease):
-                raise TypeError("workspace provider must return WorkspaceLease")
-            try:
-                ensure_safe_environment_input({"workspace_snapshot_ref": lease.ref})
-            except Exception:
-                lease.close()
-                raise
-            self._workspace_lease = lease
-            workspace_snapshot_ref = lease.ref
+        workspace_snapshot_ref = self._resolve_workspace_snapshot(
+            workspace_snapshot_ref,
+            session_id=session_id,
+            actor=actor,
+            branch_id=branch_id,
+        )
         initial_capture = EnvironmentCapture(
             kind=EnvironmentCaptureKind.MODEL_INPUT,
             content=input_content,
@@ -588,6 +573,31 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             observation=initial_observation,
             metadata={"session": session.snapshot()},
         )
+
+    def _resolve_workspace_snapshot(
+        self,
+        current_ref: str | None,
+        *,
+        session_id: str,
+        actor: str,
+        branch_id: str,
+    ) -> str | None:
+        if current_ref is not None or self._workspace_provider is None:
+            return current_ref
+        lease = self._workspace_provider.acquire(
+            session_id=session_id,
+            actor=actor,
+            branch_id=branch_id,
+        )
+        if not isinstance(lease, WorkspaceLease):
+            raise TypeError("workspace provider must return WorkspaceLease")
+        try:
+            ensure_safe_environment_input({"workspace_snapshot_ref": lease.ref})
+        except Exception:
+            lease.close()
+            raise
+        self._workspace_lease = lease
+        return lease.ref
 
     def step(self, action: Any) -> EnvironmentTransition:
         session = self._require_session()
@@ -962,6 +972,24 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             termination_reason=session.termination_reason if done else None,
             metadata=metadata,
         )
+
+
+def _episode_context_from(context: EnvironmentContext) -> dict[str, Any]:
+    """Project the canonical init context onto captured episode metadata."""
+
+    episode_context = {
+        key: value for key, value in context.metadata.items() if key != "workspace_snapshot_ref"
+    }
+    episode_context["system_prompt"] = context.system_prompt
+    if context.task_id is not None:
+        episode_context["task_id"] = context.task_id
+    if context.seed is not None:
+        episode_context["seed"] = context.seed
+    if context.task_payload:
+        episode_context["task_payload"] = context.task_payload
+    if context.environment_config:
+        episode_context["environment_config"] = context.environment_config
+    return episode_context
 
 
 def _capture_model_action(action: Any) -> dict[str, Any]:

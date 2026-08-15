@@ -3,7 +3,12 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"Pre-execution gateway checks for atomic coding tools."
+"""Pre-execution authorization for atomic coding tools.
+
+This module owns the policy gate that runs before sandbox acquisition. The
+Environment-facing ``ToolGateway`` and its session lifecycle are implemented
+in ``alphaapollo.common.execution.session`` and exported by ``common.execution``.
+"""
 
 from __future__ import annotations
 
