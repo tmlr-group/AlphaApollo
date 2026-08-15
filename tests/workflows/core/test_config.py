@@ -87,6 +87,24 @@ def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
         assert "Final answer: <answer>" in finalizer.system_prompt
 
 
+def test_ensemble_solver_roles_state_the_answer_block_contract() -> None:
+    # The ensemble preset votes on `declared_answer`, and the reducer reads the
+    # branches these three roles produce. If they do not ask for the same output
+    # contract the scorer reads, voting groups branches on text scoring excludes.
+    config = load_workflow_config(PRESETS / "vanilla_ensemble.yaml")
+    solver_roles = {role.id: role for role in config.roles if role.target == "solver"}
+
+    assert set(solver_roles) == {"problem_analyst", "proposer", "reviser", "finalizer"}
+    for role_id in ("proposer", "reviser", "finalizer"):
+        prompt = solver_roles[role_id].system_prompt
+        assert "give the final answer only inside <answer>...</answer>" in prompt
+        assert "formatted in LaTeX as \\boxed{...}" in prompt
+        assert "Do not put code, reasoning, or any other format inside <answer>." in prompt
+        # Kept alongside the block, not replaced: a branch truncated before it
+        # closes <answer> must still leave the reducer a marker to group on.
+        assert "Final answer: <answer>" in prompt
+
+
 def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
     raw = compose_config_mapping(EXAMPLE_CONFIGS / "aime26_tool.yaml")
     config = load_run_config(EXAMPLE_CONFIGS / "aime26_tool.yaml")
