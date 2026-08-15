@@ -33,8 +33,9 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/workspace.py` is the stable workspace import facade. Its internal
   implementations are separated under `execution/_workspace/` into artifact
   storage, leases, snapshots, host exports, and disposable verifier staging.
-- `trajectory/recorder.py` owns episode assembly, Environment capture,
-  sanitization, persistence adapters, and capture read-back.
+- `trajectory/recorder.py` is the stable recording facade. Episode assembly,
+  capture contracts, sinks, bounded sanitization, and typed replay live in
+  focused `trajectory/_recorder/` modules.
 
 Within these modules, section comments make contract and lifecycle boundaries
 explicit, while private helpers stay close to the code they support. Canonical
