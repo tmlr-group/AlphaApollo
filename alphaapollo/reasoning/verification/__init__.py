@@ -40,7 +40,6 @@ from alphaapollo.reasoning.verification.witness import (
     ValidatedWitness,
     WitnessRecorder,
     request_fingerprint,
-    witness_reference,
 )
 
 __all__ = [
@@ -75,5 +74,4 @@ __all__ = [
     "build_lean4_command",
     "extract_lean4_proof",
     "request_fingerprint",
-    "witness_reference",
 ]

@@ -239,14 +239,6 @@ def request_fingerprint(request: VerificationRequest) -> str:
     return hashlib.sha256(_canonical_json(payload)).hexdigest()
 
 
-def witness_reference(witness: ValidatedWitness | object | None) -> object | None:
-    """Return the injected store's opaque reference from validated evidence."""
-
-    if isinstance(witness, ValidatedWitness):
-        return witness.reference
-    return witness
-
-
 def _reference_value(reference: object, name: str) -> str:
     value = (
         reference.get(name) if isinstance(reference, Mapping) else getattr(reference, name, None)
@@ -278,5 +270,4 @@ __all__ = [
     "WITNESS_SCHEMA_VERSION",
     "WitnessRecorder",
     "request_fingerprint",
-    "witness_reference",
 ]

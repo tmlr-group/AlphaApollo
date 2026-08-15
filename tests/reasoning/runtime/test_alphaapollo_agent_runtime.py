@@ -11,7 +11,6 @@ import importlib
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -757,63 +756,9 @@ def test_only_generate_batch_is_the_supported_generation_entrypoint() -> None:
         _runtime(SingleOnlyBackend(), environments)
 
 
-def test_runtime_uses_canonical_generation_records_when_available(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    events: list[tuple[str, str, Any]] = []
+def test_runtime_builds_the_canonical_common_generation_records() -> None:
+    """A strict Common backend must never be handed a private duck type."""
 
-    @dataclass(frozen=True)
-    class CanonicalSampling:
-        temperature: float
-        max_tokens: int
-        top_p: float
-
-    @dataclass(frozen=True)
-    class CanonicalRequest:
-        request_id: str
-        model: str
-        messages: Sequence[Mapping[str, Any]]
-        sampling: CanonicalSampling
-        group_id: str = ""
-        sample_id: int = 0
-        tools: Sequence[Mapping[str, Any]] = ()
-        tool_choice: str | None = None
-        provider_options: Mapping[str, Any] = field(default_factory=dict)
-        routing_key: str = ""
-
-    response: _Response | None = None
-
-    class StrictBackend:
-        def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
-            nonlocal response
-            assert len(requests) == 1
-            request = requests[0]
-            assert isinstance(request, CanonicalRequest)
-            assert isinstance(request.sampling, CanonicalSampling)
-            response = _echo(request, content="canonical")
-            return [response]
-
-    monkeypatch.setattr(
-        runtime_module,
-        "_generation_record_types",
-        lambda: (CanonicalSampling, CanonicalRequest),
-    )
-    environments = {"a": _Environment("a", [_final()], events)}
-
-    result = _runtime(StrictBackend(), environments).run(_task("a"))
-
-    assert result.final_text == "canonical"
-    assert result.turns[0].generation_response is response
-
-
-def test_runtime_stacks_with_pr189_concrete_generation_contract() -> None:
-    """Exercise the real sibling contract when PR #189 is present in the tree."""
-
-    base_path = (
-        Path(runtime_module.__file__).resolve().parents[2] / "common" / "generation" / "base.py"
-    )
-    if not base_path.is_file():
-        pytest.skip("PR #189 common.generation.base is not present on this base branch")
     generation = importlib.import_module("alphaapollo.common.generation.base")
 
     events: list[tuple[str, str, Any]] = []

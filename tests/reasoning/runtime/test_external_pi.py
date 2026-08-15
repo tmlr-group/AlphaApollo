@@ -304,7 +304,10 @@ class TestProcessFailures:
         assert "provider unavailable" in outcome.provider_metadata["stderr"]
 
     def test_timeout_keeps_the_partial_stream(self, recorded_tool_stream: str) -> None:
-        partial = "\n".join(recorded_tool_stream.splitlines()[:7])
+        # A SIGKILL lands wherever the CLI's stdout buffer was, so the stream ends
+        # mid-record. The complete records must survive that fragment.
+        lines = recorded_tool_stream.splitlines()
+        partial = "\n".join(lines[:7]) + "\n" + lines[7][:40]
 
         def timing_out(argv: list[str], **kwargs: Any) -> CliRun:
             del argv, kwargs
@@ -313,6 +316,8 @@ class TestProcessFailures:
         outcome = PiSession(timeout_s=1.0, runner=timing_out).run(_task(), workspace=Path("/tmp"))
         assert outcome.termination_reason == "timeout"
         assert outcome.provider_metadata["partial_stream"] is True
+        assert outcome.provider_metadata["dropped_partial_record"] is True
+        assert any(event.kind == "reasoning" for event in outcome.events)
 
 
 def test_runtime_drives_a_recorded_session_end_to_end(
