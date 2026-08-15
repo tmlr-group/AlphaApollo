@@ -48,8 +48,8 @@ class SandboxProfile:
     kind: str
     # Resource caps.
     # ``None`` is an explicit caller opt-out of a wall-clock command timeout.
-    # Preset profiles retain their finite defaults; M2 keeps the Podman default
-    # when neither the system nor the tool requests a shorter timeout.
+    # Preset profiles retain their finite defaults. Podman uses its profile
+    # default when neither the system nor the tool requests a shorter timeout.
     timeout_seconds: float | None = _DEFAULT_TIMEOUT_SECONDS
     cpu_seconds: int = _DEFAULT_CPU_SECONDS
     memory_bytes: int = _DEFAULT_MEMORY_BYTES

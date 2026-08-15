@@ -3,7 +3,12 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"Per-call and episode-scoped execution sessions."
+"""Per-call and episode-scoped execution sessions.
+
+The module is ordered by lifecycle: backend borrowing, execution runtime,
+runtime-bound sessions, the Environment-facing gateway, and the legacy
+``SandboxSession`` compatibility surface.
+"""
 
 from __future__ import annotations
 
@@ -44,12 +49,13 @@ from alphaapollo.common.execution.workspace import ArtifactStore
 
 ToolInvocationResult = ToolCallRecord | ToolError
 
-_M2_SANDBOX_KIND = "podman"
+_ISOLATED_SANDBOX_KIND = "podman"
 _WORKSPACE_ROOT = "/workspace"
 
 logger = logging.getLogger(__name__)
 
 
+# Backend borrowing ----------------------------------------------------------
 class _SandboxAcquirer(Protocol):
     def acquire(
         self,
@@ -222,16 +228,16 @@ class _SessionSandboxManager:
         self._closed = True
 
 
+# Execution runtime ----------------------------------------------------------
 @dataclass(slots=True)
 class ExecutionRuntime:
     """Run preflighted coding-agent tool requests in rootless Podman.
 
-    M2.5 adds the v2 ``<python_code>`` compatibility adapter while keeping M2's
-    per-call lifecycle as the default. ``open_session`` adds an explicit, opt-in
-    lifecycle that reuses one isolated backend across an Environment episode.
-    The seven public workspace tools plus internal v2 Python all share one
-    adapter-dispatch seam and one isolated workspace lifecycle. Catalog and policy
-    checks are repeated here so direct callers cannot bypass the M1 safety boundary.
+    The v2 ``<python_code>`` compatibility adapter and the public workspace
+    tools share one execution seam. Per-call isolation is the default;
+    ``open_session`` explicitly reuses one backend across an Environment episode.
+    Catalog and policy checks are repeated here so direct callers cannot bypass
+    the execution safety boundary.
     """
 
     sandbox_manager: _SandboxAcquirer = field(default_factory=SandboxManager)
@@ -246,11 +252,11 @@ class ExecutionRuntime:
     find_tool: FindTool = field(default_factory=FindTool)
     ls_tool: LsTool = field(default_factory=LsTool)
     artifact_store: ArtifactStore | None = None
-    sandbox_kind: str = _M2_SANDBOX_KIND
+    sandbox_kind: str = _ISOLATED_SANDBOX_KIND
     _tools_by_id: dict[str, _ToolAdapter] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if self.sandbox_kind != _M2_SANDBOX_KIND:
+        if self.sandbox_kind != _ISOLATED_SANDBOX_KIND:
             raise ValueError("execution runtime only permits the isolated podman backend")
         adapters: tuple[_ToolAdapter, ...] = (
             self.read_tool,
@@ -370,6 +376,7 @@ class ExecutionRuntime:
         return result
 
 
+# Runtime-bound sessions -----------------------------------------------------
 class ExecutionRuntimeSession:
     """Reuse one isolated backend for calls from one immutable execution context."""
 
@@ -468,6 +475,7 @@ class _RuntimeSession(Protocol):
     def close(self) -> None: ...
 
 
+# Environment-facing gateway -------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class ToolGatewayResult:
     """Return the model-facing outcome alongside optional audit evidence."""
@@ -575,7 +583,7 @@ def _canonical_record(
     sandbox = dict(record.sandbox or {})
     sandbox.update(
         {
-            "kind": _M2_SANDBOX_KIND,
+            "kind": _ISOLATED_SANDBOX_KIND,
             "workspace_root": _WORKSPACE_ROOT,
             "network": False,
             "effective_timeout_s": effective_timeout,
@@ -634,6 +642,7 @@ def _runtime_error(
     )
 
 
+# Legacy sandbox-session compatibility --------------------------------------
 class SandboxSessionError(Exception):
     """Raised on an invalid session operation (fail-loud, e.g. use after close)."""
 
