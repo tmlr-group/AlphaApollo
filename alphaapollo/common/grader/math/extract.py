@@ -12,17 +12,22 @@ than it means:
 Then *what* to look for inside that span, layered most-reliable first because
 each later layer is a guess:
 
-1. the last balanced ``\\boxed{...}`` -- what the prompt asked for;
+1. the last balanced ``\\boxed{...}`` -- what the prompt asks for by name, so it
+   is the most deliberate signal a model can leave;
 2. a ``#### 204`` line, the GSM8K convention;
-3. an explicit "answer is / = / :" statement near the end;
-4. a trailing line that is nothing but a small integer;
-5. a JSON object the span ends with, carrying ``final_answer`` or ``answer``.
+3. a JSON object the span ends with, carrying ``final_answer`` or ``answer``;
+4. an explicit "answer is / = / :" statement near the end;
+5. a trailing line that is nothing but a small integer.
 
-Layers 3 and 4 are confined to the conclusion of the span so a number mentioned
-mid-reasoning, or a year like 2026, is never mistaken for the result. Layer 5 is
-last because it is the least deliberate of the five: the model was never asked
-for JSON here, it copied the shape from a sibling role's output contract that
-shared its context.
+Layer 3 outranks 4 and 5 because a keyed JSON object is a structured declaration
+while those two are guesses at prose: a solver that imitated a sibling role's
+JSON contract writes its working into the same object, and its ``reasoning``
+string ending "so the answer is 12" must not outvote ``"final_answer": 277``
+beside it. Promoting it is safe only because the parse is strict -- see
+``text.json_tail_answer`` -- where layers 4 and 5 are deliberately loose.
+
+Layers 4 and 5 are confined to the conclusion of the span so a number mentioned
+mid-reasoning, or a year like 2026, is never mistaken for the result.
 
 The span rules and the JSON parse are marker scanning, not mathematics, so they
 live in ``grader.text`` with the boxed scan; this module only decides the order
@@ -109,6 +114,12 @@ def _search_span(span: str) -> str | None:
     if gsm8k:
         return gsm8k[-1].replace(",", "").replace("$", "")
 
+    # Ahead of the prose layers: a keyed object is a declaration, and the working
+    # a solver writes into the same object must not outvote the key it declared.
+    declared = _from_json_tail(span)
+    if declared is not None:
+        return declared
+
     statements = list(_ANSWER_STMT_RE.finditer(conclusion))
     if statements:
         return statements[-1].group(1)
@@ -127,16 +138,16 @@ def _search_span(span: str) -> str | None:
         if _STANDALONE_INT_RE.fullmatch(stripped):
             return stripped
 
-    return _from_json_tail(span)
+    return None
 
 
 def _from_json_tail(span: str) -> str | None:
     """Read the answer out of a JSON object the span ends with, or None.
 
-    Last resort: the model imitated a JSON contract it saw in its context rather
-    than writing a conclusion. The declared value is still prose to us, so a
-    boxed value inside it is unwrapped and presentation is stripped, exactly as
-    the earlier layers do.
+    The model imitated a JSON contract it saw in its context rather than writing
+    a conclusion; the key it filled in is still a declaration. The value is prose
+    to us, so a boxed value inside it is unwrapped and presentation is stripped,
+    exactly as the earlier layers do.
     """
 
     declared = json_tail_answer(span)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from alphaapollo.common.grader import extract_boxed_answer, extract_final_answer
 
 
@@ -140,4 +142,29 @@ def test_json_tail_is_refused_when_it_is_not_a_scalar_declaration() -> None:
 
 def test_a_stated_answer_beats_the_json_tail_of_the_same_response() -> None:
     text = 'Therefore \\boxed{42}.\n{"final_answer": 13}'
+    assert extract_final_answer(text) == "42"
+
+
+def test_declared_json_key_beats_prose_inside_its_own_reasoning_field() -> None:
+    """The exact shape the live model produced: working and key in one object.
+
+    A solver imitating a sibling role's JSON contract writes its reasoning into
+    the same object, so the prose layers see "the answer is 12" well inside the
+    600-character conclusion. A keyed declaration is deliberate and those layers
+    are guesses, so the key must win.
+    """
+
+    text = json.dumps(
+        {
+            "reasoning": "Dividing gives m/n = 252/25, so the answer is 12 before correction.",
+            "final_answer": 277,
+        },
+        indent=2,
+    )
+    assert "the answer is 12" in text[-600:]
+    assert extract_final_answer(text) == "277"
+
+
+def test_json_tail_still_loses_to_the_marker_the_prompt_asked_for() -> None:
+    text = '{"reasoning": "and so \\\\boxed{42}", "final_answer": 13}'
     assert extract_final_answer(text) == "42"
