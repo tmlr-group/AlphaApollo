@@ -22,7 +22,7 @@ from alphaapollo.workflows.config import (
     parse_run_config,
     parse_workflow_config,
 )
-from alphaapollo.workflows.workflow import Workflow, WorkflowInput
+from alphaapollo.workflows.records import Workflow, WorkflowInput
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESETS = REPOSITORY_ROOT / "alphaapollo" / "workflows" / "presets"
@@ -100,7 +100,8 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
         "verifiers",
         "environment",
         "output",
-        "evaluation",
+        "execution",
+        "scoring",
     }
     assert config.workflow == load_workflow_config(CANONICAL_PRESETS / "vanilla_reasoning.yaml")
     assert config.environment.options["enable_python_code"] is True
@@ -143,7 +144,7 @@ output:
 
     assert config.dataset.path == tmp_path / "prepared.jsonl"
     assert config.output.directory == tmp_path / "output"
-    assert config.evaluation is None
+    assert config.scoring is None
 
 
 def test_hydra_composition_does_not_bypass_strict_run_config_keys(tmp_path: Path) -> None:

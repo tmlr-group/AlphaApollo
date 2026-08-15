@@ -1,4 +1,4 @@
-"""Canonical resumable evaluation and paired-report contracts."""
+"""Canonical resumable-run and aggregate-report contracts."""
 
 from __future__ import annotations
 
@@ -17,15 +17,14 @@ from alphaapollo.common.trajectory.metrics import (
     trajectory_digest,
 )
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
-from alphaapollo.workflows.evaluation.config import EvaluationConfigError
-from alphaapollo.workflows.evaluation.report import (
+from alphaapollo.workflows.config import ConfigError
+from alphaapollo.workflows.records import RunRecord, ScoredTask
+from alphaapollo.workflows.report import (
     build_report,
     format_report_markdown,
     mcnemar_exact_p,
 )
-from alphaapollo.workflows.evaluation.run.record import RunRecord
-from alphaapollo.workflows.evaluation.run.runner import run_batch
-from alphaapollo.workflows.evaluation.task import AimeProblem
+from alphaapollo.workflows.run import run_batch
 
 
 def _config(k: int, limit: int) -> dict:
@@ -60,20 +59,19 @@ def _config(k: int, limit: int) -> dict:
         "verifiers": {},
         "environment": {"type": "text_only", "options": {}},
         "output": {"directory": "unused-output", "format": "jsonl"},
-        "matrix": {
-            "dataset": "aime2024_30",
-            "conditions": ["no_tool"],
-            "k": k,
+        "execution": {
+            "samples": k,
+            "seed": 0,
             "limit": limit,
             "concurrency": 1,
         },
     }
 
 
-def _problems() -> list[AimeProblem]:
+def _problems() -> list[ScoredTask]:
     return [
-        AimeProblem(id="a", problem="1+1?", gold_answer="2", year="2024", url=""),
-        AimeProblem(id="b", problem="2+2?", gold_answer="4", year="2024", url=""),
+        ScoredTask(id="a", problem="1+1?", gold_answer="2", year="2024", url=""),
+        ScoredTask(id="b", problem="2+2?", gold_answer="4", year="2024", url=""),
     ]
 
 
@@ -159,7 +157,7 @@ def test_shards_and_reverse_cover_the_same_matrix(tmp_path: Path) -> None:
 
 
 def test_legacy_tool_and_backend_injections_fail_before_execution(tmp_path: Path) -> None:
-    with pytest.raises(EvaluationConfigError, match="legacy execution injection"):
+    with pytest.raises(ConfigError, match="legacy execution injection"):
         run_batch(
             _config(k=1, limit=1),
             workdir=tmp_path,

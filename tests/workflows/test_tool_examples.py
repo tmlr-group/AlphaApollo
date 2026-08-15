@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import copy
-import importlib
 from pathlib import Path
 
 from alphaapollo.reasoning.runtime import AgentTask
+from alphaapollo.workflows import resources as workflow_resources
+from alphaapollo.workflows import run as workflow_run
 from alphaapollo.workflows.config import (
     compose_config_mapping,
     load_run_config,
@@ -13,7 +14,6 @@ from alphaapollo.workflows.config import (
 )
 
 _ROOT = Path(__file__).resolve().parents[2]
-workflow_main = importlib.import_module("alphaapollo.workflows.main")
 
 
 def _example(name: str):
@@ -43,7 +43,7 @@ def test_aime26_variants_override_the_general_base_directly() -> None:
         for name in ("vanilla", "tool", "cli")
     }
 
-    common = {"defaults", "dataset", "runtimes", "evaluation", "output"}
+    common = {"defaults", "dataset", "runtimes", "scoring", "output"}
     assert set(raw["vanilla"]) == common
     assert set(raw["tool"]) == common | {"environment"}
     assert set(raw["cli"]) == common
@@ -55,7 +55,7 @@ def test_cli_override_applies_after_hydra_composition() -> None:
     config_dir = _ROOT / "examples" / "aime" / "configs"
     raw = compose_config_mapping(config_dir / "aime26_tool.yaml")
 
-    workflow_main._apply_override(raw, "runtimes.solver.options.model=override-model")
+    workflow_run._apply_override(raw, "runtimes.solver.options.model=override-model")
     config = parse_run_config(raw, base_dir=config_dir)
 
     assert config.runtimes["solver"].options["model"] == "override-model"
@@ -64,12 +64,12 @@ def test_cli_override_applies_after_hydra_composition() -> None:
 def test_cli_example_resolves_bash_schema_and_task_grant() -> None:
     config = _example("aime26_cli.yaml")
 
-    verifier_specs = workflow_main._validate_composition_config(config)
-    schemas = workflow_main._runtime_tool_schemas(config, verifier_specs, "solver")
-    workflow = workflow_main._effective_workflow_config(config, verifier_specs)
+    verifier_specs = workflow_resources._validate_composition_config(config)
+    schemas = workflow_resources._runtime_tool_schemas(config, verifier_specs, "solver")
+    workflow = workflow_resources._effective_workflow_config(config, verifier_specs)
     solver_roles = [role for role in workflow.roles if role.target == "solver"]
     verifier_roles = [role for role in workflow.roles if role.target == "verifier"]
-    environment = workflow_main._environment_factory(config.environment)(
+    environment = workflow_resources._environment_factory(config.environment)(
         AgentTask("tool", "system", "problem", tools=solver_roles[0].tools)
     )
 
@@ -83,9 +83,9 @@ def test_cli_example_resolves_bash_schema_and_task_grant() -> None:
 def test_tool_example_enables_only_python_code_compatibility() -> None:
     config = _example("aime26_tool.yaml")
 
-    verifier_specs = workflow_main._validate_composition_config(config)
-    schemas = workflow_main._runtime_tool_schemas(config, verifier_specs, "solver")
-    environment = workflow_main._environment_factory(config.environment)(
+    verifier_specs = workflow_resources._validate_composition_config(config)
+    schemas = workflow_resources._runtime_tool_schemas(config, verifier_specs, "solver")
+    environment = workflow_resources._environment_factory(config.environment)(
         AgentTask("cli", "system", "problem")
     )
 

@@ -22,7 +22,7 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutionError, WorkflowExecutor
-from alphaapollo.workflows.workflow import Workflow, WorkflowInput
+from alphaapollo.workflows.records import Workflow, WorkflowInput
 
 
 class FakeRuntime(AgentRuntime):

@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-import alphaapollo.workflows.evaluation.run.cell as cell_module
-import alphaapollo.workflows.evaluation.run.projection as projection_module
-import alphaapollo.workflows.main as workflow_main
+import alphaapollo.workflows.data as projection_module
+import alphaapollo.workflows.resources as workflow_resources
+import alphaapollo.workflows.scoring as cell_module
 from alphaapollo.common.grader import get_grader
 from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
@@ -22,29 +22,33 @@ from alphaapollo.data_preprocess import read_records
 from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.workflows.config import compose_config_mapping
-from alphaapollo.workflows.ensemble import select_result
-from alphaapollo.workflows.evaluation.cli import main as run_eval_cli
-from alphaapollo.workflows.evaluation.config import (
-    EvaluationConfigError,
-    parse_config,
+from alphaapollo.workflows.config import (
+    ConfigError,
+    compose_config_mapping,
+    execution_label,
+    parse_run_config,
 )
-from alphaapollo.workflows.evaluation.report import build_report
-from alphaapollo.workflows.evaluation.report.context import _max_rounds
-from alphaapollo.workflows.evaluation.run.record import RunRecord
-from alphaapollo.workflows.evaluation.run.runner import run_batch
-from alphaapollo.workflows.evaluation.task import AimeProblem
-from alphaapollo.workflows.workflow import StepResult, WorkflowResult
+from alphaapollo.workflows.main import main as run_cli
+from alphaapollo.workflows.records import (
+    RunRecord,
+    ScoredTask,
+    StepResult,
+    WorkflowInput,
+    WorkflowResult,
+)
+from alphaapollo.workflows.report import _max_rounds, build_report
+from alphaapollo.workflows.run import run, run_batch
+from alphaapollo.workflows.selection import select_result
 
 
-def test_eval_execution_modules_do_not_import_the_legacy_stack() -> None:
-    package = Path(cell_module.__file__).parents[1]
+def test_repeated_run_modules_do_not_import_the_legacy_stack() -> None:
+    package = Path(cell_module.__file__).parent
     forbidden = tuple(
         f"alphaapollo.reasoning.{name}"
         for name in ("workflows", "runtimes", "loop", "session", "solver", "verifier")
     )
     violations: list[str] = []
-    modules = ("plan.py", "config.py", "cli.py", "run/cell.py", "run/record.py", "run/runner.py")
+    modules = ("config.py", "data.py", "main.py", "records.py", "run.py", "scoring.py")
     for name in modules:
         tree = ast.parse((package / name).read_text(encoding="utf-8"))
         imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
@@ -62,8 +66,8 @@ def test_eval_execution_modules_do_not_import_the_legacy_stack() -> None:
     assert violations == []
 
 
-def _problem(problem_id: str = "p", *, gold: str = "917") -> AimeProblem:
-    return AimeProblem(
+def _problem(problem_id: str = "p", *, gold: str = "917") -> ScoredTask:
+    return ScoredTask(
         id=problem_id,
         problem=f"Public problem {problem_id}: compute one plus one.",
         gold_answer=gold,
@@ -114,19 +118,63 @@ def _mapping(tmp_path: Path, *, k: int = 1, concurrency: int = 1) -> dict:
         "verifiers": {},
         "environment": {"type": "text_only", "options": {}},
         "output": {"directory": str(tmp_path / "configured")},
-        "matrix": {
-            "dataset": "aime2024_30",
-            "conditions": ["no_tool"],
-            "k": k,
+        "execution": {
+            "samples": k,
+            "seed": 0,
             "concurrency": concurrency,
         },
     }
 
 
+def test_repeated_run_does_not_require_private_scoring_data(tmp_path: Path) -> None:
+    public = tmp_path / "public.jsonl"
+    public.write_text(
+        json.dumps({"id": "p", "problem": "What is one plus one?"}) + "\n",
+        encoding="utf-8",
+    )
+    raw = _mapping(tmp_path, k=2)
+    raw["dataset"]["path"] = str(public)
+    raw["output"]["directory"] = str(tmp_path / "run")
+
+    report = run(parse_run_config(raw))
+
+    summary = report["conditions"]["no_tool"]
+    assert summary["n_runs"] == 2
+    assert summary["n_unscoreable"] == 2
+    assert summary["n_correct"] == 0
+
+
+def test_scoring_contract_fails_before_execution_for_unknown_grader(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _mapping(tmp_path)
+    raw["scoring"] = {
+        "dataset_root": str(tmp_path),
+        "source_id": "private_data",
+        "version": "v1",
+    }
+    task = SimpleNamespace(
+        task_uid="p",
+        statement="problem",
+        answer="2",
+        extra={},
+        source_uri="local",
+        grader_id="missing_grader",
+    )
+    monkeypatch.setattr(projection_module, "read_prepared", lambda *_args: [task])
+
+    with pytest.raises(ConfigError, match="unknown grader_id"):
+        projection_module.align_public_inputs_with_private_gold(
+            parse_run_config(raw),
+            [WorkflowInput("p", "problem")],
+        )
+
+
 def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
     tmp_path: Path,
 ) -> None:
-    config = parse_config(_mapping(tmp_path))
+    config = parse_run_config(_mapping(tmp_path))
     records = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])
 
     assert len(records) == 1
@@ -158,13 +206,13 @@ def test_fresh_batch_returns_partial_usage_evidence_in_memory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = workflow_main._FakeBackend._generate_one
+    original = workflow_resources._FakeBackend._generate_one
 
     def without_usage(self, request):  # noqa: ANN001, ANN202 - private test seam
         return replace(original(self, request), usage={})
 
-    monkeypatch.setattr(workflow_main._FakeBackend, "_generate_one", without_usage)
-    config = parse_config(_mapping(tmp_path))
+    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", without_usage)
+    config = parse_run_config(_mapping(tmp_path))
 
     record = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])[0]
     persisted = json.loads(
@@ -273,7 +321,7 @@ def test_eval_scores_bound_candidate_from_any_terminal_verifier(
 
 
 def test_batch_propagates_only_verdict_bound_to_final_agent_output(tmp_path: Path) -> None:
-    config = parse_config(_mapping(tmp_path))
+    config = parse_run_config(_mapping(tmp_path))
     verified = AgentResult(task_id="draft", final_text="The final answer is 42")
     verification = VerificationResult(
         request_id="verify",
@@ -442,12 +490,12 @@ def test_eval_uses_declared_public_dataset_and_binds_private_gold(tmp_path: Path
         "id_key": "task_uid",
         "metadata_keys": [],
     }
-    raw["evaluation"] = {
+    raw["scoring"] = {
         "dataset_root": str(dataset_root),
         "source_id": "aime_test",
         "version": "v1",
     }
-    config = parse_config(raw)
+    config = parse_run_config(raw)
 
     records = run_batch(config, workdir=tmp_path / "declared")
 
@@ -469,15 +517,15 @@ def test_eval_uses_declared_public_dataset_and_binds_private_gold(tmp_path: Path
         encoding="utf-8",
     )
     raw["dataset"]["path"] = str(substituted)
-    with pytest.raises(EvaluationConfigError, match="does not match private evaluation statement"):
-        run_batch(parse_config(raw), workdir=tmp_path / "mismatch")
+    with pytest.raises(ConfigError, match="does not match private scoring statement"):
+        run_batch(parse_run_config(raw), workdir=tmp_path / "mismatch")
     assert not (tmp_path / "mismatch").exists()
 
 
 def test_resume_repairs_tampered_metrics_without_model_rerun(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = parse_config(_mapping(tmp_path))
+    config = parse_run_config(_mapping(tmp_path))
     run_batch(config, workdir=tmp_path / "run", problems=[_problem()])
     result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
@@ -504,9 +552,9 @@ def test_resume_repairs_tampered_metrics_without_model_rerun(
         {"version": 1, "verifier": {"kind": "lean4", "lean4": {}}},
     ],
 )
-def test_legacy_evaluation_recipes_fail_loud(legacy: dict) -> None:
-    with pytest.raises(EvaluationConfigError, match="legacy.*unsupported"):
-        parse_config(legacy)
+def test_legacy_run_recipes_fail_loud(legacy: dict) -> None:
+    with pytest.raises(ConfigError):
+        parse_run_config(legacy)
 
 
 def test_legacy_mapping_is_rejected_before_workdir_or_resources(
@@ -524,23 +572,21 @@ def test_legacy_mapping_is_rejected_before_workdir_or_resources(
         raise AssertionError("legacy config reached canonical resource composition")
 
     monkeypatch.setattr(cell_module, "run_workflow", forbidden)
-    with pytest.raises(EvaluationConfigError, match="legacy.*unsupported"):
+    with pytest.raises(ConfigError):
         run_batch(legacy, workdir=workdir, problems=[_problem()])
     assert not workdir.exists()
 
 
-def test_condition_must_match_configured_workflow_resources(tmp_path: Path) -> None:
+def test_execution_does_not_accept_a_redundant_condition_label(tmp_path: Path) -> None:
     raw = _mapping(tmp_path)
-    raw["matrix"]["conditions"] = ["python_code"]
-    config = parse_config(raw)
-    workdir = tmp_path / "must-not-exist"
-    with pytest.raises(EvaluationConfigError, match="does not match the configured Workflow"):
-        run_batch(config, workdir=workdir, problems=[_problem()])
-    assert not workdir.exists()
+    raw["execution"]["conditions"] = ["python_code"]
+
+    with pytest.raises(ConfigError, match="unknown run.execution keys"):
+        parse_run_config(raw)
 
 
 def test_shards_and_reverse_preserve_the_same_matrix(tmp_path: Path) -> None:
-    config = parse_config(_mapping(tmp_path, k=2, concurrency=2))
+    config = parse_run_config(_mapping(tmp_path, k=2, concurrency=2))
     problems = [_problem("a"), _problem("b")]
 
     def cells(records):
@@ -558,7 +604,7 @@ def test_shards_and_reverse_preserve_the_same_matrix(tmp_path: Path) -> None:
 def test_failure_after_provider_work_is_not_materialized_as_complete_zero_cost(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = parse_config(_mapping(tmp_path))
+    config = parse_run_config(_mapping(tmp_path))
 
     class FailedAfterOneTurn(RuntimeError):
         turns_completed = 1
@@ -626,48 +672,42 @@ def test_max_rounds_uses_transition_iteration_bound(tmp_path: Path) -> None:
         ],
     }
     raw["verifiers"] = {"judge": {"type": "lean4", "options": {}}}
-    config = parse_config(raw)
+    config = parse_run_config(raw)
     assert _max_rounds(config) == 3
 
 
-def test_eval_cli_reports_missing_prepared_dataset_as_config_error(
+def test_unified_cli_reports_missing_public_dataset_as_config_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     raw = _mapping(tmp_path)
     config_path = tmp_path / "eval.json"
     config_path.write_text(json.dumps(raw), encoding="utf-8")
 
-    assert run_eval_cli(["--config", str(config_path), "--quiet"]) == 2
+    assert run_cli(["--config", str(config_path), "--quiet"]) == 2
     captured = capsys.readouterr()
-    assert "config error:" in captured.err
-    assert "requires a prepared dataset" in captured.err
+    assert "configuration error:" in captured.err
+    assert "could not read prepared JSONL dataset" in captured.err
     assert "Traceback" not in captured.err
 
 
-def test_evaluation_block_reaches_the_run_config_through_the_eval_cli_parser() -> None:
-    """Both CLIs must read one recipe the same way.
-
-    ``evaluation`` names the prepared build that owns the private gold, and
-    ``matrix`` names this runner's sweep. They previously shared one key, which
-    left ``RunConfig.evaluation`` unset here and rejected the shipped examples.
-    """
-
-    config_dir = Path(__file__).parents[3] / "examples/aime/configs"
+def test_scoring_and_execution_use_the_same_unified_run_config() -> None:
+    config_dir = Path(__file__).parents[2] / "examples/aime/configs"
     for name in ("vanilla", "tool", "cli"):
         path = config_dir / f"aime26_{name}.yaml"
-        config = parse_config(compose_config_mapping(path), base_dir=path.parent)
+        config = parse_run_config(compose_config_mapping(path), base_dir=path.parent)
 
-        assert config.run.evaluation is not None, name
-        assert config.run.evaluation.source_id == "aime2026_30"
-        assert config.evaluation.conditions == ("no_tool",)
+        assert config.scoring is not None, name
+        assert config.scoring.source_id == "aime2026_30"
+        expected = {"vanilla": "no_tool", "tool": "python_code", "cli": "bash"}[name]
+        assert execution_label(config) == expected
 
 
-def test_matrix_keys_left_under_evaluation_name_their_new_home(tmp_path: Path) -> None:
+def test_scoring_rejects_execution_fields(tmp_path: Path) -> None:
     raw = _mapping(tmp_path)
-    raw["evaluation"] = {"conditions": ["no_tool"], "k": 2}
+    raw["scoring"] = {"conditions": ["no_tool"], "samples": 2}
 
-    with pytest.raises(EvaluationConfigError, match=r"belong under a top-level 'matrix' block"):
-        parse_config(raw)
+    with pytest.raises(ConfigError, match="unknown run.scoring keys"):
+        parse_run_config(raw)
 
 
 def test_certification_is_recorded_separately_from_the_verdict(tmp_path: Path) -> None:
@@ -677,7 +717,7 @@ def test_certification_is_recorded_separately_from_the_verdict(tmp_path: Path) -
     distinct fields; collapsing them would hide verifier false positives.
     """
 
-    config = parse_config(_mapping(tmp_path))
+    config = parse_run_config(_mapping(tmp_path))
     answer = AgentResult(task_id="draft", final_text="The final answer is 42")
 
     def outcome(certified: bool) -> WorkflowResult:
@@ -766,8 +806,8 @@ def test_report_counts_certified_answers_that_score_wrong() -> None:
     assert summary["n_false_positive_certifications"] == 2
 
 
-def test_evaluation_refuses_an_environment_that_grades_in_loop(tmp_path: Path) -> None:
-    """Gold must never reach the process running the model during evaluation.
+def test_scored_run_refuses_an_environment_that_grades_in_loop(tmp_path: Path) -> None:
+    """Gold must never reach the process running the model during scoring.
 
     Accepting the option and quietly withholding gold would be worse: the config
     would read as honoured while doing nothing.
@@ -776,36 +816,14 @@ def test_evaluation_refuses_an_environment_that_grades_in_loop(tmp_path: Path) -
     raw = _mapping(tmp_path)
     raw["environment"] = {"type": "default", "options": {"grader_id": "integer_answer"}}
 
-    with pytest.raises(EvaluationConfigError, match="grades inside the episode"):
-        parse_config(raw)
+    with pytest.raises(ConfigError, match="environment.options contains unknown keys"):
+        workflow_resources.validate_composition_config(parse_run_config(raw))
 
 
-def test_evaluation_accepts_an_environment_without_in_loop_grading(tmp_path: Path) -> None:
+def test_scored_run_accepts_an_environment_without_in_loop_grading(tmp_path: Path) -> None:
     raw = _mapping(tmp_path)
     raw["environment"] = {"type": "default", "options": {"max_steps": 4}}
 
-    assert parse_config(raw).run.environment.options["max_steps"] == 4
-
-
-def test_the_eval_cli_composes_the_same_recipes_as_the_workflow_cli() -> None:
-    """Both CLIs must accept the shipped examples.
-
-    The examples are built from packaged Hydra groups via `defaults:`. Reading
-    the file raw leaves that key in place and `parse_run_config` rejects it, so
-    the evaluation CLI silently could not run any example config while the
-    workflow CLI could.
-    """
-
-    import inspect
-
-    from alphaapollo.workflows.evaluation import cli
-
-    source = inspect.getsource(cli.main)
-    assert "compose_config_mapping" in source
-    assert "read_config_mapping(" not in source
-
-    config_dir = Path(__file__).parents[3] / "examples/aime/configs"
-    for name in ("vanilla", "tool", "cli"):
-        raw = compose_config_mapping(config_dir / f"aime26_{name}.yaml")
-        assert "defaults" not in raw, name
-        parse_config(raw, base_dir=config_dir)
+    config = parse_run_config(raw)
+    workflow_resources.validate_composition_config(config)
+    assert config.environment.options["max_steps"] == 4

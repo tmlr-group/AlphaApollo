@@ -4,6 +4,7 @@ import pytest
 
 from alphaapollo.common.grader import (
     available_graders,
+    check_exact_match,
     check_integer_answer,
     get_grader,
     grade,
@@ -13,9 +14,18 @@ from alphaapollo.common.grader.base import Grader
 
 
 def test_registry_dispatches_the_declared_grader() -> None:
+    assert "exact_match" in available_graders()
     assert "integer_answer" in available_graders()
     assert grade("204", "204", grader_id="integer_answer") is True
     assert grade("205", "204", grader_id="integer_answer") is False
+
+
+def test_exact_match_supports_custom_data_default() -> None:
+    assert check_exact_match("Answer: Blue", "Blue") is False
+    assert check_exact_match("Blue", "Blue") is True
+    assert check_exact_match("blue", "Blue") is False
+    assert check_exact_match(None, "Blue") is None
+    assert get_grader("exact_match").extract("The final answer is Blue") == "Blue"
 
 
 def test_unknown_grader_names_what_is_available() -> None:

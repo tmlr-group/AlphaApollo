@@ -30,14 +30,14 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.reasoning.verification.base import _validate_result_batch
 from alphaapollo.workflows.config import _thaw_json
-from alphaapollo.workflows.ensemble import select_result
-from alphaapollo.workflows.workflow import (
+from alphaapollo.workflows.records import (
     StepResult,
     Workflow,
     WorkflowInput,
     WorkflowResult,
     WorkflowStepOutput,
 )
+from alphaapollo.workflows.selection import select_result
 
 __all__ = ["WorkflowExecutionError", "WorkflowExecutor"]
 

@@ -58,8 +58,8 @@ _ISSUE_186_REQUIRED_FILES = {
     "trajectory/__init__.py",
     "trajectory/episode.py",
     # Added after #186: reducing a recorded trajectory into token/tool metrics is
-    # a trajectory capability, not an evaluation one. It moved out of
-    # `workflows/evaluation/` and depends only on `trajectory/schemas`.
+    # a trajectory capability, not a Workflow-reporting one, and depends only
+    # on `trajectory/schemas`.
     "trajectory/metrics.py",
     "trajectory/recorder.py",
     "trajectory/schemas.py",

@@ -2,13 +2,22 @@
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
-"""Run exactly one matrix cell: execute the Workflow, then score it out of band.
+"""Run one sample cell, then score it out of band after Workflow execution.
 
-This is the only module that reaches a model. Gold is applied strictly after
-execution and never enters ``WorkflowInput`` or canonical persistence, so the
-public/private separation established by the prepared dataset survives all the
-way to the report.
+This module is the repeated-run cell boundary that invokes ``run_workflow``.
+Gold is applied strictly after execution and never enters ``WorkflowInput`` or
+canonical persistence, so the public/private separation established by the
+prepared dataset survives all the way to the report.
 
 Completed ``WorkflowResult`` children are projected into the historical
 ``traj.jsonl`` envelope so the reducer stays the sole source of persisted
@@ -36,27 +45,27 @@ from alphaapollo.common.trajectory.metrics import (
 )
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.workflows.ensemble import (
-    declared_answers_equivalent,
-    extract_declared_answer,
-)
-from alphaapollo.workflows.evaluation.config import (
-    EvaluationConfigError,
-    EvaluationRunConfig,
+from alphaapollo.workflows.config import (
+    ConfigError,
+    RunConfig,
     coerce_config,
     run_config_for_cell,
 )
-from alphaapollo.workflows.evaluation.plan import Cell
-from alphaapollo.workflows.evaluation.run.projection import write_trajectory_projection
-from alphaapollo.workflows.evaluation.run.record import (
+from alphaapollo.workflows.data import Cell, write_trajectory_projection
+from alphaapollo.workflows.records import (
     RunRecord,
+    WorkflowInput,
+    WorkflowResult,
     _failure_record,
     _load_record,
     _problem_fingerprint,
     _write_result,
 )
-from alphaapollo.workflows.main import run_workflow
-from alphaapollo.workflows.workflow import WorkflowInput, WorkflowResult
+from alphaapollo.workflows.run import run_workflow
+from alphaapollo.workflows.selection import (
+    declared_answers_equivalent,
+    extract_declared_answer,
+)
 
 __all__ = ["run_cell", "supported_plan_modes"]
 
@@ -67,8 +76,8 @@ def supported_plan_modes() -> frozenset[str]:
     return frozenset({"single", "ensemble"})
 
 
-def _workflow_selection(config: EvaluationRunConfig) -> str:
-    if config.run.workflow.ensemble is not None:
+def _workflow_selection(config: RunConfig) -> str:
+    if config.workflow.ensemble is not None:
         return "ensemble"
     return "single"
 
@@ -90,7 +99,7 @@ def run_cell(
     if any(
         value is not None for value in (tool_executor_factory, solver_backend, verifier_backend)
     ):
-        raise EvaluationConfigError(
+        raise ConfigError(
             "eval cells no longer accept legacy backend/tool injections; use canonical "
             "RunConfig resources"
         )
@@ -173,7 +182,12 @@ def run_cell(
         return record
     wall = time.perf_counter() - start
 
-    metrics = _metrics(outcome, normalized, grader_id=cell.problem.grader_id)
+    scoring_enabled = normalized.scoring is not None or cell.public_input is None
+    metrics = _metrics(
+        outcome,
+        normalized,
+        grader_id=cell.problem.grader_id if scoring_enabled else None,
+    )
     try:
         trajectory_metrics, evidence_gaps = reduce_trajectory_evidence(traj_path)
         metrics = replace(metrics, **asdict(trajectory_metrics))
@@ -197,28 +211,30 @@ def run_cell(
             error=f"trajectory metrics: {exc}",
         )
         return record
-    try:
-        correct = get_grader(cell.problem.grader_id).grade(
-            metrics.final_answer,
-            cell.problem.gold_answer,
-        )
-    except Exception as exc:  # noqa: BLE001 - scoring failures remain cell-local
-        record = _failure_record(
-            cell,
-            wall,
-            traj_path,
-            expected_plan_mode,
-            metrics_evidence_status=metrics_evidence_status,
-        )
-        _write_result(
-            result_path,
-            record,
-            cell,
-            expected_digest,
-            fingerprint,
-            error=f"scoring: {type(exc).__name__}: {exc}",
-        )
-        return record
+    correct: bool | None = None
+    if scoring_enabled:
+        try:
+            correct = get_grader(cell.problem.grader_id).grade(
+                metrics.final_answer,
+                cell.problem.gold_answer,
+            )
+        except Exception as exc:  # noqa: BLE001 - scoring failures remain cell-local
+            record = _failure_record(
+                cell,
+                wall,
+                traj_path,
+                expected_plan_mode,
+                metrics_evidence_status=metrics_evidence_status,
+            )
+            _write_result(
+                result_path,
+                record,
+                cell,
+                expected_digest,
+                fingerprint,
+                error=f"scoring: {type(exc).__name__}: {exc}",
+            )
+            return record
 
     record = RunRecord(
         problem_id=cell.problem.id,
@@ -288,13 +304,13 @@ class _Metrics:
 
 def _metrics(
     outcome: WorkflowResult,
-    config: EvaluationRunConfig,
+    config: RunConfig,
     *,
-    grader_id: str = "integer_answer",
+    grader_id: str | None = "integer_answer",
 ) -> _Metrics:
     selected_branch = outcome.selected_branch_index
     output_text = _output_text(outcome.output)
-    extract = get_grader(grader_id).extract
+    extract = get_grader(grader_id).extract if grader_id is not None else extract_declared_answer
     final_answer = extract(output_text) or (output_text.strip() or None)
     selected_steps = [
         step
@@ -312,7 +328,7 @@ def _metrics(
         if isinstance(outcome.output, VerificationResult)
         else outcome.status
     )
-    ensemble = config.run.workflow.ensemble
+    ensemble = config.workflow.ensemble
     selection = _workflow_selection(config)
     return _Metrics(
         final_answer=final_answer,

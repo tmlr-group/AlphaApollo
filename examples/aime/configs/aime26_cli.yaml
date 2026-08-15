@@ -41,11 +41,11 @@ runtimes:
             chat_template_kwargs:
               enable_thinking: true
 
-evaluation:
+scoring:
   dataset_root: ../../../data
   source_id: aime2026_30
   version: v1
-  report_name: evaluation.json
+  report_name: report.json
 
 output:
   directory: ../../../runs/aime26_cli

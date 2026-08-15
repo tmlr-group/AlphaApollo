@@ -1,3 +1,5 @@
+"""Trajectory metric reduction and evidence-materialization contracts."""
+
 from __future__ import annotations
 
 import json

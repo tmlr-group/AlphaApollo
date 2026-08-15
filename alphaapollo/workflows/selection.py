@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Small deterministic reducers used by configuration-driven ensembles."""
+"""Deterministic policies for selecting one output from Workflow branches."""
 
 from __future__ import annotations
 

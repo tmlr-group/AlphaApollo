@@ -12,7 +12,7 @@ from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.main import main
 
 
-def test_command_runs_workflow_and_writes_evaluation_report(
+def test_command_runs_workflow_and_writes_scored_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     executor_called = False
@@ -44,7 +44,7 @@ def test_command_runs_workflow_and_writes_evaluation_report(
         "version": 1,
         "workflow": {
             "version": 1,
-            "name": "evaluation_e2e",
+            "name": "scored_run_e2e",
             "roles": [
                 {
                     "id": "solver",
@@ -78,7 +78,7 @@ def test_command_runs_workflow_and_writes_evaluation_report(
         "verifiers": {},
         "environment": {"type": "text_only", "options": {}},
         "output": {"directory": str(output), "format": "jsonl"},
-        "evaluation": {
+        "scoring": {
             "dataset_root": str(dataset_root),
             "source_id": "aime_test",
             "version": "v1",
@@ -89,7 +89,7 @@ def test_command_runs_workflow_and_writes_evaluation_report(
 
     assert main(["--config", str(config_path)]) == 0
     assert executor_called is True
-    report = json.loads((output / "evaluation.json").read_text(encoding="utf-8"))
+    report = json.loads((output / "report.json").read_text(encoding="utf-8"))
     no_tool = report["conditions"]["no_tool"]
     assert no_tool["n_runs"] == 1
     assert no_tool["n_correct"] == 1
