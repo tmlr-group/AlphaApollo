@@ -118,6 +118,7 @@ class RunRecord:
     final_answer: str | None
     correct: bool | None
     verdict: str
+    certified: bool = field(default=False, kw_only=True)
     rounds: int
     termination_reason: str
     solver_tool_calls: int
@@ -507,6 +508,7 @@ def _run_cell(
         final_answer=metrics.final_answer,
         correct=correct,
         verdict=metrics.verdict,
+        certified=metrics.certified,
         rounds=metrics.rounds,
         termination_reason=metrics.termination_reason,
         solver_tool_calls=metrics.solver_tool_calls,
@@ -543,6 +545,10 @@ def _run_cell(
 class _Metrics:
     final_answer: str | None
     verdict: str
+    # Distinct from ``verdict``: a verifier can return a passing judgment without
+    # certifying it. Only certification claims the answer was proven, so a
+    # certified-but-wrong row is a verifier false positive worth counting.
+    certified: bool
     rounds: int
     termination_reason: str
     solver_tool_calls: int = 0
@@ -587,6 +593,7 @@ def _metrics(outcome: WorkflowResult, config: EvaluationRunConfig) -> _Metrics:
         verdict=(
             str(final_verification.verdict) if final_verification is not None else "inconclusive"
         ),
+        certified=final_verification is not None and bool(final_verification.certified),
         rounds=verifier_rounds,
         termination_reason=termination_reason,
         plan_mode=None if selection == "single" else selection,
@@ -1017,6 +1024,7 @@ def _load_record(
             final_answer=data["final_answer"],
             correct=data["correct"],
             verdict=data["verdict"],
+            certified=data.get("certified", False),
             rounds=data["rounds"],
             termination_reason=data["termination_reason"],
             solver_tool_calls=data["solver_tool_calls"],

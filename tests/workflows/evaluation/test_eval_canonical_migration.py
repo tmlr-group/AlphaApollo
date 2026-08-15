@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import pytest
 
 import alphaapollo.workflows.evaluation.batch as batch_module
-import alphaapollo.workflows.evaluation.harness as harness_module
 import alphaapollo.workflows.main as workflow_main
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.data_preprocess import read_records
@@ -19,14 +18,14 @@ from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import compose_config_mapping
 from alphaapollo.workflows.ensemble import select_result
 from alphaapollo.workflows.evaluation.aime import AimeProblem
-from alphaapollo.workflows.evaluation.batch import run_batch
+from alphaapollo.workflows.evaluation.batch import RunRecord, run_batch
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     parse_config,
 )
-from alphaapollo.workflows.evaluation.harness import run_aime2024
 from alphaapollo.workflows.evaluation.main import _max_rounds
 from alphaapollo.workflows.evaluation.main import main as run_eval_cli
+from alphaapollo.workflows.evaluation.report import build_report
 from alphaapollo.workflows.evaluation.trajectory_metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_REDUCER_VERSION,
@@ -42,7 +41,7 @@ def test_eval_execution_modules_do_not_import_the_legacy_stack() -> None:
         for name in ("workflows", "runtimes", "loop", "session", "solver", "verifier")
     )
     violations: list[str] = []
-    for name in ("batch.py", "config.py", "harness.py", "main.py"):
+    for name in ("batch.py", "config.py", "main.py"):
         tree = ast.parse((package / name).read_text(encoding="utf-8"))
         imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
         imports.extend(
@@ -267,7 +266,6 @@ def test_eval_scores_bound_candidate_from_any_terminal_verifier(
     )
 
     assert batch_module._output_text(result) == result.candidate
-    assert harness_module._output_text(result) == result.candidate
 
 
 def test_batch_propagates_only_verdict_bound_to_final_agent_output(tmp_path: Path) -> None:
@@ -545,17 +543,6 @@ def test_shards_and_reverse_preserve_the_same_matrix(tmp_path: Path) -> None:
     assert cells(shard_zero) | cells(shard_one) == cells(forward)
 
 
-def test_harness_uses_canonical_batch_and_allocates_disjoint_runs(tmp_path: Path) -> None:
-    config = parse_config(_mapping(tmp_path))
-    first = run_aime2024(config, workdir=tmp_path / "harness", problems=[_problem()])
-    second = run_aime2024(config, workdir=tmp_path / "harness", problems=[_problem()])
-
-    assert first.n == second.n == 1
-    assert first.n_certified == second.n_certified == 0
-    assert (tmp_path / "harness/run-0000/p0000.jsonl").is_file()
-    assert (tmp_path / "harness/run-0001/p0000.jsonl").is_file()
-
-
 def test_failure_after_provider_work_is_not_materialized_as_complete_zero_cost(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -631,106 +618,6 @@ def test_max_rounds_uses_transition_iteration_bound(tmp_path: Path) -> None:
     assert _max_rounds(config) == 3
 
 
-def test_harness_does_not_transfer_intermediate_certificate_to_finalizer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config = parse_config(_mapping(tmp_path))
-    certified_intermediate = VerificationResult(
-        request_id="verify",
-        verdict="pass",
-        candidate="The final answer is 42",
-        trust_level=2,
-        false_positive_risk=0.0,
-        witness=object(),
-        certified=True,
-    )
-    final = AgentResult(task_id="final", final_text="The final answer is 917")
-    workflow_result = WorkflowResult(
-        input_id="p0000",
-        workflow_name="binding-test",
-        steps=(
-            StepResult(
-                input_id="p0000",
-                step_id="verify",
-                role="verifier",
-                iteration=1,
-                branch_index=0,
-                output=certified_intermediate,
-            ),
-            StepResult(
-                input_id="p0000",
-                step_id="final",
-                role="finalizer",
-                iteration=1,
-                branch_index=0,
-                output=final,
-            ),
-        ),
-        output=final,
-        selected_step_id="final",
-        selected_branch_index=0,
-        status="completed",
-    )
-    monkeypatch.setattr(harness_module, "run_workflow", lambda *_args, **_kwargs: [workflow_result])
-    monkeypatch.setattr(
-        harness_module, "_write_trajectory_projection", lambda *_args, **_kwargs: None
-    )
-
-    report = run_aime2024(config, workdir=tmp_path / "binding", problems=[_problem()])
-
-    assert report.n_correct == 1
-    assert report.n_certified == 0
-    assert report.false_positive_certifications == 0
-
-
-def test_harness_preserves_terminal_verifier_answer_and_certificate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config = parse_config(_mapping(tmp_path))
-    terminal = VerificationResult(
-        request_id="verify",
-        verdict="pass",
-        candidate="The final answer is 917",
-        candidate_ref="draft",
-        trust_level=2,
-        false_positive_risk=0.0,
-        witness=object(),
-        certified=True,
-    )
-    workflow_result = WorkflowResult(
-        input_id="p0000",
-        workflow_name="terminal-verifier",
-        steps=(
-            StepResult(
-                input_id="p0000",
-                step_id="verify",
-                role="verifier",
-                iteration=1,
-                branch_index=0,
-                output=terminal,
-            ),
-        ),
-        output=terminal,
-        selected_step_id="verify",
-        selected_branch_index=0,
-        status="completed",
-    )
-    monkeypatch.setattr(harness_module, "run_workflow", lambda *_args, **_kwargs: [workflow_result])
-    monkeypatch.setattr(
-        harness_module, "_write_trajectory_projection", lambda *_args, **_kwargs: None
-    )
-
-    report = run_aime2024(config, workdir=tmp_path / "terminal", problems=[_problem()])
-    metrics = batch_module._metrics(workflow_result, config)
-
-    assert report.n_correct == 1
-    assert report.n_certified == 1
-    assert report.n_certified_correct == 1
-    assert report.results[0].outcome.final_answer == "917"
-    assert metrics.final_answer == "917"
-    assert metrics.verdict == "pass"
-
-
 def test_eval_cli_reports_missing_prepared_dataset_as_config_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -769,3 +656,99 @@ def test_matrix_keys_left_under_evaluation_name_their_new_home(tmp_path: Path) -
 
     with pytest.raises(EvaluationConfigError, match=r"belong under a top-level 'matrix' block"):
         parse_config(raw)
+
+
+def test_certification_is_recorded_separately_from_the_verdict(tmp_path: Path) -> None:
+    """A passing verdict is weaker than a certification.
+
+    Only certification claims the answer was proven, so the two are recorded as
+    distinct fields; collapsing them would hide verifier false positives.
+    """
+
+    config = parse_config(_mapping(tmp_path))
+    answer = AgentResult(task_id="draft", final_text="The final answer is 42")
+
+    def outcome(certified: bool) -> WorkflowResult:
+        # Certification is contract-guarded: it needs a passing verdict, a
+        # trusted checker, zero false-positive risk, and a witness.
+        verification = VerificationResult(
+            request_id="verify",
+            verdict="pass",
+            candidate=answer.final_text,
+            candidate_ref=answer.task_id,
+            trust_level=2 if certified else 0,
+            false_positive_risk=0.0 if certified else 1.0,
+            witness=object() if certified else None,
+            certified=certified,
+        )
+        return WorkflowResult(
+            input_id="p0000",
+            workflow_name="certification-test",
+            steps=(
+                StepResult("p0000", "draft", "solver", 1, 0, answer),
+                StepResult("p0000", "verify", "verifier", 1, 0, verification),
+            ),
+            output=answer,
+            selected_step_id="draft",
+            selected_branch_index=0,
+            status="completed",
+        )
+
+    uncertified = batch_module._metrics(outcome(False), config)
+    certified = batch_module._metrics(outcome(True), config)
+
+    assert uncertified.verdict == certified.verdict == "pass"
+    assert uncertified.certified is False
+    assert certified.certified is True
+
+
+def test_report_counts_certified_answers_that_score_wrong() -> None:
+    """A verifier that certifies a wrong answer must be visible in the report.
+
+    This is the failure the benchmark most needs to surface; without its own
+    counter it reads as ordinary model error.
+    """
+
+    def record(problem_id: str, *, certified: bool, correct: bool | None) -> RunRecord:
+        return RunRecord(
+            problem_id=problem_id,
+            problem_index=0,
+            condition="no_tool",
+            seed=0,
+            final_answer="42",
+            correct=correct,
+            verdict="pass",
+            certified=certified,
+            rounds=1,
+            termination_reason="model_output",
+            solver_tool_calls=0,
+            verifier_tool_calls=0,
+            solver_tool_failures=0,
+            verifier_tool_failures=0,
+            prompt_tokens=1,
+            completion_tokens=1,
+            wall_seconds=0.0,
+            trajectory_location="traj.jsonl",
+            resumed=False,
+        )
+
+    report = build_report(
+        [
+            record("p0", certified=True, correct=True),
+            record("p1", certified=True, correct=False),
+            record("p2", certified=True, correct=None),
+            record("p3", certified=False, correct=False),
+        ],
+        model="m",
+        config_digest="d",
+        seed_base=0,
+        k=1,
+        code_sha="sha",
+        decoding={},
+    )
+    summary = report["conditions"]["no_tool"]
+
+    assert summary["n_certified"] == 3
+    assert summary["n_certified_correct"] == 1
+    # Unscoreable-but-certified counts too: it was claimed proven and was not.
+    assert summary["n_false_positive_certifications"] == 2

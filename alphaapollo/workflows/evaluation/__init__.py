@@ -11,19 +11,6 @@ _LAZY_EXPORTS = {
         "normalize_integer_answer",
     )
 }
-_LAZY_EXPORTS.update(
-    {
-        name: ("alphaapollo.workflows.evaluation.harness", name)
-        for name in (
-            "BenchmarkOutcome",
-            "BenchmarkReport",
-            "FalsePositiveCertificationError",
-            "ProblemResult",
-            "run_aime2024",
-        )
-    }
-)
-
 __all__ = [
     *_LAZY_EXPORTS,
 ]

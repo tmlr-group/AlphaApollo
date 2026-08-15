@@ -237,6 +237,16 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
 
     # Verifier verdict distribution (#158: "Verifier and revision counts"). One
     # verifier verdict is produced per round; total_rounds counts verifier invocations.
+    # Verifier certification accounting. ``certified`` is stronger than a passing
+    # verdict: it claims the answer was proven. A certified row that scores wrong
+    # is a verifier false positive, which is the failure this benchmark most needs
+    # to surface -- a silent one would read as ordinary model error.
+    n_certified = sum(1 for r in records if r.certified)
+    n_certified_correct = sum(1 for r in records if r.certified and r.correct is True)
+    n_false_positive_certifications = sum(
+        1 for r in records if r.certified and r.correct is not True
+    )
+
     verdict_counts: dict[str, int] = defaultdict(int)
     for r in records:
         verdict_counts[(r.verdict or "unknown").upper()] += 1
@@ -295,6 +305,9 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
         "n_problems": len(by_problem),
         "n_correct": n_correct,
         "n_unscoreable": n_unscoreable,
+        "n_certified": n_certified,
+        "n_certified_correct": n_certified_correct,
+        "n_false_positive_certifications": n_false_positive_certifications,
         "n_error_runs": n_error_runs,
         "n_max_turns_runs": n_max_turns_runs,
         "n_revised_runs": n_revised_runs,
