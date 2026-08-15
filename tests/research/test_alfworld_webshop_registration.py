@@ -178,14 +178,18 @@ def test_alfworld_manager_builds_prompt_and_tracks_action_validity():
 def test_alfworld_manager_requires_boolean_require_think():
     config = _config("alfworld")
     config.env.alfworld.require_think = "false"
-    manager = AlfWorldVectorEnvironmentManager(_FakeAlfWorldEnv(), alfworld_projection, config)
+    manager = AlfWorldVectorEnvironmentManager(
+        _FakeAlfWorldEnv(), alfworld_projection, config
+    )
     manager.reset()
 
     with pytest.raises(ValueError, match="require_think"):
         manager.step(["<action>open fridge 1</action>"])
 
     config.env.alfworld.require_think = False
-    manager = AlfWorldVectorEnvironmentManager(_FakeAlfWorldEnv(), alfworld_projection, config)
+    manager = AlfWorldVectorEnvironmentManager(
+        _FakeAlfWorldEnv(), alfworld_projection, config
+    )
     manager.reset()
     _, _, _, infos = manager.step(["<action>open fridge 1</action>"])
     assert infos[0]["is_response_format_valid"] == 1
@@ -212,7 +216,10 @@ class _FakeWebShopEnv:
             [True],
             [
                 {
-                    "available_actions": {"has_search_bar": False, "clickables": ["Buy Now"]},
+                    "available_actions": {
+                        "has_search_bar": False,
+                        "clickables": ["Buy Now"],
+                    },
                     "task_score": 1.0,
                     "won": True,
                 }
@@ -244,14 +251,18 @@ def test_webshop_manager_builds_prompt_and_tracks_action_validity():
 def test_webshop_manager_requires_boolean_require_think():
     config = _config("webshop")
     config.env.webshop.require_think = "false"
-    manager = WebShopVectorEnvironmentManager(_FakeWebShopEnv(), webshop_projection, config)
+    manager = WebShopVectorEnvironmentManager(
+        _FakeWebShopEnv(), webshop_projection, config
+    )
     manager.reset()
 
     with pytest.raises(ValueError, match="require_think"):
         manager.step(["<action>click[red cotton shirt]</action>"])
 
     config.env.webshop.require_think = False
-    manager = WebShopVectorEnvironmentManager(_FakeWebShopEnv(), webshop_projection, config)
+    manager = WebShopVectorEnvironmentManager(
+        _FakeWebShopEnv(), webshop_projection, config
+    )
     manager.reset()
     _, _, _, infos = manager.step(["<action>click[red cotton shirt]</action>"])
     assert infos[0]["is_response_format_valid"] == 1
@@ -269,7 +280,9 @@ def test_webshop_manager_honors_zero_prompt_limits():
     )
 
     observations, _ = manager.reset()
-    assert "Current page observation:\n\n\nAvailable actions:" in observations["text"][0]
+    assert (
+        "Current page observation:\n\n\nAvailable actions:" in observations["text"][0]
+    )
 
     next_observations, _, _, _ = manager.step(
         ["<think>select it</think><action>click[red cotton shirt]</action>"]
@@ -315,7 +328,9 @@ def test_webshop_client_implements_session_protocol():
 
 
 def test_webshop_http_transport_accepts_empty_delete_response(monkeypatch):
-    client_module = importlib.import_module("alphaapollo.common.environment.webshop.client")
+    client_module = importlib.import_module(
+        "alphaapollo.common.environment.webshop.client"
+    )
 
     class EmptyResponse:
         def __enter__(self):
@@ -327,7 +342,9 @@ def test_webshop_http_transport_accepts_empty_delete_response(monkeypatch):
         def read(self):
             return b""
 
-    monkeypatch.setattr(client_module, "urlopen", lambda request, timeout: EmptyResponse())
+    monkeypatch.setattr(
+        client_module, "urlopen", lambda request, timeout: EmptyResponse()
+    )
     client = WebShopClient("http://webshop.test")
     assert client._http_request("DELETE", "/sessions/1", None) == {}
 
@@ -591,7 +608,9 @@ def test_webshop_vector_env_groups_goals_and_masks_completed_sessions():
 
 
 def test_webshop_builder_preserves_defaults_and_explicit_zero_settings(monkeypatch):
-    local_module = importlib.import_module("alphaapollo.common.environment.webshop.environment")
+    local_module = importlib.import_module(
+        "alphaapollo.common.environment.webshop.environment"
+    )
     calls = []
     sentinel = object()
 
@@ -673,8 +692,12 @@ def test_webshop_success_metrics_use_won_not_positive_episode_reward():
     ],
 )
 def test_webshop_local_builder_rejects_invalid_falsy_config(monkeypatch, key, value):
-    local_module = importlib.import_module("alphaapollo.common.environment.webshop.environment")
-    monkeypatch.setattr(local_module, "build_local_webshop_envs", lambda **kwargs: object())
+    local_module = importlib.import_module(
+        "alphaapollo.common.environment.webshop.environment"
+    )
+    monkeypatch.setattr(
+        local_module, "build_local_webshop_envs", lambda **kwargs: object()
+    )
     env_config = _config("webshop").env
     OmegaConf.update(env_config.webshop, key, value)
 
@@ -689,8 +712,12 @@ def test_webshop_local_builder_rejects_invalid_falsy_config(monkeypatch, key, va
 
 
 def test_webshop_local_builder_rejects_validation_overlap(monkeypatch):
-    local_module = importlib.import_module("alphaapollo.common.environment.webshop.environment")
-    monkeypatch.setattr(local_module, "build_local_webshop_envs", lambda **kwargs: object())
+    local_module = importlib.import_module(
+        "alphaapollo.common.environment.webshop.environment"
+    )
+    monkeypatch.setattr(
+        local_module, "build_local_webshop_envs", lambda **kwargs: object()
+    )
     env_config = _config("webshop").env
     env_config.webshop.eval_split = "validation"
     env_config.webshop.train_start = 500
@@ -735,7 +762,9 @@ def test_alfworld_make_envs_rejects_invalid_falsy_config(monkeypatch, key, value
     from alphaapollo.common.environment.vector.registry import make_vector_envs
 
     package = importlib.import_module("alphaapollo.common.environment.alfworld")
-    monkeypatch.setattr(package, "build_alfworld_envs", lambda *args, **kwargs: object())
+    monkeypatch.setattr(
+        package, "build_alfworld_envs", lambda *args, **kwargs: object()
+    )
     config = _config("alfworld")
     OmegaConf.update(config.env.alfworld, key, value)
 
@@ -746,7 +775,12 @@ def test_alfworld_make_envs_rejects_invalid_falsy_config(monkeypatch, key, value
 @pytest.mark.parametrize(
     ("env_name", "package_name", "builder_name", "manager_type"),
     [
-        ("alfworld", "alfworld", "build_alfworld_envs", AlfWorldVectorEnvironmentManager),
+        (
+            "alfworld",
+            "alfworld",
+            "build_alfworld_envs",
+            AlfWorldVectorEnvironmentManager,
+        ),
         ("webshop", "webshop", "build_webshop_envs", WebShopVectorEnvironmentManager),
     ],
 )
@@ -775,5 +809,11 @@ def test_make_envs_dispatches_new_registrations(
     if env_name == "alfworld":
         assert calls[0][1]["reward_scale"] == 1.0
         assert calls[1][1]["reward_scale"] == 1.0
-    assert calls[0][1].get("is_train", calls[0][0][5] if len(calls[0][0]) > 5 else None) is True
-    assert calls[1][1].get("is_train", calls[1][0][5] if len(calls[1][0]) > 5 else None) is False
+    assert (
+        calls[0][1].get("is_train", calls[0][0][5] if len(calls[0][0]) > 5 else None)
+        is True
+    )
+    assert (
+        calls[1][1].get("is_train", calls[1][0][5] if len(calls[1][0]) > 5 else None)
+        is False
+    )

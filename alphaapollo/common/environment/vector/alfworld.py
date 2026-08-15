@@ -36,10 +36,13 @@ class AlfWorldVectorEnvironmentManager(VectorEnvironmentManagerBase):
         self.previous_text_obs = list(text_obs)
         self.gamefiles = [info.get("extra.gamefile") for info in infos]
         self.tasks = [
-            self._extract_task(obs, info) for obs, info in zip(text_obs, infos, strict=False)
+            self._extract_task(obs, info)
+            for obs, info in zip(text_obs, infos, strict=False)
         ]
         observations = {
-            "text": self.build_text_obs(text_obs, self.envs.admissible_commands, init=True),
+            "text": self.build_text_obs(
+                text_obs, self.envs.admissible_commands, init=True
+            ),
             "image": None,
             "anchor": list(text_obs),
         }
@@ -103,7 +106,9 @@ class AlfWorldVectorEnvironmentManager(VectorEnvironmentManagerBase):
 
         prompts: list[str] = []
         for index, observation in enumerate(text_obs):
-            actions = [action for action in admissible_actions[index] if action != "help"]
+            actions = [
+                action for action in admissible_actions[index] if action != "help"
+            ]
             formatted_actions = "\n".join(f"- {action}" for action in actions)
             if init or history_length <= 0:
                 prompt = ALFWORLD_TEMPLATE_NO_HIS.format(
@@ -122,7 +127,9 @@ class AlfWorldVectorEnvironmentManager(VectorEnvironmentManagerBase):
             prompts.append(prompt)
         return prompts
 
-    def _process_batch(self, batch_idx, total_batch_list, total_infos, success: defaultdict):
+    def _process_batch(
+        self, batch_idx, total_batch_list, total_infos, success: defaultdict
+    ):
         for step_index in reversed(range(len(total_batch_list[batch_idx]))):
             if not total_batch_list[batch_idx][step_index]["active_masks"]:
                 continue

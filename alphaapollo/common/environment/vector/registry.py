@@ -27,7 +27,10 @@ def make_vector_envs(config):  # noqa: ANN001, ANN201
     name = str(config.env.env_name).lower()
 
     if "search" in name:
-        from alphaapollo.common.environment.search import build_search_envs, search_projection
+        from alphaapollo.common.environment.search import (
+            build_search_envs,
+            search_projection,
+        )
         from alphaapollo.common.environment.vector.search import (
             SearchVectorEnvironmentManager,
         )
@@ -53,17 +56,24 @@ def make_vector_envs(config):  # noqa: ANN001, ANN201
         )
 
     if "sokoban" in name:
-        from alphaapollo.common.environment.sokoban import build_sokoban_envs, sokoban_projection
+        from alphaapollo.common.environment.sokoban import (
+            build_sokoban_envs,
+            sokoban_projection,
+        )
         from alphaapollo.common.environment.vector.sokoban import (
             SokobanVectorEnvironmentManager,
         )
 
         mode = string_choice(
-            value_or_default(OmegaConf.select(config, "env.sokoban.mode"), "tiny_rgb_array"),
+            value_or_default(
+                OmegaConf.select(config, "env.sokoban.mode"), "tiny_rgb_array"
+            ),
             name="env.sokoban.mode",
             choices={"tiny_rgb_array", "list", "state", "rgb_array"},
         )
-        raw_dimensions = value_or_default(OmegaConf.select(config, "env.sokoban.dim_room"), [6, 6])
+        raw_dimensions = value_or_default(
+            OmegaConf.select(config, "env.sokoban.dim_room"), [6, 6]
+        )
         if (
             not isinstance(raw_dimensions, Sequence)
             or isinstance(raw_dimensions, (str, bytes))
@@ -71,7 +81,8 @@ def make_vector_envs(config):  # noqa: ANN001, ANN201
         ):
             raise ValueError("env.sokoban.dim_room must contain two positive integers")
         dimensions = tuple(
-            integer(value, name="env.sokoban.dim_room", minimum=1) for value in raw_dimensions
+            integer(value, name="env.sokoban.dim_room", minimum=1)
+            for value in raw_dimensions
         )
         env_kwargs = {
             "dim_room": dimensions,
@@ -82,7 +93,9 @@ def make_vector_envs(config):  # noqa: ANN001, ANN201
             ),
             "max_steps": integer(config.env.max_steps, name="env.max_steps", minimum=1),
             "search_depth": integer(
-                value_or_default(OmegaConf.select(config, "env.sokoban.search_depth"), 30),
+                value_or_default(
+                    OmegaConf.select(config, "env.sokoban.search_depth"), 30
+                ),
                 name="env.sokoban.search_depth",
                 minimum=1,
             ),
@@ -112,13 +125,18 @@ def make_vector_envs(config):  # noqa: ANN001, ANN201
         )
 
     if "alfworld" in name:
-        from alphaapollo.common.environment.alfworld import alfworld_projection, build_alfworld_envs
+        from alphaapollo.common.environment.alfworld import (
+            alfworld_projection,
+            build_alfworld_envs,
+        )
         from alphaapollo.common.environment.vector.alfworld import (
             AlfWorldVectorEnvironmentManager,
         )
 
         string_choice(
-            value_or_default(OmegaConf.select(config, "env.alfworld.backend"), "textworld"),
+            value_or_default(
+                OmegaConf.select(config, "env.alfworld.backend"), "textworld"
+            ),
             name="env.alfworld.backend",
             choices={"textworld", "tw", "alfredtwenv"},
         )
@@ -134,7 +152,9 @@ def make_vector_envs(config):  # noqa: ANN001, ANN201
             choices={"eval_in_distribution", "eval_out_of_distribution"},
         )
         reward_scale = finite_float(
-            value_or_default(OmegaConf.select(config, "env.alfworld.reward_scale"), 1.0),
+            value_or_default(
+                OmegaConf.select(config, "env.alfworld.reward_scale"), 1.0
+            ),
             name="env.alfworld.reward_scale",
             minimum=0.0,
         )
@@ -167,7 +187,10 @@ def make_vector_envs(config):  # noqa: ANN001, ANN201
         )
 
     if "webshop" in name:
-        from alphaapollo.common.environment.webshop import build_webshop_envs, webshop_projection
+        from alphaapollo.common.environment.webshop import (
+            build_webshop_envs,
+            webshop_projection,
+        )
         from alphaapollo.common.environment.vector.webshop import (
             WebShopVectorEnvironmentManager,
         )

@@ -24,7 +24,11 @@ import torch
 
 from alphaapollo.common.environment.vector import VectorRuntimeEnvironmentBatch
 from alphaapollo.learning.adapters.rollout_tensors import build_rollout_row
-from alphaapollo.reasoning.runtime import AgentResult, AgentTask, AlphaApolloAgentRuntime
+from alphaapollo.reasoning.runtime import (
+    AgentResult,
+    AgentTask,
+    AlphaApolloAgentRuntime,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,7 +186,9 @@ class ReasoningRolloutConsumer:
                 if provenance_identity is None:
                     provenance_identity = current_identity
                 elif current_identity != provenance_identity:
-                    raise ValueError("rollout batch mixes incompatible Generation provenance")
+                    raise ValueError(
+                        "rollout batch mixes incompatible Generation provenance"
+                    )
                 learning_turns.append(
                     LearningTurn(
                         original_step_index=turn.index,
@@ -220,7 +226,9 @@ class ReasoningRolloutConsumer:
             )
         return LearningTrajectoryBatch(tuple(trajectories))
 
-    def to_step_rows(self, trajectories: LearningTrajectoryBatch) -> list[list[dict[str, Any]]]:
+    def to_step_rows(
+        self, trajectories: LearningTrajectoryBatch
+    ) -> list[list[dict[str, Any]]]:
         rc = self.config.actor_rollout_ref.rollout
         all_rows: list[list[dict[str, Any]]] = []
         for trajectory in trajectories.trajectories:
@@ -269,7 +277,8 @@ class ReasoningRolloutConsumer:
                     termination_reason=turn.termination_reason,
                     is_response_format_valid=turn.response_format_valid,
                     is_env_action_valid=turn.env_action_valid,
-                    is_action_valid=turn.response_format_valid and turn.env_action_valid,
+                    is_action_valid=turn.response_format_valid
+                    and turn.env_action_valid,
                     anchor_obs=metadata.get("anchor_obs"),
                     tool_callings=float(metadata.get("tool_calling", False)),
                     environment_metadata=metadata,
@@ -326,7 +335,9 @@ def _validate_provenance(value: Any, *, expected_model: str) -> None:
         "actor",
     )
     if value is None or any(not hasattr(value, field) for field in required):
-        raise ValueError("trainable trajectory requires complete Generation provenance fields")
+        raise ValueError(
+            "trainable trajectory requires complete Generation provenance fields"
+        )
     if value.policy_model != expected_model:
         raise ValueError(
             f"rollout policy model {value.policy_model!r} does not match {expected_model!r}"

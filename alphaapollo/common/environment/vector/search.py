@@ -10,7 +10,10 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from alphaapollo.common.environment.search.prompts import SEARCH_TEMPLATE, SEARCH_TEMPLATE_NO_HIS
+from alphaapollo.common.environment.search.prompts import (
+    SEARCH_TEMPLATE,
+    SEARCH_TEMPLATE_NO_HIS,
+)
 from alphaapollo.common.environment.vector.base import (
     VectorEnvironmentManagerBase,
     to_numpy,
@@ -79,7 +82,9 @@ class SearchVectorEnvironmentManager(VectorEnvironmentManagerBase):
                 )
         return prompts
 
-    def _process_batch(self, batch_idx, total_batch_list, total_infos, success: defaultdict):
+    def _process_batch(
+        self, batch_idx, total_batch_list, total_infos, success: defaultdict
+    ):
         for step_index in reversed(range(len(total_batch_list[batch_idx]))):
             if not total_batch_list[batch_idx][step_index]["active_masks"]:
                 continue

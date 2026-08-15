@@ -13,7 +13,11 @@ from typing import Any
 
 import numpy as np
 
-from alphaapollo.common.environment.base import Env, EnvironmentTransition, EnvStepOutput
+from alphaapollo.common.environment.base import (
+    Env,
+    EnvironmentTransition,
+    EnvStepOutput,
+)
 
 
 def to_numpy(data: Any) -> np.ndarray:
@@ -52,7 +56,9 @@ class VectorEnvironmentManagerBase:
         for batch_idx in range(len(total_batch_list)):
             self._process_batch(batch_idx, total_batch_list, total_infos, success)
         if len(success["success_rate"]) != len(total_batch_list):
-            raise RuntimeError("one terminal success outcome is required per trajectory")
+            raise RuntimeError(
+                "one terminal success outcome is required per trajectory"
+            )
         return {key: np.asarray(value) for key, value in success.items()}
 
     def _process_batch(
@@ -64,7 +70,9 @@ class VectorEnvironmentManagerBase:
     ) -> None:
         for index in reversed(range(len(total_batch_list[batch_idx]))):
             if total_batch_list[batch_idx][index]["active_masks"]:
-                success["success_rate"].append(float(total_infos[batch_idx][index]["won"]))
+                success["success_rate"].append(
+                    float(total_infos[batch_idx][index]["won"])
+                )
                 return
 
 
@@ -154,7 +162,9 @@ class VectorRuntimeEnvironmentBatch:
     the workflow closes the manager after training.
     """
 
-    def __init__(self, manager: VectorEnvironmentManagerBase, *, reset_kwargs: Any = None) -> None:
+    def __init__(
+        self, manager: VectorEnvironmentManagerBase, *, reset_kwargs: Any = None
+    ) -> None:
         self._manager = manager
         self._reset_kwargs = reset_kwargs
         self._batch_size = 0
@@ -165,16 +175,23 @@ class VectorRuntimeEnvironmentBatch:
         observations, infos = self._manager.reset(kwargs=self._reset_kwargs)
         text = observations.get("text")
         if text is None:
-            raise NotImplementedError("vector Runtime batches currently support text observations")
+            raise NotImplementedError(
+                "vector Runtime batches currently support text observations"
+            )
         if len(text) != len(tasks) or len(infos) != len(tasks):
-            raise RuntimeError("Environment reset cardinality does not match task batch")
+            raise RuntimeError(
+                "Environment reset cardinality does not match task batch"
+            )
         anchors = observations.get("anchor")
         self._last_observations = list(anchors if anchors is not None else text)
         self._batch_size = len(tasks)
         return [
             (
                 str(observation),
-                {**_safe_metadata(info), "initial_observation": _json_safe(observation)},
+                {
+                    **_safe_metadata(info),
+                    "initial_observation": _json_safe(observation),
+                },
             )
             for observation, info in zip(text, infos, strict=True)
         ]
@@ -199,7 +216,9 @@ class VectorRuntimeEnvironmentBatch:
         text = observations.get("text")
         anchors = observations.get("anchor")
         if text is None:
-            raise NotImplementedError("vector Runtime batches currently support text observations")
+            raise NotImplementedError(
+                "vector Runtime batches currently support text observations"
+            )
         next_anchors = list(anchors if anchors is not None else text)
         transitions: list[EnvironmentTransition | None] = [None] * self._batch_size
         for index, active in enumerate(active_mask):
@@ -237,7 +256,9 @@ def _single(values: Any, label: str) -> Any:
             raise ValueError(f"benchmark adapter requires batch size 1 for {label}")
         return values[0]
     except TypeError as exc:
-        raise ValueError(f"benchmark adapter requires a batch value for {label}") from exc
+        raise ValueError(
+            f"benchmark adapter requires a batch value for {label}"
+        ) from exc
 
 
 def _safe_metadata(info: Any) -> dict[str, Any]:
@@ -267,7 +288,10 @@ def _json_safe(value: Any) -> Any:
 
 
 def _termination_reason(info: Mapping[str, Any]) -> str:
-    return str(info.get("termination_reason") or ("success" if info.get("won") else "completed"))
+    return str(
+        info.get("termination_reason")
+        or ("success" if info.get("won") else "completed")
+    )
 
 
 def _tool_calling(info: Mapping[str, Any]) -> bool:

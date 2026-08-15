@@ -101,7 +101,9 @@ def test_search_session_calls_retriever_and_scores_exact_answer():
             return None
 
         def json(self):
-            return {"result": [[{"document": {"contents": "China's capital is Beijing."}}]]}
+            return {
+                "result": [[{"document": {"contents": "China's capital is Beijing."}}]]
+            }
 
     class Session:
         def post(self, url, **kwargs):
@@ -243,7 +245,9 @@ def test_sokoban_manager_builds_text_prompt_and_tracks_validity():
 def test_sokoban_manager_marks_blocked_move_environment_invalid():
     env = _FakeSokobanEnv()
     env.action_is_effective = False
-    manager = SokobanVectorEnvironmentManager(env, sokoban_projection, _config("sokoban"))
+    manager = SokobanVectorEnvironmentManager(
+        env, sokoban_projection, _config("sokoban")
+    )
     manager.reset()
 
     _, _, _, infos = manager.step(["<think>go up</think><action>up</action>"])
@@ -272,7 +276,9 @@ def test_search_manager_builds_history_prompt():
         FakeSearchEnv(), search_projection, _config("search")
     )
     manager.reset(kwargs=[{"question": "Where?", "ground_truth": {"target": ["Here"]}}])
-    observations, _, _, infos = manager.step(["<think>find it</think><search>place</search>"])
+    observations, _, _, infos = manager.step(
+        ["<think>find it</think><search>place</search>"]
+    )
     assert "<information>Somewhere</information>" in observations["text"][0]
     assert infos[0]["is_action_valid"] == 1
     assert infos[0]["is_response_format_valid"] == 1
@@ -287,7 +293,9 @@ def test_make_envs_dispatches_search_and_sokoban(monkeypatch):
         ("sokoban", "build_sokoban_envs", SokobanVectorEnvironmentManager),
     ]
     for package_name, builder_name, manager_type in cases:
-        package = importlib.import_module(f"alphaapollo.common.environment.{package_name}")
+        package = importlib.import_module(
+            f"alphaapollo.common.environment.{package_name}"
+        )
         calls = []
 
         class FakeBackend:

@@ -90,7 +90,9 @@ class SokobanVectorEnvironmentManager(VectorEnvironmentManagerBase):
             }
         return next_observations, to_numpy(rewards), to_numpy(dones), infos
 
-    def build_text_obs(self, text_obs: Sequence[str], *, init: bool = False) -> list[str]:
+    def build_text_obs(
+        self, text_obs: Sequence[str], *, init: bool = False
+    ) -> list[str]:
         history_length = int(getattr(self.config.env, "history_length", 0))
         contexts = [""] * len(text_obs)
         valid_lengths = [0] * len(text_obs)
@@ -103,7 +105,9 @@ class SokobanVectorEnvironmentManager(VectorEnvironmentManagerBase):
         prompts = []
         for index, observation in enumerate(text_obs):
             if init or history_length <= 0:
-                prompts.append(SOKOBAN_TEMPLATE_NO_HIS.format(current_observation=observation))
+                prompts.append(
+                    SOKOBAN_TEMPLATE_NO_HIS.format(current_observation=observation)
+                )
             else:
                 prompts.append(
                     SOKOBAN_TEMPLATE.format(
@@ -116,7 +120,9 @@ class SokobanVectorEnvironmentManager(VectorEnvironmentManagerBase):
                 )
         return prompts
 
-    def _process_batch(self, batch_idx, total_batch_list, total_infos, success: defaultdict):
+    def _process_batch(
+        self, batch_idx, total_batch_list, total_infos, success: defaultdict
+    ):
         for step_index in reversed(range(len(total_batch_list[batch_idx]))):
             if not total_batch_list[batch_idx][step_index]["active_masks"]:
                 continue

@@ -52,12 +52,16 @@ def _attach_action_validity_signals(batch, infos, batch_size: int) -> None:
     """Preserve split validity signals while keeping the legacy combined flag."""
 
     if len(infos) != batch_size:
-        raise ValueError(f"Expected {batch_size} environment infos, received {len(infos)}")
+        raise ValueError(
+            f"Expected {batch_size} environment infos, received {len(infos)}"
+        )
 
     detail_keys = ("is_response_format_valid", "is_env_action_valid")
     for key in detail_keys:
         if all(key in info for info in infos):
-            batch.non_tensor_batch[key] = np.asarray([info[key] for info in infos], dtype=bool)
+            batch.non_tensor_batch[key] = np.asarray(
+                [info[key] for info in infos], dtype=bool
+            )
 
     if all("is_action_valid" in info for info in infos):
         combined = np.asarray([info["is_action_valid"] for info in infos], dtype=bool)
@@ -144,7 +148,9 @@ def assemble_step_dataproto(
     return DataProto.from_single_dict(collate_fn(rows))
 
 
-def _build_sampling_params(config, meta_info=None, validate: bool = False) -> dict[str, Any]:
+def _build_sampling_params(
+    config, meta_info=None, validate: bool = False
+) -> dict[str, Any]:
     """Build pinned-verl sampling parameters from rollout config and batch metadata."""
     rc = config.actor_rollout_ref.rollout
     meta_info = meta_info or {}
@@ -172,7 +178,9 @@ def _build_sampling_params(config, meta_info=None, validate: bool = False) -> di
             top_k=getattr(rc, "top_k", -1),
             repetition_penalty=getattr(rc, "repetition_penalty", 1.0),
         )
-        seed = getattr(rc, "seed", None)  # fork: config.get("seed", 0); only set if present
+        seed = getattr(
+            rc, "seed", None
+        )  # fork: config.get("seed", 0); only set if present
         if seed is not None:
             params["seed"] = seed
     return params
@@ -194,7 +202,9 @@ class AsyncTrajectoryMixin:
             sampling_params=sampling_params,
         )
 
-    async def _generate_batch_async(self, batch_prompt_ids: list[list[int]], sampling_params):
+    async def _generate_batch_async(
+        self, batch_prompt_ids: list[list[int]], sampling_params
+    ):
         """整步批量并发生成（async per-turn generation via LLMServerClient）。"""
         tasks = [self._generate_one(pids, sampling_params) for pids in batch_prompt_ids]
         return await asyncio.gather(*tasks)  # List[TokenOutput]
@@ -207,13 +217,17 @@ class AsyncTrajectoryMixin:
         """
         return self._generate_step_uncaptured(batch, validate=validate)
 
-    def _generate_step_uncaptured(self, batch: DataProto, *, validate: bool) -> DataProto:
+    def _generate_step_uncaptured(
+        self, batch: DataProto, *, validate: bool
+    ) -> DataProto:
         sampling_params = _build_sampling_params(
             self.config,
             meta_info=getattr(batch, "meta_info", None),
             validate=validate,
         )
-        batch_prompt_ids = [list(ids) for ids in batch.non_tensor_batch["raw_prompt_ids"]]
+        batch_prompt_ids = [
+            list(ids) for ids in batch.non_tensor_batch["raw_prompt_ids"]
+        ]
 
         loop = get_event_loop()
         token_outputs = loop.run_until_complete(
@@ -229,12 +243,18 @@ class AsyncTrajectoryMixin:
         """
         rc = self.config.actor_rollout_ref.rollout
         return assemble_step_dataproto(
-            prompt_ids_list=[list(ids) for ids in batch.non_tensor_batch["raw_prompt_ids"]],
+            prompt_ids_list=[
+                list(ids) for ids in batch.non_tensor_batch["raw_prompt_ids"]
+            ],
             token_outputs=token_outputs,
             uids=list(batch.non_tensor_batch["uid"]),
-            traj_uids=list(batch.non_tensor_batch.get("traj_uid", batch.non_tensor_batch["uid"])),
+            traj_uids=list(
+                batch.non_tensor_batch.get("traj_uid", batch.non_tensor_batch["uid"])
+            ),
             data_sources=list(
-                batch.non_tensor_batch.get("data_source", ["unknown"] * len(token_outputs))
+                batch.non_tensor_batch.get(
+                    "data_source", ["unknown"] * len(token_outputs)
+                )
             ),
             pad_id=self.tokenizer.pad_token_id,
             max_prompt_len=rc.prompt_length,
@@ -354,7 +374,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                 row_dict["multi_modal_data"]["image"], return_tensors="pt"
             )
             image_grid_thw = image_inputs["image_grid_thw"]
-            row_dict["multi_modal_inputs"] = {key: val for key, val in image_inputs.items()}
+            row_dict["multi_modal_inputs"] = {
+                key: val for key, val in image_inputs.items()
+            }
             if image_grid_thw is not None:
                 merge_length = self.processor.image_processor.merge_size**2
                 index = 0
@@ -362,7 +384,8 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                     prompt_with_chat_template = prompt_with_chat_template.replace(
                         "<image>",
                         "<|vision_start|>"
-                        + "<|placeholder|>" * (image_grid_thw[index].prod() // merge_length)
+                        + "<|placeholder|>"
+                        * (image_grid_thw[index].prod() // merge_length)
                         + "<|vision_end|>",
                         1,
                     )
@@ -404,7 +427,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             elif self.config.data.truncation == "middle":
                 left_half = self.config.data.max_prompt_length // 2
                 right_half = self.config.data.max_prompt_length - left_half
-                raw_prompt_ids = raw_prompt_ids[:left_half] + raw_prompt_ids[-right_half:]
+                raw_prompt_ids = (
+                    raw_prompt_ids[:left_half] + raw_prompt_ids[-right_half:]
+                )
             elif self.config.data.truncation == "error":
                 maximum = self.config.data.max_prompt_length
                 raise RuntimeError(
@@ -467,7 +492,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         batch = collate_fn(processed_samples)
 
         # Create DataProto with preserved metadata
-        new_batch = DataProto.from_single_dict(data=batch, meta_info=gen_batch.meta_info)
+        new_batch = DataProto.from_single_dict(
+            data=batch, meta_info=gen_batch.meta_info
+        )
 
         return new_batch
 
@@ -510,7 +537,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         for bs in range(batch_size):
             # sum the rewards for each data in total_batch_list[bs]
             for data in total_batch_list[bs]:
-                assert traj_uid[bs] == data["traj_uid"], "data is not from the same trajectory"
+                assert traj_uid[bs] == data["traj_uid"], (
+                    "data is not from the same trajectory"
+                )
                 if data["active_masks"]:
                     # episode_rewards
                     data["episode_rewards"] = episode_rewards[bs]
@@ -529,7 +558,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                         "normalize_by_length", False
                     )
                     prompt_length = data["prompts"].shape[-1]
-                    valid_response_length = int(data["attention_mask"][prompt_length:].sum())
+                    valid_response_length = int(
+                        data["attention_mask"][prompt_length:].sum()
+                    )
                     if normalize_by_length:
                         # Guard against a zero episode length (mirrors episode.py):
                         # avoids a ZeroDivisionError in the degenerate empty-episode
@@ -543,7 +574,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                     else:
                         score = float(episode_rewards[bs])
                     if "rm_scores" not in data:
-                        data["rm_scores"] = torch.zeros_like(data["responses"], dtype=torch.float)
+                        data["rm_scores"] = torch.zeros_like(
+                            data["responses"], dtype=torch.float
+                        )
                     if valid_response_length > 0:
                         data["rm_scores"][valid_response_length - 1] = score
                     # With no valid response token, the row remains all-zero.
@@ -607,7 +640,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         # .get() is parity-safe: gen_batch is never unioned into the training batch
         # (trainer.py replaces batch with the rollout output), preprocess_batch builds
         # a fresh batch, and algorithm hooks can inspect env_kwargs before this call.
-        obs, infos = envs.reset(kwargs=gen_batch.non_tensor_batch.get("env_kwargs", None))
+        obs, infos = envs.reset(
+            kwargs=gen_batch.non_tensor_batch.get("env_kwargs", None)
+        )
 
         lenght_obs = len(obs["text"]) if obs["text"] is not None else len(obs["image"])
         assert len(gen_batch.batch) == lenght_obs, (
@@ -626,7 +661,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                 [str(uuid.uuid4()) for _ in range(len(gen_batch.batch))], dtype=object
             )
         is_done = np.zeros(batch_size, dtype=bool)
-        traj_uid = np.array([str(uuid.uuid4()) for _ in range(batch_size)], dtype=object)
+        traj_uid = np.array(
+            [str(uuid.uuid4()) for _ in range(batch_size)], dtype=object
+        )
         total_batch_list = [[] for _ in range(batch_size)]
         total_infos = [[] for _ in range(batch_size)]
         episode_lengths = np.zeros(batch_size, dtype=np.float32)
@@ -692,9 +729,9 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                         )
                 tool_calling_values.append(1.0 if tool_calling else 0.0)
 
-            tool_callings[active_masks] += np.array(tool_calling_values, dtype=np.float32)[
-                active_masks
-            ]
+            tool_callings[active_masks] += np.array(
+                tool_calling_values, dtype=np.float32
+            )[active_masks]
             # Create reward tensor, only assign rewards for active environments
             # episode_rewards += torch_to_numpy(rewards) * torch_to_numpy(active_masks)
             episode_rewards[active_masks] += torch_to_numpy(rewards)[active_masks]
@@ -708,9 +745,13 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             # TEMPORARY(#174): the Learning-owned collector remains the rollout producer
             # until Reasoning exposes the generic concurrent runner. Keep the explicit
             # canonical names here so the future producer can replace this loop directly.
-            batch.non_tensor_batch["raw_env_reward"] = torch_to_numpy(rewards, is_object=True)
+            batch.non_tensor_batch["raw_env_reward"] = torch_to_numpy(
+                rewards, is_object=True
+            )
             batch.non_tensor_batch["done"] = torch_to_numpy(dones, is_object=True)
-            batch.non_tensor_batch["active_masks"] = torch_to_numpy(active_masks, is_object=True)
+            batch.non_tensor_batch["active_masks"] = torch_to_numpy(
+                active_masks, is_object=True
+            )
 
             # Update episode lengths for active environments
             batch_list: list[dict] = to_list_of_dict(batch)
@@ -738,7 +779,14 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
 
         print(f"success: {success}")
 
-        return total_batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings
+        return (
+            total_batch_list,
+            episode_rewards,
+            episode_lengths,
+            success,
+            traj_uid,
+            tool_callings,
+        )
 
     def _reasoning_multi_turn_loop(
         self,
@@ -763,19 +811,30 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                 is_train=self._rollout_is_train,
             )
             if not isinstance(trajectories, LearningTrajectoryBatch):
-                raise TypeError("trajectory postprocessor must return LearningTrajectoryBatch")
+                raise TypeError(
+                    "trajectory postprocessor must return LearningTrajectoryBatch"
+                )
         total_batch_list = self.reasoning_consumer.to_step_rows(trajectories)
         episode_rewards = np.asarray(
-            [sum(float(row["raw_env_reward"]) for row in rows) for rows in total_batch_list],
+            [
+                sum(float(row["raw_env_reward"]) for row in rows)
+                for rows in total_batch_list
+            ],
             dtype=np.float32,
         )
-        episode_lengths = np.asarray([len(rows) for rows in total_batch_list], dtype=np.float32)
+        episode_lengths = np.asarray(
+            [len(rows) for rows in total_batch_list], dtype=np.float32
+        )
         tool_callings = np.asarray(
-            [sum(float(row["tool_callings"]) for row in rows) for rows in total_batch_list],
+            [
+                sum(float(row["tool_callings"]) for row in rows)
+                for rows in total_batch_list
+            ],
             dtype=np.float32,
         )
         total_infos = [
-            [dict(row["environment_metadata"]) for row in rows] for rows in total_batch_list
+            [dict(row["environment_metadata"]) for row in rows]
+            for rows in total_batch_list
         ]
         success = envs.success_evaluator(
             total_infos=total_infos,
@@ -851,25 +910,35 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
                 )
             try_count += 1
 
-            batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings = (
-                self.vanilla_multi_turn_loop(
-                    gen_batch=gen_batch,
-                    actor_rollout_wg=actor_rollout_wg,
-                    envs=envs,
-                    group_size=self.config.env.rollout.n,
-                )
+            (
+                batch_list,
+                episode_rewards,
+                episode_lengths,
+                success,
+                traj_uid,
+                tool_callings,
+            ) = self.vanilla_multi_turn_loop(
+                gen_batch=gen_batch,
+                actor_rollout_wg=actor_rollout_wg,
+                envs=envs,
+                group_size=self.config.env.rollout.n,
             )
-            batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings = (
-                filter_group_data(
-                    batch_list=batch_list,
-                    episode_rewards=episode_rewards,
-                    episode_lengths=episode_lengths,
-                    success=success,
-                    traj_uid=traj_uid,
-                    tool_callings=tool_callings,
-                    config=self.config,
-                    last_try=(try_count == max_try_count),
-                )
+            (
+                batch_list,
+                episode_rewards,
+                episode_lengths,
+                success,
+                traj_uid,
+                tool_callings,
+            ) = filter_group_data(
+                batch_list=batch_list,
+                episode_rewards=episode_rewards,
+                episode_lengths=episode_lengths,
+                success=success,
+                traj_uid=traj_uid,
+                tool_callings=tool_callings,
+                config=self.config,
+                last_try=(try_count == max_try_count),
             )
 
             total_batch_list += batch_list

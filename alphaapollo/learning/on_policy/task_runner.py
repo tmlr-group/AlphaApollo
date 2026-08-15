@@ -97,8 +97,12 @@ class AlphaApolloTaskRunner(TaskRunner):
         group_size = config.get("env", {}).get("rollout", {}).get("n", 1)
         validation_config = config
         if group_size != 1:
-            validation_config = OmegaConf.create(OmegaConf.to_container(config, resolve=True))
-            validation_config.data.train_batch_size = config.data.train_batch_size * group_size
+            validation_config = OmegaConf.create(
+                OmegaConf.to_container(config, resolve=True)
+            )
+            validation_config.data.train_batch_size = (
+                config.data.train_batch_size * group_size
+            )
 
         validate_config(
             config=validation_config,

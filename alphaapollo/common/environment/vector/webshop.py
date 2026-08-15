@@ -42,7 +42,9 @@ class WebShopVectorEnvironmentManager(VectorEnvironmentManagerBase):
             for observation, task in zip(observations, self.tasks, strict=False)
         ]
         self.previous_text_obs = formatted
-        self.available_actions = [dict(info.get("available_actions") or {}) for info in infos]
+        self.available_actions = [
+            dict(info.get("available_actions") or {}) for info in infos
+        ]
         self.memory.reset(batch_size=len(formatted))
         wrapped = {
             "text": self.build_text_obs(formatted, init=True),
@@ -70,7 +72,9 @@ class WebShopVectorEnvironmentManager(VectorEnvironmentManagerBase):
         ]
         self.memory.store({"text_obs": self.previous_text_obs, "action": actions})
         self.previous_text_obs = formatted
-        self.available_actions = [dict(info.get("available_actions") or {}) for info in infos]
+        self.available_actions = [
+            dict(info.get("available_actions") or {}) for info in infos
+        ]
         for index, info in enumerate(infos):
             info["is_action_valid"] = to_numpy(valids[index])
             info["is_response_format_valid"] = to_numpy(response_format_valids[index])
@@ -100,7 +104,9 @@ class WebShopVectorEnvironmentManager(VectorEnvironmentManagerBase):
             return observation
         return " [SEP] ".join(parts[task_index + 1 :]).strip()
 
-    def build_text_obs(self, text_obs: Sequence[str], *, init: bool = False) -> list[str]:
+    def build_text_obs(
+        self, text_obs: Sequence[str], *, init: bool = False
+    ) -> list[str]:
         history_length = int(getattr(self.config.env, "history_length", 0))
         memory_contexts = [""] * len(text_obs)
         valid_lengths = [0] * len(text_obs)
@@ -113,13 +119,16 @@ class WebShopVectorEnvironmentManager(VectorEnvironmentManagerBase):
 
         max_observation_chars = integer(
             value_or_default(
-                OmegaConf.select(self.config, "env.webshop.max_observation_chars"), 12000
+                OmegaConf.select(self.config, "env.webshop.max_observation_chars"),
+                12000,
             ),
             name="env.webshop.max_observation_chars",
             minimum=0,
         )
         max_history_chars = integer(
-            value_or_default(OmegaConf.select(self.config, "env.webshop.max_history_chars"), 8000),
+            value_or_default(
+                OmegaConf.select(self.config, "env.webshop.max_history_chars"), 8000
+            ),
             name="env.webshop.max_history_chars",
             minimum=0,
         )
@@ -148,7 +157,9 @@ class WebShopVectorEnvironmentManager(VectorEnvironmentManagerBase):
             prompts.append(prompt)
         return prompts
 
-    def _process_batch(self, batch_idx, total_batch_list, total_infos, success: defaultdict):
+    def _process_batch(
+        self, batch_idx, total_batch_list, total_infos, success: defaultdict
+    ):
         for step_index in reversed(range(len(total_batch_list[batch_idx]))):
             if not total_batch_list[batch_idx][step_index]["active_masks"]:
                 continue
