@@ -1,0 +1,6 @@
+path: ../../../runs/prepared_data/aime2026_30/v1/public.jsonl
+format: jsonl
+split: test
+input_key: statement
+id_key: task_uid
+metadata_keys: [constraints, domain, prompt]

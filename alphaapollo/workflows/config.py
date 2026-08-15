@@ -53,6 +53,7 @@ __all__ = [
     "StepConfig",
     "TransitionConfig",
     "WorkflowConfig",
+    "compose_config_mapping",
     "load_run_config",
     "load_workflow_config",
     "parse_run_config",
@@ -534,6 +535,63 @@ def read_config_mapping(path: str | Path) -> dict[str, Any]:
     return dict(raw)
 
 
+def compose_config_mapping(path: str | Path) -> dict[str, Any]:
+    """Read one config and resolve its Hydra defaults list when present.
+
+    Standalone JSON/YAML mappings keep their existing behavior. A YAML primary
+    config containing ``defaults`` is composed relative to its own directory,
+    with AlphaApollo's packaged config groups appended after that primary search
+    path. Hydra control nodes are consumed before the strict RunConfig parser sees
+    the resulting ordinary mapping.
+    """
+
+    source = Path(path).resolve()
+    raw = read_config_mapping(source)
+    if "defaults" not in raw:
+        return raw
+    if source.suffix.lower() != ".yaml":
+        raise ConfigError("Hydra-composed configs must use the .yaml extension")
+
+    try:
+        from hydra import compose, initialize_config_dir
+        from hydra.errors import HydraException
+        from omegaconf import OmegaConf
+        from omegaconf.errors import OmegaConfBaseException
+    except ImportError as exc:  # pragma: no cover - packaging/install failure
+        raise ConfigError("hydra-core and omegaconf are required to compose YAML configs") from exc
+
+    hydra_node = raw.get("hydra", {})
+    if not isinstance(hydra_node, Mapping):
+        raise ConfigError("hydra must be a mapping when provided")
+    configured_paths = hydra_node.get("searchpath", ())
+    if isinstance(configured_paths, (str, bytes)) or not isinstance(configured_paths, Sequence):
+        raise ConfigError("hydra.searchpath must be a sequence")
+    search_paths = list(configured_paths)
+    if any(not isinstance(item, str) or not item.strip() for item in search_paths):
+        raise ConfigError("hydra.searchpath must contain non-empty strings")
+    packaged_path = "pkg://alphaapollo.configs"
+    if packaged_path not in search_paths:
+        search_paths.append(packaged_path)
+
+    try:
+        with initialize_config_dir(
+            config_dir=str(source.parent),
+            job_name="alphaapollo-workflow",
+            version_base=None,
+        ):
+            composed = compose(
+                config_name=source.stem,
+                overrides=[f"hydra.searchpath={json.dumps(search_paths)}"],
+            )
+            resolved = OmegaConf.to_container(composed, resolve=True, throw_on_missing=True)
+    except (HydraException, OmegaConfBaseException, OSError, ValueError) as exc:
+        raise ConfigError(f"could not compose config {source}: {exc}") from exc
+
+    if not isinstance(resolved, Mapping):
+        raise ConfigError("composed config root must be a mapping")
+    return dict(resolved)
+
+
 def parse_workflow_config(raw: Mapping[str, Any]) -> WorkflowConfig:
     """Validate a plain mapping as a topology-only Workflow config."""
 
@@ -627,7 +685,7 @@ def load_run_config(path: str | Path) -> RunConfig:
     """Load a run recipe, resolving its relative paths beside the recipe file."""
 
     source = Path(path).resolve()
-    return parse_run_config(read_config_mapping(source), base_dir=source.parent)
+    return parse_run_config(compose_config_mapping(source), base_dir=source.parent)
 
 
 def _parse_role(value: Any, index: int) -> RoleConfig:

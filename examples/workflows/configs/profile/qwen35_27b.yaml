@@ -1,0 +1,38 @@
+# @package _global_
+# Shared model profile for the AIME 2026 examples. The verifier retains its
+# independent tool_choice so the native solver tool grant does not leak into it.
+runtimes:
+  solver:
+    options:
+      backend:
+        options:
+          base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
+          timeout: 3600
+      sampling:
+        temperature: 0.0
+        max_tokens: 131072
+        top_p: 1.0
+        seed: null
+        tool_choice: null
+        provider_options:
+          extra_body:
+            chat_template_kwargs:
+              enable_thinking: true
+      max_turns: 4
+
+  verifier_runtime:
+    options:
+      backend:
+        options:
+          base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
+          timeout: 3600
+      sampling:
+        temperature: 0.0
+        max_tokens: 131072
+        top_p: 1.0
+        seed: null
+        tool_choice: null
+        provider_options:
+          extra_body:
+            chat_template_kwargs:
+              enable_thinking: true

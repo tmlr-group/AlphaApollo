@@ -5,7 +5,12 @@ import importlib
 from pathlib import Path
 
 from alphaapollo.reasoning.runtime import AgentTask
-from alphaapollo.workflows.config import load_run_config, read_config_mapping
+from alphaapollo.workflows.config import (
+    compose_config_mapping,
+    load_run_config,
+    parse_run_config,
+    read_config_mapping,
+)
 
 _ROOT = Path(__file__).resolve().parents[2]
 workflow_main = importlib.import_module("alphaapollo.workflows.main")
@@ -17,7 +22,7 @@ def _example(name: str):
 
 def test_aime26_examples_use_128k_thinking_generation() -> None:
     for name in ("vanilla", "tool", "cli"):
-        raw = read_config_mapping(
+        raw = compose_config_mapping(
             _ROOT / "examples" / "workflows" / "configs" / f"aime26_{name}.yaml"
         )
         for runtime in raw["runtimes"].values():
@@ -29,6 +34,36 @@ def test_aime26_examples_use_128k_thinking_generation() -> None:
                 ]
                 is True
             )
+
+
+def test_aime26_variant_leaves_contain_only_their_minimal_differences() -> None:
+    config_dir = _ROOT / "examples" / "workflows" / "configs"
+    raw = {
+        name: read_config_mapping(config_dir / f"aime26_{name}.yaml")
+        for name in ("vanilla", "tool", "cli")
+    }
+
+    assert set(raw["vanilla"]) == {"defaults", "output"}
+    assert set(raw["tool"]) == {"defaults", "environment", "output"}
+    assert set(raw["cli"]) == {"defaults", "runtimes", "output"}
+    expected_defaults = [
+        "workflow",
+        {"profile@_global_": "qwen35_27b"},
+        {"evaluation@evaluation": "aime2026_30"},
+        {"override dataset@dataset": "aime2026_30"},
+        "_self_",
+    ]
+    assert all(value["defaults"] == expected_defaults for value in raw.values())
+
+
+def test_cli_override_applies_after_hydra_composition() -> None:
+    config_dir = _ROOT / "examples" / "workflows" / "configs"
+    raw = compose_config_mapping(config_dir / "aime26_tool.yaml")
+
+    workflow_main._apply_override(raw, "runtimes.solver.options.model=override-model")
+    config = parse_run_config(raw, base_dir=config_dir)
+
+    assert config.runtimes["solver"].options["model"] == "override-model"
 
 
 def test_cli_example_resolves_bash_schema_and_task_grant() -> None:
@@ -74,7 +109,7 @@ def test_aime26_variants_share_the_same_workflow_topology_and_prompts() -> None:
 
 def test_aime26_run_configs_differ_only_in_tool_settings_and_output_path() -> None:
     raw_by_name = {
-        name: read_config_mapping(
+        name: compose_config_mapping(
             _ROOT / "examples" / "workflows" / "configs" / f"aime26_{name}.yaml"
         )
         for name in ("vanilla", "tool", "cli")

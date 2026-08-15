@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import importlib.resources
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -15,6 +16,8 @@ from alphaapollo.workflows.config import (
     RoleConfig,
     RunConfig,
     _thaw_json,
+    compose_config_mapping,
+    load_run_config,
     load_workflow_config,
     parse_run_config,
     parse_workflow_config,
@@ -23,6 +26,7 @@ from alphaapollo.workflows.workflow import Workflow, WorkflowInput
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESETS = REPOSITORY_ROOT / "alphaapollo" / "workflows" / "presets"
+EXAMPLE_CONFIGS = REPOSITORY_ROOT / "examples" / "workflows" / "configs"
 
 
 def _linear_config() -> dict[str, object]:
@@ -81,6 +85,86 @@ def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
     if name == "vanilla_ensemble.yaml":
         finalizer = next(role for role in config.roles if role.id == "finalizer")
         assert "Final answer: <answer>" in finalizer.system_prompt
+
+
+def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
+    raw = compose_config_mapping(EXAMPLE_CONFIGS / "aime26_tool.yaml")
+    config = load_run_config(EXAMPLE_CONFIGS / "aime26_tool.yaml")
+
+    assert set(raw) == {
+        "version",
+        "workflow",
+        "dataset",
+        "runtimes",
+        "verifiers",
+        "environment",
+        "output",
+        "evaluation",
+    }
+    assert config.workflow == load_workflow_config(PRESETS / "vanilla_reasoning.yaml")
+    assert config.environment.options["enable_python_code"] is True
+    assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 131072
+
+
+def test_packaged_hydra_groups_are_installed_as_resources() -> None:
+    root = importlib.resources.files("alphaapollo.configs")
+
+    assert root.joinpath("workflow.yaml").is_file()
+    assert root.joinpath("runtime", "alphaapollo.yaml").is_file()
+    assert root.joinpath("preset", "vanilla_reasoning.yaml").is_file()
+
+
+def test_hydra_primary_paths_still_resolve_relative_to_the_leaf(tmp_path: Path) -> None:
+    primary = tmp_path / "task.yaml"
+    primary.write_text(
+        """\
+defaults:
+  - workflow
+  - _self_
+
+dataset:
+  path: prepared.jsonl
+
+output:
+  directory: output
+""",
+        encoding="utf-8",
+    )
+
+    config = load_run_config(primary)
+
+    assert config.dataset.path == tmp_path / "prepared.jsonl"
+    assert config.output.directory == tmp_path / "output"
+
+
+def test_hydra_composition_does_not_bypass_strict_run_config_keys(tmp_path: Path) -> None:
+    primary = tmp_path / "task.yaml"
+    primary.write_text(
+        """\
+defaults:
+  - workflow
+  - _self_
+
+dataset:
+  path: prepared.jsonl
+
+output:
+  directory: output
+
+unexpected: rejected
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="unknown run config keys.*unexpected"):
+        load_run_config(primary)
+
+
+def test_general_workflow_config_rejects_unbound_mandatory_values() -> None:
+    root = importlib.resources.files("alphaapollo.configs")
+
+    with pytest.raises(ConfigError, match="could not compose config.*Missing mandatory value"):
+        compose_config_mapping(Path(str(root.joinpath("workflow.yaml"))))
 
 
 def test_config_is_strict_and_rejects_unknown_keys() -> None:
