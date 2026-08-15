@@ -115,6 +115,54 @@ def make_envs(config):  # noqa: ANN001, ANN201
             TemporarySokobanEnvironmentManager(val_raw, projection, config),
         )
 
+    if "robocasa" in name:
+        from alphaapollo.common.environment.robocasa import build_robocasa_envs, robocasa_projection
+        from alphaapollo.learning.temporary_environment.managers.robocasa import (
+            TemporaryRoboCasaEnvironmentManager,
+        )
+
+        mode = string_choice(
+            value_or_default(OmegaConf.select(config, "env.robocasa.mode"), "text"),
+            name="env.robocasa.mode",
+            choices={"text", "rgb_array"},
+        )
+        render_backend = string_choice(
+            value_or_default(OmegaConf.select(config, "env.robocasa.render_backend"), "egl"),
+            name="env.robocasa.render_backend",
+            choices={"egl", "glfw", "osmesa"},
+        )
+        env_kwargs = {
+            "render_backend": render_backend,
+            "max_internal_steps": integer(
+                value_or_default(OmegaConf.select(config, "env.robocasa.max_internal_steps"), 2000),
+                name="env.robocasa.max_internal_steps",
+                minimum=1,
+            ),
+        }
+        train_raw = build_robocasa_envs(
+            seed=config.env.seed,
+            env_num=config.data.train_batch_size,
+            group_n=group_n,
+            mode=mode,
+            resources_per_worker=resources,
+            is_train=True,
+            env_kwargs=env_kwargs,
+        )
+        val_raw = build_robocasa_envs(
+            seed=config.env.seed + 1000,
+            env_num=config.data.val_batch_size,
+            group_n=1,
+            mode=mode,
+            resources_per_worker=resources,
+            is_train=False,
+            env_kwargs=env_kwargs,
+        )
+        projection = partial(robocasa_projection)
+        return (
+            TemporaryRoboCasaEnvironmentManager(train_raw, projection, config),
+            TemporaryRoboCasaEnvironmentManager(val_raw, projection, config),
+        )
+
     if "alfworld" in name:
         from alphaapollo.common.environment.alfworld import alfworld_projection, build_alfworld_envs
         from alphaapollo.learning.temporary_environment.managers.alfworld import (
