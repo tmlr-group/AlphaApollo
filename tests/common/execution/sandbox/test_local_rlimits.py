@@ -274,24 +274,61 @@ def test_unenforceable_cap_is_announced_once_per_process(caplog) -> None:
         local_backend._warned_unenforceable.clear()
 
 
+#: Address-space values the probe below tries: below, around and above the
+#: memory an ordinary sandbox would want. All three are values a caller could
+#: plausibly pass as ``address_space_bytes``.
+_ADDRESS_SPACE_PROBE_VALUES = (64 * 1024**2, 2 * 1024**3, 16 * 1024**3)
+
+
+def _probe_address_space(value: int) -> str:
+    """Return a pristine interpreter's verdict on ``setrlimit(RLIMIT_AS, value)``.
+
+    Each value needs its *own* process. ``setrlimit`` sets the hard limit as well
+    as the soft one and lowering a hard limit is irreversible, so a loop over the
+    three values in a single interpreter stops measuring the kernel after the
+    first acceptance: on Linux, 64 MiB is accepted and thereby pins the hard limit
+    at 64 MiB, and the 2 GiB and 16 GiB attempts are then refused with
+    ``ValueError: not allowed to raise maximum limit`` — the residue of the first
+    probe, not the platform's answer for those values. Only a fresh process starts
+    from the host's real hard limit.
+    """
+    return _run_isolated(
+        "import resource\n"
+        f"value = {value}\n"
+        "try:\n"
+        "    resource.setrlimit(resource.RLIMIT_AS, (value, value))\n"
+        "    print(value, 'OK')\n"
+        "except (ValueError, OSError) as exc:\n"
+        "    print(value, 'REFUSED', type(exc).__name__)\n"
+    )
+
+
 def test_darwin_refuses_every_useful_address_space_value() -> None:
     """The measurement behind ``_UNENFORCEABLE_LIMITS``, taken from the kernel.
 
     If a future macOS starts accepting ordinary ``RLIMIT_AS`` values, this fails
     and the platform entry should be removed rather than carried forward on
-    reputation. On Linux the same values must be accepted.
+    reputation.
+
+    The expectation is derived from the host's own hard limit rather than assumed:
+    a value at or below it must be accepted, one above it must be refused. That is
+    what makes the Darwin result a finding — macOS reports ``hard=RLIM_INFINITY``
+    and refuses these values anyway, so the refusal cannot be explained by a hard
+    limit and is a property of the platform, exactly as ``local.py`` claims.
     """
-    probe = (
-        "import resource\n"
-        "for value in (64 * 1024**2, 2 * 1024**3, 16 * 1024**3):\n"
-        "    try:\n"
-        "        resource.setrlimit(resource.RLIMIT_AS, (value, value))\n"
-        "        print(value, 'OK')\n"
-        "    except (ValueError, OSError) as exc:\n"
-        "        print(value, 'REFUSED', type(exc).__name__)\n"
-    )
-    output = _run_isolated(probe)
+    _soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    results = {value: _probe_address_space(value) for value in _ADDRESS_SPACE_PROBE_VALUES}
+    report = "\n".join(results.values())
+
     if sys.platform == "darwin":
-        assert output.count("REFUSED") == 3, output
+        # Unchanged in strictness: every value refused. The hard limit is asserted
+        # too, so the refusals can never be excused by the host having a low one.
+        assert hard == resource.RLIM_INFINITY, report
+        assert report.count("REFUSED") == 3, report
     else:
-        assert "REFUSED" not in output, output
+        for value, output in results.items():
+            within_hard_limit = hard == resource.RLIM_INFINITY or value <= hard
+            expected = "OK" if within_hard_limit else "REFUSED"
+            assert f"{value} {expected}" in output, (
+                f"RLIMIT_AS hard limit is {hard}; expected {value} to be {expected}\n{report}"
+            )
