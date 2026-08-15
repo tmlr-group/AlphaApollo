@@ -25,19 +25,20 @@ def _example(name: str):
 def test_aime26_examples_fit_their_turn_budget_without_a_thinking_trace() -> None:
     """`max_tokens` is bounded by the turn budget, not by the prompt.
 
-    Every turn's output is retained in the next turn's prompt, so one problem
-    costs `prompt + max_turns * max_tokens` and the server rejects the request
-    that would exceed `max_model_len`. At 65536 with `max_turns: 4` the ceiling
-    is about 15,800 whatever the prompt is, which is why 60000 could never have
-    worked. Thinking is off for the same budget: a trace is retained too.
+    Every turn's output is retained in the next turn's prompt, so one role-step
+    episode costs `base_prompt + max_turns * max_tokens + retained tool results`
+    and the server rejects the request that would exceed `max_model_len`.
+    Thinking is off for the same budget: a trace is retained too.
 
-    This asserts the term the config owns. Retained tool results are the term it
-    does not: now that the tool arms tell the solver what it holds, each
-    `<tool_response>` is retained too, and the tool's own 50KB-per-stream cap can
-    exceed the 17,536 tokens this bound leaves over. Each tool arm's `max_tokens`
-    comment records the measured sizes and the Environment-side cap that would
-    close it; do not close it by lowering `max_tokens`, which is smaller than the
-    completions these solutions need.
+    This asserts the terms each config owns and that all three arms hold the same
+    values, so the arms stay comparable. The full bound -- including the retained
+    tool results, which the Environment now caps per stream -- is pinned by
+    `tests/common/environment/test_budget_context_bound.py`, which is the one
+    place the whole sum is checked against 65,536.
+
+    Solver and verifier hold different ceilings on purpose: the verifier runs a
+    single turn, so the turn budget never squeezes it and cutting it would only
+    truncate the one role measured to run away.
     """
 
     for name in ("vanilla", "tool", "cli"):
@@ -46,9 +47,10 @@ def test_aime26_examples_fit_their_turn_budget_without_a_thinking_trace() -> Non
         )
         solver = raw["runtimes"]["solver"]["options"]
         assert solver["sampling"]["max_tokens"] * solver["max_turns"] < 65536
+        assert solver["sampling"]["max_tokens"] == 6000
+        assert raw["runtimes"]["verifier_runtime"]["options"]["sampling"]["max_tokens"] == 12000
         for runtime in raw["runtimes"].values():
             sampling = runtime["options"]["sampling"]
-            assert sampling["max_tokens"] == 12000
             assert (
                 sampling["provider_options"]["extra_body"]["chat_template_kwargs"][
                     "enable_thinking"

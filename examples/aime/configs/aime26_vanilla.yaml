@@ -25,11 +25,18 @@ runtimes:
         temperature: 0.0
         # Bounded by the turn budget, not by the prompt. Every turn's output is
         # retained in the next turn's prompt, so the worst case for one problem is
-        # prompt + max_turns * max_tokens <= max_model_len. With max_model_len
-        # 65536, max_turns 4, and measured prompts of 198-1,940 tokens, the ceiling
-        # is about 15,800; 12,000 keeps headroom. Raising max_turns lowers this
-        # number -- the two trade against each other.
-        max_tokens: 12000
+        #   base_prompt + max_turns * max_tokens <= max_model_len
+        # There is no tool-result term here: this arm grants no tools, so the
+        # observation cap the `bash` and `<python_code>` siblings document does
+        # not enter the arithmetic.
+        #
+        # With max_model_len 65,536, max_turns 8, and measured prompts of
+        # 198-1,940 tokens (2,500 reserved), the ceiling is (65,536 - 2,500) / 8
+        # = 7,879; 6,000 leaves 15,036 tokens of headroom. max_turns and
+        # max_tokens trade against each other, and this arm spends the trade the
+        # same way its siblings do -- 4 -> 8 turns paid for by 12,000 -> 6,000 --
+        # so the three configs stay comparable rather than differing in budget.
+        max_tokens: 6000
         provider_options:
           extra_body:
             chat_template_kwargs:
@@ -42,7 +49,7 @@ runtimes:
               # extraction handles a leaked `</think>` either way -- so the flag
               # stays per-config for deployments that can afford it.
               enable_thinking: false
-      max_turns: 4
+      max_turns: 8
   verifier_runtime:
     options:
       backend:
@@ -52,8 +59,16 @@ runtimes:
       model: ${oc.env:ALPHAAPOLLO_MODEL,qwen3.5-27b}
       sampling:
         temperature: 0.0
-        # max_turns is 1 for the verifier, so its own ceiling is far higher; held
-        # at the solver's value so one number covers the whole run.
+        # Deliberately NOT held at the solver's 6,000. The verifier runs a single
+        # turn, so its bound is `base_prompt + 1 * max_tokens` -- 2,449 + 12,000
+        # = 14,449 against 65,536, roughly 4.5x headroom. None of the solver's
+        # turn arithmetic applies, so lowering this buys no context back.
+        #
+        # It is also the one role measured to exhaust its ceiling: across the two
+        # tool runs the verifier returned 190-326 tokens ten times out of eleven
+        # and once ran away and was clipped at 12,000 (`finish_reason: length`).
+        # 12,000 already failed to contain that; halving it could only truncate a
+        # verdict that would otherwise have parsed, for no safety gain.
         max_tokens: 12000
         provider_options:
           extra_body:

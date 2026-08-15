@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from alphaapollo.common.artifacts.schemas import require_json_value
+from alphaapollo.common.execution.output import format_truncated_output, truncate_tail
 from alphaapollo.common.execution.tools.base import (
     INTERNAL_PYTHON_TOOL_ID,
     ExecutionContext,
@@ -23,6 +24,57 @@ from alphaapollo.common.execution.tools.base import (
 )
 from alphaapollo.common.execution.tools.gateway import ExecutionPolicy
 from alphaapollo.common.execution.tools.registry import ToolCatalog
+
+# Per-stream ceiling on what one tool result may contribute to the next prompt.
+#
+# The execution layer already bounds a stream at ``DEFAULT_MAX_BYTES`` (50KB),
+# which is the right size for an artifact on disk and far too large for a
+# retained observation: every tool result stays in the prompt for the rest of
+# the episode, so the episode has to satisfy
+#
+#     base_prompt + max_turns * max_tokens + max_tool_calls * observation <= max_model_len
+#
+# Measured against a ``max_model_len`` of 65,536 on the two AIME 2026 runs where
+# the solver is told it holds a tool and actually calls one (``runs/viz_cli_tools``
+# and ``runs/viz_py_tools``, six cells, 34 role-steps, 17 calls): first-turn
+# prompts 387-2,449 tokens (2,500 reserved here) and largest solver completion
+# 3,754. The number that sizes this constant is the last one -- real
+# ``<tool_response>`` payloads tokenize at 1.72 to 5.48 bytes per token on those
+# runs (1.64 at the densest ever recorded, which is the floor used below), so the
+# dense end of the range is what the bound has to survive, not the average.
+# A 50KB stream is therefore worth up to 50 * 1024 / 1.64 ~= 31,000 tokens: one
+# command that prints an array overruns the context on its own and the server
+# rejects the request.
+#
+# The cap is one number for both tool paths on purpose. ``bash`` and the internal
+# ``<python_code>`` entry differ sharply in how often a *call* fails -- 4 of 9
+# versus 0 of 8 on those runs, because a ``<python_code>`` block cannot be
+# mis-sent as raw Python to a shell -- but that is a property of how the action
+# is projected, not of how large the result is. Result sizes are near-identical
+# (174-538 bytes for bash, 174-306 for python), and both paths are retained
+# through the same ``tool_response_payload`` below, so one cap is correct. The
+# failure asymmetry argues for the raised ``max_tool_calls`` instead: the shell
+# path needs retries the python path does not.
+#
+# Solving the bound for the shipped budgets in ``configs/environment/default.yaml``
+# and the AIME presets (max_turns 8, max_tokens 6,000, max_tool_calls 6):
+#
+#     2,500 + 8 * 6,000 + 6 * observation <= 65,536  =>  observation <= 2,506 tokens
+#
+# An observation carries both streams plus the JSON envelope, so with ~150
+# tokens of envelope each stream may contribute ~1,178 tokens, i.e. about
+# 1,932 bytes at the 1.64 B/token worst case. 1,024 rounds that down to a power
+# of two: both streams then cost ceil(2 * 1024 / 1.64) + 150 = 1,399 tokens, so
+# six calls cost 8,394 and the episode lands at 2,500 + 48,000 + 8,394 = 58,894
+# of 65,536 -- 6,642 tokens, 10.1%, of headroom. For reference the largest whole
+# observation this workload ever produced was 538 bytes, so the cap sits roughly
+# 4x above real results.
+#
+# ``truncate_tail`` keeps the *end* of the stream, which is where a computation
+# prints its answer, and ``format_truncated_output`` appends a marker naming the
+# bytes dropped -- a model that cannot tell it got a partial result would trust
+# a partial answer, so the truncation is always visible rather than silent.
+MAX_OBSERVATION_STREAM_BYTES = 1024
 
 _PYTHON_CODE_BLOCK_RE = re.compile(
     r"<python_code\s*>(?P<code>.*?)</python_code\s*>",
@@ -299,6 +351,26 @@ def execution_failure(exit_code: int) -> tuple[str, str] | None:
     return "execute", "nonzero_exit"
 
 
+def bound_observation_stream(
+    stream: str,
+    text: str,
+    *,
+    max_bytes: int = MAX_OBSERVATION_STREAM_BYTES,
+) -> str:
+    """Bound one retained tool stream, leaving a marker when anything is dropped.
+
+    The line budget is set to ``max_bytes`` so it can never bind first: a stream
+    of N bytes holds at most N lines, so bytes -- the thing that costs prompt
+    tokens -- is always the reason a result is cut.
+    """
+    if not isinstance(text, str):
+        raise TypeError("observation stream must be text")
+    result = truncate_tail(text, max_lines=max_bytes, max_bytes=max_bytes)
+    if not result.truncated:
+        return text
+    return format_truncated_output(stream, result, None)
+
+
 def tool_response_payload(
     result: ToolResponse | ToolError,
     *,
@@ -325,8 +397,8 @@ def tool_response_payload(
         if failure is None or feedback_mode == "differentiated":
             payload.update(
                 {
-                    "stdout": result.stdout,
-                    "stderr": result.stderr,
+                    "stdout": bound_observation_stream("stdout", result.stdout),
+                    "stderr": bound_observation_stream("stderr", result.stderr),
                     "exit_code": result.exit_code,
                 }
             )
