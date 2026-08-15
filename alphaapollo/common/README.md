@@ -9,6 +9,7 @@ Learning, and Evolving.
 - `generation/`: one model generation and backend adapters (Issue #185).
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
+- `grader/`: policy-free answer normalization and deterministic grading.
 - `prompts/`: canonical prompt resources and policy-free rendering shared by
   Learning and Reasoning.
 - `trajectory/`: complete episode capture, read-back, and persistence.
@@ -20,8 +21,11 @@ primitive. Their filenames are kept stable for import compatibility:
 
 - `environment/default/environment.py` contains the generic tool-capable
   Environment together with the bridges that connect it to tool execution.
-- `execution/backends/docker.py` contains local and Docker backends plus the
-  backend manager; rootless Podman mechanics remain in `backends/podman.py`.
+- `execution/backends/docker.py` owns the Docker CLI environment and backend.
+  `backends/local.py` owns host-local subprocess execution,
+  `backends/manager.py` selects a backend, and `backends/podman.py` owns
+  rootless Podman command mechanics. The former imports from `docker.py` remain
+  available as compatibility aliases.
 - `execution/session.py` owns execution lifecycles and the Environment-facing
   tool gateway. `execution/tools/gateway.py` owns pre-execution authorization.
 - `execution/workspace.py` owns local artifact storage, workspace leases,

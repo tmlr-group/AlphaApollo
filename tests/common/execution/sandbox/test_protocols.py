@@ -20,13 +20,23 @@ def test_podman_backend_satisfies_sandbox_backend() -> None:
 
 
 def test_docker_and_local_backends_satisfy_sandbox_backend() -> None:
-    from alphaapollo.common.execution.backends.docker import (
-        DockerBackend,
-        LocalSubprocessBackend,
-    )
+    from alphaapollo.common.execution.backends.docker import DockerBackend
+    from alphaapollo.common.execution.backends.local import LocalSubprocessBackend
 
     assert issubclass(DockerBackend, SandboxBackend)
     assert issubclass(LocalSubprocessBackend, SandboxBackend)
+
+
+def test_legacy_docker_backend_exports_remain_compatible() -> None:
+    from alphaapollo.common.execution.backends.docker import (
+        LocalSubprocessBackend as LegacyLocalSubprocessBackend,
+    )
+    from alphaapollo.common.execution.backends.docker import SandboxManager as LegacySandboxManager
+    from alphaapollo.common.execution.backends.local import LocalSubprocessBackend
+    from alphaapollo.common.execution.backends.manager import SandboxManager
+
+    assert LegacyLocalSubprocessBackend is LocalSubprocessBackend
+    assert LegacySandboxManager is SandboxManager
 
 
 def test_snapshotter_protocol_satisfied() -> None:

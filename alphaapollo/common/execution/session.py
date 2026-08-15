@@ -26,7 +26,7 @@ from alphaapollo.common.execution.backends.base import (
     SandboxProfile,
     StreamingSandboxBackend,
 )
-from alphaapollo.common.execution.backends.docker import SandboxManager
+from alphaapollo.common.execution.backends.manager import SandboxManager
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolError,
