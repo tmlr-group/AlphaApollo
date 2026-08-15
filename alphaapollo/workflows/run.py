@@ -108,11 +108,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        if (
-            config.scoring is not None
-            or config.execution.samples > 1
-            or config.execution.limit is not None
-        ):
+        if _needs_repeated_run(config):
             shard = _parse_shard(namespace.shard)
             total_inputs = len(load_prepared_inputs(config))
             if config.execution.limit is not None:
@@ -171,6 +167,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _needs_repeated_run(config: RunConfig) -> bool:
+    """Whether this recipe takes the repeated/resumable path or one execution.
+
+    The CLI and the programmatic entry point both have to answer this, and had to
+    answer it identically: ``main`` needs it before it can size progress
+    reporting, ``run`` needs it to pick the primitive. Written out twice, once as
+    its own negation, they agreed only until someone added a fourth condition to
+    one of them.
+    """
+
+    execution = config.execution
+    return config.scoring is not None or execution.samples > 1 or execution.limit is not None
+
+
 def run(
     config: RunConfig,
     *,
@@ -183,7 +193,7 @@ def run(
     resume, optional post-execution scoring, and reporting.
     """
 
-    if config.scoring is None and config.execution.samples == 1 and config.execution.limit is None:
+    if not _needs_repeated_run(config):
         return run_workflow(config, inputs=inputs)
     if inputs is not None:
         raise ConfigError("injected inputs are unsupported for repeated or scored runs")
