@@ -15,13 +15,22 @@ Verdict = bool | None
 
 @runtime_checkable
 class Grader(Protocol):
-    """Decide whether a candidate answer matches the gold for one task family.
+    """Score a candidate answer for one task family.
 
-    Implementations are pure and deterministic: the same pair must always yield
-    the same verdict, because scores are persisted and compared across runs.
+    A grader owns both halves of its domain: pulling the stated answer out of a
+    full solution, and deciding whether it matches the gold. Callers dispatch on
+    the ``grader_id`` a prepared task declares and never encode domain rules
+    themselves.
+
+    Implementations are pure and deterministic: the same input must always yield
+    the same result, because scores are persisted and compared across runs.
     """
 
     grader_id: str
+
+    def extract(self, text: str | None) -> str | None:
+        """Return the answer the solution puts forward, or None."""
+        ...
 
     def grade(self, candidate: str | None, gold: str | None) -> Verdict:
         """Return True/False, or None when the pair cannot be scored."""

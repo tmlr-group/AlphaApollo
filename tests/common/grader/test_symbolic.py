@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from alphaapollo.common.grader.math import symbolic
@@ -37,37 +39,48 @@ def test_a_timeout_reports_unscoreable_rather_than_wrong(monkeypatch: pytest.Mon
     yields None instead.
     """
 
-    class _StuckFuture:
-        def result(self, timeout: float | None = None):
-            raise symbolic.FutureTimeoutError
+    import subprocess
 
-    shutdown_calls: list[dict] = []
+    def timing_out(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(cmd="python", timeout=0.01)
 
-    class _StuckPool:
-        def submit(self, *_args, **_kwargs):
-            return _StuckFuture()
+    monkeypatch.setattr(symbolic.subprocess, "run", timing_out)
 
-        def shutdown(self, **kwargs) -> None:
-            shutdown_calls.append(kwargs)
-
-    monkeypatch.setattr(symbolic, "ProcessPoolExecutor", lambda *a, **k: _StuckPool())
-
-    assert symbolic.check_math_expression("(x + 1)**2", "x**2 + 2*x + 1", timeout_s=0.01) is None
-    # The stuck worker is still spinning inside simplify: tear it down, never wait.
-    assert shutdown_calls == [{"wait": False, "cancel_futures": True}]
+    assert symbolic.check_math_expression("(x + 1)**2", "x**3", timeout_s=0.01) is None
 
 
-def test_no_worker_pool_outlives_a_call() -> None:
-    """A cached pool would keep management threads alive in every host process.
+def test_a_dead_worker_does_not_abort_the_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Crashed:
+        returncode = 1
+        stdout = ""
 
-    This repository forks elsewhere, and forking from a multi-threaded parent
-    risks deadlock in the child.
+    monkeypatch.setattr(symbolic.subprocess, "run", lambda *a, **k: _Crashed())
+
+    assert symbolic.check_math_expression("(x + 1)**2", "x**3") is None
+
+
+def test_the_worker_needs_nothing_from_the_parent_process() -> None:
+    """The child must not re-import the caller's ``__main__``.
+
+    ``multiprocessing`` spawn does, which fails outright when the host was
+    started from stdin, ``-c``, or a notebook, and drags any import-time side
+    effect of the entry point into every comparison.
     """
 
+    import ast
+
     source = (symbolic.__file__ or "").replace(".pyc", ".py")
-    text = open(source, encoding="utf-8").read()
-    assert "_pool: ProcessPoolExecutor | None" not in text
-    assert "finally:" in text
+    tree = ast.parse(Path(source).read_text(encoding="utf-8"))
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    } | {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+
+    assert "multiprocessing" not in imported
+    assert "concurrent.futures" not in imported
+    assert "subprocess" in imported
 
 
 def test_timeout_guard_does_not_use_signal() -> None:

@@ -12,6 +12,7 @@ import re
 from typing import ClassVar
 
 from alphaapollo.common.grader.base import Verdict
+from alphaapollo.common.grader.math.extract import extract_final_answer
 
 __all__ = ["IntegerAnswerGrader", "check_integer_answer", "normalize_integer_answer"]
 
@@ -63,9 +64,12 @@ def check_integer_answer(candidate: str | None, gold: str | None) -> Verdict:
 
 
 class IntegerAnswerGrader:
-    """Registry-facing wrapper around :func:`check_integer_answer`."""
+    """Registry-facing grader for whole-number answers."""
 
     grader_id: ClassVar[str] = "integer_answer"
+
+    def extract(self, text: str | None) -> str | None:
+        return extract_final_answer(text)
 
     def grade(self, candidate: str | None, gold: str | None) -> Verdict:
         return check_integer_answer(candidate, gold)

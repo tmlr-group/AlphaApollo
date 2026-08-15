@@ -24,13 +24,13 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.grader import extract_final_answer, grade
+from alphaapollo.common.grader import get_grader
 from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -180,7 +180,7 @@ def run_cell(
         return record
     wall = time.perf_counter() - start
 
-    metrics = _metrics(outcome, normalized)
+    metrics = _metrics(outcome, normalized, grader_id=cell.problem.grader_id)
     try:
         trajectory_metrics, evidence_gaps = reduce_trajectory_evidence(traj_path)
         metrics = replace(metrics, **asdict(trajectory_metrics))
@@ -205,10 +205,9 @@ def run_cell(
         )
         return record
     try:
-        correct = grade(
+        correct = get_grader(cell.problem.grader_id).grade(
             metrics.final_answer,
             cell.problem.gold_answer,
-            grader_id=cell.problem.grader_id,
         )
     except Exception as exc:  # noqa: BLE001 - scoring failures remain cell-local
         record = _failure_record(
@@ -294,10 +293,16 @@ class _Metrics:
     vote: dict[str, Any] | None = None
 
 
-def _metrics(outcome: WorkflowResult, config: EvaluationRunConfig) -> _Metrics:
+def _metrics(
+    outcome: WorkflowResult,
+    config: EvaluationRunConfig,
+    *,
+    grader_id: str = "integer_answer",
+) -> _Metrics:
     selected_branch = outcome.selected_branch_index
     output_text = _output_text(outcome.output)
-    final_answer = extract_final_answer(output_text) or (output_text.strip() or None)
+    extract = get_grader(grader_id).extract
+    final_answer = extract(output_text) or (output_text.strip() or None)
     selected_steps = [
         step
         for step in outcome.steps
@@ -327,14 +332,19 @@ def _metrics(outcome: WorkflowResult, config: EvaluationRunConfig) -> _Metrics:
         plan_mode=None if selection == "single" else selection,
         n_branches=ensemble.replicas if ensemble is not None else None,
         vote=(
-            _ensemble_vote(outcome, selection_key=ensemble.selection_key)
+            _ensemble_vote(outcome, selection_key=ensemble.selection_key, extract=extract)
             if ensemble is not None
             else None
         ),
     )
 
 
-def _ensemble_vote(outcome: WorkflowResult, *, selection_key: str) -> dict[str, Any]:
+def _ensemble_vote(
+    outcome: WorkflowResult,
+    *,
+    selection_key: str,
+    extract: Callable[[str | None], str | None],
+) -> dict[str, Any]:
     final_by_branch: dict[int, AgentResult | VerificationResult] = {}
     for step in outcome.steps:
         if step.step_id == outcome.selected_step_id:
@@ -348,7 +358,7 @@ def _ensemble_vote(outcome: WorkflowResult, *, selection_key: str) -> dict[str, 
         text = _output_text(output)
         stripped = text.strip()
         if selection_key == "exact_text":
-            answer = extract_final_answer(text) or (stripped or None)
+            answer = extract(text) or (stripped or None)
             group_key = stripped or None
         elif selection_key == "declared_answer":
             answer = extract_declared_answer(text)
@@ -378,7 +388,7 @@ def _ensemble_vote(outcome: WorkflowResult, *, selection_key: str) -> dict[str, 
     selected = (
         extract_declared_answer(selected_text)
         if selection_key == "declared_answer"
-        else extract_final_answer(selected_text) or (selected_text.strip() or None)
+        else extract(selected_text) or (selected_text.strip() or None)
     )
     return {
         "winner": selected,

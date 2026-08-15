@@ -15,21 +15,14 @@ change is chosen deliberately.
 
 from __future__ import annotations
 
-import re
-from fractions import Fraction
+from alphaapollo.common.grader.math.equivalence import parse_number
+from alphaapollo.common.grader.text import ANSWER_STATEMENT_RE, scan_boxed, strip_presentation
 
 __all__ = [
     "declared_answer_key",
     "declared_answers_equivalent",
     "extract_declared_answer",
 ]
-
-_ANSWER_LINE = re.compile(
-    r"(?:the\s+)?(?:final\s+)?answer\s*(?:is|=|:)\s*([^\r\n]+)"
-    r"|(?:最终答案|答案)\s*(?:是|=|:|：)\s*([^\r\n]+)",
-    re.IGNORECASE,
-)
-_SIMPLE_FRACTION = re.compile(r"\\[dt]?frac\{([+-]?\d+)\}\{([+-]?\d+)\}")
 
 
 def extract_declared_answer(text: str) -> str | None:
@@ -40,10 +33,10 @@ def extract_declared_answer(text: str) -> str | None:
     declare the same answer group together.
     """
 
-    boxed = _last_boxed(text)
+    boxed = scan_boxed(text)
     if boxed is not None:
         return _usable_declared_answer(boxed)
-    matches = tuple(_ANSWER_LINE.finditer(text))
+    matches = tuple(ANSWER_STATEMENT_RE.finditer(text))
     if not matches:
         return None
     match = matches[-1]
@@ -76,24 +69,6 @@ def declared_answer_key(value: str) -> tuple[str, object]:
     return _normalize_answer(value)
 
 
-def _last_boxed(text: str) -> str | None:
-    marker = "\\boxed{"
-    start = text.rfind(marker)
-    if start < 0:
-        return None
-    depth = 1
-    value: list[str] = []
-    for char in text[start + len(marker) :]:
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return "".join(value)
-        value.append(char)
-    return None
-
-
 def _usable_declared_answer(value: str) -> str | None:
     stripped = value.strip()
     if not stripped:
@@ -105,14 +80,14 @@ def _usable_declared_answer(value: str) -> str | None:
 
 
 def _normalize_answer(value: str) -> tuple[str, object]:
-    normalized = value.strip().strip("$*` ").rstrip(".,;:!?").strip().casefold()
-    fraction = _SIMPLE_FRACTION.fullmatch(normalized)
-    try:
-        numeric = (
-            Fraction(int(fraction.group(1)), int(fraction.group(2)))
-            if fraction is not None
-            else Fraction(normalized)
-        )
-    except (ValueError, ZeroDivisionError):
-        return ("text", normalized)
-    return ("number", numeric)
+    """Reduce a declaration to a comparable key, tagged by how it compares.
+
+    Numbers are compared as exact rationals so ``204``, ``204.0`` and
+    ``\\frac{408}{2}`` group together; everything else is compared as
+    case-folded text. The tag keeps the two apart, so the string "204" and a
+    genuinely textual answer never collide.
+    """
+
+    normalized = strip_presentation(value).casefold()
+    numeric = parse_number(normalized)
+    return ("text", normalized) if numeric is None else ("number", numeric)

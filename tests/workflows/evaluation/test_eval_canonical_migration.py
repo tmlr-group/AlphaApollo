@@ -10,6 +10,7 @@ import pytest
 
 import alphaapollo.workflows.evaluation.run.cell as cell_module
 import alphaapollo.workflows.main as workflow_main
+from alphaapollo.common.grader import get_grader
 from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_REDUCER_VERSION,
@@ -353,7 +354,11 @@ def test_eval_declared_answer_vote_groups_equivalent_answers_and_abstains_empty(
         status="completed",
     )
 
-    vote = cell_module._ensemble_vote(outcome, selection_key="declared_answer")
+    vote = cell_module._ensemble_vote(
+        outcome,
+        selection_key="declared_answer",
+        extract=get_grader("integer_answer").extract,
+    )
 
     assert vote["winner"] == "42"
     assert vote["groups"] == [{"answer": "42", "count": 2, "branches": [0, 1]}]
@@ -391,7 +396,11 @@ def test_terminal_verifier_vote_audit_matches_candidate_selection() -> None:
         status="completed",
     )
 
-    vote = cell_module._ensemble_vote(outcome, selection_key="declared_answer")
+    vote = cell_module._ensemble_vote(
+        outcome,
+        selection_key="declared_answer",
+        extract=get_grader("integer_answer").extract,
+    )
 
     assert selected is outputs[0]
     assert vote == {

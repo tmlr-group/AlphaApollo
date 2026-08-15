@@ -1,41 +1,141 @@
-"""Symbolic math grading for answers that are expressions, not integers.
+"""Symbolic grading for answers that are expressions rather than plain numbers.
 
-Two forms count as equal here: exact rational equality after normalization, and
-symbolic equality under ``sympy.simplify``. Numeric comparison is tried first
-because it is cheap and covers most answers; simplification only runs when the
-pair is not obviously equal.
+The comparison chain matches AlphaApollo v2's ``qwen_math``: normalization, exact
+rational equality, tolerant numeric equality, and unordered tuple/``\\pm``
+comparison are all tried first in :mod:`.equivalence`, and only a pair that
+survives all of them reaches ``sympy.simplify`` here.
 
-``sympy`` is an optional dependency (``pip install -e '.[math]'``). Importing it
-is deferred so that integer-answer benchmarks -- the common case -- never pay for
-it and never require it to be installed.
+**LaTeX is translated locally rather than by ``latex2sympy2``.** That package
+pins ``antlr4-python3-runtime==4.7.2`` while Hydra -- a base dependency of this
+project since config composition landed -- requires ``4.9.*``. Installing it
+makes every Hydra compose emit "ANTLR runtime and generated code versions
+disagree". The subset translated below (fractions, roots, powers, common
+functions, Greek letters, implicit multiplication) covers the answer forms these
+benchmarks actually produce.
 
 **Timeouts run in a subprocess, never via ``signal``.** ``signal.setitimer`` can
-only be armed on the main thread, and evaluation drives cells from a thread
-pool, so a signal-based guard would raise ``ValueError`` in every worker; the
-usual ``except`` around it then reports a correct answer as wrong. Simplification
+only be armed on the main thread, and evaluation drives cells from a thread pool,
+so a signal-based guard raises ``ValueError`` in every worker; the bare ``except``
+that v2 wrapped around it then reports a correct answer as wrong. Simplification
 can also spin inside sympy's C-level loops where a Python-level flag would never
 be checked. A separate process is the only guard that actually interrupts it.
 
-The worker is created per call and torn down again rather than cached. A
-long-lived pool would keep management threads alive in every host process, and
-this repository forks elsewhere; forking from a multi-threaded parent risks
-deadlock in the child. Process startup is paid only when the cheap rational
-comparison below has already failed, which is the rare case.
+The worker is a plain ``subprocess`` running a self-contained program, not a
+``multiprocessing`` pool. ``spawn`` re-imports the parent's ``__main__`` in the
+child, which fails outright when the host was started from stdin, ``-c``, or a
+notebook, and drags any import-time side effect of the entry point into every
+comparison. ``fork`` is worse here: the caller is a pool thread. A subprocess
+depends on nothing but the interpreter, and is created per call so no management
+thread outlives it. Startup is paid only when every cheap check has failed.
 """
 
 from __future__ import annotations
 
-import multiprocessing
-from concurrent.futures import ProcessPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
+import json
+import re
+import subprocess
+import sys
 from typing import Any, ClassVar
 
 from alphaapollo.common.grader.base import Verdict
-from alphaapollo.common.grader.equivalence import answers_equivalent, normalize_final_answer
+from alphaapollo.common.grader.math.equivalence import math_equal, normalize_final_answer
+from alphaapollo.common.grader.math.extract import extract_final_answer
+from alphaapollo.common.grader.math.latex import strip_string
 
-__all__ = ["MathExpressionGrader", "check_math_expression"]
+__all__ = ["MathExpressionGrader", "check_math_expression", "latex_to_expression"]
 
 DEFAULT_TIMEOUT_S = 10.0
+
+_GREEK = (
+    "alpha",
+    "beta",
+    "gamma",
+    "delta",
+    "epsilon",
+    "zeta",
+    "eta",
+    "theta",
+    "iota",
+    "kappa",
+    "lambda",
+    "mu",
+    "nu",
+    "xi",
+    "rho",
+    "sigma",
+    "tau",
+    "phi",
+    "chi",
+    "psi",
+    "omega",
+    "pi",
+)
+_FUNCTIONS = (
+    "arcsin",
+    "arccos",
+    "arctan",
+    "sinh",
+    "cosh",
+    "tanh",
+    "sin",
+    "cos",
+    "tan",
+    "cot",
+    "sec",
+    "csc",
+    "log",
+    "ln",
+    "exp",
+    "min",
+    "max",
+    "gcd",
+    "lcm",
+)
+_FRAC_RE = re.compile(r"\\frac\{([^{}]+)\}\{([^{}]+)\}")
+_SQRT_INDEX_RE = re.compile(r"\\sqrt\[([^\]]+)\]\{([^{}]+)\}")
+_SQRT_RE = re.compile(r"\\sqrt\{([^{}]+)\}")
+_BINOM_RE = re.compile(r"\\d?binom\{([^{}]+)\}\{([^{}]+)\}")
+_POWER_RE = re.compile(r"\^\{([^{}]+)\}")
+_IMPLICIT_MUL = (
+    (re.compile(r"(\d)\s*\("), r"\1*("),
+    (re.compile(r"\)\s*(\d)"), r")*\1"),
+    (re.compile(r"(\d)([A-Za-z_])"), r"\1*\2"),
+)
+
+
+def latex_to_expression(value: str) -> str:
+    """Translate the LaTeX subset these benchmarks produce into sympy syntax.
+
+    Runs to a fixed point because constructs nest: a ``\\frac`` inside a
+    ``\\sqrt`` inside another ``\\frac`` needs several passes, and the innermost
+    braces are matched first.
+    """
+
+    current = strip_string(value)
+    for _ in range(12):
+        previous = current
+        current = _SQRT_INDEX_RE.sub(r"((\2)**(1/(\1)))", current)
+        current = _SQRT_RE.sub(r"sqrt(\1)", current)
+        current = _FRAC_RE.sub(r"((\1)/(\2))", current)
+        current = _BINOM_RE.sub(r"binomial(\1,\2)", current)
+        if current == previous:
+            break
+    current = _POWER_RE.sub(r"**(\1)", current)
+    for old, new in (
+        ("^", "**"),
+        ("\\cdot", "*"),
+        ("\\times", "*"),
+        ("\\div", "/"),
+        ("\\infty", "oo"),
+    ):
+        current = current.replace(old, new)
+    for name in _FUNCTIONS + _GREEK:
+        current = current.replace("\\" + name, name)
+    current = current.replace("{", "(").replace("}", ")").replace("\\", "")
+    current = re.sub(r"\bln\(", "log(", current)
+    for pattern, replacement in _IMPLICIT_MUL:
+        current = pattern.sub(replacement, current)
+    return current
 
 
 def _require_sympy() -> Any:
@@ -48,17 +148,45 @@ def _require_sympy() -> Any:
     return sympy
 
 
-def _symbolically_equal(left: str, right: str) -> bool:
-    """Run in a worker process; must import sympy itself and stay picklable."""
-
+# Self-contained: the child reads one JSON pair on stdin and prints one JSON
+# verdict, so it needs nothing from this process beyond the interpreter.
+_WORKER = """
+import json, sys
+try:
     import sympy
     from sympy.parsing.sympy_parser import parse_expr
+    left, right = json.load(sys.stdin)
+    equal = bool(sympy.simplify(parse_expr(left) - parse_expr(right)) == 0)
+except Exception:
+    equal = False
+print(json.dumps(equal))
+"""
+
+
+def _symbolically_equal(left: str, right: str, *, timeout_s: float) -> bool | None:
+    """Ask a disposable interpreter whether the difference simplifies to zero.
+
+    Returns None only when the worker could not answer in time or died, which is
+    unscoreable rather than unequal.
+    """
 
     try:
-        difference = sympy.simplify(parse_expr(left) - parse_expr(right))
-    except Exception:  # noqa: BLE001 - any parse/simplify failure means "not proven equal"
-        return False
-    return bool(difference == 0)
+        completed = subprocess.run(
+            [sys.executable, "-c", _WORKER],
+            input=json.dumps([left, right]),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if completed.returncode != 0:
+        return None
+    try:
+        return bool(json.loads(completed.stdout))
+    except (ValueError, TypeError):
+        return None
 
 
 def check_math_expression(
@@ -67,41 +195,36 @@ def check_math_expression(
     *,
     timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> Verdict:
-    """Compare two mathematical expressions. None when the pair is unscoreable.
+    """Compare two mathematical answers. None when the pair is unscoreable.
 
     A timeout yields ``None`` rather than ``False``: failing to prove equality
     within the budget is not evidence that the answer is wrong, and reporting it
-    as wrong would silently understate the model.
+    as wrong would silently understate the model. v2 returned ``False`` here only
+    because it had to produce a float reward.
     """
 
     if candidate is None or gold is None:
         return None
-    left = normalize_final_answer(candidate)
-    right = normalize_final_answer(gold)
-    if not left or not right:
+    if not normalize_final_answer(candidate) or not normalize_final_answer(gold):
         return None
-    if answers_equivalent(candidate, gold):
+    if math_equal(candidate, gold):
         return True
 
     _require_sympy()
-    # "spawn" keeps the worker free of inherited locks and threads; "fork" would
-    # copy whatever state the calling evaluation thread happened to hold.
-    pool = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
-    try:
-        return pool.submit(_symbolically_equal, left, right).result(timeout=timeout_s)
-    except FutureTimeoutError:
-        return None
-    except Exception:  # noqa: BLE001 - a dead worker must not abort the whole batch
-        return None
-    finally:
-        # A timed-out worker is still spinning inside simplify: never wait for it.
-        pool.shutdown(wait=False, cancel_futures=True)
+    return _symbolically_equal(
+        latex_to_expression(candidate),
+        latex_to_expression(gold),
+        timeout_s=timeout_s,
+    )
 
 
 class MathExpressionGrader:
-    """Registry-facing wrapper around :func:`check_math_expression`."""
+    """Registry-facing grader for expression-valued answers."""
 
     grader_id: ClassVar[str] = "math_expression"
+
+    def extract(self, text: str | None) -> str | None:
+        return extract_final_answer(text)
 
     def grade(self, candidate: str | None, gold: str | None) -> Verdict:
         return check_math_expression(candidate, gold)
