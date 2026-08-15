@@ -32,29 +32,44 @@ runtimes:
       sampling:
         temperature: 0.0
         # Bounded by the turn budget, not by the prompt. Every turn's output is
-        # retained in the next turn's prompt, and now that the solver is told it
+        # retained in the next turn's prompt, and because the solver is told it
         # holds `bash`, so is every tool result:
-        #   prompt + max_turns * max_tokens + retained tool results <= max_model_len
-        # Measured here (max_model_len 65536, max_turns 4, three AIME 2026
-        # problems, 21 bash calls over three runs): first-turn prompts 387-2,362
-        # tokens, largest prompt 6,338, largest completion 4,354, largest single
-        # turn prompt+completion 7,456, and every `<tool_response>` between 174 and
-        # 577 bytes -- about 45-145 tokens -- because a command that prints a line
-        # or two returns a line or two. 12,000 clears that by a wide margin.
+        #   base_prompt + max_turns * max_tokens + max_tool_calls * observation
+        #     <= max_model_len
         #
-        # The worst case does not fit, and lowering this number is not the fix.
-        # `bash` truncates stdout and stderr at 50KB each, so one observation can
-        # carry roughly 25,000 tokens; two of them (the packaged `max_tool_calls`)
-        # on top of 4 * 12,000 is already past 100,000. Solving for max_tokens
-        # instead gives about 3,200, under the 4,354-token completion this run
-        # needed, so it would trade a rare overflow for routine truncation. The
-        # correction belongs on the observation: 65536 - 4 * 12000 leaves 17,536
-        # tokens for the prompt and both results, so a per-stream cap near 12KB
-        # would make the bound hold. That is an Environment change with its own
-        # justification and is not made here; until it lands, a 50KB tool result
-        # overruns the context and the server rejects the request, which fails the
-        # cell loudly rather than scoring it.
-        max_tokens: 12000
+        # The observation term used to be unbounded: the execution layer caps a
+        # stream at 50KB, and at the 1.64 bytes/token these JSON payloads
+        # actually tokenize at, one result was worth up to ~31,000 tokens. A
+        # single command that printed an array overran the context and the server
+        # rejected the request. The Environment now caps each retained stream at
+        # `MAX_OBSERVATION_STREAM_BYTES` (1,024 bytes) and leaves a visible
+        # truncation marker, so the term is bounded and the budget can be spent
+        # on interaction instead of held in reserve against it.
+        #
+        # With max_model_len 65,536 and the packaged budgets (max_turns 8,
+        # max_tool_calls 6):
+        #   base prompt reserve        2,500   (measured first turns 387-2,449)
+        #   8 turns * 6,000 tokens    48,000
+        #   6 observations * 1,399     8,394   (2 * 1,024 B at 1.64 B/tok + envelope)
+        #   total                     58,894   of 65,536 -- 10.1% headroom
+        #
+        # 6,000 is the per-reply ceiling, down from 12,000: halving it is what
+        # pays for 4 -> 8 turns and 2 -> 6 tool calls. Measured on the two runs
+        # where the solver is told it holds a tool and actually calls one
+        # (`runs/viz_cli_tools` and `runs/viz_py_tools`, six cells, 34 role-steps,
+        # 17 calls, all correct): the largest *solver* completion was 3,754 tokens
+        # and not one of them was clipped -- `finish_reason: length` appears
+        # exactly once in either run, on the verifier, never on the solver. 6,000
+        # is 1.6x that ceiling, so this buys interaction without trading a rare
+        # overflow for routine truncation.
+        #
+        # Note those runs' per-cell totals (up to 29,258 prompt / 19,961
+        # completion) are sums over independent role-step episodes, not one
+        # request: each solver role opens its own Environment and its own message
+        # list, so the largest single-turn prompt anywhere was 6,009. The bound
+        # below is per episode because that is the unit the server sees.
+        # `tests/common/environment/test_budget_context_bound.py` pins the sum.
+        max_tokens: 6000
         tool_choice: auto
         provider_options:
           extra_body:
@@ -68,7 +83,7 @@ runtimes:
               # extraction handles a leaked `</think>` either way -- so the flag
               # stays per-config for deployments that can afford it.
               enable_thinking: false
-      max_turns: 4
+      max_turns: 8
   verifier_runtime:
     options:
       backend:
@@ -78,8 +93,16 @@ runtimes:
       model: ${oc.env:ALPHAAPOLLO_MODEL,qwen3.5-27b}
       sampling:
         temperature: 0.0
-        # max_turns is 1 for the verifier, so its own ceiling is far higher; held
-        # at the solver's value so one number covers the whole run.
+        # Deliberately NOT held at the solver's 6,000. The verifier runs a single
+        # turn, so its bound is `base_prompt + 1 * max_tokens` -- 2,449 + 12,000
+        # = 14,449 against 65,536, roughly 4.5x headroom. None of the solver's
+        # turn arithmetic applies, so lowering this buys no context back.
+        #
+        # It is also the one role measured to exhaust its ceiling: across the two
+        # tool runs the verifier returned 190-326 tokens ten times out of eleven
+        # and once ran away and was clipped at 12,000 (`finish_reason: length`).
+        # 12,000 already failed to contain that; halving it could only truncate a
+        # verdict that would otherwise have parsed, for no safety gain.
         max_tokens: 12000
         provider_options:
           extra_body:

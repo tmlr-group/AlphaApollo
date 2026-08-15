@@ -5,6 +5,7 @@ import json
 import pytest
 
 from alphaapollo.common.environment.default.projection import (
+    MAX_OBSERVATION_STREAM_BYTES,
     format_tool_response,
     format_tool_response_payload,
     tool_response_payload,
@@ -193,3 +194,91 @@ def test_python_feedback_ablation_does_not_redact_other_tool_failures(
 def test_payload_formatter_rejects_non_mapping_input() -> None:
     with pytest.raises(TypeError, match="must be a dict"):
         format_tool_response_payload([])  # type: ignore[arg-type]
+
+
+def test_small_streams_reach_the_model_byte_for_byte() -> None:
+    """The cap must not touch the results this workload actually produces.
+
+    Real `<tool_response>` payloads here run 174-538 bytes; the cap sits at
+    1,024 per stream precisely so ordinary output is never reshaped.
+    """
+    response = ToolResponse(
+        call_id="bash-call",
+        tool_id="bash",
+        stdout="Ratio: 0.58\nFraction: 29/50\n",
+        stderr="",
+        exit_code=0,
+    )
+
+    payload = tool_response_payload(response)
+
+    assert payload["stdout"] == "Ratio: 0.58\nFraction: 29/50\n"
+    assert payload["stderr"] == ""
+
+
+def test_oversized_streams_are_capped_per_stream_with_a_visible_marker() -> None:
+    """An unbounded result would overrun the context; a silent one would mislead.
+
+    The execution layer bounds a stream at 50KB, which is sized for an artifact
+    on disk, not for text retained in every later prompt. The Environment caps
+    what it retains, keeps the *tail* -- where a computation prints its answer --
+    and says so, because a model that cannot tell it got a partial result will
+    trust a partial answer.
+    """
+    stdout = "".join(f"row {index}\n" for index in range(20_000))
+    stderr = "E" * 40_000
+    response = ToolResponse(
+        call_id="bash-call",
+        tool_id="bash",
+        stdout=stdout,
+        stderr=stderr,
+        exit_code=0,
+    )
+
+    payload = tool_response_payload(response)
+
+    for stream in ("stdout", "stderr"):
+        rendered = payload[stream]
+        assert f"[{stream} truncated:" in rendered
+        assert len(rendered.encode("utf-8")) < MAX_OBSERVATION_STREAM_BYTES + 200
+
+    # The tail survives: the last line printed is the one the model needs.
+    assert "row 19999" in payload["stdout"]
+    assert "row 0\n" not in payload["stdout"]
+
+
+def test_the_cap_bounds_the_whole_observation_not_just_one_stream() -> None:
+    """Both streams are capped, so the retained observation is bounded either way.
+
+    A command that writes 50KB to each stream used to contribute both in full.
+    """
+    response = ToolResponse(
+        call_id="bash-call",
+        tool_id="bash",
+        stdout="O" * (50 * 1024),
+        stderr="E" * (50 * 1024),
+        exit_code=1,
+    )
+
+    observation = format_tool_response(response)
+
+    assert len(observation.encode("utf-8")) < 4 * MAX_OBSERVATION_STREAM_BYTES
+    decoded = _decode_observation(observation)
+    assert "[stdout truncated:" in decoded["stdout"]
+    assert "[stderr truncated:" in decoded["stderr"]
+
+
+def test_a_refused_or_redacted_result_carries_no_stream_to_cap() -> None:
+    """The cap applies where streams are surfaced and nowhere else."""
+    error = ToolError(
+        stage="policy",
+        code="tool_not_granted",
+        message="tool 'bash' is not granted to this role",
+        call_id="bash-call",
+        tool_id="bash",
+    )
+
+    payload = tool_response_payload(error)
+
+    assert "stdout" not in payload
+    assert "stderr" not in payload
