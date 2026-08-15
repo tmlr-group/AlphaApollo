@@ -24,8 +24,9 @@ primitive. Their filenames are kept stable for import compatibility:
   focused sibling modules under `environment/default/`.
 - `execution/backends/docker.py` owns the Docker CLI environment and backend.
   `backends/local.py` owns host-local subprocess execution,
-  `backends/manager.py` selects a backend, and `backends/podman.py` owns
-  the stable rootless Podman facade. Podman subprocess runners, CLI lifecycle,
+  `backends/manager.py` selects a backend, and
+  `execution/backends/podman.py` owns the stable rootless Podman facade.
+  Podman subprocess runners, CLI lifecycle,
   and backend adaptation live under `backends/_podman/`. The former imports
   from `docker.py` remain available as compatibility aliases.
 - `execution/session.py` is the stable session import facade. Backend borrowing,
