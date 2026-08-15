@@ -91,6 +91,18 @@ def test_exec_propagates_nonzero_exit() -> None:
     assert record.stderr == "err"
 
 
+def test_exec_with_timeout_overrides_profile_for_one_call() -> None:
+    r = _ScriptedRunner(
+        exec_result=PodmanResult(stdout="", stderr="", exit_code=124, timed_out=True)
+    )
+    backend = PodmanBackend(profile=LEAN_DEFAULT, runner=r)
+
+    record = backend.exec_with_timeout("sleep 2", timeout_seconds=1.5)
+
+    assert record.exit_code == 124
+    assert "command timed out after 1.5s" in record.stderr
+
+
 @pytest.mark.parametrize(
     "error",
     [

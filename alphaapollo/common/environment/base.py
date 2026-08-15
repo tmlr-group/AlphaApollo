@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field
@@ -106,7 +107,16 @@ class EnvironmentTransition(Mapping[str, Any]):
             raise TypeError("success must be a bool when provided")
         if not isinstance(self.metadata, dict):
             raise TypeError("metadata must be a dict")
-        object.__setattr__(self, "reward", float(self.reward))
+        reward = self.reward
+        if isinstance(reward, (bool, str, bytes)):
+            raise TypeError("reward must be a finite number")
+        try:
+            normalized_reward = float(reward)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise TypeError("reward must be a finite number") from exc
+        if not math.isfinite(normalized_reward):
+            raise ValueError("reward must be finite")
+        object.__setattr__(self, "reward", normalized_reward)
         object.__setattr__(self, "metadata", copy.deepcopy(self.metadata))
 
     @property

@@ -842,6 +842,15 @@ class PodmanBackend:
         """Compatibility entry point; execution itself is always streaming."""
         return self.exec_stream(cmd)
 
+    def exec_with_timeout(
+        self,
+        cmd: str,
+        *,
+        timeout_seconds: float | None,
+    ) -> ToolCallRecord:
+        """Run one command with a per-call timeout in a persistent container."""
+        return self.exec_stream_with_timeout(cmd, timeout_seconds=timeout_seconds)
+
     def exec_stream(
         self,
         cmd: str,
@@ -849,6 +858,41 @@ class PodmanBackend:
         on_output: OutputSink | None = None,
         cancellation: CancellationToken | None = None,
         artifact_store: ArtifactStore | None = None,
+    ) -> ToolCallRecord:
+        return self._exec_stream(
+            cmd,
+            timeout_seconds=self._profile.timeout_seconds,
+            on_output=on_output,
+            cancellation=cancellation,
+            artifact_store=artifact_store,
+        )
+
+    def exec_stream_with_timeout(
+        self,
+        cmd: str,
+        *,
+        timeout_seconds: float | None,
+        on_output: OutputSink | None = None,
+        cancellation: CancellationToken | None = None,
+        artifact_store: ArtifactStore | None = None,
+    ) -> ToolCallRecord:
+        """Stream one command with a timeout that does not mutate the profile."""
+        return self._exec_stream(
+            cmd,
+            timeout_seconds=timeout_seconds,
+            on_output=on_output,
+            cancellation=cancellation,
+            artifact_store=artifact_store,
+        )
+
+    def _exec_stream(
+        self,
+        cmd: str,
+        *,
+        timeout_seconds: float | None,
+        on_output: OutputSink | None,
+        cancellation: CancellationToken | None,
+        artifact_store: ArtifactStore | None,
     ) -> ToolCallRecord:
         """Run ``cmd`` in the container; map the PodmanResult onto a ToolCallRecord.
 
@@ -868,7 +912,7 @@ class PodmanBackend:
             result = exec_in_streaming(
                 self._name,
                 cmd,
-                timeout_seconds=self._profile.timeout_seconds,
+                timeout_seconds=timeout_seconds,
                 on_output=on_output,
                 cancellation=cancellation,
                 runner=self._runner,
@@ -915,7 +959,7 @@ class PodmanBackend:
                 message = "failed to kill sandbox"
                 stderr = f"{stderr}\n{message}" if stderr else message
             if result.timed_out:
-                status = f"command timed out after {self._profile.timeout_seconds}s"
+                status = f"command timed out after {timeout_seconds}s"
                 exit_code = 124
             else:
                 status = "command cancelled"

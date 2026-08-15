@@ -3,7 +3,11 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"Default tool-capable Environment and its execution bridge."
+"""Default tool-capable Environment and its execution bridges.
+
+The module defines the normalized bridge result first, concrete bridge
+adapters second, and the single-episode Environment lifecycle last.
+"""
 
 from __future__ import annotations
 
@@ -43,6 +47,7 @@ from alphaapollo.common.execution import (
 )
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.execution.workspace import WorkspaceLease, WorkspaceProvider
+from alphaapollo.common.grader import extract_final_answer, get_grader, grade
 from alphaapollo.common.trajectory.recorder import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
@@ -54,6 +59,7 @@ from alphaapollo.common.trajectory.recorder import (
 )
 
 
+# Bridge result contract -----------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class ToolBridgeResult:
     """Normalized result for zero or one tool call.
@@ -177,6 +183,7 @@ class ToolBridge(Protocol):
     def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult: ...
 
 
+# Bridge implementations -----------------------------------------------------
 class GatewayToolBridge:
     """Production adapter for one already-composed downstream ToolGateway.
 
@@ -423,6 +430,7 @@ logger = logging.getLogger(__name__)
 Cleanup = Callable[[EnvironmentSession], None]
 
 
+# Environment lifecycle ------------------------------------------------------
 class DefaultEnvironment(BaseEnvironment[str, Any]):
     """One policy-free episode between an agent runtime and atomic tools.
 
@@ -442,6 +450,7 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         execution_mode: str = "default",
         workspace_provider: WorkspaceProvider | None = None,
         feedback_mode: FeedbackMode = "differentiated",
+        grader_id: str | None = None,
     ) -> None:
         if max_steps is not None and (
             isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1
@@ -460,6 +469,10 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             raise ValueError(
                 f"unknown feedback_mode {feedback_mode!r}; expected one of {sorted(FEEDBACK_MODES)}"
             )
+        if grader_id is not None:
+            # Resolve now: a matrix must not run for an hour and then discover at
+            # its first terminal step that the grader does not exist.
+            get_grader(grader_id)
         self._tool_bridge = tool_bridge
         self._events = event_sink or NullEnvironmentEventSink()
         self._max_steps = max_steps
@@ -468,6 +481,8 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         self._execution_mode = execution_mode
         self._feedback_mode = feedback_mode
         self._workspace_provider = workspace_provider
+        self._grader_id = grader_id
+        self._gold: str | None = None
         self._workspace_lease: WorkspaceLease | None = None
         self._session: EnvironmentSession | None = None
         self._closed_without_session = False
@@ -507,20 +522,8 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             round_index = context.round_index
             initial_observation = context.user_prompt
             workspace_snapshot_ref = context.metadata.get("workspace_snapshot_ref")
-            episode_context = {
-                key: value
-                for key, value in context.metadata.items()
-                if key != "workspace_snapshot_ref"
-            }
-            episode_context["system_prompt"] = context.system_prompt
-            if context.task_id is not None:
-                episode_context["task_id"] = context.task_id
-            if context.seed is not None:
-                episode_context["seed"] = context.seed
-            if context.task_payload:
-                episode_context["task_payload"] = context.task_payload
-            if context.environment_config:
-                episode_context["environment_config"] = context.environment_config
+            episode_context = _episode_context_from(context)
+            self._gold = _gold_from_payload(context.task_payload, self._grader_id)
         if session_id is None or actor is None:
             raise TypeError("session_id and actor are required")
         if self._session is not None or self._closed_without_session:
@@ -540,21 +543,12 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
                 "workspace_snapshot_ref": workspace_snapshot_ref,
             }
         )
-        if workspace_snapshot_ref is None and self._workspace_provider is not None:
-            lease = self._workspace_provider.acquire(
-                session_id=session_id,
-                actor=actor,
-                branch_id=branch_id,
-            )
-            if not isinstance(lease, WorkspaceLease):
-                raise TypeError("workspace provider must return WorkspaceLease")
-            try:
-                ensure_safe_environment_input({"workspace_snapshot_ref": lease.ref})
-            except Exception:
-                lease.close()
-                raise
-            self._workspace_lease = lease
-            workspace_snapshot_ref = lease.ref
+        workspace_snapshot_ref = self._resolve_workspace_snapshot(
+            workspace_snapshot_ref,
+            session_id=session_id,
+            actor=actor,
+            branch_id=branch_id,
+        )
         initial_capture = EnvironmentCapture(
             kind=EnvironmentCaptureKind.MODEL_INPUT,
             content=input_content,
@@ -588,6 +582,31 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             observation=initial_observation,
             metadata={"session": session.snapshot()},
         )
+
+    def _resolve_workspace_snapshot(
+        self,
+        current_ref: str | None,
+        *,
+        session_id: str,
+        actor: str,
+        branch_id: str,
+    ) -> str | None:
+        if current_ref is not None or self._workspace_provider is None:
+            return current_ref
+        lease = self._workspace_provider.acquire(
+            session_id=session_id,
+            actor=actor,
+            branch_id=branch_id,
+        )
+        if not isinstance(lease, WorkspaceLease):
+            raise TypeError("workspace provider must return WorkspaceLease")
+        try:
+            ensure_safe_environment_input({"workspace_snapshot_ref": lease.ref})
+        except Exception:
+            lease.close()
+            raise
+        self._workspace_lease = lease
+        return lease.ref
 
     def step(self, action: Any) -> EnvironmentTransition:
         session = self._require_session()
@@ -661,6 +680,13 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
 
     def close(self) -> None:
         if self._session is None:
+            close = getattr(self._tool_bridge, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    logger.exception("tool bridge cleanup failed before environment init")
+                    return
             self._closed_without_session = True
             return
         session = self._session
@@ -929,6 +955,24 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         self._emit_observation(observation)
         return self._output(observation, done=True, success=False)
 
+    def _reward(self, observation: EnvironmentObservation, *, done: bool) -> float:
+        """Grade the final answer in loop, when this episode was given gold.
+
+        Only a terminal observation is graded: an intermediate tool result is not
+        an answer. An unscoreable verdict is 0.0 rather than a penalty, because
+        failing to parse an answer is not evidence the agent did worse than one
+        that answered wrongly.
+        """
+
+        if not done or self._grader_id is None or self._gold is None:
+            return 0.0
+        verdict = grade(
+            extract_final_answer(observation.content),
+            self._gold,
+            grader_id=self._grader_id,
+        )
+        return 1.0 if verdict else 0.0
+
     def _output(
         self,
         observation: EnvironmentObservation,
@@ -947,7 +991,7 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         response_format_valid, env_action_valid = _tool_validity(tool_result)
         return EnvironmentTransition(
             observation=observation.content,
-            reward=0.0,
+            reward=self._reward(observation, done=done),
             done=done,
             success=success,
             response_format_valid=response_format_valid,
@@ -955,6 +999,43 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             termination_reason=session.termination_reason if done else None,
             metadata=metadata,
         )
+
+
+def _gold_from_payload(payload: Any, grader_id: str | None) -> str | None:
+    """Read the gold answer an episode was given, if it was given one.
+
+    Gold reaches an Environment only through ``task_payload``, which the prepared
+    dataset's private projection populates. Training needs it in loop to produce
+    a reward; evaluation grades after the fact and must never configure a grader
+    here, which its config parser refuses outright.
+    """
+
+    if grader_id is None or not isinstance(payload, Mapping):
+        return None
+    gold = payload.get("answer")
+    if gold is None:
+        return None
+    if not isinstance(gold, str):
+        raise ValueError("task_payload['answer'] must be a string when a grader is configured")
+    return gold
+
+
+def _episode_context_from(context: EnvironmentContext) -> dict[str, Any]:
+    """Project the canonical init context onto captured episode metadata."""
+
+    episode_context = {
+        key: value for key, value in context.metadata.items() if key != "workspace_snapshot_ref"
+    }
+    episode_context["system_prompt"] = context.system_prompt
+    if context.task_id is not None:
+        episode_context["task_id"] = context.task_id
+    if context.seed is not None:
+        episode_context["seed"] = context.seed
+    if context.task_payload:
+        episode_context["task_payload"] = context.task_payload
+    if context.environment_config:
+        episode_context["environment_config"] = context.environment_config
+    return episode_context
 
 
 def _capture_model_action(action: Any) -> dict[str, Any]:

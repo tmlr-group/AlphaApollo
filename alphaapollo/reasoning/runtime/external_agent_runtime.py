@@ -1,0 +1,552 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Run a third-party coding agent behind the shared :class:`AgentRuntime` contract.
+
+An external agent owns its own model-to-tool loop, so this Runtime never drives
+generation or steps an Environment.  It hands one :class:`AgentTask` to a session,
+receives the events that already happened, and projects them onto the same
+``AgentResult``/``AgentTurn`` records the AlphaApollo Runtime produces.
+
+Two properties are deliberate:
+
+* ``AgentTurn.environment_transition`` stays mandatory.  Rather than relaxing that
+  contract or faking an Environment, each turn carries a synthesized canonical
+  :class:`EnvironmentTransition` whose metadata self-reports the external origin.
+* The generation records are honest.  An external agent returns text, not a
+  trainable token span, so ``provenance`` and every token/logprob field stay
+  ``None`` and ``AgentResult.metadata`` is labelled ``policy_source=external_agent``
+  with ``trainable=False``.  ``GenerationResponse.is_trainable`` is therefore
+  ``False`` by construction rather than by convention.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
+
+from alphaapollo.common.environment.base import EnvironmentObservation, EnvironmentTransition
+from alphaapollo.common.generation.base import (
+    GenerationRequest,
+    GenerationResponse,
+    SamplingOptions,
+    ToolCall,
+)
+from alphaapollo.common.trajectory.recorder import ensure_safe_environment_input
+from alphaapollo.reasoning.runtime.agent_runtime import (
+    AgentResult,
+    AgentRuntime,
+    AgentTask,
+    AgentTurn,
+)
+
+__all__ = [
+    "EVENT_KINDS",
+    "POLICY_SOURCE_EXTERNAL_AGENT",
+    "TERMINATION_REASONS",
+    "ExternalAgentRuntime",
+    "ExternalAgentSession",
+    "ExternalEvent",
+    "ExternalRunOutcome",
+    "encode_arguments",
+    "flatten_content_blocks",
+    "project_outcome",
+]
+
+#: Marks a trajectory whose text was produced by an agent we do not control.
+POLICY_SOURCE_EXTERNAL_AGENT = "external_agent"
+
+#: ``message``/``reasoning``/``tool_call`` describe what the agent produced;
+#: ``tool_result``/``error`` describe what came back to it.
+EVENT_KINDS = frozenset({"message", "reasoning", "tool_call", "tool_result", "error"})
+
+TERMINATION_REASONS = frozenset({"final", "truncated", "external_error", "cancelled", "timeout"})
+
+_GENERATION_KINDS = frozenset({"message", "reasoning", "tool_call"})
+
+
+def _plain_json_mapping(value: Any, *, name: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{name} must be a mapping")
+    return copy.deepcopy(dict(value))
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalEvent:
+    """One normalized event an external agent already emitted.
+
+    ``raw`` keeps the provider record verbatim so a projection bug never destroys
+    the only copy of what actually happened.
+    """
+
+    kind: str
+    content: str = ""
+    tool_call: ToolCall | None = None
+    call_id: str | None = None
+    tool_id: str | None = None
+    failed: bool = False
+    raw: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.kind not in EVENT_KINDS:
+            raise ValueError(f"kind must be one of {sorted(EVENT_KINDS)}, got {self.kind!r}")
+        if not isinstance(self.content, str):
+            raise TypeError("content must be a string")
+        if self.kind == "tool_call":
+            if not isinstance(self.tool_call, ToolCall):
+                raise TypeError("tool_call events require a ToolCall record")
+        elif self.tool_call is not None:
+            raise ValueError("tool_call is only valid on a tool_call event")
+        for name in ("call_id", "tool_id"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} must be a non-empty string when provided")
+        if not isinstance(self.failed, bool):
+            raise TypeError("failed must be a bool")
+        object.__setattr__(self, "raw", _plain_json_mapping(self.raw, name="raw"))
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalRunOutcome:
+    """Everything one external agent invocation is known to have produced."""
+
+    final_text: str
+    events: tuple[ExternalEvent, ...] = ()
+    termination_reason: str = "final"
+    usage: Mapping[str, Any] = field(default_factory=dict)
+    provider_metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.final_text, str):
+            raise TypeError("final_text must be a string")
+        events = tuple(self.events)
+        if any(not isinstance(event, ExternalEvent) for event in events):
+            raise TypeError("events must contain ExternalEvent records")
+        if self.termination_reason not in TERMINATION_REASONS:
+            raise ValueError(
+                f"termination_reason must be one of {sorted(TERMINATION_REASONS)}, "
+                f"got {self.termination_reason!r}"
+            )
+        object.__setattr__(self, "events", events)
+        object.__setattr__(self, "usage", _plain_json_mapping(self.usage, name="usage"))
+        object.__setattr__(
+            self,
+            "provider_metadata",
+            _plain_json_mapping(self.provider_metadata, name="provider_metadata"),
+        )
+
+
+@runtime_checkable
+class ExternalAgentSession(Protocol):
+    """One external agent invocation channel, owned by :class:`ExternalAgentRuntime`."""
+
+    def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome: ...
+
+    def close(self) -> None: ...
+
+
+@dataclass(slots=True)
+class _TurnDraft:
+    """The generation half of one turn plus the observations that closed it."""
+
+    text_parts: list[str] = field(default_factory=list)
+    reasoning_parts: list[str] = field(default_factory=list)
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    observations: list[ExternalEvent] = field(default_factory=list)
+
+    @property
+    def empty(self) -> bool:
+        return not (self.text_parts or self.reasoning_parts or self.tool_calls or self.observations)
+
+
+def _split_turns(events: Sequence[ExternalEvent]) -> list[_TurnDraft]:
+    """Group a flat event stream into ``generation -> observation`` turns.
+
+    A turn stays open while the agent is producing (text, reasoning, tool calls)
+    and while consecutive results come back.  The first generation event after an
+    observation starts the next turn, so parallel tool calls answered by several
+    results collapse into one turn rather than inventing generations.
+    """
+
+    drafts: list[_TurnDraft] = []
+    current = _TurnDraft()
+    for event in events:
+        if event.kind in _GENERATION_KINDS:
+            if current.observations:
+                drafts.append(current)
+                current = _TurnDraft()
+            if event.kind == "message":
+                if event.content:
+                    current.text_parts.append(event.content)
+            elif event.kind == "reasoning":
+                if event.content:
+                    current.reasoning_parts.append(event.content)
+            else:
+                assert event.tool_call is not None  # guaranteed by ExternalEvent
+                current.tool_calls.append(event.tool_call)
+        else:
+            current.observations.append(event)
+    if not current.empty:
+        drafts.append(current)
+    return drafts
+
+
+def _observation(draft: _TurnDraft) -> EnvironmentObservation:
+    """Project the results that closed one turn onto the canonical observation."""
+
+    results = draft.observations
+    if not results:
+        return EnvironmentObservation(kind="external_agent_turn", content="")
+    failed = [event for event in results if event.failed]
+    content = "\n".join(event.content for event in results if event.content)
+    first = results[0]
+    single = len(results) == 1
+    return EnvironmentObservation(
+        kind="external_tool_result",
+        content=content,
+        call_id=first.call_id if single else None,
+        tool_id=first.tool_id if single else None,
+        attempted=True,
+        error_stage="external_tool" if failed else None,
+        error_code="external_tool_error" if failed else None,
+    )
+
+
+def _transition(
+    draft: _TurnDraft,
+    *,
+    terminal: bool,
+    termination_reason: str,
+    agent: str,
+) -> EnvironmentTransition:
+    raw_events = [event.raw for event in draft.observations if event.raw]
+    metadata: dict[str, Any] = {
+        "external": {
+            "agent": agent,
+            "synthesized": True,
+            "tool_results": len(draft.observations),
+        }
+    }
+    if raw_events:
+        metadata["external"]["raw"] = raw_events
+    return EnvironmentTransition(
+        observation=_observation(draft),
+        reward=0.0,
+        done=terminal,
+        success=None,
+        termination_reason=termination_reason if terminal else None,
+        metadata=metadata,
+    )
+
+
+def _continuation_messages(draft: _TurnDraft) -> list[dict[str, Any]]:
+    """Reconstruct the transcript this turn added, for the next turn's request."""
+
+    messages: list[dict[str, Any]] = []
+    text = "".join(draft.text_parts)
+    if text or draft.tool_calls:
+        assistant: dict[str, Any] = {"role": "assistant", "content": text}
+        if draft.tool_calls:
+            assistant["tool_calls"] = [
+                {"id": call.id, "name": call.name, "arguments": call.arguments}
+                for call in draft.tool_calls
+            ]
+        messages.append(assistant)
+    for event in draft.observations:
+        message: dict[str, Any] = {"role": "tool", "content": event.content}
+        if event.call_id is not None:
+            message["tool_call_id"] = event.call_id
+        if event.tool_id is not None:
+            message["name"] = event.tool_id
+        messages.append(message)
+    return messages
+
+
+def project_outcome(
+    task: AgentTask,
+    outcome: ExternalRunOutcome,
+    *,
+    agent: str,
+    model: str,
+    sampling: SamplingOptions,
+) -> AgentResult:
+    """Project one external outcome onto the canonical Runtime trajectory records.
+
+    Pure and separately testable: no subprocess, filesystem, or session state.
+    """
+
+    if not isinstance(task, AgentTask):
+        raise TypeError("task must be an AgentTask")
+    if not isinstance(outcome, ExternalRunOutcome):
+        raise TypeError("outcome must be an ExternalRunOutcome")
+    if not isinstance(sampling, SamplingOptions):
+        raise TypeError("sampling must be a SamplingOptions")
+
+    drafts = _split_turns(outcome.events)
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": task.system},
+        {"role": "user", "content": task.prompt},
+    ]
+    # The external agent owns its own context; this transcript is reconstructed
+    # from the events we observed, which is why the request says so explicitly.
+    provider_options = {
+        "external_runtime": agent,
+        "sampling_controlled_by": "external_agent",
+        "messages_reconstructed": True,
+        **outcome.provider_metadata,
+    }
+
+    turns: list[AgentTurn] = []
+    for index, draft in enumerate(drafts):
+        terminal = index == len(drafts) - 1
+        request = GenerationRequest(
+            request_id=f"{task.task_id}:{index}",
+            model=model,
+            messages=tuple(copy.deepcopy(message) for message in messages),
+            sampling=sampling,
+            group_id=task.task_id,
+            sample_id=task.sample_id,
+            provider_options=copy.deepcopy(provider_options),
+            routing_key=task.routing_key,
+        )
+        response = GenerationResponse(
+            request_id=request.request_id,
+            content="".join(draft.text_parts),
+            group_id=request.group_id,
+            sample_id=request.sample_id,
+            reasoning_content="".join(draft.reasoning_parts) or None,
+            finish_reason=outcome.termination_reason if terminal else None,
+            tool_calls=tuple(draft.tool_calls),
+            # Usage is reported once per invocation, so attribute it to the turn
+            # that carries the terminal transition instead of duplicating it.
+            usage=copy.deepcopy(dict(outcome.usage)) if terminal else {},
+            backend_metadata={"agent": agent, **copy.deepcopy(dict(outcome.provider_metadata))},
+            prompt_token_ids=None,
+            response_token_ids=None,
+            response_logprobs=None,
+            provenance=None,
+        )
+        turns.append(
+            AgentTurn(
+                index=index,
+                generation_request=request,
+                generation_response=response,
+                environment_transition=_transition(
+                    draft,
+                    terminal=terminal,
+                    termination_reason=outcome.termination_reason,
+                    agent=agent,
+                ),
+            )
+        )
+        messages.extend(_continuation_messages(draft))
+
+    metadata = dict(task.metadata)
+    metadata.update(
+        policy_source=POLICY_SOURCE_EXTERNAL_AGENT,
+        trainable=False,
+        external={"agent": agent, "model": model, **copy.deepcopy(dict(outcome.provider_metadata))},
+    )
+    return AgentResult(
+        task_id=task.task_id,
+        final_text=outcome.final_text,
+        turns=tuple(turns),
+        termination_reason=outcome.termination_reason,
+        metadata=metadata,
+    )
+
+
+def _safe_directory_name(task_id: str, index: int) -> str:
+    cleaned = "".join(char if char.isalnum() or char in "-_" else "-" for char in task_id)
+    return f"{index:04d}-{cleaned[:80] or 'task'}"
+
+
+class ExternalAgentRuntime(AgentRuntime):
+    """Run each task through its own external agent session and workspace.
+
+    Unlike :class:`AlphaApolloAgentRuntime`, ``run_batch`` is bounded concurrency
+    rather than a shared forward pass: each task is an independent subprocess or
+    remote session, so the batch exists only to preserve order and identity.
+    Failures propagate (fail-fast), matching the AlphaApollo Runtime; per-cell
+    tolerance belongs to the evaluation application that already reruns cells.
+    """
+
+    def __init__(
+        self,
+        session_factory: Callable[[], ExternalAgentSession],
+        *,
+        agent: str,
+        model: str,
+        workspace_root: Path | str | None = None,
+        keep_workspaces: bool = False,
+        concurrency: int = 1,
+        temperature: float = 1.0,
+        max_tokens: int = 4096,
+        top_p: float = 1.0,
+    ) -> None:
+        if not callable(session_factory):
+            raise TypeError("session_factory must be callable")
+        for name, value in (("agent", agent), ("model", model)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
+            raise ValueError("concurrency must be at least one")
+        if not isinstance(keep_workspaces, bool):
+            raise TypeError("keep_workspaces must be a bool")
+        self._session_factory = session_factory
+        self._agent = agent
+        self._model = model
+        self._workspace_root = Path(workspace_root) if workspace_root is not None else None
+        self._keep_workspaces = keep_workspaces
+        self._concurrency = concurrency
+        # Declared, not enforced: an external agent decides its own decoding, so
+        # this records what AlphaApollo asked for, never what it guarantees.
+        self._sampling = SamplingOptions(
+            temperature=float(temperature), max_tokens=max_tokens, top_p=float(top_p)
+        )
+        self._closed = False
+
+    def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+        if self._closed:
+            raise RuntimeError("ExternalAgentRuntime is closed")
+        if isinstance(tasks, (str, bytes)) or not isinstance(tasks, Sequence):
+            raise TypeError("tasks must be a sequence of AgentTask")
+        materialized = tuple(tasks)
+        if any(not isinstance(task, AgentTask) for task in materialized):
+            raise TypeError("tasks must contain AgentTask records")
+        identities = [task.task_id for task in materialized]
+        if len(set(identities)) != len(identities):
+            raise ValueError("tasks must have unique task_id values")
+        if not materialized:
+            return []
+        for task in materialized:
+            # The same gate DefaultEnvironment applies before a model sees an
+            # observation. An external process is further from us, not closer,
+            # so evaluator-only material must not reach it either.
+            ensure_safe_environment_input(
+                {"system": task.system, "prompt": task.prompt, "metadata": dict(task.metadata)}
+            )
+
+        root, cleanup_root = self._workspace_base()
+        sessions: list[ExternalAgentSession] = []
+        workspaces: list[Path] = []
+        primary_error: BaseException | None = None
+        try:
+            workspaces = [
+                root / _safe_directory_name(task.task_id, index)
+                for index, task in enumerate(materialized)
+            ]
+            for workspace in workspaces:
+                workspace.mkdir(parents=True, exist_ok=True)
+
+            def execute(index: int) -> AgentResult:
+                session = self._session_factory()
+                if not isinstance(session, ExternalAgentSession):
+                    raise TypeError("session_factory must return an ExternalAgentSession")
+                sessions.append(session)
+                task = materialized[index]
+                outcome = session.run(task, workspace=workspaces[index])
+                if not isinstance(outcome, ExternalRunOutcome):
+                    raise TypeError(
+                        f"session for task {task.task_id!r} returned {type(outcome).__name__}; "
+                        "expected ExternalRunOutcome"
+                    )
+                return project_outcome(
+                    task,
+                    outcome,
+                    agent=self._agent,
+                    model=self._model,
+                    sampling=self._sampling,
+                )
+
+            if self._concurrency == 1:
+                return [execute(index) for index in range(len(materialized))]
+            with ThreadPoolExecutor(max_workers=self._concurrency) as pool:
+                return list(pool.map(execute, range(len(materialized))))
+        except BaseException as exc:
+            primary_error = exc
+            raise
+        finally:
+            errors = _close_all(sessions)
+            if not self._keep_workspaces:
+                # Remove the per-task directories whether the root was supplied
+                # or temporary, so `keep_workspaces` means the same thing in both.
+                for workspace in workspaces:
+                    shutil.rmtree(workspace, ignore_errors=True)
+                cleanup_root()
+            # A cleanup failure must never mask the failure that caused it.
+            if errors and primary_error is None:
+                raise errors[0]
+
+    def close(self) -> None:
+        self._closed = True
+
+    def terminate(self, reason: str = "workflow_shutdown") -> None:
+        del reason
+        self.close()
+
+    def _workspace_base(self) -> tuple[Path, Callable[[], None]]:
+        if self._workspace_root is not None:
+            root = self._workspace_root
+            root.mkdir(parents=True, exist_ok=True)
+            return root, lambda: None
+        temporary = tempfile.mkdtemp(prefix="alphaapollo-external-")
+        return Path(temporary), lambda: shutil.rmtree(temporary, ignore_errors=True)
+
+
+def _close_all(sessions: Sequence[ExternalAgentSession]) -> list[BaseException]:
+    errors: list[BaseException] = []
+    for session in sessions:
+        try:
+            session.close()
+        except BaseException as exc:  # noqa: BLE001 - report every close failure
+            errors.append(exc)
+    return errors
+
+
+def encode_arguments(value: Any) -> str:
+    """Encode structured tool arguments the way ``ToolCall.arguments`` expects."""
+
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def flatten_content_blocks(content: Any) -> str:
+    """Flatten MCP-style content blocks into the text an observation carries.
+
+    Claude Code tool results and Codex MCP tool results share this shape, so a
+    non-text block is preserved as JSON instead of being dropped.
+    """
+
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, Sequence) and not isinstance(content, (bytes, bytearray)):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, Mapping) and block.get("type") == "text":
+                parts.append(str(block.get("text") or ""))
+            else:
+                parts.append(json.dumps(copy.deepcopy(block), ensure_ascii=False, default=str))
+        return "\n".join(parts)
+    return str(content)

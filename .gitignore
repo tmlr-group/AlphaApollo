@@ -44,3 +44,5 @@ tmp/
 # Local workflow run artifacts (trajectories, per-run result.json, reports).
 # Runs are reproducible from the config + seed; the outputs are not source.
 runs/
+# Prepared datasets are reproducible from their pinned source revision + manifest.
+data/

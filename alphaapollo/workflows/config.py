@@ -38,6 +38,8 @@ from string import Formatter
 from types import MappingProxyType
 from typing import Any
 
+from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
+
 __all__ = [
     "CONFIG_VERSION",
     "ConfigError",
@@ -51,6 +53,7 @@ __all__ = [
     "StepConfig",
     "TransitionConfig",
     "WorkflowConfig",
+    "compose_config_mapping",
     "load_run_config",
     "load_workflow_config",
     "parse_run_config",
@@ -110,10 +113,28 @@ class RoleConfig:
     tools: tuple[str, ...] = ()
     input_template: str | None = None
     output_format: str | None = None
+    prompt_ref: str | None = None
 
     def __post_init__(self) -> None:
         _require_identifier(self.id, "role.id")
         _require_identifier(self.target, f"role {self.id!r}.target")
+        if self.prompt_ref is not None:
+            _require_non_empty_string(self.prompt_ref, f"role {self.id!r}.prompt_ref")
+            try:
+                prompt = resolve_prompt(self.prompt_ref)
+            except PromptConfigError as exc:
+                raise ConfigError(f"role {self.id!r}.prompt_ref is invalid: {exc}") from exc
+            resolved_input = prompt.user_template if prompt.user_template else None
+            if self.system_prompt is not None and self.system_prompt != prompt.system:
+                raise ConfigError(
+                    f"role {self.id!r}.system_prompt does not match {self.prompt_ref!r}"
+                )
+            if self.input_template is not None and self.input_template != resolved_input:
+                raise ConfigError(
+                    f"role {self.id!r}.input_template does not match {self.prompt_ref!r}"
+                )
+            object.__setattr__(self, "system_prompt", prompt.system)
+            object.__setattr__(self, "input_template", resolved_input)
         if self.system_prompt is not None:
             _require_string(self.system_prompt, f"role {self.id!r}.system_prompt")
         if self.model is not None:
@@ -267,6 +288,12 @@ class WorkflowConfig:
         for step in self.steps:
             if step.role not in roles:
                 raise ConfigError(f"step {step.id!r} references unknown role {step.role!r}")
+            role = roles[step.role]
+            if role.prompt_ref is not None and step.input_template is not None:
+                raise ConfigError(
+                    f"step {step.id!r}.input_template cannot override prompt_ref "
+                    f"{role.prompt_ref!r} owned by role {role.id!r}"
+                )
             if step.candidate_from is not None:
                 source = steps.get(step.candidate_from)
                 if source is None:
@@ -514,6 +541,63 @@ def read_config_mapping(path: str | Path) -> dict[str, Any]:
     return dict(raw)
 
 
+def compose_config_mapping(path: str | Path) -> dict[str, Any]:
+    """Read one config and resolve its Hydra defaults list when present.
+
+    Standalone JSON/YAML mappings keep their existing behavior. A YAML primary
+    config containing ``defaults`` is composed relative to its own directory,
+    with AlphaApollo's packaged config groups appended after that primary search
+    path. Hydra control nodes are consumed before the strict RunConfig parser sees
+    the resulting ordinary mapping.
+    """
+
+    source = Path(path).resolve()
+    raw = read_config_mapping(source)
+    if "defaults" not in raw:
+        return raw
+    if source.suffix.lower() != ".yaml":
+        raise ConfigError("Hydra-composed configs must use the .yaml extension")
+
+    try:
+        from hydra import compose, initialize_config_dir
+        from hydra.errors import HydraException
+        from omegaconf import OmegaConf
+        from omegaconf.errors import OmegaConfBaseException
+    except ImportError as exc:  # pragma: no cover - packaging/install failure
+        raise ConfigError("hydra-core and omegaconf are required to compose YAML configs") from exc
+
+    hydra_node = raw.get("hydra", {})
+    if not isinstance(hydra_node, Mapping):
+        raise ConfigError("hydra must be a mapping when provided")
+    configured_paths = hydra_node.get("searchpath", ())
+    if isinstance(configured_paths, (str, bytes)) or not isinstance(configured_paths, Sequence):
+        raise ConfigError("hydra.searchpath must be a sequence")
+    search_paths = list(configured_paths)
+    if any(not isinstance(item, str) or not item.strip() for item in search_paths):
+        raise ConfigError("hydra.searchpath must contain non-empty strings")
+    packaged_path = "pkg://alphaapollo.configs"
+    if packaged_path not in search_paths:
+        search_paths.append(packaged_path)
+
+    try:
+        with initialize_config_dir(
+            config_dir=str(source.parent),
+            job_name="alphaapollo-workflow",
+            version_base=None,
+        ):
+            composed = compose(
+                config_name=source.stem,
+                overrides=[f"hydra.searchpath={json.dumps(search_paths)}"],
+            )
+            resolved = OmegaConf.to_container(composed, resolve=True, throw_on_missing=True)
+    except (HydraException, OmegaConfBaseException, OSError, ValueError) as exc:
+        raise ConfigError(f"could not compose config {source}: {exc}") from exc
+
+    if not isinstance(resolved, Mapping):
+        raise ConfigError("composed config root must be a mapping")
+    return dict(resolved)
+
+
 def parse_workflow_config(raw: Mapping[str, Any]) -> WorkflowConfig:
     """Validate a plain mapping as a topology-only Workflow config."""
 
@@ -599,7 +683,11 @@ def parse_run_config(
         verifiers=_parse_resources(top["verifiers"], "run.verifiers"),
         environment=_parse_resource(top["environment"], "run.environment"),
         output=_parse_output(top["output"], root),
-        evaluation=(_parse_evaluation(top["evaluation"], root) if "evaluation" in top else None),
+        evaluation=(
+            _parse_evaluation(top["evaluation"], root)
+            if top.get("evaluation") is not None
+            else None
+        ),
     )
 
 
@@ -607,7 +695,7 @@ def load_run_config(path: str | Path) -> RunConfig:
     """Load a run recipe, resolving its relative paths beside the recipe file."""
 
     source = Path(path).resolve()
-    return parse_run_config(read_config_mapping(source), base_dir=source.parent)
+    return parse_run_config(compose_config_mapping(source), base_dir=source.parent)
 
 
 def _parse_role(value: Any, index: int) -> RoleConfig:
@@ -616,6 +704,7 @@ def _parse_role(value: Any, index: int) -> RoleConfig:
     allowed = {
         "id",
         "target",
+        "prompt_ref",
         "system_prompt",
         "model",
         "tools",
@@ -624,9 +713,14 @@ def _parse_role(value: Any, index: int) -> RoleConfig:
     }
     _reject_unknown(raw, allowed, where)
     _require_keys(raw, {"id", "target"}, where)
+    if raw.get("prompt_ref") is not None and any(
+        raw.get(name) is not None for name in ("system_prompt", "input_template")
+    ):
+        raise ConfigError(f"{where} cannot combine prompt_ref with system_prompt or input_template")
     return RoleConfig(
         id=_raw_string(raw["id"], f"{where}.id"),
         target=_raw_string(raw["target"], f"{where}.target"),
+        prompt_ref=_optional_string(raw.get("prompt_ref"), f"{where}.prompt_ref"),
         system_prompt=_optional_string(raw.get("system_prompt"), f"{where}.system_prompt"),
         model=_optional_string(raw.get("model"), f"{where}.model"),
         tools=_raw_string_tuple(raw.get("tools", ()), f"{where}.tools"),

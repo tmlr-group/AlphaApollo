@@ -1,46 +1,36 @@
-"""AIME data/checker coverage plus the canonical benchmark API seam."""
+"""AIME checker coverage plus the canonical benchmark API seam.
+
+Gold is not bundled with the package: it comes from the private projection of a
+prepared dataset, so these tests supply their own fixtures.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from alphaapollo.workflows.evaluation import (
-    DATASETS,
+    AimeProblem,
     check_aime_answer,
-    load_aime2024,
-    load_aime2026,
-    load_dataset,
     normalize_integer_answer,
-    run_aime2024,
 )
-from alphaapollo.workflows.evaluation.config import parse_config
 
 
-def test_dataset_loads_thirty_problems_with_gold() -> None:
-    problems = load_aime2024()
-    assert len(problems) == 30
-    assert all(problem.problem and problem.gold_answer for problem in problems)
-    assert all(normalize_integer_answer(problem.gold_answer) is not None for problem in problems)
+def _problem(gold: str = "204") -> AimeProblem:
+    return AimeProblem(
+        id="1",
+        problem="Reasoning... The final answer is 204",
+        gold_answer=gold,
+        year="2024",
+        url="",
+    )
 
 
-def test_aime2026_loads_thirty_problems_with_scoreable_gold() -> None:
-    problems = load_aime2026()
-    assert len(problems) == 30
-    assert all(problem.problem and problem.gold_answer for problem in problems)
-    assert all(problem.year == "2026" for problem in problems)
-    golds = [normalize_integer_answer(problem.gold_answer) for problem in problems]
-    assert all(gold is not None and 0 <= gold <= 999 for gold in golds)
-    assert len({problem.id for problem in problems}) == 30
+def test_package_no_longer_ships_gold_answers() -> None:
+    import alphaapollo.workflows.evaluation as evaluation
 
-
-def test_load_dataset_dispatches_by_name_and_rejects_unknown() -> None:
-    assert set(DATASETS) == {"aime2024_30", "aime2026_30"}
-    assert len(load_dataset("aime2024_30")) == 30
-    assert len(load_dataset("aime2026_30")) == 30
-    with pytest.raises(ValueError, match="unknown dataset"):
-        load_dataset("aime2099_30")
+    assert not hasattr(evaluation, "load_dataset")
+    assert not hasattr(evaluation, "DATASETS")
+    assert normalize_integer_answer("204") == 204
 
 
 def test_checker_is_integer_normalized() -> None:
@@ -106,32 +96,5 @@ def _canonical_mapping(tmp_path: Path) -> dict:
         "verifiers": {},
         "environment": {"type": "text_only", "options": {}},
         "output": {"directory": str(tmp_path / "configured")},
-        "evaluation": {"dataset": "aime2024_30", "conditions": ["no_tool"]},
+        "matrix": {"dataset": "aime2024_30", "conditions": ["no_tool"]},
     }
-
-
-def test_harness_accepts_only_canonical_config_and_scores_out_of_band(tmp_path: Path) -> None:
-    problem = load_aime2024()[0]
-    problem = type(problem)(
-        id=problem.id,
-        problem=problem.problem,
-        gold_answer="204",
-        year=problem.year,
-        url=problem.url,
-    )
-    report = run_aime2024(
-        parse_config(_canonical_mapping(tmp_path)),
-        workdir=tmp_path / "runs",
-        problems=[problem],
-    )
-
-    assert report.n == 1
-    assert report.n_correct == 1
-    assert report.n_certified == 0
-    assert report.false_positive_certifications == 0
-
-
-def test_harness_rejects_negative_limit_before_execution(tmp_path: Path) -> None:
-    config = parse_config(_canonical_mapping(tmp_path))
-    with pytest.raises(ValueError, match="non-negative"):
-        run_aime2024(config, workdir=tmp_path, limit=-1)

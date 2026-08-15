@@ -16,10 +16,6 @@ from alphaapollo.common.environment.alfworld import (
     AlfWorldEnvironment,
     build_alfworld_envs,
 )
-from alphaapollo.common.environment.alfworld.prompts import (
-    ALFWORLD_TEMPLATE,
-    ALFWORLD_TEMPLATE_NO_HIS,
-)
 from alphaapollo.common.environment.base import (
     BaseEnvironment,
     EnvironmentContext,
@@ -34,17 +30,9 @@ from alphaapollo.common.environment.registry import (
     value_or_default,
 )
 from alphaapollo.common.environment.search import SearchEnvironment, build_search_envs
-from alphaapollo.common.environment.search.prompts import (
-    SEARCH_TEMPLATE,
-    SEARCH_TEMPLATE_NO_HIS,
-)
 from alphaapollo.common.environment.sokoban import (
     SokobanEnvironment,
     build_sokoban_envs,
-)
-from alphaapollo.common.environment.sokoban.prompts import (
-    SOKOBAN_TEMPLATE,
-    SOKOBAN_TEMPLATE_NO_HIS,
 )
 from alphaapollo.common.environment.webshop import (
     WebShopEnvironment,
@@ -52,10 +40,13 @@ from alphaapollo.common.environment.webshop import (
     build_webshop_envs,
 )
 from alphaapollo.common.environment.webshop.projection import available_action_strings
-from alphaapollo.common.environment.webshop.prompts import (
-    WEBSHOP_TEMPLATE,
-    WEBSHOP_TEMPLATE_NO_HIS,
-)
+from alphaapollo.common.prompts import resolve_prompt
+
+
+_PROMPTS = {
+    name: resolve_prompt(f"environments.{name}")
+    for name in ("alfworld", "search", "sokoban", "webshop")
+}
 
 
 class EnvironmentProvider:
@@ -251,6 +242,7 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
         self._inner.close()
 
     def _prompt(self, metadata: Mapping[str, Any], *, init: bool) -> str:
+        prompt = _PROMPTS[self._name]
         history_length = int(getattr(self._config.env, "history_length", 0))
         history = self._history[-history_length:] if history_length > 0 else []
         context = "\n".join(
@@ -259,18 +251,16 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
         )
         if self._name == "search":
             if init or not history:
-                return SEARCH_TEMPLATE_NO_HIS.format(task_description=self._task)
-            return SEARCH_TEMPLATE.format(
+                return prompt.render_user(task_description=self._task)
+            return prompt.render_continuation(
                 task_description=self._task,
                 memory_context=context,
                 step_count=len(self._history),
             )
         if self._name == "sokoban":
             if init or not history:
-                return SOKOBAN_TEMPLATE_NO_HIS.format(
-                    current_observation=self._observation
-                )
-            return SOKOBAN_TEMPLATE.format(
+                return prompt.render_user(current_observation=self._observation)
+            return prompt.render_continuation(
                 step_count=len(self._history),
                 history_length=len(history),
                 action_history=context,
@@ -284,11 +274,11 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
                 if action != "help"
             )
             if init or not history:
-                return ALFWORLD_TEMPLATE_NO_HIS.format(
+                return prompt.render_user(
                     current_observation=self._observation,
                     admissible_actions=actions,
                 )
-            return ALFWORLD_TEMPLATE.format(
+            return prompt.render_continuation(
                 task_description=self._task,
                 step_count=len(self._history),
                 history_length=len(history),
@@ -312,7 +302,7 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
         )
         observation = self._observation[:observation_limit]
         if init or not history:
-            return WEBSHOP_TEMPLATE_NO_HIS.format(
+            return prompt.render_user(
                 task_description=self._task,
                 current_observation=observation,
                 available_actions=available,
@@ -324,7 +314,7 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
             name="env.webshop.max_history_chars",
             minimum=0,
         )
-        return WEBSHOP_TEMPLATE.format(
+        return prompt.render_continuation(
             task_description=self._task,
             step_count=len(self._history),
             history_length=len(history),

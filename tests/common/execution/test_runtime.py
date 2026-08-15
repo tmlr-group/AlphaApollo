@@ -23,6 +23,7 @@ class RecordingBackend:
         self.execute_error = execute_error
         self.release_error = release_error
         self.commands: list[str] = []
+        self.timeouts: list[float | None] = []
         self.released = False
         self.release_count = 0
 
@@ -31,6 +32,15 @@ class RecordingBackend:
         if self.execute_error is not None:
             raise self.execute_error
         return self.record
+
+    def exec_with_timeout(
+        self,
+        command: str,
+        *,
+        timeout_seconds: float | None,
+    ) -> ToolCallRecord:
+        self.timeouts.append(timeout_seconds)
+        return self.exec(command)
 
     def release(self) -> None:
         self.release_count += 1
@@ -244,6 +254,23 @@ def test_runtime_session_reuses_one_backend_until_idempotent_close() -> None:
 
     assert session.closed is True
     assert backend.release_count == 1
+
+
+def test_runtime_session_applies_per_call_timeouts_without_reacquiring() -> None:
+    backend = RecordingBackend(ToolCallRecord(tool_id="podman", stdout="42\n"))
+    manager = RecordingManager(backend)
+    context = _context(timeout=10)
+    session = _runtime(manager).open_session(context)
+
+    first = session.invoke(_bash_request(timeout=1))
+    second = session.invoke(_python_request(call_id="python-after-bash"))
+
+    assert isinstance(first, ToolCallRecord)
+    assert isinstance(second, ToolCallRecord)
+    assert len(manager.calls) == 1
+    assert manager.calls[0][1]["profile"].timeout_seconds == 10
+    assert backend.timeouts == [1, 10]
+    session.close()
 
 
 def test_runtime_session_rejects_cross_actor_context_before_acquire() -> None:

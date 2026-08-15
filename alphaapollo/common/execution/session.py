@@ -3,7 +3,12 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"Per-call and episode-scoped execution sessions."
+"""Per-call and episode-scoped execution sessions.
+
+The module is ordered by lifecycle: backend borrowing, execution runtime,
+runtime-bound sessions, the Environment-facing gateway, and the legacy
+``SandboxSession`` compatibility surface.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ from alphaapollo.common.execution.backends.base import (
     CancellationToken,
     OutputSink,
     SandboxBackend,
+    SandboxProfile,
     StreamingSandboxBackend,
 )
 from alphaapollo.common.execution.backends.docker import SandboxManager
@@ -43,12 +49,13 @@ from alphaapollo.common.execution.workspace import ArtifactStore
 
 ToolInvocationResult = ToolCallRecord | ToolError
 
-_M2_SANDBOX_KIND = "podman"
+_ISOLATED_SANDBOX_KIND = "podman"
 _WORKSPACE_ROOT = "/workspace"
 
 logger = logging.getLogger(__name__)
 
 
+# Backend borrowing ----------------------------------------------------------
 class _SandboxAcquirer(Protocol):
     def acquire(
         self,
@@ -80,10 +87,19 @@ class _ToolAdapter(Protocol):
 class _BorrowedSandboxBackend:
     """Forward backend operations while leaving final release to the session."""
 
-    def __init__(self, backend: SandboxBackend) -> None:
+    def __init__(
+        self,
+        backend: SandboxBackend,
+        *,
+        timeout_seconds: float | None,
+    ) -> None:
         self._backend = backend
+        self._timeout_seconds = timeout_seconds
 
     def exec(self, cmd: str) -> ToolCallRecord:
+        exec_with_timeout = getattr(self._backend, "exec_with_timeout", None)
+        if callable(exec_with_timeout):
+            return exec_with_timeout(cmd, timeout_seconds=self._timeout_seconds)
         return self._backend.exec(cmd)
 
     def copy_out(self, container_path: str, host_dest: str) -> None:
@@ -94,9 +110,14 @@ class _BorrowedSandboxBackend:
 
 
 class _BorrowedStreamingSandboxBackend(_BorrowedSandboxBackend):
-    def __init__(self, backend: StreamingSandboxBackend) -> None:
+    def __init__(
+        self,
+        backend: StreamingSandboxBackend,
+        *,
+        timeout_seconds: float | None,
+    ) -> None:
         self._streaming_backend = backend
-        super().__init__(backend)  # type: ignore[arg-type]
+        super().__init__(backend, timeout_seconds=timeout_seconds)  # type: ignore[arg-type]
 
     def exec_stream(
         self,
@@ -106,6 +127,19 @@ class _BorrowedStreamingSandboxBackend(_BorrowedSandboxBackend):
         cancellation: CancellationToken | None = None,
         artifact_store: ArtifactStore | None = None,
     ) -> ToolCallRecord:
+        exec_stream_with_timeout = getattr(
+            self._streaming_backend,
+            "exec_stream_with_timeout",
+            None,
+        )
+        if callable(exec_stream_with_timeout):
+            return exec_stream_with_timeout(
+                cmd,
+                timeout_seconds=self._timeout_seconds,
+                on_output=on_output,
+                cancellation=cancellation,
+                artifact_store=artifact_store,
+            )
         return self._streaming_backend.exec_stream(
             cmd,
             on_output=on_output,
@@ -117,8 +151,14 @@ class _BorrowedStreamingSandboxBackend(_BorrowedSandboxBackend):
 class _SessionSandboxManager:
     """Lazily acquire one backend and lend it to every call in a session."""
 
-    def __init__(self, delegate: _SandboxAcquirer) -> None:
+    def __init__(
+        self,
+        delegate: _SandboxAcquirer,
+        *,
+        timeout_seconds: float | None,
+    ) -> None:
         self._delegate = delegate
+        self._timeout_seconds = timeout_seconds
         self._backend: SandboxBackend | None = None
         self._configuration: tuple[str, dict[str, Any]] | None = None
         self._closed = False
@@ -137,29 +177,47 @@ class _SessionSandboxManager:
         if self._closed:
             raise RuntimeError("execution session is closed")
 
-        # ``tool_id`` labels raw backend records but does not alter the sandbox.
-        # Runtime canonicalization always restores the request tool id, so Bash and
-        # Python can safely share one Podman workspace.
+        requested_profile = kwargs.get("profile")
+        execution_timeout = (
+            requested_profile.timeout_seconds
+            if isinstance(requested_profile, SandboxProfile)
+            else None
+        )
+        stable_kwargs = dict(kwargs)
+        if isinstance(requested_profile, SandboxProfile):
+            stable_kwargs["profile"] = requested_profile.with_overrides(
+                timeout_seconds=self._timeout_seconds
+            )
+
+        # ``tool_id`` and the per-call execution timeout do not alter the sandbox.
+        # Runtime canonicalization restores the request tool id, while the borrowed
+        # backend applies the effective timeout to only the current command.
         configuration = (
             kind,
             {
                 "network": network,
-                **{key: value for key, value in kwargs.items() if key != "tool_id"},
+                **{key: value for key, value in stable_kwargs.items() if key != "tool_id"},
             },
         )
         if self._backend is None:
             self._backend = self._delegate.acquire(
                 kind,
                 network=network,
-                **kwargs,
+                **stable_kwargs,
             )
             self._configuration = configuration
         elif configuration != self._configuration:
             raise RuntimeError("sandbox configuration changed within execution session")
 
         if isinstance(self._backend, StreamingSandboxBackend):
-            return _BorrowedStreamingSandboxBackend(self._backend)
-        return _BorrowedSandboxBackend(self._backend)
+            return _BorrowedStreamingSandboxBackend(
+                self._backend,
+                timeout_seconds=execution_timeout,
+            )
+        return _BorrowedSandboxBackend(
+            self._backend,
+            timeout_seconds=execution_timeout,
+        )
 
     def close(self) -> None:
         """Release the owned backend once; failed cleanup remains retryable."""
@@ -170,16 +228,16 @@ class _SessionSandboxManager:
         self._closed = True
 
 
+# Execution runtime ----------------------------------------------------------
 @dataclass(slots=True)
 class ExecutionRuntime:
     """Run preflighted coding-agent tool requests in rootless Podman.
 
-    M2.5 adds the v2 ``<python_code>`` compatibility adapter while keeping M2's
-    per-call lifecycle as the default. ``open_session`` adds an explicit, opt-in
-    lifecycle that reuses one isolated backend across an Environment episode.
-    The seven public workspace tools plus internal v2 Python all share one
-    adapter-dispatch seam and one isolated workspace lifecycle. Catalog and policy
-    checks are repeated here so direct callers cannot bypass the M1 safety boundary.
+    The v2 ``<python_code>`` compatibility adapter and the public workspace
+    tools share one execution seam. Per-call isolation is the default;
+    ``open_session`` explicitly reuses one backend across an Environment episode.
+    Catalog and policy checks are repeated here so direct callers cannot bypass
+    the execution safety boundary.
     """
 
     sandbox_manager: _SandboxAcquirer = field(default_factory=SandboxManager)
@@ -194,11 +252,11 @@ class ExecutionRuntime:
     find_tool: FindTool = field(default_factory=FindTool)
     ls_tool: LsTool = field(default_factory=LsTool)
     artifact_store: ArtifactStore | None = None
-    sandbox_kind: str = _M2_SANDBOX_KIND
+    sandbox_kind: str = _ISOLATED_SANDBOX_KIND
     _tools_by_id: dict[str, _ToolAdapter] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if self.sandbox_kind != _M2_SANDBOX_KIND:
+        if self.sandbox_kind != _ISOLATED_SANDBOX_KIND:
             raise ValueError("execution runtime only permits the isolated podman backend")
         adapters: tuple[_ToolAdapter, ...] = (
             self.read_tool,
@@ -318,6 +376,7 @@ class ExecutionRuntime:
         return result
 
 
+# Runtime-bound sessions -----------------------------------------------------
 class ExecutionRuntimeSession:
     """Reuse one isolated backend for calls from one immutable execution context."""
 
@@ -327,7 +386,14 @@ class ExecutionRuntimeSession:
         if not isinstance(context, ExecutionContext):
             raise TypeError("ExecutionRuntimeSession expects ExecutionContext")
         self.context = context
-        self._sandbox_manager = _SessionSandboxManager(runtime.sandbox_manager)
+        self._sandbox_manager = _SessionSandboxManager(
+            runtime.sandbox_manager,
+            timeout_seconds=(
+                context.timeout_s
+                if context.timeout_s is not None
+                else PODMAN_DEFAULT.timeout_seconds
+            ),
+        )
         self._runtime = ExecutionRuntime(
             sandbox_manager=self._sandbox_manager,
             catalog=runtime.catalog,
@@ -409,6 +475,7 @@ class _RuntimeSession(Protocol):
     def close(self) -> None: ...
 
 
+# Environment-facing gateway -------------------------------------------------
 @dataclass(frozen=True, slots=True)
 class ToolGatewayResult:
     """Return the model-facing outcome alongside optional audit evidence."""
@@ -516,7 +583,7 @@ def _canonical_record(
     sandbox = dict(record.sandbox or {})
     sandbox.update(
         {
-            "kind": _M2_SANDBOX_KIND,
+            "kind": _ISOLATED_SANDBOX_KIND,
             "workspace_root": _WORKSPACE_ROOT,
             "network": False,
             "effective_timeout_s": effective_timeout,
@@ -575,6 +642,7 @@ def _runtime_error(
     )
 
 
+# Legacy sandbox-session compatibility --------------------------------------
 class SandboxSessionError(Exception):
     """Raised on an invalid session operation (fail-loud, e.g. use after close)."""
 

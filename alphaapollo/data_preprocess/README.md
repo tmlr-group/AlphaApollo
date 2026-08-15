@@ -1,103 +1,63 @@
-# Data Preprocessing
+# Dataset preprocessing
 
-This package converts raw dataset sources into deterministic, validated, and versioned
-task records.
+The preprocessing package follows a flat, v2-style layout:
 
-## Pipeline
+- `prepare_aime.py` owns AIME-specific row normalization.
+- `prepare_custom_data.py` maps user-selected columns from local or Hub data.
+- `core.py` owns stable identity, validation, public/private separation, and builds.
+- `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
 
-```text
-acquire → decode → benchmark adaptation → validate → persist → export
+## Prepare AIME
+
+Parquet is the default output format:
+
+```bash
+python -m alphaapollo.data_preprocess.prepare_aime
 ```
 
-## Structure
+The default source is `MathArena/aime_2026` pinned to a concrete Hub revision.
+To use another Hub dataset, pass both `--data-source` and an exact `--revision`.
+Local `.parquet`, `.jsonl`, and `.json` files do not require a revision.
 
-```text
-data_preprocess/
-├── acquire.py
-├── decode.py
-├── identity.py
-├── records.py
-├── cli.py
-│
-├── benchmarks/
-│   ├── base.py
-│   ├── registry.py
-│   └── <benchmark>/
-│       ├── adapter.py
-│       └── snapshots/
-│
-├── validate/
-│   ├── answers.py
-│   └── records.py
-│
-├── persist/
-│   └── store.py
-│
-└── export/
-    ├── base.py
-    ├── registry.py
-    └── learning/
-        ├── rl.py
-        └── sft.py
+Choose another output format when needed:
+
+```bash
+python -m alphaapollo.data_preprocess.prepare_aime --format jsonl
+python -m alphaapollo.data_preprocess.prepare_aime --format json
 ```
 
-## Responsibilities
-
-### `acquire.py`
-
-Locates packaged snapshots or explicitly supplied local source files.
-
-### `decode.py`
-
-Decodes supported source formats into raw records without interpreting dataset-specific
-fields.
-
-### `benchmarks/`
-
-Maps source-specific records into the common `PreparedTask` schema.
-
-- `base.py` defines the shared adapter contract.
-- `registry.py` registers available benchmarks.
-- `<benchmark>/adapter.py` owns field mapping and benchmark-specific semantics.
-- `<benchmark>/snapshots/` stores pinned source snapshots.
-
-### `records.py`
-
-Defines the normalized public input, private ground truth, grading configuration,
-identity, and lineage records.
-
-### `identity.py`
-
-Generates stable task identifiers, content digests, and builder versions.
-
-### `validate/`
-
-Validates normalized records, answers, public/private separation, and persisted
-artifacts.
-
-### `persist/`
-
-Writes and reads deterministic dataset artifacts:
+Prepared data is written below `$ALPHAAPOLLO_DATA_DIR` when set, otherwise
+`~/.alphaapollo/data_preprocess`:
 
 ```text
-public.jsonl
-private.jsonl
-manifest.json
+aime2026_30/v1/
+├── public/
+│   └── train.parquet
+├── private/
+│   └── train.parquet
+└── manifest.json
 ```
 
-### `export/`
+Public files contain model-visible inputs only. Private files contain answers,
+grader configuration, and source provenance. `manifest.json` records the source
+revision, build fingerprint, row counts, and file digests.
 
-Projects normalized records into consumer-specific schemas when required.
+Existing outputs are reused only when the manifest's build fingerprint matches.
+Use `--if-exists refresh` to rebuild or `--if-exists error` to fail whenever the
+target directory exists.
 
-### `cli.py`
+## Prepare custom data
 
-Provides commands for building, validating, inspecting, and exporting prepared
-datasets.
+```bash
+python -m alphaapollo.data_preprocess.prepare_custom_data \
+  --data-source ./questions.jsonl \
+  --question-key question \
+  --answer-key answer \
+  --id-key id
+```
 
-## Adding a benchmark
+Install preprocessing dependencies with:
 
-1. Add an adapter under `benchmarks/<benchmark>/`.
-2. Add or configure its approved source data.
-3. Map every source record into `PreparedTask`.
-4. Register the adapter in `benchmarks/registry.py`.
-5. Add validation and determinism tests.
+```bash
+python -m pip install -e ".[data]"
+```

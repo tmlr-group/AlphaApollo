@@ -75,6 +75,17 @@ def test_v2_wrapper_prints_the_last_simple_assignment() -> None:
     assert wrapped.endswith("answer = first + 41\nprint(answer)\n")
 
 
+def test_v2_wrapper_ignores_assignments_in_unexecuted_nested_blocks() -> None:
+    result = PythonCompatibilityTool().execute(
+        PythonFixtureBackend(),
+        _request("answer = 42\nif False:\n    never_bound = 0"),
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == "42\n"
+    assert result.stderr == ""
+
+
 def test_v2_wrapper_does_not_double_print_an_explicit_print_call() -> None:
     wrapped = wrap_v2_python_code("print('already visible')")
 

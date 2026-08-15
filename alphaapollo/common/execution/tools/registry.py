@@ -111,6 +111,13 @@ def _validate_value(value: Any, schema: Mapping[str, Any], *, path: str) -> str 
         ):
             return f"{path} must be a finite number"
         return None
+    if expected == "integer":
+        if isinstance(value, bool) or not isinstance(value, int):
+            return f"{path} must be an integer"
+        minimum = schema.get("minimum")
+        if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) and value < minimum:
+            return f"{path} must be greater than or equal to {minimum}"
+        return None
     if expected == "boolean":
         return None if isinstance(value, bool) else f"{path} must be a boolean"
     return f"{path} uses unsupported schema type {expected!r}"

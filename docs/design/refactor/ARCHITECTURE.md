@@ -74,8 +74,9 @@ verl, Ray, vLLM, SGLang, and provider SDKs remain optional and lazily imported.
 
 Reasoning decides **what and when**. Common supplies **how**:
 
-- Reasoning decides prompts, termination, Solver/Verifier visibility, and event
-  meaning.
+- Common owns canonical prompt resources and policy-free rendering shared by
+  Learning and Reasoning. Reasoning decides which prompt to select, termination,
+  Solver/Verifier visibility, and event meaning.
 - Common materializes environments, stores artifacts, persists events, and
   transports generation requests without deciding solve policy.
 - Solver and Verifier may reuse execution mechanisms but must use isolated
@@ -127,8 +128,8 @@ by current producers and consumers live with their owners:
   `learning.adapters.schemas`.
 
 Their generated JSON Schema snapshots sit in an adjacent `json/` directory.
-Runtime provider objects, prompts as policy, and the verl `DataProto` class do
-not enter these persistent schemas. The old global `ProblemSpec`, `ProblemView`,
+Runtime provider objects, prompt-selection policy, and the verl `DataProto` class
+do not enter these persistent schemas. The old global `ProblemSpec`, `ProblemView`,
 `CandidateSubmission`, `VerificationReport`, and `SolutionPackage` were retired:
 the current runtime, verification, and workflow packages use their own semantic
 records and had no callers for those global models.

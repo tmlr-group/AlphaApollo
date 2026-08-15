@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -45,6 +46,20 @@ class EpisodeTurn:
         return self.environment_transition.reward
 
 
+def validate_ordered_episode_turns(
+    turns: Iterable[EpisodeTurn],
+) -> tuple[EpisodeTurn, ...]:
+    """Return validated turns in canonical episode order."""
+    ordered = tuple(turns)
+    if any(not isinstance(turn, EpisodeTurn) for turn in ordered):
+        raise TypeError("turns must contain EpisodeTurn records")
+    if tuple(turn.index for turn in ordered) != tuple(range(len(ordered))):
+        raise ValueError("episode turn indices must be contiguous and start at zero")
+    if any(turn.environment_transition.done for turn in ordered[:-1]):
+        raise ValueError("a terminal Environment transition must be the final turn")
+    return ordered
+
+
 @dataclass(frozen=True, slots=True)
 class EpisodeResult:
     """Complete ordered episode, ending through Environment or Runtime policy."""
@@ -61,14 +76,7 @@ class EpisodeResult:
             raise TypeError("final_text must be a string")
         if not isinstance(self.termination_reason, str) or not self.termination_reason.strip():
             raise ValueError("termination_reason must be a non-empty string")
-        turns = tuple(self.turns)
-        if any(not isinstance(turn, EpisodeTurn) for turn in turns):
-            raise TypeError("turns must contain EpisodeTurn records")
-        if tuple(turn.index for turn in turns) != tuple(range(len(turns))):
-            raise ValueError("episode turn indices must be contiguous and start at zero")
-        if any(turn.environment_transition.done for turn in turns[:-1]):
-            raise ValueError("a terminal Environment transition must be the final turn")
-        object.__setattr__(self, "turns", turns)
+        object.__setattr__(self, "turns", validate_ordered_episode_turns(self.turns))
 
     @property
     def env_reward_total(self) -> float:

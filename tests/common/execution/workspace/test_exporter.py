@@ -207,8 +207,12 @@ class _FakeTrajStore:
     def __init__(self, jsonl_path):
         self._path = jsonl_path
 
+    @property
+    def jsonl_path(self):
+        return self._path
+
     def trajectory_ref(self):
-        return _FakeTrajRef(str(self._path))
+        return _FakeTrajRef(self._path.name)
 
 
 class _FakeArtifactStore:

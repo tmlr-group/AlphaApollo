@@ -46,6 +46,108 @@ or internal-only native tools fail before backend allocation. The compatibility
 `environment.options.enable_python_code`; it is never advertised as a native
 provider tool.
 
+## External agent runtimes
+
+`ExternalAgentRuntime` implements the same `AgentRuntime` contract for agents
+that own their own model-to-tool loop (issue #197). `WorkflowExecutor`, the
+presets, and `AgentVerifier` are unchanged; only the composition root learned
+`runtime.type: external` and `environment.type: none`.
+
+Because an external agent never calls a Generation backend and never steps an
+Environment, both halves of a turn are reconstructed rather than driven:
+
+- one turn per assistant output, closed by the tool results that answered it,
+  so parallel tool calls collapse into a single turn instead of inventing
+  generations;
+- the transition is a canonical Common `EnvironmentTransition` whose
+  `metadata["external"]` self-reports that it was synthesized, carrying an
+  `EnvironmentObservation` for the tool results and zero reward;
+- the request messages are a transcript reconstructed from observed events,
+  flagged `provider_options["messages_reconstructed"]`, never presented as the
+  context the external agent actually sent.
+
+Trainability is settled by construction, not convention. External responses
+carry no token ids, no logprobs, and no `Provenance`, so
+`GenerationResponse.is_trainable` is `False`, and every `AgentResult.metadata`
+records `policy_source="external_agent"` with `trainable=False`. A Learning-side
+consumer must reject those records on a PPO/GRPO path rather than silently
+mixing external text into an on-policy batch.
+
+`run_batch()` here is bounded concurrency plus order-preserving return — one
+session per task, no shared forward pass. Failures propagate as they do in the
+AlphaApollo runtime; sessions and workspaces are released on success, failure,
+and cancellation, and a cleanup failure never masks the error that caused it.
+
+Three agents ship, each on its vendor's own documented headless seam, plus a
+scripted `fake` for offline runs:
+
+| `agent` | Command | System prompt | Exclusive tool surface |
+|---|---|---|---|
+| `claude_code` | `claude -p --output-format stream-json` | `--system-prompt` replaces | yes — `--tools ""` |
+| `codex` | `codex exec - --json` | none; inlined into the prompt | no — its shell cannot be disabled |
+| `pi` | `pi -p --mode json` | `--system-prompt` | yes — `--no-builtin-tools` |
+
+The differences are contract-visible, not cosmetic. Codex records
+`system_prompt_inlined` so no reader assumes it received a separate system
+message, and it cannot be made a matched condition against the other two while
+its own shell stays reachable. pi's seven built-in tool ids are exactly this
+repository's `PUBLIC_TOOL_IDS` — they were vendored from it — so a bridged pi
+run presents a byte-identical model-facing tool surface to the native path.
+
+Isolation is on by default and load-bearing: Claude Code runs with
+`--safe-mode` and `--no-session-persistence`, Codex with `--ephemeral`,
+`--ignore-user-config`, and `--ignore-rules`, pi with `--no-session` and
+`--no-approve`. Without them a run inherits whatever the operator's machine has
+configured. Codex is only partly isolable — `--ignore-user-config` still loads
+`$CODEX_HOME/agents/*.toml`, whose parse failures arrive as non-fatal `error`
+items; those are counted in the trajectory metadata rather than turned into
+observations, because startup noise must not invent turns.
+
+Two pi quirks are handled explicitly because both are silent otherwise. It
+announces one tool call twice — as a `toolCall` block inside the assistant
+message and again as `tool_execution_start` — so calls are de-duplicated by id;
+without that every tool-using run would report twice the calls it made. And it
+exits zero with an empty assistant message when a provider rejects the request,
+which is recorded as `external_error` with `empty_response` rather than as a
+successful empty answer.
+Unknown event types are recorded in `unhandled_event_types` instead of being
+dropped, so a CLI upgrade shows up as visible drift rather than a shorter
+trajectory, while a malformed line still fails loudly.
+
+By default each agent uses its own native tools. `role.tools` and
+`runtime.options.tools` mean the same thing here as for an AlphaApollo runtime —
+these tools, through the same catalog, policy, and sandbox — and the composition
+root delivers them over MCP instead of through an Environment. See
+[external-agent-tool-bridge.md](external-agent-tool-bridge.md) for the pipeline,
+the per-agent costs, and runnable recipes.
+
+Two safety properties are shared with the native path rather than reimplemented:
+`ensure_safe_environment_input()` gates every task before it reaches an external
+process, and each agent is spawned in its own process group so a timeout takes
+down the shell commands and MCP servers it started rather than orphaning them.
+
+Runnable recipes:
+
+```bash
+# Offline: scripted external agent, no CLI, credentials, or network.
+python -m alphaapollo.workflows.main \
+  --config examples/aime/configs/external_fake_vanilla.yaml
+
+# Live workflows: one problem, four CLI invocations each.
+python -m alphaapollo.workflows.main \
+  --config examples/aime/configs/external_claude_smoke.yaml
+python -m alphaapollo.workflows.main \
+  --config examples/aime/configs/external_codex_smoke.yaml
+
+# Live comparison: the same task through several agents, side by side.
+python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex --out runs/smoke
+
+# Bridged: the agent solves with AlphaApollo's tools instead of its own.
+python -m alphaapollo.workflows.main \
+  --config examples/aime/configs/external_claude_bridged_smoke.yaml
+python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex,pi --bridged
+```
+
 ## Workflow and verification contracts
 
 `WorkflowExecutor` interprets `agent` and `verifier` steps from validated YAML.
@@ -64,6 +166,11 @@ declared-answer preset requires an explicit `Final answer: <answer>` marker.
 
 `AgentVerifier` only renders configured input, calls its injected
 `AgentRuntime.run_batch()`, and normalizes configured structured output.
+Shared role and Environment prompt resources resolve through
+`alphaapollo.common.prompts`; Workflow roles select them with `prompt_ref`.
+Inline prompts remain a compatibility path and cannot be combined with a
+reference. `roles.model_default` deliberately resolves to an empty system
+instruction, which Runtime omits rather than sending as an empty system message.
 `Lean4Verifier` implements the same `Verifier` result contract without using a
 model runtime. Role fields are validated against their consumer: agent steps
 cannot declare `output_format`, agent-backed verifier roles require a prompt,
@@ -112,14 +219,14 @@ adapter records live with that adapter. There is no centralized schema package.
 From the repository root:
 
 ```bash
-bash examples/workflows/run_aime26_vanilla.sh
+bash examples/aime/run_aime26_vanilla.sh
 ```
 
 This delegates directly to:
 
 ```bash
 python -m alphaapollo.workflows.main \
-  --config examples/workflows/configs/aime26_vanilla.yaml
+  --config examples/aime/configs/aime26_vanilla.yaml
 ```
 
 The vanilla example is the no-tool baseline. Its run config points to a

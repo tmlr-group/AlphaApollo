@@ -1,0 +1,49 @@
+defaults:
+  - workflow
+  - _self_
+
+dataset:
+  path: ../../../data/aime2026_30/v1/public/train.parquet
+  format: parquet
+  split: train
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [constraints, domain, prompt]
+
+runtimes:
+  solver:
+    options:
+      backend:
+        options:
+          base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
+          timeout: 3600
+      sampling:
+        temperature: 0.0
+        max_tokens: 131072
+        provider_options:
+          extra_body:
+            chat_template_kwargs:
+              enable_thinking: true
+      max_turns: 4
+  verifier_runtime:
+    options:
+      backend:
+        options:
+          base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
+          timeout: 3600
+      sampling:
+        temperature: 0.0
+        max_tokens: 131072
+        provider_options:
+          extra_body:
+            chat_template_kwargs:
+              enable_thinking: true
+
+evaluation:
+  dataset_root: ../../../data
+  source_id: aime2026_30
+  version: v1
+  report_name: evaluation.json
+
+output:
+  directory: ../../../runs/aime26_vanilla

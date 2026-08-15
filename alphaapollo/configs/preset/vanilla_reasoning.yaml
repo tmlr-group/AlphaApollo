@@ -1,0 +1,75 @@
+version: 1
+name: vanilla_reasoning
+
+# Canonical Hydra source. alphaapollo/workflows/presets/vanilla_reasoning.yaml
+# remains a compatibility mirror for standalone WorkflowConfig callers.
+# This file is topology only. Dataset, Runtime/backend, Environment, and output
+# resources belong in a RunConfig recipe.
+roles:
+  - id: problem_analyst
+    target: solver
+    tools: []
+    prompt_ref: roles.problem_analyst
+
+  - id: proposer
+    target: solver
+    tools: []
+    prompt_ref: roles.proposer
+
+  - id: verifier
+    target: verifier
+    tools: []
+    prompt_ref: roles.verifier
+    output_format: json
+
+  - id: reviser
+    target: solver
+    tools: []
+    prompt_ref: roles.reviser
+
+  - id: finalizer
+    target: solver
+    tools: []
+    prompt_ref: roles.finalizer
+
+steps:
+  - id: problem
+    kind: agent
+    role: problem_analyst
+
+  - id: propose
+    kind: agent
+    role: proposer
+
+  - id: verify
+    kind: verifier
+    role: verifier
+
+  - id: revise
+    kind: agent
+    role: reviser
+
+  - id: final
+    kind: agent
+    role: finalizer
+    output: true
+
+entry_step: problem
+
+transitions:
+  - source: problem
+    target: propose
+  - source: propose
+    target: verify
+  - source: verify
+    target: final
+    condition: passed
+  - source: verify
+    target: revise
+    condition: not_passed
+    max_iterations: 2
+  - source: verify
+    target: final
+    condition: not_passed
+  - source: revise
+    target: verify

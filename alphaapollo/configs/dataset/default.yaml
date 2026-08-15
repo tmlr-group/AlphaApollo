@@ -1,0 +1,8 @@
+# Generic prepared-dataset projection. A runnable task must provide the path and
+# may replace the field mapping when its records do not use these defaults.
+path: ???
+format: jsonl
+split: null
+input_key: problem
+id_key: id
+metadata_keys: []

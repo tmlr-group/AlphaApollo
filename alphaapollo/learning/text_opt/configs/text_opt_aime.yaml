@@ -52,12 +52,18 @@ alphaapollo:
         wall_time_s: 7200
         seed: 0
 
-      data:                          # paths resolve relative to this config file
+      # Paths resolve relative to this config file. Gold is no longer bundled with
+      # the package; build the dataset first and point these at its public
+      # projection, e.g.
+      #   python -m alphaapollo.data_preprocess.prepare_aime \
+      #     --data-source <local-or-hub-source> --dataset-name aime2024_30 \
+      #     --format jsonl --output-root data
+      data:
         train:
-          path: ../../../data_preprocess/benchmarks/aime/snapshots/aime2024_30.jsonl
+          path: ../../../../data/aime2024_30/v1/public/train.jsonl
           start: 0
           stop: 20
         val:
-          path: ../../../data_preprocess/benchmarks/aime/snapshots/aime2024_30.jsonl
+          path: ../../../../data/aime2024_30/v1/public/train.jsonl
           start: 20
           stop: 30

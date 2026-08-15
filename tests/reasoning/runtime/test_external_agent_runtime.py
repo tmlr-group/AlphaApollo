@@ -1,0 +1,486 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Contract and projection coverage for the external agent Runtime."""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from alphaapollo.common.environment.base import EnvironmentObservation, EnvironmentTransition
+from alphaapollo.common.generation.base import SamplingOptions, ToolCall
+from alphaapollo.common.trajectory.recorder import SensitiveEnvironmentInputError
+from alphaapollo.reasoning.runtime.agent_runtime import AgentResult, AgentTask
+from alphaapollo.reasoning.runtime.external import FakeExternalSession, session_factory
+from alphaapollo.reasoning.runtime.external.cli import CliSettings, run_cli
+from alphaapollo.reasoning.runtime.external_agent_runtime import (
+    POLICY_SOURCE_EXTERNAL_AGENT,
+    ExternalAgentRuntime,
+    ExternalEvent,
+    ExternalRunOutcome,
+    encode_arguments,
+    project_outcome,
+)
+
+SAMPLING = SamplingOptions(temperature=1.0, max_tokens=1024)
+
+
+def _task(task_id: str = "task-1", **overrides: object) -> AgentTask:
+    fields: dict[str, object] = {
+        "task_id": task_id,
+        "system": "system prompt",
+        "prompt": "public problem",
+    }
+    fields.update(overrides)
+    return AgentTask(**fields)  # type: ignore[arg-type]
+
+
+def _tool_call(index: int = 0, name: str = "bash") -> ToolCall:
+    return ToolCall(id=f"call-{index}", name=name, arguments='{"command": "echo 1"}')
+
+
+def _project(events: tuple[ExternalEvent, ...], **outcome_fields: object) -> AgentResult:
+    outcome = ExternalRunOutcome(
+        final_text=str(outcome_fields.pop("final_text", "answer")),
+        events=events,
+        **outcome_fields,  # type: ignore[arg-type]
+    )
+    return project_outcome(_task(), outcome, agent="fake", model="model-x", sampling=SAMPLING)
+
+
+class TestExternalEvent:
+    def test_rejects_unknown_kind(self) -> None:
+        with pytest.raises(ValueError, match="kind must be one of"):
+            ExternalEvent(kind="thought")
+
+    def test_tool_call_event_requires_a_tool_call(self) -> None:
+        with pytest.raises(TypeError, match="tool_call events require"):
+            ExternalEvent(kind="tool_call")
+
+    def test_tool_call_is_rejected_on_other_kinds(self) -> None:
+        with pytest.raises(ValueError, match="only valid on a tool_call event"):
+            ExternalEvent(kind="message", tool_call=_tool_call())
+
+    def test_raw_is_copied_so_later_provider_mutation_cannot_rewrite_history(self) -> None:
+        raw = {"nested": {"value": 1}}
+        event = ExternalEvent(kind="message", content="hi", raw=raw)
+        raw["nested"]["value"] = 2
+        assert event.raw == {"nested": {"value": 1}}
+
+
+class TestOutcomeValidation:
+    def test_rejects_unknown_termination_reason(self) -> None:
+        with pytest.raises(ValueError, match="termination_reason must be one of"):
+            ExternalRunOutcome(final_text="x", termination_reason="gave_up")
+
+    @pytest.mark.parametrize(
+        "reason", ["final", "truncated", "external_error", "cancelled", "timeout"]
+    )
+    def test_accepts_every_declared_reason(self, reason: str) -> None:
+        outcome = ExternalRunOutcome(final_text="x", termination_reason=reason)
+        assert outcome.termination_reason == reason
+
+
+class TestTurnProjection:
+    def test_one_message_becomes_one_terminal_turn(self) -> None:
+        result = _project((ExternalEvent(kind="message", content="answer"),))
+        assert len(result.turns) == 1
+        transition = result.turns[0].environment_transition
+        assert isinstance(transition, EnvironmentTransition)
+        assert transition.done is True
+        assert transition.termination_reason == "final"
+        assert transition.reward == 0.0
+
+    def test_tool_round_trip_splits_generation_and_observation(self) -> None:
+        events = (
+            ExternalEvent(kind="reasoning", content="thinking"),
+            ExternalEvent(kind="tool_call", tool_call=_tool_call()),
+            ExternalEvent(kind="tool_result", content="1", call_id="call-0", tool_id="bash"),
+            ExternalEvent(kind="message", content="answer"),
+        )
+        result = _project(events)
+
+        assert [turn.index for turn in result.turns] == [0, 1]
+        first, second = result.turns
+        assert first.generation_response.content == ""
+        assert first.generation_response.reasoning_content == "thinking"
+        assert [call.name for call in first.generation_response.tool_calls] == ["bash"]
+        assert first.environment_transition.done is False
+        assert first.environment_transition.termination_reason is None
+        observation = first.environment_transition.observation
+        assert isinstance(observation, EnvironmentObservation)
+        assert (observation.kind, observation.content, observation.tool_id) == (
+            "external_tool_result",
+            "1",
+            "bash",
+        )
+        assert second.generation_response.content == "answer"
+        assert second.environment_transition.done is True
+
+    def test_parallel_tool_results_collapse_into_one_turn(self) -> None:
+        events = (
+            ExternalEvent(kind="tool_call", tool_call=_tool_call(0)),
+            ExternalEvent(kind="tool_call", tool_call=_tool_call(1, name="read")),
+            ExternalEvent(kind="tool_result", content="a", call_id="call-0", tool_id="bash"),
+            ExternalEvent(kind="tool_result", content="b", call_id="call-1", tool_id="read"),
+            ExternalEvent(kind="message", content="answer"),
+        )
+        result = _project(events)
+
+        assert len(result.turns) == 2
+        first = result.turns[0]
+        assert len(first.generation_response.tool_calls) == 2
+        observation = first.environment_transition.observation
+        assert observation.content == "a\nb"
+        # Two results cannot be attributed to one call id without inventing one.
+        assert observation.call_id is None
+        assert observation.tool_id is None
+
+    def test_failed_tool_result_is_typed_on_the_observation(self) -> None:
+        events = (
+            ExternalEvent(kind="tool_call", tool_call=_tool_call()),
+            ExternalEvent(kind="tool_result", content="boom", call_id="call-0", failed=True),
+            ExternalEvent(kind="message", content="recovered"),
+        )
+        observation = _project(events).turns[0].environment_transition.observation
+        assert (observation.error_stage, observation.error_code) == (
+            "external_tool",
+            "external_tool_error",
+        )
+
+    def test_trailing_tool_result_still_terminates_the_last_turn(self) -> None:
+        events = (
+            ExternalEvent(kind="tool_call", tool_call=_tool_call()),
+            ExternalEvent(kind="tool_result", content="1", call_id="call-0"),
+        )
+        result = _project(events, termination_reason="truncated")
+        assert len(result.turns) == 1
+        assert result.turns[0].environment_transition.done is True
+        assert result.turns[0].environment_transition.termination_reason == "truncated"
+
+    def test_no_events_produces_a_result_without_turns(self) -> None:
+        result = _project((), termination_reason="external_error", final_text="")
+        assert result.turns == ()
+        assert result.termination_reason == "external_error"
+
+    def test_reconstructed_transcript_grows_across_turns(self) -> None:
+        events = (
+            ExternalEvent(kind="tool_call", tool_call=_tool_call()),
+            ExternalEvent(kind="tool_result", content="42", call_id="call-0", tool_id="bash"),
+            ExternalEvent(kind="message", content="answer"),
+        )
+        result = _project(events)
+        first, second = (turn.generation_request.messages for turn in result.turns)
+
+        assert [message["role"] for message in first] == ["system", "user"]
+        assert [message["role"] for message in second] == ["system", "user", "assistant", "tool"]
+        assert second[3]["content"] == "42"
+        assert second[3]["tool_call_id"] == "call-0"
+        # The transcript is derived from observed events, never claimed as the
+        # request the external agent actually sent.
+        assert result.turns[0].generation_request.provider_options["messages_reconstructed"] is True
+
+
+class TestHonestLabelling:
+    def test_generation_responses_are_never_trainable(self) -> None:
+        events = (
+            ExternalEvent(kind="tool_call", tool_call=_tool_call()),
+            ExternalEvent(kind="tool_result", content="1", call_id="call-0"),
+            ExternalEvent(kind="message", content="answer"),
+        )
+        for turn in _project(events).turns:
+            response = turn.generation_response
+            assert response.provenance is None
+            assert response.prompt_token_ids is None
+            assert response.response_token_ids is None
+            assert response.response_logprobs is None
+            assert response.is_trainable is False
+
+    def test_result_metadata_marks_the_policy_source(self) -> None:
+        result = _project((ExternalEvent(kind="message", content="answer"),))
+        assert result.metadata["policy_source"] == POLICY_SOURCE_EXTERNAL_AGENT
+        assert result.metadata["trainable"] is False
+        assert result.metadata["external"]["agent"] == "fake"
+        assert result.metadata["external"]["model"] == "model-x"
+
+    def test_task_metadata_is_preserved_alongside_the_labels(self) -> None:
+        outcome = ExternalRunOutcome(
+            final_text="answer", events=(ExternalEvent(kind="message", content="answer"),)
+        )
+        task = _task(metadata={"role": "proposer"})
+        result = project_outcome(task, outcome, agent="fake", model="m", sampling=SAMPLING)
+        assert result.metadata["role"] == "proposer"
+        assert result.metadata["trainable"] is False
+
+    def test_usage_is_attributed_once_to_the_terminal_turn(self) -> None:
+        events = (
+            ExternalEvent(kind="tool_call", tool_call=_tool_call()),
+            ExternalEvent(kind="tool_result", content="1", call_id="call-0"),
+            ExternalEvent(kind="message", content="answer"),
+        )
+        result = _project(events, usage={"output_tokens": 7})
+        assert result.turns[0].generation_response.usage == {}
+        assert result.turns[-1].generation_response.usage == {"output_tokens": 7}
+
+
+class TestRunBatchContract:
+    def test_preserves_order_and_identity(self) -> None:
+        runtime = ExternalAgentRuntime(
+            session_factory("fake", {"echo_prompt": True}), agent="fake", model="m"
+        )
+        tasks = [_task(f"task-{index}", prompt=f"problem-{index}") for index in range(4)]
+        results = runtime.run_batch(tasks)
+
+        assert [result.task_id for result in results] == [task.task_id for task in tasks]
+        assert [result.final_text.splitlines()[-1] for result in results] == [
+            f"problem-{index}" for index in range(4)
+        ]
+
+    def test_concurrent_execution_still_preserves_order(self) -> None:
+        runtime = ExternalAgentRuntime(
+            session_factory("fake", {"echo_prompt": True}),
+            agent="fake",
+            model="m",
+            concurrency=4,
+        )
+        tasks = [_task(f"task-{index}", prompt=f"problem-{index}") for index in range(8)]
+        results = runtime.run_batch(tasks)
+        assert [result.task_id for result in results] == [task.task_id for task in tasks]
+
+    def test_empty_batch_returns_empty_list(self) -> None:
+        runtime = ExternalAgentRuntime(session_factory("fake"), agent="fake", model="m")
+        assert runtime.run_batch(()) == []
+
+    def test_duplicate_task_ids_are_rejected(self) -> None:
+        runtime = ExternalAgentRuntime(session_factory("fake"), agent="fake", model="m")
+        with pytest.raises(ValueError, match="unique task_id"):
+            runtime.run_batch([_task("same"), _task("same")])
+
+    def test_run_rejects_a_session_returning_the_wrong_record(self) -> None:
+        class WrongSession:
+            def run(self, task: AgentTask, *, workspace: Path) -> str:
+                del task, workspace
+                return "not an outcome"
+
+            def close(self) -> None:
+                return None
+
+        runtime = ExternalAgentRuntime(WrongSession, agent="fake", model="m")
+        with pytest.raises(TypeError, match="expected ExternalRunOutcome"):
+            runtime.run_batch([_task()])
+
+    def test_session_failure_propagates_and_still_closes_sessions(self) -> None:
+        created: list[object] = []
+
+        class FailingSession:
+            def __init__(self) -> None:
+                self.closed = False
+                created.append(self)
+
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del workspace
+                raise RuntimeError(f"cli exploded for {task.task_id}")
+
+            def close(self) -> None:
+                self.closed = True
+
+        runtime = ExternalAgentRuntime(FailingSession, agent="fake", model="m")
+        with pytest.raises(RuntimeError, match="cli exploded"):
+            runtime.run_batch([_task()])
+        assert created and all(session.closed for session in created)  # type: ignore[attr-defined]
+
+    def test_close_failure_does_not_mask_the_original_error(self) -> None:
+        class BadCloseSession:
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del workspace
+                raise RuntimeError("primary failure")
+
+            def close(self) -> None:
+                raise RuntimeError("close failure")
+
+        runtime = ExternalAgentRuntime(BadCloseSession, agent="fake", model="m")
+        with pytest.raises(RuntimeError, match="primary failure"):
+            runtime.run_batch([_task()])
+
+    def test_close_failure_surfaces_when_the_batch_succeeded(self) -> None:
+        class BadCloseSession(FakeExternalSession):
+            def close(self) -> None:
+                raise RuntimeError("close failure")
+
+        runtime = ExternalAgentRuntime(BadCloseSession, agent="fake", model="m")
+        with pytest.raises(RuntimeError, match="close failure"):
+            runtime.run_batch([_task()])
+
+    def test_closed_runtime_refuses_further_work(self) -> None:
+        runtime = ExternalAgentRuntime(session_factory("fake"), agent="fake", model="m")
+        runtime.terminate("workflow_shutdown")
+        with pytest.raises(RuntimeError, match="is closed"):
+            runtime.run_batch([_task()])
+
+
+class TestWorkspaces:
+    def test_each_task_gets_a_distinct_existing_workspace(self, tmp_path: Path) -> None:
+        sessions: list[FakeExternalSession] = []
+
+        def factory() -> FakeExternalSession:
+            session = FakeExternalSession()
+            sessions.append(session)
+            return session
+
+        runtime = ExternalAgentRuntime(
+            factory,
+            agent="fake",
+            model="m",
+            workspace_root=tmp_path / "workspaces",
+            keep_workspaces=True,
+        )
+        runtime.run_batch([_task("a"), _task("b")])
+
+        used = [workspace for session in sessions for workspace in session.workspaces]
+        assert len(set(used)) == 2
+        assert all(workspace.is_dir() for workspace in used)
+
+    def test_supplied_root_still_honours_keep_workspaces_false(self, tmp_path: Path) -> None:
+        sessions: list[FakeExternalSession] = []
+
+        def factory() -> FakeExternalSession:
+            session = FakeExternalSession()
+            sessions.append(session)
+            return session
+
+        root = tmp_path / "workspaces"
+        runtime = ExternalAgentRuntime(factory, agent="fake", model="m", workspace_root=root)
+        runtime.run_batch([_task("a")])
+
+        assert not sessions[0].workspaces[0].exists()
+        assert root.is_dir()
+
+    def test_temporary_workspaces_are_removed_after_the_batch(self) -> None:
+        sessions: list[FakeExternalSession] = []
+
+        def factory() -> FakeExternalSession:
+            session = FakeExternalSession()
+            sessions.append(session)
+            return session
+
+        runtime = ExternalAgentRuntime(factory, agent="fake", model="m")
+        runtime.run_batch([_task("a")])
+        assert not sessions[0].workspaces[0].exists()
+
+    def test_task_ids_with_separators_stay_inside_the_workspace_root(self, tmp_path: Path) -> None:
+        sessions: list[FakeExternalSession] = []
+
+        def factory() -> FakeExternalSession:
+            session = FakeExternalSession()
+            sessions.append(session)
+            return session
+
+        root = tmp_path / "workspaces"
+        runtime = ExternalAgentRuntime(
+            factory, agent="fake", model="m", workspace_root=root, keep_workspaces=True
+        )
+        runtime.run_batch([_task("input/../../escape:branch-0")])
+        assert sessions[0].workspaces[0].parent == root
+
+
+class TestConstruction:
+    def test_rejects_a_non_callable_factory(self) -> None:
+        with pytest.raises(TypeError, match="session_factory must be callable"):
+            ExternalAgentRuntime("claude", agent="fake", model="m")  # type: ignore[arg-type]
+
+    def test_rejects_non_positive_concurrency(self) -> None:
+        with pytest.raises(ValueError, match="concurrency must be at least one"):
+            ExternalAgentRuntime(session_factory("fake"), agent="fake", model="m", concurrency=0)
+
+    def test_registry_rejects_an_unknown_agent(self) -> None:
+        with pytest.raises(ValueError, match="unknown external agent"):
+            session_factory("gpt-cli")
+
+    def test_registry_rejects_unknown_session_options(self) -> None:
+        create = session_factory("fake", {"nonexistent": 1})
+        with pytest.raises(TypeError):
+            create()
+
+
+class TestEncodeArguments:
+    def test_passes_strings_through_unchanged(self) -> None:
+        assert encode_arguments('{"a": 1}') == '{"a": 1}'
+
+    def test_encodes_mappings_deterministically(self) -> None:
+        assert encode_arguments({"b": 2, "a": 1}) == '{"a": 1, "b": 2}'
+
+
+def test_sessions_are_created_per_task_not_shared(tmp_path: Path) -> None:
+    seen: list[int] = []
+    lock = threading.Lock()
+
+    class CountingSession(FakeExternalSession):
+        def __init__(self) -> None:
+            super().__init__()
+            with lock:
+                seen.append(id(self))
+
+    runtime = ExternalAgentRuntime(
+        CountingSession, agent="fake", model="m", workspace_root=tmp_path, concurrency=2
+    )
+    runtime.run_batch([_task("a"), _task("b"), _task("c")])
+    assert len(set(seen)) == 3
+
+
+class TestSafeInput:
+    def test_evaluator_only_material_never_reaches_an_external_process(self) -> None:
+        # The same gate DefaultEnvironment applies, so a grading key smuggled
+        # through metadata fails before a subprocess is ever spawned.
+        runtime = ExternalAgentRuntime(
+            lambda: FakeExternalSession(answer="ok"), agent="fake", model="scripted"
+        )
+        task = AgentTask(
+            task_id="leaky",
+            system="be terse",
+            prompt="solve",
+            metadata={"answer_key": "204"},
+        )
+
+        with pytest.raises(SensitiveEnvironmentInputError):
+            runtime.run(task)
+
+    def test_an_ordinary_problem_statement_still_runs(self) -> None:
+        runtime = ExternalAgentRuntime(
+            lambda: FakeExternalSession(answer="Final answer: 204"),
+            agent="fake",
+            model="scripted",
+        )
+        task = AgentTask(task_id="clean", system="be terse", prompt="what is 9/3*60 + 24?")
+
+        assert "204" in runtime.run(task).final_text
+
+
+class TestProcessGroup:
+    def test_a_timeout_kills_what_the_agent_spawned_too(self, tmp_path: Path) -> None:
+        # Killing only the agent orphans the shell commands and MCP servers it
+        # was running, which is how a batch evaluation goes flaky rather than
+        # slow. The child prints its grandchild's pid before hanging.
+        run = run_cli(
+            ["bash", "-c", "sleep 60 & echo $!; wait"],
+            prompt="",
+            workspace=tmp_path,
+            settings=CliSettings(cli="bash", timeout_s=0.5),
+        )
+
+        assert run.timed_out is True
+        grandchild = int(run.stdout.strip())
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        raise AssertionError(f"pid {grandchild} outlived the process group")

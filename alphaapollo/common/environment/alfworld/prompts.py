@@ -1,32 +1,7 @@
-"""Prompt templates for the ALFWorld TextWorld environment."""
+"""Compatibility aliases for the canonical ALFWorld prompt resource."""
 
-ALFWORLD_TEMPLATE_NO_HIS = """
-You are an expert agent operating in the ALFWorld text environment.
-Your current observation is:
-{current_observation}
+from alphaapollo.common.prompts import resolve_prompt
 
-Your admissible actions are:
-{admissible_actions}
-
-Reason about the situation inside <think>...</think>, then emit exactly one
-admissible action inside <action>...</action>.
-""".strip()
-
-
-ALFWORLD_TEMPLATE = """
-You are an expert agent operating in the ALFWorld text environment.
-Your task is: {task_description}
-
-You have already taken {step_count} step(s). The most recent
-{history_length} interaction(s) are:
-{action_history}
-
-Current observation:
-{current_observation}
-
-Admissible actions:
-{admissible_actions}
-
-Reason about the situation inside <think>...</think>, then emit exactly one
-admissible action inside <action>...</action>.
-""".strip()
+_PROMPT = resolve_prompt("environments.alfworld")
+ALFWORLD_TEMPLATE_NO_HIS = _PROMPT.user_template
+ALFWORLD_TEMPLATE = _PROMPT.continuation_template

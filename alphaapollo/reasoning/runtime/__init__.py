@@ -15,6 +15,16 @@ from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentTurn,
 )
 
+_EXTERNAL_EXPORTS = frozenset(
+    {
+        "ExternalAgentRuntime",
+        "ExternalAgentSession",
+        "ExternalEvent",
+        "ExternalRunOutcome",
+        "project_outcome",
+    }
+)
+
 __all__ = [
     "AgentResult",
     "AgentRuntime",
@@ -22,6 +32,7 @@ __all__ = [
     "AgentTurn",
     "AlphaApolloAgentRuntime",
     "EnvironmentProjector",
+    *sorted(_EXTERNAL_EXPORTS),
 ]
 
 
@@ -38,4 +49,8 @@ def __getattr__(name: str) -> Any:
             "AlphaApolloAgentRuntime": AlphaApolloAgentRuntime,
             "EnvironmentProjector": EnvironmentProjector,
         }[name]
+    if name in _EXTERNAL_EXPORTS:
+        from alphaapollo.reasoning.runtime import external_agent_runtime
+
+        return getattr(external_agent_runtime, name)
     raise AttributeError(name)

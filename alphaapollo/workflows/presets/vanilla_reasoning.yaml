@@ -1,70 +1,45 @@
 version: 1
 name: vanilla_reasoning
 
+# Compatibility mirror of alphaapollo/configs/preset/vanilla_reasoning.yaml.
+# New Hydra composition must select the canonical preset group instead.
 # This file is topology only. Dataset, Runtime/backend, Environment, and output
 # resources belong in a RunConfig recipe.
 roles:
   - id: problem_analyst
     target: solver
     tools: []
-    system_prompt: >-
-      Analyze the public problem carefully. Identify the goal, constraints, and
-      useful structure. Do not invent an official answer or refer to hidden data.
+    prompt_ref: roles.problem_analyst
 
   - id: proposer
     target: solver
     tools: []
-    system_prompt: >-
-      Produce a rigorous candidate solution using only the public problem and
-      the supplied analysis. Explain the reasoning and state a final answer.
+    prompt_ref: roles.proposer
 
   - id: verifier
     target: verifier
     tools: []
-    system_prompt: >-
-      Independently check the candidate against the public problem. Return only
-      one JSON object with keys verdict, feedback, and optional details. verdict
-      must be pass, fail, or inconclusive. Never use or request a gold answer.
-    input_template: |-
-      Request: {request_id}
-      Public problem:
-      {problem}
-
-      Candidate to verify:
-      {candidate}
+    prompt_ref: roles.verifier
     output_format: json
 
   - id: reviser
     target: solver
     tools: []
-    system_prompt: >-
-      Revise a candidate solution in response to verifier feedback. Use only the
-      public problem, candidate, and feedback; return a complete improved solution.
+    prompt_ref: roles.reviser
 
   - id: finalizer
     target: solver
     tools: []
-    system_prompt: >-
-      Return the final self-contained solution to the public problem. Preserve
-      valid reasoning, address the verifier feedback, and clearly state the answer.
+    prompt_ref: roles.finalizer
 
 steps:
   - id: problem
     kind: agent
     role: problem_analyst
-    input_template: |-
-      Public problem:
-      {problem}
 
   - id: propose
     kind: agent
     role: proposer
-    input_template: |-
-      Public problem:
-      {problem}
-
-      Problem analysis:
-      {candidate}
 
   - id: verify
     kind: verifier
@@ -73,29 +48,11 @@ steps:
   - id: revise
     kind: agent
     role: reviser
-    input_template: |-
-      Public problem:
-      {problem}
-
-      Current candidate:
-      {candidate}
-
-      Verifier feedback:
-      {feedback}
 
   - id: final
     kind: agent
     role: finalizer
     output: true
-    input_template: |-
-      Public problem:
-      {problem}
-
-      Best current candidate:
-      {candidate}
-
-      Latest verifier feedback (if any):
-      {feedback}
 
 entry_step: problem
 

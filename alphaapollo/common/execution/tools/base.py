@@ -227,6 +227,10 @@ def _number(description: str) -> dict[str, Any]:
     return {"type": "number", "description": description}
 
 
+def _integer(description: str, *, minimum: int) -> dict[str, Any]:
+    return {"type": "integer", "minimum": minimum, "description": description}
+
+
 def _boolean(description: str) -> dict[str, Any]:
     return {"type": "boolean", "description": description}
 
@@ -242,8 +246,8 @@ _TOOL_SPECS = {
         parameters=_object_schema(
             {
                 "path": _string("Path to the file to read (relative or absolute)"),
-                "offset": _number("Line number to start reading from (1-indexed)"),
-                "limit": _number("Maximum number of lines to read"),
+                "offset": _integer("Line number to start reading from (1-indexed)", minimum=1),
+                "limit": _integer("Maximum number of lines to read", minimum=1),
             },
             required=("path",),
         ),
@@ -330,10 +334,11 @@ _TOOL_SPECS = {
                 "literal": _boolean(
                     "Treat pattern as literal string instead of regex (default: false)"
                 ),
-                "context": _number(
-                    "Number of lines to show before and after each match (default: 0)"
+                "context": _integer(
+                    "Number of lines to show before and after each match (default: 0)",
+                    minimum=0,
                 ),
-                "limit": _number("Maximum number of matches to return (default: 100)"),
+                "limit": _integer("Maximum number of matches to return (default: 100)", minimum=1),
             },
             required=("pattern",),
         ),
@@ -350,7 +355,7 @@ _TOOL_SPECS = {
                     "Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'"
                 ),
                 "path": _string("Directory to search in (default: current directory)"),
-                "limit": _number("Maximum number of results (default: 1000)"),
+                "limit": _integer("Maximum number of results (default: 1000)", minimum=1),
             },
             required=("pattern",),
         ),
@@ -364,7 +369,7 @@ _TOOL_SPECS = {
         parameters=_object_schema(
             {
                 "path": _string("Directory to list (default: current directory)"),
-                "limit": _number("Maximum number of entries to return (default: 500)"),
+                "limit": _integer("Maximum number of entries to return (default: 500)", minimum=1),
             }
         ),
     ),

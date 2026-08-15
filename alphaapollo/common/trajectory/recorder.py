@@ -3,7 +3,12 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"Environment episode capture, sanitization, and read-back."
+"""Environment episode recording, capture, sanitization, and read-back.
+
+Public contracts appear in lifecycle order: in-memory episode assembly,
+Environment event/capture records, persistence sinks, bounded sanitization, and
+typed capture read-back.
+"""
 
 from __future__ import annotations
 
@@ -78,6 +83,7 @@ _SECRET_TEXT = re.compile(
 )
 
 
+# Episode assembly -----------------------------------------------------------
 class EpisodeRecorder:
     """Assemble one ordered episode without owning its loop or stop policy."""
 
@@ -123,6 +129,7 @@ class EpisodeRecorder:
         return self._result
 
 
+# Environment capture contracts and sinks -----------------------------------
 class EnvironmentEventKind(str, Enum):
     INITIALIZED = "environment_initialized"
     ACTION_RECEIVED = "agent_action_received"
@@ -339,6 +346,7 @@ class TrajectoryEnvironmentEventSink:
         )
 
 
+# Capture sanitization -------------------------------------------------------
 def build_capture_envelope(
     session: EnvironmentSession,
     capture: EnvironmentCapture,
@@ -564,6 +572,7 @@ def _canonical_json(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+# Typed capture read-back ----------------------------------------------------
 class EnvironmentTrajectoryError(ValueError):
     """Raised when an Environment capture cannot be safely replayed."""
 
