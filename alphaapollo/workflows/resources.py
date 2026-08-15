@@ -1186,8 +1186,9 @@ def _environment_factory(resource: ResourceConfig) -> Any:
                 execution_mode=options.get("execution_mode", "default"),
                 feedback_mode=options.get("feedback_mode", "differentiated"),
                 # In-loop grading is a training affordance: it needs gold inside
-                # the episode to produce a reward. Evaluation grades out of loop
-                # and its config parser refuses this option outright.
+                # the episode to produce a reward. Evaluation grades out of loop,
+                # so a config carrying a `scoring` block refuses this option
+                # outright in `config._reject_in_loop_grading`.
                 grader_id=options.get("grader_id"),
             )
         wrapped = _OwnedEnvironment(environment)
