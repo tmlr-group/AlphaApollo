@@ -194,6 +194,79 @@ def test_custom_metadata_cannot_include_answer_column(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.parametrize("role", ["question_key", "id_key"])
+def test_custom_answer_column_cannot_feed_a_public_column(tmp_path: Path, role: str) -> None:
+    """`statement` and `source_record_id` are published, so neither may be the answer.
+
+    Reusing the answer column for either one put the gold answer straight into the
+    public row, which is the one thing this preparer exists to prevent.
+    """
+
+    source = _write_jsonl(tmp_path / "custom.jsonl", [{"q": "Q", "answer": "42"}])
+    kwargs = {"question_key": "q", "id_key": None, role: "answer"}
+
+    with pytest.raises(ValueError, match="published in the public row"):
+        prepare_custom_data(
+            data_source=str(source),
+            answer_key="answer",
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+            **kwargs,
+        )
+
+
+def test_custom_multi_split_build_requires_an_id_key(tmp_path: Path) -> None:
+    """Fallback ids are per-split row positions, so two splits always collide.
+
+    Without the upfront check this failed deep in the build as an opaque
+    ``duplicate task_uid`` naming a hash the caller has no way to trace.
+    """
+
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    _write_jsonl(source_dir / "train.jsonl", [{"q": "Q1", "a": "A1"}])
+    _write_jsonl(source_dir / "test.jsonl", [{"q": "Q2", "a": "A2"}])
+
+    with pytest.raises(ValueError, match="id_key is required"):
+        prepare_custom_data(
+            data_source=str(source_dir),
+            question_key="q",
+            answer_key="a",
+            splits=("train", "test"),
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
+
+    prepared = prepare_custom_data(
+        data_source=str(source_dir),
+        question_key="q",
+        answer_key="a",
+        id_key="q",
+        splits=("train", "test"),
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+    assert set(prepared.public_splits) == {"train", "test"}
+
+
+def test_reserved_private_fields_are_written_and_left_empty(tmp_path: Path) -> None:
+    """`env_payload` and `reference_solution` are reserved, not forgotten.
+
+    No preparer fills them and no reader consumes them yet, but they are part of
+    the persisted private row so the training and SFT paths have a place to plug
+    in. Removing them as dead fields would be a schema break.
+    """
+
+    prepared = _prepare_aime_jsonl(tmp_path)
+
+    private = read_records(prepared.private_splits["test"])
+    assert private[0]["env_payload"] == "{}"
+    assert private[0]["reference_solution"] == ""
+    example = read_prepared("aime_test", "v1", tmp_path / "prepared", split="test")[0]
+    assert example.env_payload == {}
+    assert example.reference_solution == ""
+
+
 def test_a_hub_source_records_the_commit_it_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
