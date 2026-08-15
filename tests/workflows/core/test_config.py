@@ -27,7 +27,7 @@ from alphaapollo.workflows.workflow import Workflow, WorkflowInput
 REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESETS = REPOSITORY_ROOT / "alphaapollo" / "workflows" / "presets"
 CANONICAL_PRESETS = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset"
-EXAMPLE_CONFIGS = REPOSITORY_ROOT / "examples" / "workflows" / "configs"
+EXAMPLE_CONFIGS = REPOSITORY_ROOT / "examples" / "aime" / "configs"
 
 
 def _linear_config() -> dict[str, object]:

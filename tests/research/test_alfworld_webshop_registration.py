@@ -31,7 +31,7 @@ from alphaapollo.learning.temporary_environment.managers.webshop import (
 def test_alfworld_example_config_uses_portable_data_root():
     config_path = (
         Path(__file__).resolve().parents[2]
-        / "examples/configs/environments/alfworld_textworld.yaml"
+        / "examples/_unowned/configs/environments/alfworld_textworld.yaml"
     )
     config_text = config_path.read_text(encoding="utf-8")
 

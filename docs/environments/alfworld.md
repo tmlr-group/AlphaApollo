@@ -119,7 +119,7 @@ alfworld-download
 
 ### 4. Review the AlfredTWEnv configuration
 
-The repository includes a portable [ALFWorld TextWorld configuration example](../../examples/configs/environments/alfworld_textworld.yaml). Like `verl-agent`, it uses `$ALFWORLD_DATA` instead of embedding a user-specific absolute path.
+The repository includes a portable [ALFWorld TextWorld configuration example](../../examples/_unowned/configs/environments/alfworld_textworld.yaml). Like `verl-agent`, it uses `$ALFWORLD_DATA` instead of embedding a user-specific absolute path.
 
 The essential configuration is:
 
@@ -172,7 +172,7 @@ env:
     num_cpus: 1
   alfworld:
     backend: textworld
-    config_path: ./examples/configs/environments/alfworld_textworld.yaml
+    config_path: ./examples/_unowned/configs/environments/alfworld_textworld.yaml
     eval_dataset: eval_in_distribution
     reward_scale: 1.0
     require_think: true
@@ -221,7 +221,7 @@ config = OmegaConf.create({
         "resources_per_worker": {"num_cpus": 1},
         "alfworld": {
             "backend": "textworld",
-            "config_path": "./examples/configs/environments/alfworld_textworld.yaml",
+            "config_path": "./examples/_unowned/configs/environments/alfworld_textworld.yaml",
             "eval_dataset": "eval_in_distribution",
             "reward_scale": 1.0,
             "require_think": True,
@@ -264,7 +264,7 @@ The content of `<action>` must be one of the environment's `admissible_commands`
 
 ### `ALFWorld config file not found`
 
-`env.alfworld.config_path` does not exist relative to the process working directory. Run AlphaApollo from the repository root when using `./examples/configs/environments/alfworld_textworld.yaml`; when launching elsewhere, use an absolute path instead.
+`env.alfworld.config_path` does not exist relative to the process working directory. Run AlphaApollo from the repository root when using `./examples/_unowned/configs/environments/alfworld_textworld.yaml`; when launching elsewhere, use an absolute path instead.
 
 ### Game `.z8` files or logic files cannot be found
 

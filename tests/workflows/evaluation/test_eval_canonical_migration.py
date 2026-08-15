@@ -652,7 +652,7 @@ def test_evaluation_block_reaches_the_run_config_through_the_eval_cli_parser() -
     left ``RunConfig.evaluation`` unset here and rejected the shipped examples.
     """
 
-    config_dir = Path(__file__).parents[3] / "examples/workflows/configs"
+    config_dir = Path(__file__).parents[3] / "examples/aime/configs"
     for name in ("vanilla", "tool", "cli"):
         path = config_dir / f"aime26_{name}.yaml"
         config = parse_config(compose_config_mapping(path), base_dir=path.parent)
