@@ -15,8 +15,7 @@ from alphaapollo.common.execution import (
     ToolResponse,
 )
 from alphaapollo.common.trajectory import TrajectoryStore
-from alphaapollo.common.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
-from alphaapollo.workflows.evaluation.trajectory_metrics import (
+from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
     METRICS_REDUCER_VERSION,
@@ -27,6 +26,7 @@ from alphaapollo.workflows.evaluation.trajectory_metrics import (
     refresh_trajectory_metrics,
     trajectory_digest,
 )
+from alphaapollo.common.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
 from tests.common.environment.fakes import CanonicalTestToolBridge
 
 

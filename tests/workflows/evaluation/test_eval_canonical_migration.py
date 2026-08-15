@@ -10,6 +10,11 @@ import pytest
 
 import alphaapollo.workflows.evaluation.run.cell as cell_module
 import alphaapollo.workflows.main as workflow_main
+from alphaapollo.common.trajectory.metrics import (
+    METRICS_EVIDENCE_COMPLETE,
+    METRICS_REDUCER_VERSION,
+    materialize_trajectory_metrics,
+)
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.data_preprocess import read_records
 from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
@@ -17,21 +22,16 @@ from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import compose_config_mapping
 from alphaapollo.workflows.ensemble import select_result
-from alphaapollo.workflows.evaluation.aime import AimeProblem
+from alphaapollo.workflows.evaluation.cli import _max_rounds
+from alphaapollo.workflows.evaluation.cli import main as run_eval_cli
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     parse_config,
 )
-from alphaapollo.workflows.evaluation.main import _max_rounds
-from alphaapollo.workflows.evaluation.main import main as run_eval_cli
 from alphaapollo.workflows.evaluation.report import build_report
 from alphaapollo.workflows.evaluation.run.record import RunRecord
 from alphaapollo.workflows.evaluation.run.runner import run_batch
-from alphaapollo.workflows.evaluation.trajectory_metrics import (
-    METRICS_EVIDENCE_COMPLETE,
-    METRICS_REDUCER_VERSION,
-    materialize_trajectory_metrics,
-)
+from alphaapollo.workflows.evaluation.task import AimeProblem
 from alphaapollo.workflows.workflow import StepResult, WorkflowResult
 
 
@@ -42,7 +42,7 @@ def test_eval_execution_modules_do_not_import_the_legacy_stack() -> None:
         for name in ("workflows", "runtimes", "loop", "session", "solver", "verifier")
     )
     violations: list[str] = []
-    modules = ("plan.py", "config.py", "main.py", "run/cell.py", "run/record.py", "run/runner.py")
+    modules = ("plan.py", "config.py", "cli.py", "run/cell.py", "run/record.py", "run/runner.py")
     for name in modules:
         tree = ast.parse((package / name).read_text(encoding="utf-8"))
         imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]

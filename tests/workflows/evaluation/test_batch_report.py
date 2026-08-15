@@ -9,8 +9,14 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.common.trajectory.metrics import (
+    METRICS_EVIDENCE_COMPLETE,
+    METRICS_EVIDENCE_PARTIAL,
+    METRICS_EVIDENCE_UNAVAILABLE,
+    METRICS_REDUCER_VERSION,
+    trajectory_digest,
+)
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
-from alphaapollo.workflows.evaluation.aime import AimeProblem
 from alphaapollo.workflows.evaluation.config import EvaluationConfigError
 from alphaapollo.workflows.evaluation.report import (
     build_report,
@@ -19,13 +25,7 @@ from alphaapollo.workflows.evaluation.report import (
 )
 from alphaapollo.workflows.evaluation.run.record import RunRecord
 from alphaapollo.workflows.evaluation.run.runner import run_batch
-from alphaapollo.workflows.evaluation.trajectory_metrics import (
-    METRICS_EVIDENCE_COMPLETE,
-    METRICS_EVIDENCE_PARTIAL,
-    METRICS_EVIDENCE_UNAVAILABLE,
-    METRICS_REDUCER_VERSION,
-    trajectory_digest,
-)
+from alphaapollo.workflows.evaluation.task import AimeProblem
 
 
 def _config(k: int, limit: int) -> dict:

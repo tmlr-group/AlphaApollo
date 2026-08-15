@@ -23,8 +23,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from alphaapollo.workflows.evaluation.aime import AimeProblem
-from alphaapollo.workflows.evaluation.trajectory_metrics import (
+from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
@@ -33,6 +32,7 @@ from alphaapollo.workflows.evaluation.trajectory_metrics import (
     reduce_trajectory_evidence,
     refresh_trajectory_metrics,
 )
+from alphaapollo.workflows.evaluation.task import AimeProblem
 from alphaapollo.workflows.workflow import WorkflowInput
 
 if TYPE_CHECKING:

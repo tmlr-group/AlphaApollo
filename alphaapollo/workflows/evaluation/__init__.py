@@ -4,7 +4,7 @@ from importlib import import_module
 from typing import Any
 
 _LAZY_EXPORTS = {
-    name: ("alphaapollo.workflows.evaluation.aime", name)
+    name: ("alphaapollo.workflows.evaluation.task", name)
     for name in (
         "AimeProblem",
         "check_aime_answer",

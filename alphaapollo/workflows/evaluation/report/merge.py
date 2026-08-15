@@ -3,7 +3,7 @@
 Unlike each runner's partial report.json (which only sees its own shard), this
 aggregates every completed cell in the workdir into one unified k=32 report.
 
-    python -m alphaapollo.workflows.evaluation.final_report <workdir> [--out <workdir>]
+    python -m alphaapollo.workflows.evaluation.report.merge <workdir> [--out <workdir>]
 
 Writes <out>/report.json and <out>/report.md, prints the markdown and a coverage
 line (how many of the expected 1920 cells are present, and any digest split).
@@ -15,17 +15,17 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from alphaapollo.workflows.evaluation.report import build_report, format_report_markdown
+from alphaapollo.common.trajectory.metrics import (
+    TrajectoryEvidenceError,
+    refresh_trajectory_metrics,
+)
+from alphaapollo.workflows.evaluation.report.aggregate import build_report, format_report_markdown
 from alphaapollo.workflows.evaluation.run.runner import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
     RESULT_SCHEMA_VERSION,
     RunRecord,
-)
-from alphaapollo.workflows.evaluation.trajectory_metrics import (
-    TrajectoryEvidenceError,
-    refresh_trajectory_metrics,
 )
 
 root = Path(sys.argv[1])

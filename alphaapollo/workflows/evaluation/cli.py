@@ -3,7 +3,7 @@
 One command runs the whole matrix (problems x conditions x k), resumably, and
 writes a paired report:
 
-    python -m alphaapollo.workflows.evaluation.main \
+    python -m alphaapollo.workflows.evaluation.cli \
         --config examples/reasoning/configs/aime24_vanilla.yaml
 
 Offline (default `fake` backends) it needs no server. For a real run, override the

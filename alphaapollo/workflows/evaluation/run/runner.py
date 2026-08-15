@@ -21,7 +21,11 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from alphaapollo.workflows.evaluation.aime import AimeProblem
+from alphaapollo.common.trajectory.metrics import (
+    METRICS_EVIDENCE_COMPLETE,
+    METRICS_EVIDENCE_PARTIAL,
+    METRICS_EVIDENCE_UNAVAILABLE,
+)
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     coerce_config,
@@ -35,11 +39,7 @@ from alphaapollo.workflows.evaluation.plan import (
 )
 from alphaapollo.workflows.evaluation.run.cell import run_cell, supported_plan_modes
 from alphaapollo.workflows.evaluation.run.record import RESULT_SCHEMA_VERSION, RunRecord
-from alphaapollo.workflows.evaluation.trajectory_metrics import (
-    METRICS_EVIDENCE_COMPLETE,
-    METRICS_EVIDENCE_PARTIAL,
-    METRICS_EVIDENCE_UNAVAILABLE,
-)
+from alphaapollo.workflows.evaluation.task import AimeProblem
 from alphaapollo.workflows.main import load_prepared_inputs
 from alphaapollo.workflows.workflow import WorkflowInput
 

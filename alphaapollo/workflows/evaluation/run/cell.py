@@ -31,6 +31,13 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.grader import extract_final_answer, grade
+from alphaapollo.common.trajectory.metrics import (
+    METRICS_EVIDENCE_COMPLETE,
+    METRICS_EVIDENCE_PARTIAL,
+    METRICS_EVIDENCE_UNAVAILABLE,
+    TrajectoryEvidenceError,
+    reduce_trajectory_evidence,
+)
 from alphaapollo.common.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEventType,
@@ -54,13 +61,6 @@ from alphaapollo.workflows.evaluation.run.record import (
     _load_record,
     _problem_fingerprint,
     _write_result,
-)
-from alphaapollo.workflows.evaluation.trajectory_metrics import (
-    METRICS_EVIDENCE_COMPLETE,
-    METRICS_EVIDENCE_PARTIAL,
-    METRICS_EVIDENCE_UNAVAILABLE,
-    TrajectoryEvidenceError,
-    reduce_trajectory_evidence,
 )
 from alphaapollo.workflows.main import run_workflow
 from alphaapollo.workflows.workflow import WorkflowInput, WorkflowResult

@@ -10,15 +10,15 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from alphaapollo.common.trajectory.metrics import (
+    METRICS_REDUCER_VERSION,
+    materialize_trajectory_metrics,
+    trajectory_digest,
+)
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.workflows.evaluation.run.runner import (
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
-)
-from alphaapollo.workflows.evaluation.trajectory_metrics import (
-    METRICS_REDUCER_VERSION,
-    materialize_trajectory_metrics,
-    trajectory_digest,
 )
 
 
@@ -125,7 +125,7 @@ def _run_final_report(root: Path, *, check: bool = True) -> subprocess.Completed
     repo_root = Path(__file__).resolve().parents[3]
     env = {**os.environ, "PYTHONPATH": str(repo_root)}
     return subprocess.run(
-        [sys.executable, "-m", "alphaapollo.workflows.evaluation.final_report", str(root)],
+        [sys.executable, "-m", "alphaapollo.workflows.evaluation.report.merge", str(root)],
         cwd=repo_root,
         env=env,
         check=check,

@@ -489,7 +489,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if config.evaluation is None:
             run_workflow(config, inputs=prepared_inputs)
         else:
-            from alphaapollo.workflows.evaluation.main import run_evaluation
+            from alphaapollo.workflows.evaluation.cli import run_evaluation
 
             run_evaluation(config, workdir=config.output.directory)
     except (KeyboardInterrupt, asyncio.CancelledError):

@@ -23,11 +23,11 @@ from dataclasses import dataclass
 
 from alphaapollo.common.grader import get_grader
 from alphaapollo.data_preprocess import read_prepared
-from alphaapollo.workflows.evaluation.aime import AimeProblem
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     EvaluationRunConfig,
 )
+from alphaapollo.workflows.evaluation.task import AimeProblem
 from alphaapollo.workflows.workflow import WorkflowInput
 
 __all__ = ["Cell", "align_public_inputs_with_private_gold", "expand_cells"]
