@@ -71,8 +71,7 @@ def _problem(problem_id: str = "p", *, gold: str = "917") -> ScoredTask:
         id=problem_id,
         problem=f"Public problem {problem_id}: compute one plus one.",
         gold_answer=gold,
-        year="2024",
-        url="",
+        metadata={"year": "2024"},
     )
 
 
