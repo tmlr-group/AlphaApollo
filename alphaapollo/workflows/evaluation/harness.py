@@ -13,7 +13,7 @@ from pathlib import Path
 
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.workflows.evaluation.aime import AimeProblem, check_aime_answer, load_aime2024
+from alphaapollo.workflows.evaluation.aime import AimeProblem, check_aime_answer
 from alphaapollo.workflows.evaluation.answers import extract_final_answer
 from alphaapollo.workflows.evaluation.batch import (
     _final_output_verification,
@@ -104,8 +104,13 @@ def run_aime2024(
 
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
         raise ValueError("limit must be a non-negative int")
+    if problems is None:
+        raise ValueError(
+            "problems is required: gold is not bundled with this package; read it from "
+            "the private projection of a prepared dataset"
+        )
     normalized = coerce_config(config)
-    tasks = problems if problems is not None else load_aime2024()
+    tasks = list(problems)
     if limit is not None:
         tasks = tasks[:limit]
 

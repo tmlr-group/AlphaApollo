@@ -1,0 +1,160 @@
+"""Prepare user-supplied Parquet, JSONL, or JSON data with explicit column mapping."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from alphaapollo.data_preprocess.core import (
+    BuildRequest,
+    ExistingPolicy,
+    NormalizeContext,
+    OutputFormat,
+    PreparedDataset,
+    PreparedExample,
+    prepare_dataset,
+    raw_digest,
+    task_uid,
+)
+from alphaapollo.data_preprocess.io import default_root
+
+__all__ = ["prepare"]
+
+
+BUILDER_NAME = "custom_data"
+BUILDER_VERSION = "1"
+
+
+def prepare(
+    *,
+    data_source: str,
+    question_key: str,
+    answer_key: str,
+    output_root: Path | None = None,
+    dataset_name: str = "custom_data",
+    dataset_version: str = "v1",
+    revision: str | None = None,
+    splits: Sequence[str] = ("train",),
+    id_key: str | None = None,
+    metadata_keys: Sequence[str] = (),
+    output_format: OutputFormat | str = OutputFormat.PARQUET,
+    if_exists: ExistingPolicy | str = ExistingPolicy.REUSE,
+    domain: str = "custom",
+    grader_id: str = "exact_match",
+    dataset_license: str = "unverified",
+) -> PreparedDataset:
+    """Prepare custom rows without allowing answer columns into public output."""
+
+    required_keys = {question_key, answer_key}
+    if id_key is not None:
+        required_keys.add(id_key)
+    overlap = required_keys.intersection(metadata_keys)
+    if overlap:
+        raise ValueError(f"metadata_keys repeats protected columns: {sorted(overlap)}")
+    request = BuildRequest(
+        dataset_name=dataset_name,
+        dataset_version=dataset_version,
+        data_source=data_source,
+        revision=revision,
+        splits=tuple(splits),
+        output_root=output_root or default_root(),
+        output_format=OutputFormat(output_format),
+        if_exists=ExistingPolicy(if_exists),
+    )
+    local_source = Path(data_source).expanduser().exists()
+    source_uri = (
+        Path(data_source).expanduser().resolve().as_uri()
+        if local_source
+        else f"https://huggingface.co/datasets/{data_source}"
+    )
+
+    def normalize(raw: Mapping[str, Any], context: NormalizeContext) -> PreparedExample:
+        missing = sorted(key for key in required_keys if key not in raw)
+        if missing:
+            raise ValueError(f"custom row is missing required columns: {missing}")
+        missing_metadata = sorted(key for key in metadata_keys if key not in raw)
+        if missing_metadata:
+            raise ValueError(f"custom row is missing metadata columns: {missing_metadata}")
+        record_id = str(raw[id_key]).strip() if id_key is not None else str(context.source_order)
+        statement = str(raw[question_key]).strip()
+        answer = str(raw[answer_key]).strip()
+        if not record_id or not statement or not answer:
+            raise ValueError("custom id, question, and answer values must be non-empty")
+        extra = {key: raw[key] for key in metadata_keys}
+        return PreparedExample(
+            task_uid=task_uid(context.source_id, record_id),
+            source_id=context.source_id,
+            source_record_id=record_id,
+            source_order=context.source_order,
+            split=context.split,
+            statement=statement,
+            domain=domain,
+            answer=answer,
+            extra=extra,
+            grader_id=grader_id,
+            source_uri=source_uri,
+            source_revision=revision or "local",
+            dataset_license=dataset_license,
+            raw_digest=raw_digest(raw),
+            builder_version=context.builder_version,
+        )
+
+    return prepare_dataset(
+        request,
+        normalize,
+        builder_name=BUILDER_NAME,
+        builder_version=BUILDER_VERSION,
+    )
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-source", required=True)
+    parser.add_argument("--question-key", required=True)
+    parser.add_argument("--answer-key", required=True)
+    parser.add_argument("--id-key")
+    parser.add_argument("--metadata-keys", default="")
+    parser.add_argument("--output-root", type=Path, default=default_root())
+    parser.add_argument("--dataset-name", default="custom_data")
+    parser.add_argument("--dataset-version", default="v1")
+    parser.add_argument("--revision")
+    parser.add_argument("--splits", default="train")
+    parser.add_argument(
+        "--format", choices=[item.value for item in OutputFormat], default="parquet"
+    )
+    parser.add_argument(
+        "--if-exists", choices=[item.value for item in ExistingPolicy], default="reuse"
+    )
+    parser.add_argument("--domain", default="custom")
+    parser.add_argument("--grader-id", default="exact_match")
+    parser.add_argument("--dataset-license", default="unverified")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    prepared = prepare(
+        data_source=args.data_source,
+        question_key=args.question_key,
+        answer_key=args.answer_key,
+        id_key=args.id_key,
+        metadata_keys=tuple(key.strip() for key in args.metadata_keys.split(",") if key.strip()),
+        output_root=args.output_root,
+        dataset_name=args.dataset_name,
+        dataset_version=args.dataset_version,
+        revision=args.revision,
+        splits=tuple(split.strip() for split in args.splits.split(",") if split.strip()),
+        output_format=args.format,
+        if_exists=args.if_exists,
+        domain=args.domain,
+        grader_id=args.grader_id,
+        dataset_license=args.dataset_license,
+    )
+    print(prepared.root)
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised through the module CLI
+    raise SystemExit(main())

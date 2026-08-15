@@ -1,15 +1,12 @@
-"""AIME adapters: dataset loaders + deterministic answer checker.
+"""AIME adapters: private-gold record type + deterministic answer checker.
 
 An "environment" in this codebase is a dataset/problem adapter plus a deterministic
-checker. These are the AIME ones. Each dataset ships as a package resource
-(``data/<name>.jsonl``); each record is ``{id, problem, answer, url, year}``:
+checker. These are the AIME ones.
 
-* ``aime2024_30`` -- AIME 2024 (30 problems), the original snapshot;
-* ``aime2026_30`` -- AIME 2026 (30 problems, sourced from ``MathArena/aime_2026``),
-  held after the model's training cutoff -- a non-saturated, contamination-free set.
-
-``load_dataset(name)`` dispatches on the registered name; ``DATASETS`` is the
-registry the batch runner reads to validate ``evaluation.dataset``.
+Gold answers are **not** bundled with this package. They come from the private
+projection of a prepared dataset built by ``alphaapollo.data_preprocess``, which
+the batch runner reads through ``read_prepared``. ``AimeProblem`` is only the
+in-memory shape that projection is bound to for scoring.
 
 ``check_aime_answer`` is the out-of-loop scorer: AIME answers are integers in
 [0, 999], so it normalizes both sides to an int before comparing. It is used to
@@ -20,19 +17,12 @@ witness path is not wired here.
 
 from __future__ import annotations
 
-import json
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
-from importlib import resources
 
 __all__ = [
     "AimeProblem",
-    "DATASETS",
     "check_aime_answer",
-    "load_aime2024",
-    "load_aime2026",
-    "load_dataset",
     "normalize_integer_answer",
 ]
 
@@ -47,67 +37,6 @@ class AimeProblem:
     gold_answer: str  # gold; kept out of the loop, used only for scoring
     year: str
     url: str
-
-
-def _load_jsonl(filename: str) -> list[AimeProblem]:
-    """Load a bundled AIME snapshot from ``data/<filename>``."""
-
-    text = (
-        resources.files("alphaapollo.workflows.evaluation.data")
-        .joinpath(filename)
-        .read_text(encoding="utf-8")
-    )
-    problems: list[AimeProblem] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        record = json.loads(line)
-        problems.append(
-            AimeProblem(
-                id=str(record["id"]),
-                problem=str(record["problem"]),
-                gold_answer=str(record["answer"]),
-                year=str(record.get("year", "")),
-                url=str(record.get("url", "")),
-            )
-        )
-    return problems
-
-
-def load_aime2024() -> list[AimeProblem]:
-    """Load the bundled AIME 2024 snapshot (30 problems)."""
-
-    return _load_jsonl("aime2024_30.jsonl")
-
-
-def load_aime2026() -> list[AimeProblem]:
-    """Load the bundled AIME 2026 snapshot (30 problems, ``MathArena/aime_2026``).
-
-    Held after the model's training cutoff -- a non-saturated, contamination-free
-    counterpart to ``aime2024_30`` for a discriminative no_tool vs. python_code
-    comparison.
-    """
-
-    return _load_jsonl("aime2026_30.jsonl")
-
-
-# Registry the batch runner reads to validate ``evaluation.dataset`` and to load
-# the tasks. Adding a dataset = drop a ``data/<name>.jsonl`` + one entry here.
-DATASETS: dict[str, Callable[[], list[AimeProblem]]] = {
-    "aime2024_30": load_aime2024,
-    "aime2026_30": load_aime2026,
-}
-
-
-def load_dataset(name: str) -> list[AimeProblem]:
-    """Load a registered dataset by name, or raise for an unknown one."""
-
-    try:
-        loader = DATASETS[name]
-    except KeyError:
-        raise ValueError(f"unknown dataset {name!r}; supported: {sorted(DATASETS)}") from None
-    return loader()
 
 
 def normalize_integer_answer(value: str | None) -> int | None:

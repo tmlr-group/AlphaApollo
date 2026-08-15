@@ -104,6 +104,5 @@ def test_tool_launchers_use_the_canonical_workflow_entrypoint() -> None:
         "run_aime26_cli.sh",
     ):
         script = (_ROOT / "examples" / "workflows" / name).read_text(encoding="utf-8")
-        assert "python -m alphaapollo.data_preprocess" in script
-        assert "build aime2026_30" in script
+        assert "python -m alphaapollo.data_preprocess.prepare_aime" in script
         assert "python -m alphaapollo.workflows.main" in script

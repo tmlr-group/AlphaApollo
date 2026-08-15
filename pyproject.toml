@@ -24,6 +24,7 @@ api = ["openai>=1.0"]
 mcp = ["mcp>=1.27,<2"]
 test = [
     "pytest>=7.0",
+    "pyarrow>=15",
     "pyyaml>=6.0",
     "hydra-core>=1.3",
     "omegaconf>=2.3",
@@ -33,6 +34,7 @@ test = [
 dev = [
     "openai>=1.0",
     "pytest>=7.0",
+    "pyarrow>=15",
     "ruff==0.15.6",
     "pyyaml>=6.0",
     "hydra-core>=1.3",
@@ -57,6 +59,9 @@ learning = [
     "skillopt @ git+https://github.com/microsoft/SkillOpt.git@e4ea6a6771e797ef820cdd8bfea64c57e0481065",
 ]
 environments = ["omegaconf>=2.3", "requests>=2.31"]
+# Dataset preparation is optional for runtime-only installations.
+data = ["datasets>=2.16", "pyarrow>=15"]
+# Backward-compatible narrow extra for callers that only need local Parquet I/O.
 data-parquet = ["pyarrow>=15"]
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
@@ -72,8 +77,6 @@ include-package-data = true
 "alphaapollo.common.execution.tools" = ["json/*.json"]
 "alphaapollo.common.trajectory" = ["json/*.json"]
 "alphaapollo.learning.adapters" = ["json/*.json"]
-"alphaapollo.data_preprocess.benchmarks.aime.snapshots" = ["*.jsonl"]
-"alphaapollo.workflows.evaluation.data" = ["*.jsonl"]
 "alphaapollo.workflows" = ["presets/*.yaml"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.runtime.external.bridge" = ["*.ts"]

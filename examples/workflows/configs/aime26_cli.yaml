@@ -4,8 +4,8 @@ version: 1
 workflow: ../../../alphaapollo/workflows/presets/vanilla_reasoning.yaml
 
 dataset:
-  path: ../../../runs/prepared_data/aime2026_30/v1/public.jsonl
-  format: jsonl
+  path: ../../../data/aime2026_30/v1/public/train.parquet
+  format: parquet
   split: test
   input_key: statement
   id_key: task_uid
@@ -72,7 +72,7 @@ output:
   format: jsonl
 
 evaluation:
-  dataset_root: ../../../runs/prepared_data
+  dataset_root: ../../../data
   source_id: aime2026_30
   version: v1
   report_name: evaluation.json

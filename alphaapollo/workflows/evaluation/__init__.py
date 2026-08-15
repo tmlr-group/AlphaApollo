@@ -6,12 +6,8 @@ from typing import Any
 _LAZY_EXPORTS = {
     name: ("alphaapollo.workflows.evaluation.aime", name)
     for name in (
-        "DATASETS",
         "AimeProblem",
         "check_aime_answer",
-        "load_aime2024",
-        "load_aime2026",
-        "load_dataset",
         "normalize_integer_answer",
     )
 }

@@ -28,7 +28,6 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.workflows.config import ConfigError
-from alphaapollo.workflows.evaluation.aime import DATASETS
 from alphaapollo.workflows.evaluation.batch import RunRecord, run_batch
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
@@ -242,9 +241,10 @@ def _coerce(key: str, value: str) -> Any:
 
 
 def _matrix_size(config) -> int:
-    if config.run.evaluation is None and config.evaluation.dataset not in DATASETS:
+    if config.run.evaluation is None:
         raise EvaluationConfigError(
-            f"unknown dataset {config.evaluation.dataset!r}; supported: {sorted(DATASETS)}"
+            "evaluation requires a prepared dataset; set evaluation.dataset_root, "
+            "evaluation.source_id, and evaluation.version"
         )
     total = len(load_prepared_inputs(config.run))
     limit = config.evaluation.limit

@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alphaapollo.data_preprocess.persist.store import build_tasks, write_dataset
+from alphaapollo.data_preprocess import read_records
+from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.main import main
 
@@ -23,19 +24,22 @@ def test_command_runs_workflow_and_writes_evaluation_report(
         return original_run_batch(self, inputs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(WorkflowExecutor, "run_batch", recording_run_batch)
-    public = tmp_path / "public.jsonl"
     output = tmp_path / "run"
     dataset_root = tmp_path / "prepared"
-    target = write_dataset("aime2024_30", dataset_root, tasks=build_tasks("aime2024_30")[:1])
-    first_public = json.loads((target / "public.jsonl").read_text(encoding="utf-8").splitlines()[0])
-    first_private = json.loads(
-        (target / "private.jsonl").read_text(encoding="utf-8").splitlines()[0]
-    )
-    task_uid = first_public["task_uid"]
-    public.write_text(
-        json.dumps({"task_uid": task_uid, "statement": first_public["statement"]}) + "\n",
+    source = tmp_path / "aime.jsonl"
+    source.write_text(
+        json.dumps({"problem_idx": 1, "problem": "What is 40 + 2?", "answer": 42}) + "\n",
         encoding="utf-8",
     )
+    prepared = prepare_aime(
+        data_source=str(source),
+        output_root=dataset_root,
+        dataset_name="aime_test",
+        revision=None,
+        splits=("test",),
+        output_format="jsonl",
+    )
+    first_private = read_records(prepared.private_splits["test"])[0]
     config = {
         "version": 1,
         "workflow": {
@@ -52,7 +56,7 @@ def test_command_runs_workflow_and_writes_evaluation_report(
             "entry_step": "solve",
         },
         "dataset": {
-            "path": str(public),
+            "path": str(prepared.public_splits["test"]),
             "format": "jsonl",
             "input_key": "statement",
             "id_key": "task_uid",
@@ -76,7 +80,7 @@ def test_command_runs_workflow_and_writes_evaluation_report(
         "output": {"directory": str(output), "format": "jsonl"},
         "evaluation": {
             "dataset_root": str(dataset_root),
-            "source_id": "aime2024_30",
+            "source_id": "aime_test",
             "version": "v1",
         },
     }
