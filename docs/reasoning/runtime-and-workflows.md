@@ -162,7 +162,13 @@ selection is deterministic. An ensemble must
 declare whether it groups exact output text or an explicitly declared answer;
 empty/unparseable branches abstain instead of winning a vote. A terminal
 verifier branch is eligible only when its verdict is `pass`, and the shipped
-declared-answer preset requires an explicit `Final answer: <answer>` marker.
+declared-answer preset asks its solver roles for the answer inside
+`<answer>...</answer>` as `\boxed{...}`, keeping the explicit
+`Final answer: <answer>` marker as a fallback for a truncated branch. Vote-key
+extraction resolves the same span the scorer does — after the last `</think>`,
+then the last closed `<answer>` block — and widens to the whole text only when
+that span declares nothing, so branches are grouped by what they stand behind
+rather than by rejected scratch work.
 
 `AgentVerifier` only renders configured input, calls its injected
 `AgentRuntime.run_batch()`, and normalizes configured structured output.
