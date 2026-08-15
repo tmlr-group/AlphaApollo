@@ -6,6 +6,8 @@ small datasets and debugging. Dataset-specific entry points live in flat
 """
 
 from alphaapollo.data_preprocess.core import (
+    MANIFEST_SCHEMA_VERSION,
+    ROW_SCHEMA_VERSION,
     BuildRequest,
     DatasetManifest,
     ExistingPolicy,
@@ -29,6 +31,8 @@ from alphaapollo.data_preprocess.io import (
 )
 
 __all__ = [
+    "MANIFEST_SCHEMA_VERSION",
+    "ROW_SCHEMA_VERSION",
     "BuildRequest",
     "DatasetManifest",
     "ExistingPolicy",

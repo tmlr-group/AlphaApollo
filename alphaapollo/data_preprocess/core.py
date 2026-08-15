@@ -20,6 +20,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 __all__ = [
+    "MANIFEST_SCHEMA_VERSION",
+    "ROW_SCHEMA_VERSION",
     "BuildRequest",
     "DatasetManifest",
     "ExistingPolicy",
@@ -81,6 +83,9 @@ _PRIVATE_KEY_NAMES = frozenset(
 _JSON_FIELDS = ("env_payload", "extra")
 # Bump when the persisted row shape changes so stale builds are never reused.
 ROW_SCHEMA_VERSION = 2
+# Bump when the manifest's own field set changes. 2 added `row_schema_version`,
+# without which a manifest cannot say which row shape its files hold.
+MANIFEST_SCHEMA_VERSION = 2
 
 
 class OutputFormat(str, Enum):
@@ -253,11 +258,23 @@ class PreparedSplit(BaseModel):
 
 
 class DatasetManifest(BaseModel):
-    """Integrity and provenance record stored next to every prepared build."""
+    """Integrity and provenance record stored next to every prepared build.
+
+    Both version fields are stated by the writer rather than defaulted, so an
+    older manifest cannot be parsed into current values it never recorded.
+    ``io.read_manifest`` refuses a `schema_version` this code did not write, and
+    ``io.open_dataset`` refuses a `row_schema_version` it cannot read.
+    """
 
     model_config = _STRICT
 
-    schema_version: int = 1
+    schema_version: int
+    # The shape the `public/` and `private/` files were written under. `build_id`
+    # already folds it in, so a schema bump yields a different fingerprint -- but
+    # a reader holding a prepared directory learns that only by recomputing the
+    # fingerprint from the source it no longer has. Recording it lets any open
+    # answer "do these rows match the code about to read them?" directly.
+    row_schema_version: int
     dataset_name: str
     dataset_version: str
     build_id: str
@@ -524,6 +541,8 @@ def prepare_dataset(
             )
 
         manifest = DatasetManifest(
+            schema_version=MANIFEST_SCHEMA_VERSION,
+            row_schema_version=ROW_SCHEMA_VERSION,
             dataset_name=request.dataset_name,
             dataset_version=request.dataset_version,
             build_id=build_id,
