@@ -231,3 +231,28 @@ def test_a_local_source_needs_no_revision(tmp_path: Path) -> None:
     prepared = _prepare_aime_jsonl(tmp_path)
 
     assert read_manifest(prepared.manifest_path).source_revision is None
+
+
+def test_the_dataset_identity_must_be_stated(tmp_path: Path) -> None:
+    """`prepare_aime` knows how to normalize an AIME row, not which year to build.
+
+    A default would silently pick one dataset for anyone who omitted the flag,
+    and the choice would live in Python rather than in the script that records
+    what a run expects.
+    """
+
+    source = _write_jsonl(tmp_path / "aime.jsonl", _aime_rows())
+
+    with pytest.raises(TypeError, match="data_source"):
+        prepare_aime(output_root=tmp_path, dataset_name="x")  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="dataset_name"):
+        prepare_aime(output_root=tmp_path, data_source=str(source))  # type: ignore[call-arg]
+
+
+def test_the_cli_refuses_to_guess_the_dataset() -> None:
+    from alphaapollo.data_preprocess.prepare_aime import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main([])
+
+    assert exit_info.value.code == 2

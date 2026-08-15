@@ -9,15 +9,20 @@ The preprocessing package follows a flat, v2-style layout:
 
 ## Prepare AIME
 
-Parquet is the default output format:
+Parquet is the default output format. The dataset identity is always stated
+explicitly, so no invocation silently picks a year:
 
 ```bash
-python -m alphaapollo.data_preprocess.prepare_aime
+python -m alphaapollo.data_preprocess.prepare_aime \
+  --data-source MathArena/aime_2026 \
+  --dataset-name aime2026_30 \
+  --output-root data
 ```
 
-The default source is `MathArena/aime_2026` pinned to a concrete Hub revision.
-To use another Hub dataset, pass both `--data-source` and an exact `--revision`.
-Local `.parquet`, `.jsonl`, and `.json` files do not require a revision.
+`--data-source` takes a Hub repo id or a local `.parquet`/`.jsonl`/`.json` path.
+For a Hub source, the current commit is resolved and written to the manifest, so
+a build always records exactly what it read without you having to look up a SHA.
+Pass `--revision` to pin an older commit.
 
 Choose another output format when needed:
 

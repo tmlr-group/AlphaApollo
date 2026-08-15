@@ -25,8 +25,6 @@ __all__ = ["prepare"]
 
 BUILDER_NAME = "aime"
 BUILDER_VERSION = "1"
-DEFAULT_SOURCE = "MathArena/aime_2026"
-DEFAULT_DATASET_NAME = "aime2026_30"
 
 
 def _first_present(raw: Mapping[str, Any], names: Sequence[str], label: str) -> tuple[str, Any]:
@@ -61,9 +59,9 @@ def _year(raw: Mapping[str, Any], dataset_name: str) -> str:
 
 def prepare(
     *,
-    data_source: str = DEFAULT_SOURCE,
+    data_source: str,
+    dataset_name: str,
     output_root: Path | None = None,
-    dataset_name: str = DEFAULT_DATASET_NAME,
     dataset_version: str = "v1",
     revision: str | None = None,
     splits: Sequence[str] = ("train",),
@@ -149,13 +147,21 @@ def prepare(
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-source", default=DEFAULT_SOURCE)
+    parser.add_argument(
+        "--data-source",
+        required=True,
+        help="Hub repo id (owner/name) or a local .parquet/.jsonl/.json path.",
+    )
     parser.add_argument(
         "--revision",
         help="Pin a Hub commit. Omitted, the current one is resolved and recorded.",
     )
     parser.add_argument("--output-root", type=Path, default=default_root())
-    parser.add_argument("--dataset-name", default=DEFAULT_DATASET_NAME)
+    parser.add_argument(
+        "--dataset-name",
+        required=True,
+        help="Name the prepared build is stored and referenced under, e.g. aime2026_30.",
+    )
     parser.add_argument("--dataset-version", default="v1")
     parser.add_argument("--splits", default="train")
     parser.add_argument(
