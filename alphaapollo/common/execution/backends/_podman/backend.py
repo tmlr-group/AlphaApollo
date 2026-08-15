@@ -27,7 +27,6 @@ from alphaapollo.common.execution.backends._podman.runner import (
     default_runner,
 )
 from alphaapollo.common.execution.backends.base import (
-    PYTHON_DEFAULT,
     CancellationToken,
     OutputSink,
     SandboxProfile,
@@ -108,16 +107,22 @@ class PodmanBackend:
     Starts a container from ``profile.image`` at construction and runs commands in it
     until ``release``. Distinct ``instance_id``s give distinct container names so two
     backends never share a container (isolation).
+
+    ``profile`` is required and must declare ``kind="podman"``: this backend is the
+    only one that reads a profile, so it is where a profile targeting another
+    family would otherwise be honoured as if it described this one. Both checks run
+    before the container starts, so a mismatch is refused without Podman installed.
     """
 
     def __init__(
         self,
         *,
-        profile: SandboxProfile = PYTHON_DEFAULT,
+        profile: SandboxProfile,
         instance_id: str | None = None,
         tool_id: str = "podman",
         runner: Runner = default_runner,
     ) -> None:
+        profile.require_kind("podman")
         if profile.image is None or not str(profile.image).strip():
             raise PodmanBackendError(
                 f"PodmanBackend requires a profile with a container image; "

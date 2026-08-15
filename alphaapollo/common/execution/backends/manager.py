@@ -43,6 +43,8 @@ class SandboxManager:
         Raises:
             TypeError: If Podman receives an unknown backend option.
             ValueError: If ``kind`` or its backend configuration is invalid.
+            SandboxProfileError: If a supplied profile targets a different backend
+                family than the one ``kind`` selects.
         """
         if kind in _LOCAL_KINDS:
             return LocalSubprocessBackend(**kwargs)
@@ -74,6 +76,11 @@ class SandboxManager:
                 profile = get_profile(profile_name) if profile_name else PODMAN_DEFAULT
             elif not isinstance(profile, SandboxProfile):
                 raise ValueError("acquire(kind='podman') profile must be a SandboxProfile")
+            # Refuse before any override is applied, so the reported conflict is the
+            # profile the caller named rather than a symptom of it (an imageless
+            # local profile otherwise fails below for a missing image, which is not
+            # the reason it may not run here).
+            profile.require_kind("podman")
 
             image = kwargs.pop("image", None)
             overrides: dict[str, Any] = {}

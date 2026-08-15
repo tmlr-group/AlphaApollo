@@ -7,10 +7,16 @@ are asserted unchanged (additive integration).
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from alphaapollo.common.execution.backends import docker as sandbox_manager
-from alphaapollo.common.execution.backends.base import PODMAN_DEFAULT
+from alphaapollo.common.execution.backends.base import (
+    PODMAN_DEFAULT,
+    SandboxProfileError,
+    get_profile,
+)
 from alphaapollo.common.execution.backends.docker import SandboxManager
 
 
@@ -55,24 +61,64 @@ def test_acquire_podman_routes_to_podman_backend_with_default_profile(patched) -
 
 
 def test_acquire_podman_named_profile(patched) -> None:
+    """A named profile still routes; ``podman_default`` is the podman-kind preset."""
+    SandboxManager().acquire("podman", profile_name="podman_default")
+    assert patched.last["profile"] is PODMAN_DEFAULT
+
+
+def test_acquire_podman_matching_profile_still_acquires(patched) -> None:
+    """The regression that matters: a podman-kind profile reaches the backend intact."""
+    profile = PODMAN_DEFAULT.with_overrides(timeout_seconds=7)
+    backend = SandboxManager().acquire("podman", profile=profile)
+    assert isinstance(backend, _RecordingPodmanBackend)
+    assert patched.last["profile"] == profile
+
+
+def test_acquire_podman_still_requires_an_image(patched) -> None:
+    """A podman-kind profile without an image is refused for the image, not the kind."""
     with pytest.raises(ValueError, match="no container image"):
-        SandboxManager().acquire("podman", profile_name="verifier_default")
+        SandboxManager().acquire(
+            "podman",
+            profile=dataclasses.replace(PODMAN_DEFAULT, image=None),
+        )
 
 
 def test_acquire_podman_named_profile_with_image(patched) -> None:
+    """An image override applies to the named profile it was given."""
     SandboxManager().acquire(
         "podman",
-        profile_name="verifier_default",
-        image="python:3.11-slim",
+        profile_name="podman_default",
+        image="python:3.12-slim",
     )
-    assert patched.last["profile"].image == "python:3.11-slim"
+    assert patched.last["profile"].image == "python:3.12-slim"
     assert patched.last["profile"].network is False
+
+
+@pytest.mark.parametrize("profile_name", ["verifier_default", "lean_default"])
+def test_acquire_podman_refuses_a_profile_for_another_backend(patched, profile_name) -> None:
+    """A profile targeting another backend family is refused, naming both sides.
+
+    ``verifier_default`` is ``local_subprocess`` and ``lean_default`` is ``docker``;
+    neither describes the isolation a Podman container provides. Before this check
+    the docker profile acquired a Podman container from the Lean image, and the
+    local profile did the same as soon as an ``image=`` override supplied what its
+    kind says it never has. The refusal precedes overrides and construction, so the
+    backend is never built.
+    """
+    expected_kind = get_profile(profile_name).kind
+    for kwargs in ({}, {"image": "python:3.11-slim"}):
+        with pytest.raises(SandboxProfileError) as excinfo:
+            SandboxManager().acquire("podman", profile_name=profile_name, **kwargs)
+        message = str(excinfo.value)
+        assert f"kind={expected_kind!r}" in message
+        assert "'podman' backend was selected" in message
+        assert patched.last == {}  # never reached the backend
 
 
 def test_acquire_podman_image_override(patched) -> None:
     SandboxManager().acquire("podman", image="python:3.11-slim")
     assert patched.last["profile"].image == "python:3.11-slim"
-    # base was LEAN_DEFAULT; override changes image but keeps no-network
+    # base is PODMAN_DEFAULT; override changes image but keeps no-network
     assert patched.last["profile"].network is False
 
 
