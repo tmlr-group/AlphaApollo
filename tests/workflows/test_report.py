@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -17,6 +18,7 @@ from alphaapollo.common.trajectory.metrics import (
     trajectory_digest,
 )
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
+from alphaapollo.workflows import scoring as scoring_module
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.records import RunRecord, ScoredTask
 from alphaapollo.workflows.report import (
@@ -298,6 +300,56 @@ def test_a_report_in_which_nothing_ran_says_so_before_its_rates() -> None:
     assert "NO RESULT: all 2 run(s) ended in a typed error" in markdown
     # Ahead of the number it is warning about.
     assert markdown.index("NO RESULT") < markdown.index("pass@1")
+
+
+def test_the_pass_at_k_column_names_the_run_s_own_k() -> None:
+    """The header must not claim a sample count the run did not draw.
+
+    ``pass_at_k`` is "solved by at least one of this problem's runs", so its k is
+    ``execution.samples``. The column was labelled ``pass@32`` unconditionally,
+    which read as a claim about the run rather than as a column name.
+    """
+
+    for k in (1, 2, 32):
+        report = build_report(
+            [_rec("1", "no_tool", seed, True) for seed in range(k)],
+            model="fake",
+            config_digest="d",
+            seed_base=0,
+            k=k,
+        )
+
+        assert f"| pass@1 | pass@{k} |" in format_report_markdown(report)
+
+
+def test_the_retries_exhausted_section_has_a_reader_but_no_producer() -> None:
+    """``RunRecord.retries_exhausted`` is reserved, not live. Pin both halves.
+
+    #160's DAG engine wrote it from its ``plan_audit``; retiring that engine left
+    the reader in ``report`` without a producer, so no run can currently reach
+    this section. Keeping the reader honest means proving it still renders what
+    it promises, and proving that nothing on the canonical path fills the field --
+    otherwise the next sweep of unread fields deletes the reader and the signal
+    with it.
+    """
+
+    record = replace(
+        _rec("1", "no_tool", 0, True),
+        plan_mode="ensemble",
+        n_branches=2,
+        retries_exhausted=("checker",),
+    )
+
+    report = build_report([record], model="fake", config_digest="d", seed_base=0, k=1)
+    markdown = format_report_markdown(report)
+
+    assert report["plan_mode"]["retries_exhausted"]["n_runs"] == 1
+    assert report["plan_mode"]["retries_exhausted"]["runs"][0]["verifiers"] == ["checker"]
+    assert "retries exhausted: 1 run(s)" in markdown
+    assert "not clean solves" in markdown
+    # No canonical producer: `scoring.run_cell` builds every RunRecord field it
+    # knows about by name, and this one is not among them.
+    assert "retries_exhausted" not in inspect.getsource(scoring_module)
 
 
 def test_a_partly_failed_run_is_an_ordinary_result() -> None:

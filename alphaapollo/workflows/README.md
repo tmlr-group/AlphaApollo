@@ -24,6 +24,29 @@ alphaapollo/workflows/
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the
 other Hydra config groups, rather than inside the execution package.
 
+`config.py`, `resources.py`, and `data.py` are the three large modules and stay
+that way deliberately. Each is one reason to change wearing several sections,
+not several reasons to change sharing a file: `config.py` is one recipe with one
+authority (two schemas once both claimed `evaluation:` and the two entry points
+scored against different gold); `resources.py` keeps validation beside the
+construction and shutdown it governs, so an accepted option cannot end up with
+nothing building it; `data.py` holds both ends of the public/private boundary,
+because the metadata allowlist is only legible next to the loader that produced
+the row it narrows. Each carries a numbered section map in its module docstring
+and matching `# ---- n. ----` markers; navigate by those rather than expecting a
+sibling module.
+
+### Reserved fields
+
+`RunRecord.retries_exhausted` is written by nothing today. The reader in
+`report.py` renders "answers produced without ever passing a verifier are not
+clean solves"; the producer was #160's DAG engine, which was retired, and the
+canonical `WorkflowExecutor` has not been given a replacement even though
+`_select_transition` is exactly where a `not_passed` budget runs out. It is kept
+rather than deleted so restoring the signal does not also have to restore the
+reader, and both halves are pinned by
+`tests/workflows/test_report.py::test_the_retries_exhausted_section_has_a_reader_but_no_producer`.
+
 The main dependency paths are:
 
 - CLI: `main.main()` → `run.main()` → the one-run or repeated-run path.
