@@ -193,6 +193,7 @@ class WorkflowExecutor:
         metadata = _invocation_metadata(slot, step.id, iteration, self.workflow.name)
         metadata.update(
             {
+                "actor": "solver",
                 "role": role.id,
             }
         )

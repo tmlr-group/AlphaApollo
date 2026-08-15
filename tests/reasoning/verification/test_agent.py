@@ -79,6 +79,7 @@ def test_agent_verifier_delegates_one_ordered_batch_and_preserves_identity() -> 
     assert [task.task_id for task in tasks] == ["req-b", "req-a"]
     assert tasks[0].system == "Caller supplied audit policy."
     assert tasks[0].prompt == "Problem: 2+2?\nCandidate: 5\nID: req-b"
+    assert tasks[0].metadata["actor"] == "verifier"
     assert tasks[0].metadata["role"] == "strict-auditor"
     assert tasks[0].model == "local-test-model"
     assert tasks[0].tools == ("python",)

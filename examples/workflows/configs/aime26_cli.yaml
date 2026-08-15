@@ -20,7 +20,7 @@ runtimes:
         options:
           base_url: http://127.0.0.1:8000/v1
           api_key: EMPTY
-          timeout: 300
+          timeout: 3600
       model: served-model
       tools: [bash]
       sampling:
@@ -41,7 +41,7 @@ runtimes:
         options:
           base_url: http://127.0.0.1:8000/v1
           api_key: EMPTY
-          timeout: 300
+          timeout: 3600
       model: served-model
       sampling:
         temperature: 0.0

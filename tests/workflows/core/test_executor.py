@@ -147,6 +147,8 @@ def test_batch_branching_routing_and_input_order() -> None:
         "accepted",
     ]
     assert len(runtime.batches[0]) == 2
+    assert all(task.metadata["actor"] == "solver" for task in runtime.batches[0])
+    assert [task.metadata["role"] for task in runtime.batches[0]] == ["solver", "solver"]
     assert len(verifier.batches) == 1
     assert [request.problem for request in verifier.batches[0]] == [
         "fail problem",
