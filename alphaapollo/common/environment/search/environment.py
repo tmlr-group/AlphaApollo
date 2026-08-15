@@ -26,10 +26,15 @@ from alphaapollo.common.environment.base import (
 )
 from alphaapollo.common.environment.registry import boolean, finite_float, integer, value_or_default
 from alphaapollo.common.environment.search.projection import search_projection
+from alphaapollo.common.grader.text import answer_block
 
 SessionFactory = Callable[[], requests.Session]
+# Reading the declared answer is the canonical last-complete-``<answer>`` scan
+# from ``grader.text``: episode termination and the exact-match score must see
+# the same block a grader would. ``search/projection.py`` keeps its own scan
+# because it answers a different question -- it takes the *first* block and
+# counts tags to judge response format validity -- so the two must not merge.
 _SEARCH = re.compile(r"<search>(.*?)</search>", re.IGNORECASE | re.DOTALL)
-_ANSWER = re.compile(r"<answer>(.*?)</answer>", re.IGNORECASE | re.DOTALL)
 logger = logging.getLogger(__name__)
 
 
@@ -57,10 +62,10 @@ def _targets(ground_truth: Any) -> list[str]:
 
 
 def _exact_match(action: str, ground_truth: Any) -> float:
-    matches = _ANSWER.findall(action)
-    if not matches:
+    declared = answer_block(action)
+    if declared is None:
         return 0.0
-    prediction = _normalize_answer(matches[-1].strip())
+    prediction = _normalize_answer(declared.strip())
     return float(any(prediction == _normalize_answer(item) for item in _targets(ground_truth)))
 
 
@@ -141,8 +146,7 @@ class SearchSession:
                 },
             )
         self.turns += 1
-        answer = _ANSWER.search(action)
-        self.done = answer is not None or self.turns >= self.max_turns
+        self.done = answer_block(action) is not None or self.turns >= self.max_turns
         reward = _exact_match(action, self.ground_truth) if self.done else 0.0
         if self.done:
             return (
