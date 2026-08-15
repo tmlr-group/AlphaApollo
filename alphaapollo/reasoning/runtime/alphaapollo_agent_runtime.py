@@ -29,6 +29,7 @@ decodes, selects, or rewrites tool calls.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import copy
 import hashlib
 import importlib
@@ -234,6 +235,10 @@ class _PerSlotEnvironmentBatch:
         self._environments: list[Any] = []
         self._initialized = [False] * len(tasks)
         self._seed = seed
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(len(tasks), 1),
+            thread_name_prefix="alphaapollo-environment",
+        )
         try:
             for task in tasks:
                 self._environments.append(factory(task))
@@ -253,12 +258,13 @@ class _PerSlotEnvironmentBatch:
     def init(self, tasks: Sequence[AgentTask]) -> list[Any]:
         if tuple(tasks) != self._tasks:
             raise RuntimeError("Environment batch initialized with different tasks")
-        results: list[Any] = []
-        for index, (task, environment) in enumerate(zip(tasks, self._environments, strict=True)):
-            # A started init is owned even if it raises after acquiring resources.
-            self._initialized[index] = True
-            results.append(_normalize_init(_init_environment(environment, task, seed=self._seed)))
-        return results
+        # A submitted init is owned even if it raises after acquiring resources.
+        self._initialized[:] = [True] * len(tasks)
+        futures = [
+            self._executor.submit(_init_environment, environment, task, seed=self._seed)
+            for task, environment in zip(tasks, self._environments, strict=True)
+        ]
+        return [_normalize_init(future.result()) for future in futures]
 
     def step(
         self,
@@ -268,6 +274,7 @@ class _PerSlotEnvironmentBatch:
         if len(actions) != len(self._environments) or len(active_mask) != len(self._environments):
             raise RuntimeError("Environment batch step cardinality mismatch")
         transitions: list[Any | None] = [None] * len(self._environments)
+        futures: dict[int, concurrent.futures.Future[Any]] = {}
         for index, (environment, action, active) in enumerate(
             zip(self._environments, actions, active_mask, strict=True)
         ):
@@ -275,7 +282,9 @@ class _PerSlotEnvironmentBatch:
                 continue
             if action is None:
                 raise RuntimeError("active Environment slot received no action")
-            transitions[index] = environment.step(action)
+            futures[index] = self._executor.submit(environment.step, action)
+        for index, future in futures.items():
+            transitions[index] = future.result()
         return transitions
 
     def projector(self, slot_index: int) -> EnvironmentProjector:
@@ -288,7 +297,7 @@ class _PerSlotEnvironmentBatch:
     def terminate(self, active_mask: Sequence[bool], reason: str) -> None:
         if len(active_mask) != len(self._environments):
             raise RuntimeError("Environment batch terminate cardinality mismatch")
-        first_error: BaseException | None = None
+        futures: list[concurrent.futures.Future[Any]] = []
         for initialized, environment, active in zip(
             self._initialized, self._environments, active_mask, strict=True
         ):
@@ -296,15 +305,12 @@ class _PerSlotEnvironmentBatch:
                 continue
             terminate = getattr(environment, "terminate", None)
             if callable(terminate):
-                try:
-                    terminate(reason)
-                except BaseException as exc:
-                    first_error = first_error or exc
-        if first_error is not None:
-            raise first_error
+                futures.append(self._executor.submit(terminate, reason))
+        for future in futures:
+            future.result()
 
     def close(self) -> None:
-        first_error: BaseException | None = None
+        futures: list[concurrent.futures.Future[Any]] = []
         closed: set[int] = set()
         for environment in self._environments:
             identity = id(environment)
@@ -314,10 +320,14 @@ class _PerSlotEnvironmentBatch:
             close = getattr(environment, "close", None)
             if not callable(close):
                 continue
+            futures.append(self._executor.submit(close))
+        first_error: BaseException | None = None
+        for future in futures:
             try:
-                close()
+                future.result()
             except BaseException as exc:
                 first_error = first_error or exc
+        self._executor.shutdown(wait=True)
         if first_error is not None:
             raise first_error
 
@@ -655,7 +665,12 @@ def _init_environment(environment: Any, task: AgentTask, *, seed: int | None) ->
     if len(required) >= 2:
         return init(task.system, task.prompt)
     metadata = _thaw_json(task.metadata)
-    resolved_seed = _task_seed(task, seed)
+    configured_environment_seed = metadata.pop("environment_seed", None)
+    resolved_seed = (
+        _task_seed(task, seed)
+        if configured_environment_seed is None
+        else int(configured_environment_seed)
+    )
     return init(
         _EnvironmentContext(
             session_id=str(metadata.pop("session_id", task.task_id)),

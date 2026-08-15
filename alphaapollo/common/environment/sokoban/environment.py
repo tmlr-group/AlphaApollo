@@ -243,8 +243,9 @@ def build_sokoban_envs(
 class SokobanEnvironment(BaseEnvironment[Any, str]):
     """Adapt one Sokoban worker to the common environment contract."""
 
-    def __init__(self, worker: Any) -> None:
+    def __init__(self, worker: Any, *, require_think: bool = True) -> None:
         self._worker = worker
+        self._require_think = require_think
         self._active = False
         self._closed = False
 
@@ -259,7 +260,9 @@ class SokobanEnvironment(BaseEnvironment[Any, str]):
         if not self._active or self._closed:
             raise RuntimeError("Sokoban environment must be active before step")
         projected, _, format_valid, env_valid = sokoban_projection(
-            [action], return_validity_details=True
+            [action],
+            require_think=self._require_think,
+            return_validity_details=True,
         )
         observation, reward, done, info = self._worker.step(projected[0])
         metadata = dict(info or {})
@@ -273,7 +276,7 @@ class SokobanEnvironment(BaseEnvironment[Any, str]):
             done=bool(done),
             success=success,
             response_format_valid=bool(format_valid[0]),
-            env_action_valid=bool(env_valid[0]),
+            env_action_valid=bool(env_valid[0]) and bool(metadata.get("action_is_effective", True)),
             termination_reason=str(reason) if done else None,
             metadata=metadata,
         )

@@ -121,12 +121,12 @@ class AlphaApolloTaskRunner(TaskRunner):
         tokenizer = hf_tokenizer(local_path, trust_remote_code=trust)
         processor = hf_processor(local_path, trust_remote_code=trust, use_fast=True)
 
-        # --- AlphaApollo injection: Common vector Environments + trajectory consumer ---
+        # --- AlphaApollo injection: Common per-episode Environment providers ---
         from alphaapollo.learning.on_policy.registry import trainer_class_for
         from alphaapollo.learning.on_policy.rollout import TrajectoryCollector
-        from alphaapollo.common.environment.vector import make_vector_envs
+        from alphaapollo.common.environment.provider import make_environment_providers
 
-        envs, val_envs = make_vector_envs(config)
+        envs, val_envs = make_environment_providers(config)
         traj_collector = TrajectoryCollector(
             config=config,
             tokenizer=tokenizer,
@@ -183,7 +183,7 @@ class AlphaApolloTaskRunner(TaskRunner):
         try:
             trainer.fit()
         finally:
-            # Runtime closes only its per-rollout batch view.  Learning owns the
-            # long-lived Common vector worker pools and releases them here.
+            # Learning owns the long-lived Common worker pools; Reasoning owns
+            # only the per-trajectory Environment wrappers created from them.
             envs.close()
             val_envs.close()

@@ -4,8 +4,8 @@ Owner: Learning group. This package owns the optional verl-facing training
 runtime while preserving the dependency direction `learning -> common -> schema`.
 
 - `adapters/` restores durable Common inference manifests into verl `DataProto`.
-- `common.environment.vector` owns benchmark vector managers and Runtime batch views;
-  Learning only selects train/validation instances from configuration.
+- `common.environment.provider` owns reusable benchmark resources and vends one
+  `BaseEnvironment` per trajectory; Reasoning owns batching and scheduling.
 - `on_policy/` contains the multi-turn rollout, episode reward attribution, trainer
   extension hooks, and algorithm plugin boundary.
 - `off_policy/` contains the verl SFT entry and preference-optimization extension seam.

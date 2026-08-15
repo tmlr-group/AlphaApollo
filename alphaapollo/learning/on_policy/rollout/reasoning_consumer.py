@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from alphaapollo.common.environment.vector import VectorRuntimeEnvironmentBatch
+from alphaapollo.common.environment.provider import EnvironmentProvider
 from alphaapollo.learning.adapters.rollout_tensors import build_rollout_row
 from alphaapollo.reasoning.runtime import (
     AgentResult,
@@ -88,7 +88,7 @@ class ReasoningRolloutConsumer:
     def collect(
         self,
         gen_batch: Any,
-        envs: Any,
+        envs: EnvironmentProvider,
         *,
         group_size: int,
         validate: bool,
@@ -102,6 +102,13 @@ class ReasoningRolloutConsumer:
                 "data_source", np.asarray(["unknown"] * batch_size, dtype=object)
             )
         )
+        reset_kwargs = gen_batch.non_tensor_batch.get("env_kwargs")
+        payloads = (
+            [dict(value) for value in reset_kwargs]
+            if reset_kwargs is not None
+            else [{} for _ in range(batch_size)]
+        )
+        environment_seed_base = int(getattr(self.config.env, "seed", 0))
         tasks = [
             AgentTask(
                 task_id=trajectory_ids[index],
@@ -112,18 +119,20 @@ class ReasoningRolloutConsumer:
                 branch_id="learning",
                 sample_id=index % max(group_size, 1),
                 sampling_seed=_sampling_seed(self.config, index),
-                metadata={"data_source": data_sources[index]},
+                metadata={
+                    "data_source": data_sources[index],
+                    "environment_slot": index,
+                    "environment_seed": environment_seed_base + index // max(group_size, 1),
+                    "task_payload": payloads[index],
+                },
             )
             for index in range(batch_size)
         ]
-        reset_kwargs = gen_batch.non_tensor_batch.get("env_kwargs")
         sampling = _runtime_sampling(self.config, validate=validate)
         runtime = AlphaApolloAgentRuntime(
             self.backend,
             model=str(self.config.actor_rollout_ref.model.path),
-            environment_batch_factory=lambda _: VectorRuntimeEnvironmentBatch(
-                envs, reset_kwargs=reset_kwargs
-            ),
+            environment_factory=envs.environment_factory,
             temperature=sampling["temperature"],
             top_p=sampling["top_p"],
             max_tokens=int(self.config.actor_rollout_ref.rollout.response_length),

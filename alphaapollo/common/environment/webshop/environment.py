@@ -754,8 +754,9 @@ def build_webshop_envs(
 class WebShopEnvironment(BaseEnvironment[str, str]):
     """Adapt one isolated WebShop client to the common environment contract."""
 
-    def __init__(self, client: WebShopClient) -> None:
+    def __init__(self, client: WebShopClient, *, require_think: bool = True) -> None:
         self._client = client
+        self._require_think = require_think
         self._active = False
         self._closed = False
         self._available_actions: dict[str, Any] | None = None
@@ -780,6 +781,7 @@ class WebShopEnvironment(BaseEnvironment[str, str]):
         projected, _, format_valid, env_valid = webshop_projection(
             [action],
             [self._available_actions] if self._available_actions is not None else None,
+            require_think=self._require_think,
             return_validity_details=True,
         )
         observation, reward, done, info = self._client.step(projected[0])

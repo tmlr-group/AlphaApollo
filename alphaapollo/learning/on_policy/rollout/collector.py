@@ -43,9 +43,45 @@ from alphaapollo.learning.on_policy.rollout.utils import (
     torch_to_numpy,
 )
 from alphaapollo.learning.rollout_contract import RolloutBatch
-from alphaapollo.common.environment.vector.base import (
-    VectorEnvironmentManagerBase,
-)
+from alphaapollo.common.environment.provider import EnvironmentProvider
+
+
+def _trajectory_success_metrics(
+    trajectories: LearningTrajectoryBatch,
+) -> dict[str, np.ndarray]:
+    """Aggregate task outcomes from canonical trajectory transitions."""
+
+    metrics: dict[str, list[float]] = {"success_rate": []}
+    for trajectory in trajectories.trajectories:
+        terminal = trajectory.turns[-1] if trajectory.turns else None
+        won = float(bool(terminal and terminal.terminal_success))
+        metrics["success_rate"].append(won)
+        if terminal is None:
+            continue
+        metadata = terminal.environment_metadata
+        if trajectory.data_source == "webshop":
+            metrics.setdefault("webshop/task_score", []).append(
+                float(metadata.get("task_score", 0.0))
+            )
+        elif trajectory.data_source == "search":
+            source = str(metadata.get("data_source", "search"))
+            metrics.setdefault(f"{source}_success_rate", []).append(won)
+        elif trajectory.data_source == "alfworld":
+            gamefile = str(metadata.get("extra.gamefile") or "")
+            for task_type in (
+                "pick_and_place",
+                "pick_two_obj_and_place",
+                "look_at_obj_in_light",
+                "pick_heat_then_place_in_recep",
+                "pick_cool_then_place_in_recep",
+                "pick_clean_then_place_in_recep",
+            ):
+                if task_type in gamefile:
+                    metrics.setdefault(
+                        f"alfworld/{task_type}_success_rate", []
+                    ).append(won)
+                    break
+    return {key: np.asarray(values, dtype=np.float32) for key, values in metrics.items()}
 
 
 def _attach_action_validity_signals(batch, infos, batch_size: int) -> None:
@@ -601,7 +637,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
     def vanilla_multi_turn_loop(
         self,
         gen_batch: DataProto,
-        envs: VectorEnvironmentManagerBase,
+        envs: EnvironmentProvider,
         actor_rollout_wg=None,
         group_size: int = 1,
     ) -> DataProto:
@@ -610,7 +646,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         Parameters:
             gen_batch (DataProto): Initial batch with prompts to start the agent_loop
             actor_rollout_wg (WorkerGroup): Actor worker group (compatibility argument).
-            envs (VectorEnvironmentManagerBase): Parallel environment manager.
+            envs (EnvironmentProvider): Common per-episode Environment provider.
 
         Returns:
             total_batch_list (List[Dict]): List of trajectory data for each environment
@@ -620,12 +656,13 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             traj_uid (np.ndarray): Trajectory unique identifiers
         """
 
-        if self.reasoning_consumer is not None:
-            return self._reasoning_multi_turn_loop(
-                gen_batch=gen_batch,
-                envs=envs,
-                group_size=group_size,
-            )
+        if self.reasoning_consumer is None:
+            raise RuntimeError("Reasoning GenerationBackend was not injected")
+        return self._reasoning_multi_turn_loop(
+            gen_batch=gen_batch,
+            envs=envs,
+            group_size=group_size,
+        )
 
         # TEMPORARY(#201): retained only for isolated collector tests and a
         # controlled rollback while the Reasoning path is deployed. Production
@@ -792,7 +829,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         self,
         *,
         gen_batch: DataProto,
-        envs: VectorEnvironmentManagerBase,
+        envs: EnvironmentProvider,
         group_size: int,
     ):
         """Consume canonical Reasoning results without exposing them to algorithms."""
@@ -832,16 +869,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
             ],
             dtype=np.float32,
         )
-        total_infos = [
-            [dict(row["environment_metadata"]) for row in rows]
-            for rows in total_batch_list
-        ]
-        success = envs.success_evaluator(
-            total_infos=total_infos,
-            total_batch_list=total_batch_list,
-            episode_rewards=episode_rewards,
-            episode_lengths=episode_lengths,
-        )
+        success = _trajectory_success_metrics(trajectories)
         return (
             total_batch_list,
             episode_rewards,
@@ -857,7 +885,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
     def dynamic_multi_turn_loop(
         self,
         gen_batch: DataProto,
-        envs: VectorEnvironmentManagerBase,
+        envs: EnvironmentProvider,
         actor_rollout_wg=None,
     ) -> DataProto:
         """
@@ -868,7 +896,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         Args:
             gen_batch (DataProto): Initial batch for rollout.
             actor_rollout_wg: Actor model workers for generating responses.
-            envs (VectorEnvironmentManagerBase): Environment manager instance.
+            envs (EnvironmentProvider): Common Environment provider.
 
         Returns:
             total_batch_list (List[Dict]): Complete set of rollout steps.
@@ -969,7 +997,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
     def multi_turn_loop(
         self,
         gen_batch: DataProto,
-        envs: VectorEnvironmentManagerBase,
+        envs: EnvironmentProvider,
         actor_rollout_wg=None,
         is_train: bool = True,
     ) -> DataProto:
@@ -979,7 +1007,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         Args:
             gen_batch (DataProto): Initial prompt batch.
             actor_rollout_wg: Actor model workers.
-            envs (VectorEnvironmentManagerBase): Environment manager for interaction.
+            envs (EnvironmentProvider): Common Environment provider.
             is_train (bool): Whether in training mode (affects dynamic sampling).
 
         Returns:

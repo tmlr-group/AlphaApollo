@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import random
 from typing import Any
 
@@ -13,12 +12,6 @@ from alphaapollo.common.environment.search import SearchSession, search_projecti
 from alphaapollo.common.environment.search.environment import _exact_match
 from alphaapollo.common.environment.sokoban import sokoban_projection
 from alphaapollo.common.environment.sokoban.environment import SokobanWorker
-from alphaapollo.common.environment.vector.search import (
-    SearchVectorEnvironmentManager,
-)
-from alphaapollo.common.environment.vector.sokoban import (
-    SokobanVectorEnvironmentManager,
-)
 
 
 def _config(env_name: str):
@@ -48,14 +41,6 @@ def _config(env_name: str):
             },
         }
     )
-
-
-def _recording_builder(calls, backend_type):
-    def builder(*args, **kwargs):
-        calls.append((args, kwargs))
-        return backend_type()
-
-    return builder
 
 
 def test_search_projection_extracts_one_unambiguous_action():
@@ -199,118 +184,3 @@ def test_sokoban_worker_reports_state_preserving_move_as_ineffective():
     _, _, _, info = worker.step(1)
 
     assert info["action_is_effective"] is False
-
-
-class _FakeSokobanEnv:
-    mode = "tiny_rgb_array"
-    action_is_effective = True
-
-    def reset(self, kwargs=None):
-        del kwargs
-        return ["# # #\n# P #"], [{"won": False}]
-
-    def step(self, actions):
-        assert actions == [1]
-        return (
-            ["# # #\n# _ #"],
-            [1.0],
-            [True],
-            [
-                {
-                    "won": self.action_is_effective,
-                    "action_is_effective": self.action_is_effective,
-                }
-            ],
-        )
-
-
-def test_sokoban_manager_builds_text_prompt_and_tracks_validity():
-    manager = SokobanVectorEnvironmentManager(
-        _FakeSokobanEnv(), sokoban_projection, _config("sokoban")
-    )
-    observations, _ = manager.reset()
-    assert "# P #" in observations["text"][0]
-
-    next_observations, rewards, dones, infos = manager.step(
-        ["<think>go up</think><action>up</action>"]
-    )
-    assert "# _ #" in next_observations["anchor"][0]
-    np.testing.assert_array_equal(rewards, [1.0])
-    np.testing.assert_array_equal(dones, [True])
-    assert infos[0]["is_action_valid"] == 1
-    assert infos[0]["is_response_format_valid"] == 1
-    assert infos[0]["is_env_action_valid"] == 1
-
-
-def test_sokoban_manager_marks_blocked_move_environment_invalid():
-    env = _FakeSokobanEnv()
-    env.action_is_effective = False
-    manager = SokobanVectorEnvironmentManager(
-        env, sokoban_projection, _config("sokoban")
-    )
-    manager.reset()
-
-    _, _, _, infos = manager.step(["<think>go up</think><action>up</action>"])
-
-    assert infos[0]["is_response_format_valid"] == 1
-    assert infos[0]["is_env_action_valid"] == 0
-    assert infos[0]["is_action_valid"] == 0
-
-
-def test_search_manager_builds_history_prompt():
-    class FakeSearchEnv:
-        def reset(self, kwargs=None):
-            assert kwargs[0]["question"] == "Where?"
-            return ["Where?"], [{"data_source": "search", "won": False}]
-
-        def step(self, actions):
-            assert actions == ["<search>place</search>"]
-            return (
-                ["<information>Somewhere</information>"],
-                [0.0],
-                [False],
-                [{"data_source": "search", "won": False}],
-            )
-
-    manager = SearchVectorEnvironmentManager(
-        FakeSearchEnv(), search_projection, _config("search")
-    )
-    manager.reset(kwargs=[{"question": "Where?", "ground_truth": {"target": ["Here"]}}])
-    observations, _, _, infos = manager.step(
-        ["<think>find it</think><search>place</search>"]
-    )
-    assert "<information>Somewhere</information>" in observations["text"][0]
-    assert infos[0]["is_action_valid"] == 1
-    assert infos[0]["is_response_format_valid"] == 1
-    assert infos[0]["is_env_action_valid"] == 1
-
-
-def test_make_envs_dispatches_search_and_sokoban(monkeypatch):
-    from alphaapollo.common.environment.vector.registry import make_vector_envs
-
-    cases = [
-        ("search", "build_search_envs", SearchVectorEnvironmentManager),
-        ("sokoban", "build_sokoban_envs", SokobanVectorEnvironmentManager),
-    ]
-    for package_name, builder_name, manager_type in cases:
-        package = importlib.import_module(
-            f"alphaapollo.common.environment.{package_name}"
-        )
-        calls = []
-
-        class FakeBackend:
-            mode = "tiny_rgb_array"
-
-        with monkeypatch.context() as context:
-            context.setattr(
-                package,
-                builder_name,
-                _recording_builder(calls, FakeBackend),
-            )
-            train, validation = make_vector_envs(_config(package_name))
-
-        assert isinstance(train, manager_type)
-        assert isinstance(validation, manager_type)
-        assert len(calls) == 2
-        assert calls[0][1]["is_train"] is True
-        assert calls[1][1]["is_train"] is False

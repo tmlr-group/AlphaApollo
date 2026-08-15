@@ -18,6 +18,8 @@ from alphaapollo.common.generation import (
     GenerationResponse,
     Provenance,
 )
+from alphaapollo.common.environment import EnvironmentInitResult, EnvironmentTransition
+from alphaapollo.common.environment.provider import EnvironmentProvider
 from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
     ReasoningRolloutConsumer,
 )
@@ -60,44 +62,52 @@ class _Backend(GenerationBackend):
         ]
 
 
-class _VectorEnvironment:
-    def __init__(self) -> None:
-        self.steps = [0, 0]
+class _Pool:
+    batch_size = 2
 
-    def reset(self, kwargs=None):
-        assert kwargs is not None
-        assert list(kwargs) == [{"case": 1}, {"case": 2}]
-        self.steps = [0, 0]
+    def close(self) -> None:
+        pass
+
+
+class _Environment:
+    def __init__(self, slot: int, payload) -> None:
+        self.slot = slot
+        self.payload = payload
+        self.steps = 0
+
+    def init(self, context):
+        assert self.payload == {"case": self.slot + 1}
+        return EnvironmentInitResult(f"task {self.slot}", {"source": "test"})
+
+    def project_response(self, response):
+        return response.content
+
+    def continuation_messages(self, response, transition):
         return (
-            {"text": ["task one", "task two"], "anchor": ["a1", "a2"]},
-            [{"source": "test"}, {"source": "test"}],
+            {"role": "assistant", "content": response.content},
+            {"role": "user", "content": transition.observation},
         )
 
-    def step(self, actions):
-        observations = []
-        rewards = []
-        dones = []
-        infos = []
-        for index, action in enumerate(actions):
-            if action:
-                self.steps[index] += 1
-            done = self.steps[index] >= index + 1
-            observations.append(f"obs-{index}-{self.steps[index]}")
-            rewards.append(float(done))
-            dones.append(done)
-            infos.append(
-                {
-                    "won": done,
-                    "is_response_format_valid": True,
-                    "is_env_action_valid": index == 0,
-                }
-            )
-        return (
-            {"text": observations, "anchor": observations},
-            np.asarray(rewards),
-            np.asarray(dones),
-            infos,
+    def step(self, action):
+        assert action
+        self.steps += 1
+        done = self.steps >= self.slot + 1
+        return EnvironmentTransition(
+            observation=f"obs-{self.slot}-{self.steps}",
+            reward=float(done),
+            done=done,
+            success=done if done else None,
+            response_format_valid=True,
+            env_action_valid=self.slot == 0,
+            termination_reason="success" if done else None,
+            metadata={"won": done},
         )
+
+    def terminate(self, reason):
+        pass
+
+    def close(self):
+        pass
 
 
 def _config():
@@ -143,7 +153,7 @@ def test_reasoning_consumer_batches_active_trajectories_and_preserves_signals():
 
     trajectories = consumer.collect(
         gen_batch,
-        _VectorEnvironment(),
+        EnvironmentProvider(_Pool(), lambda slot, payload: _Environment(slot, payload)),
         group_size=2,
         validate=False,
     )

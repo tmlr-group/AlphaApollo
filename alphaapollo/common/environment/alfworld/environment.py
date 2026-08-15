@@ -241,9 +241,16 @@ def build_alfworld_envs(
 class AlfWorldEnvironment(BaseEnvironment[str, str]):
     """Adapt one ALFWorld worker to the common environment contract."""
 
-    def __init__(self, worker: Any, *, max_steps: int | None = None) -> None:
+    def __init__(
+        self,
+        worker: Any,
+        *,
+        max_steps: int | None = None,
+        require_think: bool = True,
+    ) -> None:
         self._worker = worker
         self._max_steps = max_steps
+        self._require_think = require_think
         self._steps = 0
         self._active = False
         self._closed = False
@@ -265,6 +272,7 @@ class AlfWorldEnvironment(BaseEnvironment[str, str]):
         projected, _, format_valid, env_valid = alfworld_projection(
             [action],
             [self._admissible_commands] if self._admissible_commands else None,
+            require_think=self._require_think,
             return_validity_details=True,
         )
         observation, reward, done, info = self._worker.step(projected[0])
