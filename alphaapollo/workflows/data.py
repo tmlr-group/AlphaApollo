@@ -600,6 +600,13 @@ def align_public_inputs_with_private_gold(
                 f"prepared dataset input {item.input_id!r} does not match private "
                 f"scoring statement {private.id!r}"
             )
+        # Rebuilt on purpose, and this is load-bearing rather than redundant.
+        # ``scoring.run_cell`` falls back to building a ``WorkflowInput`` out of
+        # this task when no public input was injected, so whatever sits in these
+        # fields can reach the model's process. Carrying the public ``problem``
+        # (already checked equal above) and dropping the private ``source_uri``
+        # means that path can only ever surface public text. Collapsing this into
+        # ``private`` would look like a simplification and would open a leak.
         aligned.append(
             (
                 ScoredTask(
