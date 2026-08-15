@@ -246,10 +246,24 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
     # error rather than a scored final answer.
     n_error_runs = sum(1 for r in records if r.termination_reason == "error")
     n_max_turns_runs = sum(1 for r in records if r.termination_reason == "max_turns")
-    n_revised_runs = sum(1 for r in records if r.rounds > 1)
+    # A revised run is one where the Workflow looped, i.e. executed some step
+    # more than once. Read from the record rather than from ``rounds > 1``: the
+    # shipped solver presets end on a terminal certification verifier, so every
+    # run now reports at least two verifier rounds and that test would call
+    # every run revised.
+    n_revised_runs = sum(1 for r in records if r.repeated_steps > 0)
 
     # Verifier verdict distribution (#158: "Verifier and revision counts"). One
-    # verifier verdict is produced per round; total_rounds counts verifier invocations.
+    # verifier verdict is produced per round; total_rounds counts verifier
+    # invocations, which under the shipped solver presets is the bounded
+    # revision loop plus one terminal certification step per run.
+    #
+    # ``INCONCLUSIVE`` means the verifier deliberated and declined to decide.
+    # A reply that could not be read is recorded as ``inconclusive`` too, because
+    # that is the only verdict the contract allows, so it is counted separately
+    # here: one of the two is a model being careful and the other is this
+    # repository failing to read its own verifier, and a reader who sees one
+    # number cannot act on either.
     # Verifier certification accounting. ``certified`` is stronger than a passing
     # verdict: it claims the answer was proven. A certified row that scores wrong
     # is a verifier false positive, which is the failure this benchmark most needs
@@ -264,6 +278,10 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
     for r in records:
         verdict_counts[(r.verdict or "unknown").upper()] += 1
     total_rounds = sum(r.rounds for r in records)
+    n_unreadable_verifier_outputs = sum(r.unreadable_verifier_outputs for r in records)
+    n_runs_with_unreadable_verifier_output = sum(
+        1 for r in records if r.unreadable_verifier_outputs
+    )
 
     per_problem = {}
     n_pass_at_k = 0
@@ -327,6 +345,8 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
         "verifier": {
             "verdict_counts": dict(verdict_counts),
             "total_verifier_rounds": total_rounds,
+            "n_unreadable_verifier_outputs": n_unreadable_verifier_outputs,
+            "n_runs_with_unreadable_verifier_output": n_runs_with_unreadable_verifier_output,
         },
         "tool": {
             "solver_calls": solver_calls,
@@ -624,14 +644,22 @@ def format_report_markdown(report: dict[str, Any]) -> str:
         "",
         "## Verifier verdicts and revisions (per condition)",
         "",
-        "| condition | verdict counts | total verifier rounds | revised runs |",
-        "|---|---|---|---|",
+        "| condition | verdict counts | unreadable verifier outputs "
+        "| total verifier rounds | revised runs |",
+        "|---|---|---|---|---|",
     ]
     for name, summary in report["conditions"].items():
         v = summary["verifier"]
         vc = ", ".join(f"{k}={n}" for k, n in sorted(v["verdict_counts"].items()))
+        # Beside the verdicts, never folded into them: an INCONCLUSIVE the model
+        # chose and one this repository could not read look identical in the
+        # verdict column, and only the second is ours to fix.
+        unreadable = (
+            f"{v['n_unreadable_verifier_outputs']} "
+            f"(in {v['n_runs_with_unreadable_verifier_output']} runs)"
+        )
         lines.append(
-            f"| {name} | {vc or 'n/a'} | {v['total_verifier_rounds']} | "
+            f"| {name} | {vc or 'n/a'} | {unreadable} | {v['total_verifier_rounds']} | "
             f"{summary['n_revised_runs']} |"
         )
 

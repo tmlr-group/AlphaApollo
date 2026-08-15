@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -61,6 +61,7 @@ from alphaapollo.workflows.config import (
 from alphaapollo.workflows.data import Cell, write_trajectory_projection
 from alphaapollo.workflows.records import (
     RunRecord,
+    StepResult,
     WorkflowInput,
     WorkflowResult,
     _failure_record,
@@ -258,6 +259,8 @@ def run_cell(
         verdict=metrics.verdict,
         certified=metrics.certified,
         rounds=metrics.rounds,
+        unreadable_verifier_outputs=metrics.unreadable_verifier_outputs,
+        repeated_steps=metrics.repeated_steps,
         termination_reason=metrics.termination_reason,
         solver_tool_calls=metrics.solver_tool_calls,
         verifier_tool_calls=metrics.verifier_tool_calls,
@@ -296,8 +299,32 @@ class _Metrics:
     # Distinct from ``verdict``: a verifier can return a passing judgment without
     # certifying it. Only certification claims the answer was proven, so a
     # certified-but-wrong row is a verifier false positive worth counting.
+    #
+    # No packaged configuration can set this today, and the terminal
+    # certification step in the shipped presets does not change that.
+    # ``VerificationResult`` only accepts ``certified`` alongside
+    # ``trust_level >= 2``, zero false-positive risk, and a witness;
+    # ``AgentVerifier`` sets none of the three, and every packaged verifier
+    # resource selects ``AgentVerifier``. That invariant is what stops a chatty
+    # "looks good to me" from being recorded as a checked result, so it is left
+    # alone: this column reads ``false`` because nothing has proven anything,
+    # which is the honest value. Binding the *verdict* to the scored text is
+    # what the terminal step buys.
     certified: bool
     rounds: int
+    # Verifier steps whose reply could not be read at all. ``verdict`` for such a
+    # step is ``inconclusive`` because that is the only honest value the record
+    # can hold, but "the verifier was unsure" and "we could not read the
+    # verifier" are not the same claim, and only one of them is a defect in this
+    # repository. Counted here so the report can keep them apart.
+    unreadable_verifier_outputs: int
+    # Step executions after the first for the same step. Exactly what its name
+    # says and nothing more: one turn of a revision loop that re-runs both
+    # ``revise`` and ``verify`` contributes 2. Its consumer asks only whether it
+    # is non-zero, which is the question "did this run loop at all". Recorded
+    # rather than inferred from ``rounds > 1``, because ``rounds`` now also
+    # counts the terminal certification step that every run performs.
+    repeated_steps: int
     termination_reason: str
     solver_tool_calls: int = 0
     verifier_tool_calls: int = 0
@@ -337,16 +364,15 @@ def _metrics(
         if selected_branch is None or step.branch_index == selected_branch
     ]
     final_verification = _final_output_verification(outcome)
-    verifier_rounds = sum(
-        1 for step in selected_steps if isinstance(step.output, VerificationResult)
-    )
-    termination_reason = (
-        outcome.output.termination_reason
-        if isinstance(outcome.output, AgentResult)
-        else "verified"
-        if isinstance(outcome.output, VerificationResult)
-        else outcome.status
-    )
+    verifications = [
+        step.output for step in selected_steps if isinstance(step.output, VerificationResult)
+    ]
+    # Counts every verifier step on the selected branch, which under the shipped
+    # presets is the bounded ``verify`` loop *plus* the terminal ``certify``
+    # step: a run that passed first try now reports 2, not 1. The report renders
+    # this as "total verifier rounds", so that column's baseline moved with the
+    # topology; ``repeated_steps`` below is what still isolates the loop.
+    verifier_rounds = len(verifications)
     ensemble = config.workflow.ensemble
     selection = _workflow_selection(config)
     return _Metrics(
@@ -356,7 +382,11 @@ def _metrics(
         ),
         certified=final_verification is not None and bool(final_verification.certified),
         rounds=verifier_rounds,
-        termination_reason=termination_reason,
+        unreadable_verifier_outputs=sum(
+            1 for verification in verifications if _verifier_output_unreadable(verification)
+        ),
+        repeated_steps=sum(1 for step in selected_steps if step.iteration > 1),
+        termination_reason=_termination_reason(outcome, selected_steps),
         plan_mode=None if selection == "single" else selection,
         n_branches=ensemble.replicas if ensemble is not None else None,
         vote=(
@@ -365,6 +395,51 @@ def _metrics(
             else None
         ),
     )
+
+
+def _verifier_output_unreadable(verification: VerificationResult) -> bool:
+    """True when no judgment was read from this verifier step.
+
+    ``AgentVerifier`` records ``inconclusive`` both when the model said it was
+    unsure and when the model's reply could not be parsed or was never
+    evaluated, because ``inconclusive`` is the only verdict the record may hold.
+    The two are told apart by the audit keys the adapter writes beside the
+    verdict, which is why they are read here rather than re-derived: a reader
+    who cannot separate them cannot tell a cautious verifier from a broken one.
+    """
+
+    details = verification.details
+    return "parse_error" in details or bool(details.get("parse_skipped"))
+
+
+def _termination_reason(outcome: WorkflowResult, selected_steps: Sequence[StepResult]) -> str:
+    """How the run ended, from the perspective of the answer that was scored.
+
+    With a terminal verifier as the output step the last thing that ran is
+    always a clean verifier call, so reporting its status alone would retire
+    the ``max_turns`` and ``error`` counters the report keeps: a finalizer that
+    exhausted its turn budget and one that finished cleanly would both read as
+    ``verified``. The producing agent result is named by ``candidate_ref``, so
+    its own termination reason is recoverable and outranks ``verified``
+    whenever it was not a clean finish.
+    """
+
+    output = outcome.output
+    if isinstance(output, AgentResult):
+        return output.termination_reason
+    if not isinstance(output, VerificationResult):
+        return outcome.status
+    producer = next(
+        (
+            step.output
+            for step in selected_steps
+            if isinstance(step.output, AgentResult) and step.output.task_id == output.candidate_ref
+        ),
+        None,
+    )
+    if producer is not None and producer.termination_reason != "final":
+        return producer.termination_reason
+    return "verified"
 
 
 def _ensemble_vote(

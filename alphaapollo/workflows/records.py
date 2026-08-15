@@ -298,7 +298,15 @@ class ScoredTask:
 # ``math_expression``, ``None`` under ``integer_answer``. Resuming such a row
 # would keep publishing "answered wrongly" for a run that answered nothing, so
 # the bump forces those cells to re-run rather than be read under the new rule.
-RESULT_SCHEMA_VERSION = 2
+#
+# v3: the shipped solver presets end on a terminal certification verifier, so
+# ``rounds`` counts one more step than it did and ``verdict`` now describes the
+# answer the run reports rather than an intermediate proposal nothing scored.
+# ``unreadable_verifier_outputs`` and ``revisions`` are new and a v2 cell cannot
+# supply them -- defaulting them to 0 would publish "nothing was unreadable"
+# and "nothing was revised" for a run that measured neither. The bump makes
+# those cells re-run instead.
+RESULT_SCHEMA_VERSION = 3
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
@@ -335,7 +343,19 @@ class RunRecord:
     correct: bool | None
     verdict: str
     certified: bool = field(default=False, kw_only=True)
+    # Verifier steps on the selected branch. The shipped solver presets end on a
+    # terminal certification step, so a run that passed first try records 2.
     rounds: int
+    # Verifier steps whose reply could not be read. Their ``verdict`` is
+    # ``inconclusive`` -- the only value the contract allows -- so without this
+    # count a verifier that was never read is indistinguishable from one that
+    # deliberated and declined to decide.
+    unreadable_verifier_outputs: int = field(default=0, kw_only=True)
+    # Step executions after the first for the same step. Non-zero exactly when
+    # the Workflow looped, which is what the report's "revised runs" column
+    # asks. Recorded rather than inferred from ``rounds > 1``, because
+    # ``rounds`` now includes a certification step every run performs.
+    repeated_steps: int = field(default=0, kw_only=True)
     termination_reason: str
     solver_tool_calls: int
     verifier_tool_calls: int
@@ -549,6 +569,8 @@ def _load_record(
             verdict=data["verdict"],
             certified=data.get("certified", False),
             rounds=data["rounds"],
+            unreadable_verifier_outputs=data["unreadable_verifier_outputs"],
+            repeated_steps=data["repeated_steps"],
             termination_reason=data["termination_reason"],
             solver_tool_calls=data["solver_tool_calls"],
             verifier_tool_calls=data["verifier_tool_calls"],

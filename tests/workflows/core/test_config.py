@@ -89,7 +89,11 @@ def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
     config = load_workflow_config(PRESETS / name)
 
     assert config.version == 1
-    assert config.steps[-1].id == "final"
+    # The single-branch presets end on a terminal verifier so the recorded
+    # verdict is bound to the answer that gets scored; the ensemble preset
+    # cannot (see its own comment) and still ends on the finalizer.
+    expected_output_step = "final" if name == "vanilla_ensemble.yaml" else "certify"
+    assert config.steps[-1].id == expected_output_step
     assert config.steps[-1].output is True
     assert all(role.model is None for role in config.roles)
     text = (PRESETS / name).read_text(encoding="utf-8")
@@ -98,6 +102,59 @@ def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
     if name == "vanilla_ensemble.yaml":
         finalizer = next(role for role in config.roles if role.id == "finalizer")
         assert "Final answer: <answer>" in finalizer.system_prompt
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "vanilla_reasoning.yaml",
+        "vanilla_ensemble.yaml",
+        "bash_reasoning.yaml",
+        "python_code_reasoning.yaml",
+    ],
+)
+def test_every_verifier_role_asks_its_model_for_the_format_its_parser_reads(name: str) -> None:
+    """A prompt and a parser that disagree discard 100% of judgments.
+
+    `output_format` selects the parser; the prompt selects what the model
+    writes. Nothing else connects them -- the fake backend answers in whatever
+    the role declares, so every offline test would keep passing while a live
+    run threw away every verdict it was given.
+    """
+
+    config = load_workflow_config(PRESETS / name)
+    verifier_steps = {step.role for step in config.steps if step.kind == "verifier"}
+
+    assert verifier_steps
+    for role in (role for role in config.roles if role.id in verifier_steps):
+        prompt = role.system_prompt or ""
+        if role.output_format == "verdict-line":
+            assert "VERDICT:" in prompt
+            assert "FEEDBACK:" in prompt
+            assert "JSON" not in prompt
+        else:
+            assert role.output_format == "json"
+            assert "JSON" in prompt
+
+
+def test_only_the_ensemble_preset_still_scores_an_unjudged_final_answer() -> None:
+    """The topology is what makes a verdict bind, so pin which presets have it.
+
+    `scoring._final_output_verification` returns a judgment only when it is
+    bound to the selected output, and an agent finalizer rewrites the text the
+    verifier saw. A single-branch preset that ends on `final` therefore records
+    `inconclusive` no matter what its verifier said. `vanilla_ensemble` still
+    does, deliberately: see the comment in that file.
+    """
+
+    for name in ("vanilla_reasoning.yaml", "bash_reasoning.yaml", "python_code_reasoning.yaml"):
+        config = load_workflow_config(PRESETS / name)
+        output_step = next(step for step in config.steps if step.output)
+        assert output_step.kind == "verifier"
+        assert [t.target for t in config.transitions if t.source == "final"] == [output_step.id]
+
+    ensemble = load_workflow_config(PRESETS / "vanilla_ensemble.yaml")
+    assert next(step for step in ensemble.steps if step.output).kind == "agent"
 
 
 def test_the_packaged_dataset_group_declares_the_dataclass_defaults() -> None:

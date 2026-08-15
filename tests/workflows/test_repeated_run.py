@@ -184,7 +184,7 @@ def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
     assert record.completion_tokens > 0
     result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
-    assert result["result_schema_version"] == 2
+    assert result["result_schema_version"] == 3
     assert result["trajectory_schema_version"] == TRAJECTORY_SCHEMA_VERSION
     assert result["metrics_reducer_version"] == METRICS_REDUCER_VERSION
     assert result["metrics_evidence_status"] == "complete"
@@ -377,6 +377,55 @@ def test_batch_propagates_only_verdict_bound_to_final_agent_output(tmp_path: Pat
     assert bound.verdict == "pass"
 
 
+@pytest.mark.parametrize(
+    ("producer_reason", "expected"),
+    [("final", "verified"), ("max_turns", "max_turns")],
+)
+def test_a_terminal_verifier_does_not_relabel_how_the_solution_ended(
+    tmp_path: Path, producer_reason: str, expected: str
+) -> None:
+    """`verified` describes the verifier, and the report asks about the solver.
+
+    With a terminal verifier the last thing that runs is always a clean verifier
+    call, so reading its status alone would retire the report's `max_turns` and
+    `error` counters: a finalizer that exhausted its turn budget and one that
+    finished cleanly would both read as `verified`.
+    """
+
+    config = parse_run_config(_mapping(tmp_path))
+    finalizer = AgentResult(
+        task_id="final",
+        final_text="The final answer is 42",
+        termination_reason=producer_reason,
+    )
+    certification = VerificationResult(
+        request_id="certify",
+        verdict="pass",
+        candidate=finalizer.final_text,
+        candidate_ref=finalizer.task_id,
+    )
+
+    metrics = cell_module._metrics(
+        WorkflowResult(
+            input_id="p0000",
+            workflow_name="terminal-verifier",
+            steps=(
+                StepResult("p0000", "final", "finalizer", 1, 0, finalizer),
+                StepResult("p0000", "certify", "verifier", 1, 0, certification),
+            ),
+            output=certification,
+            selected_step_id="certify",
+            selected_branch_index=0,
+            status="completed",
+        ),
+        config,
+    )
+
+    assert metrics.verdict == "pass"
+    assert metrics.final_answer == "42"
+    assert metrics.termination_reason == expected
+
+
 # A chain of thought cut off by ``max_tokens``: no ``\boxed{}``, no "the answer
 # is", no trailing standalone integer. Captured shape of the live 8000-token run
 # that motivated the contract below; shortened here, since only the absence of an
@@ -388,6 +437,123 @@ _NO_ANSWER_OUTPUT = (
     "to evaluate, and before that I should redo the case analysis, because the second "
     "branch may have been dropped prematurely. Let me redo the substitution"
 )
+
+
+def _shipped_preset_mapping(tmp_path: Path, preset: str, *, verdict: str) -> dict:
+    """Run a packaged solver preset end to end against the offline fake backend."""
+
+    raw = _mapping(tmp_path)
+    raw["workflow"] = str(
+        Path(cell_module.__file__).parents[1] / "configs" / "preset" / f"{preset}.yaml"
+    )
+    raw["runtimes"]["solver"]["options"]["backend"]["options"]["text"] = (
+        "Reasoning complete. Final answer: <answer>\\boxed{917}</answer>"
+    )
+    raw["runtimes"]["verifier_runtime"] = {
+        "type": "alphaapollo",
+        "options": {
+            "backend": {
+                "type": "fake",
+                "options": {"verdict": verdict, "feedback": "checked $\\sqrt{2} \\le 2$"},
+            },
+            "model": "offline-verifier",
+            "sampling": {"temperature": 0.0, "max_tokens": 64},
+            "max_turns": 1,
+        },
+    }
+    raw["verifiers"] = {"verifier": {"type": "agent", "options": {"runtime": "verifier_runtime"}}}
+    return raw
+
+
+@pytest.mark.parametrize("preset", ["vanilla_reasoning", "bash_reasoning", "python_code_reasoning"])
+@pytest.mark.parametrize("verdict", ["pass", "fail"])
+def test_the_recorded_verdict_is_the_one_the_verifier_gave(
+    tmp_path: Path, preset: str, verdict: str
+) -> None:
+    """Measured on `main`: 11 verifier judgments, 0 of them reached `result.json`.
+
+    Every shipped solver preset ended on an agent finalizer, and
+    `_final_output_verification` only returns a judgment bound to the selected
+    output -- so the finalizer's rewrite made the binding unreachable and every
+    row recorded `inconclusive`. The terminal certification step judges the
+    finalizer's own text, so the binding holds by construction.
+
+    `certified` stays `False` on purpose: `VerificationResult` only accepts a
+    certificate with `trust_level >= 2`, zero false-positive risk, and a
+    witness, and `AgentVerifier` supplies none of them. Passing is not
+    certifying, and that invariant is what keeps the difference.
+    """
+
+    raw = _shipped_preset_mapping(tmp_path, preset, verdict=verdict)
+
+    record = run_batch(
+        parse_run_config(raw),
+        workdir=tmp_path / "run",
+        problems=[_problem(gold="917")],
+    )[0]
+
+    assert record.verdict == verdict
+    assert record.certified is False
+    assert record.unreadable_verifier_outputs == 0
+    assert record.termination_reason == "verified"
+    # The judged text is still the scoreable one: scoring reads the bound
+    # candidate, not the verifier's own prose.
+    assert record.final_answer == "917"
+    assert record.correct is True
+    # `pass` goes straight to the finalizer; `fail` spends both revision edges,
+    # re-running `revise` once and `verify` twice.
+    assert record.repeated_steps == (0 if verdict == "pass" else 3)
+    assert record.rounds == (2 if verdict == "pass" else 4)
+
+
+def test_an_unreadable_verifier_reply_is_recorded_apart_from_an_unsure_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`inconclusive` must not mean both "unsure" and "we could not read it".
+
+    Six of the eleven measured judgments were discarded at parse. The record was
+    honest at the data layer -- `feedback` and `details.parse_error` said so --
+    but nothing a reader sees distinguished them from a model that deliberated
+    and declined to decide.
+    """
+
+    raw = _shipped_preset_mapping(tmp_path, "vanilla_reasoning", verdict="pass")
+    unreadable = "The verifier's considered opinion is that $\\sqrt{2} \\le 2$."
+    # Answer the verifier prompt with prose instead of the format it demanded.
+    original_generate_one = workflow_resources._FakeBackend._generate_one
+
+    def unparseable_verifier_reply(backend: object, request: object):  # noqa: ANN001, ANN202
+        response = original_generate_one(backend, request)
+        if "VERDICT:" not in response.content:
+            return response
+        return replace(response, content=unreadable)
+
+    monkeypatch.setattr(
+        workflow_resources._FakeBackend, "_generate_one", unparseable_verifier_reply
+    )
+    record = run_batch(
+        parse_run_config(raw),
+        workdir=tmp_path / "run",
+        problems=[_problem(gold="917")],
+    )[0]
+
+    assert record.verdict == "inconclusive"
+    assert record.unreadable_verifier_outputs == record.rounds > 0
+
+    report = build_report(
+        [record],
+        model="offline",
+        config_digest="digest",
+        seed_base=0,
+        k=1,
+    )
+    verifier_summary = report["conditions"][record.condition]["verifier"]
+
+    assert verifier_summary["verdict_counts"] == {"INCONCLUSIVE": 1}
+    assert verifier_summary["n_unreadable_verifier_outputs"] == record.rounds
+    assert verifier_summary["n_runs_with_unreadable_verifier_output"] == 1
+    assert "unreadable verifier outputs" in format_report_markdown(report)
 
 
 def _no_answer_config(tmp_path: Path) -> RunConfig:
@@ -481,12 +647,18 @@ def test_an_output_that_states_an_answer_is_scored_from_that_answer(tmp_path: Pa
     assert record.correct is True
 
 
-def test_a_pre_bump_result_ledger_is_rerun_rather_than_resumed(tmp_path: Path) -> None:
-    """A v1 ledger states a claim v2 forbids, so it must never be read back.
+@pytest.mark.parametrize("stale_version", [1, 2])
+def test_a_pre_bump_result_ledger_is_rerun_rather_than_resumed(
+    tmp_path: Path, stale_version: int
+) -> None:
+    """A pre-bump ledger states a claim the current shape forbids.
 
     A v1 ``result.json`` could hold the whole model output in ``final_answer``
     with a ``correct`` graded from it. Resuming one would keep publishing
-    "answered wrongly" for a run that answered nothing.
+    "answered wrongly" for a run that answered nothing. A v2 ledger predates the
+    terminal certification step, so its ``rounds`` counts a different set of
+    steps and it carries neither ``unreadable_verifier_outputs`` nor
+    ``revisions``; reading it back would publish 0 for measurements it never took.
     """
 
     config = _no_answer_config(tmp_path)
@@ -494,7 +666,10 @@ def test_a_pre_bump_result_ledger_is_rerun_rather_than_resumed(tmp_path: Path) -
     run_batch(config, workdir=tmp_path / "run", problems=[task])
     result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
     stale = json.loads(result_path.read_text(encoding="utf-8"))
-    stale.update(result_schema_version=1, final_answer=_NO_ANSWER_OUTPUT, correct=False)
+    stale.update(result_schema_version=stale_version, final_answer=_NO_ANSWER_OUTPUT, correct=False)
+    if stale_version == 2:
+        stale.pop("unreadable_verifier_outputs", None)
+        stale.pop("revisions", None)
     result_path.write_text(json.dumps(stale), encoding="utf-8")
 
     resumed = run_batch(config, workdir=tmp_path / "run", problems=[task])[0]
