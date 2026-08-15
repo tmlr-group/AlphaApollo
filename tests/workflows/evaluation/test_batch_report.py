@@ -11,13 +11,14 @@ import pytest
 
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.workflows.evaluation.aime import AimeProblem
-from alphaapollo.workflows.evaluation.batch import RunRecord, run_batch
 from alphaapollo.workflows.evaluation.config import EvaluationConfigError
 from alphaapollo.workflows.evaluation.report import (
     build_report,
     format_report_markdown,
     mcnemar_exact_p,
 )
+from alphaapollo.workflows.evaluation.run.record import RunRecord
+from alphaapollo.workflows.evaluation.run.runner import run_batch
 from alphaapollo.workflows.evaluation.trajectory_metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,

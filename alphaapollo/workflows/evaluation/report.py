@@ -43,7 +43,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
 
-from alphaapollo.workflows.evaluation.batch import (
+from alphaapollo.workflows.evaluation.run.runner import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,

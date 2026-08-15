@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import alphaapollo.workflows.evaluation.batch as batch_module
+import alphaapollo.workflows.evaluation.run.cell as cell_module
 import alphaapollo.workflows.main as workflow_main
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
 from alphaapollo.data_preprocess import read_records
@@ -18,7 +18,6 @@ from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import compose_config_mapping
 from alphaapollo.workflows.ensemble import select_result
 from alphaapollo.workflows.evaluation.aime import AimeProblem
-from alphaapollo.workflows.evaluation.batch import RunRecord, run_batch
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     parse_config,
@@ -26,6 +25,8 @@ from alphaapollo.workflows.evaluation.config import (
 from alphaapollo.workflows.evaluation.main import _max_rounds
 from alphaapollo.workflows.evaluation.main import main as run_eval_cli
 from alphaapollo.workflows.evaluation.report import build_report
+from alphaapollo.workflows.evaluation.run.record import RunRecord
+from alphaapollo.workflows.evaluation.run.runner import run_batch
 from alphaapollo.workflows.evaluation.trajectory_metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_REDUCER_VERSION,
@@ -35,13 +36,14 @@ from alphaapollo.workflows.workflow import StepResult, WorkflowResult
 
 
 def test_eval_execution_modules_do_not_import_the_legacy_stack() -> None:
-    package = Path(batch_module.__file__).parent
+    package = Path(cell_module.__file__).parents[1]
     forbidden = tuple(
         f"alphaapollo.reasoning.{name}"
         for name in ("workflows", "runtimes", "loop", "session", "solver", "verifier")
     )
     violations: list[str] = []
-    for name in ("batch.py", "config.py", "main.py"):
+    modules = ("plan.py", "config.py", "main.py", "run/cell.py", "run/record.py", "run/runner.py")
+    for name in modules:
         tree = ast.parse((package / name).read_text(encoding="utf-8"))
         imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
         imports.extend(
@@ -237,7 +239,7 @@ def test_canonical_usage_projection_distinguishes_zero_from_missing_or_invalid(
     )
     trajectory = tmp_path / "usage.jsonl"
 
-    batch_module._write_trajectory_projection(outcome, trajectory, session_id="usage")
+    cell_module._write_trajectory_projection(outcome, trajectory, session_id="usage")
     materialized = materialize_trajectory_metrics({}, trajectory, status=METRICS_EVIDENCE_COMPLETE)
 
     assert materialized["prompt_tokens"] == expected_prompt
@@ -265,7 +267,7 @@ def test_eval_scores_bound_candidate_from_any_terminal_verifier(
         agent_result=agent_result,
     )
 
-    assert batch_module._output_text(result) == result.candidate
+    assert cell_module._output_text(result) == result.candidate
 
 
 def test_batch_propagates_only_verdict_bound_to_final_agent_output(tmp_path: Path) -> None:
@@ -296,10 +298,10 @@ def test_batch_propagates_only_verdict_bound_to_final_agent_output(tmp_path: Pat
             status="completed",
         )
 
-    rewritten = batch_module._metrics(outcome(finalizer), config)
-    copied = batch_module._metrics(outcome(copied_finalizer), config)
-    changed_candidate = batch_module._metrics(outcome(rewritten_source), config)
-    bound = batch_module._metrics(
+    rewritten = cell_module._metrics(outcome(finalizer), config)
+    copied = cell_module._metrics(outcome(copied_finalizer), config)
+    changed_candidate = cell_module._metrics(outcome(rewritten_source), config)
+    bound = cell_module._metrics(
         WorkflowResult(
             input_id="p0000",
             workflow_name="binding-test",
@@ -351,7 +353,7 @@ def test_eval_declared_answer_vote_groups_equivalent_answers_and_abstains_empty(
         status="completed",
     )
 
-    vote = batch_module._ensemble_vote(outcome, selection_key="declared_answer")
+    vote = cell_module._ensemble_vote(outcome, selection_key="declared_answer")
 
     assert vote["winner"] == "42"
     assert vote["groups"] == [{"answer": "42", "count": 2, "branches": [0, 1]}]
@@ -389,7 +391,7 @@ def test_terminal_verifier_vote_audit_matches_candidate_selection() -> None:
         status="completed",
     )
 
-    vote = batch_module._ensemble_vote(outcome, selection_key="declared_answer")
+    vote = cell_module._ensemble_vote(outcome, selection_key="declared_answer")
 
     assert selected is outputs[0]
     assert vote == {
@@ -476,7 +478,7 @@ def test_resume_repairs_tampered_metrics_without_model_rerun(
     def forbidden(*_args, **_kwargs):
         raise AssertionError("resume unexpectedly reran the model")
 
-    monkeypatch.setattr(batch_module, "run_workflow", forbidden)
+    monkeypatch.setattr(cell_module, "run_workflow", forbidden)
     resumed = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])
     assert resumed[0].resumed is True
     assert resumed[0].prompt_tokens == expected
@@ -511,7 +513,7 @@ def test_legacy_mapping_is_rejected_before_workdir_or_resources(
     def forbidden(*_args, **_kwargs):
         raise AssertionError("legacy config reached canonical resource composition")
 
-    monkeypatch.setattr(batch_module, "run_workflow", forbidden)
+    monkeypatch.setattr(cell_module, "run_workflow", forbidden)
     with pytest.raises(EvaluationConfigError, match="legacy.*unsupported"):
         run_batch(legacy, workdir=workdir, problems=[_problem()])
     assert not workdir.exists()
@@ -554,7 +556,7 @@ def test_failure_after_provider_work_is_not_materialized_as_complete_zero_cost(
     def fail_after_one_turn(*_args, **_kwargs):
         raise FailedAfterOneTurn("provider failed after one completed turn")
 
-    monkeypatch.setattr(batch_module, "run_workflow", fail_after_one_turn)
+    monkeypatch.setattr(cell_module, "run_workflow", fail_after_one_turn)
     records = run_batch(config, workdir=tmp_path / "partial", problems=[_problem()])
 
     assert records[0].termination_reason == "error"
@@ -694,8 +696,8 @@ def test_certification_is_recorded_separately_from_the_verdict(tmp_path: Path) -
             status="completed",
         )
 
-    uncertified = batch_module._metrics(outcome(False), config)
-    certified = batch_module._metrics(outcome(True), config)
+    uncertified = cell_module._metrics(outcome(False), config)
+    certified = cell_module._metrics(outcome(True), config)
 
     assert uncertified.verdict == certified.verdict == "pass"
     assert uncertified.certified is False

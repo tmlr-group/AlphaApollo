@@ -15,14 +15,14 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from alphaapollo.workflows.evaluation.batch import (
+from alphaapollo.workflows.evaluation.report import build_report, format_report_markdown
+from alphaapollo.workflows.evaluation.run.runner import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
     RESULT_SCHEMA_VERSION,
     RunRecord,
 )
-from alphaapollo.workflows.evaluation.report import build_report, format_report_markdown
 from alphaapollo.workflows.evaluation.trajectory_metrics import (
     TrajectoryEvidenceError,
     refresh_trajectory_metrics,

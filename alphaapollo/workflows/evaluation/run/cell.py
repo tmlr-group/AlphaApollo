@@ -3,19 +3,18 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Resumable AIME matrix over the canonical Workflow composition root.
+"""Run exactly one matrix cell: execute the Workflow, then score it out of band.
 
-Evaluation owns matrix scheduling, out-of-band scoring, cache identity, and the
-stable ``result.json`` view.  It does not own an agent loop: every new cell is a
-``WorkflowInput`` executed by :func:`alphaapollo.workflows.main.run_workflow`.
+This is the only module that reaches a model. Gold is applied strictly after
+execution and never enters ``WorkflowInput`` or canonical persistence, so the
+public/private separation established by the prepared dataset survives all the
+way to the report.
 
-Completed canonical ``WorkflowResult`` children are projected into the
-historical ``traj.jsonl`` evidence envelope, so the PR #182 reducer remains the
-sole source of persisted token/tool metrics for successful cells.  Partial
-failure evidence is not claimed: until #186 provides a canonical recorder seam,
-a Workflow exception is marked ``unavailable`` and forced to rerun.  Gold answers
-are used only after Workflow execution and never enter ``WorkflowInput`` or
-canonical persistence.
+Completed ``WorkflowResult`` children are projected into the historical
+``traj.jsonl`` envelope so the reducer stays the sole source of persisted
+token/tool metrics. Partial failure evidence is deliberately not claimed: a
+Workflow exception is marked ``unavailable`` and forced to rerun rather than
+recorded as a zero-cost ledger.
 """
 
 from __future__ import annotations
@@ -25,58 +24,48 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field, replace
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.grader import extract_final_answer, get_grader, grade
+from alphaapollo.common.grader import extract_final_answer, grade
 from alphaapollo.common.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEventType,
 )
-from alphaapollo.data_preprocess import read_prepared
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.ensemble import (
     declared_answers_equivalent,
     extract_declared_answer,
 )
-from alphaapollo.workflows.evaluation.aime import AimeProblem
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     EvaluationRunConfig,
     coerce_config,
-    config_digest,
     run_config_for_cell,
+)
+from alphaapollo.workflows.evaluation.plan import Cell
+from alphaapollo.workflows.evaluation.run.record import (
+    RunRecord,
+    _failure_record,
+    _load_record,
+    _problem_fingerprint,
+    _write_result,
 )
 from alphaapollo.workflows.evaluation.trajectory_metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
     TrajectoryEvidenceError,
-    materialize_trajectory_metrics,
     reduce_trajectory_evidence,
-    refresh_trajectory_metrics,
 )
-from alphaapollo.workflows.main import load_prepared_inputs, run_workflow
+from alphaapollo.workflows.main import run_workflow
 from alphaapollo.workflows.workflow import WorkflowInput, WorkflowResult
 
-__all__ = [
-    "METRICS_EVIDENCE_COMPLETE",
-    "METRICS_EVIDENCE_PARTIAL",
-    "METRICS_EVIDENCE_UNAVAILABLE",
-    "RESULT_SCHEMA_VERSION",
-    "RunRecord",
-    "run_batch",
-    "supported_plan_modes",
-]
-
-ProgressFn = Callable[["RunRecord"], None]
-RESULT_SCHEMA_VERSION = 1
-_PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
+__all__ = ["run_cell", "supported_plan_modes"]
 
 
 def supported_plan_modes() -> frozenset[str]:
@@ -91,270 +80,9 @@ def _workflow_selection(config: EvaluationRunConfig) -> str:
     return "single"
 
 
-def _problem_fingerprint(
-    problem: AimeProblem,
-    public_input: WorkflowInput | None = None,
-) -> str:
-    payload = json.dumps(
-        {
-            "statement": problem.problem,
-            "gold": problem.gold_answer,
-            "public_input_id": None if public_input is None else public_input.input_id,
-            "public_metadata": None if public_input is None else dict(public_input.metadata),
-        },
-        sort_keys=True,
-    )
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
-
-
-@dataclass(frozen=True, slots=True)
-class RunRecord:
-    """One completed (or resumed) run's stable evaluation-side row."""
-
-    problem_id: str
-    problem_index: int
-    condition: str
-    seed: int
-    final_answer: str | None
-    correct: bool | None
-    verdict: str
-    certified: bool = field(default=False, kw_only=True)
-    rounds: int
-    termination_reason: str
-    solver_tool_calls: int
-    verifier_tool_calls: int
-    solver_tool_failures: int
-    verifier_tool_failures: int
-    solver_python_tool_failures: int = field(default=0, kw_only=True)
-    verifier_python_tool_failures: int = field(default=0, kw_only=True)
-    solver_python_tool_repairs: int = field(default=0, kw_only=True)
-    verifier_python_tool_repairs: int = field(default=0, kw_only=True)
-    prompt_tokens: int
-    completion_tokens: int
-    wall_seconds: float
-    trajectory_location: str
-    resumed: bool
-    plan_mode: str | None = None
-    n_branches: int | None = None
-    vote: dict[str, Any] | None = None
-    retries_exhausted: tuple[str, ...] | None = None
-    metrics_evidence_status: str = field(default=METRICS_EVIDENCE_COMPLETE, kw_only=True)
-    metrics_evidence_gaps: tuple[str, ...] = field(default=(), kw_only=True)
-
-    def __post_init__(self) -> None:
-        if self.metrics_evidence_status not in {
-            METRICS_EVIDENCE_COMPLETE,
-            METRICS_EVIDENCE_PARTIAL,
-            METRICS_EVIDENCE_UNAVAILABLE,
-        }:
-            raise ValueError(f"invalid metrics evidence status {self.metrics_evidence_status!r}")
-        if isinstance(self.metrics_evidence_gaps, (str, bytes)):
-            raise TypeError("metrics_evidence_gaps must be a sequence of strings")
-        gaps = tuple(self.metrics_evidence_gaps)
-        if any(not isinstance(gap, str) or not gap for gap in gaps):
-            raise ValueError("metrics_evidence_gaps must contain non-empty strings")
-        if self.metrics_evidence_status == METRICS_EVIDENCE_COMPLETE and gaps:
-            raise ValueError("complete metrics evidence cannot declare gaps")
-        object.__setattr__(self, "metrics_evidence_gaps", gaps)
-
-    def to_json(self) -> dict[str, Any]:
-        data = {key: getattr(self, key) for key in self.__slots__ if key != "resumed"}
-        for key in _PLAN_MODE_FIELDS:
-            if data.get(key) is None:
-                data.pop(key, None)
-        if not self.metrics_evidence_gaps:
-            data.pop("metrics_evidence_gaps", None)
-        return data
-
-
-@dataclass(frozen=True, slots=True)
-class _Cell:
-    problem: AimeProblem
-    problem_index: int
-    condition: str
-    seed: int
-    public_input: WorkflowInput | None = None
-
-
-def run_batch(
+def run_cell(
     config: object,
-    *,
-    workdir: str | Path,
-    problems: list[AimeProblem] | None = None,
-    tool_executor_factory: object | None = None,
-    resume: bool = True,
-    progress: ProgressFn | None = None,
-    shard: tuple[int, int] | None = None,
-    reverse: bool = False,
-) -> list[RunRecord]:
-    """Run ``problems x conditions x k`` through canonical Workflows, resumably."""
-
-    normalized = coerce_config(config)
-    evaluation = normalized.evaluation
-    if tool_executor_factory is not None:
-        raise EvaluationConfigError(
-            "tool_executor_factory is a legacy execution injection; canonical tool "
-            "composition is owned by #186"
-        )
-    # Validate the whole experiment before creating any cell.  A mixed matrix must
-    # never complete no_tool rows and then discover that a labelled tool arm was
-    # silently executed without tools.
-    for condition in evaluation.conditions:
-        run_config_for_cell(
-            normalized,
-            run_dir=Path(workdir) / ".preflight",
-            condition=condition,
-            seed=evaluation.seed_base,
-        )
-
-    task_rows: list[tuple[AimeProblem, WorkflowInput | None]]
-    if problems is not None:
-        task_rows = [(problem, None) for problem in problems]
-    else:
-        task_rows = _align_public_inputs_with_private_gold(
-            normalized,
-            load_prepared_inputs(normalized.run),
-        )
-    if evaluation.limit is not None:
-        task_rows = task_rows[: evaluation.limit]
-
-    root = Path(workdir)
-    root.mkdir(parents=True, exist_ok=True)
-    cells = [
-        _Cell(
-            problem=task,
-            problem_index=index,
-            condition=condition,
-            seed=evaluation.seed_base + sample,
-            public_input=public_input,
-        )
-        for index, (task, public_input) in enumerate(task_rows)
-        for condition in evaluation.conditions
-        for sample in range(evaluation.k)
-    ]
-    if reverse:
-        cells = list(reversed(cells))
-    if shard is not None:
-        shard_i, shard_n = shard
-        if (
-            isinstance(shard_i, bool)
-            or isinstance(shard_n, bool)
-            or not isinstance(shard_i, int)
-            or not isinstance(shard_n, int)
-            or shard_n < 1
-            or not 0 <= shard_i < shard_n
-        ):
-            raise ValueError(f"invalid shard {shard!r}: need 0 <= i < n")
-        cells = [cell for position, cell in enumerate(cells) if position % shard_n == shard_i]
-
-    expected_digest = config_digest(normalized)
-
-    def execute(cell: _Cell) -> RunRecord:
-        record = _run_cell(
-            normalized,
-            cell,
-            root=root,
-            tool_executor_factory=None,
-            resume=resume,
-            expected_digest=expected_digest,
-        )
-        if progress is not None:
-            progress(record)
-        return record
-
-    workers = min(evaluation.concurrency, len(cells)) or 1
-    if workers == 1:
-        return [execute(cell) for cell in cells]
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(execute, cells))
-
-
-def _align_public_inputs_with_private_gold(
-    config: EvaluationRunConfig,
-    inputs: Sequence[WorkflowInput],
-) -> list[tuple[AimeProblem, WorkflowInput]]:
-    """Bind prepared public rows to their private gold without leaking it.
-
-    The public ``RunConfig.dataset`` is authoritative for statement, order, and
-    selected split. The private projection of the same prepared build supplies
-    the gold, joined strictly on the stable ``task_uid``. Statement equality is
-    checked so a changed public file can never be scored against an unrelated
-    answer key.
-    """
-
-    prepared = config.run.evaluation
-    if prepared is None:
-        raise EvaluationConfigError(
-            "evaluation requires a prepared dataset; set evaluation.dataset_root, "
-            "evaluation.source_id, and evaluation.version, and build it with "
-            "`python -m alphaapollo.data_preprocess.prepare_aime`"
-        )
-    try:
-        tasks = read_prepared(
-            prepared.source_id,
-            prepared.version,
-            prepared.dataset_root,
-        )
-    except (OSError, TypeError, ValueError) as exc:
-        raise EvaluationConfigError(
-            f"could not load prepared dataset {prepared.source_id!r}: {exc}"
-        ) from exc
-    # Fail before any cell runs if the dataset asks for a grader this build has
-    # no implementation for; discovering it per-cell would waste a whole matrix.
-    for grader_id in sorted({task.grader_id for task in tasks}):
-        try:
-            get_grader(grader_id)
-        except ValueError as exc:
-            raise EvaluationConfigError(str(exc)) from exc
-    private_rows = [
-        AimeProblem(
-            id=task.task_uid,
-            problem=task.statement,
-            gold_answer=task.answer,
-            year=str(task.extra.get("year", "")),
-            url=task.source_uri,
-            grader_id=task.grader_id,
-        )
-        for task in tasks
-    ]
-    by_task_uid = {row.id: row for row in private_rows}
-    input_ids = [item.input_id for item in inputs]
-    if len(set(input_ids)) != len(input_ids):
-        raise EvaluationConfigError("prepared public dataset contains duplicate task_uids")
-    if set(input_ids) != set(by_task_uid):
-        missing_private = sorted(set(input_ids) - set(by_task_uid))
-        orphaned_private = sorted(set(by_task_uid) - set(input_ids))
-        raise EvaluationConfigError(
-            "public/private task_uid mismatch: "
-            f"missing private={missing_private}, orphaned private={orphaned_private}"
-        )
-    aligned: list[tuple[AimeProblem, WorkflowInput]] = []
-    for item in inputs:
-        private = by_task_uid[item.input_id]
-        if item.problem.strip() != private.problem.strip():
-            raise EvaluationConfigError(
-                f"prepared dataset input {item.input_id!r} does not match private "
-                f"evaluation statement {private.id!r}"
-            )
-        aligned.append(
-            (
-                AimeProblem(
-                    id=private.id,
-                    problem=item.problem,
-                    gold_answer=private.gold_answer,
-                    year=private.year,
-                    url="",
-                    grader_id=private.grader_id,
-                ),
-                item,
-            )
-        )
-    return aligned
-
-
-def _run_cell(
-    config: object,
-    cell: _Cell,
+    cell: Cell,
     *,
     root: Path,
     tool_executor_factory: object | None,
@@ -870,184 +598,3 @@ def _tool_event_payload(
         TrajectoryEventType.TOOL_FAILED if failed else TrajectoryEventType.TOOL_CALLED,
         payload,
     )
-
-
-def _failure_record(
-    cell: _Cell,
-    wall: float,
-    traj_path: Path,
-    plan_mode: str | None = None,
-    *,
-    metrics_evidence_status: str = METRICS_EVIDENCE_UNAVAILABLE,
-) -> RunRecord:
-    record = RunRecord(
-        problem_id=cell.problem.id,
-        problem_index=cell.problem_index,
-        condition=cell.condition,
-        seed=cell.seed,
-        final_answer=None,
-        correct=None,
-        verdict="error",
-        rounds=0,
-        termination_reason="error",
-        solver_tool_calls=0,
-        verifier_tool_calls=0,
-        solver_tool_failures=0,
-        verifier_tool_failures=0,
-        solver_python_tool_failures=0,
-        verifier_python_tool_failures=0,
-        solver_python_tool_repairs=0,
-        verifier_python_tool_repairs=0,
-        prompt_tokens=0,
-        completion_tokens=0,
-        wall_seconds=wall,
-        trajectory_location=str(traj_path.resolve()),
-        resumed=False,
-        plan_mode=plan_mode,
-        metrics_evidence_status=metrics_evidence_status,
-    )
-    if metrics_evidence_status == METRICS_EVIDENCE_UNAVAILABLE:
-        return record
-    try:
-        metrics, gaps = reduce_trajectory_evidence(traj_path)
-    except TrajectoryEvidenceError:
-        return replace(record, metrics_evidence_status=METRICS_EVIDENCE_UNAVAILABLE)
-    resolved_status = (
-        METRICS_EVIDENCE_PARTIAL
-        if metrics_evidence_status == METRICS_EVIDENCE_PARTIAL or gaps
-        else METRICS_EVIDENCE_COMPLETE
-    )
-    return replace(
-        record,
-        **asdict(metrics),
-        metrics_evidence_status=resolved_status,
-        metrics_evidence_gaps=gaps,
-    )
-
-
-def _write_result(
-    path: Path,
-    record: RunRecord,
-    cell: _Cell,
-    expected_digest: str,
-    fingerprint: str,
-    *,
-    error: str | None,
-) -> None:
-    payload = {
-        **record.to_json(),
-        "result_schema_version": RESULT_SCHEMA_VERSION,
-        "gold_answer": cell.problem.gold_answer,
-        "config_digest": expected_digest,
-        "problem_fingerprint": fingerprint,
-    }
-    if error is not None:
-        payload["error"] = error
-    trajectory = Path(record.trajectory_location)
-    if record.metrics_evidence_status == METRICS_EVIDENCE_UNAVAILABLE:
-        payload["metrics_evidence_status"] = METRICS_EVIDENCE_UNAVAILABLE
-    else:
-        try:
-            payload = materialize_trajectory_metrics(
-                payload,
-                trajectory,
-                status=record.metrics_evidence_status,
-            )
-        except TrajectoryEvidenceError as exc:
-            if error is None:
-                raise
-            payload["metrics_evidence_status"] = METRICS_EVIDENCE_UNAVAILABLE
-            payload["metrics_evidence_error"] = str(exc)
-    _write_json(path, payload)
-
-
-def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    temporary.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False),
-        encoding="utf-8",
-    )
-    os.replace(temporary, path)
-
-
-def _load_record(
-    path: Path,
-    cell: _Cell,
-    expected_digest: str,
-    fingerprint: str,
-    traj_path: Path,
-    expected_plan_mode: str | None = None,
-) -> RunRecord | None:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if data.get("problem_id") != cell.problem.id:
-        return None
-    if data.get("problem_index") != cell.problem_index:
-        return None
-    if data.get("config_digest") != expected_digest:
-        return None
-    if data.get("problem_fingerprint") != fingerprint:
-        return None
-    if data.get("plan_mode") != expected_plan_mode:
-        return None
-    if data.get("termination_reason") == "error":
-        return None
-    if data.get("result_schema_version") != RESULT_SCHEMA_VERSION:
-        return None
-    evidence_status = data.get("metrics_evidence_status")
-    if evidence_status not in {None, METRICS_EVIDENCE_COMPLETE}:
-        return None
-    try:
-        data, refreshed = refresh_trajectory_metrics(data, traj_path)
-    except TrajectoryEvidenceError:
-        return None
-    if evidence_status is None:
-        data["metrics_evidence_status"] = (
-            METRICS_EVIDENCE_PARTIAL
-            if data.get("metrics_evidence_gaps")
-            else METRICS_EVIDENCE_COMPLETE
-        )
-        refreshed = True
-    if data.get("metrics_evidence_status") != METRICS_EVIDENCE_COMPLETE:
-        return None
-    if refreshed:
-        _write_json(path, data)
-    try:
-        return RunRecord(
-            problem_id=data["problem_id"],
-            problem_index=data["problem_index"],
-            condition=data["condition"],
-            seed=data["seed"],
-            final_answer=data["final_answer"],
-            correct=data["correct"],
-            verdict=data["verdict"],
-            certified=data.get("certified", False),
-            rounds=data["rounds"],
-            termination_reason=data["termination_reason"],
-            solver_tool_calls=data["solver_tool_calls"],
-            verifier_tool_calls=data["verifier_tool_calls"],
-            solver_tool_failures=data["solver_tool_failures"],
-            verifier_tool_failures=data["verifier_tool_failures"],
-            solver_python_tool_failures=data["solver_python_tool_failures"],
-            verifier_python_tool_failures=data["verifier_python_tool_failures"],
-            solver_python_tool_repairs=data["solver_python_tool_repairs"],
-            verifier_python_tool_repairs=data["verifier_python_tool_repairs"],
-            prompt_tokens=data["prompt_tokens"],
-            completion_tokens=data["completion_tokens"],
-            wall_seconds=data["wall_seconds"],
-            trajectory_location=data["trajectory_location"],
-            resumed=True,
-            plan_mode=data.get("plan_mode"),
-            n_branches=data.get("n_branches"),
-            vote=data.get("vote"),
-            retries_exhausted=(
-                tuple(data["retries_exhausted"]) if data.get("retries_exhausted") else None
-            ),
-            metrics_evidence_status=data.get("metrics_evidence_status", METRICS_EVIDENCE_COMPLETE),
-            metrics_evidence_gaps=tuple(data.get("metrics_evidence_gaps", ())),
-        )
-    except (KeyError, TypeError, ValueError):
-        return None

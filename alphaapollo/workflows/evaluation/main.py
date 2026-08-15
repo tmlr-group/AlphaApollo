@@ -28,7 +28,6 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.workflows.config import ConfigError
-from alphaapollo.workflows.evaluation.batch import RunRecord, run_batch
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     coerce_config,
@@ -37,6 +36,8 @@ from alphaapollo.workflows.evaluation.config import (
     read_config_mapping,
 )
 from alphaapollo.workflows.evaluation.report import build_report, format_report_markdown
+from alphaapollo.workflows.evaluation.run.record import RunRecord
+from alphaapollo.workflows.evaluation.run.runner import run_batch
 from alphaapollo.workflows.main import load_prepared_inputs
 
 __all__ = ["main", "run_evaluation"]

@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
-from alphaapollo.workflows.evaluation.batch import (
+from alphaapollo.workflows.evaluation.run.runner import (
     METRICS_EVIDENCE_PARTIAL,
     METRICS_EVIDENCE_UNAVAILABLE,
 )
