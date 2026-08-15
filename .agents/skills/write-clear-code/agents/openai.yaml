@@ -1,0 +1,4 @@
+interface:
+  display_name: "Write Clear Code"
+  short_description: "Keep Apollo code simple, coherent, and traceable"
+  default_prompt: "Use $write-clear-code to implement this change with the smallest clear design."
