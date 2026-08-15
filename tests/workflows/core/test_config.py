@@ -104,7 +104,10 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
     }
     assert config.workflow == load_workflow_config(PRESETS / "vanilla_reasoning.yaml")
     assert config.environment.options["enable_python_code"] is True
-    assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 60000
+    # The leaf's overrides survive composition, rather than the packaged
+    # defaults (4096 tokens, the `served-model` placeholder) winning.
+    assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 12000
+    assert config.runtimes["solver"].options["model"] == "qwen3.5-27b"
 
 
 def test_packaged_hydra_groups_are_installed_as_resources() -> None:
@@ -166,6 +169,70 @@ output:
     assert config.dataset.path == tmp_path / "prepared.jsonl"
     assert config.output.directory == tmp_path / "output"
     assert config.scoring is None
+
+
+def _scored_primary(tmp_path: Path, *, scoring: bool, grader_id: bool) -> Path:
+    scoring_block = (
+        """
+scoring:
+  dataset_root: data
+  source_id: aime2026_30
+"""
+        if scoring
+        else ""
+    )
+    environment_block = (
+        """
+environment:
+  options:
+    grader_id: integer_answer
+"""
+        if grader_id
+        else """
+environment:
+  options:
+    max_steps: 4
+"""
+    )
+    primary = tmp_path / "task.yaml"
+    primary.write_text(
+        "defaults:\n  - workflow\n  - _self_\n\n"
+        "dataset:\n  path: prepared.jsonl\n\n"
+        "output:\n  directory: output\n"
+        f"{environment_block}{scoring_block}",
+        encoding="utf-8",
+    )
+    return primary
+
+
+def test_scored_run_refuses_an_environment_that_grades_in_loop(tmp_path: Path) -> None:
+    """Gold must never reach the process running the model in a scored run.
+
+    Accepting the option and quietly withholding gold would be worse: the config
+    would read as honoured while doing nothing.
+    """
+
+    primary = _scored_primary(tmp_path, scoring=True, grader_id=True)
+
+    with pytest.raises(ConfigError, match="grades inside the episode"):
+        load_run_config(primary)
+
+
+def test_scored_run_accepts_an_environment_without_in_loop_grading(tmp_path: Path) -> None:
+    config = load_run_config(_scored_primary(tmp_path, scoring=True, grader_id=False))
+
+    assert config.scoring is not None
+    assert config.environment.options["max_steps"] == 4
+    assert "grader_id" not in config.environment.options
+
+
+def test_unscored_run_still_allows_in_loop_grading(tmp_path: Path) -> None:
+    """Without `scoring`, in-loop grading is the training affordance it was built as."""
+
+    config = load_run_config(_scored_primary(tmp_path, scoring=False, grader_id=True))
+
+    assert config.scoring is None
+    assert config.environment.options["grader_id"] == "integer_answer"
 
 
 def test_hydra_composition_does_not_bypass_strict_run_config_keys(tmp_path: Path) -> None:

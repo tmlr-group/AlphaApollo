@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 import subprocess
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from alphaapollo.common.trajectory.metrics import (
@@ -37,12 +37,33 @@ from alphaapollo.workflows.records import RunRecord
 __all__ = [
     "build_report",
     "decoding_summary",
+    "every_run_failed",
     "format_report_markdown",
     "git_sha",
     "mcnemar_exact_p",
     "model_label",
     "resource_summary",
 ]
+
+
+def every_run_failed(report: Mapping[str, Any]) -> bool:
+    """True when every run in this report ended in a typed error.
+
+    A run that never produced an answer and a run that answered wrongly both
+    land on ``pass_at_1: 0.000``, and the two mean opposite things: the first is
+    usually a broken configuration -- a model name the server 404s, an
+    unreachable base_url -- and the second is a result. The distinction is
+    already in the records (``termination_reason == "error"``); this only reads
+    it back, so callers can say which one happened instead of publishing a zero.
+
+    Deliberately all-or-nothing. A run where some cells failed is an ordinary
+    partial result that the ``typed-fail (err)`` column already reports.
+    """
+
+    conditions = report.get("conditions") or {}
+    total = sum(int(summary.get("n_runs", 0)) for summary in conditions.values())
+    errors = sum(int(summary.get("n_error_runs", 0)) for summary in conditions.values())
+    return total > 0 and errors == total
 
 
 def build_report(
@@ -545,6 +566,18 @@ def format_report_markdown(report: dict[str, Any]) -> str:
         f"- decoding: `{prov.get('decoding') or 'n/a'}`",
         f"- trajectories: {prov.get('trajectory_note', 'per-record traj.jsonl')}",
         "",
+    ]
+    if every_run_failed(report):
+        # First thing the reader sees, because the number they came for is the
+        # one they must not trust.
+        lines += [
+            f"> **NO RESULT: all {prov['n_records']} run(s) ended in a typed error.**",
+            "> Nothing was answered, so every rate below is 0.000 by absence, not by measurement.",
+            "> Check the per-cell `result.json` `error` field first -- an unreachable server or a",
+            "> model name the server does not serve fails this way.",
+            "",
+        ]
+    lines += [
         "## Per condition",
         "",
         "| condition | pass@1 | pass@32 | problems | correct | unscoreable | typed-fail (err) |"

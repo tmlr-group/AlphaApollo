@@ -707,6 +707,8 @@ def parse_run_config(
         raise ConfigError("run.workflow must be a preset path or an inline mapping")
 
     scoring_raw = top.get("scoring")
+    if scoring_raw is not None:
+        _reject_in_loop_grading(top.get("environment"))
 
     return RunConfig(
         version=_raw_int(top["version"], "run.version"),
@@ -898,6 +900,30 @@ def _parse_scoring(value: Any, base_dir: Path) -> ScoringConfig:
         version=_raw_string(raw.get("version", "v1"), f"{where}.version"),
         report_name=_raw_string(raw.get("report_name", "report.json"), f"{where}.report_name"),
     )
+
+
+def _reject_in_loop_grading(environment: Any) -> None:
+    """Refuse an Environment that grades inside the episode of a scored run.
+
+    ``environment.options.grader_id`` makes the Environment produce reward from
+    the gold answer, which means gold must be handed to the process running the
+    model. That is correct for RL training and fatal next to ``scoring``: an
+    evaluated run's whole guarantee is that the public projection reaches the
+    model and the private one reaches only the scorer. Accepting the option and
+    quietly withholding gold would be worse -- the config would read as honoured
+    while doing nothing -- so this fails loudly instead.
+    """
+
+    if not isinstance(environment, Mapping):
+        return
+    options = environment.get("options")
+    if isinstance(options, Mapping) and options.get("grader_id") is not None:
+        raise ConfigError(
+            "environment.options.grader_id grades inside the episode, which would put "
+            "gold answers in the model's process; a config with scoring grades out of "
+            "loop from the private projection, so remove the option here and keep it "
+            "for training configs"
+        )
 
 
 def _validate_template(template: str, *, where: str) -> None:

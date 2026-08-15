@@ -21,6 +21,7 @@ from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.records import RunRecord, ScoredTask
 from alphaapollo.workflows.report import (
     build_report,
+    every_run_failed,
     format_report_markdown,
     mcnemar_exact_p,
 )
@@ -260,6 +261,58 @@ def test_report_labels_incomplete_token_counts_as_lower_bounds() -> None:
     }
     assert tokens["counts_are_lower_bounds"] is True
     assert "lower bound" in format_report_markdown(report)
+
+
+def _failed(pid: str, seed: int) -> RunRecord:
+    """A cell that never produced an answer, as `_failure_record` writes it."""
+
+    return replace(
+        _rec(pid, "no_tool", seed, None),
+        final_answer=None,
+        verdict="error",
+        rounds=0,
+        termination_reason="error",
+        metrics_evidence_status=METRICS_EVIDENCE_UNAVAILABLE,
+    )
+
+
+def test_a_report_in_which_nothing_ran_says_so_before_its_rates() -> None:
+    """0.000 by absence and 0.000 by measurement must not look the same.
+
+    An unreachable server or a model name the server does not serve fails every
+    cell this way, and the pass@1 that follows is not a score.
+    """
+
+    report = build_report(
+        [_failed("1", 0), _failed("2", 0)],
+        model="fake",
+        config_digest="d",
+        seed_base=0,
+        k=1,
+    )
+    markdown = format_report_markdown(report)
+
+    assert every_run_failed(report) is True
+    assert report["conditions"]["no_tool"]["pass_at_1"] == 0.0
+    assert report["conditions"]["no_tool"]["n_error_runs"] == 2
+    assert "NO RESULT: all 2 run(s) ended in a typed error" in markdown
+    # Ahead of the number it is warning about.
+    assert markdown.index("NO RESULT") < markdown.index("pass@1")
+
+
+def test_a_partly_failed_run_is_an_ordinary_result() -> None:
+    """One failed cell among many is what the typed-fail column is for."""
+
+    report = build_report(
+        [_failed("1", 0), _rec("2", "no_tool", 0, True)],
+        model="fake",
+        config_digest="d",
+        seed_base=0,
+        k=1,
+    )
+
+    assert every_run_failed(report) is False
+    assert "NO RESULT" not in format_report_markdown(report)
 
 
 def test_unscoreable_counts_against_pass_at_1() -> None:
