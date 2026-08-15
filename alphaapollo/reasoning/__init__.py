@@ -1,9 +1,10 @@
 """Canonical, import-light Reasoning Runtime and Verification surface.
 
-Evaluation remains an application package for scoring, resume, and reporting;
-it executes only the canonical Runtime/Workflow path. Superseded Runtime,
-Workflow, solver/session, and certification engines have no compatibility
-exports or import paths.
+Names resolve lazily so importing this package does not pull in the Common
+integrations either subpackage needs. Scoring, resume, reporting, and workflow
+topology belong to ``alphaapollo.workflows``; superseded Runtime, Workflow,
+solver/session, and certification engines have no compatibility exports or
+import paths.
 """
 
 from __future__ import annotations
