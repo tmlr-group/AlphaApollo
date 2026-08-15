@@ -33,6 +33,7 @@ from alphaapollo.common.generation.base import (
     SamplingOptions,
     ToolCall,
     fingerprint,
+    reject_standard_key_overrides,
     require_trainable,
     verify_batch_identity,
 )
@@ -52,6 +53,7 @@ __all__ = [
     "ToolCall",
     "VerlLLMServerGenerationBackend",
     "fingerprint",
+    "reject_standard_key_overrides",
     "require_trainable",
     "verify_batch_identity",
 ]

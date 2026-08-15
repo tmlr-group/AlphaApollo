@@ -5,6 +5,11 @@ verl finish_reason + fingerprint provenance, and pins the review fixes: batch
 identity enforcement + duplicate rejection, >1-choice rejection, non-int token
 rejection, non-string tool-arg rejection, empty-span non-trainability, and that
 provider_options cannot disable the forced trainable-mode flags.
+
+Also pins the two backends to ONE rule where they used to disagree: an escape
+hatch may not claim a key the request already declares. And pins the deliberate
+asymmetry that remains -- only a backend talking to a replica pool acts on a
+routing_key -- so it stays a stated limit rather than an accident.
 """
 
 from __future__ import annotations
@@ -548,3 +553,90 @@ def test_ac11_two_generations_form_one_tool_to_final_trajectory():
     assert backend.calls == 2  # exactly two generations, no nested/second loop
     # the backend exposes no Environment lifecycle -- the runtime owns the loop
     assert not any(hasattr(backend, m) for m in ("init", "step", "close"))
+
+
+# --- one rule across both backends ---------------------------------------------
+
+
+def test_both_backends_state_one_override_conflict_rule():
+    """Divergence detector: both escape hatches refuse a claimed key the same way.
+
+    ``provider_options`` (OpenAI-compatible) and ``extra_sampling`` (verl) are the
+    same idea -- provider extras beside the keys the request declares -- so they
+    must not teach a caller two different rules. Both route through
+    ``reject_standard_key_overrides``; this fails if a future edit gives either its
+    own wording, its own winner-picking, or its own silence.
+    """
+    b = _backend(_client(_resp(content="hi")))
+    req = GenerationRequest(
+        request_id="r0",
+        model="qwen",
+        messages=[{"role": "user", "content": "hi"}],
+        sampling=SamplingOptions(temperature=0.7, max_tokens=8),
+        provider_options={"temperature": 1.5},
+    )
+    with pytest.raises(GenerationError) as openai_raised:
+        b.generate(req)
+    with pytest.raises(GenerationError) as verl_raised:
+        VerlLLMServerGenerationBackend(
+            _VClient(),
+            _Tok(),
+            model_name="qwen",
+            tokenizer_id="tok",
+            extra_sampling={"temperature": 1.5},
+        )
+
+    openai_message = str(openai_raised.value)
+    verl_message = str(verl_raised.value)
+    assert openai_message == "provider_options cannot override standard keys: temperature"
+    assert verl_message == "extra_sampling cannot override standard keys: temperature"
+    # Same sentence once the hatch's own name is factored out: one rule, two doors.
+    assert openai_message.replace("provider_options", "<hatch>") == verl_message.replace(
+        "extra_sampling", "<hatch>"
+    )
+
+
+def test_only_the_replica_pool_backend_acts_on_routing_key():
+    """A routing_key reaches verl's client and is not relabelled into an HTTP id.
+
+    Rule: ``routing_key`` is a sticky hint for a pool of replicas, deliberately
+    shared across the k branches of a step. verl has a pool, so it passes the key
+    to its client as the transport request id. An OpenAI-compatible endpoint has no
+    such field: ``X-Request-Id`` means *unique request*, so sending a shared key
+    there would give k independent generations one recorded ``response_id`` without
+    routing anything. This fails if either half of that flips -- if verl stops
+    honouring the key, or if the OpenAI path starts smuggling it into a header.
+    """
+    seen: list[str] = []
+
+    class _Recording:
+        async def generate(self, request_id, *, prompt_ids, sampling_params, **kw):
+            seen.append(request_id)
+            return _TO(token_ids=[10, 11], log_probs=[-0.1, -0.2])
+
+    shared_key = "input-7:solve:step-a:iteration-1"
+    branches = [
+        GenerationRequest(
+            request_id=f"rid-{k}",
+            model="qwen",
+            messages=[{"role": "user", "content": "hi"}],
+            sampling=SamplingOptions(temperature=0.7, max_tokens=8),
+            group_id="g",
+            sample_id=k,
+            routing_key=shared_key,
+        )
+        for k in range(2)
+    ]
+
+    VerlLLMServerGenerationBackend(
+        _Recording(), _Tok(), model_name="qwen", tokenizer_id="tok"
+    ).generate_batch(branches)
+    assert seen == [shared_key, shared_key]  # both branches, one replica: the point
+
+    client = _client(_resp(content="hi"))
+    responses = _backend(client).generate_batch(branches)
+    assert "extra_headers" not in client.chat.completions.kwargs
+    # Each branch keeps whatever id the server issued; the shared routing key never
+    # becomes the recorded generation id.
+    assert all(r.backend_metadata["response_id"] == "c1" for r in responses)
+    assert all(shared_key not in str(r.backend_metadata["response_id"]) for r in responses)
