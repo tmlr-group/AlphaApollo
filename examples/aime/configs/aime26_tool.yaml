@@ -19,7 +19,7 @@ runtimes:
           timeout: 3600
       sampling:
         temperature: 0.0
-        max_tokens: 131072
+        max_tokens: 60000
         provider_options:
           extra_body:
             chat_template_kwargs:
@@ -33,7 +33,7 @@ runtimes:
           timeout: 3600
       sampling:
         temperature: 0.0
-        max_tokens: 131072
+        max_tokens: 60000
         provider_options:
           extra_body:
             chat_template_kwargs:

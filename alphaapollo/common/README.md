@@ -30,8 +30,9 @@ primitive. Their filenames are kept stable for import compatibility:
   runtime sessions, the Environment-facing tool gateway, and the legacy session
   live in focused `execution/_session/` modules. `execution/tools/gateway.py`
   owns pre-execution authorization.
-- `execution/workspace.py` owns local artifact storage, workspace leases,
-  snapshots, exports, and disposable verifier staging.
+- `execution/workspace.py` is the stable workspace import facade. Its internal
+  implementations are separated under `execution/_workspace/` into artifact
+  storage, leases, snapshots, host exports, and disposable verifier staging.
 - `trajectory/recorder.py` owns episode assembly, Environment capture,
   sanitization, persistence adapters, and capture read-back.
 

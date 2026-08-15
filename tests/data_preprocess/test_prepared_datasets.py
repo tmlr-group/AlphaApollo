@@ -10,6 +10,7 @@ from alphaapollo.data_preprocess import (
     OutputFormat,
     canonical_json,
     default_root,
+    io,
     read_manifest,
     read_prepared,
     read_records,
@@ -193,11 +194,75 @@ def test_custom_metadata_cannot_include_answer_column(tmp_path: Path) -> None:
         )
 
 
-def test_hugging_face_source_requires_revision(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="exact revision"):
-        prepare_aime(
-            data_source="owner/repository",
-            revision=None,
-            output_root=tmp_path,
-            output_format="jsonl",
-        )
+def test_a_hub_source_records_the_commit_it_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller should not have to paste a SHA to get a reproducible build.
+
+    The commit is resolved at build time and written to the manifest, so a
+    finished build still names exactly what it read.
+    """
+
+    import alphaapollo.data_preprocess.prepare_aime as module
+
+    resolved = "0" * 40
+    monkeypatch.setattr(module, "resolve_hub_revision", lambda _source: resolved)
+    monkeypatch.setattr(
+        io,
+        "load_source",
+        lambda data_source, *, revision, splits: {splits[0]: _aime_rows()},
+    )
+    monkeypatch.setattr(io, "source_fingerprint", lambda *_args, **_kwargs: resolved)
+
+    prepared = prepare_aime(
+        data_source="owner/repository",
+        revision=None,
+        output_root=tmp_path,
+        dataset_name="hub_test",
+        splits=("test",),
+        output_format="jsonl",
+    )
+
+    assert read_manifest(prepared.manifest_path).source_revision == resolved
+    assert read_prepared("hub_test", "v1", tmp_path)[0].source_revision == resolved
+
+
+def test_a_local_source_needs_no_revision(tmp_path: Path) -> None:
+    prepared = _prepare_aime_jsonl(tmp_path)
+
+    assert read_manifest(prepared.manifest_path).source_revision is None
+
+
+def test_the_dataset_identity_must_be_stated(tmp_path: Path) -> None:
+    """`prepare_aime` knows how to normalize an AIME row, not which year to build.
+
+    A default would silently pick one dataset for anyone who omitted the flag,
+    and the choice would live in Python rather than in the script that records
+    what a run expects.
+    """
+
+    source = _write_jsonl(tmp_path / "aime.jsonl", _aime_rows())
+
+    with pytest.raises(TypeError, match="data_source"):
+        prepare_aime(output_root=tmp_path, dataset_name="x")  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="dataset_name"):
+        prepare_aime(output_root=tmp_path, data_source=str(source))  # type: ignore[call-arg]
+
+
+def test_the_cli_refuses_to_guess_the_dataset() -> None:
+    from alphaapollo.data_preprocess.prepare_aime import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main([])
+
+    assert exit_info.value.code == 2
+
+
+def test_reader_api_accepts_plain_string_paths(tmp_path: Path) -> None:
+    """These are the package's public entry points; a str path is the obvious call."""
+
+    prepared = _prepare_aime_jsonl(tmp_path)
+
+    assert read_records(str(prepared.public_splits["test"]))
+    assert read_manifest(str(prepared.manifest_path)).build_id
+    assert read_prepared("aime_test", "v1", str(tmp_path / "prepared"))

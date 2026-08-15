@@ -19,7 +19,9 @@ runtimes:
           timeout: 3600
       sampling:
         temperature: 0.0
-        max_tokens: 131072
+        # Must leave room for the prompt: the server rejects any request where
+        # max_tokens alone reaches max_model_len. Sized for a 65536 context.
+        max_tokens: 60000
         provider_options:
           extra_body:
             chat_template_kwargs:
@@ -33,7 +35,7 @@ runtimes:
           timeout: 3600
       sampling:
         temperature: 0.0
-        max_tokens: 131072
+        max_tokens: 60000
         provider_options:
           extra_body:
             chat_template_kwargs:

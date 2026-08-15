@@ -29,6 +29,7 @@ __all__ = [
     "read_manifest",
     "read_prepared",
     "read_records",
+    "resolve_hub_revision",
     "source_fingerprint",
     "write_manifest",
     "write_records",
@@ -54,11 +55,11 @@ def dataset_dir(
     dataset_name: str,
     dataset_version: str,
     *,
-    root: Path | None = None,
+    root: Path | str | None = None,
 ) -> Path:
     """Return the stable logical directory for a prepared dataset version."""
 
-    base = (root or default_root()).expanduser().resolve()
+    base = Path(root).expanduser().resolve() if root else default_root()
     return (
         base
         / _safe_segment(dataset_name, "dataset_name")
@@ -86,10 +87,10 @@ def _require_pyarrow() -> tuple[Any, Any]:
     return pa, pq
 
 
-def read_records(path: Path) -> list[dict[str, Any]]:
+def read_records(path: Path | str) -> list[dict[str, Any]]:
     """Read a Parquet, JSONL, or JSON record file based on its suffix."""
 
-    path = path.expanduser().resolve()
+    path = Path(path).expanduser().resolve()
     format_ = _format_from_path(path)
     if format_ is OutputFormat.PARQUET:
         _, pq = _require_pyarrow()
@@ -194,6 +195,28 @@ def load_source(
     return {split: [dict(row) for row in dataset[split]] for split in splits}
 
 
+def resolve_hub_revision(data_source: str) -> str:
+    """Return the commit a Hub dataset currently resolves to.
+
+    Callers should not have to paste a SHA to get a reproducible build. Resolving
+    it here and recording it in the manifest keeps the guarantee -- a finished
+    build always names the exact commit it read -- without making the caller look
+    it up. Two builds a week apart will differ, and the fingerprint will say so.
+    """
+
+    try:
+        from huggingface_hub import HfApi
+    except ImportError as exc:
+        raise RuntimeError(
+            "resolving a Hub revision requires huggingface_hub; install AlphaApollo with "
+            "`pip install -e '.[data]'`"
+        ) from exc
+    revision = HfApi().dataset_info(data_source).sha
+    if not revision:
+        raise ValueError(f"Hugging Face dataset {data_source!r} reported no commit sha")
+    return str(revision)
+
+
 def source_fingerprint(
     data_source: str,
     *,
@@ -247,8 +270,8 @@ def write_manifest(manifest: DatasetManifest, path: Path) -> Path:
     return path
 
 
-def read_manifest(path: Path) -> DatasetManifest:
-    return DatasetManifest.model_validate_json(path.read_text(encoding="utf-8"))
+def read_manifest(path: Path | str) -> DatasetManifest:
+    return DatasetManifest.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 
 def commit_directory(staged: Path, destination: Path, *, replace: bool) -> None:
@@ -272,10 +295,10 @@ def commit_directory(staged: Path, destination: Path, *, replace: bool) -> None:
             shutil.rmtree(backup)
 
 
-def open_dataset(path: Path) -> PreparedDataset:
+def open_dataset(path: Path | str) -> PreparedDataset:
     """Open and integrity-check one concrete prepared dataset directory."""
 
-    path = path.expanduser().resolve()
+    path = Path(path).expanduser().resolve()
     manifest_path = path / "manifest.json"
     manifest = read_manifest(manifest_path)
     public: dict[str, Path] = {}
@@ -310,7 +333,7 @@ def open_dataset(path: Path) -> PreparedDataset:
 def read_prepared(
     dataset_name: str,
     dataset_version: str = "v1",
-    root: Path | None = None,
+    root: Path | str | None = None,
     *,
     split: str | None = None,
 ) -> list[PreparedExample]:

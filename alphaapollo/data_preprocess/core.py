@@ -61,8 +61,6 @@ PRIVATE_FIELDS = frozenset(
         "env_payload",
         "extra",
         "grader_id",
-        "answer_space",
-        "grader_params",
         "source_uri",
         "source_revision",
         "dataset_license",
@@ -80,9 +78,9 @@ _PRIVATE_KEY_NAMES = frozenset(
 # struct type from content would let the physical schema drift with the data (a
 # key present in one build but not the next, or an int where a string was). A
 # string column is stable across builds and identical in all three formats.
-_JSON_FIELDS = ("env_payload", "extra", "answer_space", "grader_params")
+_JSON_FIELDS = ("env_payload", "extra")
 # Bump when the persisted row shape changes so stale builds are never reused.
-ROW_SCHEMA_VERSION = 1
+ROW_SCHEMA_VERSION = 2
 
 
 class OutputFormat(str, Enum):
@@ -170,8 +168,6 @@ class PreparedExample(BaseModel):
     extra: dict[str, Any] = Field(default_factory=dict)
 
     grader_id: str
-    answer_space: dict[str, Any] = Field(default_factory=dict)
-    grader_params: dict[str, Any] = Field(default_factory=dict)
 
     source_uri: str
     source_revision: str
@@ -204,8 +200,6 @@ class PreparedExample(BaseModel):
             raise ValueError("task_uid does not match source_id/source_record_id")
         canonical_json(self.env_payload)
         canonical_json(self.extra)
-        canonical_json(self.answer_space)
-        canonical_json(self.grader_params)
         return self
 
 
@@ -310,8 +304,6 @@ def private_row(example: PreparedExample) -> dict[str, Any]:
         "env_payload": canonical_json(dict(example.env_payload)),
         "extra": canonical_json(dict(example.extra)),
         "grader_id": example.grader_id,
-        "answer_space": canonical_json(dict(example.answer_space)),
-        "grader_params": canonical_json(dict(example.grader_params)),
         "source_uri": example.source_uri,
         "source_revision": example.source_revision,
         "dataset_license": example.dataset_license,

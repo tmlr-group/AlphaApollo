@@ -16,7 +16,11 @@ case "${ALPHAAPOLLO_BASE_URL:-http://127.0.0.1:8001/v1}" in
     ;;
 esac
 
+# The dataset identity lives here, not in the preparer: this script is what
+# records which AIME build the configs below expect.
 python -m alphaapollo.data_preprocess.prepare_aime \
+  --data-source MathArena/aime_2026 \
+  --dataset-name aime2026_30 \
   --output-root data
 
 python -m alphaapollo.workflows.main \

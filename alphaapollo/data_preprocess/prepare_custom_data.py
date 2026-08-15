@@ -18,7 +18,7 @@ from alphaapollo.data_preprocess.core import (
     raw_digest,
     task_uid,
 )
-from alphaapollo.data_preprocess.io import default_root
+from alphaapollo.data_preprocess.io import default_root, resolve_hub_revision
 
 __all__ = ["prepare"]
 
@@ -53,6 +53,11 @@ def prepare(
     overlap = required_keys.intersection(metadata_keys)
     if overlap:
         raise ValueError(f"metadata_keys repeats protected columns: {sorted(overlap)}")
+    local_source = Path(data_source).expanduser().exists()
+    if revision is None and not local_source:
+        # Resolve now so the manifest names the exact commit that was read, even
+        # though the caller did not have to look it up.
+        revision = resolve_hub_revision(data_source)
     request = BuildRequest(
         dataset_name=dataset_name,
         dataset_version=dataset_version,
@@ -63,7 +68,6 @@ def prepare(
         output_format=OutputFormat(output_format),
         if_exists=ExistingPolicy(if_exists),
     )
-    local_source = Path(data_source).expanduser().exists()
     source_uri = (
         Path(data_source).expanduser().resolve().as_uri()
         if local_source
