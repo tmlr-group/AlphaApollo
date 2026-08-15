@@ -1333,7 +1333,10 @@ def test_environment_input_is_explicit_and_not_echoed_into_result_metadata() -> 
 
     assert captured_contexts[0].seed == 17
     assert captured_contexts[0].task_payload == {"ground_truth": "hidden"}
-    assert result.metadata == {"data_source": "search", "environment_init": {"task_id": "a"}}
+    assert result.metadata == {
+        "data_source": "search",
+        "environment_init": {"task_id": "a"},
+    }
 
 
 def test_task_tool_grants_filter_runtime_schemas_and_empty_grants_none() -> None:

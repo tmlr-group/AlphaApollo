@@ -120,8 +120,7 @@ class ReasoningRolloutConsumer:
                 sample_id=index % max(group_size, 1),
                 sampling_seed=_sampling_seed(self.config, index),
                 environment_slot=index,
-                environment_seed=environment_seed_base
-                + index // max(group_size, 1),
+                environment_seed=environment_seed_base + index // max(group_size, 1),
                 environment_payload=payloads[index],
                 metadata={"data_source": data_sources[index]},
             )
