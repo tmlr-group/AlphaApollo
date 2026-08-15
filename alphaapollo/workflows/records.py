@@ -250,18 +250,46 @@ def _child_trajectory_refs(steps: tuple[StepResult, ...]) -> tuple[str, ...]:
 
 @dataclass(frozen=True, slots=True)
 class ScoredTask:
-    """Private gold and grader metadata bound after model execution is planned."""
+    """Private gold and grader metadata bound after model execution is planned.
+
+    ``metadata`` is the dataset-shaped descriptive tail (AIME's ``year``, and
+    whatever an equivalent key is for another benchmark). It is deliberately a
+    mapping rather than named fields so that adding a benchmark does not add a
+    column here that every other benchmark leaves empty. Whoever populates it
+    owns the boundary decision, because :meth:`public_view` hands it to the model.
+    """
 
     id: str
     problem: str
     gold_answer: str  # gold; kept out of the loop, used only for scoring
-    year: str = ""
-    url: str = ""
+    metadata: Mapping[str, str] = field(default_factory=dict)
     grader_id: str = "integer_answer"
 
     def __post_init__(self) -> None:
         if not self.id.strip() or not self.problem.strip() or not self.grader_id.strip():
             raise ValueError("scored task id, problem, and grader_id must be non-empty")
+        if not isinstance(self.metadata, Mapping):
+            raise TypeError("scored task metadata must be a mapping")
+        if any(not isinstance(value, str) for value in self.metadata.values()):
+            raise TypeError("scored task metadata values must be strings")
+        object.__setattr__(
+            self,
+            "metadata",
+            _freeze_json_mapping(self.metadata, "scored task.metadata"),
+        )
+
+    def public_view(self) -> dict[str, str]:
+        """Return exactly the fields allowed to cross into a ``WorkflowInput``.
+
+        This is the public projection of a record that also holds the gold
+        answer. Everything returned here reaches the process that runs the
+        model, so adding a key is adding it to the prompt side of the
+        public/private boundary -- and reading ``gold_answer`` from here would
+        put the answer in the prompt. Widen it only with that in mind, and only
+        for a value whose producer has already restricted it to public content.
+        """
+
+        return {"problem_id": self.id, **self.metadata}
 
 
 RESULT_SCHEMA_VERSION = 1
