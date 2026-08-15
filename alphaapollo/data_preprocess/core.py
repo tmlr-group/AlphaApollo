@@ -163,7 +163,23 @@ class PreparedExample(BaseModel):
 
     answer: str
     answer_type: str = "string"
+    # RESERVED, not forgotten. No preparer writes `reference_solution` or
+    # `env_payload` today and no reader consumes them, but both are part of the
+    # persisted private row on purpose -- they were kept when `answer_space` and
+    # `grader_params` were dropped because each has a named consumer. Do not
+    # delete them as dead fields; see README.md, "Reserved private fields".
+    #
+    # `reference_solution`: the worked gold derivation, distinct from the final
+    # `answer`. A preparer for a dataset that ships solutions would fill it; the
+    # SFT export is what read it, filtering out tasks whose reference solution was
+    # empty. That export no longer exists, so nothing reads it today.
     reference_solution: str = ""
+    # `env_payload`: the channel that hands gold to an Environment for in-loop RL
+    # reward. `DefaultEnvironment._gold_from_payload` (see
+    # alphaapollo/common/environment/default/environment.py) reads
+    # `context.task_payload["answer"]`, and this field is where a prepared build
+    # would supply it. The link is not wired: nothing builds `task_payload` from a
+    # prepared dataset, so populating this alone changes no behavior yet.
     env_payload: dict[str, Any] = Field(default_factory=dict)
     extra: dict[str, Any] = Field(default_factory=dict)
 

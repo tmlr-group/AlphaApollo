@@ -51,18 +51,193 @@ Existing outputs are reused only when the manifest's build fingerprint matches.
 Use `--if-exists refresh` to rebuild or `--if-exists error` to fail whenever the
 target directory exists.
 
+## Which preparer do I want?
+
+Both preparers run the same build pipeline in `core.py` and produce the same
+directory layout, manifest, and public/private split. They differ in one thing
+only: how a raw row becomes a `PreparedExample`.
+
+- `prepare_aime.py` has AIME's row conventions compiled into it. It discovers
+  the statement column among `problem`/`question`/`statement`, the answer among
+  `answer`/`solution`, and the id among `id`/`problem_idx`/`problem_id`/
+  `source_record_id`; it enforces that the answer is an integer in `[0, 999]`
+  and normalizes it to a digit string; it sets `answer_type="integer"` and
+  `grader_id="integer_answer"`; it derives `year`, forwards a per-row `url` as
+  `source_uri`, and sweeps every unmapped column into `extra`. You tell it which
+  dataset to build, not how to read a row.
+- `prepare_custom_data.py` knows nothing about your data. You state the column
+  mapping (`--question-key`, `--answer-key`, `--id-key`), which columns to keep
+  as metadata (`--metadata-keys`), and how answers should be graded
+  (`--grader-id`). Everything is a string answer with `answer_type="string"`,
+  and only the columns you name are carried over.
+
+Rule of thumb: reach for `prepare_aime` for an AIME-shaped, integer-answer math
+dataset from a known layout. Reach for `prepare_custom_data` for anything else,
+including AIME-like data whose answers are not integers in `[0, 999]` or whose
+columns you want to select explicitly.
+
 ## Prepare custom data
+
+Take an input file `questions.jsonl`:
+
+```json
+{"id": "geo-001", "question": "A circle has radius 5. What is its area?", "final_answer": "25\\pi", "topic": "geometry", "difficulty": "easy"}
+{"id": "alg-002", "question": "Solve for x: 3x + 7 = 22.", "final_answer": "5", "topic": "algebra", "difficulty": "easy"}
+{"id": "num-003", "question": "What is the remainder when 2^100 is divided by 7?", "final_answer": "2", "topic": "number_theory", "difficulty": "medium"}
+```
+
+Build it:
 
 ```bash
 python -m alphaapollo.data_preprocess.prepare_custom_data \
   --data-source ./questions.jsonl \
   --question-key question \
-  --answer-key answer \
-  --id-key id
+  --answer-key final_answer \
+  --id-key id \
+  --metadata-keys topic,difficulty \
+  --dataset-name geometry_drills \
+  --domain math \
+  --grader-id math_expression \
+  --splits eval \
+  --format jsonl \
+  --output-root ./data
 ```
+
+The command prints the build root and writes:
+
+```text
+data/geometry_drills/v1/
+├── public/
+│   └── eval.jsonl
+├── private/
+│   └── eval.jsonl
+└── manifest.json
+```
+
+`public/eval.jsonl`, first row — model-visible only, no answer, no metadata:
+
+```json
+{"constraints":[],"domain":"math","group_id":null,"prompt":"","source_id":"geometry_drills","source_order":0,"source_record_id":"geo-001","split":"eval","statement":"A circle has radius 5. What is its area?","task_uid":"8dffc2d5a89e49775c0d5ebf31a6b8d2"}
+```
+
+`private/eval.jsonl`, same row — answer, grader, metadata, and provenance:
+
+```json
+{"answer":"25\\pi","answer_type":"string","builder_version":"1","dataset_license":"unverified","env_payload":"{}","extra":"{\"difficulty\":\"easy\",\"topic\":\"geometry\"}","grader_id":"math_expression","original_content_license":"unverified","original_content_owner":"unverified","raw_digest":"1a28681cb051d8c6011523d8131a5648e0aeeb116ffc2d1afd7a9e2d32f3e0d9","reference_solution":"","source_revision":"local","source_uri":"file:///abs/path/to/questions.jsonl","task_uid":"8dffc2d5a89e49775c0d5ebf31a6b8d2"}
+```
+
+`env_payload` and `extra` are stored as canonical JSON strings so the physical
+column type never drifts between builds; `read_prepared()` decodes them back
+into mappings. `source_uri` is the resolved absolute path of the local file, so
+it differs per machine.
+
+Read it back in Python:
+
+```python
+from alphaapollo.data_preprocess import read_prepared
+
+examples = read_prepared("geometry_drills", "v1", "./data", split="eval")
+print(examples[0].statement, examples[0].answer, examples[0].extra)
+```
+
+### Arguments
+
+Required:
+
+| Flag | Meaning |
+| --- | --- |
+| `--data-source` | Hub repo id (`owner/name`), a local `.parquet`/`.jsonl`/`.json` file, or a directory holding one `<split>.<ext>` file per requested split. |
+| `--question-key` | Column holding the problem statement. Published as `statement`. |
+| `--answer-key` | Column holding the gold answer. Kept private. |
+
+Optional:
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--id-key` | row position | Column holding a stable per-row id, published as `source_record_id` and hashed into `task_uid`. Strongly recommended: without it, ids are row positions, so reordering the source changes every `task_uid`. |
+| `--metadata-keys` | none | Comma-separated columns copied verbatim into the private `extra` map. Values must be JSON-serializable. |
+| `--output-root` | `$ALPHAAPOLLO_DATA_DIR` or `~/.alphaapollo/data_preprocess` | Root the build is written under. |
+| `--dataset-name` | `custom_data` | Name the build is stored and referenced under; also the `source_id` hashed into `task_uid`. |
+| `--dataset-version` | `v1` | Version directory under the name. |
+| `--revision` | resolved | Pin a Hub commit. Ignored for local sources, which are fingerprinted by content. |
+| `--splits` | `train` | Comma-separated split names to build. |
+| `--format` | `parquet` | `parquet`, `jsonl`, or `json`. |
+| `--if-exists` | `reuse` | `reuse`, `refresh`, or `error`. |
+| `--domain` | `custom` | Public `domain` tag on every row, e.g. `math` or `code`. |
+| `--grader-id` | `exact_match` | Private `grader_id` recorded on every row, naming the grader an evaluation run should score these answers with. Currently registered: `exact_match`, `integer_answer`, `math_expression`. Nothing validates the id at build time, so a typo surfaces only when a run tries to grade. |
+| `--dataset-license` | `unverified` | License recorded in the private provenance columns. |
+
+### Refused combinations
+
+A metadata key may not repeat a question, answer, or id column. The build is
+refused before anything is read:
+
+```text
+ValueError: metadata_keys repeats protected columns: ['final_answer']
+```
+
+This exists because `extra` is a verbatim copy of the named columns. It is
+private, so a repeated answer column would not leak, but it would silently store
+the gold answer twice under two names and let a later `extra`-forwarding step
+resurface it. Name the column once, in the role it belongs to.
+
+The answer column may also not be reused as the question or the id column,
+because both of those are published in the public row:
+
+```text
+ValueError: answer_key 'final_answer' is also used as ['id_key']; those columns are published in the public row and must not carry the answer
+```
+
+Finally, `--id-key` is required as soon as `--splits` names more than one split,
+because the fallback id is the row's position *within its split* and would
+collide across splits:
+
+```text
+ValueError: id_key is required when preparing more than one split; without it record ids fall back to per-split row positions, which collide across splits
+```
+
+Duplicate ids in the source are caught later by the build itself, as
+`duplicate task_uid '<hash>'`.
+
+## Reserved private fields
+
+Two private columns are written on every row and read by nothing today. They
+are reserved, not forgotten; do not remove them while cleaning up dead fields.
+They survived the removal of `answer_space` and `grader_params` because each has
+a named consumer.
+
+| Field | For | Who would fill it | Who would read it | Today |
+| --- | --- | --- | --- | --- |
+| `env_payload` | Handing gold to an environment for in-loop RL reward | A preparer, or a training-side loader that maps a prepared row into `EnvironmentContext.task_payload` | `DefaultEnvironment`, via `_gold_from_payload` in `alphaapollo/common/environment/default/environment.py`, which reads `context.task_payload["answer"]` | Always `{}`. Nothing populates `task_payload` from a prepared build, which is exactly the missing link in the training path. |
+| `reference_solution` | The worked gold derivation, as distinct from the final `answer` | A preparer for a dataset that ships solutions alongside answers | The SFT export, which skipped tasks whose reference solution was empty | Always `""`. That export has been removed, so nothing reads it. |
+
+If you are building the training path, `env_payload` is where to plug in: fill
+it in a preparer's normalizer, then have the training-side loader copy it into
+`EnvironmentContext.task_payload`. Evaluation deliberately does not use this
+channel — it grades after the fact from the private `answer` column and never
+configures a grader on the environment.
+
+## Install
 
 Install preprocessing dependencies with:
 
 ```bash
 python -m pip install -e ".[data]"
 ```
+
+## When the Hub is unreachable
+
+A host that cannot reach `huggingface.co` fails with a bare
+`ConnectionError: ... Network is unreachable`, which does not say what to do.
+Point the client at a mirror instead:
+
+```bash
+export HF_ENDPOINT=https://hf-mirror.com
+```
+
+The mirror serves the same commits, so the resulting `build_id` is identical to
+one built against the Hub directly — the fingerprint covers the source, revision,
+splits, format, and builder version, not the route taken to fetch them.
+
+Behind a SOCKS proxy, `huggingface_hub` also needs `pip install "httpx[socks]"`;
+without it the failure names `socksio` rather than the proxy.

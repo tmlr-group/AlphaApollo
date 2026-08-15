@@ -3,6 +3,8 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
+import pytest
+
 from alphaapollo.reasoning.runtime import AgentTask
 from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows import run as workflow_run
@@ -20,20 +22,55 @@ def _example(name: str):
     return load_run_config(_ROOT / "examples" / "aime" / "configs" / name)
 
 
-def test_aime26_examples_use_128k_thinking_generation() -> None:
+def test_aime26_examples_fit_their_turn_budget_without_a_thinking_trace() -> None:
+    """`max_tokens` is bounded by the turn budget, not by the prompt.
+
+    Every turn's output is retained in the next turn's prompt, so one problem
+    costs `prompt + max_turns * max_tokens` and the server rejects the request
+    that would exceed `max_model_len`. At 65536 with `max_turns: 4` the ceiling
+    is about 15,800 whatever the prompt is, which is why 60000 could never have
+    worked. Thinking is off for the same budget: a trace is retained too.
+    """
+
+    for name in ("vanilla", "tool", "cli"):
+        raw = compose_config_mapping(
+            _ROOT / "examples" / "aime" / "configs" / f"aime26_{name}.yaml"
+        )
+        solver = raw["runtimes"]["solver"]["options"]
+        assert solver["sampling"]["max_tokens"] * solver["max_turns"] < 65536
+        for runtime in raw["runtimes"].values():
+            sampling = runtime["options"]["sampling"]
+            assert sampling["max_tokens"] == 12000
+            assert (
+                sampling["provider_options"]["extra_body"]["chat_template_kwargs"][
+                    "enable_thinking"
+                ]
+                is False
+            )
+
+
+def test_aime26_examples_name_a_model_instead_of_the_placeholder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The packaged default is `served-model`, which a real server 404s.
+
+    Every cell then fails and the report reads as a score of zero, so the
+    shipped examples must name a model themselves -- through the same env-var
+    indirection as base_url, so a different deployment overrides it without
+    editing the file.
+    """
+
     for name in ("vanilla", "tool", "cli"):
         raw = compose_config_mapping(
             _ROOT / "examples" / "aime" / "configs" / f"aime26_{name}.yaml"
         )
         for runtime in raw["runtimes"].values():
-            sampling = runtime["options"]["sampling"]
-            assert sampling["max_tokens"] == 60000
-            assert (
-                sampling["provider_options"]["extra_body"]["chat_template_kwargs"][
-                    "enable_thinking"
-                ]
-                is True
-            )
+            assert runtime["options"]["model"] == "qwen3.5-27b"
+
+    monkeypatch.setenv("ALPHAAPOLLO_MODEL", "other-model")
+    raw = compose_config_mapping(_ROOT / "examples" / "aime" / "configs" / "aime26_vanilla.yaml")
+    assert raw["runtimes"]["solver"]["options"]["model"] == "other-model"
+    assert raw["runtimes"]["verifier_runtime"]["options"]["model"] == "other-model"
 
 
 def test_aime26_variants_override_the_general_base_directly() -> None:

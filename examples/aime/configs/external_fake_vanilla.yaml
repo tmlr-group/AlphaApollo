@@ -1,11 +1,14 @@
-version: 1
+defaults:
+  - workflow
+  - override runtime@runtimes.solver: external
+  - override runtime@runtimes.verifier_runtime: external
+  - override environment: none
+  - _self_
 
 # The vanilla topology driven entirely by external agent runtimes. This recipe
 # uses the scripted `fake` agent, so it runs offline with no CLI, credentials,
-# or network. Swap `agent`/`session` for `external_claude_vanilla.yaml` to drive
+# or network. Swap `agent`/`session` for `external_claude_smoke.yaml` to drive
 # the real Claude Code CLI through the same composition root.
-workflow: ../../../alphaapollo/workflows/presets/vanilla_reasoning.yaml
-
 dataset:
   path: ../data/aime2024_smoke1/public.jsonl
   format: jsonl
@@ -16,7 +19,6 @@ dataset:
 
 runtimes:
   solver:
-    type: external
     options:
       agent: fake
       model: scripted-external
@@ -30,23 +32,11 @@ runtimes:
         tool_result: "204"
 
   verifier_runtime:
-    type: external
     options:
       agent: fake
       model: scripted-external
       session:
         answer: '{"verdict": "pass", "feedback": "Scripted external verifier accepted the candidate."}'
-
-verifiers:
-  verifier:
-    type: agent
-    options:
-      runtime: verifier_runtime
-
-# Every referenced runtime owns its own loop, so no Environment is composed.
-environment:
-  type: none
-  options: {}
 
 output:
   directory: ../../../runs/external_fake_vanilla

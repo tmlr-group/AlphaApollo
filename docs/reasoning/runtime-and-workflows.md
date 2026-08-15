@@ -168,9 +168,11 @@ declared-answer preset requires an explicit `Final answer: <answer>` marker.
 `AgentRuntime.run_batch()`, and normalizes configured structured output.
 Shared role and Environment prompt resources resolve through
 `alphaapollo.common.prompts`; Workflow roles select them with `prompt_ref`.
-Inline prompts remain a compatibility path and cannot be combined with a
-reference. `roles.model_default` deliberately resolves to an empty system
-instruction, which Runtime omits rather than sending as an empty system message.
+The reference owns both the system and user template: inline role prompts and
+step-level user-template overrides remain a compatibility path but cannot be
+combined with it. `roles.model_default` deliberately resolves to an empty system
+instruction, which Runtime omits rather than sending as an empty system message;
+it does not assert that the provider adds a semantic default instruction.
 `Lean4Verifier` implements the same `Verifier` result contract without using a
 model runtime. Role fields are validated against their consumer: agent steps
 cannot declare `output_format`, agent-backed verifier roles require a prompt,

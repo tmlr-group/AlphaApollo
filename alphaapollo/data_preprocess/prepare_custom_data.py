@@ -47,6 +47,25 @@ def prepare(
 ) -> PreparedDataset:
     """Prepare custom rows without allowing answer columns into public output."""
 
+    split_names = tuple(splits)
+    # ``statement`` and ``source_record_id`` are public projections, so pointing
+    # either of them at the answer column would publish the gold answer no matter
+    # how careful the rest of the mapping is.
+    public_aliases = sorted(
+        role
+        for role, name in (("question_key", question_key), ("id_key", id_key))
+        if name == answer_key
+    )
+    if public_aliases:
+        raise ValueError(
+            f"answer_key {answer_key!r} is also used as {public_aliases}; those columns are "
+            "published in the public row and must not carry the answer"
+        )
+    if id_key is None and len(split_names) > 1:
+        raise ValueError(
+            "id_key is required when preparing more than one split; without it record ids "
+            "fall back to per-split row positions, which collide across splits"
+        )
     required_keys = {question_key, answer_key}
     if id_key is not None:
         required_keys.add(id_key)
@@ -63,7 +82,7 @@ def prepare(
         dataset_version=dataset_version,
         data_source=data_source,
         revision=revision,
-        splits=tuple(splits),
+        splits=split_names,
         output_root=output_root or default_root(),
         output_format=OutputFormat(output_format),
         if_exists=ExistingPolicy(if_exists),
@@ -115,25 +134,84 @@ def prepare(
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-source", required=True)
-    parser.add_argument("--question-key", required=True)
-    parser.add_argument("--answer-key", required=True)
-    parser.add_argument("--id-key")
-    parser.add_argument("--metadata-keys", default="")
-    parser.add_argument("--output-root", type=Path, default=default_root())
-    parser.add_argument("--dataset-name", default="custom_data")
-    parser.add_argument("--dataset-version", default="v1")
-    parser.add_argument("--revision")
-    parser.add_argument("--splits", default="train")
     parser.add_argument(
-        "--format", choices=[item.value for item in OutputFormat], default="parquet"
+        "--data-source",
+        required=True,
+        help="Hub repo id (owner/name), a local .parquet/.jsonl/.json file, "
+        "or a directory holding one <split>.<ext> file per requested split.",
     )
     parser.add_argument(
-        "--if-exists", choices=[item.value for item in ExistingPolicy], default="reuse"
+        "--question-key",
+        required=True,
+        help="Column holding the problem statement; published as `statement`.",
     )
-    parser.add_argument("--domain", default="custom")
-    parser.add_argument("--grader-id", default="exact_match")
-    parser.add_argument("--dataset-license", default="unverified")
+    parser.add_argument(
+        "--answer-key",
+        required=True,
+        help="Column holding the gold answer; kept private. It must not also be "
+        "passed to --question-key, --id-key, or --metadata-keys.",
+    )
+    parser.add_argument(
+        "--id-key",
+        help="Column holding a stable per-row id; published as `source_record_id`. "
+        "Omitted, the row position within the split is used, which is only safe "
+        "for a single-split build. Required when --splits names more than one split.",
+    )
+    parser.add_argument(
+        "--metadata-keys",
+        default="",
+        help="Comma-separated columns copied verbatim into the private `extra` map "
+        "(values must be JSON-serializable). Reusing a question/answer/id column is refused.",
+    )
+    parser.add_argument(
+        "--output-root",
+        type=Path,
+        default=default_root(),
+        help="Root the build is written under; defaults to $ALPHAAPOLLO_DATA_DIR "
+        "or ~/.alphaapollo/data_preprocess.",
+    )
+    parser.add_argument(
+        "--dataset-name",
+        default="custom_data",
+        help="Name the prepared build is stored and referenced under.",
+    )
+    parser.add_argument("--dataset-version", default="v1", help="Version directory under the name.")
+    parser.add_argument(
+        "--revision",
+        help="Pin a Hub commit. Omitted, the current one is resolved and recorded. "
+        "Ignored for local sources, which are fingerprinted by content.",
+    )
+    parser.add_argument(
+        "--splits", default="train", help="Comma-separated split names to build, e.g. train,test."
+    )
+    parser.add_argument(
+        "--format",
+        choices=[item.value for item in OutputFormat],
+        default="parquet",
+        help="Output serialization format.",
+    )
+    parser.add_argument(
+        "--if-exists",
+        choices=[item.value for item in ExistingPolicy],
+        default="reuse",
+        help="What to do when the target build directory already exists.",
+    )
+    parser.add_argument(
+        "--domain",
+        default="custom",
+        help="Public `domain` tag on every row, e.g. math or code.",
+    )
+    parser.add_argument(
+        "--grader-id",
+        default="exact_match",
+        help="Private `grader_id` recorded for every row; names the grader an "
+        "evaluation run should score these answers with.",
+    )
+    parser.add_argument(
+        "--dataset-license",
+        default="unverified",
+        help="License recorded in the private provenance columns.",
+    )
     return parser
 
 

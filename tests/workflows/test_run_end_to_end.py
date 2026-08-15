@@ -12,18 +12,12 @@ from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.main import main
 
 
-def test_command_runs_workflow_and_writes_scored_report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    executor_called = False
-    original_run_batch = WorkflowExecutor.run_batch
+def _scored_run(tmp_path: Path) -> tuple[Path, Path]:
+    """Write a one-problem scored run whose fake backend answers correctly.
 
-    def recording_run_batch(self: WorkflowExecutor, inputs: object) -> object:
-        nonlocal executor_called
-        executor_called = True
-        return original_run_batch(self, inputs)  # type: ignore[arg-type]
+    Returns the config path and the output directory.
+    """
 
-    monkeypatch.setattr(WorkflowExecutor, "run_batch", recording_run_batch)
     output = tmp_path / "run"
     dataset_root = tmp_path / "prepared"
     source = tmp_path / "aime.jsonl"
@@ -86,6 +80,22 @@ def test_command_runs_workflow_and_writes_scored_report(
     }
     config_path = tmp_path / "run.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    return config_path, output
+
+
+def test_command_runs_workflow_and_writes_scored_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executor_called = False
+    original_run_batch = WorkflowExecutor.run_batch
+
+    def recording_run_batch(self: WorkflowExecutor, inputs: object) -> object:
+        nonlocal executor_called
+        executor_called = True
+        return original_run_batch(self, inputs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(WorkflowExecutor, "run_batch", recording_run_batch)
+    config_path, output = _scored_run(tmp_path)
 
     assert main(["--config", str(config_path)]) == 0
     assert executor_called is True
@@ -97,3 +107,34 @@ def test_command_runs_workflow_and_writes_scored_report(
     assert (output / "no_tool" / "p0000" / "sample-000" / "result.json").is_file()
     assert (output / "no_tool" / "p0000" / "sample-000" / "traj.jsonl").is_file()
     assert (output / "report.md").is_file()
+
+
+def test_command_exits_non_zero_when_every_cell_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run that never ran must not exit 0 beside a report of 0.000.
+
+    This is how an unreachable server or a model name the server 404s arrives:
+    every cell raises, every record is a typed error, and the rates that follow
+    measure nothing. The report is still written -- it holds the evidence.
+    """
+
+    def failing_run_batch(self: WorkflowExecutor, inputs: object) -> object:
+        raise RuntimeError("404 The model 'served-model' does not exist")
+
+    monkeypatch.setattr(WorkflowExecutor, "run_batch", failing_run_batch)
+    config_path, output = _scored_run(tmp_path)
+
+    assert main(["--config", str(config_path)]) == 1
+
+    report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+    no_tool = report["conditions"]["no_tool"]
+    assert no_tool["n_runs"] == 1
+    assert no_tool["n_error_runs"] == 1
+    assert no_tool["pass_at_1"] == 0.0
+    assert "NO RESULT" in (output / "report.md").read_text(encoding="utf-8")
+    assert "measure nothing" in capsys.readouterr().err
+    result = json.loads(
+        (output / "no_tool" / "p0000" / "sample-000" / "result.json").read_text(encoding="utf-8")
+    )
+    assert "does not exist" in result["error"]

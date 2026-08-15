@@ -4,7 +4,7 @@ defaults:
   - preset@workflow: vanilla_reasoning
   - dataset: default
   - runtime@runtimes.solver: alphaapollo
-  - runtime@runtimes.verifier_runtime: alphaapollo
+  - runtime@runtimes.verifier_runtime: alphaapollo_verifier
   - verifier@verifiers.verifier: agent
   - environment: default
   - _self_
@@ -23,12 +23,6 @@ execution:
 # Gold is optional and remains outside the model-facing WorkflowInput. Runnable
 # benchmark configs may select a private prepared-data build for post-run grading.
 scoring: null
-
-# Agent verification uses the same runtime component with a one-turn budget.
-runtimes:
-  verifier_runtime:
-    options:
-      max_turns: 1
 
 # Every runnable leaf must select its own output directory.
 output:
