@@ -24,6 +24,13 @@ Completed ``WorkflowResult`` children are projected into the historical
 token/tool metrics. Partial failure evidence is deliberately not claimed: a
 Workflow exception is marked ``unavailable`` and forced to rerun rather than
 recorded as a zero-cost ledger.
+
+``final_answer`` records only what the dataset's grader could extract. A run
+that stated no answer records ``None`` and grades to ``None`` (unscoreable), not
+``False``. The evidence for *why* extraction found nothing is the transcript,
+which lives beside ``result.json`` in ``canonical/workflow_results.jsonl`` and
+``canonical/trajectories.jsonl``; ``traj.jsonl`` is a token/tool ledger and has
+never carried the text.
 """
 
 from __future__ import annotations
@@ -316,7 +323,14 @@ def _metrics(
     selected_branch = outcome.selected_branch_index
     output_text = _output_text(outcome.output)
     extract = get_grader(grader_id).extract if grader_id is not None else extract_declared_answer
-    final_answer = extract(output_text) or (output_text.strip() or None)
+    # No fallback to the raw output: stating no answer is not the same claim as
+    # stating a wrong one. Handing the whole transcript to a grader made which
+    # claim got recorded depend on the dataset's ``grader_id`` -- a truncated
+    # chain of thought scored ``False`` under ``exact_match`` and
+    # ``math_expression`` but ``None`` under ``integer_answer``. ``None`` reaches
+    # every shipped grader's unscoreable branch instead. See the module docstring
+    # for where the transcript that explains the absence is kept.
+    final_answer = extract(output_text)
     selected_steps = [
         step
         for step in outcome.steps
@@ -359,6 +373,19 @@ def _ensemble_vote(
     selection_key: str,
     extract: Callable[[str | None], str | None],
 ) -> dict[str, Any]:
+    """Audit the election that ``selection.select_result`` already decided.
+
+    This must group branches exactly as :func:`selection._output_key` grouped
+    them, or the reported vote describes a different election than the one that
+    chose ``outcome.output``. That is why the ``exact_text`` branch below falls
+    back to the stripped output text where :func:`_metrics` no longer does: under
+    ``exact_text`` the raw text *is* the declared selection key, not a stand-in
+    for a missing answer. Dropping the fallback here would move every branch of
+    an ``exact_text`` ensemble into ``abstained``, which claims the branches
+    declined to vote when they in fact voted and elected a winner -- a new
+    dishonesty in place of the one :func:`_metrics` removes.
+    """
+
     final_by_branch: dict[int, AgentResult | VerificationResult] = {}
     for step in outcome.steps:
         if step.step_id == outcome.selected_step_id:
@@ -372,6 +399,9 @@ def _ensemble_vote(
         text = _output_text(output)
         stripped = text.strip()
         if selection_key == "exact_text":
+            # ``group_key`` is the selection key itself (see ``_output_key``);
+            # ``answer`` is only its label in the report, so it prefers the
+            # extracted answer and names the text when there is none.
             answer = extract(text) or (stripped or None)
             group_key = stripped or None
         elif selection_key == "declared_answer":
@@ -402,6 +432,10 @@ def _ensemble_vote(
     selected = (
         extract_declared_answer(selected_text)
         if selection_key == "declared_answer"
+        # Same reason as the group label above: the winner names the group that
+        # won, and under ``exact_text`` that group is identified by its text. A
+        # ``None`` winner beside non-empty groups would read in the report's
+        # ``n_no_winner`` count as "every branch abstained", which is false.
         else extract(selected_text) or (selected_text.strip() or None)
     )
     return {

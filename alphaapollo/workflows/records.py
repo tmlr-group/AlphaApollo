@@ -292,7 +292,13 @@ class ScoredTask:
         return {"problem_id": self.id, **self.metadata}
 
 
-RESULT_SCHEMA_VERSION = 1
+# v2: ``final_answer`` is the grader-extracted answer only. A v1 ledger could
+# hold the entire model output there whenever extraction found nothing, and its
+# ``correct`` was graded from that text -- ``False`` under ``exact_match`` and
+# ``math_expression``, ``None`` under ``integer_answer``. Resuming such a row
+# would keep publishing "answered wrongly" for a run that answered nothing, so
+# the bump forces those cells to re-run rather than be read under the new rule.
+RESULT_SCHEMA_VERSION = 2
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
@@ -321,6 +327,10 @@ class RunRecord:
     problem_index: int
     condition: str
     seed: int
+    # Only what the dataset's grader could extract; ``None`` means the run stated
+    # no answer, never "the answer was empty prose". ``correct`` is then ``None``
+    # (unscoreable) under every shipped grader, and the transcript that explains
+    # the absence stays in this cell's sibling ``canonical/`` files.
     final_answer: str | None
     correct: bool | None
     verdict: str

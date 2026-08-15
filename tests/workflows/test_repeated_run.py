@@ -24,6 +24,7 @@ from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import (
     ConfigError,
+    RunConfig,
     compose_config_mapping,
     execution_label,
     parse_run_config,
@@ -36,7 +37,7 @@ from alphaapollo.workflows.records import (
     WorkflowInput,
     WorkflowResult,
 )
-from alphaapollo.workflows.report import _max_rounds, build_report
+from alphaapollo.workflows.report import _max_rounds, build_report, format_report_markdown
 from alphaapollo.workflows.run import run, run_batch
 from alphaapollo.workflows.selection import select_result
 
@@ -183,7 +184,7 @@ def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
     assert record.completion_tokens > 0
     result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
-    assert result["result_schema_version"] == 1
+    assert result["result_schema_version"] == 2
     assert result["trajectory_schema_version"] == TRAJECTORY_SCHEMA_VERSION
     assert result["metrics_reducer_version"] == METRICS_REDUCER_VERSION
     assert result["metrics_evidence_status"] == "complete"
@@ -374,6 +375,183 @@ def test_batch_propagates_only_verdict_bound_to_final_agent_output(tmp_path: Pat
     assert changed_candidate.verdict == "inconclusive"
     assert bound.final_answer == "42"
     assert bound.verdict == "pass"
+
+
+# A chain of thought cut off by ``max_tokens``: no ``\boxed{}``, no "the answer
+# is", no trailing standalone integer. Captured shape of the live 8000-token run
+# that motivated the contract below; shortened here, since only the absence of an
+# answer matters, not the length.
+_NO_ANSWER_OUTPUT = (
+    "Let me work through this carefully. If n is even the parity argument gives a "
+    "contradiction, so n must be odd. Write n = 2k + 1 and substitute back into the "
+    "original relation; that yields a quadratic in k whose discriminant I still have "
+    "to evaluate, and before that I should redo the case analysis, because the second "
+    "branch may have been dropped prematurely. Let me redo the substitution"
+)
+
+
+def _no_answer_config(tmp_path: Path) -> RunConfig:
+    raw = _mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"]["backend"]["options"]["text"] = _NO_ANSWER_OUTPUT
+    return parse_run_config(raw)
+
+
+@pytest.mark.parametrize(
+    ("grader_id", "gold"),
+    [
+        ("integer_answer", "204"),
+        ("math_expression", r"\frac{3}{4}"),
+        ("exact_match", "204"),
+    ],
+)
+def test_output_with_no_extractable_answer_is_unscoreable_under_every_grader(
+    tmp_path: Path,
+    grader_id: str,
+    gold: str,
+) -> None:
+    """ "No answer" must not be recorded as "wrong answer" under any grader.
+
+    ``final_answer`` used to fall back to the entire model output when extraction
+    found nothing, and the graders then split on it: ``exact_match`` and
+    ``math_expression`` returned ``False`` for a whole transcript while
+    ``integer_answer`` returned ``None``. One failure was therefore classified two
+    ways according to the dataset's ``grader_id``, which does not carry that
+    distinction. ``None`` reaches every shipped grader's unscoreable branch.
+    """
+
+    config = _no_answer_config(tmp_path)
+    task = ScoredTask(id="p", problem="Find n.", gold_answer=gold, grader_id=grader_id)
+
+    record = run_batch(config, workdir=tmp_path / "run", problems=[task])[0]
+    result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+
+    assert record.final_answer is None
+    assert record.correct is None
+    assert result["final_answer"] is None
+    assert result["correct"] is None
+    # The transcript is the evidence for why extraction found nothing, so removing
+    # it from the graded field must not remove it from the run. ``traj.jsonl`` is a
+    # token/tool ledger and has never carried the text; the canonical projection
+    # written beside ``result.json`` does, and stays the one place it lives.
+    assert _NO_ANSWER_OUTPUT not in Path(record.trajectory_location).read_text(encoding="utf-8")
+    canonical = result_path.parent / "canonical/workflow_results.jsonl"
+    assert _NO_ANSWER_OUTPUT in canonical.read_text(encoding="utf-8")
+
+
+def test_report_counts_an_unextractable_answer_as_unscoreable_not_incorrect(
+    tmp_path: Path,
+) -> None:
+    # ``exact_match`` is one of the two graders that used to score the transcript
+    # ``False``, so this cell landed in neither the unscoreable column nor the
+    # typed-failure column -- it silently depressed pass@1 as a wrong answer.
+    config = _no_answer_config(tmp_path)
+    task = ScoredTask(id="p", problem="Find n.", gold_answer="204", grader_id="exact_match")
+
+    records = run_batch(config, workdir=tmp_path / "run", problems=[task])
+    report = build_report(records, model="offline", config_digest="d", seed_base=0, k=1)
+    summary = report["conditions"]["no_tool"]
+
+    assert summary["n_runs"] == 1
+    assert summary["n_correct"] == 0
+    assert summary["n_unscoreable"] == 1
+    # Not a typed failure either: the cell ran to completion and produced output.
+    assert summary["n_error_runs"] == 0
+    # First ``| no_tool`` row is the per-condition table:
+    # condition | pass@1 | pass@k | problems | correct | unscoreable | ...
+    row = next(
+        line
+        for line in format_report_markdown(report).splitlines()
+        if line.startswith("| no_tool ")
+    ).split("|")
+    assert row[5].strip() == "0"
+    assert row[6].strip() == "1"
+
+
+def test_an_output_that_states_an_answer_is_scored_from_that_answer(tmp_path: Path) -> None:
+    raw = _mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"]["backend"]["options"]["text"] = (
+        f"{_NO_ANSWER_OUTPUT}\nOn reflection, the final answer is 204."
+    )
+    task = ScoredTask(id="p", problem="Find n.", gold_answer="204")
+
+    record = run_batch(parse_run_config(raw), workdir=tmp_path / "run", problems=[task])[0]
+
+    assert record.final_answer == "204"
+    assert record.correct is True
+
+
+def test_a_pre_bump_result_ledger_is_rerun_rather_than_resumed(tmp_path: Path) -> None:
+    """A v1 ledger states a claim v2 forbids, so it must never be read back.
+
+    A v1 ``result.json`` could hold the whole model output in ``final_answer``
+    with a ``correct`` graded from it. Resuming one would keep publishing
+    "answered wrongly" for a run that answered nothing.
+    """
+
+    config = _no_answer_config(tmp_path)
+    task = ScoredTask(id="p", problem="Find n.", gold_answer="204", grader_id="exact_match")
+    run_batch(config, workdir=tmp_path / "run", problems=[task])
+    result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
+    stale = json.loads(result_path.read_text(encoding="utf-8"))
+    stale.update(result_schema_version=1, final_answer=_NO_ANSWER_OUTPUT, correct=False)
+    result_path.write_text(json.dumps(stale), encoding="utf-8")
+
+    resumed = run_batch(config, workdir=tmp_path / "run", problems=[task])[0]
+
+    assert resumed.resumed is False
+    assert resumed.correct is None
+    assert json.loads(result_path.read_text(encoding="utf-8"))["correct"] is None
+
+
+def test_exact_text_vote_keeps_grouping_branches_with_no_extractable_answer() -> None:
+    """The vote audit mirrors ``selection._output_key``, not scoring's rule.
+
+    Under ``exact_text`` the stripped output text *is* the declared selection key,
+    so branches with no extractable answer still vote and still elect a winner.
+    Dropping the fallback here as ``_metrics`` does would file those branches under
+    ``abstained`` and make the report's ``n_no_winner`` claim every branch declined
+    -- describing a different election from the one that chose ``outcome.output``.
+    """
+
+    outputs = (
+        AgentResult(task_id="branch-0", final_text=_NO_ANSWER_OUTPUT),
+        AgentResult(task_id="branch-1", final_text=_NO_ANSWER_OUTPUT),
+        AgentResult(task_id="branch-2", final_text="  "),
+    )
+    selected = select_result(outputs, strategy="majority_vote", selection_key="exact_text")
+    outcome = WorkflowResult(
+        input_id="vote",
+        workflow_name="ensemble",
+        steps=tuple(
+            StepResult(
+                input_id="vote",
+                step_id="solve",
+                role="solver",
+                iteration=1,
+                branch_index=index,
+                output=output,
+            )
+            for index, output in enumerate(outputs)
+        ),
+        output=selected,
+        selected_step_id="solve",
+        selected_branch_index=outputs.index(selected),
+        status="completed",
+    )
+
+    vote = cell_module._ensemble_vote(
+        outcome,
+        selection_key="exact_text",
+        extract=get_grader("integer_answer").extract,
+    )
+
+    assert selected is outputs[0]
+    assert vote["winner"] == _NO_ANSWER_OUTPUT
+    assert vote["groups"] == [
+        {"answer": _NO_ANSWER_OUTPUT, "count": 2, "branches": [0, 1]},
+    ]
+    assert vote["abstained"] == [2]
 
 
 def test_eval_declared_answer_vote_groups_equivalent_answers_and_abstains_empty() -> None:
