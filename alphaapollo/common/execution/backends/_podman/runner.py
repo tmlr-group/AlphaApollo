@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import signal
 import subprocess
 import tempfile
 import threading
@@ -19,6 +21,7 @@ from pathlib import Path
 
 from alphaapollo.common.execution.backends.base import CancellationToken, OutputChunk, OutputSink
 from alphaapollo.common.execution.output import OutputAccumulator, TruncationResult
+from alphaapollo.common.execution.process_group import signal_process_group
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +30,9 @@ WORKSPACE = "/workspace"
 MAX_OUTPUT_BYTES = 1024 * 1024
 _TRUNCATION_NOTICE = "\n[output truncated after 1048576 bytes]"
 _OUTPUT_DRAIN_TIMEOUT = 10.0
+#: Wall-clock budget for one bounded ``podman exec`` read of a container-side
+#: output file. Short because the drain loop issues many of them in sequence.
+_REMOTE_READ_TIMEOUT = 2.0
 
 
 class PodmanCliError(Exception):
@@ -76,26 +82,37 @@ def default_runner(argv: Sequence[str], *, timeout_seconds: float | None = None)
         raise PodmanCliError("timeout_seconds must be positive when provided")
     try:
         with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
-            try:
-                completed = subprocess.run(  # noqa: S603 — fixed argv, no shell, injection-safe
-                    list(argv),
-                    stdout=stdout_file,
-                    stderr=stderr_file,
-                    timeout=timeout_seconds,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                return PodmanResult(
-                    stdout=_read_capped(stdout_file),
-                    stderr=_read_capped(stderr_file)
-                    + f"\ncommand timed out after {timeout_seconds}s",
-                    exit_code=124,
-                    timed_out=True,
-                )
+            # ``subprocess.run(timeout=)`` signals the direct child only, so a
+            # timed-out ``podman run``/``create`` would leave any host-side helper
+            # it forked running and still appending to the spool files read below.
+            # Lead a new session and stop the group as a unit instead.
+            with subprocess.Popen(  # noqa: S603 — fixed argv, no shell, injection-safe
+                list(argv),
+                stdout=stdout_file,
+                stderr=stderr_file,
+                start_new_session=True,
+            ) as process:
+                try:
+                    exit_code = process.wait(timeout=timeout_seconds)
+                except subprocess.TimeoutExpired:
+                    signal_process_group(process, signal.SIGKILL)
+                    process.wait()
+                    return PodmanResult(
+                        stdout=_read_capped(stdout_file),
+                        stderr=_read_capped(stderr_file)
+                        + f"\ncommand timed out after {timeout_seconds}s",
+                        exit_code=124,
+                        timed_out=True,
+                    )
+                finally:
+                    # Any other exit with the client alive — a KeyboardInterrupt in
+                    # ``wait``, say — must not orphan the session we created.
+                    if process.poll() is None:
+                        signal_process_group(process, signal.SIGKILL)
             return PodmanResult(
                 stdout=_read_capped(stdout_file),
                 stderr=_read_capped(stderr_file),
-                exit_code=completed.returncode,
+                exit_code=exit_code,
             )
     except FileNotFoundError as exc:
         raise PodmanCliError(
@@ -180,9 +197,14 @@ def streaming_runner(
                         _safe_emit(on_output, stream_name, text)
                     # Once the process has stopped, keep looping until both files
                     # are drained. A no-progress pass then proves their EOF stable.
-                    # A background child that keeps writing never reaches EOF, so
-                    # also cap the post-exit drain by a wall-clock budget — without
-                    # it, ``output_reader.join()`` hangs the surrounding execution.
+                    # A timeout or cancellation kills the whole process group, so an
+                    # ordinary background child stops writing and that EOF arrives.
+                    # Two writers still outlive the command: one left behind by a
+                    # command that exited *normally* (the success path deliberately
+                    # kills nothing), and one that called ``setsid()`` itself and so
+                    # left the group before it was signalled. Cap the post-exit drain
+                    # by a wall-clock budget for those two, or ``output_reader.join()``
+                    # hangs the surrounding execution.
                     if output_done.is_set():
                         if not made_progress:
                             break
@@ -200,6 +222,10 @@ def streaming_runner(
             list(argv),
             stdout=stdout_source,
             stderr=stderr_source,
+            # Lead a new session so a timeout or cancellation below signals the
+            # whole subtree. Signalling the direct child alone leaves whatever it
+            # spawned running and still appending to the files being drained.
+            start_new_session=True,
         )
         # Popen duplicated these descriptors for the child. Closing the parent's
         # writers lets the follower read independently and ensures clean teardown.
@@ -218,7 +244,7 @@ def streaming_runner(
                 if not cancelled and not timed_out:
                     cancelled = True
                     stop_requested_at = time.monotonic()
-                    process.terminate()
+                    signal_process_group(process, signal.SIGTERM)
             elif (
                 timeout_seconds is not None
                 and time.monotonic() - started_at >= timeout_seconds
@@ -227,13 +253,13 @@ def streaming_runner(
             ):
                 timed_out = True
                 stop_requested_at = time.monotonic()
-                process.terminate()
+                signal_process_group(process, signal.SIGTERM)
             if (
                 stop_requested_at is not None
                 and time.monotonic() - stop_requested_at >= 0.5
                 and process.returncode is None
             ):
-                process.kill()
+                signal_process_group(process, signal.SIGKILL)
             if cancellation is not None and not cancelled:
                 cancellation.wait(0.02)
             else:
@@ -242,8 +268,10 @@ def streaming_runner(
         try:
             exit_code = process.wait(timeout=0.5 if (timed_out or cancelled) else None)
         except subprocess.TimeoutExpired:
-            process.kill()
+            signal_process_group(process, signal.SIGKILL)
             exit_code = process.wait()
+        # The group is signalled above, before the drain below. The reverse order
+        # would wait on writers nothing has stopped yet.
         output_done.set()
         output_reader.join()
         if reader_errors:
@@ -291,7 +319,7 @@ def streaming_runner(
         raise
     finally:
         if process is not None and process.poll() is None:
-            process.kill()
+            signal_process_group(process, signal.SIGKILL)
             process.wait()
         stdout_source.close()
         stderr_source.close()
@@ -357,16 +385,37 @@ def _streaming_podman_exec(
             remote_path,
             str(start_byte),
         ]
-        try:
-            completed = subprocess.run(  # noqa: S603 - fixed argv, never shell
-                read_argv,
-                capture_output=True,
-                timeout=2,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            return False
-        data = completed.stdout
+        # Same process-group contract as every other spawn here: a read that has
+        # to be stopped must stop the whole client, not just its leader.
+        with subprocess.Popen(  # noqa: S603 - fixed argv, never shell
+            read_argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        ) as reader:
+            try:
+                data, _stderr = reader.communicate(timeout=_REMOTE_READ_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                signal_process_group(reader, signal.SIGKILL)
+                # Kill before draining: a surviving helper holds these pipes.
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    reader.communicate(timeout=_REMOTE_READ_TIMEOUT)
+                # KNOWN GAP: ``poll_once`` cannot tell this from "no data yet", so a
+                # persistently timing-out read ends the drain loop as if the stream
+                # were complete and the captured output is silently short. Logged so
+                # a truncated capture is at least traceable; giving the caller a
+                # distinguishable signal would change the drain and truncation
+                # contract, so it is deliberately left for its own change.
+                logger.warning(
+                    "sandbox output read timed out after %ss for %s; "
+                    "captured output may be incomplete",
+                    _REMOTE_READ_TIMEOUT,
+                    stream_name,
+                )
+                return False
+            finally:
+                if reader.poll() is None:
+                    signal_process_group(reader, signal.SIGKILL)
         if not data:
             return False
         offsets[stream_name] += len(data)
@@ -385,6 +434,14 @@ def _streaming_podman_exec(
             argv,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            # Lead a new session so stopping this exec also stops the host-side
+            # helpers the podman client forked, rather than leaving them behind.
+            # The container's own supervisor is not reachable here and must not
+            # be: it was started by a separate invocation and already detached
+            # into its own session, and the sandbox process runs inside the
+            # container. Only ``kill_container`` stops those, which is what the
+            # backend does on timeout or cancellation.
+            start_new_session=True,
         )
         stop_requested_at: float | None = None
         while process.poll() is None:
@@ -392,12 +449,12 @@ def _streaming_podman_exec(
             if cancellation is not None and cancellation.cancelled:
                 cancelled = True
                 stop_requested_at = time.monotonic()
-                process.terminate()
+                signal_process_group(process, signal.SIGTERM)
                 break
             if timeout_seconds is not None and time.monotonic() - started_at >= timeout_seconds:
                 timed_out = True
                 stop_requested_at = time.monotonic()
-                process.terminate()
+                signal_process_group(process, signal.SIGTERM)
                 break
             if cancellation is not None:
                 cancellation.wait(0.02)
@@ -407,15 +464,17 @@ def _streaming_podman_exec(
         try:
             exit_code = process.wait(timeout=0.5 if stop_requested_at is not None else None)
         except subprocess.TimeoutExpired:
-            process.kill()
+            signal_process_group(process, signal.SIGKILL)
             exit_code = process.wait()
 
         # A normally completed command has closed both files, so drain every
         # remaining bounded chunk. On cancellation/timeout the backend immediately
         # kills the container; do not wait on a still-running sandbox process here.
-        # The drain is still bounded: a command that spawned a background writer
-        # keeps the remote files growing forever, so cap the drain by a wall-clock
-        # budget and stop early on cancellation, or the episode hangs here.
+        # The drain is still bounded, and the process-group kill above does not
+        # shorten it: a background writer here runs *inside* the container, where
+        # no host-side signal reaches it — only ``kill_container`` does — so it
+        # keeps the remote files growing. Cap the drain by a wall-clock budget and
+        # stop early on cancellation, or the episode hangs here.
         if not timed_out and not cancelled:
             drain_deadline = time.monotonic() + _OUTPUT_DRAIN_TIMEOUT
             while (
@@ -457,7 +516,7 @@ def _streaming_podman_exec(
         raise
     finally:
         if process is not None and process.poll() is None:
-            process.kill()
+            signal_process_group(process, signal.SIGKILL)
             process.wait()
         # Cleanup is best-effort: cancellation/timeout may already have killed the
         # entire container, which is the stronger isolation guarantee.

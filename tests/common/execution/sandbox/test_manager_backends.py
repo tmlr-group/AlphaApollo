@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import pathlib
+import time
 
 import pytest
 
@@ -79,6 +80,121 @@ def test_local_release_is_idempotent_and_blocks_exec() -> None:
 
 def test_local_backend_satisfies_protocol() -> None:
     assert isinstance(LocalSubprocessBackend(), SandboxBackend)
+
+
+# --------------------------------------------------------------------------
+# LocalSubprocessBackend timeout cleanup (real subprocess, real grandchild)
+# --------------------------------------------------------------------------
+# Sandboxed code that spawns a background writer. The writer appends one line
+# every 0.25s to a file in the backend workdir, so counting lines measures
+# whether it is still running after the parent command has been stopped.
+_BACKGROUND_WRITER = """
+import os, subprocess, sys, time
+
+writer = '''
+import sys, time
+for _ in range(400):
+    with open(sys.argv[1], "a") as fh:
+        fh.write("x\\\\n")
+    time.sleep(0.25)
+'''
+marker = os.path.join(os.getcwd(), "writer.log")
+subprocess.Popen([sys.executable, "-c", writer, marker])
+time.sleep(600)
+"""
+
+
+def _line_count(path: pathlib.Path) -> int:
+    try:
+        return len(path.read_text().splitlines())
+    except FileNotFoundError:
+        return 0
+
+
+def test_local_exec_timeout_kills_the_process_group_not_only_the_child() -> None:
+    """A timed-out command must stop what it spawned, not just its own process.
+
+    ``subprocess.run(timeout=)`` and ``Popen.kill()`` signal the direct child
+    only. A grandchild then keeps running on the host after the sandbox has
+    reported a timeout, and — because it inherited stdout/stderr — keeps those
+    pipes open, so draining them before killing the group blocks past the
+    caller's own timeout. ``exec`` therefore starts the child with
+    ``start_new_session=True`` and kills the group before it drains.
+
+    A refactor back to ``subprocess.run(timeout=)`` reintroduces the orphan
+    silently; this test is what catches it.
+    """
+    be = LocalSubprocessBackend(timeout=2)
+    marker = pathlib.Path(be.workdir) / "writer.log"
+    try:
+        started = time.monotonic()
+        rec = be.exec(_BACKGROUND_WRITER)
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 20, "exec did not return near its own timeout"
+        at_timeout = _line_count(marker)
+        assert at_timeout > 0, "sandboxed code did not fork; the orphan cannot be exercised"
+
+        time.sleep(1.5)
+        assert _line_count(marker) == at_timeout, (
+            f"grandchild kept writing after the timeout "
+            f"({at_timeout} -> {_line_count(marker)} lines): the process group was orphaned"
+        )
+        assert rec.exit_code == -1
+    finally:
+        be.release()
+
+
+def test_local_exec_timeout_still_reports_as_a_timeout() -> None:
+    """Group cleanup must not change how a timeout reads to a caller.
+
+    A caller distinguishing a timeout from a crash reads ``exit_code`` and
+    ``stderr``; killing the group must leave both exactly as they were.
+    """
+    be = LocalSubprocessBackend(timeout=1)
+    try:
+        timed_out = be.exec("import time; time.sleep(30)")
+        assert timed_out.exit_code == -1
+        assert timed_out.stderr == "Code execution timed out after 1s"
+        assert timed_out.stdout == ""
+
+        crashed = be.exec("raise ValueError('boom')")
+        assert crashed.exit_code != timed_out.exit_code
+        assert "ValueError" in crashed.stderr
+    finally:
+        be.release()
+
+
+def test_local_exec_is_reusable_across_calls_after_a_timeout() -> None:
+    """Killing a group must reach the timed-out command and nothing else.
+
+    Each ``exec`` leads its own session, so one call's cleanup cannot touch a
+    later call — nor the interpreter that owns the backend.
+    """
+    be = LocalSubprocessBackend(timeout=1)
+    try:
+        assert be.exec("import time; time.sleep(30)").exit_code == -1
+        after = be.exec("print(23 * 17)")
+        assert after.exit_code == 0
+        assert after.stdout.strip() == "391"
+    finally:
+        be.release()
+
+
+def test_local_exec_normal_command_is_unaffected_by_group_cleanup() -> None:
+    """Regression: a clean run keeps its streams, exit code, and file effects."""
+    be = LocalSubprocessBackend(timeout=30)
+    try:
+        rec = be.exec(
+            "import sys; print('out'); print('err', file=sys.stderr); "
+            "open('kept.txt', 'w').write('data')"
+        )
+        assert rec.exit_code == 0
+        assert rec.stdout.strip() == "out"
+        assert rec.stderr.strip() == "err"
+        assert (pathlib.Path(be.workdir) / "kept.txt").read_text() == "data"
+    finally:
+        be.release()
 
 
 # --------------------------------------------------------------------------
