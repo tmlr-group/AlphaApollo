@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.data_preprocess.core import (
+    MANIFEST_SCHEMA_VERSION,
+    ROW_SCHEMA_VERSION,
     DatasetManifest,
     OutputFormat,
     PreparedDataset,
@@ -272,14 +274,35 @@ def write_manifest(manifest: DatasetManifest, path: Path) -> Path:
 
 
 def read_manifest(path: Path | str) -> DatasetManifest:
-    """Parse one manifest, naming the file whenever it cannot be read as one."""
+    """Parse one manifest, refusing a shape this code did not write."""
 
     source = Path(path)
     # A missing file already raises ``FileNotFoundError`` naming the path. A
     # truncated or schema-drifted one otherwise surfaces as a bare JSON or
     # pydantic error the caller cannot trace back to a build directory.
     try:
-        return DatasetManifest.model_validate_json(source.read_text(encoding="utf-8"))
+        payload = json.loads(source.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"malformed prepared dataset manifest {source}: {exc}") from exc
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"malformed prepared dataset manifest {source}: expected a JSON object")
+    # Read the declared version before validating against the model, so an
+    # earlier manifest is refused by version rather than by whichever field it
+    # happens to be missing. Every build predating `row_schema_version` is
+    # rejected outright and deliberately: such a manifest cannot state which row
+    # shape its files hold, so nothing can establish that they match this code.
+    # Prepared builds are rebuilt from a recorded source in seconds and no
+    # consumer outside this repository reads one, so refusing costs a rebuild
+    # while guessing would risk reading rows against the wrong shape.
+    recorded = payload.get("schema_version")
+    if recorded != MANIFEST_SCHEMA_VERSION:
+        raise ValueError(
+            f"prepared dataset manifest {source} states schema_version {recorded!r}, "
+            f"but this code writes schema_version {MANIFEST_SCHEMA_VERSION}; "
+            "rebuild the dataset (prepare with if_exists='refresh')"
+        )
+    try:
+        return DatasetManifest.model_validate(payload)
     except ValueError as exc:
         raise ValueError(f"malformed prepared dataset manifest {source}: {exc}") from exc
 
@@ -311,6 +334,23 @@ def open_dataset(path: Path | str) -> PreparedDataset:
     path = Path(path).expanduser().resolve()
     manifest_path = path / "manifest.json"
     manifest = read_manifest(manifest_path)
+    # Same class of check as the file digests below: both answer "can this code
+    # read what is on disk?" before any row is handed back. The digests catch
+    # corrupted bytes; this catches intact rows written under a different shape
+    # than ``example_from_rows`` expects, which would otherwise surface as a
+    # per-row schema mismatch pointing at a field rather than at the build.
+    #
+    # A mismatch is refused, not adapted. No flow reads an older build on
+    # purpose: there is no migration path, no in-repository consumer pins a row
+    # schema, and `read_prepared` is the only reader. ``ExistingPolicy.REFRESH``
+    # rebuilds over a stale directory without opening it, so this refusal never
+    # blocks the rebuild it asks for.
+    if manifest.row_schema_version != ROW_SCHEMA_VERSION:
+        raise ValueError(
+            f"prepared dataset {path} was written under row schema version "
+            f"{manifest.row_schema_version}, but this code reads row schema version "
+            f"{ROW_SCHEMA_VERSION}; rebuild the dataset (prepare with if_exists='refresh')"
+        )
     public: dict[str, Path] = {}
     private: dict[str, Path] = {}
     for split, files in manifest.splits.items():

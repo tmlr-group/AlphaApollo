@@ -31,10 +31,10 @@ BUILDER_VERSION = "1"
 def prepare(
     *,
     data_source: str,
+    dataset_name: str,
     question_key: str,
     answer_key: str,
     output_root: Path | None = None,
-    dataset_name: str = "custom_data",
     dataset_version: str = "v1",
     revision: str | None = None,
     splits: Sequence[str] = ("train",),
@@ -183,8 +183,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--dataset-name",
-        default="custom_data",
-        help="Name the prepared build is stored and referenced under.",
+        required=True,
+        help="Name the prepared build is stored and referenced under, e.g. geometry_drills. "
+        "It is also the `source_id` hashed into every `task_uid`, and the output "
+        "directory, so a default would let two unrelated builds collide on one path.",
     )
     parser.add_argument("--dataset-version", default="v1", help="Version directory under the name.")
     parser.add_argument(
