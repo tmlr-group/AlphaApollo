@@ -18,11 +18,7 @@ import numpy as np
 from omegaconf import OmegaConf
 
 from alphaapollo.common.environment.robocasa.projection import SkillCommand
-from alphaapollo.common.environment.robocasa.prompts import (
-    ROBOCASA_TEMPLATE,
-    ROBOCASA_TEMPLATE_NO_HIS,
-    ROBOCASA_VISUAL_TEMPLATE,
-)
+from alphaapollo.common.prompts import resolve_prompt
 from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
     to_numpy,
@@ -35,6 +31,9 @@ def _describe_skill(command: SkillCommand | None) -> str:
         return "invalid"
     rendered = " ".join(f"{key}={command.args[key]}" for key in sorted(command.args))
     return f"{command.name}({rendered})"
+
+
+_PROMPT = resolve_prompt("environments.robocasa")
 
 
 class TemporaryRoboCasaEnvironmentManager(TemporaryEnvironmentManagerBase):
@@ -58,7 +57,7 @@ class TemporaryRoboCasaEnvironmentManager(TemporaryEnvironmentManagerBase):
             self.previous_text_obs = list(self._instructions)
             return {
                 "text": [
-                    ROBOCASA_VISUAL_TEMPLATE.format(task_instruction=instruction)
+                    _PROMPT.render_visual(task_instruction=instruction)
                     for instruction in self._instructions
                 ],
                 "image": images,
@@ -97,7 +96,7 @@ class TemporaryRoboCasaEnvironmentManager(TemporaryEnvironmentManagerBase):
             images = np.asarray(observations)
             next_observations = {
                 "text": [
-                    ROBOCASA_VISUAL_TEMPLATE.format(task_instruction=instruction)
+                    _PROMPT.render_visual(task_instruction=instruction)
                     for instruction in self._instructions
                 ],
                 "image": images,
@@ -126,14 +125,14 @@ class TemporaryRoboCasaEnvironmentManager(TemporaryEnvironmentManagerBase):
         for index, observation in enumerate(text_obs):
             if init or history_length <= 0:
                 prompts.append(
-                    ROBOCASA_TEMPLATE_NO_HIS.format(
+                    _PROMPT.render_user(
                         task_instruction=self._instructions[index],
                         current_observation=observation,
                     )
                 )
             else:
                 prompts.append(
-                    ROBOCASA_TEMPLATE.format(
+                    _PROMPT.render_continuation(
                         task_instruction=self._instructions[index],
                         step_count=len(self.memory[index]),
                         history_length=valid_lengths[index],

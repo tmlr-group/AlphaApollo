@@ -1,0 +1,105 @@
+"""RoboCasa task-suite preparation: triplet privacy, env_payload, determinism."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from alphaapollo.data_preprocess import OutputFormat, read_manifest, read_prepared, read_records
+from alphaapollo.data_preprocess.prepare_robocasa import prepare
+
+_ROWS = [
+    {
+        "id": "coffee-setup-000",
+        "task_name": "CoffeeSetup",
+        "layout_id": 0,
+        "style_id": 0,
+        "scene_seed": 42,
+        "instruction": "set up the coffee machine on the counter",
+        "horizon": 120,
+    },
+    {
+        "id": "coffee-setup-001",
+        "task_name": "CoffeeSetup",
+        "layout_id": 1,
+        "style_id": 3,
+        "scene_seed": 43,
+        "instruction": "set up the coffee machine on the counter",
+        "horizon": 120,
+    },
+]
+
+
+def _write_snapshot(path: Path) -> Path:
+    path.write_text("".join(f"{json.dumps(row)}\n" for row in _ROWS), encoding="utf-8")
+    return path
+
+
+def _prepare(tmp_path: Path, *, dataset_name: str = "robocasa_test"):
+    return prepare(
+        dataset_name=dataset_name,
+        data_source=str(_write_snapshot(tmp_path / "snapshot.jsonl")),
+        output_root=tmp_path / "prepared",
+        output_format=OutputFormat.JSONL,
+    )
+
+
+def test_prepare_separates_public_and_private_rows(tmp_path: Path) -> None:
+    prepared = _prepare(tmp_path)
+
+    public = read_records(prepared.public_splits["train"])
+    private = read_records(prepared.private_splits["train"])
+    assert len(public) == len(private) == 2
+    assert public[0]["statement"] == "set up the coffee machine on the counter"
+    assert public[0]["domain"] == "robotics"
+    # The scene triplet and the placeholder answer never reach the public face.
+    for key in ("answer", "env_payload", "scene_seed", "layout_id", "style_id"):
+        assert key not in public[0]
+    assert public[0]["task_uid"] == private[0]["task_uid"]
+
+
+def test_env_payload_carries_the_scene_triplet(tmp_path: Path) -> None:
+    _prepare(tmp_path)
+
+    example = read_prepared("robocasa_test", "v1", tmp_path / "prepared", split="train")[0]
+    assert example.grader_id == "environment_success"
+    assert example.env_payload == {
+        "task_name": "CoffeeSetup",
+        "layout_id": 0,
+        "style_id": 0,
+        "scene_seed": 42,
+    }
+    # Unmapped raw fields stay private.
+    assert example.extra == {"horizon": 120}
+
+
+def test_build_is_deterministic(tmp_path: Path) -> None:
+    snapshot = _write_snapshot(tmp_path / "snapshot.jsonl")
+    first = prepare(
+        dataset_name="robocasa_det",
+        data_source=str(snapshot),
+        output_root=tmp_path / "a",
+        output_format=OutputFormat.JSONL,
+    )
+    second = prepare(
+        dataset_name="robocasa_det",
+        data_source=str(snapshot),
+        output_root=tmp_path / "b",
+        output_format=OutputFormat.JSONL,
+    )
+    for split in first.public_splits:
+        assert first.public_splits[split].read_bytes() == second.public_splits[split].read_bytes()
+        assert first.private_splits[split].read_bytes() == second.private_splits[split].read_bytes()
+
+
+def test_vendored_snapshot_builds(tmp_path: Path) -> None:
+    prepared = prepare(output_root=tmp_path / "prepared", output_format=OutputFormat.JSONL)
+
+    manifest = read_manifest(prepared.manifest_path)
+    assert manifest.splits["train"].rows == 370
+    examples = read_prepared("robocasa365_tasks", "v1", tmp_path / "prepared", split="train")
+    assert all(example.grader_id == "environment_success" for example in examples)
+    assert all(
+        set(example.env_payload) == {"task_name", "layout_id", "style_id", "scene_seed"}
+        for example in examples
+    )

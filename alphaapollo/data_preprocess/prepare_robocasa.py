@@ -1,0 +1,172 @@
+"""Prepare the vendored RoboCasa365 task-suite snapshot.
+
+RoboCasa tasks are not Q&A records: correctness is decided by the
+simulator's success predicate, not by comparing an answer string. The row
+therefore keeps a non-empty placeholder answer (the persisted schema
+requires one) while the real payload — the ``(task_name, layout_id,
+style_id, scene_seed)`` scene triplet — travels in ``env_payload``, the
+reserved private channel for in-loop environment reward. ``grader_id`` is
+``environment_success``: the environment, not a text scorer, decides the
+outcome.
+
+This is the first preparer that writes ``env_payload``.
+
+The snapshot is regenerated deterministically from the installed
+RoboCasa365 runtime (``generate_robocasa_snapshot``), following the ENPIRE
+(arXiv 2606.19980) matched-evaluation protocol of task-stable seeds
+derived from generator seed 42; instructions are recorded from each built
+scene's ``ep_meta`` lang, so they embed the sampled object name.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from alphaapollo.data_preprocess.core import (
+    BuildRequest,
+    ExistingPolicy,
+    NormalizeContext,
+    OutputFormat,
+    PreparedDataset,
+    PreparedExample,
+    prepare_dataset,
+    raw_digest,
+    task_uid,
+)
+from alphaapollo.data_preprocess.io import default_root
+
+__all__ = ["prepare"]
+
+BUILDER_NAME = "robocasa"
+BUILDER_VERSION = "1"
+# The vendored snapshot ships as package data beside this module; io.py
+# fingerprints a local path by content, which is exactly the provenance a
+# machine-generated snapshot has (no Hub commit to name).
+_SNAPSHOT_PATH = Path(__file__).resolve().parent / "snapshots" / "robocasa365_tasks.jsonl"
+_TRIPLET_FIELDS = ("task_name", "layout_id", "style_id", "scene_seed")
+_MAPPED_FIELDS = frozenset({"id", "instruction", *_TRIPLET_FIELDS})
+_PLACEHOLDER_ANSWER = "decided by the environment success predicate"
+
+
+def _snapshot_rows(data_source: str | None) -> list[dict[str, Any]]:
+    path = Path(data_source).expanduser() if data_source is not None else _SNAPSHOT_PATH
+    text = path.read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+    if not rows:
+        raise ValueError(f"robocasa snapshot is empty: {path}")
+    return rows
+
+
+def prepare(
+    *,
+    dataset_name: str = "robocasa365_tasks",
+    data_source: str | None = None,
+    output_root: Path | None = None,
+    dataset_version: str = "v1",
+    splits: Sequence[str] = ("train",),
+    output_format: OutputFormat | str = OutputFormat.PARQUET,
+    if_exists: ExistingPolicy | str = ExistingPolicy.REUSE,
+) -> PreparedDataset:
+    """Prepare RoboCasa task-suite rows with the scene triplet in ``env_payload``.
+
+    ``data_source`` overrides the vendored snapshot with a local jsonl path
+    (regenerated via ``generate_robocasa_snapshot``); a local file has no Hub
+    commit, so its content fingerprint is the provenance.
+    """
+
+    # Fail fast on a missing/empty snapshot before the build machinery runs.
+    _snapshot_rows(data_source)
+    source_path = (
+        Path(data_source).expanduser().resolve() if data_source is not None else _SNAPSHOT_PATH
+    )
+    request = BuildRequest(
+        dataset_name=dataset_name,
+        dataset_version=dataset_version,
+        data_source=str(source_path),
+        revision=None,
+        splits=tuple(splits),
+        output_root=output_root or default_root(),
+        output_format=OutputFormat(output_format),
+        if_exists=ExistingPolicy(if_exists),
+    )
+
+    def normalize(raw: Mapping[str, Any], context: NormalizeContext) -> PreparedExample:
+        record_id = str(raw["id"]).strip()
+        statement = str(raw["instruction"]).strip()
+        if not record_id or not statement:
+            raise ValueError("robocasa row needs a non-empty id and instruction")
+        env_payload: dict[str, Any] = {}
+        for field in _TRIPLET_FIELDS:
+            value = raw[field]
+            env_payload[field] = int(value) if field != "task_name" else str(value)
+        extra = {key: value for key, value in raw.items() if key not in _MAPPED_FIELDS}
+        return PreparedExample(
+            task_uid=task_uid(context.source_id, record_id),
+            source_id=context.source_id,
+            source_record_id=record_id,
+            source_order=context.source_order,
+            split=context.split,
+            statement=statement,
+            domain="robotics",
+            answer=_PLACEHOLDER_ANSWER,
+            answer_type="string",
+            env_payload=env_payload,
+            extra=extra,
+            grader_id="environment_success",
+            source_uri=source_path.as_uri(),
+            source_revision="local",
+            dataset_license="MIT",
+            original_content_owner="RoboCasa contributors",
+            original_content_license="MIT",
+            raw_digest=raw_digest(raw),
+            builder_version=context.builder_version,
+        )
+
+    return prepare_dataset(
+        request,
+        normalize,
+        builder_name=BUILDER_NAME,
+        builder_version=BUILDER_VERSION,
+    )
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--data-source",
+        help=f"Local jsonl snapshot path. Omitted, the vendored {_SNAPSHOT_PATH.name} is used.",
+    )
+    parser.add_argument("--output-root", type=Path, default=default_root())
+    parser.add_argument("--dataset-name", default="robocasa365_tasks")
+    parser.add_argument("--dataset-version", default="v1")
+    parser.add_argument("--splits", default="train")
+    parser.add_argument(
+        "--format", choices=[item.value for item in OutputFormat], default="parquet"
+    )
+    parser.add_argument(
+        "--if-exists", choices=[item.value for item in ExistingPolicy], default="reuse"
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    prepared = prepare(
+        dataset_name=args.dataset_name,
+        data_source=args.data_source,
+        output_root=args.output_root,
+        dataset_version=args.dataset_version,
+        splits=tuple(args.splits.split(",")),
+        output_format=args.format,
+        if_exists=args.if_exists,
+    )
+    print(f"wrote {prepared.manifest_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
