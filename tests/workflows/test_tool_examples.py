@@ -36,24 +36,19 @@ def test_aime26_examples_use_128k_thinking_generation() -> None:
             )
 
 
-def test_aime26_variant_leaves_contain_only_their_minimal_differences() -> None:
+def test_aime26_variants_override_the_general_base_directly() -> None:
     config_dir = _ROOT / "examples" / "workflows" / "configs"
     raw = {
         name: read_config_mapping(config_dir / f"aime26_{name}.yaml")
         for name in ("vanilla", "tool", "cli")
     }
 
-    assert set(raw["vanilla"]) == {"defaults", "output"}
-    assert set(raw["tool"]) == {"defaults", "environment", "output"}
-    assert set(raw["cli"]) == {"defaults", "runtimes", "output"}
-    expected_defaults = [
-        "workflow",
-        {"profile@_global_": "qwen35_27b"},
-        {"evaluation@evaluation": "aime2026_30"},
-        {"override dataset@dataset": "aime2026_30"},
-        "_self_",
-    ]
-    assert all(value["defaults"] == expected_defaults for value in raw.values())
+    common = {"defaults", "dataset", "runtimes", "evaluation", "output"}
+    assert set(raw["vanilla"]) == common
+    assert set(raw["tool"]) == common | {"environment"}
+    assert set(raw["cli"]) == common
+    assert all(value["defaults"] == ["workflow", "_self_"] for value in raw.values())
+    assert list(config_dir.glob("*/*.yaml")) == []
 
 
 def test_cli_override_applies_after_hydra_composition() -> None:

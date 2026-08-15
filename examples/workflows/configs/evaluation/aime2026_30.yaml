@@ -1,4 +1,0 @@
-dataset_root: ../../../runs/prepared_data
-source_id: aime2026_30
-version: v1
-report_name: evaluation.json

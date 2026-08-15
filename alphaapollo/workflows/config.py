@@ -677,7 +677,11 @@ def parse_run_config(
         verifiers=_parse_resources(top["verifiers"], "run.verifiers"),
         environment=_parse_resource(top["environment"], "run.environment"),
         output=_parse_output(top["output"], root),
-        evaluation=(_parse_evaluation(top["evaluation"], root) if "evaluation" in top else None),
+        evaluation=(
+            _parse_evaluation(top["evaluation"], root)
+            if top.get("evaluation") is not None
+            else None
+        ),
     )
 
 

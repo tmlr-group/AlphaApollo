@@ -135,6 +135,7 @@ output:
 
     assert config.dataset.path == tmp_path / "prepared.jsonl"
     assert config.output.directory == tmp_path / "output"
+    assert config.evaluation is None
 
 
 def test_hydra_composition_does_not_bypass_strict_run_config_keys(tmp_path: Path) -> None:
