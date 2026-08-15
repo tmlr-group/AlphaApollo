@@ -112,6 +112,30 @@ def _config(tmp_path: Path) -> RunConfig:
     return parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
 
 
+def _solver_then_verifier(raw: dict[str, Any]) -> dict[str, Any]:
+    """Reshape ``_run_mapping`` into ``solve -> verify`` and return the verifier role.
+
+    The shortest fixture for verifier-role validation used to be a lone verifier
+    step. ``WorkflowConfig`` refuses that topology because nothing in it produces
+    the candidate a verifier judges, so the solver step added here is fixture
+    scaffolding rather than part of any caller's subject.
+    """
+
+    workflow = raw["workflow"]
+    role = workflow["roles"][0]
+    role["id"] = "judge"
+    workflow["roles"].append(
+        {"id": "solver", "target": "solver", "system_prompt": "Solve the public problem."}
+    )
+    workflow["steps"][0].update(
+        {"id": "verify", "kind": "verifier", "role": "judge", "candidate_from": "solve"}
+    )
+    workflow["steps"].insert(0, {"id": "solve", "kind": "agent", "role": "solver"})
+    workflow["entry_step"] = "solve"
+    workflow["transitions"] = [{"source": "solve", "target": "verify", "condition": "always"}]
+    return role
+
+
 def test_main_returns_two_for_argument_and_config_errors(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -206,8 +230,8 @@ def test_internal_python_cannot_be_declared_as_a_native_role_tool(
 ) -> None:
     raw = _run_mapping(tmp_path)
     role = raw["workflow"]["roles"][0]  # type: ignore[index]
-    role["tools"] = ["python"]
     if step_kind == "verifier":
+        role = _solver_then_verifier(raw)
         role.update(
             {
                 "target": "judge",
@@ -215,8 +239,8 @@ def test_internal_python_cannot_be_declared_as_a_native_role_tool(
                 "output_format": "json",
             }
         )
-        raw["workflow"]["steps"][0]["kind"] = "verifier"  # type: ignore[index]
         raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "solver"}}}
+    role["tools"] = ["python"]
     config = parse_run_config(raw, base_dir=tmp_path)
     created = False
 
@@ -320,10 +344,9 @@ def test_lean4_rejects_agent_verifier_role_fields_before_resource_creation(
     value: str,
 ) -> None:
     raw = _run_mapping(tmp_path)
-    role = raw["workflow"]["roles"][0]  # type: ignore[index]
+    role = _solver_then_verifier(raw)
     role.pop("system_prompt")
     role.update({"target": "judge", field: value})
-    raw["workflow"]["steps"][0]["kind"] = "verifier"  # type: ignore[index]
     raw["verifiers"] = {"judge": {"type": "lean4", "options": {}}}
     config = parse_run_config(raw, base_dir=tmp_path)
     created = False
@@ -344,10 +367,9 @@ def test_lean4_rejects_agent_verifier_role_fields_before_resource_creation(
 
 def test_lean4_accepts_role_without_agent_verifier_fields(tmp_path: Path) -> None:
     raw = _run_mapping(tmp_path)
-    role = raw["workflow"]["roles"][0]  # type: ignore[index]
+    role = _solver_then_verifier(raw)
     role.pop("system_prompt")
     role.update({"target": "judge"})
-    raw["workflow"]["steps"][0]["kind"] = "verifier"  # type: ignore[index]
     raw["verifiers"] = {"judge": {"type": "lean4", "options": {}}}
     config = parse_run_config(raw, base_dir=tmp_path)
 
@@ -370,7 +392,7 @@ def test_agent_verifier_requires_consumable_role_fields_before_resource_creation
     message: str,
 ) -> None:
     raw = _run_mapping(tmp_path)
-    role = raw["workflow"]["roles"][0]  # type: ignore[index]
+    role = _solver_then_verifier(raw)
     role.update(
         {
             "target": "judge",
@@ -380,7 +402,6 @@ def test_agent_verifier_requires_consumable_role_fields_before_resource_creation
             field: value,
         }
     )
-    raw["workflow"]["steps"][0]["kind"] = "verifier"  # type: ignore[index]
     raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "solver"}}}
     config = parse_run_config(raw, base_dir=tmp_path)
     created = False
@@ -779,11 +800,20 @@ def test_dataset_mapping_exposes_only_public_input_fields(tmp_path: Path) -> Non
 
 
 def test_fake_agent_verifier_emits_valid_json_and_persists_trajectory(tmp_path: Path) -> None:
+    # The solver step is what produces the ``{candidate}`` this verifier judges;
+    # a verifier-only topology is refused by ``WorkflowConfig`` because it has no
+    # such producer. The subject here is unchanged: the verifier's own turn is
+    # located by task id below rather than assumed to be the only trajectory.
     raw = _run_mapping(tmp_path)
     raw["workflow"] = {
         "version": 1,
         "name": "verify",
         "roles": [
+            {
+                "id": "solver",
+                "target": "solver",
+                "system_prompt": "Solve the public problem.",
+            },
             {
                 "id": "judge",
                 "target": "judge",
@@ -792,13 +822,22 @@ def test_fake_agent_verifier_emits_valid_json_and_persists_trajectory(tmp_path: 
                 "tools": [],
                 "input_template": "Problem: {problem}\nCandidate: {candidate}",
                 "output_format": "json",
-            }
+            },
         ],
-        "steps": [{"id": "verify", "kind": "verifier", "role": "judge", "output": True}],
-        "entry_step": "verify",
-        "transitions": [],
+        "steps": [
+            {"id": "solve", "kind": "agent", "role": "solver"},
+            {
+                "id": "verify",
+                "kind": "verifier",
+                "role": "judge",
+                "candidate_from": "solve",
+                "output": True,
+            },
+        ],
+        "entry_step": "solve",
+        "transitions": [{"source": "solve", "target": "verify", "condition": "always"}],
     }
-    raw["runtimes"] = {"judge_runtime": raw["runtimes"]["solver"]}  # type: ignore[index]
+    raw["runtimes"]["judge_runtime"] = raw["runtimes"]["solver"]  # type: ignore[index]
     raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "judge_runtime"}}}
     config = parse_run_config(raw, base_dir=tmp_path)
 
@@ -809,10 +848,14 @@ def test_fake_agent_verifier_emits_valid_json_and_persists_trajectory(tmp_path: 
     assert isinstance(result.output, VerificationResult)
     assert result.output.verdict == "pass"
     assert result.output.agent_result is not None
-    trajectory = json.loads(
-        (tmp_path / "output" / "trajectories.jsonl").read_text().splitlines()[0]
+    trajectories = [
+        json.loads(line)
+        for line in (tmp_path / "output" / "trajectories.jsonl").read_text().splitlines()
+    ]
+    verifier_trajectory = next(
+        record for record in trajectories if record["task_id"] == result.output.agent_result.task_id
     )
-    verifier_text = trajectory["turns"][0]["generation_response"]["content"]
+    verifier_text = verifier_trajectory["turns"][0]["generation_response"]["content"]
     assert json.loads(verifier_text)["verdict"] == "pass"
 
 
@@ -1059,6 +1102,14 @@ def test_conflicting_roles_cannot_share_agent_verifier_target(tmp_path: Path) ->
         "version": 1,
         "name": "conflict",
         "roles": [
+            # The solver is here only to satisfy the topology rule that some step
+            # must produce the candidate; the subject is the two verifier roles
+            # sharing one target with conflicting prompts.
+            {
+                "id": "solver",
+                "target": "solver",
+                "system_prompt": "Solve the public problem.",
+            },
             {
                 "id": "judge_one",
                 "target": "judge",
@@ -1077,13 +1128,23 @@ def test_conflicting_roles_cannot_share_agent_verifier_target(tmp_path: Path) ->
             },
         ],
         "steps": [
-            {"id": "one", "kind": "verifier", "role": "judge_one"},
-            {"id": "two", "kind": "verifier", "role": "judge_two", "output": True},
+            {"id": "solve", "kind": "agent", "role": "solver"},
+            {"id": "one", "kind": "verifier", "role": "judge_one", "candidate_from": "solve"},
+            {
+                "id": "two",
+                "kind": "verifier",
+                "role": "judge_two",
+                "candidate_from": "solve",
+                "output": True,
+            },
         ],
-        "entry_step": "one",
-        "transitions": [{"source": "one", "target": "two", "condition": "always"}],
+        "entry_step": "solve",
+        "transitions": [
+            {"source": "solve", "target": "one", "condition": "always"},
+            {"source": "one", "target": "two", "condition": "always"},
+        ],
     }
-    raw["runtimes"] = {"judge_runtime": raw["runtimes"]["solver"]}  # type: ignore[index]
+    raw["runtimes"]["judge_runtime"] = raw["runtimes"]["solver"]  # type: ignore[index]
     raw["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "judge_runtime"}}}
     config = parse_run_config(raw, base_dir=tmp_path)
 

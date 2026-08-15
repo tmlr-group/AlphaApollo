@@ -482,6 +482,10 @@ def resource_summary(config) -> tuple[dict[str, Any], dict[str, Any], str]:
     agent_targets = [
         roles[step.role].target for step in config.workflow.steps if step.kind == "agent"
     ]
+    # Non-empty by construction: ``WorkflowConfig`` refuses a topology with no
+    # agent step, so the report never has to invent a solver for a run that had
+    # none. The first agent step is the solver whose sampling settings the
+    # decoding summary reports.
     solver_target = agent_targets[0]
     solver_options = dict(config.runtimes[solver_target].options)
 

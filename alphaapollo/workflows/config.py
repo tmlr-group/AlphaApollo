@@ -299,6 +299,19 @@ class WorkflowConfig:
             raise ConfigError("workflow.roles must be non-empty")
         if not self.steps:
             raise ConfigError("workflow.steps must be non-empty")
+        # A verifier judges a candidate, and the only producer of one is an agent
+        # step: ``WorkflowInput`` carries the problem and nothing else, so with no
+        # agent step ``_verification_request`` falls back to the problem statement
+        # as the candidate and the run reports the problem back as its own answer.
+        # Nothing downstream can read such a run either -- ``resource_summary``
+        # names the solver runtime that a verifier-only topology never references.
+        # Refuse the topology here, where the graph is first known, rather than
+        # after the verifier calls have been paid for.
+        if not any(step.kind == "agent" for step in self.steps):
+            raise ConfigError(
+                "workflow must declare at least one agent step; a verifier-only "
+                "topology has no step that produces the candidate its verifiers judge"
+            )
 
         roles = _unique_by_id(self.roles, "role")
         steps = _unique_by_id(self.steps, "step")
