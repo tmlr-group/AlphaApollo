@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import signal
 import subprocess
@@ -29,6 +30,9 @@ WORKSPACE = "/workspace"
 MAX_OUTPUT_BYTES = 1024 * 1024
 _TRUNCATION_NOTICE = "\n[output truncated after 1048576 bytes]"
 _OUTPUT_DRAIN_TIMEOUT = 10.0
+#: Wall-clock budget for one bounded ``podman exec`` read of a container-side
+#: output file. Short because the drain loop issues many of them in sequence.
+_REMOTE_READ_TIMEOUT = 2.0
 
 
 class PodmanCliError(Exception):
@@ -78,26 +82,37 @@ def default_runner(argv: Sequence[str], *, timeout_seconds: float | None = None)
         raise PodmanCliError("timeout_seconds must be positive when provided")
     try:
         with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
-            try:
-                completed = subprocess.run(  # noqa: S603 — fixed argv, no shell, injection-safe
-                    list(argv),
-                    stdout=stdout_file,
-                    stderr=stderr_file,
-                    timeout=timeout_seconds,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                return PodmanResult(
-                    stdout=_read_capped(stdout_file),
-                    stderr=_read_capped(stderr_file)
-                    + f"\ncommand timed out after {timeout_seconds}s",
-                    exit_code=124,
-                    timed_out=True,
-                )
+            # ``subprocess.run(timeout=)`` signals the direct child only, so a
+            # timed-out ``podman run``/``create`` would leave any host-side helper
+            # it forked running and still appending to the spool files read below.
+            # Lead a new session and stop the group as a unit instead.
+            with subprocess.Popen(  # noqa: S603 — fixed argv, no shell, injection-safe
+                list(argv),
+                stdout=stdout_file,
+                stderr=stderr_file,
+                start_new_session=True,
+            ) as process:
+                try:
+                    exit_code = process.wait(timeout=timeout_seconds)
+                except subprocess.TimeoutExpired:
+                    signal_process_group(process, signal.SIGKILL)
+                    process.wait()
+                    return PodmanResult(
+                        stdout=_read_capped(stdout_file),
+                        stderr=_read_capped(stderr_file)
+                        + f"\ncommand timed out after {timeout_seconds}s",
+                        exit_code=124,
+                        timed_out=True,
+                    )
+                finally:
+                    # Any other exit with the client alive — a KeyboardInterrupt in
+                    # ``wait``, say — must not orphan the session we created.
+                    if process.poll() is None:
+                        signal_process_group(process, signal.SIGKILL)
             return PodmanResult(
                 stdout=_read_capped(stdout_file),
                 stderr=_read_capped(stderr_file),
-                exit_code=completed.returncode,
+                exit_code=exit_code,
             )
     except FileNotFoundError as exc:
         raise PodmanCliError(
@@ -370,16 +385,37 @@ def _streaming_podman_exec(
             remote_path,
             str(start_byte),
         ]
-        try:
-            completed = subprocess.run(  # noqa: S603 - fixed argv, never shell
-                read_argv,
-                capture_output=True,
-                timeout=2,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            return False
-        data = completed.stdout
+        # Same process-group contract as every other spawn here: a read that has
+        # to be stopped must stop the whole client, not just its leader.
+        with subprocess.Popen(  # noqa: S603 - fixed argv, never shell
+            read_argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        ) as reader:
+            try:
+                data, _stderr = reader.communicate(timeout=_REMOTE_READ_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                signal_process_group(reader, signal.SIGKILL)
+                # Kill before draining: a surviving helper holds these pipes.
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    reader.communicate(timeout=_REMOTE_READ_TIMEOUT)
+                # KNOWN GAP: ``poll_once`` cannot tell this from "no data yet", so a
+                # persistently timing-out read ends the drain loop as if the stream
+                # were complete and the captured output is silently short. Logged so
+                # a truncated capture is at least traceable; giving the caller a
+                # distinguishable signal would change the drain and truncation
+                # contract, so it is deliberately left for its own change.
+                logger.warning(
+                    "sandbox output read timed out after %ss for %s; "
+                    "captured output may be incomplete",
+                    _REMOTE_READ_TIMEOUT,
+                    stream_name,
+                )
+                return False
+            finally:
+                if reader.poll() is None:
+                    signal_process_group(reader, signal.SIGKILL)
         if not data:
             return False
         offsets[stream_name] += len(data)

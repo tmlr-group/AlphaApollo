@@ -1,0 +1,227 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""What the local backend's resource caps do and do not bound.
+
+Every claim here is measured against the running kernel rather than asserted
+against the source: an rlimit that "is set" and an rlimit that *applies* are
+different facts, and the difference is exactly what these tests exist to pin.
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import resource
+import subprocess
+import sys
+
+import pytest
+
+from alphaapollo.common.execution.backends import local as local_backend
+from alphaapollo.common.execution.backends.local import (
+    DEFAULT_ADDRESS_SPACE_BYTES,
+    LocalSubprocessBackend,
+    SandboxError,
+)
+from alphaapollo.common.execution.backends.manager import SandboxManager
+
+
+def _run_isolated(code: str) -> str:
+    """Run ``code`` in a fresh interpreter and return its combined output.
+
+    Used where the check must alter process-wide state (lowering a hard rlimit is
+    irreversible), so it cannot run in the pytest process. ``PYTHONPATH`` is
+    pinned to the tree this test imported, so the probe cannot silently exercise
+    a differently-installed copy of the package.
+    """
+    repo_root = pathlib.Path(local_backend.__file__).resolve().parents[4]
+    env = {**os.environ, "PYTHONPATH": str(repo_root)}
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    return (completed.stdout + completed.stderr).strip()
+
+
+# --------------------------------------------------------------------------
+# Process count: not bounded, and the option is refused rather than ignored
+# --------------------------------------------------------------------------
+def test_sandboxed_code_can_fork_under_the_shipped_defaults() -> None:
+    """The default sandbox must be able to run ordinary code that spawns a child.
+
+    This replaces the signal the old ``RLIMIT_NPROC`` cap carried. That cap did
+    not bound the sandbox — being per-uid, it counted the host account's own
+    processes — and at the shipped default of 64 it blocked every ``fork`` here
+    with ``BlockingIOError: [Errno 35]`` instead. Removing it is only correct if
+    the default sandbox now runs such code, which is what this measures.
+    """
+    be = LocalSubprocessBackend(timeout=30)
+    try:
+        rec = be.exec(
+            "import subprocess, sys\n"
+            "out = subprocess.run([sys.executable, '-c', \"print('child ok')\"],\n"
+            "                     capture_output=True, text=True)\n"
+            "print(out.stdout.strip() or out.stderr.strip())\n"
+        )
+        assert rec.exit_code == 0, rec.stderr
+        assert rec.stdout.strip() == "child ok"
+    finally:
+        be.release()
+
+
+def test_max_processes_is_refused_and_names_where_the_cap_lives() -> None:
+    """An option the backend cannot honour is refused, never quietly ignored.
+
+    ``RLIMIT_NPROC`` is per real uid, so no value of ``max_processes`` means what
+    the name says here. Accepting it and applying something else is the silent-
+    configuration defect; the refusal points at the backend that does implement a
+    per-sandbox process cap.
+    """
+    with pytest.raises(SandboxError) as excinfo:
+        LocalSubprocessBackend(max_processes=64)
+    message = str(excinfo.value)
+    assert "max_processes=64" in message
+    assert "per real uid" in message
+    assert "podman" in message
+    assert "--pids-limit" in message
+
+
+def test_manager_refuses_an_explicitly_requested_process_cap() -> None:
+    """The refusal has to survive the acquisition path callers actually use.
+
+    ``SandboxManager.acquire("python", ...)`` forwards caller kwargs verbatim and
+    never applies a profile, which is *why* the backend can treat any
+    ``max_processes`` it sees as explicitly requested rather than inherited.
+    """
+    with pytest.raises(SandboxError):
+        SandboxManager().acquire("python", max_processes=64)
+
+    # The same acquisition without the option is unaffected.
+    backend = SandboxManager().acquire("python")
+    try:
+        assert backend.exec("print('ok')").stdout.strip() == "ok"
+    finally:
+        backend.release()
+
+
+# --------------------------------------------------------------------------
+# The caps that do apply, and the ones the host refuses
+# --------------------------------------------------------------------------
+def test_enforceable_caps_reach_the_sandboxed_child() -> None:
+    """A cap the backend reports as applied must be observable inside the child."""
+    be = LocalSubprocessBackend(timeout=30, cpu_seconds=17, max_open_files=57)
+    try:
+        rec = be.exec(
+            "import resource\n"
+            "print('CPU', resource.getrlimit(resource.RLIMIT_CPU))\n"
+            "print('NOFILE', resource.getrlimit(resource.RLIMIT_NOFILE))\n"
+            "print('NPROC', resource.getrlimit(resource.RLIMIT_NPROC))\n"
+        )
+        assert rec.exit_code == 0, rec.stderr
+        assert "CPU (17, 17)" in rec.stdout
+        assert "NOFILE (57, 57)" in rec.stdout
+        # NPROC is deliberately untouched: the child inherits the host's limit.
+        host_nproc = resource.getrlimit(resource.RLIMIT_NPROC)
+        assert f"NPROC {host_nproc}" in rec.stdout
+    finally:
+        be.release()
+
+
+def test_a_cap_above_the_host_hard_limit_is_refused_not_silently_dropped() -> None:
+    """Asking for more than the host allows must fail loudly at construction.
+
+    ``setrlimit`` rejects a soft limit above the hard limit, so such a cap simply
+    would not apply — leaving the sandbox running uncapped while the caller
+    believes otherwise. The check runs in a throwaway interpreter because
+    lowering a hard limit cannot be undone.
+    """
+    probe = (
+        "import resource\n"
+        "resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))\n"
+        "from alphaapollo.common.execution.backends.local import (\n"
+        "    LocalSubprocessBackend, SandboxError,\n"
+        ")\n"
+        "try:\n"
+        "    LocalSubprocessBackend(max_open_files=256)\n"
+        "    print('ACCEPTED-UNCAPPED')\n"
+        "except SandboxError as exc:\n"
+        "    print('REFUSED', exc)\n"
+        "be = LocalSubprocessBackend(max_open_files=64)\n"
+        "be.release()\n"
+        "print('WITHIN-LIMIT-OK')\n"
+    )
+    output = _run_isolated(probe)
+    assert "REFUSED" in output, output
+    assert "hard limit of 128" in output, output
+    assert "WITHIN-LIMIT-OK" in output, output
+
+
+def test_address_space_cap_is_applied_or_reported_never_silently_absent() -> None:
+    """``RLIMIT_AS`` either reaches the child or is named as unavailable.
+
+    Darwin aliases ``RLIMIT_AS`` to ``RLIMIT_RSS`` and refuses every useful value,
+    so on macOS the sandbox genuinely has no memory bound and must say so rather
+    than appear to have one. Elsewhere the cap must actually arrive in the child.
+    """
+    unenforceable = resource.RLIMIT_AS in local_backend._UNENFORCEABLE_LIMITS
+    assert unenforceable == (sys.platform == "darwin")
+
+    be = LocalSubprocessBackend(timeout=30)
+    try:
+        applied = dict(be._rlimits)
+        rec = be.exec("import resource; print('AS', resource.getrlimit(resource.RLIMIT_AS))")
+        assert rec.exit_code == 0, rec.stderr
+        if unenforceable:
+            assert resource.RLIMIT_AS not in applied
+            assert f"AS {resource.getrlimit(resource.RLIMIT_AS)}" in rec.stdout
+        else:
+            want = DEFAULT_ADDRESS_SPACE_BYTES
+            assert applied[resource.RLIMIT_AS] == want
+            assert f"AS ({want}, {want})" in rec.stdout
+    finally:
+        be.release()
+
+
+def test_unenforceable_cap_is_announced_once_per_process(caplog) -> None:
+    """A dropped cap must leave a trace; silence is the failure mode."""
+    if not local_backend._UNENFORCEABLE_LIMITS:
+        pytest.skip("every cap is enforceable on this platform")
+    local_backend._warned_unenforceable.clear()
+    try:
+        with caplog.at_level("WARNING", logger=local_backend.logger.name):
+            LocalSubprocessBackend().release()
+            LocalSubprocessBackend().release()
+        warnings = [r for r in caplog.records if "not enforceable" in r.getMessage()]
+        assert len(warnings) == 1, "expected exactly one warning per process"
+        assert "address_space_bytes" in warnings[0].getMessage()
+    finally:
+        local_backend._warned_unenforceable.clear()
+
+
+def test_darwin_refuses_every_useful_address_space_value() -> None:
+    """The measurement behind ``_UNENFORCEABLE_LIMITS``, taken from the kernel.
+
+    If a future macOS starts accepting ordinary ``RLIMIT_AS`` values, this fails
+    and the platform entry should be removed rather than carried forward on
+    reputation. On Linux the same values must be accepted.
+    """
+    probe = (
+        "import resource\n"
+        "for value in (64 * 1024**2, 2 * 1024**3, 16 * 1024**3):\n"
+        "    try:\n"
+        "        resource.setrlimit(resource.RLIMIT_AS, (value, value))\n"
+        "        print(value, 'OK')\n"
+        "    except (ValueError, OSError) as exc:\n"
+        "        print(value, 'REFUSED', type(exc).__name__)\n"
+    )
+    output = _run_isolated(probe)
+    if sys.platform == "darwin":
+        assert output.count("REFUSED") == 3, output
+    else:
+        assert "REFUSED" not in output, output

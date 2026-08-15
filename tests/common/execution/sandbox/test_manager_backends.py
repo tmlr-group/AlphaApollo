@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import pathlib
-import resource
 import time
 
 import pytest
@@ -105,19 +104,6 @@ time.sleep(600)
 """
 
 
-def _fork_capable_backend(timeout: int = 2) -> LocalSubprocessBackend:
-    """A backend whose NPROC cap lets sandboxed code fork at all.
-
-    ``RLIMIT_NPROC`` is per real uid, so the shipped ``DEFAULT_MAX_PROCESSES``
-    (64) is below the process count of any ordinary desktop or CI user and the
-    sandbox cannot fork. Granting the host user's own soft limit is the most
-    permissive value the kernel will accept here, and code that cannot fork
-    cannot orphan — which is exactly what these tests need to exercise.
-    """
-    soft, _hard = resource.getrlimit(resource.RLIMIT_NPROC)
-    return LocalSubprocessBackend(timeout=timeout, max_processes=soft)
-
-
 def _line_count(path: pathlib.Path) -> int:
     try:
         return len(path.read_text().splitlines())
@@ -138,7 +124,7 @@ def test_local_exec_timeout_kills_the_process_group_not_only_the_child() -> None
     A refactor back to ``subprocess.run(timeout=)`` reintroduces the orphan
     silently; this test is what catches it.
     """
-    be = _fork_capable_backend(timeout=2)
+    be = LocalSubprocessBackend(timeout=2)
     marker = pathlib.Path(be.workdir) / "writer.log"
     try:
         started = time.monotonic()
@@ -147,8 +133,7 @@ def test_local_exec_timeout_kills_the_process_group_not_only_the_child() -> None
 
         assert elapsed < 20, "exec did not return near its own timeout"
         at_timeout = _line_count(marker)
-        if at_timeout == 0:
-            pytest.skip("sandboxed code could not fork on this host; nothing to orphan")
+        assert at_timeout > 0, "sandboxed code did not fork; the orphan cannot be exercised"
 
         time.sleep(1.5)
         assert _line_count(marker) == at_timeout, (
@@ -186,7 +171,7 @@ def test_local_exec_is_reusable_across_calls_after_a_timeout() -> None:
     Each ``exec`` leads its own session, so one call's cleanup cannot touch a
     later call — nor the interpreter that owns the backend.
     """
-    be = _fork_capable_backend(timeout=1)
+    be = LocalSubprocessBackend(timeout=1)
     try:
         assert be.exec("import time; time.sleep(30)").exit_code == -1
         after = be.exec("print(23 * 17)")

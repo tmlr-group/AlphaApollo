@@ -24,21 +24,10 @@ from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 DEFAULT_TIMEOUT_SECONDS = 30
 DEFAULT_CPU_SECONDS = 30
 DEFAULT_ADDRESS_SPACE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
-# ``RLIMIT_NPROC`` is per real *uid*, not per sandbox: the cap counts every
-# process the host user already owns, so it is a budget shared with the whole
-# login session rather than an allowance for this command. Measured on the
-# development host (macOS 15, ~420 processes already owned by the uid, uid
-# RLIMIT_NPROC soft/hard 2666/4000): a sandboxed program cannot fork *at all*
-# below ~420 — ``subprocess.Popen`` fails with ``BlockingIOError: [Errno 35]``
-# at 64 and at 256, and succeeds from 420 up. The default is therefore
-# fork-denying on any host whose user already runs more than 64 processes,
-# which is every desktop and most CI images.
-#
-# Kept at 64 deliberately: raising it is a sandbox-policy decision (it would let
-# sandboxed code fork), not a cleanup fix, and the cap is the reason the local
-# backend is hard to fork-bomb. A future editor raising this to permit forking
-# must re-check the timeout path in ``exec`` — that path only stops what it
-# started because the child leads its own process group.
+#: The default process cap for a sandbox *profile*. Only the Podman backend can
+#: honour it, as ``--pids-limit`` (a per-container cgroup cap); the local backend
+#: refuses the option outright rather than applying something else. See
+#: :class:`LocalSubprocessBackend` for why ``RLIMIT_NPROC`` cannot express it.
 DEFAULT_MAX_PROCESSES = 64
 DEFAULT_MAX_OPEN_FILES = 64  # A low fd cap limits sockets without a network namespace.
 
@@ -46,6 +35,27 @@ DEFAULT_MAX_OPEN_FILES = 64  # A low fd cap limits sockets without a network nam
 # SIGKILL is uncatchable, so this is a backstop against an unkillable (D-state)
 # member, not an expected wait.
 _POST_KILL_DRAIN_SECONDS = 5.0
+
+#: Caps this platform cannot enforce at any value a caller would ask for, so
+#: requesting one is not a caller error and must not fail the run — but it must
+#: not read as applied either.
+#:
+#: Measured on the development host (macOS 15, CPython 3.12; pinned by
+#: ``test_local_rlimits.py``): Darwin aliases ``RLIMIT_AS`` to ``RLIMIT_RSS``
+#: (both are resource id 5) and returns ``EINVAL`` for every value below roughly
+#: 415 GiB — 64 MiB, 2 GiB and 16 GiB are all refused, while 1 TiB is accepted.
+#: The accepted range begins far above installed memory (16 GiB here), so no
+#: usable memory cap exists on macOS. ``getrlimit`` reports ``hard=RLIM_INFINITY``,
+#: so this is invisible to a parent-side hard-limit check: it is a property of the
+#: platform, not of the requested value. Linux enforces ``RLIMIT_AS`` normally and
+#: is unaffected.
+_UNENFORCEABLE_LIMITS: frozenset[int] = (
+    frozenset({resource.RLIMIT_AS}) if sys.platform == "darwin" else frozenset()
+)
+
+#: Option names already reported as unenforceable, so the warning is emitted once
+#: per process rather than once per sandbox acquisition.
+_warned_unenforceable: set[str] = set()
 
 logger = logging.getLogger(__name__)
 
@@ -67,37 +77,72 @@ def _build_clean_env() -> dict[str, str]:
     }
 
 
-def _make_rlimit_preexec(
+def _resolve_rlimits(
     cpu_seconds: int,
     address_space_bytes: int,
-    max_processes: int,
     max_open_files: int,
-):
-    """Build a ``preexec_fn`` applying ``resource.setrlimit`` caps.
+) -> tuple[tuple[int, int], ...]:
+    """Return the ``(resource_id, value)`` caps to apply, or refuse the request.
 
-    Runs in the forked child before ``exec``. Caps are best-effort — a platform
-    that rejects a given limit is skipped rather than crashing the parent (the
-    wall-clock ``timeout`` remains the backstop).
+    Resolving here rather than in the forked child is what makes a cap that
+    cannot apply visible: the child cannot report anything useful, because
+    CPython replaces a ``preexec_fn`` exception with the fixed message
+    ``"Exception occurred in preexec_fn."`` and drops the original.
 
-    "Skipped" includes a cap the kernel considers too *high*: a soft limit above
-    the host's hard limit raises and is swallowed, leaving that resource on the
-    host's inherited limit. Measured on the development host (uid ``RLIMIT_NPROC``
-    soft/hard 2666/4000): ``max_processes=4096`` leaves the child at ``(2666,
-    4000)``, i.e. effectively uncapped, while 64 and 1024 are applied exactly.
-    A caller asking for a very permissive cap therefore gets no cap at all.
+    Each requested cap is one of three things:
+
+    * enforceable — returned, and applied in the child with no fallback;
+    * above the host's hard limit — refused with :class:`SandboxError`, because
+      the caller asked for an isolation property this host cannot provide and a
+      silently uncapped sandbox is the worse answer. A child inherits the
+      parent's hard limits, so the parent can decide this before forking;
+    * unenforceable on this platform (:data:`_UNENFORCEABLE_LIMITS`) — dropped
+      with a warning, since no value would work and failing every run on the
+      platform is not a defensible response to a platform limitation.
+    """
+    applied: list[tuple[int, int]] = []
+    for res_id, value, option in (
+        (resource.RLIMIT_CPU, cpu_seconds, "cpu_seconds"),
+        (resource.RLIMIT_AS, address_space_bytes, "address_space_bytes"),
+        (resource.RLIMIT_NOFILE, max_open_files, "max_open_files"),
+    ):
+        if res_id in _UNENFORCEABLE_LIMITS:
+            if option not in _warned_unenforceable:
+                _warned_unenforceable.add(option)
+                logger.warning(
+                    "%s is not enforceable on %s: the sandbox runs without this cap. "
+                    "Use a container backend if the limit must hold.",
+                    option,
+                    sys.platform,
+                )
+            continue
+        try:
+            _soft, hard = resource.getrlimit(res_id)
+        except (ValueError, OSError) as exc:
+            raise SandboxError(f"host does not support the {option} resource limit: {exc}") from exc
+        if hard != resource.RLIM_INFINITY and value > hard:
+            raise SandboxError(
+                f"{option}={value} exceeds this host's hard limit of {hard} for the same "
+                f"resource, so the cap would not be applied and the sandbox would run "
+                f"uncapped. Lower {option} to {hard} or less, or raise the host limit."
+            )
+        applied.append((res_id, value))
+    return tuple(applied)
+
+
+def _make_rlimit_preexec(limits: tuple[tuple[int, int], ...]):
+    """Build a ``preexec_fn`` applying the caps resolved by :func:`_resolve_rlimits`.
+
+    Runs in the forked child before ``exec``. A failure here is deliberately not
+    swallowed: the child dies, ``Popen`` raises, and ``exec`` reports a failed
+    execution. Running sandboxed code with an isolation cap silently absent is
+    the worse outcome, because nothing downstream can tell that it did not apply.
+    Every cap the host is known to reject was already resolved away by the caller.
     """
 
     def _preexec() -> None:  # pragma: no cover — runs in the forked child
-        for res_id, soft in (
-            (resource.RLIMIT_CPU, cpu_seconds),
-            (resource.RLIMIT_AS, address_space_bytes),
-            (resource.RLIMIT_NPROC, max_processes),
-            (resource.RLIMIT_NOFILE, max_open_files),
-        ):
-            try:
-                resource.setrlimit(res_id, (soft, soft))
-            except (ValueError, OSError):
-                pass
+        for res_id, soft in limits:
+            resource.setrlimit(res_id, (soft, soft))
 
     return _preexec
 
@@ -109,6 +154,25 @@ class LocalSubprocessBackend:
     a clean environment, resource limits, and a timeout. It is intended for
     trusted-shape code where the threat is accidental failure rather than an
     adversarial program; untrusted code belongs in a container backend.
+
+    What this backend does and does not bound:
+
+    * **Wall clock** — enforced. A timed-out command is killed as a process
+      group, so it cannot leave a child running (see :meth:`exec`).
+    * **CPU time** and **open files** — enforced, via ``RLIMIT_CPU`` and
+      ``RLIMIT_NOFILE``.
+    * **Address space** — enforced via ``RLIMIT_AS`` where the platform supports
+      it. It does not on macOS; a warning names the gap once per process.
+    * **Process count** — *not bounded, at any setting.* ``RLIMIT_NPROC`` counts
+      every process of the real uid, not of this sandbox, so it is a threshold
+      against whatever the host account already runs rather than an allowance for
+      this command: measured on the development host (~420 processes owned by the
+      uid), a cap of 64 or 256 blocked every ``fork`` in the sandbox with
+      ``BlockingIOError: [Errno 35]``, while anything above ~420 never bound.
+      No value means what ``max_processes`` says, so this backend does not set it
+      and refuses the option instead of applying something else. The OS's per-uid
+      limit is the only backstop. A caller that needs a real process cap wants the
+      Podman backend, whose ``--pids-limit`` is a per-container cgroup limit.
     """
 
     def __init__(
@@ -117,16 +181,28 @@ class LocalSubprocessBackend:
         timeout: int = DEFAULT_TIMEOUT_SECONDS,
         cpu_seconds: int = DEFAULT_CPU_SECONDS,
         address_space_bytes: int = DEFAULT_ADDRESS_SPACE_BYTES,
-        max_processes: int = DEFAULT_MAX_PROCESSES,
+        max_processes: int | None = None,
         max_open_files: int = DEFAULT_MAX_OPEN_FILES,
     ) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be a positive number of seconds")
+        if max_processes is not None:
+            # The default is ``None``, and no profile reaches this constructor
+            # (``SandboxManager.acquire("python", **kwargs)`` forwards caller
+            # kwargs verbatim), so a value here was always typed by a caller.
+            # Refusing names where the capability lives; honouring it is
+            # impossible and ignoring it would be the silent-config defect.
+            raise SandboxError(
+                f"max_processes={max_processes} cannot be honoured by the local subprocess "
+                "backend: RLIMIT_NPROC is enforced per real uid, not per sandbox, so any "
+                "value either blocks every fork in the sandbox or never binds. Acquire the "
+                "podman backend, whose --pids-limit is a per-container cap, or drop the "
+                "option to run without a process bound."
+            )
         self._timeout = timeout
-        self._cpu_seconds = cpu_seconds
-        self._address_space_bytes = address_space_bytes
-        self._max_processes = max_processes
-        self._max_open_files = max_open_files
+        # The resolved caps are the only surviving form of the requested ones:
+        # they are applied in the child and named in the failure path below.
+        self._rlimits = _resolve_rlimits(cpu_seconds, address_space_bytes, max_open_files)
         self._workdir = tempfile.mkdtemp(prefix="apollo_local_sbx_")
         self._released = False
         logger.debug("LocalSubprocessBackend acquired; cwd=%s", self._workdir)
@@ -176,12 +252,7 @@ class LocalSubprocessBackend:
                     cwd=self._workdir,
                     env=_build_clean_env(),
                     start_new_session=True,
-                    preexec_fn=_make_rlimit_preexec(  # noqa: PLW1509 — POSIX rlimits
-                        self._cpu_seconds,
-                        self._address_space_bytes,
-                        self._max_processes,
-                        self._max_open_files,
-                    ),
+                    preexec_fn=_make_rlimit_preexec(self._rlimits),  # noqa: PLW1509 — rlimits
                 ) as process:
                     try:
                         stdout, stderr = process.communicate(timeout=self._timeout)
@@ -206,7 +277,13 @@ class LocalSubprocessBackend:
                         if process.poll() is None:
                             signal_process_group(process, signal.SIGKILL)
             except Exception as exc:  # noqa: BLE001 — never-crash boundary
-                logger.error("Local subprocess execution error: %s", exc)
+                # CPython reports a ``preexec_fn`` failure with a fixed message, so
+                # name the caps it was applying — they are all it does.
+                logger.error(
+                    "Local subprocess execution error: %s (resource caps %r)",
+                    exc,
+                    self._rlimits,
+                )
                 return ToolCallRecord(
                     tool_id="local_python",
                     exit_code=-1,

@@ -39,6 +39,13 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/output.py` owns backend-neutral bounded output capture and rendering.
   Podman runners and shell tools depend on this lower-level primitive instead
   of backends importing tool builtins.
+- `execution/backends/local.py` bounds wall clock, CPU time and open files, and
+  bounds address space where the platform enforces `RLIMIT_AS` (macOS does not,
+  and says so). It does **not** bound process count at any setting: `RLIMIT_NPROC`
+  is enforced per real uid rather than per sandbox, so the OS's per-user limit is
+  the only backstop and `max_processes` is refused rather than applied as
+  something else. A per-sandbox process cap means the Podman backend, whose
+  `--pids-limit` is a per-container cgroup limit.
 - `execution/process_group.py` owns group-wide signalling of sandboxed children,
   so a timeout stops the whole subtree instead of orphaning what the command
   spawned. Every backend that spawns one starts it with `start_new_session=True`
