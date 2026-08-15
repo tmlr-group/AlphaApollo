@@ -56,6 +56,7 @@ from alphaapollo.workflows.records import (
 from alphaapollo.workflows.report import (
     build_report,
     decoding_summary,
+    every_run_failed,
     format_report_markdown,
     git_sha,
     model_label,
@@ -134,7 +135,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         file=sys.stderr,
                     )
 
-            _run_repeated(
+            report = _run_repeated(
                 config,
                 workdir=namespace.workdir,
                 resume=config.execution.resume and not namespace.no_resume,
@@ -143,6 +144,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 reverse=namespace.reverse,
             )
         else:
+            report = None
             run(config)
     except (ConfigError, InputDataError) as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
@@ -152,6 +154,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 130
     except BaseException as exc:  # noqa: BLE001 - command boundary reports without traceback
         print(f"workflow failed: {exc}", file=sys.stderr)
+        return 1
+
+    # A run in which nothing ran is not a run that scored zero. Every cell ending
+    # in a typed error is how an unreachable server or an unserved model name
+    # arrives here, and exiting 0 beside a report of 0.000 hands that back as a
+    # measurement. The report is still written: it holds the evidence.
+    if report is not None and every_run_failed(report):
+        print(
+            "workflow failed: all runs ended in a typed error and none produced an "
+            "answer, so the report's rates measure nothing; see the per-cell "
+            "result.json error field",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
