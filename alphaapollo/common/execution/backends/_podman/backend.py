@@ -32,7 +32,7 @@ from alphaapollo.common.execution.backends.base import (
     OutputSink,
     SandboxProfile,
 )
-from alphaapollo.common.execution.tools.builtins.shell import format_truncated_output
+from alphaapollo.common.execution.output import format_truncated_output
 from alphaapollo.common.execution.tools.schemas import CostProgressRecord, ToolCallRecord
 from alphaapollo.common.execution.workspace import ArtifactStore
 

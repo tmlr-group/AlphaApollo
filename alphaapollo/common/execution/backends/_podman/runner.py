@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from alphaapollo.common.execution.backends.base import CancellationToken, OutputChunk, OutputSink
-from alphaapollo.common.execution.tools.builtins.shell import OutputAccumulator, TruncationResult
+from alphaapollo.common.execution.output import OutputAccumulator, TruncationResult
 
 logger = logging.getLogger(__name__)
 
