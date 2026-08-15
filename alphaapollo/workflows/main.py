@@ -48,13 +48,14 @@ from alphaapollo.workflows.config import (
     RunConfig,
     WorkflowConfig,
     _thaw_json,
+    compose_config_mapping,
     parse_run_config,
-    read_config_mapping,
 )
+from alphaapollo.workflows.config import read_config_mapping as read_config_mapping
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.workflow import StepResult, Workflow, WorkflowInput, WorkflowResult
 
-__all__ = ["load_prepared_inputs", "main", "run_workflow"]
+__all__ = ["load_prepared_inputs", "main", "read_config_mapping", "run_workflow"]
 
 _WORKFLOW_RESULT_SCHEMA_VERSION = 1
 _AGENT_TRAJECTORY_SCHEMA_VERSION = 1
@@ -474,7 +475,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     source = Path(namespace.config).resolve()
     try:
-        raw = read_config_mapping(source)
+        raw = compose_config_mapping(source)
         for override in namespace.overrides:
             _apply_override(raw, override)
         config = parse_run_config(raw, base_dir=source.parent)

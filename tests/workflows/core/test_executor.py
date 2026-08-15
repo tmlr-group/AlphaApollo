@@ -5,6 +5,7 @@ from collections.abc import Callable, Sequence
 
 import pytest
 
+from alphaapollo.common.prompts import prompt_digest
 from alphaapollo.reasoning.runtime import (
     AgentResult,
     AgentRuntime,
@@ -155,6 +156,39 @@ def test_batch_branching_routing_and_input_order() -> None:
         "pass problem",
     ]
     assert results[0].status == results[1].status == "completed"
+
+
+def test_shared_prompt_provenance_reaches_the_agent_task() -> None:
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "shared_prompt",
+                "roles": [
+                    {
+                        "id": "solver",
+                        "target": "runtime",
+                        "prompt_ref": "roles.model_default",
+                    }
+                ],
+                "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
+                "entry_step": "solve",
+                "transitions": [],
+            }
+        )
+    )
+    runtime = FakeRuntime(lambda task: "answer")
+
+    WorkflowExecutor(workflow, runtimes={"runtime": runtime}, verifiers={}).run(
+        WorkflowInput(input_id="one", problem="2 + 2")
+    )
+
+    task = runtime.batches[0][0]
+    assert task.system == ""
+    assert task.prompt == "2 + 2"
+    assert task.metadata["prompt_ref"] == "roles.model_default"
+    assert task.metadata["prompt_version"] == 1
+    assert task.metadata["prompt_digest"] == prompt_digest("", "2 + 2")
 
 
 def test_bounded_revise_loop_uses_fallback_after_budget() -> None:

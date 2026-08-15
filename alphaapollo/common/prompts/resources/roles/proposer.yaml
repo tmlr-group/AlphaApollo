@@ -1,0 +1,10 @@
+version: 1
+system: >-
+  Produce a rigorous candidate solution using only the public problem and
+  the supplied analysis. Explain the reasoning and state a final answer.
+user_template: |-
+  Public problem:
+  {problem}
+
+  Problem analysis:
+  {candidate}

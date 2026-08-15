@@ -63,10 +63,11 @@ class _TrajectorySlot:
         self.environment_init = result
         observation = result.observation
         initial_content = self.task.prompt if observation in (None, "") else observation
-        self.messages = [
-            {"role": "system", "content": self.task.system},
-            {"role": "user", "content": copy.deepcopy(initial_content)},
-        ]
+        messages: list[dict[str, Any]] = []
+        if self.task.system:
+            messages.append({"role": "system", "content": self.task.system})
+        messages.append({"role": "user", "content": copy.deepcopy(initial_content)})
+        self.messages = messages
         self.active = True
 
     def message_snapshot(self) -> tuple[Mapping[str, Any], ...]:

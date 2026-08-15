@@ -12,16 +12,15 @@ from typing import Any
 
 from omegaconf import OmegaConf
 
-from alphaapollo.common.environment.alfworld.prompts import (
-    ALFWORLD_TEMPLATE,
-    ALFWORLD_TEMPLATE_NO_HIS,
-)
 from alphaapollo.common.environment.registry import boolean, value_or_default
+from alphaapollo.common.prompts import resolve_prompt
 from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
     to_numpy,
 )
 from alphaapollo.learning.temporary_environment.memory import SimpleMemory
+
+_PROMPT = resolve_prompt("environments.alfworld")
 
 
 class TemporaryAlfWorldEnvironmentManager(TemporaryEnvironmentManagerBase):
@@ -110,12 +109,12 @@ class TemporaryAlfWorldEnvironmentManager(TemporaryEnvironmentManagerBase):
             actions = [action for action in admissible_actions[index] if action != "help"]
             formatted_actions = "\n".join(f"- {action}" for action in actions)
             if init or history_length <= 0:
-                prompt = ALFWORLD_TEMPLATE_NO_HIS.format(
+                prompt = _PROMPT.render_user(
                     current_observation=observation,
                     admissible_actions=formatted_actions,
                 )
             else:
-                prompt = ALFWORLD_TEMPLATE.format(
+                prompt = _PROMPT.render_continuation(
                     task_description=self.tasks[index],
                     step_count=len(self.memory[index]),
                     history_length=valid_lengths[index],

@@ -43,3 +43,10 @@ application concerns. The launchers build the prepared dataset before invoking
 the Workflow. A configured evaluation block delegates execution to the established
 resumable batch evaluator, which writes per-cell trajectories/results plus the
 aggregate JSON and Markdown reports.
+
+Role prompts are referenced by stable IDs such as `roles.proposer` and resolved
+from `alphaapollo.common.prompts`. Inline `system_prompt` and `input_template`
+remain supported for compatibility, but a role cannot combine them with
+`prompt_ref`. Use `roles.model_default` to send no system message and rely on the
+model provider's native chat template. Native tool descriptions remain separate
+structured schemas under `alphaapollo.common.execution.tools`.
