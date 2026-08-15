@@ -1,5 +1,11 @@
 defaults:
   - workflow
+  # `enable_python_code` below opens the internal `<python_code>` entry, which
+  # is `model_visible=False`: no tool schema is sent, so a solver that is not
+  # told the protocol cannot reach it and this condition measures what vanilla
+  # measures. This preset is `vanilla_reasoning` with the four solver roles
+  # told how to write the block.
+  - override preset@workflow: python_code_reasoning
   - _self_
 
 dataset:
@@ -24,11 +30,28 @@ runtimes:
       sampling:
         temperature: 0.0
         # Bounded by the turn budget, not by the prompt. Every turn's output is
-        # retained in the next turn's prompt, so the worst case for one problem is
-        # prompt + max_turns * max_tokens <= max_model_len. With max_model_len
-        # 65536, max_turns 4, and measured prompts of 198-1,940 tokens, the ceiling
-        # is about 15,800; 12,000 keeps headroom. Raising max_turns lowers this
-        # number -- the two trade against each other.
+        # retained in the next turn's prompt, and now that the solver is told how
+        # to write a `<python_code>` block, so is every tool result:
+        #   prompt + max_turns * max_tokens + retained tool results <= max_model_len
+        # Measured with the `bash` sibling, which shares this arithmetic
+        # (max_model_len 65536, max_turns 4, three AIME 2026 problems, 29 calls
+        # across both arms): first-turn prompts 387-2,362 tokens, largest prompt
+        # 6,338, largest completion 4,354, largest single turn prompt+completion
+        # 7,456, and every `<tool_response>` between 174 and 577 bytes -- about
+        # 45-145 tokens. 12,000 clears that by a wide margin.
+        #
+        # The worst case does not fit, and lowering this number is not the fix. A
+        # tool result truncates at 50KB per stream, so one observation can carry
+        # roughly 25,000 tokens; two of them (the packaged `max_tool_calls`) on top
+        # of 4 * 12,000 is already past 100,000. Solving for max_tokens instead
+        # gives about 3,200, under the completions these solutions need, so it
+        # would trade a rare overflow for routine truncation. The correction
+        # belongs on the observation: 65536 - 4 * 12000 leaves 17,536 tokens for
+        # the prompt and both results, so a per-stream cap near 12KB would make the
+        # bound hold. That is an Environment change with its own justification and
+        # is not made here; until it lands, a 50KB tool result overruns the context
+        # and the server rejects the request, which fails the cell loudly rather
+        # than scoring it.
         max_tokens: 12000
         provider_options:
           extra_body:

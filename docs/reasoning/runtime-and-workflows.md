@@ -252,5 +252,15 @@ scoring, resumption, trajectory metrics, and reporting to the evaluation package
 
 The compatibility `<python_code>` and native `bash` examples are available as
 `run_aime26_tool.sh` and `run_aime26_cli.sh`, respectively. They use the same prepared AIME
-boundary, vanilla solver-and-verifier Workflow, prompts, and persistence path.
-Only their tool grants and tool-capable Environment settings differ.
+boundary, solver-and-verifier topology, and persistence path. Their tool grants,
+tool-capable Environment settings, and solver role prompts differ.
+
+The prompts differ because they have to. A grant reaches the API without
+reaching the model's instructions: measured on a 27B server over three AIME 2026
+problems, `aime26_cli.yaml` offered `bash` on every solver turn and drew zero
+calls, because no packaged role prompt named a tool. Each tool arm now selects
+the preset whose solver prompts state the tool, what it runs, and when it is
+worth a call -- `preset/bash_reasoning.yaml` and
+`preset/python_code_reasoning.yaml`. The vanilla arm keeps the packaged
+`roles.*` prompts unchanged, so it remains the baseline the tool arms are
+compared against.

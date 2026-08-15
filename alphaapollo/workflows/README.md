@@ -73,8 +73,10 @@ python -m alphaapollo.workflows.main \
   --config examples/aime/configs/aime26_vanilla.yaml
 ```
 
-Two real-endpoint variants exercise the canonical tool-capable Environment
-while retaining the same vanilla solver-and-verifier preset and prompts:
+Two real-endpoint variants exercise the canonical tool-capable Environment. They
+keep the vanilla solver-and-verifier topology and select the preset whose solver
+prompts state the tool they grant, because a grant alone does not reach the
+model's instructions and a solver that is not told does not call:
 
 ```bash
 # Text-protocol <python_code> compatibility path.
@@ -90,8 +92,10 @@ bash examples/aime/run_aime26_cli.sh \
 
 The CLI endpoint must expose OpenAI-compatible tool calls and use the model's
 matching tool-call parser. The CLI variant grants `bash` through the solver
-Runtime options; the tool variant enables `<python_code>` in the Environment.
-Both retain tool exchanges in the Workflow trajectory.
+Runtime options and selects `preset/bash_reasoning.yaml`; the tool variant
+enables `<python_code>` in the Environment and selects
+`preset/python_code_reasoning.yaml`. Both retain tool exchanges in the Workflow
+trajectory.
 
 The packaged Hydra root `alphaapollo/configs/workflow.yaml` composes the generic
 dataset, runtime, verifier, Environment, and Workflow preset groups. Each runnable

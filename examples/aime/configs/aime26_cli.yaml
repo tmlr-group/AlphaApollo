@@ -1,5 +1,12 @@
 defaults:
   - workflow
+  # The only difference from `aime26_vanilla.yaml` used to be the two lines
+  # granting `bash`, and no role prompt mentioned a tool: the model was handed
+  # bash and never told, so this condition measured what vanilla measures
+  # (three AIME 2026 problems, 3/3 correct, 0 tool calls). This preset is
+  # `vanilla_reasoning` with the four solver roles told what they hold; vanilla
+  # keeps its own prompts so the comparison stays a comparison.
+  - override preset@workflow: bash_reasoning
   - _self_
 
 dataset:
@@ -25,11 +32,28 @@ runtimes:
       sampling:
         temperature: 0.0
         # Bounded by the turn budget, not by the prompt. Every turn's output is
-        # retained in the next turn's prompt, so the worst case for one problem is
-        # prompt + max_turns * max_tokens <= max_model_len. With max_model_len
-        # 65536, max_turns 4, and measured prompts of 198-1,940 tokens, the ceiling
-        # is about 15,800; 12,000 keeps headroom. Raising max_turns lowers this
-        # number -- the two trade against each other.
+        # retained in the next turn's prompt, and now that the solver is told it
+        # holds `bash`, so is every tool result:
+        #   prompt + max_turns * max_tokens + retained tool results <= max_model_len
+        # Measured here (max_model_len 65536, max_turns 4, three AIME 2026
+        # problems, 21 bash calls over three runs): first-turn prompts 387-2,362
+        # tokens, largest prompt 6,338, largest completion 4,354, largest single
+        # turn prompt+completion 7,456, and every `<tool_response>` between 174 and
+        # 577 bytes -- about 45-145 tokens -- because a command that prints a line
+        # or two returns a line or two. 12,000 clears that by a wide margin.
+        #
+        # The worst case does not fit, and lowering this number is not the fix.
+        # `bash` truncates stdout and stderr at 50KB each, so one observation can
+        # carry roughly 25,000 tokens; two of them (the packaged `max_tool_calls`)
+        # on top of 4 * 12,000 is already past 100,000. Solving for max_tokens
+        # instead gives about 3,200, under the 4,354-token completion this run
+        # needed, so it would trade a rare overflow for routine truncation. The
+        # correction belongs on the observation: 65536 - 4 * 12000 leaves 17,536
+        # tokens for the prompt and both results, so a per-stream cap near 12KB
+        # would make the bound hold. That is an Environment change with its own
+        # justification and is not made here; until it lands, a 50KB tool result
+        # overruns the context and the server rejects the request, which fails the
+        # cell loudly rather than scoring it.
         max_tokens: 12000
         tool_choice: auto
         provider_options:

@@ -76,7 +76,15 @@ def _verifier_route_config(
     }
 
 
-@pytest.mark.parametrize("name", ["vanilla_reasoning.yaml", "vanilla_ensemble.yaml"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "vanilla_reasoning.yaml",
+        "vanilla_ensemble.yaml",
+        "bash_reasoning.yaml",
+        "python_code_reasoning.yaml",
+    ],
+)
 def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
     config = load_workflow_config(PRESETS / name)
 
@@ -177,12 +185,49 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
         "execution",
         "scoring",
     }
-    assert config.workflow == load_workflow_config(PRESETS / "vanilla_reasoning.yaml")
+    assert config.workflow == load_workflow_config(PRESETS / "python_code_reasoning.yaml")
     assert config.environment.options["enable_python_code"] is True
     # The leaf's overrides survive composition, rather than the packaged
     # defaults (4096 tokens, the `served-model` placeholder) winning.
     assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 12000
     assert config.runtimes["solver"].options["model"] == "qwen3.5-27b"
+
+
+def test_every_tool_granting_example_tells_its_solver_roles_about_the_tool() -> None:
+    """A granted tool no prompt mentions measures the condition without the tool.
+
+    Measured before this guard existed: `aime26_cli.yaml` offered `bash` on every
+    solver turn (`tools_offered: ['bash']`, `tool_choice: auto`, the schema
+    reaching the API) and a live 27B server made zero calls across three AIME 2026
+    problems, because not one packaged role prompt named a tool, a sandbox, or
+    running code. A runtime grant reaches every role on that runtime, so every one
+    of them has to be told, not just the one that answers.
+
+    External runtimes are excluded: their agent announces its own tools, bridged
+    or native, so the role prompt is not the only thing that could say so.
+    """
+
+    checked = 0
+    for example in EXAMPLE_YAMLS:
+        config = load_run_config(example)
+        solver = config.runtimes.get("solver")
+        if solver is None or solver.type == "external":
+            continue
+        granted = tuple(solver.options.get("tools", ()))
+        python_code = bool(config.environment.options.get("enable_python_code", False))
+        if not granted and not python_code:
+            continue
+        solver_roles = [role for role in config.workflow.roles if role.target == "solver"]
+        assert solver_roles, example.name
+        for role in solver_roles:
+            for tool_id in granted:
+                assert f"`{tool_id}` tool" in role.system_prompt, (example.name, role.id, tool_id)
+            if python_code:
+                assert "<python_code>" in role.system_prompt, (example.name, role.id)
+        checked += 1
+    # aime26_cli grants `bash`; aime26_tool enables `<python_code>`. A rename that
+    # left neither reachable would otherwise pass this test by checking nothing.
+    assert checked == 2
 
 
 def test_packaged_hydra_groups_are_installed_as_resources() -> None:
@@ -194,6 +239,8 @@ def test_packaged_hydra_groups_are_installed_as_resources() -> None:
     assert root.joinpath("runtime", "external.yaml").is_file()
     assert root.joinpath("preset", "vanilla_reasoning.yaml").is_file()
     assert root.joinpath("preset", "vanilla_ensemble.yaml").is_file()
+    assert root.joinpath("preset", "bash_reasoning.yaml").is_file()
+    assert root.joinpath("preset", "python_code_reasoning.yaml").is_file()
     assert root.joinpath("environment", "none.yaml").is_file()
 
 
