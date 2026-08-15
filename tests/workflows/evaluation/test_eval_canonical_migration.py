@@ -16,7 +16,7 @@ from alphaapollo.data_preprocess import read_records
 from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.workflows.config import parse_run_config
+from alphaapollo.workflows.config import compose_config_mapping
 from alphaapollo.workflows.ensemble import select_result
 from alphaapollo.workflows.evaluation.aime import AimeProblem
 from alphaapollo.workflows.evaluation.batch import run_batch
@@ -111,7 +111,7 @@ def _mapping(tmp_path: Path, *, k: int = 1, concurrency: int = 1) -> dict:
         "verifiers": {},
         "environment": {"type": "text_only", "options": {}},
         "output": {"directory": str(tmp_path / "configured")},
-        "evaluation": {
+        "matrix": {
             "dataset": "aime2024_30",
             "conditions": ["no_tool"],
             "k": k,
@@ -432,15 +432,12 @@ def test_eval_uses_declared_public_dataset_and_binds_private_gold(tmp_path: Path
         "id_key": "task_uid",
         "metadata_keys": [],
     }
-    # The prepared-dataset pointer lives on RunConfig.evaluation. The evaluation
-    # CLI's parse_config pops the same ``evaluation`` key for its matrix, so this
-    # binding is exercised through the canonical run config directly.
     raw["evaluation"] = {
         "dataset_root": str(dataset_root),
         "source_id": "aime_test",
         "version": "v1",
     }
-    config = parse_run_config(raw)
+    config = parse_config(raw)
 
     records = run_batch(config, workdir=tmp_path / "declared")
 
@@ -463,7 +460,7 @@ def test_eval_uses_declared_public_dataset_and_binds_private_gold(tmp_path: Path
     )
     raw["dataset"]["path"] = str(substituted)
     with pytest.raises(EvaluationConfigError, match="does not match private evaluation statement"):
-        run_batch(parse_run_config(raw), workdir=tmp_path / "mismatch")
+        run_batch(parse_config(raw), workdir=tmp_path / "mismatch")
     assert not (tmp_path / "mismatch").exists()
 
 
@@ -509,7 +506,7 @@ def test_legacy_mapping_is_rejected_before_workdir_or_resources(
         "version": 1,
         "solver": {"backend": "fake"},
         "verifier": {"kind": "llm_as_judge", "backend": "fake"},
-        "evaluation": {"conditions": ["no_tool"]},
+        "matrix": {"conditions": ["no_tool"]},
     }
     workdir = tmp_path / "must-not-exist"
 
@@ -524,7 +521,7 @@ def test_legacy_mapping_is_rejected_before_workdir_or_resources(
 
 def test_condition_must_match_configured_workflow_resources(tmp_path: Path) -> None:
     raw = _mapping(tmp_path)
-    raw["evaluation"]["conditions"] = ["python_code"]
+    raw["matrix"]["conditions"] = ["python_code"]
     config = parse_config(raw)
     workdir = tmp_path / "must-not-exist"
     with pytest.raises(EvaluationConfigError, match="does not match the configured Workflow"):
@@ -746,3 +743,29 @@ def test_eval_cli_reports_missing_prepared_dataset_as_config_error(
     assert "config error:" in captured.err
     assert "requires a prepared dataset" in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_evaluation_block_reaches_the_run_config_through_the_eval_cli_parser() -> None:
+    """Both CLIs must read one recipe the same way.
+
+    ``evaluation`` names the prepared build that owns the private gold, and
+    ``matrix`` names this runner's sweep. They previously shared one key, which
+    left ``RunConfig.evaluation`` unset here and rejected the shipped examples.
+    """
+
+    config_dir = Path(__file__).parents[3] / "examples/workflows/configs"
+    for name in ("vanilla", "tool", "cli"):
+        path = config_dir / f"aime26_{name}.yaml"
+        config = parse_config(compose_config_mapping(path), base_dir=path.parent)
+
+        assert config.run.evaluation is not None, name
+        assert config.run.evaluation.source_id == "aime2026_30"
+        assert config.evaluation.conditions == ("no_tool",)
+
+
+def test_matrix_keys_left_under_evaluation_name_their_new_home(tmp_path: Path) -> None:
+    raw = _mapping(tmp_path)
+    raw["evaluation"] = {"conditions": ["no_tool"], "k": 2}
+
+    with pytest.raises(EvaluationConfigError, match=r"belong under a top-level 'matrix' block"):
+        parse_config(raw)

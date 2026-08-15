@@ -52,6 +52,11 @@ class EvaluationConfigError(ConfigError):
     """An evaluation recipe cannot be represented without semantic loss."""
 
 
+# Sweep knobs owned by this runner. ``evaluation`` stays the RunConfig pointer at
+# the prepared build, so the two blocks never contend for one key again.
+_MATRIX_KEYS = frozenset({"dataset", "conditions", "k", "seed_base", "limit", "concurrency"})
+
+
 @dataclass(frozen=True, slots=True)
 class EvaluationMatrix:
     """Evaluation-only matrix and scheduling policy."""
@@ -106,11 +111,14 @@ def parse_config(
     *,
     base_dir: str | Path | None = None,
 ) -> EvaluationRunConfig:
-    """Parse a canonical run recipe with optional evaluation policy.
+    """Parse a canonical run recipe with an optional evaluation matrix.
 
-    Canonical recipes may add an ``evaluation`` block beside the ordinary
-    ``RunConfig`` fields.  When absent, a single ``no_tool`` sample is used and
-    the bundled benchmark name is inferred from the prepared dataset path.
+    Two neighbouring blocks describe different things and are kept apart:
+    ``evaluation`` is the ``RunConfig`` pointer at the prepared build that owns
+    the private gold, and ``matrix`` is this runner's own sweep policy
+    (conditions, k, seeds, sharding).  Only ``matrix`` is consumed here; the rest
+    of the mapping, ``evaluation`` included, is parsed as an ordinary
+    ``RunConfig`` so both CLIs read one recipe the same way.
 
     Legacy Reasoning recipes are deliberately rejected.  Issue #184 requires
     in-repository callers to migrate in the same refactor and explicitly rules
@@ -130,14 +138,38 @@ def parse_config(
             "RunConfig (workflow, dataset, runtimes, verifiers, environment, output) "
             "with an optional evaluation block"
         )
-    evaluation_raw = mapping.pop("evaluation", None)
+    matrix_raw = mapping.pop("matrix", None)
+    _reject_matrix_keys_under_evaluation(mapping.get("evaluation"))
     try:
         run = parse_run_config(mapping, base_dir=root)
     except ConfigError as exc:
         raise EvaluationConfigError(str(exc)) from exc
-    default_dataset = _dataset_name_from_path(run.dataset.path)
-    evaluation = _parse_evaluation(evaluation_raw, default_dataset=default_dataset)
+    default_dataset = (
+        run.evaluation.source_id
+        if run.evaluation is not None
+        else _dataset_name_from_path(run.dataset.path)
+    )
+    evaluation = _parse_evaluation(matrix_raw, default_dataset=default_dataset)
     return EvaluationRunConfig(run=run, evaluation=evaluation)
+
+
+def _reject_matrix_keys_under_evaluation(value: Any) -> None:
+    """Fail loudly when sweep knobs are still written under ``evaluation``.
+
+    The two blocks used to share one key, which silently left the prepared-data
+    pointer unset for this CLI. A misplaced knob must name its new home rather
+    than be dropped.
+    """
+
+    if not isinstance(value, Mapping):
+        return
+    misplaced = sorted(set(value) & _MATRIX_KEYS)
+    if misplaced:
+        raise EvaluationConfigError(
+            f"evaluation matrix keys {misplaced} belong under a top-level 'matrix' block; "
+            "'evaluation' now only points at the prepared dataset "
+            "(dataset_root, source_id, version, report_name)"
+        )
 
 
 def coerce_config(value: object, *, base_dir: str | Path | None = None) -> EvaluationRunConfig:
@@ -243,11 +275,10 @@ def _parse_evaluation(
     default_dataset: str,
     default_conditions: tuple[str, ...] = ("no_tool",),
 ) -> EvaluationMatrix:
-    raw = _mapping(value, "evaluation")
-    allowed = {"dataset", "conditions", "k", "seed_base", "limit", "concurrency"}
-    unknown = sorted(set(raw) - allowed)
+    raw = _mapping(value, "matrix")
+    unknown = sorted(set(raw) - _MATRIX_KEYS)
     if unknown:
-        raise EvaluationConfigError(f"unknown evaluation keys: {unknown}")
+        raise EvaluationConfigError(f"unknown matrix keys: {unknown}")
     conditions = raw.get("conditions", default_conditions)
     if isinstance(conditions, str):
         conditions = (conditions,)

@@ -59,7 +59,7 @@ def _config(k: int, limit: int) -> dict:
         "verifiers": {},
         "environment": {"type": "text_only", "options": {}},
         "output": {"directory": "unused-output", "format": "jsonl"},
-        "evaluation": {
+        "matrix": {
             "dataset": "aime2024_30",
             "conditions": ["no_tool"],
             "k": k,

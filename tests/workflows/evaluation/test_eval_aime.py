@@ -106,7 +106,7 @@ def _canonical_mapping(tmp_path: Path) -> dict:
         "verifiers": {},
         "environment": {"type": "text_only", "options": {}},
         "output": {"directory": str(tmp_path / "configured")},
-        "evaluation": {"dataset": "aime2024_30", "conditions": ["no_tool"]},
+        "matrix": {"dataset": "aime2024_30", "conditions": ["no_tool"]},
     }
 
 
