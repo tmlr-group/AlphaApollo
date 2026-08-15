@@ -15,11 +15,6 @@ from alphaapollo.common.execution.tools.builtins._files.tools import (
     WorkspaceTool,
     WriteTool,
 )
-from alphaapollo.common.execution.tools.builtins._files.worker import (
-    _WORKSPACE_WORKER as _WORKSPACE_WORKER_IMPL,
-)
-
-_WORKSPACE_WORKER = _WORKSPACE_WORKER_IMPL
 
 __all__ = [
     "EditTool",

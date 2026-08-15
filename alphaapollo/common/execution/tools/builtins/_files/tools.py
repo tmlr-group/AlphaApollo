@@ -22,7 +22,7 @@ from alphaapollo.common.execution.tools.builtins._files.command import (
     non_empty_string_problem,
     optional_integer_problem,
 )
-from alphaapollo.common.execution.tools.builtins.shell import BashTool
+from alphaapollo.common.execution.tools.builtins._shell.bash import BashTool
 from alphaapollo.common.execution.tools.schemas import CostProgressRecord, ToolCallRecord
 from alphaapollo.common.execution.workspace import ArtifactStore
 

@@ -16,7 +16,9 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.tools.base import INTERNAL_PYTHON_TOOL_ID
 from alphaapollo.common.trajectory import TrajectoryStore
+from alphaapollo.common.trajectory import metrics as metrics_module
 from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -30,6 +32,19 @@ from alphaapollo.common.trajectory.metrics import (
 )
 from alphaapollo.common.trajectory.schemas import TrajectoryEvent, TrajectoryEventType
 from tests.common.environment.fakes import CanonicalTestToolBridge
+
+
+def test_reducer_reads_the_same_python_tool_id_the_catalog_writes() -> None:
+    """The reducer restates the tool id instead of importing the catalog.
+
+    `metrics.py` deliberately keeps its own copy so reducing a trajectory does
+    not pull the platform-specific execution aggregate in at evaluation import
+    time. That is only safe while the two spellings agree: renaming the catalog
+    id alone would silently zero the python-tool failure and repair counters
+    rather than fail.
+    """
+
+    assert metrics_module.INTERNAL_PYTHON_TOOL_ID == INTERNAL_PYTHON_TOOL_ID
 
 
 def build_store(jsonl_path: Path, artifact_root: Path) -> TrajectoryStore:

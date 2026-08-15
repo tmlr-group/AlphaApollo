@@ -14,6 +14,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+# The host-side caps every bounded tool result is rendered through. The
+# workspace worker restates them as its own ``MAX_LINES``/``MAX_BYTES`` because
+# it runs inside the sandbox and cannot import this module; it then reserves
+# room below them for its truncation notice, so a head-oriented workspace result
+# is never tail-truncated here. Changing either value alone breaks that
+# relation, so ``test_worker_output_caps_match_the_host_side_accumulator`` pins
+# the two together.
 DEFAULT_MAX_LINES = 2_000
 DEFAULT_MAX_BYTES = 50 * 1024
 

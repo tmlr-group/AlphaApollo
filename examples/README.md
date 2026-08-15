@@ -10,9 +10,13 @@ exercise and the one to start from.
 
 ```bash
 python -m pip install -e ".[data]"
-python -m alphaapollo.data_preprocess.prepare_aime --output-root data
 bash examples/aime/run_aime26_vanilla.sh
 ```
+
+Each `run_aime26_*.sh` sources `aime/_aime26_common.sh`, which is the single
+place that pins the repository root, the proxy handling for a local endpoint,
+and the prepared build (`MathArena/aime_2026` as `aime2026_30`) the three
+configs expect. The scripts may be run from any directory.
 
 Three variants differ only in what the solver may use:
 
@@ -38,7 +42,7 @@ add a test that runs it.
 
 | Path | Referenced by | Likely owner |
 | --- | --- | --- |
-| `configs/environments/alfworld_textworld.yaml` | `docs/environments/alfworld.md` | AlfWorld environment |
+| `configs/environments/alfworld_textworld.yaml` | `docs/environments/alfworld.md`, and `tests/research/test_alfworld_webshop_registration.py` for its data root only | AlfWorld environment |
 | `configs/environments/sokoban.yaml` | `docs/environments/sokoban.md` | Sokoban environment |
 | `configs/environments/webshop_local.yaml` | `docs/environments/webshop.md` | WebShop environment |
 | `configs/environments/search.yaml` | `docs/environments/search.md` | Search environment |
