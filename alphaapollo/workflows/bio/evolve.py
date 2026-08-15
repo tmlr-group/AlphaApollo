@@ -8,6 +8,7 @@ does not belong in this runner (or in an agent tool grant).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -20,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from alphaapollo.common.execution import ArtifactStore
 
-_FROZEN = ConfigDict(extra="forbid", frozen=True, strict=True)
+_FROZEN = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
 
 class RankingStrategy(BaseModel):
@@ -433,9 +434,18 @@ class StateEvolutionRunner:
         for line_number, line in enumerate(Path(event_log).read_text().splitlines(), start=1):
             try:
                 event = json.loads(line)
+                artifact_hash = event["artifact_hash"]
+                unsigned_event = {
+                    key: value for key, value in event.items() if key != "artifact_hash"
+                }
+                expected_hash = hashlib.sha256(_json_bytes(unsigned_event)).hexdigest()
+                if artifact_hash != expected_hash:
+                    raise ValueError("event digest does not match its content")
+                if event["version"] != 1:
+                    raise ValueError("unsupported evolution event version")
                 kind = event["kind"]
                 run_id = event["run_id"]
-            except (json.JSONDecodeError, KeyError) as exc:
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
                 raise ValueError(f"invalid evolution event at line {line_number}") from exc
             if state is not None and run_id != state.run_id:
                 raise ValueError("event log contains multiple run ids")

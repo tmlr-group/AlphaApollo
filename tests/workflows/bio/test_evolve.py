@@ -77,6 +77,8 @@ def test_models_are_strict_frozen_and_require_state_evidence():
             ranking_ref="ranking",
             state_evidence_refs=(),
         )
+    with pytest.raises(ValidationError):
+        evaluation(0.1, 0.2, cost=float("inf"))
 
 
 def test_seed_accept_and_revision_lineage(tmp_path):
@@ -161,6 +163,20 @@ def test_resume_replay_lock_and_content_addressed_events(tmp_path):
     assert resumed.state.locked
     with pytest.raises(RuntimeError, match="locked"):
         resumed.evolve()
+
+
+def test_replay_rejects_an_event_changed_without_its_content_digest(tmp_path):
+    seed = strategy("s0", ("a", "b", "c"))
+    run, _ = runner(tmp_path, [], [evaluation(0.3, 0.5)])
+    run.seed(seed)
+
+    event_log = tmp_path / "events.jsonl"
+    event = json.loads(event_log.read_text())
+    event["strategy"]["ranking"] = ["c", "b", "a"]
+    event_log.write_text(json.dumps(event) + "\n")
+
+    with pytest.raises(ValueError, match="invalid evolution event at line 1"):
+        StateEvolutionRunner.replay(event_log)
 
 
 def test_unsandboxed_client_and_incomplete_ranking_are_refused(tmp_path):

@@ -21,13 +21,6 @@ from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRe
 from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
 
 BIO_TOOL_SOURCE = "apollo-bio"
-BIO_TOOL_IDS = (
-    "state_predict",
-    "response_analyze",
-    "effect_to_hit_rank",
-    "artifact_get",
-    "benchmark_validate",
-)
 
 _STRICT = ConfigDict(extra="forbid", strict=True, frozen=True)
 _JSON_ARTIFACT_TYPE = "application/vnd.alphaapollo.bio+json"
@@ -92,15 +85,6 @@ class BenchmarkValidator(Protocol):
     def __call__(self, *, ranking: tuple[str, ...]) -> Mapping[str, Any]: ...
 
 
-_INPUT_MODELS: dict[str, type[BaseModel]] = {
-    "state_predict": StatePredictInput,
-    "response_analyze": ResponseAnalyzeInput,
-    "effect_to_hit_rank": EffectToHitRankInput,
-    "artifact_get": ArtifactGetInput,
-    "benchmark_validate": BenchmarkValidateInput,
-}
-
-
 def _schema(model: type[BaseModel]) -> dict[str, Any]:
     schema = model.model_json_schema()
     # Titles are noise in model tool descriptions and make snapshots brittle.
@@ -108,38 +92,47 @@ def _schema(model: type[BaseModel]) -> dict[str, Any]:
     return schema
 
 
-BIO_TOOL_SPECS = (
-    ToolSpec(
-        tool_id="state_predict",
-        description="Predict public cellular responses for frozen candidate IDs using STATE.",
-        parameters=_schema(StatePredictInput),
-        source=BIO_TOOL_SOURCE,
+_TOOL_DEFINITIONS = (
+    (
+        "state_predict",
+        "Predict public cellular responses for frozen candidate IDs using STATE.",
+        StatePredictInput,
     ),
-    ToolSpec(
-        tool_id="response_analyze",
-        description="Summarize a STATE response artifact without reading benchmark labels.",
-        parameters=_schema(ResponseAnalyzeInput),
-        source=BIO_TOOL_SOURCE,
+    (
+        "response_analyze",
+        "Summarize a STATE response artifact without reading benchmark labels.",
+        ResponseAnalyzeInput,
     ),
-    ToolSpec(
-        tool_id="effect_to_hit_rank",
-        description="Convert response-effect evidence into a complete candidate ranking.",
-        parameters=_schema(EffectToHitRankInput),
-        source=BIO_TOOL_SOURCE,
+    (
+        "effect_to_hit_rank",
+        "Convert response-effect evidence into a complete candidate ranking.",
+        EffectToHitRankInput,
     ),
-    ToolSpec(
-        tool_id="artifact_get",
-        description="Read one JSON artifact granted to the current Apollo-Bio run.",
-        parameters=_schema(ArtifactGetInput),
-        source=BIO_TOOL_SOURCE,
+    (
+        "artifact_get",
+        "Read one JSON artifact granted to the current Apollo-Bio run.",
+        ArtifactGetInput,
     ),
-    ToolSpec(
-        tool_id="benchmark_validate",
-        description="Validate a ranking in a sandbox and return aggregate metrics only.",
-        parameters=_schema(BenchmarkValidateInput),
-        source=BIO_TOOL_SOURCE,
+    (
+        "benchmark_validate",
+        "Validate a ranking in a sandbox and return aggregate metrics only.",
+        BenchmarkValidateInput,
     ),
 )
+
+_INPUT_MODELS: dict[str, type[BaseModel]] = {
+    tool_id: model for tool_id, _, model in _TOOL_DEFINITIONS
+}
+BIO_TOOL_SPECS = tuple(
+    ToolSpec(
+        tool_id=tool_id,
+        description=description,
+        parameters=_schema(model),
+        source=BIO_TOOL_SOURCE,
+    )
+    for tool_id, description, model in _TOOL_DEFINITIONS
+)
+BIO_TOOL_IDS = tuple(spec.tool_id for spec in BIO_TOOL_SPECS)
 
 
 def bio_tool_catalog() -> ToolCatalog:

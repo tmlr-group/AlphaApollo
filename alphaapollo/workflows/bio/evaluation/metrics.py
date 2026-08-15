@@ -216,9 +216,7 @@ def _as_key(value: EvaluationKey | tuple[str, str]) -> EvaluationKey:
         return value
     if isinstance(value, tuple) and len(value) == 2:
         return EvaluationKey(*value)
-    if hasattr(value, "pert") and hasattr(value, "pheno"):
-        return EvaluationKey(value.pert, value.pheno)
-    raise TypeError("label keys must provide pert and pheno")
+    raise TypeError("label keys must be EvaluationKey or (pert, pheno) tuples")
 
 
 def _label(value: bool | int) -> bool:

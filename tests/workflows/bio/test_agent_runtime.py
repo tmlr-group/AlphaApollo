@@ -9,11 +9,11 @@ import pytest
 
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
+from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 from alphaapollo.workflows.bio import agent_runtime
 from alphaapollo.workflows.bio.agent_runtime import (
     ExternalAgentRankingProposer,
     build_bio_external_agent_runtime,
-    build_bio_external_runtime_from_session,
 )
 from alphaapollo.workflows.bio.evolve import (
     AggregateObservation,
@@ -162,7 +162,7 @@ def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Pa
         sessions.append(session)
         return session
 
-    runtime = build_bio_external_runtime_from_session(
+    runtime = ExternalAgentRuntime(
         session_factory,
         agent="fake-scientist",
         model="fake-model",

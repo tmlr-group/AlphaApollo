@@ -6,17 +6,11 @@ import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from ..task_package import CandidateKey
 
-@dataclass(frozen=True, order=True)
-class EvaluationKey:
-    """One row in the frozen PerturbHD evaluation index."""
-
-    pert: str
-    pheno: str
-
-    def __post_init__(self) -> None:
-        if not self.pert or not self.pheno:
-            raise ValueError("evaluation keys require non-empty pert and pheno")
+# Keep the established evaluator import while making TaskPackage the only owner
+# of evaluation-row identity and validation.
+EvaluationKey = CandidateKey
 
 
 @dataclass(frozen=True)
@@ -77,11 +71,7 @@ def _key(value: EvaluationKey | tuple[str, str]) -> EvaluationKey:
         return value
     if isinstance(value, tuple) and len(value) == 2:
         return EvaluationKey(value[0], value[1])
-    # CandidateKey lives in task_package.py. Keeping this a structural boundary
-    # avoids a dependency cycle while accepting the canonical package type.
-    if hasattr(value, "pert") and hasattr(value, "pheno"):
-        return EvaluationKey(value.pert, value.pheno)
-    raise TypeError("evaluation index entries must provide pert and pheno")
+    raise TypeError("evaluation index entries must be EvaluationKey or (pert, pheno) tuples")
 
 
 def _row(value: RankingRow | Mapping[str, object]) -> RankingRow:

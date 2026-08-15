@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,6 @@ from alphaapollo.reasoning.runtime import AgentTask
 from alphaapollo.reasoning.runtime.external import session_factory as registered_session_factory
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
-    ExternalAgentSession,
 )
 
 from .evolve import ProposalContext, RankingStrategy
@@ -65,27 +64,6 @@ def build_bio_external_agent_runtime(
     )
     return ExternalAgentRuntime(
         registered_session_factory(agent, options),
-        agent=agent,
-        model=model,
-        workspace_root=workspace_root,
-        keep_workspaces=keep_workspaces,
-        concurrency=concurrency,
-    )
-
-
-def build_bio_external_runtime_from_session(
-    session_factory: Callable[[], ExternalAgentSession],
-    *,
-    agent: str,
-    model: str,
-    workspace_root: Path | str | None = None,
-    keep_workspaces: bool = False,
-    concurrency: int = 1,
-) -> ExternalAgentRuntime:
-    """Testing/custom-provider seam when the session is already configured."""
-
-    return ExternalAgentRuntime(
-        session_factory,
         agent=agent,
         model=model,
         workspace_root=workspace_root,
@@ -243,5 +221,4 @@ Do not change the task, candidate set, split, evaluator, or metric."""
 __all__ = [
     "ExternalAgentRankingProposer",
     "build_bio_external_agent_runtime",
-    "build_bio_external_runtime_from_session",
 ]

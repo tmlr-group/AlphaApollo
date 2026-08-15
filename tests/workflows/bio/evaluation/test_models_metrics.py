@@ -10,6 +10,12 @@ from alphaapollo.workflows.bio.evaluation import (
     evaluate_perturb_hd,
     evaluate_perturb_hd_details,
 )
+from alphaapollo.workflows.bio.task_package import CandidateKey
+
+
+def test_evaluation_key_is_the_task_package_candidate_key() -> None:
+    assert EvaluationKey is CandidateKey
+
 
 INDEX = tuple(EvaluationKey(f"g{i}", "p") for i in range(4))
 
