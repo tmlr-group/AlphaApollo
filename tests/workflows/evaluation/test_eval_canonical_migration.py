@@ -23,13 +23,13 @@ from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import compose_config_mapping
 from alphaapollo.workflows.ensemble import select_result
-from alphaapollo.workflows.evaluation.cli import _max_rounds
 from alphaapollo.workflows.evaluation.cli import main as run_eval_cli
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
     parse_config,
 )
 from alphaapollo.workflows.evaluation.report import build_report
+from alphaapollo.workflows.evaluation.report.context import _max_rounds
 from alphaapollo.workflows.evaluation.run.record import RunRecord
 from alphaapollo.workflows.evaluation.run.runner import run_batch
 from alphaapollo.workflows.evaluation.task import AimeProblem
