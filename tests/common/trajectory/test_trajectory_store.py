@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,11 +19,15 @@ from alphaapollo.common.trajectory import (
     TrajectoryStore,
     TrajectoryStoreError,
 )
+from alphaapollo.common.trajectory.metrics import reduce_trajectory
 from alphaapollo.common.trajectory.schemas import (
+    TRAJECTORY_EVENT_SCHEMA_VERSION,
     TRAJECTORY_SCHEMA_VERSION,
     TrajectoryEvent,
     TrajectoryEventType,
 )
+
+_FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def _event(
@@ -374,6 +379,48 @@ def test_reader_accepts_unknown_additive_field_but_rejects_new_major(
             jsonl_path=store.jsonl_path,
             artifacts=ArtifactStore(tmp_path / "artifacts"),
         )
+
+
+def test_trajectory_written_before_event_schema_1_1_still_opens(tmp_path: Path) -> None:
+    """Round trip a real pre-1.1 ledger, not a hand-built dict.
+
+    ``fixtures/trajectory_event_schema_1_0.jsonl`` was written by ``TrajectoryStore``
+    at commit 839efcc4, before ``TrajectoryEvent.cost_delta`` was removed, so every
+    line carries the field. ``TRAJECTORY_SCHEMA_VERSION`` is validated for exact
+    equality by both readers below; this file is the evidence that removing an event
+    field left it at 1.
+    """
+
+    jsonl_path = tmp_path / "trajectory.jsonl"
+    shutil.copyfile(_FIXTURES / "trajectory_event_schema_1_0.jsonl", jsonl_path)
+    store = TrajectoryStore(jsonl_path=jsonl_path, artifacts=ArtifactStore(tmp_path / "art"))
+
+    recorded = store.read_events()
+    assert [event.event_id for event in recorded] == [
+        "event-1",
+        "event-2",
+        "event-3",
+        "event-4",
+    ]
+    assert [event.schema_version for event in recorded] == ["1.0"] * 4
+    assert [event.trajectory_schema_version for event in recorded] == [
+        TRAJECTORY_SCHEMA_VERSION
+    ] * 4
+    # The removed field survives as an extra rather than failing validation.
+    assert [sorted(event.model_extra or {}) for event in recorded] == [["cost_delta"]] * 4
+    assert recorded[2].model_extra["cost_delta"]["tokens"] == 7
+
+    appended = store.append(_event("event-5", TrajectoryEventType.CLAIM_VERIFIED))
+    assert appended.schema_version == TRAJECTORY_EVENT_SCHEMA_VERSION
+    assert appended.sequence == 4
+    store.close()
+
+    reopened = TrajectoryStore(jsonl_path=jsonl_path, artifacts=ArtifactStore(tmp_path / "art"))
+    assert [event.schema_version for event in reopened.read_events()] == ["1.0"] * 4 + ["1.1"]
+    reopened.close()
+
+    # metrics.py is the second exact-version reader of the same file.
+    assert reduce_trajectory(jsonl_path).prompt_tokens == 11
 
 
 def test_query_filters_session_branch_and_event_type(tmp_path: Path) -> None:

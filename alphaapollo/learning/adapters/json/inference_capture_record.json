@@ -16,18 +16,6 @@
           "title": "Byte Order",
           "type": "string"
         },
-        "device": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Device"
-        },
         "dtype": {
           "title": "Dtype",
           "type": "string"
