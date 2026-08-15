@@ -223,6 +223,9 @@ def _task(task_id: str, **metadata: Any) -> AgentTask:
     round_index = metadata.pop("round_index", 0)
     sample_id = metadata.pop("sample_id", 0)
     sampling_seed = metadata.pop("sampling_seed", None)
+    environment_slot = metadata.pop("environment_slot", 0)
+    environment_seed = metadata.pop("environment_seed", None)
+    environment_payload = metadata.pop("task_payload", {})
     return AgentTask(
         task_id=task_id,
         system="solve",
@@ -235,6 +238,9 @@ def _task(task_id: str, **metadata: Any) -> AgentTask:
         round_index=round_index,
         sample_id=sample_id,
         sampling_seed=sampling_seed,
+        environment_slot=environment_slot,
+        environment_seed=environment_seed,
+        environment_payload=environment_payload,
     )
 
 
@@ -987,8 +993,8 @@ def test_environment_context_receives_mutable_thawed_task_payload() -> None:
     assert context.task_payload == {"items": ["caller", "environment"]}
     assert context.environment_config == {"limits": {"turns": 2}}
     assert context.metadata == {"labels": ["caller", "environment"]}
+    assert task.environment_payload == {"items": ("caller",)}
     assert task.metadata == {
-        "task_payload": {"items": ("caller",)},
         "environment_config": {"limits": {"turns": 1}},
         "labels": ("caller",),
     }
