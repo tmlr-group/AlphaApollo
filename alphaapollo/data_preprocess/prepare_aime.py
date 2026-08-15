@@ -1,0 +1,185 @@
+"""Prepare an AIME dataset from Hugging Face Hub or local tabular files."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from alphaapollo.data_preprocess.core import (
+    BuildRequest,
+    ExistingPolicy,
+    NormalizeContext,
+    OutputFormat,
+    PreparedDataset,
+    PreparedExample,
+    prepare_dataset,
+    raw_digest,
+    task_uid,
+)
+from alphaapollo.data_preprocess.io import default_root
+
+__all__ = ["prepare"]
+
+
+BUILDER_NAME = "aime"
+BUILDER_VERSION = "1"
+DEFAULT_SOURCE = "MathArena/aime_2026"
+DEFAULT_REVISION = "d2de22f3c656b4f56cf8981212186377d1e23bc3"
+DEFAULT_DATASET_NAME = "aime2026_30"
+_ANSWER_SPACE = {"kind": "integer", "min": 0, "max": 999}
+
+
+def _first_present(raw: Mapping[str, Any], names: Sequence[str], label: str) -> tuple[str, Any]:
+    for name in names:
+        if name in raw and raw[name] is not None:
+            return name, raw[name]
+    raise ValueError(f"AIME row is missing {label}; tried {list(names)}")
+
+
+def _normalize_answer(value: Any) -> str:
+    if isinstance(value, bool):
+        raise ValueError("AIME answer must be an integer, not bool")
+    if isinstance(value, int):
+        answer = str(value)
+    elif isinstance(value, float) and value.is_integer():
+        answer = str(int(value))
+    elif isinstance(value, str):
+        answer = value.strip()
+    else:
+        raise ValueError(f"unsupported AIME answer type: {type(value).__name__}")
+    if not answer.isdigit() or not 0 <= int(answer) <= 999:
+        raise ValueError(f"AIME answer must be an integer in [0, 999], got {answer!r}")
+    return answer
+
+
+def _year(raw: Mapping[str, Any], dataset_name: str) -> str:
+    if raw.get("year") is not None:
+        return str(raw["year"])
+    digits = "".join(character for character in dataset_name if character.isdigit())
+    return digits[:4] if len(digits) >= 4 else ""
+
+
+def prepare(
+    *,
+    data_source: str = DEFAULT_SOURCE,
+    output_root: Path | None = None,
+    dataset_name: str = DEFAULT_DATASET_NAME,
+    dataset_version: str = "v1",
+    revision: str | None = DEFAULT_REVISION,
+    splits: Sequence[str] = ("train",),
+    output_format: OutputFormat | str = OutputFormat.PARQUET,
+    if_exists: ExistingPolicy | str = ExistingPolicy.REUSE,
+    dataset_license: str = "CC-BY-NC-SA-4.0",
+    original_content_owner: str = "MAA AMC",
+    original_content_license: str = "unverified",
+) -> PreparedDataset:
+    """Prepare AIME rows while keeping answer-bearing fields private."""
+
+    format_value = OutputFormat(output_format)
+    policy = ExistingPolicy(if_exists)
+    request = BuildRequest(
+        dataset_name=dataset_name,
+        dataset_version=dataset_version,
+        data_source=data_source,
+        revision=revision,
+        splits=tuple(splits),
+        output_root=(output_root or default_root()),
+        output_format=format_value,
+        if_exists=policy,
+    )
+    local_source = Path(data_source).expanduser().exists()
+    source_uri = (
+        Path(data_source).expanduser().resolve().as_uri()
+        if local_source
+        else f"https://huggingface.co/datasets/{data_source}"
+    )
+    source_revision = revision or "local"
+
+    def normalize(raw: Mapping[str, Any], context: NormalizeContext) -> PreparedExample:
+        statement_key, statement_value = _first_present(
+            raw, ("problem", "question", "statement"), "problem statement"
+        )
+        answer_key, answer_value = _first_present(raw, ("answer", "solution"), "answer")
+        id_key, id_value = _first_present(
+            raw,
+            ("id", "problem_idx", "problem_id", "source_record_id"),
+            "record id",
+        )
+        statement = str(statement_value).strip()
+        record_id = str(id_value).strip()
+        if not statement or not record_id:
+            raise ValueError("AIME statement and record id must be non-empty")
+        mapped = {statement_key, answer_key, id_key, "url", "year"}
+        extra = {key: value for key, value in raw.items() if key not in mapped}
+        year = _year(raw, dataset_name)
+        if year:
+            extra["year"] = year
+        row_source_uri = str(raw.get("url") or source_uri)
+        return PreparedExample(
+            task_uid=task_uid(context.source_id, record_id),
+            source_id=context.source_id,
+            source_record_id=record_id,
+            source_order=context.source_order,
+            split=context.split,
+            statement=statement,
+            answer=_normalize_answer(answer_value),
+            answer_type="integer",
+            extra=extra,
+            grader_id="integer_answer",
+            answer_space=_ANSWER_SPACE,
+            source_uri=row_source_uri,
+            source_revision=source_revision,
+            dataset_license=dataset_license,
+            original_content_owner=original_content_owner,
+            original_content_license=original_content_license,
+            raw_digest=raw_digest(raw),
+            builder_version=context.builder_version,
+        )
+
+    return prepare_dataset(
+        request,
+        normalize,
+        builder_name=BUILDER_NAME,
+        builder_version=BUILDER_VERSION,
+    )
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-source", default=DEFAULT_SOURCE)
+    parser.add_argument("--revision", default=DEFAULT_REVISION)
+    parser.add_argument("--output-root", type=Path, default=default_root())
+    parser.add_argument("--dataset-name", default=DEFAULT_DATASET_NAME)
+    parser.add_argument("--dataset-version", default="v1")
+    parser.add_argument("--splits", default="train")
+    parser.add_argument(
+        "--format", choices=[item.value for item in OutputFormat], default="parquet"
+    )
+    parser.add_argument(
+        "--if-exists", choices=[item.value for item in ExistingPolicy], default="reuse"
+    )
+    parser.add_argument("--dataset-license", default="CC-BY-NC-SA-4.0")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    prepared = prepare(
+        data_source=args.data_source,
+        revision=args.revision,
+        output_root=args.output_root,
+        dataset_name=args.dataset_name,
+        dataset_version=args.dataset_version,
+        splits=tuple(split.strip() for split in args.splits.split(",") if split.strip()),
+        output_format=args.format,
+        if_exists=args.if_exists,
+        dataset_license=args.dataset_license,
+    )
+    print(prepared.root)
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised through the module CLI
+    raise SystemExit(main())

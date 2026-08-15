@@ -44,10 +44,8 @@ from alphaapollo.workflows.ensemble import (
     extract_declared_answer,
 )
 from alphaapollo.workflows.evaluation.aime import (
-    DATASETS,
     AimeProblem,
     check_aime_answer,
-    load_dataset,
 )
 from alphaapollo.workflows.evaluation.answers import extract_final_answer
 from alphaapollo.workflows.evaluation.config import (
@@ -80,7 +78,6 @@ __all__ = [
 ]
 
 ProgressFn = Callable[["RunRecord"], None]
-_SUPPORTED_DATASETS = frozenset(DATASETS)
 RESULT_SCHEMA_VERSION = 1
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
@@ -196,11 +193,6 @@ def run_batch(
 
     normalized = coerce_config(config)
     evaluation = normalized.evaluation
-    if normalized.run.evaluation is None and evaluation.dataset not in _SUPPORTED_DATASETS:
-        raise EvaluationConfigError(
-            f"unknown evaluation.dataset {evaluation.dataset!r}; "
-            f"supported: {sorted(_SUPPORTED_DATASETS)}"
-        )
     if tool_executor_factory is not None:
         raise EvaluationConfigError(
             "tool_executor_factory is a legacy execution injection; canonical tool "
@@ -283,60 +275,52 @@ def _align_public_inputs_with_private_gold(
     config: EvaluationRunConfig,
     inputs: Sequence[WorkflowInput],
 ) -> list[tuple[AimeProblem, WorkflowInput]]:
-    """Bind prepared public rows to evaluation-owned gold without leaking it.
+    """Bind prepared public rows to their private gold without leaking it.
 
     The public ``RunConfig.dataset`` is authoritative for statement, order, and
-    selected split.  The bundled evaluation registry supplies only the private
-    gold keyed by stable ``task_uid`` or ``source_record_id`` (with source order
-    only as a compatibility fallback for explicitly injected public fixtures).
-    Statement equality is checked so a changed public file can never be scored
-    against an unrelated answer key.
+    selected split. The private projection of the same prepared build supplies
+    the gold, joined strictly on the stable ``task_uid``. Statement equality is
+    checked so a changed public file can never be scored against an unrelated
+    answer key.
     """
 
-    if config.run.evaluation is not None:
-        prepared = config.run.evaluation
-        try:
-            tasks = read_prepared(
-                prepared.source_id,
-                prepared.version,
-                prepared.dataset_root,
-            )
-        except (OSError, TypeError, ValueError) as exc:
-            raise EvaluationConfigError(
-                f"could not load prepared dataset {prepared.source_id!r}: {exc}"
-            ) from exc
-        unsupported = sorted(
-            {task.grading.grader_id for task in tasks if task.grading.grader_id != "integer_answer"}
+    prepared = config.run.evaluation
+    if prepared is None:
+        raise EvaluationConfigError(
+            "evaluation requires a prepared dataset; set evaluation.dataset_root, "
+            "evaluation.source_id, and evaluation.version, and build it with "
+            "`python -m alphaapollo.data_preprocess.prepare_aime`"
         )
-        if unsupported:
-            raise EvaluationConfigError(
-                f"AIME evaluation requires grader_id='integer_answer', got {unsupported}"
-            )
-        private_rows = [
-            AimeProblem(
-                id=task.identity.task_uid,
-                problem=task.public.statement,
-                gold_answer=task.private.answer,
-                year=str(task.private.extra.get("year", "")),
-                url=task.lineage.source_uri,
-            )
-            for task in tasks
-        ]
-    else:
-        private_rows = load_dataset(config.evaluation.dataset)
-    by_id = {row.id: row for row in private_rows}
-    by_task_uid = (
-        {row.id: row for row in private_rows}
-        if config.run.evaluation is not None
-        else {
-            hashlib.sha256(f"{config.evaluation.dataset}\0{row.id}".encode()).hexdigest()[:32]: row
-            for row in private_rows
-        }
-    )
+    try:
+        tasks = read_prepared(
+            prepared.source_id,
+            prepared.version,
+            prepared.dataset_root,
+        )
+    except (OSError, TypeError, ValueError) as exc:
+        raise EvaluationConfigError(
+            f"could not load prepared dataset {prepared.source_id!r}: {exc}"
+        ) from exc
+    unsupported = sorted({task.grader_id for task in tasks if task.grader_id != "integer_answer"})
+    if unsupported:
+        raise EvaluationConfigError(
+            f"AIME evaluation requires grader_id='integer_answer', got {unsupported}"
+        )
+    private_rows = [
+        AimeProblem(
+            id=task.task_uid,
+            problem=task.statement,
+            gold_answer=task.answer,
+            year=str(task.extra.get("year", "")),
+            url=task.source_uri,
+        )
+        for task in tasks
+    ]
+    by_task_uid = {row.id: row for row in private_rows}
     input_ids = [item.input_id for item in inputs]
     if len(set(input_ids)) != len(input_ids):
         raise EvaluationConfigError("prepared public dataset contains duplicate task_uids")
-    if config.run.evaluation is not None and set(input_ids) != set(by_task_uid):
+    if set(input_ids) != set(by_task_uid):
         missing_private = sorted(set(input_ids) - set(by_task_uid))
         orphaned_private = sorted(set(by_task_uid) - set(input_ids))
         raise EvaluationConfigError(
@@ -344,35 +328,13 @@ def _align_public_inputs_with_private_gold(
             f"missing private={missing_private}, orphaned private={orphaned_private}"
         )
     aligned: list[tuple[AimeProblem, WorkflowInput]] = []
-    used_private_ids: set[str] = set()
-    for index, item in enumerate(inputs):
-        raw_source_id = item.metadata.get("source_record_id")
-        source_id = str(raw_source_id) if raw_source_id is not None else None
-        if source_id is not None:
-            private = by_id.get(source_id)
-            if private is None:
-                raise EvaluationConfigError(
-                    f"prepared dataset input {item.input_id!r} references unknown "
-                    f"source_record_id {source_id!r}"
-                )
-        elif item.input_id in by_task_uid:
-            private = by_task_uid[item.input_id]
-        elif index < len(private_rows):
-            private = private_rows[index]
-        else:
-            raise EvaluationConfigError(
-                "prepared dataset has more public rows than the evaluation answer registry"
-            )
+    for item in inputs:
+        private = by_task_uid[item.input_id]
         if item.problem.strip() != private.problem.strip():
             raise EvaluationConfigError(
                 f"prepared dataset input {item.input_id!r} does not match private "
                 f"evaluation statement {private.id!r}"
             )
-        if private.id in used_private_ids:
-            raise EvaluationConfigError(
-                f"prepared dataset maps more than one public row to private record {private.id!r}"
-            )
-        used_private_ids.add(private.id)
         aligned.append(
             (
                 AimeProblem(

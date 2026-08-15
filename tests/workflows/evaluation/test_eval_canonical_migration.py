@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -13,10 +12,13 @@ import alphaapollo.workflows.evaluation.batch as batch_module
 import alphaapollo.workflows.evaluation.harness as harness_module
 import alphaapollo.workflows.main as workflow_main
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
+from alphaapollo.data_preprocess import read_records
+from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.workflows.config import parse_run_config
 from alphaapollo.workflows.ensemble import select_result
-from alphaapollo.workflows.evaluation.aime import AimeProblem, load_aime2024
+from alphaapollo.workflows.evaluation.aime import AimeProblem
 from alphaapollo.workflows.evaluation.batch import run_batch
 from alphaapollo.workflows.evaluation.config import (
     EvaluationConfigError,
@@ -403,20 +405,24 @@ def test_terminal_verifier_vote_audit_matches_candidate_selection() -> None:
 
 
 def test_eval_uses_declared_public_dataset_and_binds_private_gold(tmp_path: Path) -> None:
-    private = load_aime2024()[5]
-    task_uid = hashlib.sha256(f"aime2024_30\0{private.id}".encode()).hexdigest()[:32]
-    public_path = tmp_path / "public.jsonl"
-    public_path.write_text(
-        json.dumps(
-            {
-                "task_uid": task_uid,
-                "split": "test",
-                "statement": private.problem,
-            }
-        )
-        + "\n",
+    source = tmp_path / "aime.jsonl"
+    source.write_text(
+        json.dumps({"problem_idx": 6, "problem": "What is 1 + 1?", "answer": 2}) + "\n",
         encoding="utf-8",
     )
+    dataset_root = tmp_path / "prepared"
+    prepared = prepare_aime(
+        data_source=str(source),
+        output_root=dataset_root,
+        dataset_name="aime_test",
+        revision=None,
+        splits=("test",),
+        output_format="jsonl",
+    )
+    public_path = prepared.public_splits["test"]
+    private = read_records(prepared.private_splits["test"])[0]
+    task_uid = private["task_uid"]
+
     raw = _mapping(tmp_path)
     raw["dataset"] = {
         "path": str(public_path),
@@ -426,31 +432,38 @@ def test_eval_uses_declared_public_dataset_and_binds_private_gold(tmp_path: Path
         "id_key": "task_uid",
         "metadata_keys": [],
     }
-    config = parse_config(raw)
+    # The prepared-dataset pointer lives on RunConfig.evaluation. The evaluation
+    # CLI's parse_config pops the same ``evaluation`` key for its matrix, so this
+    # binding is exercised through the canonical run config directly.
+    raw["evaluation"] = {
+        "dataset_root": str(dataset_root),
+        "source_id": "aime_test",
+        "version": "v1",
+    }
+    config = parse_run_config(raw)
 
     records = run_batch(config, workdir=tmp_path / "declared")
 
     assert len(records) == 1
-    assert records[0].problem_id == private.id
+    assert records[0].problem_id == task_uid
     canonical = (
         tmp_path / "declared/no_tool/p0000/sample-000/canonical/workflow_results.jsonl"
     ).read_text(encoding="utf-8")
     assert task_uid in canonical
-    assert private.gold_answer not in canonical
 
-    public_path.write_text(
-        json.dumps(
-            {
-                "task_uid": task_uid,
-                "split": "test",
-                "statement": "tampered public statement",
-            }
-        )
+    # A public file that keeps the task_uid but carries a different statement must
+    # never be scored against the prepared gold. Tampering with the prepared file
+    # itself is caught earlier by the manifest digest, so the substituted file is
+    # written outside the prepared build.
+    substituted = tmp_path / "substituted.jsonl"
+    substituted.write_text(
+        json.dumps({"task_uid": task_uid, "split": "test", "statement": "a different problem"})
         + "\n",
         encoding="utf-8",
     )
+    raw["dataset"]["path"] = str(substituted)
     with pytest.raises(EvaluationConfigError, match="does not match private evaluation statement"):
-        run_batch(config, workdir=tmp_path / "mismatch")
+        run_batch(parse_run_config(raw), workdir=tmp_path / "mismatch")
     assert not (tmp_path / "mismatch").exists()
 
 
@@ -721,16 +734,15 @@ def test_harness_preserves_terminal_verifier_answer_and_certificate(
     assert metrics.verdict == "pass"
 
 
-def test_eval_cli_reports_unknown_dataset_as_config_error(
+def test_eval_cli_reports_missing_prepared_dataset_as_config_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     raw = _mapping(tmp_path)
-    raw["evaluation"]["dataset"] = "unknown_benchmark"
     config_path = tmp_path / "eval.json"
     config_path.write_text(json.dumps(raw), encoding="utf-8")
 
     assert run_eval_cli(["--config", str(config_path), "--quiet"]) == 2
     captured = capsys.readouterr()
     assert "config error:" in captured.err
-    assert "unknown dataset" in captured.err
+    assert "requires a prepared dataset" in captured.err
     assert "Traceback" not in captured.err

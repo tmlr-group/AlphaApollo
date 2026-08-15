@@ -3,8 +3,9 @@ defaults:
   - _self_
 
 dataset:
-  path: ../../../runs/prepared_data/aime2026_30/v1/public.jsonl
-  split: test
+  path: ../../../data/aime2026_30/v1/public/train.parquet
+  format: parquet
+  split: train
   input_key: statement
   id_key: task_uid
   metadata_keys: [constraints, domain, prompt]
@@ -43,7 +44,7 @@ environment:
     enable_python_code: true
 
 evaluation:
-  dataset_root: ../../../runs/prepared_data
+  dataset_root: ../../../data
   source_id: aime2026_30
   version: v1
   report_name: evaluation.json
