@@ -43,8 +43,8 @@ from alphaapollo.learning.on_policy.rollout.utils import (
     torch_to_numpy,
 )
 from alphaapollo.learning.rollout_contract import RolloutBatch
-from alphaapollo.learning.temporary_environment.batch_adapter import (
-    TemporaryEnvironmentManagerBase,
+from alphaapollo.common.environment.vector.base import (
+    VectorEnvironmentManagerBase,
 )
 
 
@@ -568,7 +568,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
     def vanilla_multi_turn_loop(
         self,
         gen_batch: DataProto,
-        envs: TemporaryEnvironmentManagerBase,
+        envs: VectorEnvironmentManagerBase,
         actor_rollout_wg=None,
         group_size: int = 1,
     ) -> DataProto:
@@ -577,7 +577,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         Parameters:
             gen_batch (DataProto): Initial batch with prompts to start the agent_loop
             actor_rollout_wg (WorkerGroup): Actor worker group (compatibility argument).
-            envs (TemporaryEnvironmentManagerBase): Parallel environment manager.
+            envs (VectorEnvironmentManagerBase): Parallel environment manager.
 
         Returns:
             total_batch_list (List[Dict]): List of trajectory data for each environment
@@ -744,7 +744,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         self,
         *,
         gen_batch: DataProto,
-        envs: TemporaryEnvironmentManagerBase,
+        envs: VectorEnvironmentManagerBase,
         group_size: int,
     ):
         """Consume canonical Reasoning results without exposing them to algorithms."""
@@ -798,7 +798,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
     def dynamic_multi_turn_loop(
         self,
         gen_batch: DataProto,
-        envs: TemporaryEnvironmentManagerBase,
+        envs: VectorEnvironmentManagerBase,
         actor_rollout_wg=None,
     ) -> DataProto:
         """
@@ -809,7 +809,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         Args:
             gen_batch (DataProto): Initial batch for rollout.
             actor_rollout_wg: Actor model workers for generating responses.
-            envs (TemporaryEnvironmentManagerBase): Environment manager instance.
+            envs (VectorEnvironmentManagerBase): Environment manager instance.
 
         Returns:
             total_batch_list (List[Dict]): Complete set of rollout steps.
@@ -900,7 +900,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
     def multi_turn_loop(
         self,
         gen_batch: DataProto,
-        envs: TemporaryEnvironmentManagerBase,
+        envs: VectorEnvironmentManagerBase,
         actor_rollout_wg=None,
         is_train: bool = True,
     ) -> DataProto:
@@ -910,7 +910,7 @@ class TrajectoryCollector(AsyncTrajectoryMixin):
         Args:
             gen_batch (DataProto): Initial prompt batch.
             actor_rollout_wg: Actor model workers.
-            envs (TemporaryEnvironmentManagerBase): Environment manager for interaction.
+            envs (VectorEnvironmentManagerBase): Environment manager for interaction.
             is_train (bool): Whether in training mode (affects dynamic sampling).
 
         Returns:

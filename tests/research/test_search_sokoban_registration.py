@@ -13,11 +13,11 @@ from alphaapollo.common.environment.search import SearchSession, search_projecti
 from alphaapollo.common.environment.search.environment import _exact_match
 from alphaapollo.common.environment.sokoban import sokoban_projection
 from alphaapollo.common.environment.sokoban.environment import SokobanWorker
-from alphaapollo.learning.temporary_environment.managers.search import (
-    TemporarySearchEnvironmentManager,
+from alphaapollo.common.environment.vector.search import (
+    SearchVectorEnvironmentManager,
 )
-from alphaapollo.learning.temporary_environment.managers.sokoban import (
-    TemporarySokobanEnvironmentManager,
+from alphaapollo.common.environment.vector.sokoban import (
+    SokobanVectorEnvironmentManager,
 )
 
 
@@ -223,7 +223,7 @@ class _FakeSokobanEnv:
 
 
 def test_sokoban_manager_builds_text_prompt_and_tracks_validity():
-    manager = TemporarySokobanEnvironmentManager(
+    manager = SokobanVectorEnvironmentManager(
         _FakeSokobanEnv(), sokoban_projection, _config("sokoban")
     )
     observations, _ = manager.reset()
@@ -243,7 +243,7 @@ def test_sokoban_manager_builds_text_prompt_and_tracks_validity():
 def test_sokoban_manager_marks_blocked_move_environment_invalid():
     env = _FakeSokobanEnv()
     env.action_is_effective = False
-    manager = TemporarySokobanEnvironmentManager(env, sokoban_projection, _config("sokoban"))
+    manager = SokobanVectorEnvironmentManager(env, sokoban_projection, _config("sokoban"))
     manager.reset()
 
     _, _, _, infos = manager.step(["<think>go up</think><action>up</action>"])
@@ -268,7 +268,7 @@ def test_search_manager_builds_history_prompt():
                 [{"data_source": "search", "won": False}],
             )
 
-    manager = TemporarySearchEnvironmentManager(
+    manager = SearchVectorEnvironmentManager(
         FakeSearchEnv(), search_projection, _config("search")
     )
     manager.reset(kwargs=[{"question": "Where?", "ground_truth": {"target": ["Here"]}}])
@@ -280,11 +280,11 @@ def test_search_manager_builds_history_prompt():
 
 
 def test_make_envs_dispatches_search_and_sokoban(monkeypatch):
-    from alphaapollo.learning.temporary_environment.registry import make_envs
+    from alphaapollo.common.environment.vector.registry import make_vector_envs
 
     cases = [
-        ("search", "build_search_envs", TemporarySearchEnvironmentManager),
-        ("sokoban", "build_sokoban_envs", TemporarySokobanEnvironmentManager),
+        ("search", "build_search_envs", SearchVectorEnvironmentManager),
+        ("sokoban", "build_sokoban_envs", SokobanVectorEnvironmentManager),
     ]
     for package_name, builder_name, manager_type in cases:
         package = importlib.import_module(f"alphaapollo.common.environment.{package_name}")
@@ -299,7 +299,7 @@ def test_make_envs_dispatches_search_and_sokoban(monkeypatch):
                 builder_name,
                 _recording_builder(calls, FakeBackend),
             )
-            train, validation = make_envs(_config(package_name))
+            train, validation = make_vector_envs(_config(package_name))
 
         assert isinstance(train, manager_type)
         assert isinstance(validation, manager_type)

@@ -2,11 +2,7 @@
 # and the verl-agent team.
 # Licensed under the Apache License, Version 2.0.
 
-"""TEMPORARY COMPATIBILITY Search manager.
-
-TODO(#174): remove when Learning consumes RolloutBatch and no longer calls
-envs.reset()/envs.step().
-"""
+"""Search vector environment batch presentation."""
 
 from __future__ import annotations
 
@@ -15,14 +11,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from alphaapollo.common.environment.search.prompts import SEARCH_TEMPLATE, SEARCH_TEMPLATE_NO_HIS
-from alphaapollo.learning.temporary_environment.batch_adapter import (
-    TemporaryEnvironmentManagerBase,
+from alphaapollo.common.environment.vector.base import (
+    VectorEnvironmentManagerBase,
     to_numpy,
 )
-from alphaapollo.learning.temporary_environment.memory import SearchMemory
+from alphaapollo.common.environment.vector.memory import SearchMemory
 
 
-class TemporarySearchEnvironmentManager(TemporaryEnvironmentManagerBase):
+class SearchVectorEnvironmentManager(VectorEnvironmentManagerBase):
     def __init__(self, envs, projection_f, config):
         self.memory = SearchMemory()
         self.tasks: list[str] = []

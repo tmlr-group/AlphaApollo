@@ -1,10 +1,6 @@
 # Copyright 2026 TMLR Group
 
-"""TEMPORARY COMPATIBILITY memories for legacy Learning environment managers.
-
-TODO(#174): remove when Learning consumes RolloutBatch and no longer calls
-envs.reset()/envs.step(). This module is deliberately not a public API.
-"""
+"""Bounded-memory helpers for Common vector environment batches."""
 
 from __future__ import annotations
 

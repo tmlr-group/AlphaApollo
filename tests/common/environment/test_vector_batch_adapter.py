@@ -1,12 +1,13 @@
-"""Contract tests for the Learning benchmark -> #159 Env adapter."""
+"""Contracts for Common vector Environment views."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from alphaapollo.learning.temporary_environment.batch_adapter import (
-    TemporaryEnvironmentBatchAdapter,
+from alphaapollo.common.environment.vector import (
+    VectorEnvironmentBatchAdapter,
+    VectorRuntimeEnvironmentBatch,
 )
 
 
@@ -43,10 +44,10 @@ class _Manager:
         self.envs.close()
 
 
-def _adapter() -> tuple[TemporaryEnvironmentBatchAdapter, _Manager]:
+def _adapter() -> tuple[VectorEnvironmentBatchAdapter, _Manager]:
     manager = _Manager()
     return (
-        TemporaryEnvironmentBatchAdapter(
+        VectorEnvironmentBatchAdapter(
             manager,
             reset_kwargs=[{"question": "visible", "ground_truth": "hidden"}],
         ),
@@ -86,7 +87,7 @@ def test_adapter_rejects_vector_batches() -> None:
         def reset(self, kwargs):  # noqa: ANN001
             return {"text": ["one", "two"]}, [{}, {}]
 
-    adapter = TemporaryEnvironmentBatchAdapter(TwoSlotManager())
+    adapter = VectorEnvironmentBatchAdapter(TwoSlotManager())
 
     with pytest.raises(ValueError, match="batch size 1"):
         adapter.init("system", "prompt")
@@ -97,3 +98,33 @@ def test_adapter_requires_init_before_step() -> None:
 
     with pytest.raises(RuntimeError, match="initialized"):
         adapter.step("action")
+
+
+def test_runtime_batch_preserves_active_slots_and_canonical_transition() -> None:
+    manager = _Manager()
+    batch = VectorRuntimeEnvironmentBatch(
+        manager,
+        reset_kwargs=[{"question": "visible", "ground_truth": "hidden"}],
+    )
+
+    initial = batch.init([object()])
+    transitions = batch.step(["<search>query</search>"], [True])
+
+    assert initial == [
+        (
+            "benchmark prompt",
+            {"data_source": "search", "initial_observation": "benchmark prompt"},
+        )
+    ]
+    transition = transitions[0]
+    assert transition is not None
+    assert transition.reward == 0.75
+    assert transition.done is True
+    assert transition.success is False
+    assert transition.response_format_valid is True
+    assert transition.env_action_valid is True
+    assert transition.metadata["anchor_obs"] == "visible"
+    assert "answer" not in transition.metadata
+
+    batch.close()
+    assert manager.envs.closed is False

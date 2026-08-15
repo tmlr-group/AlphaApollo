@@ -1,10 +1,6 @@
 # Copyright 2026 TMLR Group
 
-"""TEMPORARY COMPATIBILITY registry for Learning vector managers.
-
-TODO(#174): remove when Learning consumes RolloutBatch and no longer calls
-envs.reset()/envs.step(). This module is deliberately not a public API.
-"""
+"""Construct Common vector environment batches from training configuration."""
 
 from __future__ import annotations
 
@@ -21,7 +17,7 @@ from alphaapollo.common.environment.registry import (
 )
 
 
-def make_envs(config):  # noqa: ANN001, ANN201
+def make_vector_envs(config):  # noqa: ANN001, ANN201
     """Build train/validation managers for a registered Learning environment."""
 
     if not isinstance(config.env.rollout.n, int):
@@ -32,8 +28,8 @@ def make_envs(config):  # noqa: ANN001, ANN201
 
     if "search" in name:
         from alphaapollo.common.environment.search import build_search_envs, search_projection
-        from alphaapollo.learning.temporary_environment.managers.search import (
-            TemporarySearchEnvironmentManager,
+        from alphaapollo.common.environment.vector.search import (
+            SearchVectorEnvironmentManager,
         )
 
         train_raw = build_search_envs(
@@ -52,14 +48,14 @@ def make_envs(config):  # noqa: ANN001, ANN201
         )
         projection = partial(search_projection)
         return (
-            TemporarySearchEnvironmentManager(train_raw, projection, config),
-            TemporarySearchEnvironmentManager(val_raw, projection, config),
+            SearchVectorEnvironmentManager(train_raw, projection, config),
+            SearchVectorEnvironmentManager(val_raw, projection, config),
         )
 
     if "sokoban" in name:
         from alphaapollo.common.environment.sokoban import build_sokoban_envs, sokoban_projection
-        from alphaapollo.learning.temporary_environment.managers.sokoban import (
-            TemporarySokobanEnvironmentManager,
+        from alphaapollo.common.environment.vector.sokoban import (
+            SokobanVectorEnvironmentManager,
         )
 
         mode = string_choice(
@@ -111,14 +107,14 @@ def make_envs(config):  # noqa: ANN001, ANN201
         )
         projection = partial(sokoban_projection)
         return (
-            TemporarySokobanEnvironmentManager(train_raw, projection, config),
-            TemporarySokobanEnvironmentManager(val_raw, projection, config),
+            SokobanVectorEnvironmentManager(train_raw, projection, config),
+            SokobanVectorEnvironmentManager(val_raw, projection, config),
         )
 
     if "alfworld" in name:
         from alphaapollo.common.environment.alfworld import alfworld_projection, build_alfworld_envs
-        from alphaapollo.learning.temporary_environment.managers.alfworld import (
-            TemporaryAlfWorldEnvironmentManager,
+        from alphaapollo.common.environment.vector.alfworld import (
+            AlfWorldVectorEnvironmentManager,
         )
 
         string_choice(
@@ -166,14 +162,14 @@ def make_envs(config):  # noqa: ANN001, ANN201
         )
         projection = partial(alfworld_projection)
         return (
-            TemporaryAlfWorldEnvironmentManager(train_raw, projection, config),
-            TemporaryAlfWorldEnvironmentManager(val_raw, projection, config),
+            AlfWorldVectorEnvironmentManager(train_raw, projection, config),
+            AlfWorldVectorEnvironmentManager(val_raw, projection, config),
         )
 
     if "webshop" in name:
         from alphaapollo.common.environment.webshop import build_webshop_envs, webshop_projection
-        from alphaapollo.learning.temporary_environment.managers.webshop import (
-            TemporaryWebShopEnvironmentManager,
+        from alphaapollo.common.environment.vector.webshop import (
+            WebShopVectorEnvironmentManager,
         )
 
         train_raw = build_webshop_envs(
@@ -194,11 +190,11 @@ def make_envs(config):  # noqa: ANN001, ANN201
         )
         projection = partial(webshop_projection)
         return (
-            TemporaryWebShopEnvironmentManager(train_raw, projection, config),
-            TemporaryWebShopEnvironmentManager(val_raw, projection, config),
+            WebShopVectorEnvironmentManager(train_raw, projection, config),
+            WebShopVectorEnvironmentManager(val_raw, projection, config),
         )
 
     raise ValueError(f"Environment {config.env.env_name} not supported")
 
 
-# Intentionally no __all__: temporary compatibility code is not public API.
+__all__ = ["make_vector_envs"]

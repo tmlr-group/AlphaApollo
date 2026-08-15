@@ -1,8 +1,4 @@
-"""TEMPORARY COMPATIBILITY WebShop manager.
-
-TODO(#174): remove when Learning consumes RolloutBatch and no longer calls
-envs.reset()/envs.step().
-"""
+"""WebShop vector environment batch presentation."""
 
 from __future__ import annotations
 
@@ -18,14 +14,14 @@ from alphaapollo.common.environment.webshop.prompts import (
     WEBSHOP_TEMPLATE,
     WEBSHOP_TEMPLATE_NO_HIS,
 )
-from alphaapollo.learning.temporary_environment.batch_adapter import (
-    TemporaryEnvironmentManagerBase,
+from alphaapollo.common.environment.vector.base import (
+    VectorEnvironmentManagerBase,
     to_numpy,
 )
-from alphaapollo.learning.temporary_environment.memory import SimpleMemory
+from alphaapollo.common.environment.vector.memory import SimpleMemory
 
 
-class TemporaryWebShopEnvironmentManager(TemporaryEnvironmentManagerBase):
+class WebShopVectorEnvironmentManager(VectorEnvironmentManagerBase):
     """Build bounded-history prompts and metrics for WebShop."""
 
     def __init__(self, envs, projection_f, config):

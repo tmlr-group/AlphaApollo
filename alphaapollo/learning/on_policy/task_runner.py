@@ -117,12 +117,12 @@ class AlphaApolloTaskRunner(TaskRunner):
         tokenizer = hf_tokenizer(local_path, trust_remote_code=trust)
         processor = hf_processor(local_path, trust_remote_code=trust, use_fast=True)
 
-        # --- AlphaApollo injection: envs + traj_collector ---
+        # --- AlphaApollo injection: Common vector Environments + trajectory consumer ---
         from alphaapollo.learning.on_policy.registry import trainer_class_for
         from alphaapollo.learning.on_policy.rollout import TrajectoryCollector
-        from alphaapollo.learning.temporary_environment.registry import make_envs
+        from alphaapollo.common.environment.vector import make_vector_envs
 
-        envs, val_envs = make_envs(config)
+        envs, val_envs = make_vector_envs(config)
         traj_collector = TrajectoryCollector(
             config=config,
             tokenizer=tokenizer,
@@ -176,4 +176,10 @@ class AlphaApolloTaskRunner(TaskRunner):
         # super().init_workers() internally wires LLMServerManager -> HYBRID.
         # AlphaApolloRayPPOTrainer.init_workers() then injects llm_client into traj_collector.
         trainer.init_workers()
-        trainer.fit()
+        try:
+            trainer.fit()
+        finally:
+            # Runtime closes only its per-rollout batch view.  Learning owns the
+            # long-lived Common vector worker pools and releases them here.
+            envs.close()
+            val_envs.close()

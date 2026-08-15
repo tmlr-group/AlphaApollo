@@ -6,11 +6,10 @@
 """Learning-owned bridge from Reasoning trajectories to rollout rows.
 
 Reasoning owns decoding and Environment interaction.  This module is the only
-on-policy Learning boundary that knows about ``AgentResult``: it adapts the
-temporary vector Environment manager to Reasoning's batch contract, runs the
-injected Runtime, and projects the returned trajectories into Learning's
-every-step-one-row representation.  Algorithm implementations consume the
-resulting DataProto and never depend on Reasoning classes directly.
+on-policy Learning boundary that knows about ``AgentResult``: it injects a
+Common vector Environment batch into Reasoning's Runtime and projects returned
+trajectories into Learning's every-step-one-row representation.  Algorithm
+implementations never depend on Reasoning classes directly.
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from alphaapollo.common.environment.vector import VectorRuntimeEnvironmentBatch
 from alphaapollo.learning.adapters.rollout_tensors import build_rollout_row
 from alphaapollo.reasoning.runtime import AgentResult, AgentTask, AlphaApolloAgentRuntime
 
@@ -73,123 +73,6 @@ class LearningTrajectoryBatch:
             raise ValueError("Learning trajectory identities must be unique")
 
 
-@dataclass(frozen=True, slots=True)
-class _Transition:
-    observation: Any
-    reward: float
-    done: bool
-    success: bool | None
-    response_format_valid: bool
-    env_action_valid: bool
-    termination_reason: str | None
-    metadata: Mapping[str, Any]
-
-
-class _TextEnvironmentProjector:
-    """Keep benchmark parsing inside the Environment manager."""
-
-    def project_response(self, response: Any) -> str:
-        content = getattr(response, "content", None)
-        if not isinstance(content, str):
-            raise TypeError("Generation response content must be text")
-        return content
-
-    def continuation_messages(self, response: Any, transition: Any):
-        return (
-            {"role": "assistant", "content": response.content},
-            {"role": "user", "content": str(transition.observation)},
-        )
-
-
-class LegacyVectorEnvironmentBatch:
-    """TEMPORARY(#201): expose the legacy Learning manager to Reasoning.
-
-    Remove this class when ``make_envs`` constructs Common Environment batches
-    directly.  ``close`` is intentionally a no-op because the TaskRunner owns
-    the long-lived train/validation manager; a Runtime owns only this per-call
-    view and must not tear down the next training batch's Environment resources.
-    """
-
-    def __init__(self, manager: Any, *, reset_kwargs: Any = None) -> None:
-        self._manager = manager
-        self._reset_kwargs = reset_kwargs
-        self._batch_size = 0
-        self._last_observations: list[Any] = []
-        self._projector = _TextEnvironmentProjector()
-
-    def init(self, tasks: Sequence[AgentTask]) -> list[Any]:
-        observations, infos = self._manager.reset(kwargs=self._reset_kwargs)
-        text = observations.get("text")
-        if text is None:
-            raise NotImplementedError(
-                "Reasoning rollout bridge currently supports text observations only"
-            )
-        if len(text) != len(tasks) or len(infos) != len(tasks):
-            raise RuntimeError("Environment reset cardinality does not match AgentTask batch")
-        anchors = observations.get("anchor")
-        self._last_observations = list(anchors if anchors is not None else text)
-        self._batch_size = len(tasks)
-        return [
-            (
-                str(observation),
-                {**_safe_info(info), "initial_observation": _json_safe(observation)},
-            )
-            for observation, info in zip(text, infos, strict=True)
-        ]
-
-    def projector(self, slot_index: int) -> _TextEnvironmentProjector:
-        if slot_index < 0 or slot_index >= self._batch_size:
-            raise RuntimeError(f"invalid Environment slot index {slot_index}")
-        return self._projector
-
-    def step(self, actions: Sequence[Any | None], active_mask: Sequence[bool]) -> list[Any | None]:
-        if len(actions) != self._batch_size or len(active_mask) != self._batch_size:
-            raise RuntimeError("Environment step cardinality mismatch")
-        # TEMPORARY(#201): legacy vector managers require one action for every
-        # slot. Completed slots receive an ignored empty action; the returned
-        # transition is discarded by the Reasoning active mask.
-        text_actions = [
-            str(action) if active and action is not None else ""
-            for action, active in zip(actions, active_mask, strict=True)
-        ]
-        observations, rewards, dones, infos = self._manager.step(text_actions)
-        text = observations.get("text")
-        anchors = observations.get("anchor")
-        if text is None:
-            raise NotImplementedError(
-                "Reasoning rollout bridge currently supports text observations only"
-            )
-        next_anchors = list(anchors if anchors is not None else text)
-        transitions: list[Any | None] = [None] * self._batch_size
-        for index, active in enumerate(active_mask):
-            if not active:
-                continue
-            info = _safe_info(infos[index])
-            done = bool(np.asarray(dones[index]).item())
-            info["anchor_obs"] = self._last_observations[index]
-            info["tool_calling"] = _tool_calling(info)
-            transitions[index] = _Transition(
-                observation=str(text[index]),
-                reward=float(np.asarray(rewards[index]).item()),
-                done=done,
-                success=bool(info.get("won", False)) if done else None,
-                response_format_valid=bool(info.get("is_response_format_valid", True)),
-                env_action_valid=bool(info.get("is_env_action_valid", True)),
-                termination_reason=_termination_reason(info) if done else None,
-                metadata=info,
-            )
-        self._last_observations = next_anchors
-        return transitions
-
-    def terminate(self, active_mask: Sequence[bool], reason: str) -> None:
-        # The legacy manager has no per-slot terminate operation. Runtime still
-        # records ``reason`` on AgentResult, which is the canonical outcome.
-        return None
-
-    def close(self) -> None:
-        return None
-
-
 class ReasoningRolloutConsumer:
     """Run an injected Generation backend through Reasoning for Learning."""
 
@@ -234,7 +117,7 @@ class ReasoningRolloutConsumer:
         runtime = AlphaApolloAgentRuntime(
             self.backend,
             model=str(self.config.actor_rollout_ref.model.path),
-            environment_batch_factory=lambda _: LegacyVectorEnvironmentBatch(
+            environment_batch_factory=lambda _: VectorRuntimeEnvironmentBatch(
                 envs, reset_kwargs=reset_kwargs
             ),
             temperature=sampling["temperature"],
@@ -433,49 +316,6 @@ def _sampling_seed(config: Any, index: int) -> int | None:
     return None if seed is None else int(seed) + index
 
 
-def _safe_info(info: Any) -> dict[str, Any]:
-    if not isinstance(info, Mapping):
-        return {}
-    hidden = {"answer", "answers", "ground_truth", "gold", "gold_answer", "reference_answer"}
-    return {
-        str(key): _json_safe(value) for key, value in info.items() if str(key).lower() not in hidden
-    }
-
-
-def _json_safe(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, np.ndarray):
-        return [_json_safe(item) for item in value.tolist()]
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return [_json_safe(item) for item in value]
-    return str(value)
-
-
-def _termination_reason(info: Mapping[str, Any]) -> str:
-    reason = info.get("termination_reason")
-    return str(reason) if isinstance(reason, str) and reason.strip() else "environment_done"
-
-
-def _tool_calling(info: Mapping[str, Any]) -> bool:
-    if "tool_calling" in info:
-        return bool(info["tool_calling"])
-    tool_infos = info.get("tool_infos")
-    if isinstance(tool_infos, Mapping):
-        return bool(tool_infos.get("tool_calling", False))
-    if isinstance(tool_infos, Sequence) and not isinstance(tool_infos, (str, bytes)):
-        return any(
-            bool(item.get("tool_calling", False))
-            for item in tool_infos
-            if isinstance(item, Mapping)
-        )
-    return False
-
-
 def _validate_provenance(value: Any, *, expected_model: str) -> None:
     required = (
         "policy_model",
@@ -499,6 +339,5 @@ __all__ = [
     "LearningTrajectory",
     "LearningTrajectoryBatch",
     "LearningTurn",
-    "LegacyVectorEnvironmentBatch",
     "ReasoningRolloutConsumer",
 ]

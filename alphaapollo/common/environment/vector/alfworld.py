@@ -1,8 +1,4 @@
-"""TEMPORARY COMPATIBILITY ALFWorld manager.
-
-TODO(#174): remove when Learning consumes RolloutBatch and no longer calls
-envs.reset()/envs.step().
-"""
+"""ALFWorld vector environment batch presentation."""
 
 from __future__ import annotations
 
@@ -17,14 +13,14 @@ from alphaapollo.common.environment.alfworld.prompts import (
     ALFWORLD_TEMPLATE_NO_HIS,
 )
 from alphaapollo.common.environment.registry import boolean, value_or_default
-from alphaapollo.learning.temporary_environment.batch_adapter import (
-    TemporaryEnvironmentManagerBase,
+from alphaapollo.common.environment.vector.base import (
+    VectorEnvironmentManagerBase,
     to_numpy,
 )
-from alphaapollo.learning.temporary_environment.memory import SimpleMemory
+from alphaapollo.common.environment.vector.memory import SimpleMemory
 
 
-class TemporaryAlfWorldEnvironmentManager(TemporaryEnvironmentManagerBase):
+class AlfWorldVectorEnvironmentManager(VectorEnvironmentManagerBase):
     """Build prompts, bounded memory, and metrics around a vector ALFWorld env."""
 
     def __init__(self, envs, projection_f, config):
