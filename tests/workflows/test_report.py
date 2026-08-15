@@ -18,8 +18,10 @@ from alphaapollo.common.trajectory.metrics import (
     trajectory_digest,
 )
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
+from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows import scoring as scoring_module
 from alphaapollo.workflows.config import ConfigError
+from alphaapollo.workflows.main import main as run_cli
 from alphaapollo.workflows.records import RunRecord, ScoredTask
 from alphaapollo.workflows.report import (
     build_report,
@@ -439,6 +441,92 @@ def test_feedback_ablation_ignores_non_python_failures() -> None:
         assert tool["solver_failures"] == 1
         assert tool["solver_python_failures"] == 0
         assert tool["repair_opportunities"] == 0
+
+
+def _verifier_only(config: dict) -> dict:
+    """Strip ``_config``'s solver step, leaving a workflow that declares only a verifier."""
+
+    config["workflow"]["roles"] = [
+        {
+            "id": "judge",
+            "target": "judge",
+            "system_prompt": "Return a JSON verdict for this public candidate.",
+            "input_template": "Problem: {problem}\nCandidate: {candidate}",
+            "output_format": "json",
+        }
+    ]
+    config["workflow"]["steps"] = [
+        {"id": "verify", "kind": "verifier", "role": "judge", "output": True}
+    ]
+    config["workflow"]["entry_step"] = "verify"
+    config["runtimes"] = {"judge_runtime": config["runtimes"]["solver"]}
+    config["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "judge_runtime"}}}
+    return config
+
+
+def _write_run(tmp_path: Path, config: dict) -> Path:
+    dataset = tmp_path / "public.jsonl"
+    dataset.write_text(
+        json.dumps({"id": "a", "problem": "What is one plus one?"}) + "\n",
+        encoding="utf-8",
+    )
+    config["dataset"]["path"] = str(dataset)
+    config["output"]["directory"] = str(tmp_path / "out")
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    return path
+
+
+def test_verifier_only_run_is_refused_before_any_backend_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The defined outcome for an empty agent-target list is a refusal, not a report.
+
+    ``report.resource_summary`` reads ``agent_targets[0]`` for the solver runtime
+    it must name, and a verifier-only workflow leaves that list empty. Reporting
+    such a run honestly is not available: with no agent step nothing produces the
+    candidate, so the executor verifies the problem statement against itself and
+    the ledger records the problem text as the run's ``final_answer``. The
+    topology is therefore refused, and refused early enough that the operator
+    pays for nothing -- asserted here by a backend builder that fails if reached,
+    rather than by reading the message.
+    """
+
+    built: list[object] = []
+
+    def must_not_build(*args: object, **_kwargs: object) -> object:
+        # Recorded as well as raised: ``main`` reports a failed run without a
+        # traceback, so a bare raise here would only change the exit code.
+        built.append(args)
+        raise AssertionError("backend must not be built for a refused topology")
+
+    monkeypatch.setattr(workflow_resources, "_build_backend", must_not_build)
+    config_path = _write_run(tmp_path, _verifier_only(_config(k=2, limit=1)))
+
+    exit_code = run_cli(["--config", str(config_path), "--quiet"])
+
+    assert built == []
+    assert exit_code == 2
+    error = capsys.readouterr().err
+    assert "at least one agent step" in error
+    assert not list((tmp_path / "out").rglob("result.json"))
+    assert not (tmp_path / "out" / "report.md").exists()
+
+
+def test_solver_bearing_run_still_renders_its_report(tmp_path: Path) -> None:
+    """Regression: the refusal above leaves an ordinary solver workflow untouched."""
+
+    config_path = _write_run(tmp_path, _config(k=2, limit=1))
+
+    assert run_cli(["--config", str(config_path), "--quiet"]) == 0
+
+    report = json.loads((tmp_path / "out" / "report.json").read_text(encoding="utf-8"))
+    assert report["provenance"]["model"] == "solver=fake,verifier=none"
+    assert format_report_markdown(report) == (tmp_path / "out" / "report.md").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_mcnemar_exact_values() -> None:

@@ -169,18 +169,24 @@ class TestEnvironmentRequirement:
             parse_run_config(mapping, base_dir=tmp_path)
         )
 
-    def test_workflow_without_any_runtime_keeps_its_environment(self, tmp_path: Path) -> None:
-        # Deterministic verification references no runtime at all, which is not
-        # evidence that the configured Environment is unusable.
+    def test_workflow_without_any_runtime_is_refused_before_the_environment_question(
+        self, tmp_path: Path
+    ) -> None:
+        # This case used to compose: a deterministic verifier referencing no
+        # runtime at all was accepted so that its Environment would not be judged
+        # unusable. The topology itself is the defect -- with no agent step
+        # nothing produced the candidate, so the verifier judged the problem
+        # statement and the report died on an empty agent-target list. The
+        # refusal now lands in WorkflowConfig, which is why the runtime set
+        # reaching _validate_environment_requirement is never empty.
         mapping = _run_mapping(tmp_path)
         mapping["workflow"]["roles"][0] = {"id": "solver", "target": "judge"}
         mapping["workflow"]["steps"][0]["kind"] = "verifier"
         mapping["runtimes"] = {}
         mapping["verifiers"] = {"judge": {"type": "lean4", "options": {}}}
         mapping["environment"] = {"type": "text_only", "options": {}}
-        assert workflow_resources._validate_composition_config(
+        with pytest.raises(ConfigError, match="at least one agent step"):
             parse_run_config(mapping, base_dir=tmp_path)
-        ) == {"judge": None}
 
     def test_unknown_environment_type_names_the_supported_kinds(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)

@@ -519,8 +519,9 @@ def _validate_environment_requirement(
             )
         return
     external_runtimes = [name for name in needed if config.runtimes[name].type == "external"]
-    # A workflow that references no runtime at all (deterministic verification
-    # only) is not evidence that the Environment is unusable.
+    # ``needed`` is never empty: ``WorkflowConfig`` requires at least one agent
+    # step, and every agent step names a runtime. So this compares two populated
+    # halves rather than treating "nothing runs" as "the Environment is unusable".
     if external_runtimes and not alphaapollo_runtimes:
         raise ConfigError(
             f"environment.type {config.environment.type!r} is configured but every referenced "

@@ -751,6 +751,28 @@ def test_config_rejects_unbounded_cycle() -> None:
         parse_workflow_config(raw)
 
 
+def test_config_refuses_a_topology_with_no_agent_step() -> None:
+    """A verifier-only topology is a ``ConfigError``, not a run that reports ``solver=none``.
+
+    Refusal rather than reporting, because such a run cannot state a result. Only
+    an agent step produces the candidate a verifier judges: ``WorkflowInput``
+    carries the problem and nothing else, so ``WorkflowExecutor`` falls back to
+    the problem statement as the candidate and the ledger records the problem as
+    the run's own ``final_answer``. Nothing shipped, documented, or exported
+    declares such a topology, and ``report.resource_summary`` has no solver
+    runtime to name for it. The information is complete the moment the graph is
+    parsed, so the error lands here rather than after the verifier is paid.
+    """
+
+    raw = _verifier_route_config([{"source": "judge", "target": None, "condition": "always"}])
+    raw["roles"] = [raw["roles"][0]]  # type: ignore[index]
+    raw["steps"] = [{"id": "judge", "kind": "verifier", "role": "judge", "output": True}]
+    raw["transitions"] = []
+
+    with pytest.raises(ConfigError, match="at least one agent step"):
+        parse_workflow_config(raw)
+
+
 def test_config_requires_one_reachable_terminal_output() -> None:
     raw = _linear_config()
     raw["steps"][0]["output"] = False  # type: ignore[index]
