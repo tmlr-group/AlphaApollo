@@ -25,7 +25,14 @@ The core install has no eager torch, Ray, verl, vLLM, or SGLang dependency.
 Other extras declared in `pyproject.toml`: `mcp`, `test`, `learning`, `math`,
 `data-parquet`, `environments`, `search-retriever`, `sokoban`.
 
-### Two environment facts you will hit immediately
+### Environment facts you will hit immediately
+
+**No `ensurepip` on the shared GPU hosts.** On `a800` and `a100-1`, the system
+`python3` ships without `ensurepip`, so `python3 -m venv` cannot work there
+until a sysadmin installs `python3-venv`. Use the `~/miniconda3` interpreter
+already present on both machines instead. The `installation.sh` helper checks
+for this and stops with a usable message rather than leaving a half-made venv
+(landing in PR #239 — not on `main` yet).
 
 **SOCKS proxy.** If your shell exports a SOCKS proxy (`ALL_PROXY=socks5h://...`),
 the OpenAI client's `httpx` transport needs the SOCKS extra or every model call
@@ -77,6 +84,37 @@ YAML.
 both steps: it pins the repository root, handles the local-endpoint proxy case,
 builds the dataset, and then invokes exactly the command above. It forwards any
 extra arguments through, so `--set ...` works on the wrapper too.
+
+## Architecture
+
+```
+                         Workflow Orchestration (top layer)
+                                       │
+                                       ▼
+                          AgentRuntime (common protocol)
+                                       │
+                  ┌────────────────────┴────────────────────┐
+                  ▼                                         ▼
+   AlphaApolloAgentRuntime                   ExternalAgentRuntime (Codex/pi)
+              │                              │              │           │
+              └──────────────┬───────────────┘              │           │
+                             ▼                              ▼           ▼
+                     Environment (required for       Agent-native    Optional MCP/
+                     AlphaApollo runtime; optional       Tools       runtime bridge
+                       for external runtime)                            │
+                                 │                                      │
+                                 └──────────────────┬───────────────────┘
+                                                    ▼
+                             AlphaApollo Tool Executor / Sandbox
+                                        (lower layer)
+```
+
+Top layer is `alphaapollo/workflows/`; the `AgentRuntime` ABC and both
+implementations are `alphaapollo/reasoning/runtime/`, with one module per vendor
+under `runtime/external/agents/` and the tool-serving bridge under
+`runtime/external/bridge/`. The Environment contract and the executor and
+sandbox backends at the bottom are `alphaapollo/common/environment/` and
+`alphaapollo/common/execution/`.
 
 ## Package layout
 
