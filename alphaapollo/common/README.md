@@ -39,6 +39,10 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/output.py` owns backend-neutral bounded output capture and rendering.
   Podman runners and shell tools depend on this lower-level primitive instead
   of backends importing tool builtins.
+- `execution/process_group.py` owns group-wide signalling of sandboxed children,
+  so a timeout stops the whole subtree instead of orphaning what the command
+  spawned. Every backend that spawns one starts it with `start_new_session=True`
+  and stops it through this primitive; the two halves are one contract.
 - `execution/tools/builtins/shell.py` is the stable shell-tool facade. Bash
   adaptation and compatibility Python execution live under
   `execution/tools/builtins/_shell/`.

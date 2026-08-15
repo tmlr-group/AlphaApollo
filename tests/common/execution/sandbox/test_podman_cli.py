@@ -157,6 +157,51 @@ def test_streaming_runner_emits_live_chunks_and_can_be_cancelled() -> None:
     result.stderr_capture_path.unlink()
 
 
+def test_streaming_runner_timeout_kills_the_process_group(tmp_path) -> None:
+    """A timed-out command must stop the children it spawned, not just itself.
+
+    ``streaming_runner`` is the generic (non-container) path, so nothing else
+    cleans up after it: signalling the direct child alone leaves a background
+    writer running on the host and still appending to the file being drained.
+    The command is therefore spawned with ``start_new_session=True`` and the
+    group is signalled as a unit, before the drain.
+
+    A refactor back to ``process.terminate()``/``process.kill()`` reintroduces
+    the orphan silently; this test is what catches it.
+    """
+    marker = tmp_path / "writer.log"
+    writer = (
+        "import sys, time\n"
+        "for _ in range(400):\n"
+        "    with open(sys.argv[1], 'a') as fh:\n"
+        "        fh.write('x\\n')\n"
+        "    time.sleep(0.25)\n"
+    )
+    script = (
+        f"import subprocess, sys, time;"
+        f"subprocess.Popen([sys.executable, '-c', {writer!r}, {str(marker)!r}]);"
+        f"time.sleep(600)"
+    )
+
+    started = time.monotonic()
+    result = streaming_runner([sys.executable, "-c", script], timeout_seconds=2)
+    elapsed = time.monotonic() - started
+
+    assert result.timed_out is True
+    assert result.exit_code == 124
+    assert elapsed < 20, "the drain waited on a writer the timeout had not stopped"
+    at_timeout = len(marker.read_text().splitlines()) if marker.exists() else 0
+    if at_timeout == 0:
+        pytest.skip("the command could not fork on this host; nothing to orphan")
+    time.sleep(1.5)
+    assert len(marker.read_text().splitlines()) == at_timeout, (
+        "background writer survived the timeout: the process group was orphaned"
+    )
+    for path in (result.stdout_capture_path, result.stderr_capture_path):
+        if path is not None:
+            path.unlink(missing_ok=True)
+
+
 def test_streaming_runner_bounds_drain_on_background_writer(monkeypatch) -> None:
     """A detached background writer keeps output flowing forever — drain must be bounded.
 

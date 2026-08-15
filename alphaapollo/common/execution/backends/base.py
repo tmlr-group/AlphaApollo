@@ -22,6 +22,9 @@ from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 _DEFAULT_TIMEOUT_SECONDS = 30
 _DEFAULT_CPU_SECONDS = 30
 _DEFAULT_MEMORY_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB (== DEFAULT_ADDRESS_SPACE_BYTES)
+# ``RLIMIT_NPROC`` is per real uid, so this cap is shared with the host user's
+# existing processes rather than being an allowance per sandbox. See the measured
+# behaviour recorded at ``local.DEFAULT_MAX_PROCESSES``, the canonical constant.
 _DEFAULT_MAX_PROCESSES = 64
 _DEFAULT_MAX_OPEN_FILES = 64
 
