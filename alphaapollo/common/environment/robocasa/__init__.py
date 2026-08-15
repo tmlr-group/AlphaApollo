@@ -6,6 +6,7 @@ from alphaapollo.common.environment.robocasa.environment import (
     RoboCasaWorker,
     SkillOutcome,
     build_robocasa_envs,
+    resolve_slot_seed,
 )
 from alphaapollo.common.environment.robocasa.projection import (
     SkillCommand,
@@ -19,5 +20,6 @@ __all__ = [
     "SkillCommand",
     "SkillOutcome",
     "build_robocasa_envs",
+    "resolve_slot_seed",
     "robocasa_projection",
 ]

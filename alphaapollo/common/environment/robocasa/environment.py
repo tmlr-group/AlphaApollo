@@ -5,14 +5,17 @@
 
 """RoboCasa environment implementations.
 
-The worker wraps one ``gym.make("robocasa/<task>")`` gymnasium environment
-(RoboCasa365 on robosuite/MuJoCo). Scene identity is the
-``(task_name, layout_id, style_id)`` signature carried by the task payload;
-identical signatures reuse the built scene and only reseed, which keeps the
-per-episode reset cheap. Low-level control inside one skill primitive runs
-against an internal step budget so a misbehaving primitive cannot monopolize
-a Ray actor. The primitive runtime itself lands with the on-GPU milestone;
-``_create_env`` / ``_execute_skill`` are the seams the CPU tests fake.
+The worker wraps one RoboCasa kitchen task created through
+``robocasa.utils.env_utils.create_env`` (robosuite ``make`` underneath, with
+``layout_ids``/``style_ids``/``seed`` scene configuration). Scene identity is
+the ``(task_name, layout_id, style_id)`` signature carried by the task
+payload: identical signatures reuse the built scene and only refresh the
+placement RNG (robosuite exposes seeding as plain ``env.seed``/``env.rng``
+attributes), which keeps the per-episode reset cheap. Low-level control
+inside one skill primitive runs against an internal step budget so a
+misbehaving primitive cannot monopolize a Ray actor. The primitive runtime
+itself lands with the on-GPU milestone; ``_create_env`` / ``_execute_skill``
+are the seams the CPU tests fake.
 """
 
 from __future__ import annotations
@@ -84,8 +87,7 @@ class RoboCasaWorker:
         if mode not in {"text", "rgb_array"}:
             raise ValueError(f"Unsupported RoboCasa mode: {mode!r}")
         try:
-            import gymnasium  # noqa: F401  (robocasa registers its envs on import)
-            import robocasa  # noqa: F401
+            import robocasa  # noqa: F401  (registers the kitchen envs)
         except ImportError as exc:
             raise ImportError("RoboCasa support requires: pip install -e '.[robocasa]'") from exc
         options = dict(env_kwargs)
@@ -93,6 +95,16 @@ class RoboCasaWorker:
         if backend is not None:
             configure_render_backend(str(backend))
         self.mode = mode
+        # RoboCasa365's reset logic assumes the mobile PandaOmron rig (its
+        # base-repositioning step and default cameras are Omron-only); the
+        # verified default triple is left/right agentview + eye-in-hand.
+        self.robots = str(options.pop("robots", "PandaOmron"))
+        self.camera_names = list(
+            options.pop(
+                "camera_names",
+                ("robot0_agentview_left", "robot0_agentview_right", "robot0_eye_in_hand"),
+            )
+        )
         self.max_internal_steps = int(
             options.pop("max_internal_steps", _DEFAULT_MAX_INTERNAL_STEPS)
         )
@@ -102,16 +114,19 @@ class RoboCasaWorker:
         self._internal_steps = 0
         self._last_obs: Any = None
 
-    def _create_env(self, task_config: Mapping[str, Any]) -> Any:
-        import gymnasium as gym
+    def _create_env(self, task_config: Mapping[str, Any], seed: int) -> Any:
+        from robocasa.utils.env_utils import create_env
 
-        task_name = str(task_config["task_name"])
-        options: dict[str, Any] = dict(self._create_options)
-        options["layout_id"] = task_config.get("layout_id")
-        options["style_id"] = task_config.get("style_id")
-        options["has_renderer"] = False
-        options["has_offscreen_renderer"] = self.mode == "rgb_array"
-        return gym.make(f"robocasa/{task_name}", **options)
+        return create_env(
+            env_name=str(task_config["task_name"]),
+            robots=self.robots,
+            seed=int(seed),
+            layout_ids=task_config.get("layout_id"),
+            style_ids=task_config.get("style_id"),
+            render_onscreen=False,
+            camera_names=list(self.camera_names),
+            **dict(self._create_options),
+        )
 
     def reset(
         self,
@@ -126,10 +141,15 @@ class RoboCasaWorker:
             config.get("layout_id"),
             config.get("style_id"),
         )
+        normalized = int(seed) % 2**31
         if self.env is None or signature != self._signature:
-            self.env = self._create_env(config)
+            self.env = self._create_env(config, normalized)
             self._signature = signature
-        observation, _info = self.env.reset(seed=int(seed) % 2**31)
+        # robosuite carries placement seeding as plain attributes; refreshing
+        # both makes the episode reproducible without rebuilding the scene.
+        self.env.seed = normalized
+        self.env.rng = np.random.default_rng(normalized)
+        observation = self.env.reset()
         self._internal_steps = 0
         rendered = self._observe(observation)
         self._last_obs = rendered
@@ -144,7 +164,8 @@ class RoboCasaWorker:
         if self.mode == "rgb_array":
             frames = []
             if isinstance(observation, Mapping):
-                for key in ("agentview_image", "robot0_eye_image"):
+                for camera in self.camera_names:
+                    key = f"{camera}_image"
                     if key in observation:
                         frames.append(np.asarray(observation[key]))
             if not frames:
@@ -162,10 +183,15 @@ class RoboCasaWorker:
         return " | ".join(parts)
 
     def _execute_skill(self, skill: SkillCommand) -> SkillOutcome:
-        # Placeholder for the on-GPU primitive runtime (RoboCasa's scripted
-        # controllers); this seam is what the CPU tests fake.
-        raise NotImplementedError(
-            f"skill {skill.name!r} execution lands with the RoboCasa primitive runtime"
+        from alphaapollo.common.environment.robocasa.skills import execute_skill
+
+        steps_used, state_changed, failure, observation, info = execute_skill(self.env, skill)
+        return SkillOutcome(
+            steps_used=steps_used,
+            state_changed=state_changed,
+            failure_reason=failure,
+            observation=observation,
+            info=info,
         )
 
     def step(self, skill: SkillCommand | None):
@@ -204,6 +230,18 @@ class RoboCasaWorker:
         close = getattr(self.env, "close", None)
         if callable(close):
             close()
+
+
+def resolve_slot_seed(group_seed: int, kwargs: Mapping[str, Any] | None) -> int:
+    """A row's pinned ``scene_seed`` wins over the rollout group seed.
+
+    Matched evaluation replays the exact fixed triplet; training rows carry no
+    ``scene_seed`` and keep grouped seeding for GRPO variance reduction.
+    """
+
+    if kwargs is not None and "scene_seed" in kwargs:
+        return int(kwargs["scene_seed"])
+    return int(group_seed)
 
 
 class RoboCasaVectorEnv:
@@ -256,7 +294,14 @@ class RoboCasaVectorEnv:
         if kwargs is not None and len(kwargs) > self.batch_size:
             raise ValueError(f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}")
         self._active_size = len(kwargs) if kwargs is not None else self.batch_size
-        seeds = self._group_seeds(self._active_size)
+        group_seeds = self._group_seeds(self._active_size)
+        seeds = [
+            resolve_slot_seed(
+                group_seed,
+                kwargs[index] if kwargs is not None else None,
+            )
+            for index, group_seed in enumerate(group_seeds)
+        ]
         results = self._ray.get(
             [
                 self.workers[index].reset.remote(

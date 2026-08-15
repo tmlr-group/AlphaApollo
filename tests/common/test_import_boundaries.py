@@ -34,6 +34,7 @@ _ISSUE_186_REQUIRED_FILES = {
     "environment/robocasa/__init__.py",
     "environment/robocasa/environment.py",
     "environment/robocasa/projection.py",
+    "environment/robocasa/skills.py",
     "environment/search/__init__.py",
     "environment/search/environment.py",
     "environment/search/projection.py",
