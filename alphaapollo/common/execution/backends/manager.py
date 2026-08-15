@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from alphaapollo.common.execution.backends.base import SandboxBackend
+from alphaapollo.common.execution.backends.base import LEAN_DEFAULT, SandboxBackend
 from alphaapollo.common.execution.backends.local import LocalSubprocessBackend
 
 _LOCAL_KINDS = frozenset({"python"})
@@ -51,7 +51,10 @@ class SandboxManager:
 
             image = kwargs.pop("image", None)
             if image is None:
-                image = "alphaapollo-lean:v4.24.0" if kind == "lean" else "ubuntu:22.04"
+                # The Lean image identity belongs to its profile, not to this
+                # dispatcher: a second copy here would let the two disagree
+                # about which toolchain a `lean` acquisition actually runs.
+                image = LEAN_DEFAULT.image if kind == "lean" else "ubuntu:22.04"
             policy = network if network is not None else (False if kind == "lean" else None)
             mode = _network_mode(policy)
             if mode is not None:
