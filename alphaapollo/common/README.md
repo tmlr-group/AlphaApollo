@@ -13,6 +13,28 @@ Learning, and Evolving.
   Learning and Reasoning.
 - `trajectory/`: complete episode capture, read-back, and persistence.
 
+## Module map
+
+Some established modules intentionally expose more than one closely related
+primitive. Their filenames are kept stable for import compatibility:
+
+- `environment/default/environment.py` contains the generic tool-capable
+  Environment together with the bridges that connect it to tool execution.
+- `execution/backends/docker.py` contains local and Docker backends plus the
+  backend manager; rootless Podman mechanics remain in `backends/podman.py`.
+- `execution/session.py` owns execution lifecycles and the Environment-facing
+  tool gateway. `execution/tools/gateway.py` owns pre-execution authorization.
+- `execution/workspace.py` owns local artifact storage, workspace leases,
+  snapshots, exports, and disposable verifier staging.
+- `trajectory/recorder.py` owns episode assembly, Environment capture,
+  sanitization, persistence adapters, and capture read-back.
+
+Within these modules, section comments make contract and lifecycle boundaries
+explicit, while private helpers stay close to the code they support. Canonical
+ownership follows the package named above (`common.execution`,
+`common.trajectory`, and so on); cross-package re-exports are convenience or
+compatibility surfaces rather than ownership declarations.
+
 Persistent records live in the owning component's `schemas.py`; Common has no
 global schema package.
 

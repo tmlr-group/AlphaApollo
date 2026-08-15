@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from importlib import resources
+
 import pytest
 
 from alphaapollo.common.prompts import (
@@ -7,6 +9,92 @@ from alphaapollo.common.prompts import (
     PromptSpec,
     prompt_digest,
     resolve_prompt,
+)
+
+_CONSUMER_VARIABLES = (
+    ("roles.model_default", "user_template", "render_user", {"problem"}),
+    ("roles.problem_analyst", "user_template", "render_user", {"problem"}),
+    ("roles.proposer", "user_template", "render_user", {"problem", "candidate"}),
+    ("roles.ensemble_proposer", "user_template", "render_user", {"problem", "candidate"}),
+    ("roles.verifier", "user_template", "render_user", {"request_id", "problem", "candidate"}),
+    ("roles.reviser", "user_template", "render_user", {"problem", "candidate", "feedback"}),
+    (
+        "roles.ensemble_reviser",
+        "user_template",
+        "render_user",
+        {"problem", "candidate", "feedback"},
+    ),
+    ("roles.finalizer", "user_template", "render_user", {"problem", "candidate", "feedback"}),
+    (
+        "roles.ensemble_finalizer",
+        "user_template",
+        "render_user",
+        {"problem", "candidate", "feedback"},
+    ),
+    (
+        "environments.alfworld",
+        "user_template",
+        "render_user",
+        {"current_observation", "admissible_actions"},
+    ),
+    (
+        "environments.alfworld",
+        "continuation_template",
+        "render_continuation",
+        {
+            "task_description",
+            "step_count",
+            "history_length",
+            "action_history",
+            "current_observation",
+            "admissible_actions",
+        },
+    ),
+    ("environments.search", "user_template", "render_user", {"task_description"}),
+    (
+        "environments.search",
+        "continuation_template",
+        "render_continuation",
+        {"task_description", "step_count", "memory_context"},
+    ),
+    (
+        "environments.sokoban",
+        "user_template",
+        "render_user",
+        {"current_observation"},
+    ),
+    (
+        "environments.sokoban",
+        "continuation_template",
+        "render_continuation",
+        {
+            "step_count",
+            "history_length",
+            "action_history",
+            "current_step",
+            "current_observation",
+        },
+    ),
+    ("environments.sokoban", "visual_template", "render_visual", set()),
+    (
+        "environments.webshop",
+        "user_template",
+        "render_user",
+        {"task_description", "current_observation", "available_actions"},
+    ),
+    (
+        "environments.webshop",
+        "continuation_template",
+        "render_continuation",
+        {
+            "task_description",
+            "step_count",
+            "history_length",
+            "action_history",
+            "current_observation",
+            "available_actions",
+        },
+    ),
 )
 
 
@@ -42,6 +130,32 @@ def test_environment_resource_renders_each_declared_variant() -> None:
         current_observation="board",
     )
     assert "<image>" in prompt.render_visual()
+
+
+@pytest.mark.parametrize(("prompt_ref", "template", "renderer", "variables"), _CONSUMER_VARIABLES)
+def test_builtin_prompt_variants_match_their_consumer_variables(
+    prompt_ref: str,
+    template: str,
+    renderer: str,
+    variables: set[str],
+) -> None:
+    prompt = resolve_prompt(prompt_ref)
+
+    assert prompt.variables[template] == variables
+    assert isinstance(getattr(prompt, renderer)(**dict.fromkeys(variables, "value")), str)
+
+
+def test_every_packaged_prompt_has_a_consumer_variable_contract() -> None:
+    root = resources.files("alphaapollo.common.prompts.resources")
+    packaged = {
+        f"{category.name}.{resource.name.removesuffix('.yaml')}"
+        for category in root.iterdir()
+        if category.is_dir() and not category.name.startswith("__")
+        for resource in category.iterdir()
+        if resource.name.endswith(".yaml")
+    }
+
+    assert packaged == {case[0] for case in _CONSUMER_VARIABLES}
 
 
 @pytest.mark.parametrize(

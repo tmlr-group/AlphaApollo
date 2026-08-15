@@ -17,8 +17,13 @@ from alphaapollo.common.execution.tools import (
     WriteTool,
 )
 from alphaapollo.common.execution.tools.base import ToolRequest
+from alphaapollo.common.execution.tools.builtins.files import _WORKSPACE_WORKER
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.execution.workspace import ArtifactStore
+
+
+def test_embedded_workspace_worker_is_valid_python() -> None:
+    compile(_WORKSPACE_WORKER, "<workspace_tool>", "exec")
 
 
 class LocalWorkspaceBackend:

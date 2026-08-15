@@ -1,6 +1,8 @@
 version: 1
 name: vanilla_reasoning
 
+# Compatibility mirror of alphaapollo/configs/preset/vanilla_reasoning.yaml.
+# New Hydra composition must select the canonical preset group instead.
 # This file is topology only. Dataset, Runtime/backend, Environment, and output
 # resources belong in a RunConfig recipe.
 roles:

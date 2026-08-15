@@ -1,6 +1,8 @@
 version: 1
 name: vanilla_reasoning
 
+# Canonical Hydra source. alphaapollo/workflows/presets/vanilla_reasoning.yaml
+# remains a compatibility mirror for standalone WorkflowConfig callers.
 # This file is topology only. Dataset, Runtime/backend, Environment, and output
 # resources belong in a RunConfig recipe.
 roles:

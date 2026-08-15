@@ -21,7 +21,12 @@ class PromptConfigError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class PromptSpec:
-    """One versioned prompt with optional continuation and visual variants."""
+    """One packaged prompt revision with optional continuation and visual variants.
+
+    ``version`` is an author-maintained revision number, not a selector for
+    historical content. Reconstructing an older resource requires its Git revision;
+    the rendered first-turn digest verifies the exact system/user text used.
+    """
 
     prompt_ref: str
     version: int
@@ -144,7 +149,12 @@ def _template_fields(template: str, *, where: str) -> frozenset[str]:
 
 
 def prompt_digest(system_prompt: str | None, user_prompt: str) -> str:
-    """Identify exact rendered first-turn text across all prompt consumers."""
+    """Identify exact rendered first-turn system/user text across prompt consumers.
+
+    This deliberately is not a complete Generation request fingerprint: tool
+    schemas, continuation/visual prompts, provider chat templates, model identity,
+    and sampling parameters are outside its scope.
+    """
 
     if system_prompt is not None and not isinstance(system_prompt, str):
         raise TypeError("system_prompt must be a string when provided")
