@@ -17,22 +17,32 @@ runtimes:
         options:
           base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
           timeout: 3600
+      # Same env indirection as base_url above. The packaged default is the
+      # placeholder `served-model`: a real server answers 404, every cell fails,
+      # and the report then reads as a score of zero rather than a broken config.
+      model: ${oc.env:ALPHAAPOLLO_MODEL,qwen3.5-27b}
       tools: [bash]
       sampling:
         temperature: 0.0
-        max_tokens: 60000
+        # Bounded by the turn budget, not by the prompt. Every turn's output is
+        # retained in the next turn's prompt, so the worst case for one problem is
+        # prompt + max_turns * max_tokens <= max_model_len. With max_model_len
+        # 65536, max_turns 4, and measured prompts of 198-1,940 tokens, the ceiling
+        # is about 15,800; 12,000 keeps headroom. Raising max_turns lowers this
+        # number -- the two trade against each other.
+        max_tokens: 12000
         tool_choice: auto
         provider_options:
           extra_body:
             chat_template_kwargs:
-              # Off on purpose. On a 65536-context server with max_turns: 4, a
-              # thinking trace costs more than it returns: one AIME problem
-              # burned 25,295 completion tokens and still stated no extractable
-              # answer, and a second failed with HTTP 400 once the retained
-              # trace grew the prompt until max_tokens no longer fit. The trace
-              # also leaks `</think>` into final_text. Extraction copes with
-              # that either way; this is about cost, not correctness, and the
-              # flag stays per-config for deployments that can afford it.
+              # Off on purpose. On this 65536-context server a thinking trace
+              # costs more than it returns: one AIME problem burned 25,295
+              # completion tokens and still stated no extractable answer, against
+              # 4,640 tokens and a correct answer with thinking off. The trace is
+              # retained turn to turn, so it also spends the same budget the
+              # max_tokens arithmetic above has to fit. Cost, not correctness --
+              # extraction handles a leaked `</think>` either way -- so the flag
+              # stays per-config for deployments that can afford it.
               enable_thinking: false
       max_turns: 4
   verifier_runtime:
@@ -41,14 +51,17 @@ runtimes:
         options:
           base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
           timeout: 3600
+      model: ${oc.env:ALPHAAPOLLO_MODEL,qwen3.5-27b}
       sampling:
         temperature: 0.0
-        max_tokens: 60000
+        # max_turns is 1 for the verifier, so its own ceiling is far higher; held
+        # at the solver's value so one number covers the whole run.
+        max_tokens: 12000
         provider_options:
           extra_body:
             chat_template_kwargs:
-              # Off for the same reason as the solver above: the retained
-              # trace is what pushes this run past the 65536-token context.
+              # Off for the same reason as the solver above: a retained trace
+              # spends the shared 65536-token budget and buys nothing here.
               enable_thinking: false
 
 scoring:

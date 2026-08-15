@@ -105,7 +105,10 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
     }
     assert config.workflow == load_workflow_config(CANONICAL_PRESETS / "vanilla_reasoning.yaml")
     assert config.environment.options["enable_python_code"] is True
-    assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 60000
+    # The leaf's overrides survive composition, rather than the packaged
+    # defaults (4096 tokens, the `served-model` placeholder) winning.
+    assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 12000
+    assert config.runtimes["solver"].options["model"] == "qwen3.5-27b"
 
 
 def test_legacy_workflow_preset_is_a_compatibility_mirror() -> None:
