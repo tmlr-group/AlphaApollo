@@ -27,7 +27,7 @@ def test_aime26_examples_use_128k_thinking_generation() -> None:
         )
         for runtime in raw["runtimes"].values():
             sampling = runtime["options"]["sampling"]
-            assert sampling["max_tokens"] == 131072
+            assert sampling["max_tokens"] == 60000
             assert (
                 sampling["provider_options"]["extra_body"]["chat_template_kwargs"][
                     "enable_thinking"

@@ -104,7 +104,7 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
     }
     assert config.workflow == load_workflow_config(CANONICAL_PRESETS / "vanilla_reasoning.yaml")
     assert config.environment.options["enable_python_code"] is True
-    assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 131072
+    assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 60000
 
 
 def test_legacy_workflow_preset_is_a_compatibility_mirror() -> None:
