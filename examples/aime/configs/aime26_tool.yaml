@@ -23,7 +23,15 @@ runtimes:
         provider_options:
           extra_body:
             chat_template_kwargs:
-              enable_thinking: true
+              # Off on purpose. On a 65536-context server with max_turns: 4, a
+              # thinking trace costs more than it returns: one AIME problem
+              # burned 25,295 completion tokens and still stated no extractable
+              # answer, and a second failed with HTTP 400 once the retained
+              # trace grew the prompt until max_tokens no longer fit. The trace
+              # also leaks `</think>` into final_text. Extraction copes with
+              # that either way; this is about cost, not correctness, and the
+              # flag stays per-config for deployments that can afford it.
+              enable_thinking: false
       max_turns: 4
   verifier_runtime:
     options:
@@ -37,7 +45,9 @@ runtimes:
         provider_options:
           extra_body:
             chat_template_kwargs:
-              enable_thinking: true
+              # Off for the same reason as the solver above: the retained
+              # trace is what pushes this run past the 65536-token context.
+              enable_thinking: false
 
 environment:
   options:

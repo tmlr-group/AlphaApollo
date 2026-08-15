@@ -20,7 +20,15 @@ def _example(name: str):
     return load_run_config(_ROOT / "examples" / "aime" / "configs" / name)
 
 
-def test_aime26_examples_use_128k_thinking_generation() -> None:
+def test_aime26_examples_generate_without_a_thinking_trace() -> None:
+    """The examples target a 65536-token server, where thinking does not fit.
+
+    With `max_turns: 4` the retained trace grows the prompt every turn until
+    `max_tokens` no longer fits the context and the request is rejected, so the
+    shipped examples ask for a plain answer. The flag stays per-config for
+    deployments with room for it.
+    """
+
     for name in ("vanilla", "tool", "cli"):
         raw = compose_config_mapping(
             _ROOT / "examples" / "aime" / "configs" / f"aime26_{name}.yaml"
@@ -32,7 +40,7 @@ def test_aime26_examples_use_128k_thinking_generation() -> None:
                 sampling["provider_options"]["extra_body"]["chat_template_kwargs"][
                     "enable_thinking"
                 ]
-                is True
+                is False
             )
 
 
