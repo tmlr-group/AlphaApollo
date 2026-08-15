@@ -1,33 +1,67 @@
 # Workflows
 
 This package owns configuration-driven orchestration above Reasoning. A
-`WorkflowConfig` is topology only; a `RunConfig` binds that topology to a
-prepared dataset, runtimes, verifiers, an Environment, and an output directory.
+`WorkflowConfig` defines roles, steps, and transitions; a `RunConfig` binds that
+preset to prepared data, runtimes, verifiers, an Environment, and persistence.
+
+## Package layout
+
+```text
+alphaapollo/workflows/
+├── __init__.py       # Small public API: config, records, executor, and run_workflow.
+├── main.py           # Canonical CLI shim; delegates parsing and execution to run.py.
+├── run.py            # Application runner: one run or repeated/resumable scored cells.
+├── config.py         # Immutable config models, Hydra composition, and static graph checks.
+├── resources.py      # Cross-resource validation plus Runtime/Verifier/Environment lifecycle.
+├── data.py           # Public input loading, private-gold alignment, and durable projections.
+├── records.py        # Workflow input/result records and repeated-run scoring records.
+├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
+├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
+├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
+├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
+└── bio/              # STATE-backed gene/drug proposal evolution and isolated evaluation.
+```
+
+Reusable topology presets live in `alphaapollo/configs/preset/` beside the
+other Hydra config groups, rather than inside the execution package.
+
+The main dependency paths are:
+
+- CLI: `main.main()` → `run.main()` → the one-run or repeated-run path.
+- One execution: `run_workflow()` → `compose_resources()` → `WorkflowExecutor`
+  → `persist_results()`.
+- Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
+  → `run_workflow()` → post-execution grading → `report.build_report()`.
+
+`executor.py` sees only public `WorkflowInput` values. Private gold is joined in
+the repeated-run data layer and consumed by `scoring.py` only after
+`run_workflow()` returns; `report.py` only reads the resulting `RunRecord`
+values.
 
 Run the no-tool AIME 2026 baseline from the repository root:
 
 ```bash
-bash examples/workflows/run_aime26_vanilla.sh
+bash examples/aime/run_aime26_vanilla.sh
 ```
 
 The shell file is only a convenience wrapper for the canonical entry point:
 
 ```bash
 python -m alphaapollo.workflows.main \
-  --config examples/workflows/configs/aime26_vanilla.yaml
+  --config examples/aime/configs/aime26_vanilla.yaml
 ```
 
 Two real-endpoint variants exercise the canonical tool-capable Environment
-while retaining the same vanilla solver-and-verifier topology and prompts:
+while retaining the same vanilla solver-and-verifier preset and prompts:
 
 ```bash
 # Text-protocol <python_code> compatibility path.
-bash examples/workflows/run_aime26_tool.sh \
+bash examples/aime/run_aime26_tool.sh \
   --set runtimes.solver.options.backend.options.base_url=http://127.0.0.1:8000/v1 \
   --set runtimes.solver.options.model=served-model
 
 # Native OpenAI-compatible bash command-line tool.
-bash examples/workflows/run_aime26_cli.sh \
+bash examples/aime/run_aime26_cli.sh \
   --set runtimes.solver.options.backend.options.base_url=http://127.0.0.1:8000/v1 \
   --set runtimes.solver.options.model=served-model
 ```
@@ -37,40 +71,33 @@ matching tool-call parser. The CLI variant grants `bash` through the solver
 Runtime options; the tool variant enables `<python_code>` in the Environment.
 Both retain tool exchanges in the Workflow trajectory.
 
-The preset in `presets/vanilla_reasoning.yaml` contains no dataset, backend,
-Environment, or persistence settings. The example run recipe supplies those
-application concerns. The launchers build the prepared dataset before invoking
-the Workflow. A configured evaluation block delegates execution to the established
-resumable batch evaluator, which writes per-cell trajectories/results plus the
-aggregate JSON and Markdown reports.
+The packaged Hydra root `alphaapollo/configs/workflow.yaml` composes the generic
+dataset, runtime, verifier, Environment, and Workflow preset groups. Each runnable
+config under `examples/aime/configs/` inherits that root and directly overrides
+only its dataset, runtime, tool, scoring, and output differences; examples do not
+add task-specific config groups or intermediate inheritance files. Composition
+is resolved before strict `RunConfig` validation, and standalone JSON/YAML
+recipes remain supported.
+
+The launchers build the prepared dataset before invoking the Workflow. The
+unified runner executes a Workflow once by default; `execution` adds repeated
+samples, concurrency, limits, and resume policy, while optional `scoring` joins
+private gold only after execution. Repeated runs write isolated per-cell
+trajectories/results plus aggregate JSON and Markdown reports.
+
+Role prompts are referenced by stable IDs such as `roles.proposer` and resolved
+from `alphaapollo.common.prompts`. Inline `system_prompt` and `input_template`
+remain supported for compatibility, but a role cannot combine them with
+`prompt_ref`, and a step cannot override a referenced role's user template. Use
+`roles.model_default` to send no system message; it does not guarantee that the
+provider supplies a semantic default instruction. Native tool descriptions
+remain separate structured schemas under `alphaapollo.common.execution.tools`.
 
 ## Apollo-Bio
 
-`bio/` composes an LLM proposer with a Virtual Cell model: propose a perturbation,
-validate it, predict it, score the prediction against real single cells, feed the
-result back. Two tasks share the same loop — CRISPRi gene knockdown and small
-molecule at a dose — and the loop knows about neither.
-
-What is implemented is the loop itself: `task.py`, `score.py`, `vc.py`, `loop.py`,
-driven by `scripts/run_bio_loop.py` (batch) or `scripts/probe_bio_agent.py`
-(one round at a time, so an external agent can be the proposer).
-
-```bash
-python scripts/run_bio_loop.py --task gene \
-  --adata examples/bio/data/k562_real_mini.h5ad \
-  --model-dir /path/to/ST-HVG-Replogle/fewshot/k562 \
-  --vc real --proposer external --rounds 3
-```
-
-`ui/` is the Workbench: a read-only two-column view of the runs already on disk,
-served from the standard library by `scripts/run_bio_ui.py --runs runs/bio`. It
-starts nothing and changes nothing — every number on the page came out of a
-`summary.json`, refusals included, which is what stops a screenshot from claiming
-more than the run did. `ui/run_view.py` is the only module that reads the run
-format.
-
-Everything here is implemented; there are no stub modules. The v2 layer — the
-seven tools, the reviewer role, `cell-eval`, Evo 2 — lives in
-`docs/apollo-bio/README.md` §3 with its completion criteria, not as files full of
-`NotImplementedError`. An empty module reads as progress, imports, and has to be
-maintained; a document does not.
+`bio/` owns the STATE-backed discovery path: frozen task packages, scientific
+tool schemas and MCP exposure, external-Agent ranking proposals, append-only
+strategy evolution, and label-isolated PerturbHD evaluation. The legacy
+`scripts/run_bio_loop.py` remains a standalone experiment driver; the current
+self-evolving contracts and completion gates are documented in
+`docs/apollo-bio/README.md` and `docs/apollo-bio/plan.md`.

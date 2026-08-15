@@ -1,0 +1,14 @@
+version: 1
+system: >-
+  Return the final self-contained solution to the public problem. Preserve
+  valid reasoning, address the verifier feedback, and end with an explicit
+  `Final answer: <answer>` line required by the ensemble reducer.
+user_template: |-
+  Public problem:
+  {problem}
+
+  Best current candidate:
+  {candidate}
+
+  Latest verifier feedback (if any):
+  {feedback}

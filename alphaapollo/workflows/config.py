@@ -29,28 +29,36 @@ are never accepted.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from string import Formatter
 from types import MappingProxyType
 from typing import Any
 
+from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
+
 __all__ = [
     "CONFIG_VERSION",
     "ConfigError",
     "DatasetConfig",
-    "EvaluationConfig",
+    "ExecutionConfig",
     "EnsembleConfig",
     "OutputConfig",
     "ResourceConfig",
     "RoleConfig",
     "RunConfig",
+    "ScoringConfig",
     "StepConfig",
     "TransitionConfig",
     "WorkflowConfig",
+    "compose_config_mapping",
+    "config_digest",
+    "execution_label",
     "load_run_config",
     "load_workflow_config",
     "parse_run_config",
@@ -110,10 +118,28 @@ class RoleConfig:
     tools: tuple[str, ...] = ()
     input_template: str | None = None
     output_format: str | None = None
+    prompt_ref: str | None = None
 
     def __post_init__(self) -> None:
         _require_identifier(self.id, "role.id")
         _require_identifier(self.target, f"role {self.id!r}.target")
+        if self.prompt_ref is not None:
+            _require_non_empty_string(self.prompt_ref, f"role {self.id!r}.prompt_ref")
+            try:
+                prompt = resolve_prompt(self.prompt_ref)
+            except PromptConfigError as exc:
+                raise ConfigError(f"role {self.id!r}.prompt_ref is invalid: {exc}") from exc
+            resolved_input = prompt.user_template if prompt.user_template else None
+            if self.system_prompt is not None and self.system_prompt != prompt.system:
+                raise ConfigError(
+                    f"role {self.id!r}.system_prompt does not match {self.prompt_ref!r}"
+                )
+            if self.input_template is not None and self.input_template != resolved_input:
+                raise ConfigError(
+                    f"role {self.id!r}.input_template does not match {self.prompt_ref!r}"
+                )
+            object.__setattr__(self, "system_prompt", prompt.system)
+            object.__setattr__(self, "input_template", resolved_input)
         if self.system_prompt is not None:
             _require_string(self.system_prompt, f"role {self.id!r}.system_prompt")
         if self.model is not None:
@@ -267,6 +293,12 @@ class WorkflowConfig:
         for step in self.steps:
             if step.role not in roles:
                 raise ConfigError(f"step {step.id!r} references unknown role {step.role!r}")
+            role = roles[step.role]
+            if role.prompt_ref is not None and step.input_template is not None:
+                raise ConfigError(
+                    f"step {step.id!r}.input_template cannot override prompt_ref "
+                    f"{role.prompt_ref!r} owned by role {role.id!r}"
+                )
             if step.candidate_from is not None:
                 source = steps.get(step.candidate_from)
                 if source is None:
@@ -422,22 +454,44 @@ class OutputConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class EvaluationConfig:
+class ExecutionConfig:
+    """Application policy for repeated, resumable Workflow execution."""
+
+    samples: int = 1
+    seed: int = 0
+    limit: int | None = None
+    concurrency: int = 1
+    resume: bool = True
+
+    def __post_init__(self) -> None:
+        _require_positive_int(self.samples, "execution.samples")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int):
+            raise ConfigError("execution.seed must be an int")
+        if self.limit is not None:
+            if isinstance(self.limit, bool) or not isinstance(self.limit, int) or self.limit < 0:
+                raise ConfigError("execution.limit must be a non-negative int")
+        _require_positive_int(self.concurrency, "execution.concurrency")
+        if not isinstance(self.resume, bool):
+            raise ConfigError("execution.resume must be a bool")
+
+
+@dataclass(frozen=True, slots=True)
+class ScoringConfig:
     """Optional out-of-loop scoring against a private prepared-data projection."""
 
     dataset_root: Path
     source_id: str
     version: str = "v1"
-    report_name: str = "evaluation.json"
+    report_name: str = "report.json"
 
     def __post_init__(self) -> None:
         if not isinstance(self.dataset_root, Path):
-            raise ConfigError("evaluation.dataset_root must resolve to a pathlib.Path")
-        _require_identifier(self.source_id, "evaluation.source_id")
-        _require_non_empty_string(self.version, "evaluation.version")
-        _require_non_empty_string(self.report_name, "evaluation.report_name")
+            raise ConfigError("scoring.dataset_root must resolve to a pathlib.Path")
+        _require_identifier(self.source_id, "scoring.source_id")
+        _require_non_empty_string(self.version, "scoring.version")
+        _require_non_empty_string(self.report_name, "scoring.report_name")
         if Path(self.report_name).name != self.report_name:
-            raise ConfigError("evaluation.report_name must be a filename, not a path")
+            raise ConfigError("scoring.report_name must be a filename, not a path")
 
 
 @dataclass(frozen=True, slots=True)
@@ -451,7 +505,8 @@ class RunConfig:
     verifiers: Mapping[str, ResourceConfig]
     environment: ResourceConfig
     output: OutputConfig
-    evaluation: EvaluationConfig | None = None
+    execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+    scoring: ScoringConfig | None = None
 
     def __post_init__(self) -> None:
         if self.version != CONFIG_VERSION:
@@ -466,8 +521,10 @@ class RunConfig:
             raise ConfigError("run.environment must be a ResourceConfig")
         if not isinstance(self.output, OutputConfig):
             raise ConfigError("run.output must be an OutputConfig")
-        if self.evaluation is not None and not isinstance(self.evaluation, EvaluationConfig):
-            raise ConfigError("run.evaluation must be an EvaluationConfig")
+        if not isinstance(self.execution, ExecutionConfig):
+            raise ConfigError("run.execution must be an ExecutionConfig")
+        if self.scoring is not None and not isinstance(self.scoring, ScoringConfig):
+            raise ConfigError("run.scoring must be a ScoringConfig")
         runtimes = _resource_mapping(self.runtimes, "runtimes")
         verifiers = _resource_mapping(self.verifiers, "verifiers")
         object.__setattr__(self, "runtimes", runtimes)
@@ -512,6 +569,63 @@ def read_config_mapping(path: str | Path) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise ConfigError("config root must be a mapping")
     return dict(raw)
+
+
+def compose_config_mapping(path: str | Path) -> dict[str, Any]:
+    """Read one config and resolve its Hydra defaults list when present.
+
+    Standalone JSON/YAML mappings keep their existing behavior. A YAML primary
+    config containing ``defaults`` is composed relative to its own directory,
+    with AlphaApollo's packaged config groups appended after that primary search
+    path. Hydra control nodes are consumed before the strict RunConfig parser sees
+    the resulting ordinary mapping.
+    """
+
+    source = Path(path).resolve()
+    raw = read_config_mapping(source)
+    if "defaults" not in raw:
+        return raw
+    if source.suffix.lower() != ".yaml":
+        raise ConfigError("Hydra-composed configs must use the .yaml extension")
+
+    try:
+        from hydra import compose, initialize_config_dir
+        from hydra.errors import HydraException
+        from omegaconf import OmegaConf
+        from omegaconf.errors import OmegaConfBaseException
+    except ImportError as exc:  # pragma: no cover - packaging/install failure
+        raise ConfigError("hydra-core and omegaconf are required to compose YAML configs") from exc
+
+    hydra_node = raw.get("hydra", {})
+    if not isinstance(hydra_node, Mapping):
+        raise ConfigError("hydra must be a mapping when provided")
+    configured_paths = hydra_node.get("searchpath", ())
+    if isinstance(configured_paths, (str, bytes)) or not isinstance(configured_paths, Sequence):
+        raise ConfigError("hydra.searchpath must be a sequence")
+    search_paths = list(configured_paths)
+    if any(not isinstance(item, str) or not item.strip() for item in search_paths):
+        raise ConfigError("hydra.searchpath must contain non-empty strings")
+    packaged_path = "pkg://alphaapollo.configs"
+    if packaged_path not in search_paths:
+        search_paths.append(packaged_path)
+
+    try:
+        with initialize_config_dir(
+            config_dir=str(source.parent),
+            job_name="alphaapollo-workflow",
+            version_base=None,
+        ):
+            composed = compose(
+                config_name=source.stem,
+                overrides=[f"hydra.searchpath={json.dumps(search_paths)}"],
+            )
+            resolved = OmegaConf.to_container(composed, resolve=True, throw_on_missing=True)
+    except (HydraException, OmegaConfBaseException, OSError, ValueError) as exc:
+        raise ConfigError(f"could not compose config {source}: {exc}") from exc
+
+    if not isinstance(resolved, Mapping):
+        raise ConfigError("composed config root must be a mapping")
+    return dict(resolved)
 
 
 def parse_workflow_config(raw: Mapping[str, Any]) -> WorkflowConfig:
@@ -570,7 +684,8 @@ def parse_run_config(
             "verifiers",
             "environment",
             "output",
-            "evaluation",
+            "execution",
+            "scoring",
         },
         "run config",
     )
@@ -591,6 +706,10 @@ def parse_run_config(
     else:
         raise ConfigError("run.workflow must be a preset path or an inline mapping")
 
+    scoring_raw = top.get("scoring")
+    if scoring_raw is not None:
+        _reject_in_loop_grading(top.get("environment"))
+
     return RunConfig(
         version=_raw_int(top["version"], "run.version"),
         workflow=workflow,
@@ -599,7 +718,8 @@ def parse_run_config(
         verifiers=_parse_resources(top["verifiers"], "run.verifiers"),
         environment=_parse_resource(top["environment"], "run.environment"),
         output=_parse_output(top["output"], root),
-        evaluation=(_parse_evaluation(top["evaluation"], root) if "evaluation" in top else None),
+        execution=_parse_execution(top.get("execution")),
+        scoring=_parse_scoring(scoring_raw, root) if scoring_raw is not None else None,
     )
 
 
@@ -607,7 +727,7 @@ def load_run_config(path: str | Path) -> RunConfig:
     """Load a run recipe, resolving its relative paths beside the recipe file."""
 
     source = Path(path).resolve()
-    return parse_run_config(read_config_mapping(source), base_dir=source.parent)
+    return parse_run_config(compose_config_mapping(source), base_dir=source.parent)
 
 
 def _parse_role(value: Any, index: int) -> RoleConfig:
@@ -616,6 +736,7 @@ def _parse_role(value: Any, index: int) -> RoleConfig:
     allowed = {
         "id",
         "target",
+        "prompt_ref",
         "system_prompt",
         "model",
         "tools",
@@ -624,9 +745,14 @@ def _parse_role(value: Any, index: int) -> RoleConfig:
     }
     _reject_unknown(raw, allowed, where)
     _require_keys(raw, {"id", "target"}, where)
+    if raw.get("prompt_ref") is not None and any(
+        raw.get(name) is not None for name in ("system_prompt", "input_template")
+    ):
+        raise ConfigError(f"{where} cannot combine prompt_ref with system_prompt or input_template")
     return RoleConfig(
         id=_raw_string(raw["id"], f"{where}.id"),
         target=_raw_string(raw["target"], f"{where}.target"),
+        prompt_ref=_optional_string(raw.get("prompt_ref"), f"{where}.prompt_ref"),
         system_prompt=_optional_string(raw.get("system_prompt"), f"{where}.system_prompt"),
         model=_optional_string(raw.get("model"), f"{where}.model"),
         tools=_raw_string_tuple(raw.get("tools", ()), f"{where}.tools"),
@@ -748,17 +874,56 @@ def _parse_output(value: Any, base_dir: Path) -> OutputConfig:
     )
 
 
-def _parse_evaluation(value: Any, base_dir: Path) -> EvaluationConfig:
-    where = "run.evaluation"
+def _parse_execution(value: Any) -> ExecutionConfig:
+    where = "run.execution"
+    if value is None:
+        return ExecutionConfig()
+    raw = _mapping(value, where)
+    _reject_unknown(raw, {"samples", "seed", "limit", "concurrency", "resume"}, where)
+    return ExecutionConfig(
+        samples=_raw_int(raw.get("samples", 1), f"{where}.samples"),
+        seed=_raw_int(raw.get("seed", 0), f"{where}.seed"),
+        limit=(_raw_int(raw["limit"], f"{where}.limit") if raw.get("limit") is not None else None),
+        concurrency=_raw_int(raw.get("concurrency", 1), f"{where}.concurrency"),
+        resume=raw.get("resume", True),
+    )
+
+
+def _parse_scoring(value: Any, base_dir: Path) -> ScoringConfig:
+    where = "run.scoring"
     raw = _mapping(value, where)
     _reject_unknown(raw, {"dataset_root", "source_id", "version", "report_name"}, where)
     _require_keys(raw, {"dataset_root", "source_id"}, where)
-    return EvaluationConfig(
+    return ScoringConfig(
         dataset_root=_resolve_path(raw["dataset_root"], base_dir, f"{where}.dataset_root"),
         source_id=_raw_string(raw["source_id"], f"{where}.source_id"),
         version=_raw_string(raw.get("version", "v1"), f"{where}.version"),
-        report_name=_raw_string(raw.get("report_name", "evaluation.json"), f"{where}.report_name"),
+        report_name=_raw_string(raw.get("report_name", "report.json"), f"{where}.report_name"),
     )
+
+
+def _reject_in_loop_grading(environment: Any) -> None:
+    """Refuse an Environment that grades inside the episode of a scored run.
+
+    ``environment.options.grader_id`` makes the Environment produce reward from
+    the gold answer, which means gold must be handed to the process running the
+    model. That is correct for RL training and fatal next to ``scoring``: an
+    evaluated run's whole guarantee is that the public projection reaches the
+    model and the private one reaches only the scorer. Accepting the option and
+    quietly withholding gold would be worse -- the config would read as honoured
+    while doing nothing -- so this fails loudly instead.
+    """
+
+    if not isinstance(environment, Mapping):
+        return
+    options = environment.get("options")
+    if isinstance(options, Mapping) and options.get("grader_id") is not None:
+        raise ConfigError(
+            "environment.options.grader_id grades inside the episode, which would put "
+            "gold answers in the model's process; a config with scoring grades out of "
+            "loop from the private projection, so remove the option here and keep it "
+            "for training configs"
+        )
 
 
 def _validate_template(template: str, *, where: str) -> None:
@@ -1203,6 +1368,11 @@ def _require_identifier(value: Any, where: str) -> None:
         raise ConfigError(f"{where} must contain only letters, numbers, '_' or '-', got {value!r}")
 
 
+def _require_positive_int(value: Any, where: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(f"{where} must be a positive int")
+
+
 def _require_int(
     value: Any,
     where: str,
@@ -1214,3 +1384,103 @@ def _require_int(
         raise ConfigError(f"{where} must be an integer")
     if not minimum <= value <= maximum:
         raise ConfigError(f"{where} must be between {minimum} and {maximum}")
+
+
+# ---- Repeated-run helpers -------------------------------------------------
+
+
+def coerce_config(value: object, *, base_dir: str | Path | None = None) -> RunConfig:
+    """Coerce a RunConfig or a canonical mapping at a programmatic boundary."""
+
+    if isinstance(value, RunConfig):
+        return value
+    if isinstance(value, Mapping):
+        return parse_run_config(value, base_dir=base_dir)
+    raise TypeError("config must be a RunConfig or canonical mapping")
+
+
+def config_digest(config: RunConfig | object) -> str:
+    """Return a stable run identity without credentials or machine-local paths."""
+
+    payload = _jsonable(coerce_config(config))
+    payload.pop("output", None)
+    payload.get("dataset", {}).pop("path", None)
+    scoring = payload.get("scoring")
+    if isinstance(scoring, dict):
+        scoring.pop("dataset_root", None)
+    execution = payload.get("execution")
+    if isinstance(execution, dict):
+        for key in ("concurrency", "limit", "resume"):
+            execution.pop(key, None)
+    for resource in payload.get("runtimes", {}).values():
+        backend_options = resource.get("options", {}).get("backend", {}).get("options", {})
+        backend_options.pop("api_key", None)
+        backend_options.pop("base_url", None)
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+
+
+def run_config_for_cell(
+    config: RunConfig,
+    *,
+    run_dir: Path,
+    condition: str,
+    seed: int,
+) -> RunConfig:
+    """Bind one repeated cell to an isolated output directory and sampling seed."""
+
+    expected_condition = execution_label(config)
+    if condition != expected_condition:
+        raise ConfigError(
+            f"run condition {condition!r} does not match configured resources "
+            f"({expected_condition!r})"
+        )
+    runtimes: dict[str, ResourceConfig] = {}
+    for name, resource in config.runtimes.items():
+        options = _thaw_json(resource.options)
+        if resource.type == "alphaapollo":
+            sampling = dict(options.get("sampling", {}))
+            sampling["seed"] = seed
+            options["sampling"] = sampling
+        runtimes[name] = ResourceConfig(type=resource.type, options=options)
+    return replace(
+        config,
+        runtimes=MappingProxyType(runtimes),
+        output=OutputConfig(directory=run_dir / "canonical", format="jsonl"),
+        execution=ExecutionConfig(),
+        scoring=None,
+    )
+
+
+def execution_label(run: RunConfig) -> str:
+    """Return a report label derived from the actually configured tool surface."""
+
+    python_enabled = bool(run.environment.options.get("enable_python_code", False))
+    tool_ids = {str(tool_id) for role in run.workflow.roles for tool_id in role.tools}
+    for resource in run.runtimes.values():
+        configured = resource.options.get("tools", ())
+        if isinstance(configured, (tuple, list)):
+            tool_ids.update(str(tool_id) for tool_id in configured)
+    if python_enabled and tool_ids:
+        return "python_code_and_" + "_".join(sorted(tool_ids))
+    if python_enabled:
+        return "python_code"
+    if tool_ids:
+        return "_".join(sorted(tool_ids))
+    return "no_tool"
+
+
+def _jsonable(value: object) -> Any:
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {
+            field.name: _jsonable(getattr(value, field.name)) for field in dataclasses.fields(value)
+        }
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((_jsonable(item) for item in value), key=repr)
+    if isinstance(value, Path):
+        return str(value)
+    return value

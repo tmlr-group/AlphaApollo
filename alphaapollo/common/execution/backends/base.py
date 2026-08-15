@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
-# Resource-cap defaults — kept identical to sandbox_manager.DEFAULT_* so a profile
+# Resource-cap defaults — kept identical to local.DEFAULT_* so a profile
 # is a pure rename/collection of the current values (verified by the profile tests).
 _DEFAULT_TIMEOUT_SECONDS = 30
 _DEFAULT_CPU_SECONDS = 30
@@ -28,6 +28,10 @@ _DEFAULT_MAX_OPEN_FILES = 64
 
 class SandboxProfileError(Exception):
     """Raised on a malformed profile (fail-loud, never a silent bad config)."""
+
+
+class SandboxError(Exception):
+    """Raised for sandbox acquisition/configuration failures (fail-loud)."""
 
 
 @dataclass(frozen=True)
@@ -48,8 +52,8 @@ class SandboxProfile:
     kind: str
     # Resource caps.
     # ``None`` is an explicit caller opt-out of a wall-clock command timeout.
-    # Preset profiles retain their finite defaults; M2 keeps the Podman default
-    # when neither the system nor the tool requests a shorter timeout.
+    # Preset profiles retain their finite defaults. Podman uses its profile
+    # default when neither the system nor the tool requests a shorter timeout.
     timeout_seconds: float | None = _DEFAULT_TIMEOUT_SECONDS
     cpu_seconds: int = _DEFAULT_CPU_SECONDS
     memory_bytes: int = _DEFAULT_MEMORY_BYTES
@@ -126,7 +130,7 @@ class SandboxProfile:
 
 # ---------------------------------------------------------------------------
 # Preset profiles — the named catalog. Resource values mirror the current
-# sandbox_manager.DEFAULT_* so adopting a profile changes no existing behaviour.
+# local.DEFAULT_* so adopting a profile changes no existing behaviour.
 # ---------------------------------------------------------------------------
 
 #: Host-local Python answer-compute (AIME). Mirrors LocalSubprocessBackend defaults.

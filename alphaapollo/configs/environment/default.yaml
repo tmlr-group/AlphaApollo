@@ -1,0 +1,8 @@
+type: default
+options:
+  max_steps: 4
+  max_tool_calls: 2
+  tool_timeout_s: 30
+  execution_mode: isolated
+  feedback_mode: differentiated
+  enable_python_code: false

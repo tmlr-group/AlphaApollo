@@ -108,6 +108,7 @@ class AgentVerifier(Verifier):
         metadata = _thaw_json(request.metadata)
         metadata.update(
             {
+                "actor": "verifier",
                 "verification_request_id": request.request_id,
                 "role": self.config.role,
             }

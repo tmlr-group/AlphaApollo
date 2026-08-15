@@ -30,14 +30,14 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.reasoning.verification.base import _validate_result_batch
 from alphaapollo.workflows.config import _thaw_json
-from alphaapollo.workflows.ensemble import select_result
-from alphaapollo.workflows.workflow import (
+from alphaapollo.workflows.records import (
     StepResult,
     Workflow,
     WorkflowInput,
     WorkflowResult,
     WorkflowStepOutput,
 )
+from alphaapollo.workflows.selection import select_result
 
 __all__ = ["WorkflowExecutionError", "WorkflowExecutor"]
 
@@ -193,6 +193,7 @@ class WorkflowExecutor:
         metadata = _invocation_metadata(slot, step.id, iteration, self.workflow.name)
         metadata.update(
             {
+                "actor": "solver",
                 "role": role.id,
             }
         )
@@ -201,19 +202,29 @@ class WorkflowExecutor:
             template = role.input_template
         if template is None:
             template = "{problem}"
+        rendered_prompt = _render_template(
+            template,
+            slot=slot,
+            candidate_from=step.candidate_from,
+            iteration=iteration,
+            request_id=task_id,
+            role_id=role.id,
+            model=role.model,
+            tools=role.tools,
+        )
+        if role.prompt_ref is not None:
+            from alphaapollo.common.prompts import prompt_digest, resolve_prompt
+
+            prompt = resolve_prompt(role.prompt_ref)
+            metadata.update(
+                prompt_ref=prompt.prompt_ref,
+                prompt_version=prompt.version,
+                prompt_digest=prompt_digest(role.system_prompt, rendered_prompt),
+            )
         return AgentTask(
             task_id=task_id,
             system=role.system_prompt,
-            prompt=_render_template(
-                template,
-                slot=slot,
-                candidate_from=step.candidate_from,
-                iteration=iteration,
-                request_id=task_id,
-                role_id=role.id,
-                model=role.model,
-                tools=role.tools,
-            ),
+            prompt=rendered_prompt,
             model=role.model,
             routing_key=(
                 f"{slot.workflow_input.input_id}:{self.workflow.name}:"

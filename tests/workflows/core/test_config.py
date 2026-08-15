@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import copy
+import importlib.resources
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,16 +13,20 @@ from alphaapollo.workflows.config import (
     ConfigError,
     EnsembleConfig,
     ResourceConfig,
+    RoleConfig,
     RunConfig,
     _thaw_json,
+    compose_config_mapping,
+    load_run_config,
     load_workflow_config,
     parse_run_config,
     parse_workflow_config,
 )
-from alphaapollo.workflows.workflow import Workflow, WorkflowInput
+from alphaapollo.workflows.records import Workflow, WorkflowInput
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
-PRESETS = REPOSITORY_ROOT / "alphaapollo" / "workflows" / "presets"
+PRESETS = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset"
+EXAMPLE_CONFIGS = REPOSITORY_ROOT / "examples" / "aime" / "configs"
 
 
 def _linear_config() -> dict[str, object]:
@@ -81,11 +87,234 @@ def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
         assert "Final answer: <answer>" in finalizer.system_prompt
 
 
+def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
+    raw = compose_config_mapping(EXAMPLE_CONFIGS / "aime26_tool.yaml")
+    config = load_run_config(EXAMPLE_CONFIGS / "aime26_tool.yaml")
+
+    assert set(raw) == {
+        "version",
+        "workflow",
+        "dataset",
+        "runtimes",
+        "verifiers",
+        "environment",
+        "output",
+        "execution",
+        "scoring",
+    }
+    assert config.workflow == load_workflow_config(PRESETS / "vanilla_reasoning.yaml")
+    assert config.environment.options["enable_python_code"] is True
+    # The leaf's overrides survive composition, rather than the packaged
+    # defaults (4096 tokens, the `served-model` placeholder) winning.
+    assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 12000
+    assert config.runtimes["solver"].options["model"] == "qwen3.5-27b"
+
+
+def test_packaged_hydra_groups_are_installed_as_resources() -> None:
+    root = importlib.resources.files("alphaapollo.configs")
+
+    assert root.joinpath("workflow.yaml").is_file()
+    assert root.joinpath("runtime", "alphaapollo.yaml").is_file()
+    assert root.joinpath("runtime", "alphaapollo_verifier.yaml").is_file()
+    assert root.joinpath("runtime", "external.yaml").is_file()
+    assert root.joinpath("preset", "vanilla_reasoning.yaml").is_file()
+    assert root.joinpath("preset", "vanilla_ensemble.yaml").is_file()
+    assert root.joinpath("environment", "none.yaml").is_file()
+
+
+def test_ensemble_preset_is_selectable_from_the_hydra_root(tmp_path: Path) -> None:
+    primary = tmp_path / "ensemble.yaml"
+    primary.write_text(
+        """\
+defaults:
+  - workflow
+  - override preset@workflow: vanilla_ensemble
+  - _self_
+
+dataset:
+  path: prepared.jsonl
+
+output:
+  directory: output
+""",
+        encoding="utf-8",
+    )
+
+    config = load_run_config(primary)
+
+    assert config.workflow.name == "vanilla_ensemble"
+    assert config.workflow.ensemble is not None
+    assert config.workflow.ensemble.replicas == 5
+
+
+def test_hydra_primary_paths_still_resolve_relative_to_the_leaf(tmp_path: Path) -> None:
+    primary = tmp_path / "task.yaml"
+    primary.write_text(
+        """\
+defaults:
+  - workflow
+  - _self_
+
+dataset:
+  path: prepared.jsonl
+
+output:
+  directory: output
+""",
+        encoding="utf-8",
+    )
+
+    config = load_run_config(primary)
+
+    assert config.dataset.path == tmp_path / "prepared.jsonl"
+    assert config.output.directory == tmp_path / "output"
+    assert config.scoring is None
+
+
+def _scored_primary(tmp_path: Path, *, scoring: bool, grader_id: bool) -> Path:
+    scoring_block = (
+        """
+scoring:
+  dataset_root: data
+  source_id: aime2026_30
+"""
+        if scoring
+        else ""
+    )
+    environment_block = (
+        """
+environment:
+  options:
+    grader_id: integer_answer
+"""
+        if grader_id
+        else """
+environment:
+  options:
+    max_steps: 4
+"""
+    )
+    primary = tmp_path / "task.yaml"
+    primary.write_text(
+        "defaults:\n  - workflow\n  - _self_\n\n"
+        "dataset:\n  path: prepared.jsonl\n\n"
+        "output:\n  directory: output\n"
+        f"{environment_block}{scoring_block}",
+        encoding="utf-8",
+    )
+    return primary
+
+
+def test_scored_run_refuses_an_environment_that_grades_in_loop(tmp_path: Path) -> None:
+    """Gold must never reach the process running the model in a scored run.
+
+    Accepting the option and quietly withholding gold would be worse: the config
+    would read as honoured while doing nothing.
+    """
+
+    primary = _scored_primary(tmp_path, scoring=True, grader_id=True)
+
+    with pytest.raises(ConfigError, match="grades inside the episode"):
+        load_run_config(primary)
+
+
+def test_scored_run_accepts_an_environment_without_in_loop_grading(tmp_path: Path) -> None:
+    config = load_run_config(_scored_primary(tmp_path, scoring=True, grader_id=False))
+
+    assert config.scoring is not None
+    assert config.environment.options["max_steps"] == 4
+    assert "grader_id" not in config.environment.options
+
+
+def test_unscored_run_still_allows_in_loop_grading(tmp_path: Path) -> None:
+    """Without `scoring`, in-loop grading is the training affordance it was built as."""
+
+    config = load_run_config(_scored_primary(tmp_path, scoring=False, grader_id=True))
+
+    assert config.scoring is None
+    assert config.environment.options["grader_id"] == "integer_answer"
+
+
+def test_hydra_composition_does_not_bypass_strict_run_config_keys(tmp_path: Path) -> None:
+    primary = tmp_path / "task.yaml"
+    primary.write_text(
+        """\
+defaults:
+  - workflow
+  - _self_
+
+dataset:
+  path: prepared.jsonl
+
+output:
+  directory: output
+
+unexpected: rejected
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="unknown run config keys.*unexpected"):
+        load_run_config(primary)
+
+
+def test_general_workflow_config_rejects_unbound_mandatory_values() -> None:
+    root = importlib.resources.files("alphaapollo.configs")
+
+    with pytest.raises(ConfigError, match="could not compose config.*Missing mandatory value"):
+        compose_config_mapping(Path(str(root.joinpath("workflow.yaml"))))
+
+
 def test_config_is_strict_and_rejects_unknown_keys() -> None:
     raw = _linear_config()
     raw["python"] = "do_not_execute"
 
     with pytest.raises(ConfigError, match="unknown workflow config keys"):
+        parse_workflow_config(raw)
+
+
+def test_role_prompt_ref_resolves_shared_prompt_content() -> None:
+    raw = _linear_config()
+    raw["roles"] = [{"id": "solver", "target": "primary", "prompt_ref": "roles.model_default"}]
+
+    role = parse_workflow_config(raw).roles[0]
+
+    assert role.prompt_ref == "roles.model_default"
+    assert role.system_prompt == ""
+    assert role.input_template == "{problem}"
+    assert replace(role, tools=("bash",)).prompt_ref == "roles.model_default"
+
+
+def test_role_prompt_ref_preserves_the_existing_positional_constructor() -> None:
+    role = RoleConfig("solver", "primary", "system", "model")
+
+    assert role.system_prompt == "system"
+    assert role.model == "model"
+    assert role.prompt_ref is None
+
+
+def test_role_rejects_ambiguous_inline_and_referenced_prompts() -> None:
+    raw = _linear_config()
+    raw["roles"][0]["prompt_ref"] = "roles.proposer"  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match="cannot combine prompt_ref"):
+        parse_workflow_config(raw)
+
+
+def test_role_rejects_unknown_prompt_ref_during_config_parsing() -> None:
+    raw = _linear_config()
+    raw["roles"] = [{"id": "solver", "target": "primary", "prompt_ref": "roles.missing"}]
+
+    with pytest.raises(ConfigError, match="unknown prompt_ref"):
+        parse_workflow_config(raw)
+
+
+def test_step_cannot_override_a_role_prompt_ref_user_template() -> None:
+    raw = _linear_config()
+    raw["roles"] = [{"id": "solver", "target": "primary", "prompt_ref": "roles.model_default"}]
+    raw["steps"][0]["input_template"] = "Step override: {problem}"  # type: ignore[index]
+
+    with pytest.raises(ConfigError, match="input_template cannot override prompt_ref"):
         parse_workflow_config(raw)
 
 

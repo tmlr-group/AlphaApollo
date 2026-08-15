@@ -149,6 +149,12 @@ def test_transition_rejects_inconsistent_terminal_fields() -> None:
         EnvironmentTransition(observation="", reward=0.0, done=False, success=False)
 
 
+@pytest.mark.parametrize("reward", [True, "1.0", float("nan"), float("inf")])
+def test_transition_rejects_non_numeric_or_non_finite_reward(reward: object) -> None:
+    with pytest.raises((TypeError, ValueError), match="reward must"):
+        EnvironmentTransition(observation="", reward=reward, done=False)  # type: ignore[arg-type]
+
+
 def test_runtime_adapter_preserves_task_owned_termination() -> None:
     adapter = RuntimeEnvironmentAdapter(
         SearchEnvironment(_SearchSession()),

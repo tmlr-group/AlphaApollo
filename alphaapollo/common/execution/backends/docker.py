@@ -3,25 +3,50 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"Local and Docker execution backends and backend selection."
+"""Docker CLI environment and Docker execution backend.
+
+Legacy imports of ``LocalSubprocessBackend`` and ``SandboxManager`` remain
+available from this module while their implementations live in sibling modules.
+"""
 
 from __future__ import annotations
 
 import logging
-import os
-import resource
-import shutil
 import subprocess
-import sys
-import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
 
+from alphaapollo.common.execution.backends.base import SandboxBackend, SandboxError
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 if TYPE_CHECKING:
     from docker.models.containers import Container
+
+Backend = SandboxBackend
+
+_COMPATIBILITY_EXPORTS = {
+    "DEFAULT_ADDRESS_SPACE_BYTES": "alphaapollo.common.execution.backends.local",
+    "DEFAULT_CPU_SECONDS": "alphaapollo.common.execution.backends.local",
+    "DEFAULT_MAX_OPEN_FILES": "alphaapollo.common.execution.backends.local",
+    "DEFAULT_MAX_PROCESSES": "alphaapollo.common.execution.backends.local",
+    "DEFAULT_TIMEOUT_SECONDS": "alphaapollo.common.execution.backends.local",
+    "LocalSubprocessBackend": "alphaapollo.common.execution.backends.local",
+    "_DOCKER_KINDS": "alphaapollo.common.execution.backends.manager",
+    "_LOCAL_KINDS": "alphaapollo.common.execution.backends.manager",
+    "_PODMAN_KINDS": "alphaapollo.common.execution.backends.manager",
+    "SandboxManager": "alphaapollo.common.execution.backends.manager",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module_name = _COMPATIBILITY_EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
 
 
 @dataclass
@@ -53,7 +78,7 @@ class EnvResult:
 class StateSnapshot:
     """Snapshot of the current environment state.
 
-    Used as the content for graph nodes in Phase 2. get_state() returns this.
+    ``CLISandboxEnv.get_state()`` returns this compact workspace view.
 
     Attributes:
         cwd: Current working directory path inside the sandbox.
@@ -135,10 +160,9 @@ class CLISandboxEnv:
         self._instance_id = instance_id
         self._cwd: str = workdir
         self._shell: str = "/bin/bash"
-        # #6: Docker network policy. ``network_mode="none"`` runs the container with
-        # NO network (the enforcement the formal/Lean + executable sandboxes need —
-        # threat T-02-21). ``None`` leaves Docker's default (bridge); the caller
-        # (SandboxManager) sets "none" for trust-bearing kinds.
+        # ``network_mode="none"`` enforces the no-network policy required by
+        # formal and executable sandboxes. ``None`` leaves Docker's default
+        # bridge; SandboxManager chooses the policy for each sandbox kind.
         self._network_mode = network_mode
         self._docker = docker
         self._client = docker.from_env()
@@ -171,7 +195,7 @@ class CLISandboxEnv:
             "remove": False,
             "name": container_name,
         }
-        # #6: enforce the no-network policy at the Docker runtime (not just in docs).
+        # Enforce the selected network policy at the Docker runtime.
         if self._network_mode is not None:
             run_kwargs["network_mode"] = self._network_mode
         self._container = self._client.containers.run(**run_kwargs)
@@ -371,44 +395,8 @@ class CLISandboxEnv:
         return FsDiff(created=created, deleted=deleted, modified=modified)
 
 
-# Sandbox-kind routing (D-01).
-_LOCAL_KINDS = frozenset({"python"})
-_DOCKER_KINDS = frozenset({"cli", "lean", "swe"})
-# Rootless-Podman routing (additive; coexists with docker/local — those paths are
-# unchanged). A tool declares ``required_sandbox.kind: podman`` to run in a rootless
-# Podman container instead of Docker.
-_PODMAN_KINDS = frozenset({"podman"})
-
-# Hardened local-subprocess defaults (D-02 / threats T-02-04/06).
-DEFAULT_TIMEOUT_SECONDS = 30
-DEFAULT_CPU_SECONDS = 30
-DEFAULT_ADDRESS_SPACE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
-DEFAULT_MAX_PROCESSES = 64
-DEFAULT_MAX_OPEN_FILES = 64  # CR-P3A2: low fd cap limits socket creation without network namespace
-
-
-class SandboxError(Exception):
-    """Raised for sandbox acquisition/configuration failures (fail-loud)."""
-
-
 # ---------------------------------------------------------------------------
-# Backend protocol (D-01)
-# ---------------------------------------------------------------------------
-@runtime_checkable
-class Backend(Protocol):
-    """The common sandbox-backend contract: ``exec`` a command, ``release`` it."""
-
-    def exec(self, cmd: str) -> ToolCallRecord:
-        """Run ``cmd`` and return a ToolCallRecord (never raises on command failure)."""
-        ...
-
-    def release(self) -> None:
-        """Tear down the backend (container / temp cwd). Idempotent."""
-        ...
-
-
-# ---------------------------------------------------------------------------
-# EnvResult -> ToolCallRecord helper (02-RESEARCH Pattern 2)
+# EnvResult -> ToolCallRecord adapter
 # ---------------------------------------------------------------------------
 def _envresult_to_record(tool_id: str, env_result: EnvResult) -> ToolCallRecord:
     """Map a CLISandboxEnv ``EnvResult`` onto the frozen ``ToolCallRecord``.
@@ -427,185 +415,14 @@ def _envresult_to_record(tool_id: str, env_result: EnvResult) -> ToolCallRecord:
 
 
 # ---------------------------------------------------------------------------
-# LocalSubprocessBackend (D-02 — the hardened known-debt fix)
-# ---------------------------------------------------------------------------
-def _build_clean_env() -> dict[str, str]:
-    """Return the minimal clean env (NOT ``os.environ.copy()`` — threat T-02-04).
-
-    Only ``PATH`` (so the interpreter resolves), deterministic hashing,
-    user-site suppression, and a fixed locale are exported. No host secrets, no
-    proxy/network env. ``LC_CTYPE`` is pinned explicitly because CPython would
-    otherwise inject a host-derived ``LC_CTYPE`` at startup (locale coercion) —
-    pinning it keeps the child env fully deterministic and host-independent.
-    """
-    return {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "PYTHONHASHSEED": "0",
-        "PYTHONNOUSERSITE": "1",
-        "LC_CTYPE": "C.UTF-8",
-    }
-
-
-def _make_rlimit_preexec(
-    cpu_seconds: int,
-    address_space_bytes: int,
-    max_processes: int,
-    max_open_files: int,  # CR-P3A2: low fd cap limits socket creation without network namespace
-):
-    """Build a ``preexec_fn`` applying ``resource.setrlimit`` caps (threat T-02-06).
-
-    Runs in the forked child before ``exec``. Caps are best-effort — a platform
-    that rejects a given limit is logged and skipped rather than crashing the
-    parent (the wall-clock ``timeout`` is the backstop).
-    """
-
-    def _preexec() -> None:  # pragma: no cover — runs in the forked child
-        for res_id, soft in (
-            (resource.RLIMIT_CPU, cpu_seconds),
-            (resource.RLIMIT_AS, address_space_bytes),
-            (resource.RLIMIT_NPROC, max_processes),
-            (resource.RLIMIT_NOFILE, max_open_files),  # CR-P3A2: constrain outbound sockets
-        ):
-            try:
-                resource.setrlimit(res_id, (soft, soft))
-            except (ValueError, OSError):
-                # Best-effort: skip a limit the platform won't accept.
-                pass
-
-    return _preexec
-
-
-class LocalSubprocessBackend:
-    """Hardened host-local Python execution backend (D-02).
-
-    Each instance owns a fresh ``tempfile.mkdtemp()`` cwd (isolation, T-02-08)
-    and runs untrusted-shape Python under a clean env + rlimits + timeout. It is
-    intended for *trusted-shape* AIME answer-compute where the threat is buggy,
-    not adversarial, code; genuinely untrusted code belongs in the DockerBackend
-    (OQ-3).
-    """
-
-    def __init__(
-        self,
-        *,
-        timeout: int = DEFAULT_TIMEOUT_SECONDS,
-        cpu_seconds: int = DEFAULT_CPU_SECONDS,
-        address_space_bytes: int = DEFAULT_ADDRESS_SPACE_BYTES,
-        max_processes: int = DEFAULT_MAX_PROCESSES,
-        max_open_files: int = DEFAULT_MAX_OPEN_FILES,  # CR-P3A2: low fd cap to constrain sockets
-    ) -> None:
-        if timeout <= 0:
-            raise ValueError("timeout must be a positive number of seconds")
-        self._timeout = timeout
-        self._cpu_seconds = cpu_seconds
-        self._address_space_bytes = address_space_bytes
-        self._max_processes = max_processes
-        self._max_open_files = max_open_files
-        # Fresh, isolated working directory per acquire (T-02-08).
-        self._workdir = tempfile.mkdtemp(prefix="apollo_local_sbx_")
-        self._released = False
-        logger.debug("LocalSubprocessBackend acquired; cwd=%s", self._workdir)
-
-    @property
-    def workdir(self) -> str:
-        """The backend's isolated temp working directory."""
-        return self._workdir
-
-    def copy_out(self, container_path: str, host_dest: str) -> None:
-        """Copy the local workdir out to host_dest (workspace-export parity).
-
-        The local backend's "container" is its host temp workdir; copy_out
-        copies that tree so the SandboxBackend export seam works uniformly across
-        podman/docker/local. container_path is accepted for signature parity; the
-        local workdir is the single materialized workspace, so it is used as-is.
-        """
-        if self._released:
-            raise SandboxError("backend has been released")
-        shutil.copytree(self._workdir, host_dest, dirs_exist_ok=True)
-
-    def exec(self, cmd: str) -> ToolCallRecord:
-        """Run ``cmd`` (Python source) in the hardened subprocess.
-
-        A timeout or crash is captured into a non-zero ``exit_code`` ToolCallRecord
-        — no exception escapes the manager boundary (the never-crash contract).
-        """
-        if self._released:
-            raise SandboxError("backend has been released")
-
-        if not cmd or not cmd.strip():
-            return ToolCallRecord(
-                tool_id="local_python",
-                exit_code=-1,
-                stderr="No code provided.",
-            )
-
-        fd, temp_file = tempfile.mkstemp(suffix=".py", prefix="code_", dir=self._workdir, text=True)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(cmd)
-
-            try:
-                completed = subprocess.run(  # noqa: S603 — sandboxed, fixed argv
-                    [sys.executable, temp_file],
-                    capture_output=True,
-                    text=True,
-                    timeout=self._timeout,
-                    cwd=self._workdir,  # fresh temp cwd, NOT the host cwd
-                    env=_build_clean_env(),  # clean env, NOT os.environ.copy()
-                    preexec_fn=_make_rlimit_preexec(  # noqa: PLW1509 — POSIX rlimits
-                        self._cpu_seconds,
-                        self._address_space_bytes,
-                        self._max_processes,
-                        self._max_open_files,
-                    ),
-                )
-            except subprocess.TimeoutExpired:
-                logger.warning("Local subprocess timed out after %ss", self._timeout)
-                return ToolCallRecord(
-                    tool_id="local_python",
-                    exit_code=-1,
-                    stderr=f"Code execution timed out after {self._timeout}s",
-                )
-            except Exception as exc:  # noqa: BLE001 — never-crash boundary
-                logger.error("Local subprocess execution error: %s", exc)
-                return ToolCallRecord(
-                    tool_id="local_python",
-                    exit_code=-1,
-                    stderr=f"Exception during execution: {exc}",
-                )
-
-            return ToolCallRecord(
-                tool_id="local_python",
-                stdout=completed.stdout,
-                stderr=completed.stderr,
-                exit_code=completed.returncode,
-                fs_diff={},  # local backend has no git diff
-            )
-        finally:
-            try:
-                os.unlink(temp_file)
-            except OSError as exc:
-                logger.debug("Failed to remove temp code file %s: %s", temp_file, exc)
-
-    def release(self) -> None:
-        """Remove the temp cwd. Idempotent (safe to call twice)."""
-        if self._released:
-            return
-        self._released = True
-        shutil.rmtree(self._workdir, ignore_errors=True)
-        logger.debug("LocalSubprocessBackend released; removed cwd=%s", self._workdir)
-
-
-# ---------------------------------------------------------------------------
-# DockerBackend (D-01 — wraps CLISandboxEnv via its public surface)
+# Docker backend
 # ---------------------------------------------------------------------------
 class DockerBackend:
     """Docker sandbox backend wrapping ``CLISandboxEnv`` (CLI/SWE/Lean).
 
     Reuses the existing long-lived-container + git-``FsDiff`` machinery; this
     class only adapts ``EnvResult`` -> ``ToolCallRecord`` and supplies a distinct
-    ``instance_id`` per acquire so two backends never share a container
-    (EXEC-01 / T-02-08).
+    ``instance_id`` per acquire so concurrent backends never share a container.
     """
 
     def __init__(
@@ -621,7 +438,7 @@ class DockerBackend:
             raise ValueError("DockerBackend requires a non-empty image name")
         self._instance_id = instance_id or uuid.uuid4().hex[:12]
         self._tool_id = tool_id
-        # #6: thread the Docker network policy through to the container runtime.
+        # Thread the selected network policy through to the container runtime.
         self._network_mode = network_mode
         self._env = CLISandboxEnv(
             image_name=image,
@@ -680,122 +497,3 @@ class DockerBackend:
             self._env.close()
         except Exception as exc:  # noqa: BLE001 — teardown is best-effort
             logger.warning("Error releasing DockerBackend: %s", exc)
-
-
-# ---------------------------------------------------------------------------
-# SandboxManager (D-01 — acquire/exec/release facade)
-# ---------------------------------------------------------------------------
-def _network_mode(network: bool | None) -> str | None:
-    """Map a ``required_sandbox.network`` policy to a Docker ``network_mode``.
-
-    ``False`` (the tools.yaml policy for the trust-bearing sandboxes) -> ``"none"``
-    (no container network); ``True``/``None`` -> ``None`` (Docker's default bridge).
-    """
-    return "none" if network is False else None
-
-
-class SandboxManager:
-    """Dispatch a sandbox *kind* to a concrete backend (D-01).
-
-    ``acquire(kind="python")`` -> :class:`LocalSubprocessBackend`;
-    ``acquire(kind in {"cli","lean","swe"})`` -> :class:`DockerBackend`.
-    Each ``acquire`` returns an isolated backend; the caller ``release()``s it.
-    """
-
-    def acquire(self, kind: str, *, network: bool | None = None, **kwargs: Any) -> Backend:
-        """Acquire an isolated backend for ``kind``.
-
-        Args:
-            kind: ``"python"`` (local) or ``"cli"``/``"lean"``/``"swe"`` (Docker).
-            network: the sandbox network policy from the tool config's
-                ``required_sandbox.network`` (``tools.yaml``). ``False`` disables the
-                container network (``network_mode="none"``); ``None`` falls back to the
-                per-kind default (lean is no-network — tools.yaml declares
-                ``network: false``). An explicit ``network_mode`` kwarg still wins.
-            **kwargs: backend-specific options — ``timeout``/``cpu_seconds``/… for
-                local; ``image``/``instance_id``/``workdir`` for Docker.
-
-        Raises:
-            ValueError: if ``kind`` is not a recognised sandbox kind.
-        """
-        if kind in _LOCAL_KINDS:
-            return LocalSubprocessBackend(**kwargs)
-        if kind in _DOCKER_KINDS:
-            image = kwargs.pop("image", None)
-            if image is None:
-                # Sensible per-kind default images; Lean uses the pinned image.
-                image = "alphaapollo-lean:v4.24.0" if kind == "lean" else "ubuntu:22.04"
-            # #6: honor the network policy declared in tools.yaml
-            # (``required_sandbox.network``) — threaded here, then to DockerBackend and
-            # CLISandboxEnv -> ``docker run``. ``network=False`` disables the network;
-            # the Lean sandbox defaults to no-network (tools.yaml ``network: false``;
-            # the formal compile needs no egress — threat T-02-21). An explicit
-            # ``network_mode`` kwarg overrides.
-            policy = network if network is not None else (False if kind == "lean" else None)
-            mode = _network_mode(policy)
-            if mode is not None:
-                kwargs.setdefault("network_mode", mode)
-            return DockerBackend(image=image, tool_id=kind, **kwargs)
-        if kind in _PODMAN_KINDS:
-            # Rootless-Podman backend (additive path). Resolve a SandboxProfile:
-            # an explicit ``profile`` kwarg wins; else a named ``profile_name`` is
-            # looked up; else use the dedicated Podman profile. The profile carries
-            # the image + resource caps + security policy (no network, no host
-            # mounts). Backend-specific options are forwarded explicitly so a
-            # caller cannot silently misspell a safety-critical setting.
-            from alphaapollo.common.execution.backends.base import (
-                PODMAN_DEFAULT,
-                SandboxProfile,
-                get_profile,
-            )
-            from alphaapollo.common.execution.backends.podman import PodmanBackend
-
-            profile = kwargs.pop("profile", None)
-            if profile is None:
-                profile_name = kwargs.pop("profile_name", None)
-                profile = get_profile(profile_name) if profile_name else PODMAN_DEFAULT
-            elif not isinstance(profile, SandboxProfile):
-                raise ValueError("acquire(kind='podman') profile must be a SandboxProfile")
-            # Let tools.yaml override the image / network policy on top of the profile.
-            image = kwargs.pop("image", None)
-            overrides: dict[str, Any] = {}
-            if image is not None:
-                overrides["image"] = image
-            if network is not None:
-                overrides["network"] = bool(network)
-            profile_fields = {
-                "timeout_seconds",
-                "cpu_seconds",
-                "memory_bytes",
-                "max_processes",
-                "max_open_files",
-                "cpus",
-                "allow_host_mounts",
-            }
-            for field_name in tuple(kwargs):
-                if field_name in profile_fields:
-                    overrides[field_name] = kwargs.pop(field_name)
-            if overrides:
-                profile = profile.with_overrides(**overrides)
-            instance_id = kwargs.pop("instance_id", None)
-            tool_id = kwargs.pop("tool_id", kind)
-            runner = kwargs.pop("runner", None)
-            if kwargs:
-                raise TypeError(f"unknown podman backend option(s): {sorted(kwargs)}")
-            if profile.image is None:
-                raise ValueError(
-                    f"profile {profile.name!r} has no container image; "
-                    "provide image=... or choose a container profile"
-                )
-            podman_kwargs: dict[str, Any] = {
-                "profile": profile,
-                "instance_id": instance_id,
-                "tool_id": tool_id,
-            }
-            if runner is not None:
-                podman_kwargs["runner"] = runner
-            return PodmanBackend(**podman_kwargs)
-        raise ValueError(
-            f"Unknown sandbox kind {kind!r} (expected one of "
-            f"{sorted(_LOCAL_KINDS | _DOCKER_KINDS | _PODMAN_KINDS)})"
-        )

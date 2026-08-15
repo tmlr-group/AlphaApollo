@@ -9,14 +9,57 @@ Learning, and Evolving.
 - `generation/`: one model generation and backend adapters (Issue #185).
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
+- `grader/`: policy-free answer normalization and deterministic grading.
+- `prompts/`: canonical prompt resources and policy-free rendering shared by
+  Learning and Reasoning.
 - `trajectory/`: complete episode capture, read-back, and persistence.
+
+## Module map
+
+Some established modules intentionally expose more than one closely related
+primitive. Their filenames are kept stable for import compatibility:
+
+- `environment/default/environment.py` is the stable default Environment facade.
+  Tool bridges, the single-episode lifecycle, and outcome projection live in
+  focused sibling modules under `environment/default/`.
+- `execution/backends/docker.py` owns the Docker CLI environment and backend.
+  `backends/local.py` owns host-local subprocess execution,
+  `backends/manager.py` selects a backend, and `backends/podman.py` owns
+  the stable rootless Podman facade. Podman subprocess runners, CLI lifecycle,
+  and backend adaptation live under `backends/_podman/`. The former imports
+  from `docker.py` remain available as compatibility aliases.
+- `execution/session.py` is the stable session import facade. Backend borrowing,
+  runtime sessions, the Environment-facing tool gateway, and the legacy session
+  live in focused `execution/_session/` modules. `execution/tools/gateway.py`
+  owns pre-execution authorization.
+- `execution/workspace.py` is the stable workspace import facade. Its internal
+  implementations are separated under `execution/_workspace/` into artifact
+  storage, leases, snapshots, host exports, and disposable verifier staging.
+- `execution/output.py` owns backend-neutral bounded output capture and rendering.
+  Podman runners and shell tools depend on this lower-level primitive instead
+  of backends importing tool builtins.
+- `execution/tools/builtins/shell.py` is the stable shell-tool facade. Bash
+  adaptation and compatibility Python execution live under
+  `execution/tools/builtins/_shell/`.
+- `execution/tools/builtins/files.py` is the stable workspace-tool facade.
+  Worker source, command construction, and host-side adapters live separately
+  under `execution/tools/builtins/_files/`.
+- `trajectory/recorder.py` is the stable recording facade. Episode assembly,
+  capture contracts, sinks, bounded sanitization, and typed replay live in
+  focused `trajectory/_recorder/` modules.
+
+Within these modules, section comments make contract and lifecycle boundaries
+explicit, while private helpers stay close to the code they support. Canonical
+ownership follows the package named above (`common.execution`,
+`common.trajectory`, and so on); cross-package re-exports are convenience or
+compatibility surfaces rather than ownership declarations.
 
 Persistent records live in the owning component's `schemas.py`; Common has no
 global schema package.
 
 ## Forbidden
 
-- reasoning prompts, revise/stop policy, or verifier policy;
+- consumer-specific prompt selection, revise/stop policy, or verifier policy;
 - Learning runtime `DataProto`, reward, advantage, or trainer policy;
 - Evolving memory, skill-selection, or agent policy;
 - scheduler, branch, global-budget, or product workflow policy;

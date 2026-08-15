@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 import alphaapollo.reasoning as reasoning
+from alphaapollo.common.trajectory import EpisodeTurn
 from alphaapollo.reasoning.runtime import (
     AgentResult,
     AgentTask,
@@ -206,6 +207,7 @@ class _Environment:
 
 def _task(task_id: str, **metadata: Any) -> AgentTask:
     model = metadata.pop("model", None)
+    system = metadata.pop("system", "solve")
     prompt = metadata.pop("prompt", f"problem {task_id}")
     routing_key = metadata.pop("routing_key", "")
     tools = tuple(metadata.pop("tools", ()))
@@ -215,7 +217,7 @@ def _task(task_id: str, **metadata: Any) -> AgentTask:
     sampling_seed = metadata.pop("sampling_seed", None)
     return AgentTask(
         task_id=task_id,
-        system="solve",
+        system=system,
         prompt=prompt,
         model=model,
         routing_key=routing_key,
@@ -270,6 +272,52 @@ def test_agent_result_rejects_non_contiguous_turn_indices() -> None:
 
     with pytest.raises(ValueError, match="contiguous"):
         AgentResult(task_id="task", final_text="done", turns=(turn,))
+
+
+def test_agent_turn_reuses_the_common_episode_contract() -> None:
+    transition = _final()
+    turn = AgentTurn(
+        index=0,
+        generation_request=object(),
+        generation_response=object(),
+        environment_transition=transition,
+    )
+
+    assert isinstance(turn, EpisodeTurn)
+    assert turn.env_reward == transition.reward
+    assert not hasattr(turn, "__dict__")
+
+
+def test_empty_system_uses_the_model_default_without_an_empty_message() -> None:
+    events: list[tuple[str, str, Any]] = []
+    backend = _Backend({"default": [_Response("unused", "answer")]})
+    environment = _Environment("default", [_final()], events)
+
+    _runtime(backend, {"default": environment}).run(_task("default", system=""))
+
+    assert backend.batches[0][0].messages == ({"role": "user", "content": "problem default"},)
+
+
+@pytest.mark.parametrize(
+    ("generation_request", "generation_response"),
+    ((None, object()), (object(), None)),
+)
+def test_agent_turn_reuses_common_non_null_generation_validation(
+    generation_request: object | None,
+    generation_response: object | None,
+) -> None:
+    with pytest.raises(TypeError, match="cannot be None"):
+        AgentTurn(0, generation_request, generation_response, _final())
+
+
+def test_agent_result_rejects_turns_after_a_terminal_transition() -> None:
+    turns = (
+        AgentTurn(0, object(), object(), _final()),
+        AgentTurn(1, object(), object(), _tool("late-call")),
+    )
+
+    with pytest.raises(ValueError, match="final turn"):
+        AgentResult(task_id="task", final_text="done", turns=turns)
 
 
 def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps() -> None:

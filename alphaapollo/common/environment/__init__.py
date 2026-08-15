@@ -33,6 +33,9 @@ from alphaapollo.common.environment.registry import (
     register_environment,
 )
 from alphaapollo.common.execution.workspace import WorkspaceLease, WorkspaceProvider
+
+# Convenience re-exports. The canonical owner of capture and read-back
+# contracts is ``alphaapollo.common.trajectory``.
 from alphaapollo.common.trajectory.recorder import (
     EnvironmentCapture,
     EnvironmentCaptureKind,

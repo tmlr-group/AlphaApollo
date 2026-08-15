@@ -1,544 +1,398 @@
-"""Prepared dataset store: determinism, the public/private split, and validation."""
-
 from __future__ import annotations
 
 import json
-from importlib import resources
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
 from alphaapollo.data_preprocess import (
-    GradingSpec,
-    Lineage,
-    PreparedTask,
-    PrivateGroundTruth,
-    PublicInput,
-    TabularBenchmark,
-    TaskIdentity,
-    build_tasks,
-    dataset_dir,
+    ExistingPolicy,
+    OutputFormat,
+    canonical_json,
     default_root,
-    has_errors,
-    list_sources,
-    open_dataset,
+    io,
+    raw_digest,
     read_manifest,
     read_prepared,
-    read_private,
-    read_public,
-    validate_dataset_dir,
-    validate_tasks,
-    write_dataset,
+    read_records,
+    task_uid,
 )
-from alphaapollo.data_preprocess.identity import canonical_json, sha256_hex, task_uid
-from alphaapollo.data_preprocess.persist import store
-from alphaapollo.data_preprocess.persist.store import MANIFEST_FILE, PRIVATE_FILE, PUBLIC_FILE
-from alphaapollo.data_preprocess.records import PUBLIC_FIELDS, private_task_from_row, public_row
-
-SOURCE_IDS = ("aime2024_30", "aime2025_30", "aime2026_30")
-# Snapshots that still carry their own `id`/`url`/`year` columns.
-LEGACY_SNAPSHOT_SOURCES = {
-    "aime2024_30": "alphaapollo.data_preprocess.benchmarks.aime.snapshots",
-    "aime2026_30": "alphaapollo.data_preprocess.benchmarks.aime.snapshots",
-}
-ARTIFACT_FILES = (PUBLIC_FILE, PRIVATE_FILE, MANIFEST_FILE)
+from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
+from alphaapollo.data_preprocess.prepare_custom_data import prepare as prepare_custom_data
 
 
-@pytest.mark.parametrize("year", (2024, 2026))
-def test_workflow_evaluation_snapshot_matches_canonical_copy(year: int) -> None:
-    filename = f"aime{year}_30.jsonl"
-    canonical = (
-        resources.files("alphaapollo.data_preprocess.benchmarks.aime.snapshots")
-        .joinpath(filename)
-        .read_bytes()
+def _write_jsonl(path: Path, rows: list[dict]) -> Path:
+    path.write_text("".join(f"{json.dumps(row)}\n" for row in rows), encoding="utf-8")
+    return path
+
+
+def _aime_rows() -> list[dict]:
+    return [
+        {
+            "problem_idx": 1,
+            "problem": "What is 40 + 2?",
+            "answer": 42,
+            "year": 2026,
+        },
+        {
+            "problem_idx": 2,
+            "problem": "What is 6 * 7?",
+            "answer": "042",
+            "year": 2026,
+        },
+    ]
+
+
+def _prepare_aime_jsonl(tmp_path: Path, *, policy: ExistingPolicy = ExistingPolicy.REUSE):
+    source = tmp_path / "aime.jsonl"
+    if not source.exists():
+        _write_jsonl(source, _aime_rows())
+    return prepare_aime(
+        data_source=str(source),
+        output_root=tmp_path / "prepared",
+        dataset_name="aime_test",
+        revision=None,
+        splits=("test",),
+        output_format=OutputFormat.JSONL,
+        if_exists=policy,
     )
-    compatibility = (
-        resources.files("alphaapollo.workflows.evaluation.data").joinpath(filename).read_bytes()
+
+
+def test_default_root_honors_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("ALPHAAPOLLO_DATA_DIR", str(tmp_path))
+    assert default_root() == tmp_path.resolve()
+
+
+def test_identity_and_canonical_json_are_stable() -> None:
+    assert canonical_json({"b": 2, "a": 1}) == '{"a":1,"b":2}'
+    assert task_uid("source", "1") == task_uid("source", "1")
+    assert task_uid("source", "1") != task_uid("source", "2")
+
+
+def test_aime_prepare_separates_public_and_private_rows(tmp_path: Path) -> None:
+    prepared = _prepare_aime_jsonl(tmp_path)
+
+    public = read_records(prepared.public_splits["test"])
+    private = read_records(prepared.private_splits["test"])
+    assert len(public) == len(private) == 2
+    assert "answer" not in public[0]
+    assert "raw_digest" not in public[0]
+    assert public[0]["statement"] == "What is 40 + 2?"
+    assert private[0]["answer"] == "42"
+    assert private[1]["answer"] == "042"
+    assert public[0]["task_uid"] == private[0]["task_uid"]
+
+
+def test_read_prepared_joins_by_uid_and_validates_manifest(tmp_path: Path) -> None:
+    prepared = _prepare_aime_jsonl(tmp_path)
+    examples = read_prepared("aime_test", "v1", tmp_path / "prepared", split="test")
+
+    assert [example.source_record_id for example in examples] == ["1", "2"]
+    assert [example.answer for example in examples] == ["42", "042"]
+    manifest = read_manifest(prepared.manifest_path)
+    assert manifest.output_format is OutputFormat.JSONL
+    assert manifest.splits["test"].rows == 2
+    assert manifest.source_fingerprint
+
+
+def test_reuse_skips_rebuild_when_source_is_unchanged(tmp_path: Path) -> None:
+    first = _prepare_aime_jsonl(tmp_path)
+    first_manifest = first.manifest_path.read_bytes()
+
+    second = _prepare_aime_jsonl(tmp_path)
+
+    assert second.build_id == first.build_id
+    assert second.manifest_path.read_bytes() == first_manifest
+
+
+def test_changed_local_source_requires_refresh_or_new_version(tmp_path: Path) -> None:
+    first = _prepare_aime_jsonl(tmp_path)
+    source = tmp_path / "aime.jsonl"
+    changed = _aime_rows()
+    changed[0]["answer"] = 43
+    _write_jsonl(source, changed)
+
+    with pytest.raises(ValueError, match="different spec"):
+        _prepare_aime_jsonl(tmp_path)
+
+    refreshed = _prepare_aime_jsonl(tmp_path, policy=ExistingPolicy.REFRESH)
+    assert refreshed.build_id != first.build_id
+    assert read_prepared("aime_test", "v1", tmp_path / "prepared")[0].answer == "43"
+
+
+def test_error_policy_rejects_existing_dataset(tmp_path: Path) -> None:
+    _prepare_aime_jsonl(tmp_path)
+    with pytest.raises(FileExistsError):
+        _prepare_aime_jsonl(tmp_path, policy=ExistingPolicy.ERROR)
+
+
+def test_digest_tampering_is_detected(tmp_path: Path) -> None:
+    prepared = _prepare_aime_jsonl(tmp_path)
+    prepared.private_splits["test"].write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="digest mismatch"):
+        read_prepared("aime_test", "v1", tmp_path / "prepared")
+
+
+def test_json_output_is_supported(tmp_path: Path) -> None:
+    source = _write_jsonl(tmp_path / "aime.jsonl", _aime_rows())
+    prepared = prepare_aime(
+        data_source=str(source),
+        output_root=tmp_path / "prepared",
+        dataset_name="aime_json",
+        revision=None,
+        splits=("test",),
+        output_format="json",
     )
-
-    assert compatibility == canonical
-
-
-def _make_task(**overrides) -> PreparedTask:
-    base = {
-        "identity": TaskIdentity(
-            task_uid=task_uid("demo", "1"),
-            source_id="demo",
-            source_record_id="1",
-            source_order=0,
-            split="test",
-        ),
-        "public": PublicInput(statement="What is 1 + 1?"),
-        "private": PrivateGroundTruth(answer="2", answer_type="integer"),
-        "grading": GradingSpec(grader_id="integer_answer", answer_space={"kind": "integer"}),
-        "lineage": Lineage(
-            source_uri="https://example.invalid/1",
-            source_revision="rev",
-            dataset_license="unverified",
-            raw_digest="deadbeef",
-            builder_version="v",
-        ),
-    }
-    return PreparedTask(**{**base, **overrides})
+    assert prepared.public_splits["test"].suffix == ".json"
+    assert len(read_records(prepared.public_splits["test"])) == 2
 
 
-@pytest.mark.parametrize("source_id", SOURCE_IDS)
-def test_readers_agree_whether_or_not_the_dataset_was_written(
-    source_id: str, tmp_path: Path
-) -> None:
-    """Build outputs are not committed, so the in-memory path must match the written one."""
-
-    write_dataset(source_id, tmp_path)
-    assert read_public(source_id) == read_public(source_id, root=tmp_path)
-    assert read_private(source_id) == read_private(source_id, root=tmp_path)
-    assert read_prepared(source_id) == read_prepared(source_id, root=tmp_path)
-
-
-def test_reading_an_explicit_root_never_falls_back_to_an_in_memory_build(tmp_path: Path) -> None:
-    """A caller naming a root wants that root, not a silent rebuild of something else."""
-
-    with pytest.raises(FileNotFoundError):
-        read_public("aime2026_30", root=tmp_path)
-
-
-@pytest.mark.parametrize("source_id", SOURCE_IDS)
-def test_build_is_byte_deterministic(source_id: str, tmp_path: Path) -> None:
-    first = write_dataset(source_id, tmp_path / "a")
-    second = write_dataset(source_id, tmp_path / "b")
-    for name in ARTIFACT_FILES:
-        assert (first / name).read_bytes() == (second / name).read_bytes(), name
-
-
-@pytest.mark.parametrize("source_id", SOURCE_IDS)
-def test_public_face_carries_no_gold_and_no_extra_keys(source_id: str) -> None:
-    public = {task.identity.task_uid: task for task in read_public(source_id)}
-    private = read_private(source_id)
-    assert set(public) == set(private)
-    for uid, task in public.items():
-        # The guarantee is about the persisted row, so assert on the row projection.
-        row = public_row(read_prepared(source_id)[task.identity.source_order])
-        assert set(row) <= PUBLIC_FIELDS
-        gold = private[uid].private.answer
-        assert all(str(value).strip() != gold for value in row.values())
-        assert task.public.statement.strip() != gold
-
-
-@pytest.mark.parametrize("source_id", SOURCE_IDS)
-def test_provenance_url_is_not_model_visible(source_id: str) -> None:
-    """AoPS and MathArena pages publish the answer, so a URL in a prompt is a leak."""
-
-    for task in read_prepared(source_id):
-        assert not any("http" in str(value) for value in public_row(task).values())
-    private = read_private(source_id).values()
-    assert all(record.lineage.source_uri.startswith("http") for record in private)
-
-
-@pytest.mark.parametrize("source_id", SOURCE_IDS)
-def test_uid_is_stable_and_not_content_derived(source_id: str) -> None:
-    for task in read_prepared(source_id):
-        assert task.identity.task_uid == task_uid(source_id, task.identity.source_record_id)
-        assert task.private.answer not in task.identity.task_uid
-
-
-@pytest.mark.parametrize("source_id", SOURCE_IDS)
-def test_records_keep_source_order(source_id: str) -> None:
-    """`evaluation.limit` takes a prefix, so hash ordering would change the subset."""
-
-    orders = [task.identity.source_order for task in read_public(source_id)]
-    assert orders == list(range(len(orders)))
-
-
-@pytest.mark.parametrize("source_id", SOURCE_IDS)
-def test_written_dataset_validates(source_id: str, tmp_path: Path) -> None:
-    # Warnings are allowed: a 3-digit answer can legitimately occur in problem text.
-    assert not has_errors(validate_tasks(build_tasks(source_id)))
-    write_dataset(source_id, tmp_path)
-    assert validate_dataset_dir(source_id, root=tmp_path) == []
-    manifest = read_manifest(source_id, root=tmp_path)
-    assert manifest["counts"]["total"] == len(read_public(source_id)) == 30
-    assert MANIFEST_FILE not in manifest["files"]
-
-
-def test_validate_rejects_answer_outside_declared_space() -> None:
-    task = _make_task(
-        private=PrivateGroundTruth(answer="1000", answer_type="integer"),
-        grading=GradingSpec(
-            grader_id="integer_answer", answer_space={"kind": "integer", "min": 0, "max": 999}
-        ),
+def test_parquet_is_the_default_output(tmp_path: Path) -> None:
+    pytest.importorskip("pyarrow")
+    source = _write_jsonl(tmp_path / "aime.jsonl", _aime_rows())
+    prepared = prepare_aime(
+        data_source=str(source),
+        output_root=tmp_path / "prepared",
+        dataset_name="aime_parquet",
+        revision=None,
+        splits=("test",),
     )
-    issues = validate_tasks([task])
-    assert any(i.kind == "malformed" and "above declared max" in i.message for i in issues)
+    assert prepared.public_splits["test"].suffix == ".parquet"
+    assert len(read_records(prepared.public_splits["test"])) == 2
 
 
-def test_validate_rejects_duplicate_uid() -> None:
-    issues = validate_tasks([_make_task(), _make_task()])
-    assert any(i.kind == "duplicate" and i.level == "error" for i in issues)
-
-
-def test_validate_rejects_a_public_field_equal_to_the_answer() -> None:
-    issues = validate_tasks([_make_task(public=PublicInput(statement="2"))])
-    assert any(i.kind == "leaking" and i.level == "error" for i in issues)
-
-
-def test_validate_sees_every_model_visible_field_not_just_the_statement() -> None:
-    """`prompt` and `constraints` reach a prompt as directly as `statement` does."""
-
-    for public in (
-        PublicInput(statement="What is 1 + 1?", prompt="Hint: the answer is 2."),
-        PublicInput(statement="What is 1 + 1?", constraints=("recall that 2 is prime",)),
-    ):
-        issues = [i for i in validate_tasks([_make_task(public=public)]) if i.kind == "leaking"]
-        assert issues, public
-        assert any("prompt" in i.message or "constraints" in i.message for i in issues)
-
-
-def test_validate_rejects_a_solution_leaked_into_the_public_face() -> None:
-    task = _make_task(
-        private=PrivateGroundTruth(
-            answer="2", answer_type="integer", reference_solution="add one to one"
-        ),
-        public=PublicInput(statement="Show your work: add one to one"),
+def test_custom_data_uses_explicit_column_mapping(tmp_path: Path) -> None:
+    source = _write_jsonl(
+        tmp_path / "custom.jsonl",
+        [{"qid": "x", "question": "Q?", "gold": "A", "difficulty": "easy"}],
     )
-    issues = validate_tasks([task])
-    assert any(i.level == "error" and "solution" in i.message for i in issues)
+    prepare_custom_data(
+        data_source=str(source),
+        question_key="question",
+        answer_key="gold",
+        id_key="qid",
+        metadata_keys=("difficulty",),
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+    example = read_prepared("custom_data", "v1", tmp_path / "prepared")[0]
+    assert example.statement == "Q?"
+    assert example.answer == "A"
+    assert example.extra == {"difficulty": "easy"}
 
 
-def test_validate_warns_when_the_answer_appears_in_the_statement() -> None:
-    issues = validate_tasks([_make_task(public=PublicInput(statement="Show that 2 is prime."))])
-    leaks = [i for i in issues if i.kind == "leaking"]
-    assert leaks and all(i.level == "warning" for i in leaks)
-
-
-def test_validate_rejects_non_serializable_payload() -> None:
-    task = _make_task(
-        private=PrivateGroundTruth(
-            answer="2", answer_type="integer", env_payload={"score": float("nan")}
+def test_custom_metadata_cannot_include_answer_column(tmp_path: Path) -> None:
+    source = _write_jsonl(tmp_path / "custom.jsonl", [{"q": "Q", "a": "A"}])
+    with pytest.raises(ValueError, match="protected columns"):
+        prepare_custom_data(
+            data_source=str(source),
+            question_key="q",
+            answer_key="a",
+            metadata_keys=("a",),
+            output_root=tmp_path,
+            output_format="jsonl",
         )
-    )
-    assert any(i.kind == "non_serializable" for i in validate_tasks([task]))
 
 
-def test_validate_detects_a_desynchronised_private_file(tmp_path: Path) -> None:
-    target = write_dataset("aime2026_30", tmp_path)
-    lines = (target / PRIVATE_FILE).read_text("utf-8").splitlines()
-    (target / PRIVATE_FILE).write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
-    issues = validate_dataset_dir("aime2026_30", root=tmp_path)
-    assert any("digest does not match" in i.message for i in issues)
-    assert any("uid sets differ" in i.message for i in issues)
+@pytest.mark.parametrize("role", ["question_key", "id_key"])
+def test_custom_answer_column_cannot_feed_a_public_column(tmp_path: Path, role: str) -> None:
+    """`statement` and `source_record_id` are published, so neither may be the answer.
 
-
-def test_registry_lists_every_prepared_source() -> None:
-    assert set(list_sources()) == set(SOURCE_IDS)
-
-
-@pytest.mark.parametrize("source_id", sorted(LEGACY_SNAPSHOT_SOURCES))
-def test_prepared_records_reproduce_the_raw_snapshot(source_id: str) -> None:
-    """Conversion is lossless and order-preserving against the file it reads."""
-
-    raw_text = (
-        resources.files(LEGACY_SNAPSHOT_SOURCES[source_id])
-        .joinpath(f"{source_id}.jsonl")
-        .read_text(encoding="utf-8")
-    )
-    raw = [json.loads(line) for line in raw_text.splitlines() if line.strip()]
-    tasks = read_prepared(source_id)
-    assert len(tasks) == len(raw)
-    for task, record in zip(tasks, raw, strict=True):
-        assert task.identity.source_record_id == record["id"]
-        assert task.public.statement == record["problem"]
-        assert task.private.answer == record["answer"]
-        assert task.private.extra["year"] == record["year"]
-        assert task.lineage.source_uri == record["url"]
-
-
-def test_aime2025_maps_an_upstream_schema_without_new_code() -> None:
-    """MathArena ships `problem_idx`/`problem_type` and no url or year column."""
-
-    raw_text = (
-        resources.files("alphaapollo.data_preprocess.benchmarks.aime.snapshots")
-        .joinpath("aime2025_30.jsonl")
-        .read_text(encoding="utf-8")
-    )
-    raw = [json.loads(line) for line in raw_text.splitlines() if line.strip()]
-    tasks = read_prepared("aime2025_30")
-
-    assert len(tasks) == len(raw) == 30
-    for task, record in zip(tasks, raw, strict=True):
-        assert task.identity.source_record_id == str(record["problem_idx"])
-        assert task.public.statement == record["problem"]
-        assert task.private.answer == str(record["answer"])
-        # Unmapped upstream column survives; the missing year is supplied as a constant.
-        assert task.private.extra == {"problem_type": record["problem_type"], "year": "2025"}
-        assert task.lineage.source_uri == "https://huggingface.co/datasets/MathArena/aime_2025"
-        assert 0 <= int(task.private.answer) <= 999
-
-
-def test_dataset_dir_fails_loudly_on_an_empty_root(tmp_path: Path) -> None:
-    """Build outputs are not committed, so an empty root is an error, not a fallback."""
-
-    with pytest.raises(FileNotFoundError):
-        dataset_dir("aime2026_30", root=tmp_path)
-    written = write_dataset("aime2026_30", tmp_path)
-    assert dataset_dir("aime2026_30", root=tmp_path) == written
-
-
-def test_latest_version_is_numeric_not_lexical(tmp_path: Path) -> None:
-    """Lexical order picks v2 over v10 and silently serves an older dataset."""
-
-    for version in ("v1", "v2", "v10"):
-        write_dataset("aime2026_30", tmp_path, version=version)
-    assert dataset_dir("aime2026_30", root=tmp_path).name == "v10"
-
-
-@pytest.mark.parametrize("bad", ["..", "a/b", ""])
-def test_path_segments_cannot_escape_the_root(bad: str, tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="single path segment"):
-        write_dataset("aime2026_30", tmp_path, version=bad)
-
-
-def test_write_dataset_refuses_tasks_from_another_source(tmp_path: Path) -> None:
-    """The manifest labels the directory, so a foreign task would be mislabelled."""
-
-    tasks = list(read_prepared("aime2026_30"))
-    with pytest.raises(ValueError, match="cannot be written as source"):
-        write_dataset("aime2024_30", tmp_path, tasks=tasks)
-
-
-def test_records_reject_unknown_fields() -> None:
-    """The persisted schema is a contract, so schema drift must not ride along."""
-
-    with pytest.raises(ValidationError, match="extra_forbidden"):
-        PublicInput(statement="q", hint="the answer is 2")
-
-
-def test_editing_a_written_file_fails_the_reader_not_just_the_checker(tmp_path: Path) -> None:
-    """Validation that only runs when asked is validation nobody runs."""
-
-    target = write_dataset("aime2026_30", tmp_path)
-    rows = [json.loads(line) for line in (target / PRIVATE_FILE).read_text("utf-8").splitlines()]
-    rows[0]["answer"] = "999999"
-    (target / PRIVATE_FILE).write_text(
-        "".join(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n" for row in rows),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="does not match its manifest digest"):
-        open_dataset("aime2026_30", root=tmp_path).prepared()
-
-
-def test_reading_reruns_the_writers_contract_not_just_the_digest(tmp_path: Path) -> None:
-    """A digest proves a file was not edited afterwards, not that it was ever valid.
-
-    Updating a record and its manifest together defeats integrity checking, so the
-    reader has to re-apply the same semantic validation the writer ran.
+    Reusing the answer column for either one put the gold answer straight into the
+    public row, which is the one thing this preparer exists to prevent.
     """
 
-    target = write_dataset("aime2026_30", tmp_path)
-    rows = [json.loads(line) for line in (target / PRIVATE_FILE).read_text("utf-8").splitlines()]
-    rows[0]["answer"] = "1000"  # outside the declared [0, 999] answer space
-    _rewrite_payload(target, PRIVATE_FILE, [canonical_json(row) for row in rows])
+    source = _write_jsonl(tmp_path / "custom.jsonl", [{"q": "Q", "answer": "42"}])
+    kwargs = {"question_key": "q", "id_key": None, role: "answer"}
 
-    with pytest.raises(ValueError, match="fails validation"):
-        open_dataset("aime2026_30", root=tmp_path).prepared()
-
-
-def test_write_refuses_a_record_validation_rejects(tmp_path: Path) -> None:
-    """Writing and reading enforce one contract, so bad data never reaches disk."""
-
-    task = read_prepared("aime2026_30")[0]
-    outside = task.model_copy(
-        update={"private": PrivateGroundTruth(answer="100000", answer_type="integer")}
-    )
-    with pytest.raises(ValueError, match="refusing to write"):
-        write_dataset("aime2026_30", tmp_path, tasks=[outside])
-
-
-def test_persisted_rows_reject_unknown_and_missing_fields(tmp_path: Path) -> None:
-    """Silently dropping an unknown key would bypass the models' `extra=\"forbid\"`."""
-
-    target = write_dataset("aime2026_30", tmp_path)
-    row = json.loads((target / PRIVATE_FILE).read_text("utf-8").splitlines()[0])
-
-    with pytest.raises(ValueError, match="unknown fields"):
-        private_task_from_row({**row, "injected_field": "drift"})
-    with pytest.raises(ValueError, match="missing fields"):
-        private_task_from_row({k: v for k, v in row.items() if k != "answer_type"})
-
-
-def _rewrite_payload(target: Path, filename: str, lines: list[str]) -> None:
-    """Replace a payload file and re-stamp its digest.
-
-    Without this the manifest check fires first, and the test would never reach the
-    invariant it is actually about.
-    """
-
-    text = "\n".join(lines) + "\n"
-    (target / filename).write_text(text, encoding="utf-8")
-    manifest = json.loads((target / MANIFEST_FILE).read_text("utf-8"))
-    manifest["files"][filename] = sha256_hex(text)
-    (target / MANIFEST_FILE).write_text(canonical_json(manifest) + "\n", encoding="utf-8")
-
-
-def test_join_fails_closed_when_a_public_record_has_no_ground_truth(tmp_path: Path) -> None:
-    """Joining by row position would pair a statement with someone else's answer."""
-
-    target = write_dataset("aime2026_30", tmp_path)
-    rows = (target / PRIVATE_FILE).read_text("utf-8").splitlines()
-    _rewrite_payload(target, PRIVATE_FILE, rows[:-1])
-
-    with pytest.raises(ValueError, match="public and private disagree"):
-        open_dataset("aime2026_30", root=tmp_path).prepared()
-
-
-def test_a_repeated_task_uid_is_rejected_rather_than_silently_deduplicated(
-    tmp_path: Path,
-) -> None:
-    target = write_dataset("aime2026_30", tmp_path)
-    rows = (target / PUBLIC_FILE).read_text("utf-8").splitlines()
-    _rewrite_payload(target, PUBLIC_FILE, [*rows, rows[0]])
-
-    with pytest.raises(ValueError, match="duplicate task_uid"):
-        open_dataset("aime2026_30", root=tmp_path).public()
-
-
-def test_answer_type_must_be_gradable_in_the_declared_space() -> None:
-    """`answer_type` describes the reference; `answer_space` describes what grading
-    accepts. They are separate concepts but cannot contradict each other."""
-
-    task = _make_task(
-        private=PrivateGroundTruth(answer="2", answer_type="text"),
-        grading=GradingSpec(grader_id="integer_answer", answer_space={"kind": "integer"}),
-    )
-    issues = validate_tasks([task])
-    assert any("cannot be graded in" in i.message for i in issues)
-
-
-def test_lineage_separates_dataset_terms_from_content_ownership() -> None:
-    """MathArena's dataset licence is not the MAA's licence for the problems."""
-
-    for record in read_private("aime2025_30").values():
-        assert record.lineage.dataset_license == "CC-BY-NC-SA-4.0"
-        assert record.lineage.original_content_owner == "MAA AMC"
-        assert record.lineage.original_content_license == "unverified"
-
-
-def test_handle_caches_and_keeps_gold_behind_a_separate_call() -> None:
-    dataset = open_dataset("aime2026_30")
-    assert dataset.public() is dataset.public()
-    assert dataset.private() is not None
-    # The public half exposes no attribute that could carry an answer.
-    assert not hasattr(dataset.public()[0], "private")
-    assert set(dataset.private()) == {task.identity.task_uid for task in dataset.public()}
-
-
-def test_handle_rejoins_the_two_halves_into_prepared_tasks() -> None:
-    dataset = open_dataset("aime2025_30")
-    joined = dataset.prepared()
-    assert [task.identity for task in joined] == [task.identity for task in dataset.public()]
-    assert [task.private for task in joined] == [
-        dataset.private()[task.identity.task_uid].private for task in joined
-    ]
-
-
-def test_in_memory_handle_has_no_manifest(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A manifest describes written files, so an unbuilt dataset must not fake one."""
-
-    monkeypatch.setattr(store, "default_root", lambda: tmp_path)
-    with pytest.raises(FileNotFoundError, match="no written dataset"):
-        open_dataset("aime2026_30").manifest()
-
-
-def test_handle_reports_whether_it_is_backed_by_a_directory(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(store, "default_root", lambda: tmp_path / "empty")
-    assert open_dataset("aime2026_30").written_dir() is None
-    written = write_dataset("aime2026_30", tmp_path)
-    assert open_dataset("aime2026_30", root=tmp_path).written_dir() == written
-
-
-def test_a_new_benchmark_needs_only_a_source_entry(tmp_path: Path) -> None:
-    """The generality claim, exercised: different field names, no new loader code."""
-
-    raw = tmp_path / "toy.jsonl"
-    records = [
-        {"qid": "a", "question": "2+2?", "label": "4", "topic": "arith", "note": "keep me"},
-        {"qid": "b", "question": "3+3?", "label": "6", "topic": "arith", "note": "keep me too"},
-    ]
-    raw.write_text("".join(f"{json.dumps(r)}\n" for r in records), encoding="utf-8")
-
-    source = TabularBenchmark(
-        source_id="toy",
-        raw_path=str(raw),
-        source_uri="https://example.invalid/toy",
-        source_revision="rev-1",
-        dataset_license="CC0-1.0",
-        answer_space={"kind": "integer", "min": 0, "max": 10},
-        statement_field="question",
-        answer_field="label",
-        record_id_field="qid",
-        group_field="topic",
-    )
-    tasks = list(source.iter_tasks())
-
-    assert validate_tasks(tasks) == []
-    assert [t.public.statement for t in tasks] == ["2+2?", "3+3?"]
-    assert [t.private.answer for t in tasks] == ["4", "6"]
-    assert [t.identity.group_id for t in tasks] == ["arith", "arith"]
-    # Unmapped raw fields survive on the private side, so the conversion is lossless.
-    assert [t.private.extra for t in tasks] == [{"note": "keep me"}, {"note": "keep me too"}]
-
-    out = tmp_path / "out"
-    write_dataset("toy", out, tasks=tasks)
-    assert validate_dataset_dir("toy", root=out) == []
-    assert all(set(public_row(task)) <= PUBLIC_FIELDS for task in tasks)
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {},
-        {"raw_path": "a.jsonl", "raw_package": "pkg", "raw_filename": "a.jsonl"},
-    ],
-)
-def test_source_requires_exactly_one_raw_location(kwargs: dict) -> None:
-    with pytest.raises(ValueError, match="exactly one"):
-        TabularBenchmark(
-            source_id="toy",
-            source_uri="https://example.invalid/toy",
-            source_revision="rev",
-            dataset_license="CC0-1.0",
-            answer_space={"kind": "integer"},
+    with pytest.raises(ValueError, match="published in the public row"):
+        prepare_custom_data(
+            data_source=str(source),
+            answer_key="answer",
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
             **kwargs,
         )
 
 
-@pytest.mark.parametrize("field", ["id", "problem", "answer"])
-def test_null_required_source_values_fail_closed(field: str, tmp_path: Path) -> None:
-    raw = tmp_path / "null-required.jsonl"
-    record = {"id": "1", "problem": "What is 1 + 1?", "answer": 2}
-    record[field] = None
-    raw.write_text(f"{json.dumps(record)}\n", encoding="utf-8")
-    source = TabularBenchmark(
-        source_id="null_required",
-        raw_path=str(raw),
-        source_uri="local:test",
-        source_revision="test",
-        dataset_license="test-only",
-        answer_space={"kind": "integer", "min": 0, "max": 999},
+def test_custom_multi_split_build_requires_an_id_key(tmp_path: Path) -> None:
+    """Fallback ids are per-split row positions, so two splits always collide.
+
+    Without the upfront check this failed deep in the build as an opaque
+    ``duplicate task_uid`` naming a hash the caller has no way to trace.
+    """
+
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    _write_jsonl(source_dir / "train.jsonl", [{"q": "Q1", "a": "A1"}])
+    _write_jsonl(source_dir / "test.jsonl", [{"q": "Q2", "a": "A2"}])
+
+    with pytest.raises(ValueError, match="id_key is required"):
+        prepare_custom_data(
+            data_source=str(source_dir),
+            question_key="q",
+            answer_key="a",
+            splits=("train", "test"),
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
+
+    prepared = prepare_custom_data(
+        data_source=str(source_dir),
+        question_key="q",
+        answer_key="a",
+        id_key="q",
+        splits=("train", "test"),
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+    assert set(prepared.public_splits) == {"train", "test"}
+
+
+def test_reserved_private_fields_are_written_and_left_empty(tmp_path: Path) -> None:
+    """`env_payload` and `reference_solution` are reserved, not forgotten.
+
+    No preparer fills them and no reader consumes them yet, but they are part of
+    the persisted private row so the training and SFT paths have a place to plug
+    in. Removing them as dead fields would be a schema break.
+    """
+
+    prepared = _prepare_aime_jsonl(tmp_path)
+
+    private = read_records(prepared.private_splits["test"])
+    assert private[0]["env_payload"] == "{}"
+    assert private[0]["reference_solution"] == ""
+    example = read_prepared("aime_test", "v1", tmp_path / "prepared", split="test")[0]
+    assert example.env_payload == {}
+    assert example.reference_solution == ""
+
+
+def test_raw_digest_is_recorded_but_never_verified(tmp_path: Path) -> None:
+    """`raw_digest` is forensic evidence, not an enforced check — and it stays.
+
+    It is the SHA-256 of the source row, written on every private row and read by
+    nothing. That is deliberate: a prepared build keeps the digest but not the row
+    it came from, so verifying it would mean re-fetching the source, which is just
+    a rebuild. There is no cheap check to add, and adding one is not the fix.
+
+    The field earns its place after a suspicion, not before one: if an upstream
+    dataset silently edits rows while keeping the same revision — the one failure
+    `source_revision` and `build_id` cannot see — you rebuild, diff this column,
+    and the rows whose digest moved are named exactly. Deleting it as an unread
+    field, the way `answer_space` was deleted, would remove that evidence.
+
+    The contrast is the point, so this test pins both halves: corrupting a row's
+    `raw_digest` (with the manifest kept consistent) reads back clean, while
+    corrupting the split file itself is caught by the manifest's file digest.
+    """
+
+    prepared = _prepare_aime_jsonl(tmp_path)
+    root = tmp_path / "prepared"
+    private_path = prepared.private_splits["test"]
+
+    # It is a real digest of the real source row, not a placeholder.
+    rows = read_records(private_path)
+    assert [row["raw_digest"] for row in rows] == [raw_digest(raw) for raw in _aime_rows()]
+
+    # Corrupt one row digest, then re-stamp the manifest so the *file* digest
+    # still matches. Nothing else looks at the row digest, so the read succeeds.
+    rows[0]["raw_digest"] = "0" * 64
+    _write_jsonl(private_path, rows)
+    manifest = read_manifest(prepared.manifest_path)
+    split = manifest.splits["test"]
+    io.write_manifest(
+        manifest.model_copy(
+            update={
+                "splits": {
+                    "test": split.model_copy(
+                        update={"private_sha256": io.file_sha256(private_path)}
+                    )
+                }
+            }
+        ),
+        prepared.manifest_path,
     )
 
-    with pytest.raises(ValueError, match=rf"required field {field!r}"):
-        list(source.iter_tasks())
+    examples = read_prepared("aime_test", "v1", root, split="test")
+    assert examples[0].raw_digest == "0" * 64
+    assert examples[0].answer == "42"
+
+    # The file digest, by contrast, is enforced on every open.
+    private_path.write_text("{}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        read_prepared("aime_test", "v1", root, split="test")
 
 
-def test_default_root_is_writable_user_data_and_can_be_redirected(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_a_hub_source_records_the_commit_it_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("ALPHAAPOLLO_DATA_DIR", raising=False)
-    assert default_root() == (Path.home() / ".alphaapollo" / "data_preprocess").resolve()
+    """The caller should not have to paste a SHA to get a reproducible build.
 
-    configured = tmp_path / "prepared-data"
-    monkeypatch.setenv("ALPHAAPOLLO_DATA_DIR", str(configured))
+    The commit is resolved at build time and written to the manifest, so a
+    finished build still names exactly what it read.
+    """
 
-    assert default_root() == configured.resolve()
+    import alphaapollo.data_preprocess.prepare_aime as module
+
+    resolved = "0" * 40
+    monkeypatch.setattr(module, "resolve_hub_revision", lambda _source: resolved)
+    monkeypatch.setattr(
+        io,
+        "load_source",
+        lambda data_source, *, revision, splits: {splits[0]: _aime_rows()},
+    )
+    monkeypatch.setattr(io, "source_fingerprint", lambda *_args, **_kwargs: resolved)
+
+    prepared = prepare_aime(
+        data_source="owner/repository",
+        revision=None,
+        output_root=tmp_path,
+        dataset_name="hub_test",
+        splits=("test",),
+        output_format="jsonl",
+    )
+
+    assert read_manifest(prepared.manifest_path).source_revision == resolved
+    assert read_prepared("hub_test", "v1", tmp_path)[0].source_revision == resolved
+
+
+def test_a_local_source_needs_no_revision(tmp_path: Path) -> None:
+    prepared = _prepare_aime_jsonl(tmp_path)
+
+    assert read_manifest(prepared.manifest_path).source_revision is None
+
+
+def test_the_dataset_identity_must_be_stated(tmp_path: Path) -> None:
+    """`prepare_aime` knows how to normalize an AIME row, not which year to build.
+
+    A default would silently pick one dataset for anyone who omitted the flag,
+    and the choice would live in Python rather than in the script that records
+    what a run expects.
+    """
+
+    source = _write_jsonl(tmp_path / "aime.jsonl", _aime_rows())
+
+    with pytest.raises(TypeError, match="data_source"):
+        prepare_aime(output_root=tmp_path, dataset_name="x")  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="dataset_name"):
+        prepare_aime(output_root=tmp_path, data_source=str(source))  # type: ignore[call-arg]
+
+
+def test_the_cli_refuses_to_guess_the_dataset() -> None:
+    from alphaapollo.data_preprocess.prepare_aime import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main([])
+
+    assert exit_info.value.code == 2
+
+
+def test_reader_api_accepts_plain_string_paths(tmp_path: Path) -> None:
+    """These are the package's public entry points; a str path is the obvious call."""
+
+    prepared = _prepare_aime_jsonl(tmp_path)
+
+    assert read_records(str(prepared.public_splits["test"]))
+    assert read_manifest(str(prepared.manifest_path)).build_id
+    assert read_prepared("aime_test", "v1", str(tmp_path / "prepared"))

@@ -37,9 +37,11 @@ directly to serve one client on stdio::
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 import anyio
@@ -105,12 +107,19 @@ def build_server(
         if not spec.model_visible:
             raise ValueError(f"tool {spec.tool_id!r} is internal and must not be bridged")
 
-    server: Server = Server(name, instructions=_INSTRUCTIONS)
-    # One sandbox serves the whole session, and an Environment steps exactly one
-    # action at a time. Agents do issue parallel tool calls -- pi does it by
-    # default -- so without this they race for the same backend and lose calls
-    # to `sandbox_unavailable`.
-    one_at_a_time = anyio.Lock()
+    @asynccontextmanager
+    async def bridge_lifespan(
+        _: Server,
+    ) -> AsyncIterator[concurrent.futures.ThreadPoolExecutor]:
+        # A single worker preserves Environment's one-action-at-a-time contract.
+        # A dedicated executor also avoids copying MCP's request context into an
+        # AnyIO worker, which can prevent in-memory and stdio sessions from closing.
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="alphaapollo-mcp"
+        ) as executor:
+            yield executor
+
+    server: Server = Server(name, instructions=_INSTRUCTIONS, lifespan=bridge_lifespan)
 
     @server.list_tools()
     async def list_tools() -> list[types.Tool]:
@@ -132,8 +141,9 @@ def build_server(
         }
         # ``dispatch`` spawns and waits on a container, so it must not block the
         # event loop that is still serving this client.
-        async with one_at_a_time:
-            result = await anyio.to_thread.run_sync(bridge.dispatch, action, context)
+        result = await _dispatch_in_worker(
+            server.request_context.lifespan_context, bridge, action, context
+        )
         payload = result.observation_payload()
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=json.dumps(payload, sort_keys=True))],
@@ -142,6 +152,23 @@ def build_server(
         )
 
     return server
+
+
+async def _dispatch_in_worker(
+    executor: concurrent.futures.ThreadPoolExecutor,
+    bridge: ToolBridge,
+    action: dict[str, Any],
+    context: ExecutionContext,
+) -> Any:
+    """Run blocking dispatch without inheriting or depending on MCP context state."""
+
+    future = executor.submit(bridge.dispatch, action, context)
+    # Artifact persistence calls fsync. On some supported Python/filesystem
+    # combinations that can delay the cross-thread wakeup used by wrap_future,
+    # even though the worker has completed. Polling keeps the protocol responsive.
+    while not future.done():
+        await anyio.sleep(0.01)
+    return future.result()
 
 
 def _thaw(value: Any) -> Any:

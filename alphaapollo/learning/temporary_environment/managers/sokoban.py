@@ -16,16 +16,15 @@ from collections.abc import Sequence
 import numpy as np
 from omegaconf import OmegaConf
 
-from alphaapollo.common.environment.sokoban.prompts import (
-    SOKOBAN_TEMPLATE,
-    SOKOBAN_TEMPLATE_NO_HIS,
-    SOKOBAN_VISUAL_TEMPLATE,
-)
+from alphaapollo.common.prompts import resolve_prompt
 from alphaapollo.learning.temporary_environment.batch_adapter import (
     TemporaryEnvironmentManagerBase,
     to_numpy,
 )
 from alphaapollo.learning.temporary_environment.memory import SimpleMemory
+
+_PROMPT = resolve_prompt("environments.sokoban")
+_VISUAL_PROMPT = _PROMPT.render_visual()
 
 
 class TemporarySokobanEnvironmentManager(TemporaryEnvironmentManagerBase):
@@ -44,7 +43,7 @@ class TemporarySokobanEnvironmentManager(TemporaryEnvironmentManagerBase):
             images = np.asarray(observations)
             self.previous_text_obs = self.envs.render(mode="tiny_rgb_array")
             return {
-                "text": [SOKOBAN_VISUAL_TEMPLATE] * len(infos),
+                "text": [_VISUAL_PROMPT] * len(infos),
                 "image": images,
                 "anchor": images,
             }, infos
@@ -81,7 +80,7 @@ class TemporarySokobanEnvironmentManager(TemporaryEnvironmentManagerBase):
             images = np.asarray(observations)
             self.previous_text_obs = self.envs.render(mode="tiny_rgb_array")
             next_observations = {
-                "text": [SOKOBAN_VISUAL_TEMPLATE] * len(infos),
+                "text": [_VISUAL_PROMPT] * len(infos),
                 "image": images,
                 "anchor": images,
             }
@@ -107,10 +106,10 @@ class TemporarySokobanEnvironmentManager(TemporaryEnvironmentManagerBase):
         prompts = []
         for index, observation in enumerate(text_obs):
             if init or history_length <= 0:
-                prompts.append(SOKOBAN_TEMPLATE_NO_HIS.format(current_observation=observation))
+                prompts.append(_PROMPT.render_user(current_observation=observation))
             else:
                 prompts.append(
-                    SOKOBAN_TEMPLATE.format(
+                    _PROMPT.render_continuation(
                         step_count=len(self.memory[index]),
                         history_length=valid_lengths[index],
                         action_history=contexts[index],

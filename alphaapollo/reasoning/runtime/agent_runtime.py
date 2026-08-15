@@ -29,6 +29,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from alphaapollo.common.trajectory.episode import (
+    EpisodeTurn,
+    validate_ordered_episode_turns,
+)
 from alphaapollo.reasoning._immutable import _freeze_json_mapping
 
 __all__ = [
@@ -133,7 +137,7 @@ class AgentTask:
 
 
 @dataclass(frozen=True, slots=True)
-class AgentTurn:
+class AgentTurn(EpisodeTurn):
     """One complete ``Generation -> Environment`` trajectory step.
 
     The request and response are intentionally retained as the concrete objects
@@ -143,13 +147,8 @@ class AgentTurn:
     canonical current Common value even when a legacy ``Env`` was adapted.
     """
 
-    index: int
-    generation_request: Any
-    generation_response: Any
-    environment_transition: Any
-
     def __post_init__(self) -> None:
-        _require_non_negative_int(self.index, name="index")
+        EpisodeTurn.__post_init__(self)
         _validate_transition_shape(self.environment_transition)
 
 
@@ -168,11 +167,9 @@ class AgentResult:
             raise ValueError("task_id must be a non-empty string")
         if not isinstance(self.final_text, str):
             raise TypeError("final_text must be a string")
-        turns = tuple(self.turns)
+        turns = validate_ordered_episode_turns(self.turns)
         if any(not isinstance(turn, AgentTurn) for turn in turns):
             raise TypeError("turns must contain AgentTurn records")
-        if tuple(turn.index for turn in turns) != tuple(range(len(turns))):
-            raise ValueError("turn indices must be contiguous and start at zero")
         if not isinstance(self.termination_reason, str) or not self.termination_reason.strip():
             raise ValueError("termination_reason must be a non-empty string")
         if not isinstance(self.metadata, Mapping):

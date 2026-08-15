@@ -14,12 +14,13 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.workflows.config import ConfigError, RunConfig, parse_run_config
+from alphaapollo.workflows import resources as workflow_resources
+from alphaapollo.workflows.config import ConfigError, RunConfig, load_run_config, parse_run_config
 
 workflow_main = importlib.import_module("alphaapollo.workflows.main")
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-EXAMPLE_CONFIG = REPOSITORY_ROOT / "examples/workflows/configs/external_fake_vanilla.yaml"
+EXAMPLE_CONFIG = REPOSITORY_ROOT / "examples/aime/configs/external_fake_vanilla.yaml"
 
 
 def _external_runtime(**session_options: Any) -> dict[str, Any]:
@@ -81,31 +82,39 @@ def _alphaapollo_runtime() -> dict[str, Any]:
 
 class TestRuntimeResourceValidation:
     def test_external_runtime_is_accepted(self, tmp_path: Path) -> None:
-        workflow_main._validate_composition_config(_config(tmp_path))
+        workflow_resources._validate_composition_config(_config(tmp_path))
 
     def test_unknown_runtime_type_names_both_supported_kinds(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["type"] = "codex_direct"
         with pytest.raises(ConfigError, match="'alphaapollo' or 'external'"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_unknown_agent_is_rejected_against_the_closed_registry(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["options"]["agent"] = "gpt-cli"
         with pytest.raises(ConfigError, match="options.agent must be one of"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_unknown_option_is_rejected(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["options"]["sandbox"] = "workspace-write"
         with pytest.raises(ConfigError, match="sandbox"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_missing_model_is_rejected(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         del mapping["runtimes"]["solver"]["options"]["model"]
         with pytest.raises(ConfigError, match="model"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_bad_session_option_is_a_config_error_not_a_late_type_error(
         self, tmp_path: Path
@@ -113,19 +122,25 @@ class TestRuntimeResourceValidation:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["options"]["session"] = {"nonexistent": True}
         with pytest.raises(ConfigError, match="cannot configure the 'fake' session"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_invalid_session_value_is_a_config_error(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["options"]["session"] = {"termination_reason": "gave_up"}
         with pytest.raises(ConfigError, match="cannot configure the 'fake' session"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_non_positive_concurrency_is_rejected(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["options"]["concurrency"] = 0
         with pytest.raises(ConfigError, match="concurrency"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
 
 class TestEnvironmentRequirement:
@@ -133,7 +148,9 @@ class TestEnvironmentRequirement:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"] = _alphaapollo_runtime()
         with pytest.raises(ConfigError, match="requires every referenced runtime to own its loop"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_configured_environment_is_rejected_when_nothing_can_use_it(
         self, tmp_path: Path
@@ -141,12 +158,16 @@ class TestEnvironmentRequirement:
         mapping = _run_mapping(tmp_path)
         mapping["environment"] = {"type": "text_only", "options": {}}
         with pytest.raises(ConfigError, match="use environment.type 'none'"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_unused_alphaapollo_runtime_does_not_force_an_environment(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["unused"] = _alphaapollo_runtime()
-        workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+        workflow_resources._validate_composition_config(
+            parse_run_config(mapping, base_dir=tmp_path)
+        )
 
     def test_workflow_without_any_runtime_keeps_its_environment(self, tmp_path: Path) -> None:
         # Deterministic verification references no runtime at all, which is not
@@ -157,7 +178,7 @@ class TestEnvironmentRequirement:
         mapping["runtimes"] = {}
         mapping["verifiers"] = {"judge": {"type": "lean4", "options": {}}}
         mapping["environment"] = {"type": "text_only", "options": {}}
-        assert workflow_main._validate_composition_config(
+        assert workflow_resources._validate_composition_config(
             parse_run_config(mapping, base_dir=tmp_path)
         ) == {"judge": None}
 
@@ -165,12 +186,14 @@ class TestEnvironmentRequirement:
         mapping = _run_mapping(tmp_path)
         mapping["environment"] = {"type": "sandboxed", "options": {}}
         with pytest.raises(ConfigError, match="'default', 'text_only', or 'none'"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_none_environment_factory_fails_loudly_if_a_runtime_asks_for_one(self) -> None:
         from alphaapollo.workflows.config import ResourceConfig
 
-        create = workflow_main._environment_factory(ResourceConfig(type="none", options={}))
+        create = workflow_resources._environment_factory(ResourceConfig(type="none", options={}))
         with pytest.raises(ConfigError, match="a runtime asked for an Environment"):
             create(object())
 
@@ -232,6 +255,7 @@ class TestEndToEnd:
     [
         ("external_fake_vanilla.yaml", "fake"),
         ("external_claude_smoke.yaml", "claude_code"),
+        ("external_claude_bridged_smoke.yaml", "claude_code"),
         ("external_codex_smoke.yaml", "codex"),
     ],
 )
@@ -239,16 +263,14 @@ def test_shipped_example_configs_validate(filename: str, agent: str) -> None:
     # The live recipes cost real CLI invocations, so validate them here instead
     # of running them; a broken shipped config should fail in CI, not in a lab.
     path = EXAMPLE_CONFIG.parent / filename
-    config = parse_run_config(
-        workflow_main.read_config_mapping(path), base_dir=EXAMPLE_CONFIG.parent
-    )
+    config = load_run_config(path)
     assert config.environment.type == "none"
     assert {name: resource.type for name, resource in config.runtimes.items()} == {
         "solver": "external",
         "verifier_runtime": "external",
     }
     assert all(dict(resource.options)["agent"] == agent for resource in config.runtimes.values())
-    workflow_main._validate_composition_config(config)
+    workflow_resources._validate_composition_config(config)
 
 
 class TestBridgedToolGrants:
@@ -265,9 +287,9 @@ class TestBridgedToolGrants:
 
     def test_a_tool_grant_becomes_the_mcp_bridge(self, tmp_path: Path) -> None:
         config = parse_run_config(self._bridged(tmp_path, tools=["bash"]), base_dir=tmp_path)
-        workflow_main._validate_composition_config(config)
+        workflow_resources._validate_composition_config(config)
 
-        session = workflow_main._external_session_options(
+        session = workflow_resources._external_session_options(
             config.runtimes["solver"], ("bash",), where="runtimes.solver"
         )
 
@@ -282,9 +304,9 @@ class TestBridgedToolGrants:
         mapping = self._bridged(tmp_path)
         mapping["workflow"]["roles"][0]["tools"] = ["bash"]
         config = parse_run_config(mapping, base_dir=tmp_path)
-        workflow_main._validate_composition_config(config)
+        workflow_resources._validate_composition_config(config)
 
-        assert workflow_main._runtime_tool_ids(config, {}, "solver") == ("bash",)
+        assert workflow_resources._runtime_tool_ids(config, {}, "solver") == ("bash",)
 
     def test_an_agent_with_no_tool_surface_cannot_be_granted_one(self, tmp_path: Path) -> None:
         # The scripted `fake` agent runs no CLI, so it can serve no bridge.
@@ -292,12 +314,14 @@ class TestBridgedToolGrants:
         mapping["runtimes"]["solver"]["options"]["tools"] = ["bash"]
 
         with pytest.raises(ConfigError, match="cannot configure the 'fake' session"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_no_grant_leaves_the_session_untouched(self, tmp_path: Path) -> None:
         config = parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
 
-        session = workflow_main._external_session_options(
+        session = workflow_resources._external_session_options(
             config.runtimes["solver"], (), where="runtimes.solver"
         )
 
@@ -310,13 +334,17 @@ class TestBridgedToolGrants:
         }
 
         with pytest.raises(ConfigError, match="declare one or the other"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_an_unknown_tool_fails_before_any_agent_starts(self, tmp_path: Path) -> None:
         mapping = self._bridged(tmp_path, tools=["telepathy"])
 
         with pytest.raises(ConfigError, match="unknown tool"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
 
     def test_an_agent_that_cannot_serve_the_grant_is_a_config_error(self, tmp_path: Path) -> None:
         # Claude Code disables MCP servers under --safe-mode, so this recipe
@@ -326,4 +354,6 @@ class TestBridgedToolGrants:
         mapping["runtimes"]["solver"]["options"]["session"] = {"safe_mode": True}
 
         with pytest.raises(ConfigError, match="safe_mode"):
-            workflow_main._validate_composition_config(parse_run_config(mapping, base_dir=tmp_path))
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )

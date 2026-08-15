@@ -76,19 +76,28 @@ def test_load_split_rejects_invalid_path_specs(spec, message, tmp_path) -> None:
         _load_split(spec, base_dir=tmp_path)
 
 
-def test_example_config_uses_bundled_disjoint_aime_splits() -> None:
+def test_example_config_declares_disjoint_aime_splits() -> None:
+    """The example config must stay coherent now that gold is not bundled.
+
+    The referenced file is a prepared-dataset build output, so it is absent in a
+    clean checkout; the split ranges are asserted structurally instead of by
+    loading rows.
+    """
+
     config_path = (
         Path(__file__).parents[3] / "alphaapollo/learning/text_opt/configs/text_opt_aime.yaml"
     )
     root = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     cfg = root["alphaapollo"]["learning"]["text_opt"]
 
-    train = _load_split(cfg["data"]["train"], base_dir=config_path.parent)
-    val = _load_split(cfg["data"]["val"], base_dir=config_path.parent)
+    train = cfg["data"]["train"]
+    val = cfg["data"]["val"]
 
-    assert len(train) == 20
-    assert len(val) == 10
-    assert {row["id"] for row in train}.isdisjoint(row["id"] for row in val)
+    assert train["stop"] - train["start"] == 20
+    assert val["stop"] - val["start"] == 10
+    assert train["stop"] <= val["start"], "train and val ranges must not overlap"
+    assert not Path(train["path"]).is_absolute()
+    assert "data_preprocess" not in train["path"], "gold is no longer shipped in the package"
     assert cfg["batch_size"] == 3
     assert cfg["budget"]["max_tokens"] == 32768
     assert cfg["budget"]["wall_time_s"] == 7200

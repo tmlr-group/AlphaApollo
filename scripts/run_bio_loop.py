@@ -36,7 +36,6 @@ from alphaapollo.workflows.bio import (  # noqa: E402
     run_loop,
     state_predict,
 )
-from alphaapollo.workflows.evaluation.run_dir import RunDirLayout  # noqa: E402
 from scripts.bio_weights import checkpoint_perturbations  # noqa: E402
 
 PREDICTORS = {"fake": fake_predict, "released": released_predict, "real": state_predict}
@@ -69,7 +68,10 @@ def main() -> None:
     args = parser.parse_args()
 
     run_id = f"abio_{date.today():%Y%m%d}_{uuid.uuid4().hex[:4]}"
-    layout = RunDirLayout(args.out / run_id / args.task).ensure()
+    run_dir = args.out / run_id / args.task
+    artifacts_dir = run_dir / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=False)
+    summary_path = run_dir / "summary.json"
 
     task = make_task(
         args.task,
@@ -92,7 +94,7 @@ def main() -> None:
         propose,
         PREDICTORS[args.vc],
         rounds=args.rounds,
-        out_dir=layout.artifacts,
+        out_dir=artifacts_dir,
     )
 
     summary = {
@@ -108,7 +110,7 @@ def main() -> None:
         "candidates": len(task.candidates),
         "history": history,
     }
-    layout.summary.write_text(json.dumps(summary, indent=2, default=str))
+    summary_path.write_text(json.dumps(summary, indent=2, default=str))
 
     print(
         f"{run_id}  task={args.task}  vc={args.vc}  proposer={summary['proposer']}  "
@@ -128,7 +130,7 @@ def main() -> None:
             )
         else:
             print(f"  {record['round']}  {record['pert']}  rejected: {record['reason']}")
-    print(f"-> {layout.summary}")
+    print(f"-> {summary_path}")
 
 
 if __name__ == "__main__":

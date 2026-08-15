@@ -48,3 +48,5 @@ runs/
 # Apollo-Bio: downloaded weights, raw archives and generated mini subsets stay local.
 examples/bio/data/
 examples/bio/models/
+# Prepared datasets are reproducible from their pinned source revision + manifest.
+data/

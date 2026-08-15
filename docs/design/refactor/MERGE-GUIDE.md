@@ -88,7 +88,8 @@ until Architecture review changes them:
 |---|---|---|
 | propose/evaluate/revise orchestration, Solver, Verifier policy, sessions and termination | `alphaapollo/reasoning/` | Reasoning decides what/when; it imports Common protocols rather than Podman, provider, or storage internals |
 | minimum runnable composition and user/batch entry functions | `alphaapollo/workflows/` | constructs and injects implementations; product and Common packages never import Workflows |
-| Tool parsing, catalog, adapters and policy-free execution mechanics | `alphaapollo/common/execution/tools/` | prompts, solve policy and verifier decisions stay in Reasoning |
+| Tool parsing, catalog, adapters and policy-free execution mechanics | `alphaapollo/common/execution/tools/` | tool schemas stay canonical here and are never duplicated into prompt text |
+| shared prompt resources and strict rendering | `alphaapollo/common/prompts/` | consumers select prompts and retain solve, verifier, reward and termination policy |
 | Sandbox lifecycle and isolation | `alphaapollo/common/execution/sandbox/` | no benchmark, reward, or solve policy |
 | workspace materialization, snapshot/fork/restore mechanics | `alphaapollo/common/execution/workspace/` | content and visibility policy are selected by Reasoning/Evolving |
 | content-addressed large-object storage | existing `alphaapollo/common/execution/artifact_store.py` | extend the existing public seam; do not introduce a second artifact store |
@@ -245,8 +246,9 @@ review. Verifier package placement remains an Architecture OPEN decision: this
 draft keeps policy in Reasoning, while reusable mechanisms may enter Common
 only if the three lines agree they are genuinely shared and policy-free.
 
-Reasoning owns prompts, iteration/stop policy, workspace visibility, Verifier
-composition, and semantic lifecycle events. It uses its current `AgentTask`,
+Reasoning owns prompt selection, iteration/stop policy, workspace visibility,
+Verifier composition, and semantic lifecycle events. Shared prompt resources and
+policy-free rendering live in Common. Reasoning uses its current `AgentTask`,
 `AgentResult`, `VerificationRequest`, and `VerificationResult` contracts plus
 the shared Generation, Trajectory, Artifact, and execution seams. It must not
 expose DataProto in its interface, construct provider/storage internals, or
