@@ -168,7 +168,7 @@ def pre(text: str) -> str:
 # Special-token modes emit tool use inline as tags inside the assistant text,
 # rather than as a structured `tool_calls` array. Both shapes must render.
 INLINE_TAG_RE = re.compile(
-    r"<(?P<tag>think|thinking|tool_call|tool_response|tool_result|answer)>"
+    r"<(?P<tag>think|thinking|tool_call|python_code|code|tool_response|tool_result|answer)>"
     r"(?P<inner>.*?)"
     r"</(?P=tag)>",
     re.S | re.I,
@@ -177,6 +177,8 @@ _TAG_STYLE = {
     "think": ("think", "reasoning"),
     "thinking": ("think", "reasoning"),
     "tool_call": ("toolcall", "tool call"),
+    "python_code": ("toolcall", "python code (inline tool call)"),
+    "code": ("toolcall", "code (inline tool call)"),
     "tool_response": ("tres", "tool response"),
     "tool_result": ("tres", "tool result"),
     "answer": ("final", "answer"),
@@ -241,6 +243,11 @@ def render_tools(tools: Any, tool_choice: Any, tool_calls: Any) -> str:
     note = ""
     if names and n_calls == 0:
         note = '<span class="flag">offered but never called</span>'
+    elif not names:
+        # A model_visible=False tool exposes no schema at all; the model drives it
+        # with inline special tokens instead. Empty here is correct, not missing.
+        note = ('<span class="flag ok">no schema exposed &mdash; inline special-token tool '
+                '(model_visible=False)</span>')
     return (
         f'<div class="{cls}">'
         f'<span class="k">tools offered:</span> <code>{esc(offered)}</code>'
@@ -287,7 +294,9 @@ def render_messages(messages: list[Any], start: int) -> str:
             meta = str(msg.get("name") or msg.get("tool_call_id") or "")
         # tool calls carried on an assistant message in history
         extra = render_tool_calls(msg.get("tool_calls"))
-        body = render_inline_text(text) if role in ("assistant", "tool") else (
+        # Inline special tokens can appear on any role: python mode returns the
+        # tool observation as a *user* message carrying <tool_response>.
+        body = render_inline_text(text) if role != "system" else (
             pre(text) if text else '<p class="empty">(no text)</p>'
         )
         out.append(block(kind, label, body + extra, meta=meta, open_by_default=role != "system"))
@@ -519,6 +528,7 @@ nav.toc a:hover{border-color:#5b667a;color:#fff}
 .toolbar code{background:#222a34;padding:1px 6px;border-radius:3px;color:#b8c4d2}
 .toolbar.nocalls{border-color:#5c4a26;background:#1d1a14}
 .flag{background:#4a3a1c;color:#e6b96a;padding:2px 8px;border-radius:10px;font-size:10px}
+.flag.ok{background:#1f3320;color:#87c98f}
 .blk{border:1px solid #272e38;border-radius:5px;margin:6px 0;background:#12161d}
 .blk>summary{cursor:pointer;padding:6px 10px;font-size:11px;color:#8d97a5;user-select:none;list-style:none;display:flex;gap:9px;align-items:center}
 .blk>summary::-webkit-details-marker{display:none}
