@@ -1,152 +1,73 @@
 # Apollo-Bio
 
-让一个 LLM 自己决定下一个扰动实验做什么，用预训练的 Virtual Cell 去预测，用真实单细胞数据打分，
-然后把结果回灌给它做下一轮。**要回答的问题只有一个：这个闭环产生的选择，比运气好吗。**
+Apollo-Bio 的当前目标是 **self-evolving, tool-using perturbation hit discovery**：Agent 调用 STATE、
+检索、数据分析和其他专业模型工具，分析返回的 artifacts，持续优化 gene/drug proposal，并最终在隔离的
+外部 benchmark 上验证是否用更少实验预算发现了更多真实 hits。
 
-这个问题必须可证伪，所以每一轮都留下 proposal、被拒理由、指标和产物；「跑通了」不算结论，
-分位数和 p 值才算。
+被持续优化的是 Agent 的科学假设、工具调用计划、proposal 和 ranking strategy，而不是 STATE weights：
 
----
-
-## 1. 一轮闭环
-
-```
-propose → validate → predict → score → record
+```text
+reasoning model → choose/call tools → STATE + retrieval/analysis/other-model artifacts
+                → analyze evidence → optimize gene/drug proposal
+                → fixed validation → persistent memory → next hypothesis
 ```
 
-`--vc fake | released | real`：种子替身 / 读 Arc 发布的预测 / 在本机跑 checkpoint。
-`--mode listed | open`：印出候选让它选（VC 保真度基准）/ 不给候选让它想（发现任务）。
-`--proposer random | external`：种子随机走 / 外部 agent（走仓库的 `ExternalAgentRuntime`，
-`--agent claude_code|pi|fake`，一律不给工具、替换 system prompt）。
+Agent 不是一次性填写 proposal JSON，而是在统一 `ToolSpec`/`ToolBridge` 接口上持续选择并调用工具。STATE
+是必需的 response-prediction tool；检索、AnnData/通路分析和 task-declared specialist models 提供辅助
+证据。所有输出先落为可追溯 artifact，再返回 Agent 用于下一轮 proposal。
 
-一条命令跑完一次并留下 `summary.json`：
+科学任务不由 Apollo-Bio 自定义：
 
-```bash
-python scripts/run_bio_loop.py --task molecular \
-  --adata examples/bio/data/tahoe_C32_real_mini.h5ad \
-  --model-dir /path/to/ST-HVG-Tahoe/fewshot/state_generalization_X_hvg \
-  --vc real --proposer external --mode open --rounds 6
-```
+- **G1 Gene hit discovery**：采用 [PerturbHD](https://github.com/snap-stanford/perturb-hd) 的公开
+  CRISPRi hit 定义、split 和 Recall@Budget/Recall@FDR measurement；Agent 必须调用公开 Replogle STATE
+  checkpoint，并可调用授权的检索、分析和辅助专业模型工具。
+- **D1 Drug hit discovery**：任务形式固定为 query-conditioned compound ranking；候选、binary hit、split、
+  evaluator 和 early-retrieval metric 必须来自同一个公开 benchmark。当前按 [`design.md` §5.2](design.md#52-d1drug-hit-discovery)
+  的两级 gate 筛选：Ruiqiu 负责复现 benchmark 合同，Apollo-Bio 团队负责 STATE compatibility audit。
 
----
+对工程实现，G1 和 D1 都是固定候选池上的 ranking：gene 或 compound 是 candidate，实验场景是 query，STATE
+response 是 feature，实验 hit 是 hidden positive label。D1 当前优先审计 CARA Virtual Screening；Lo-Hi 是
+外部 ranking 对照，Rhaister sensitivity R² 属于 regression reject case。候选只是检索起点，不代表已通过
+STATE compatibility gate。
 
-## 2. v1：已完成
+### Benchmark alignment 状态
 
-| 能力 | 状态 | 证据 |
-| --- | --- | --- |
-| 闭环本体（提议/校验/预测/打分/记录） | ✅ | 两个任务、三种 predictor、两种提法都实跑 |
-| T1 gene（CRISPRi，Replogle K562） | ✅ | `--vc real` 三轮 exit 0、约 9 秒/轮；自跑推理复现 Arc 发布的预测（pearson 差 0.002–0.02） |
-| T2 molecular（drug × dose，Tahoe C32） | ✅ | `--vc real` 三轮 exit 0、约 10 秒/轮；同一批细胞上与 Arc 发布预测对照相符 |
-| LLM 驱动 | ✅ | `--proposer external`，走 main 的 `ExternalAgentRuntime`；proposal 合法率与被拒后的改提行为都在 `summary.json` 里 |
-| 发现任务（不给候选） | ✅ | `--mode open`，越界提议免费重试并计数 |
-| T3 cytokine（细胞因子，Parse B_Intermediate_Memory） | ✅ | 62 个细胞因子 + PBS；`--vc real` 跑通；open 模式 A/B 秩和 p=0.005（说了细胞类型）对 0.85（没说） |
-| Workbench（只读看 run） | ✅ | `run_bio_ui.py`，12 个真实 run 全部渲染；每轮一张 `input → asset → claim` 卡片 |
+- **G1：design-aligned、implementation-partial。** 已实现 label-free task contract、严格 ranking preflight、
+  PerturbHD 指标语义、Podman validation/test-once 边界、五个 Bio scientific tools、
+  `ExternalAgentRuntime` + Bio MCP model/tool loop 和
+  可回滚 STATE evolution kernel。最终仍必须向 PerturbHD 提交覆盖冻结 evaluation index 的
+  完整 `(pert, pheno, hit_score)`
+  ranking，复现其四数据集、三 splits、top-2% hit labels、Recall@Budget 和 Recall@FDR；Agent 的工具循环只是
+  生成 ranking 的方法，不能读取 test labels；还必须证明 STATE checkpoint 没见过所选 test responses/labels。
+- **D1：benchmark selection in progress。** M6 正在按统一验收单复现外部 benchmark；M7 在选定 task 并通过
+  STATE compatibility audit 后，复用同一个 external Agent、tool-use、evolution 和 test-once pipeline。
 
-**拿到的结论**（细节见 `plan.md` §2.4b、§2.6、§2.7）：
+若 G1 在严格隔离的 test 上优于 baselines，只能说明该 workflow 在这些已测 CRISPRi screens 和 Hallmark
+phenotypes 上更善于优先排序已知候选基因。它不等于发现了未经实验验证的新基因、证明了临床因果性，或
+证明 STATE/Agent 能泛化到任意基因、细胞和疾病。要证明 Agent tool use 本身有贡献，还必须优于
+STATE-only、retrieval-only、no-evolution 和 random/mean 等 ablations。
 
-- **T2 上明显优于运气**：六轮秩和 317，随机期望 2208，p≈5e-6；最好一轮 rank 2/735。
-- **T3 上给对 context 就能拿第 1**：说了「intermediate memory B cell」之后，它提的 IL-4 与
-  IL-10 正是全集合里效应最大的两个（秩和 83 对期望 189，p=0.005）；不说，低于随机（p=0.85）。
-  **这条信息有没有用，取决于目标函数的赢家依不依赖谱系**——T2 的赢家是泛细胞毒药物，
-  与谱系无关，所以说不说都一样。
-- **一个我们自己的测量 bug，比上面任何一条都重要**：control 只取 60 个细胞时，
-  `effect_real` 被系统性抬高（IL-13：10 个 control 细胞算出 4.07，60 个算出 2.53），
-  排名与 Arc 全量 control 的排名 Spearman 只有 0.628。加到 256 后升到 0.957。
-  `--control-cells` 已成为独立参数，默认 256。**据此撤回了「三个任务动态范围差 5 倍」
-  那条结论**，详见 `plan.md` §2.7。
-- **剂量维度真的被用起来了**：被拒并告知合法剂量后改提并命中，T1 上不存在这条信息通道。
-- **两个专家先验被证伪**（核糖体生物合成不是最大效应；「细胞系不重要」不是通则），
-  这正是闭环该产出的东西。
+当前模型边界同样不自行扩张。只使用 Arc Institute
+[公开 STATE collection](https://huggingface.co/collections/arcinstitute/state) 已发布的扰动 mapping：
 
-### 代码
+- Replogle checkpoints：单基因 genetic perturbation；只有 training split 与所选 test 隔离的兼容版本才可用于 G1；
+- Tahoe checkpoints：数据集中已有的 compound-dose condition，用于 D1 benchmark 的 STATE compatibility audit；
+- Parse checkpoints：cytokine stimulation，属于公开能力，但不属于当前要求的 gene/drug task。
 
-```
-alphaapollo/workflows/bio/
-  task.py      三个任务的差异全在这里（pert_col、control、字段、候选集）
-  vc.py        三个 predictor，都是函数不是类
-  score.py     pearson_delta / deg_overlap / effect_pred / effect_real
-  loop.py      一轮的五步 + 两种提法的 context + 外部 agent proposer
-  ui/          Workbench：run_view 出纯 dict，components 出 HTML，app 起服务
-scripts/
-  run_bio_loop.py         批量跑一次 run
-  probe_bio_agent.py      分步驱动（外部 agent 当 proposer）
-  run_bio_ui.py           起 Workbench
-  bio_weights.py          读 checkpoint 的 pert map（torch 只在这里）
-  prepare_bio_data.py     T1 mini subset
-  prepare_tahoe_released.py  T2：eval CSV → h5ad（`--vc released`）
-  prepare_state_eval.py      T2/T3：HTTP range 从 released eval AnnData 取子集
-  prepare_tahoe_subset.py    T2：原始 plate 切片（**当前拒绝执行**，见 §4）
-```
+Agent 输出 gene 或 compound-dose 的结构化候选，resolver 检查其是否属于对应 checkpoint mapping。自然语言
+只用于假设与理由；任意新 SMILES、组合扰动、连续 dose/time、sequence variant 等不属于当前公开模型
+能力，统一列为 [`design.md`](design.md) 中的 Further Work。
 
-三个任务共用同一个闭环，`loop.py` 不认识其中任何一个。唯一的特例是 **molecular**：
-它的扰动是「药 + 剂量 + 单位」拼成的字面元组，其余任务的扰动就是提议时那个标签，
-所以代码里写的是 `if task.name != "molecular"`，而不是逐个任务列举。
+当前代码包含 `TaskPackage`/STATE compatibility、`state_predict → response_analyze → proposal ranking →
+benchmark_validate` artifact 链、External Agent MCP tool execution、accepted-head evolution/replay、严格
+PerturbHD ranking/metrics，以及无网络、只读、digest-pinned Podman evaluator 和原子 test-once bundle。
 
-约束：`alphaapollo/workflows/` 不许 import torch / ray / vllm / verl / sglang，
-所以读权重的代码在 `scripts/`（`tests/common/test_import_boundaries.py` 钉住）。
+这仍不是正式 benchmark 完成：真实 PerturbHD data/splits/labels、公开 baseline、G1 STATE checkpoint 与数据
+泄漏审计、真实 GPU STATE inference、live external-agent scientific run、正式 evaluator image 和
+initial/final benchmark run 尚未落地。当前 M0–M4 为 partial，M5 未开始；D1 的 M6 已开始，M7 未开始。因此目前
+**没有正式 benchmark performance**，只有接口与隔离合同的测试结果。External Agent production path 当前
+使用能关闭 built-in tools 的 Claude Code 或 pi；最新 main 的 Codex MCP 模式不满足这一边界，故 fail closed。
 
-**proposer 走 main 的 `ExternalAgentRuntime`**（#198），不再自己 `subprocess` 调 CLI：
-每个任务一个干净 workspace、`AgentTask.tools=()` 是声明出来的授权、session runner 可注入
-（测试不需要任何 CLI）、回复从 `stream-json` 的 turns 里取而不是从 stdout 里刮。
-**codex 不在可选之列**：它的原生工具删不掉（`docs/reasoning/external-agent-tool-bridge.md`
-的 "Native tools removable" 一栏），而答案就在本机的 `.h5ad` 里——能读文件的 agent 不是在做
-这个任务，是在查答案。所以 `external_proposer` 直接拒绝它，而不是跑完给一组看起来一样、
-含义不同的数。
-
----
-
-## 3. v2：待实现
-
-v1 打穿的是**一条竖线**（真数据 → 真模型 → 真 GPU → LLM 真在驱动 → 可证伪的结论）。
-v2 要补的是**横向的工具编排**——`design.md` 描述的那张图。
-
-| 能力 | 为什么要 | 完成判据 |
-| --- | --- | --- |
-| 工具层：7 个 `ToolSpec` + 白名单分发 | 现在 LLM 只会「填一个 JSON」，不会「选一个工具」。选择行为是 v2 要测的东西 | 未列出的 tool name 被拒；每个工具先校验参数再动手；一次 run 的 tool call 全部可追溯 |
-| reviewer 角色 + 一次修复 | 现在没有任何东西复核结论。注入一个参数错误应该能被发现并重试 | 注错→reviewer 报出→自动改一次→通过，全过程在 run 里 |
-| `cell-eval` 接入 | 现在用自写的 `score.py`。对外报数要用领域公认的评测 | 同一个 run 上 `cell-eval` 与 `score.py` 的指标并列，差异有解释 |
-| Evo 2 + `sequence.get` | design 的第二个生物模型，一个字节都还没下 | 锁定 GRCh38 窗口的 FASTA + manifest；variant smoke path 跑通 |
-| `TrajectoryEvent` / `ArtifactRef` | 现在 run 目录是自定义的 `summary.json`，不是 v3 的合同 | Workbench 改读 `traj.jsonl`（`run_view.py` 加一个读取函数，组件不动） |
-| replay | 断网/断 API 时回放**真实历史 run**，显式标记 `REPLAY` | 不是预制动画；标记不可关闭 |
-
-**明确不做**：训练/微调任何模型、Tahoe 全量下载、用 Evo 2 分数替代表达预测、通用 LIMS。
-
----
-
-## 4. 两个已知欠债
-
-**一、T2 跑的是 Arc 评测用过的细胞，不是没见过的细胞。**
-checkpoint 吃 2,000 维 HVG 空间，而**哪 2,000 个基因没有公开**（`var_dims.pkl` 是全部 62,710；
-eval CSV 与 eval AnnData 都只给下标 0–1999；atlas 桶只有 obs；训练 config 指向 Arc 内网）。
-`state tx preprocess_train` 是从你给的 adata 里现选 HVG，重跑会选出另一组，静默算错。
-plate3 已下完并 md5 校验通过，躺在本地等这件事解决。反解试过，失败了，死路记在 `plan.md` §2.4c。
-
-**二、每个 A/B 都还是 n=1。** T3 的 A/B 差得很大（p=0.93 对 0.011），T2 的三臂却分不开——
-换个统计量方向就翻（`plan.md` §2.4b 的修正）。**要把任一条当成结论，得重复跑。**
-另外 open 模式给的样例是固定 12 个，在 62 个候选里占 19%、在 735 里只占 1.6%，
-跨任务比较时这条不可忽略。
-
----
-
-## 5. 分工
-
-沿用 `design.md` §8 的边界，按**剩余**工作重排：
-
-| Owner | 负责 | 完成判据 |
-| --- | --- | --- |
-| ruiqiu | 工具层与 agent 角色：7 个 `ToolSpec`、白名单分发、reviewer、错误修复、trajectory 事件 | 无 UI 也能从 CLI 走完「选工具→调用→复核→修一次」 |
-| yiming | 数据与评测：`cell-eval` 接入、Evo 2 输入（GRCh38 FASTA + manifest）、HVG 身份、第三个任务的数据 | 指标可复现；checksum 与 manifest 齐全；plate3 能进模型 |
-| xieyi | 展示与打包：Workbench 改读 `traj.jsonl`、产物/证据面板、replay、启动脚本 | UI 展示的每个字段都来自真实 run；故障时可切到明确标记的 replay |
-
-边界：ruiqiu 不写 UI；xieyi 不改模型接线；三人共享的只有 task schema、tool schema 和展示字段。
-
----
-
-## 6. 记录在哪
-
-- **`design.md`** — 冻结前的完整设计（领域对象、工具 schema、UI 分区、模型版本）。
-  它描述的是 v2 的目标形态；其中 Qwen/Gemma 自托管、`models.yaml`、8/19 现场时间表**已作废**，
-  §7 的 Gradio 与 `traj.jsonl` 两条与实现有偏离，理由在 `plan.md` §5.4。
-- **`plan.md`** — v1 的实施记录，**包括失败的判断和死路**（细胞系并非关键、HVG 反解失败、
-  open 模式四次迭代）。这些不删：它们是这个项目最贵的部分。
-- **`examples/bio/README.md`** — 数据、权重、环境、怎么跑，含实测数字。
+- 任务、进化边界与 measurement：[`design.md`](design.md)
+- 工作包与验收：[`plan.md`](plan.md)
+- 旧文档：[`archive/README.md`](archive/README.md)

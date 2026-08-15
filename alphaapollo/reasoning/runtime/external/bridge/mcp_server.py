@@ -51,6 +51,7 @@ from alphaapollo.common.environment.default.environment import ToolBridge
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
     ExecutionContext,
+    ToolSpec,
     get_tool_spec,
 )
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
@@ -70,20 +71,37 @@ def build_server(
     context: ExecutionContext,
     *,
     tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
+    specs: Sequence[ToolSpec] | None = None,
     name: str = SERVER_NAME,
 ) -> Server:
     """Build an MCP server that dispatches ``tool_ids`` through ``bridge``.
 
-    ``tool_ids`` is resolved against the canonical catalog here, so an unknown or
-    internal id fails at construction instead of at the first call.  It only
-    decides what is advertised; whether a call is permitted remains the bridge's
-    own allowlist, which the caller is expected to set to the same ids.
+    ``tool_ids`` is resolved against the canonical catalog, or against explicitly
+    injected runtime-local ``specs``.  An unknown or internal id therefore fails
+    at construction instead of at the first call.  The selection only decides
+    what is advertised; whether a call is permitted remains the bridge's own
+    allowlist, which the caller is expected to set to the same ids.
     """
 
     if isinstance(tool_ids, (str, bytes)) or not tool_ids:
         raise ValueError("tool_ids must be a non-empty sequence of tool ids")
-    specs = tuple(get_tool_spec(str(tool_id)) for tool_id in tool_ids)
-    for spec in specs:
+    requested_ids = tuple(str(tool_id) for tool_id in tool_ids)
+    if specs is None:
+        selected_specs = tuple(get_tool_spec(tool_id) for tool_id in requested_ids)
+    else:
+        if isinstance(specs, (str, bytes)) or not isinstance(specs, Sequence):
+            raise TypeError("specs must be a sequence of ToolSpec records")
+        supplied = tuple(specs)
+        if any(not isinstance(spec, ToolSpec) for spec in supplied):
+            raise TypeError("specs must contain ToolSpec records")
+        by_id = {spec.tool_id: spec for spec in supplied}
+        if len(by_id) != len(supplied):
+            raise ValueError("specs must have unique tool ids")
+        try:
+            selected_specs = tuple(by_id[tool_id] for tool_id in requested_ids)
+        except KeyError as exc:
+            raise KeyError(f"unknown injected tool id: {exc.args[0]}") from exc
+    for spec in selected_specs:
         if not spec.model_visible:
             raise ValueError(f"tool {spec.tool_id!r} is internal and must not be bridged")
 
@@ -102,7 +120,7 @@ def build_server(
                 description=spec.description,
                 inputSchema=_thaw(spec.parameters),
             )
-            for spec in specs
+            for spec in selected_specs
         ]
 
     # validate_input=False: see the module docstring -- catalog and policy decide.

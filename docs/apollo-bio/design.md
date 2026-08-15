@@ -1,698 +1,609 @@
-# Apollo-Bio Demo 实施方案
+# Apollo-Bio Self-Evolving Discovery 设计
 
-> [!important] 先读 `README.md`
-> 这份文件是**冻结前的完整设计**，描述的是 v2 的目标形态，不是当前实现。已完成什么、
-> 还差什么、谁做什么，看 [`README.md`](README.md)；v1 的实施记录（含失败的判断与死路）
-> 看 [`plan.md`](plan.md)。下面几条与实现有出入，理由都在那两份里：Qwen/Gemma 自托管与
-> `models.yaml` 已作废（§5 全部改为 sonnet subagent），§7 的 Gradio 与 `traj.jsonl` 有
-> 偏离（`plan.md` §5.4），8 月 19 日的现场时间表已过期。
->
-> §5 的文件树是 **v2 的目标树**。未实现的部分**不在仓库里留空壳**——一个只有
-> `NotImplementedError` 的文件看起来像进度，实际上是要维护的负债；这份文档就是它们的位置。
+## 1. 目标
 
-> [!abstract] 8 月 19 日交付口径
-> Apollo-Bio 接收一个基因扰动任务，自动编排 Scanpy、预训练 STATE Virtual Cell、Evo 2 和 `cell-eval`：准备输入、取得参考 DNA 序列、调用模型推理、比较预测与真实 readout，并生成可追溯报告。全流程在界面中可观察、可追溯、可复现。
+Apollo-Bio 解决一个开放式、可验证的问题：**让 Agent 调用 STATE、检索、分析和其他专业模型工具，持续
+优化 gene/drug proposal，并在外部冻结 benchmark 上用更少实验预算发现更多真实 hits。**
 
-> [!important] 核心裁决：不训练，但要调用生物预测模型
-> 本 demo **不训练、微调或优化模型**，但必须调用已训练好的专业模型。`Apollo agent`（Claude sonnet subagent）负责 planning/tool-calling 与只读 review，`STATE` 负责单细胞扰动预测，`Evo 2` 负责 DNA sequence embedding / variant likelihood，`cell-eval` 负责固定评测。闭环为 `plan → prepare inputs → model inference → evaluate → review → repair call → report`。
+开放式体现在 Agent 可以自由形成科学假设、选择工具、组合多源证据并提出候选池内尚未尝试的候选；可验证性来自冻结的
+validation/test data、hit labels 和 evaluator，而不是 LLM judge。目标不是提高某个模型自身的分数，
+而是通过 model/tool use 更有效地解决 gene discovery 和 drug discovery 问题。
 
-> [!warning] 范围边界
-> 8 月 19 日前只交付一个稳定、可运行的 workflow orchestration 垂直切片。结果用于证明 Apollo-Bio 的领域理解、工具选择、参数传递、证据链和错误恢复能力，不包装成新的生物学发现或正式 benchmark 结论。
+## 2. 设计理念
 
-> [!note] 与原 runbook 的关系
-> 原 runbook 的长期目标包含 `修改 VC → 训练 → 评测 → 记忆 → 再修改`，并把 Evo 2 放在后续阶段。本次 Apollo-Bio demo 按最新要求覆盖这一路线：保留统一 `tool_list / tool_describe / tool_run / artifact_get`、artifact、独立 evaluator 和科学边界，但把周三交付压成 **预训练 STATE + 预训练 Evo 2 的只推理工作流**。训练、搜索和模型改进循环不进入本次 P0。
+1. **外部任务定义正确性。** Candidate、hit、split、evaluator 和 measurement 继承公开 benchmark；Apollo-Bio
+   只优化解题方法，不创造更容易的任务。
+2. **Agent 是决策者，工具是 evidence provider。** Reasoning model 决定假设、工具选择和 proposal；STATE、
+   retrieval、analysis 和 specialist models 返回证据，不直接充当实验真值。
+3. **一个概念只有一个权威来源。** `design.md` 定义任务和系统合同，`plan.md` 定义实施状态；task manifest
+   定义候选与版本，ToolCatalog 定义可调用工具，evaluator 定义指标，accepted head 定义当前 strategy。
+4. **可变 strategy，冻结科学边界。** Evolution 可以改变 evidence synthesis、ranking 和 acquisition policy；
+   不能改变 STATE weights、candidate universe、labels、split、metric 或 test-access policy。
+5. **验证与探索分离。** Agent workspace 和 validation/test evaluator 使用不同信任域；validation 只返回
+   aggregate feedback，test 在 strategy 锁定后只调用一次。
+6. **证据链优先于自然语言结论。** 每次 proposal change 必须回链到 tool call、typed artifact、model/data
+   revision 和 aggregate decision；无法重放的“灵感”不构成可验证 evolution。
 
-## 1. 命名合同
+这套设计刻意保持三层：external Agent runtime 负责推理生命周期，Bio tool layer 负责科学证据，benchmark
+layer 负责不可被 Agent 修改的验证。三层通过已有合同连接，不复制各自的 validation、状态机或配置权威。
 
-从本文件开始统一以下命名，代码、UI、文档和演示口播不得混用：
-
-| 对象 | 统一名称 | 示例 |
-| --- | --- | --- |
-| 产品 / Demo | `Apollo-Bio` | `Apollo-Bio Demo` |
-| 所属仓库 | `AlphaApollo-v3-dev` | 不新建独立仓库或顶层项目 |
-| Python module | `alphaapollo.workflows.bio` | `from alphaapollo.workflows.bio.task import ModelCall` |
-| Workflow CLI | `run_bio_demo.py` | `python scripts/run_bio_demo.py` |
-| UI CLI | `run_bio_ui.py` | `python scripts/run_bio_ui.py --mode live` |
-| UI | `Apollo-Bio Workbench` | 页面标题 |
-| 工具 ID | `<tool>.<action>` | `state.predict`、`evo2.embed` |
-| 运行 ID | `abio_<date>_<short-id>` | `abio_20260819_a13f` |
-| 人员 | 小写英文名 | `ruiqiu`、`yiming`、`xieyi` |
-
-禁止继续使用以下名称表示本次交付：
-
-- `Apollo-bio`、`Apollo bio`、`ApolloBio`。
-- `VC training demo`、`seed VC`、`model improvement loop`。
-- `Domain Model` 表示预测模型；应使用“领域对象模型”或具体对象名。
-
-模型统一写具体名称：
-
-- `STATE Virtual Cell`：Arc Institute 的单细胞扰动预测模型。
-- `Evo 2`：Arc Institute 的 DNA language model。
-- `Apollo agent`：Claude sonnet subagent，以 `planner` 与 `read_only_reviewer` 两个角色出现，分别负责规划/tool-calling/一次修复，以及只读检查 workflow 与最终 claims。不自托管通用大模型，见 §5.5。
-- 不用笼统的 `bio model` 指代以上模型。
-
-### 1.1 新增文件命名规则
-
-- 优先使用直接动作：`inspect_data.py`、`run_state.py`、`check_results.py`。
-- 一个文件只表达一个主要责任，能合并的薄层不拆成 `build / executor / projection`。
-- 配置文件直接写用途：`qc.yaml`、`checks.yaml`，不用 `*_policy.yaml`。
-- 测试文件直接对应被测对象：`test_task.py`、`test_tools.py`、`test_demo.py`。
-- v3 已存在的标准名称保持不动，例如 `ArtifactStore`、`TrajectoryEvent`、`RunDirLayout`。
-
-## 2. Demo 要证明什么
-
-周三前要证明 Apollo-Bio 是一个可靠的 bio workflow orchestrator：
-
-- 能把任务映射为明确的 `Dataset → Perturbation → ReferenceSequence → ModelCall → Prediction → Evaluation`。
-- 能发现工具、读取 schema、选择正确工具并填写合法参数。
-- 能在真实的 Replogle K562 数据上调用预训练 STATE 产生扰动后表达预测，而不是 UI mock。
-- 能为 gene / variant 取得有版本的参考 DNA 序列并调用 Evo 2。
-- 能把上一步 artifact 正确传给下一步工具，保持 lineage 和 provenance。
-- 能用 `cell-eval` 比较 predicted AnnData 与真实 AnnData，并防止 Apollo 修改 evaluator。
-- 能区分模型能力边界：Evo 2 score 不是细胞表达预测，STATE prediction 也不是实验真值。
-- 工具或参数失败时能解释原因，修改 workflow 后重试，而不是修改底层数据来“做出好结果”。
-- 最终报告中的每个模型结论都能回链到 model revision、input artifact、output artifact、metric 和 tool call。
-- 相同数据、配置和版本可以确定性复跑。
-
-### 2.1 现场固定任务
-
-> [!example] Demo Prompt
-> 由 Apollo agent 规划以下任务：在 Replogle K562 的固定候选 gene 中选择一个 perturbation，取得该 gene 的 GRCh38 参考序列并调用 Evo 2 生成 sequence evidence；把 control cells 和 perturbation 交给预训练 STATE Virtual Cell，预测处理后的表达状态；再调用 `cell-eval` 与 held-out real cells 比较。随后切换到 reviewer 角色，只读检查调用顺序、证据和边界；若 review 或硬 verifier 拒绝，只修复一次调用。最终输出各模型的角色、版本、输入输出 artifacts 和指标。
-
-### 2.2 成功标准
-
-本 demo 同时使用模型结果指标与 workflow 指标；不做训练前后的性能比较：
-
-| 维度 | 指标 | Gate |
-| --- | --- | --- |
-| 任务完成 | 必需节点完成率 | `100%` |
-| 工具编排 | schema-valid tool calls | `100%` |
-| Planner | Apollo agent 完成 plan、六工具主链与一次 repair | 七个 tool schemas 的 structured-call smoke test 通过 |
-| Reviewer | Apollo agent 以只读角色输出 review | review schema 通过且不调用工具 |
-| 输入兼容 | gene ID、GRCh38 sequence、STATE HVG/perturbation map | 全部通过 |
-| STATE 输出 | predicted AnnData + `Pearson Δ / DEG P@50 / Δ RMSE` | 完整产生并展示 |
-| Evo 2 输出 | 主链 embedding；smoke path 为 reference/alternate likelihood difference | embedding 必须完整产生并展示 |
-| 科学边界 | Evo 2 与 STATE 结果不互相冒充、都不冒充 ground truth | verifier 通过 |
-| 证据完整性 | claim 可回链到 artifact 的比例 | `100%` |
-| 错误恢复 | 注入一次非法参数后能否修复 | 成功且只重试一次 |
-| 可复现性 | 同配置连续复跑 | 核心结果一致 |
-| 运行预算 | 总 tool calls、失败次数、wall time | UI 中完整展示 |
-
-## 3. Domain Model：领域对象与状态合同
-
-领域对象负责阻止模型被错接。P0 只实现以下直接对象：
-
-```mermaid
-classDiagram
-    class DatasetRef {
-      uri
-      checksum
-      modality
-      organism
-      feature_id_type
-    }
-    class Perturbation {
-      gene_id
-      gene_symbol
-      perturbation_type
-      state_model_id
-    }
-    class ReferenceSequence {
-      ensembl_id
-      assembly
-      sequence_uri
-      checksum
-    }
-    class ModelCall {
-      model_id
-      model_revision
-      input_refs
-      parameters
-    }
-    class Prediction {
-      model_call
-      output_ref
-      output_type
-    }
-    class Evaluation {
-      prediction_ref
-      real_data_ref
-      metrics_ref
-    }
-    class Evidence {
-      artifact_ref
-      model_revision
-      meaning
-    }
-    class Claim {
-      statement
-      evidence_refs
-      verification_status
-    }
-
-    DatasetRef --> Perturbation
-    Perturbation --> ReferenceSequence
-    ReferenceSequence --> ModelCall
-    DatasetRef --> ModelCall
-    ModelCall --> Prediction
-    Prediction --> Evaluation
-    Prediction --> Evidence
-    Evaluation --> Evidence
-    Evidence --> Claim
-```
-
-### 3.1 必须执行的领域约束
-
-- `DatasetRef.checksum` 与 manifest 一致，否则停止。
-- STATE 输入必须包含 checkpoint 所需的 2,000 HVGs、control cells、`pert_col` 和 checkpoint 中存在的 perturbation mapping。
-- `state.predict` 的输出必须是 predicted AnnData 或 `.npy`；不得把 latent embedding 当作表达预测。
-- `ReferenceSequence` 必须记录 Ensembl stable ID、GRCh38 assembly、序列窗口和 checksum。
-- Evo 2 只接受 DNA sequence；不能接收 gene ID、AnnData、SMILES 或表达矩阵。
-- `evo2.variant_score` 必须同时提供 reference 和 alternate sequence，且长度、方向和变异位置一致。
-- Evo 2 的 likelihood / embedding 是序列证据，不是 perturbation ground truth，也不能直接作为 `cell-eval` 输入。
-- `cell_eval.evaluate` 只能比较 predicted AnnData 与 real AnnData，且两者 gene list、perturbation labels 和 control 定义一致。
-- 所有模型调用保存 model repo、revision、checkpoint hash、输入和输出 `ArtifactRef`。
-- verifier 只读；它只能拒绝或返回修复建议，不能修改模型输出或真实 readout。
-
-## 4. 最小系统设计
-
-```mermaid
-flowchart LR
-    UI["Apollo-Bio Workbench"] --> WF["Apollo Workflow<br/>Plan → Call Models → Evaluate → Repair → Report"]
-    WF --> TASK["Task Objects<br/>Dataset / Perturbation / Sequence / Prediction"]
-    WF --> INFO["Tool Info<br/>list / describe"]
-    WF --> RUN["Bio Tool Runner<br/>whitelist dispatch"]
-    INFO --> RUN
-    RUN --> SCAN["Scanpy<br/>inspect / preprocess"]
-    RUN --> SEQ["Ensembl / Local FASTA<br/>get reference sequence"]
-    RUN --> EVO["Evo 2<br/>embed / variant score"]
-    RUN --> STATE["STATE Virtual Cell<br/>predict expression"]
-    RUN --> EVAL["cell-eval<br/>prediction vs real"]
-    SCAN --> ART["ArtifactStore + TrajectoryStore"]
-    SEQ --> ART
-    EVO --> ART
-    STATE --> ART
-    EVAL --> ART
-    ART --> WF
-    ART --> UI
-    WF --> REP["Model-grounded Report"]
-    REP --> UI
-```
-
-### 4.1 P0 工具表
-
-| Tool ID | 专业实现 | 输入 | 输出 | P0 |
-| --- | --- | --- | --- | --- |
-| `scanpy.inspect` | Scanpy / AnnData | `.h5ad` artifact | shape、obs/var、control/perturbation summary | 必须 |
-| `scanpy.preprocess` | Scanpy | raw AnnData + fixed recipe | STATE-compatible AnnData + QC | 必须 |
-| `sequence.get` | Ensembl GRCh38 / locked FASTA | Ensembl gene ID + window rule | versioned DNA FASTA artifact | 必须 |
-| `evo2.embed` | Evo 2 pretrained checkpoint | DNA sequence artifact + layer | embedding artifact + shape | 必须 |
-| `evo2.variant_score` | Evo 2 pretrained checkpoint | reference + alternate sequence | log-likelihood difference | smoke path |
-| `state.predict` | pretrained `ST-HVG-Replogle` | control AnnData + perturbation + checkpoint | predicted AnnData | 必须 |
-| `cell_eval.evaluate` | Arc `cell-eval` | predicted + real AnnData | metrics and DEG artifacts | 必须 |
-
-`evo2.variant_score` 的 smoke path 使用固定的 reference/alternate fixture；Replogle 的 CRISPRi knockdown 本身不是一个具体 DNA variant，不得凭空构造 alternate allele。现场主链使用 `evo2.embed`，variant score 作为第二个可切换示例。
-
-Evo 2 embedding 作为当前 `Perturbation` 的 sequence evidence 进入 Apollo 的选择理由和最终报告，但不直接拼进 STATE 输入张量：现成 `ST-HVG-Replogle` checkpoint 没有接受该额外特征的训练合同。这样既真实调用两个模型，也不伪造一个未经训练的联合模型。
-
-runbook 的四个操作保留语义，但映射到 v3 原生 seam，不新增平行 transport：
-
-| Runbook 操作 | AlphaApollo v3 落点 |
-| --- | --- |
-| `tool_list` | `alphaapollo.workflows.bio.tools.tool_info.list_tools()` |
-| `tool_describe` | `alphaapollo.workflows.bio.tools.tool_info.describe_tool()` |
-| `tool_run` | `alphaapollo.workflows.bio.tools.run_tool.run_tool()`，并写入 `TrajectoryStore` |
-| `artifact_get` | `ArtifactStore.get(ArtifactRef)` |
-
-Apollo-Bio 不获得任意 shell、任意 Python 或动态 `pip install` 权限。STATE、Evo 2、Scanpy 和 cell-eval 都通过锁定版本的白名单 wrapper 调用。
-
-### 4.2 三个参考项目分别借什么
-
-- [RhineDataLab](https://github.com/solarise94/RhineDataLab)：借左侧 Manager、右侧 workflow cards，以及 `Run → Asset → Claim → Review` 的可见闭环；不搬其多服务架构。
-- [Biomni](https://github.com/snap-stanford/biomni)：借 domain tool implementation 与 declarative description 分离、按任务发现专业工具的方式；不下载完整 data lake，也不采用任意代码执行模式。
-- AlphaApollo：保留受控工具、隔离执行、结构化 trajectory、artifact store 和 verifier-revise workflow。
-
-### 4.3 AlphaApollo 接入原则
-
-- 当前文件树以 AlphaApollo v3 远端 `main@8c14db7c` 为基线，8 月 14 日集成时再记录最终基准 SHA。
-- **不新建 `apollo-bio/`、`src/apollo_bio/` 或第二套 runtime**；Apollo-Bio 进入现有 composition root：`alphaapollo/workflows/bio/`。
-- P0 不修改 `alphaapollo/schema/`、`alphaapollo/common/`、`alphaapollo/reasoning/` 的既有合同。
-- 复用 `DefaultEnvironment`、`ToolBridge`、`ArtifactStore`、`TrajectoryStore`、`AlphaApolloAgentRuntime`、`runtime_events` 和 workflow renderer。
-- bio-specific domain objects、tool specs、adapters、verifier 和 UI 由 `alphaapollo/workflows/bio/` 组合；通过现有 dependency injection 接入，不把 bio policy 塞进 `Common`。
-- 8 月 17 日后不再追随上游结构变更，只接 blocker fix。
-
-## 5. 基于 AlphaApollo v3 最新 main 的增量文件树
-
-> [!info] 基线证据
-> 2026-08-13 核对远端 `tmlr-group/AlphaApollo`：默认分支为 `main`，当前 HEAD 为 [`8c14db7c`](https://github.com/tmlr-group/AlphaApollo/tree/8c14db7c708c12e57c9e2e14512e1385605d875a)。下面只展开与 Apollo-Bio 有关的现有路径和增量，不复制整个仓库树。
-
-标记：`[R]` 直接复用且 P0 不改，`[M]` 修改现有文件，`[A]` 新增并提交，`[D]` 下载到本地但不提交，`[G]` 运行时生成且不提交。
+## 3. 什么才算 self-evolving
 
 ```text
-AlphaApollo-v3-dev/
-├── .gitignore                                          [M] 忽略 raw/、models/、mini .h5ad、runs/bio/
-├── pyproject.toml                                      [M] 增加 bio-demo 可选依赖
-├── alphaapollo/
-│   ├── schema/                                        [R] 复用 ArtifactRef / ToolCallRecord /
-│   │                                                      TrajectoryEvent / VerificationReport
-│   ├── common/
-│   │   ├── environment/default/                       [R] 复用 DefaultEnvironment + ToolBridge
-│   │   ├── execution/artifact_store.py                [R] 复用大对象与 hash 存储
-│   │   └── trajectory/store.py                        [R] 复用 append-only JSONL trajectory
-│   ├── reasoning/
-│   │   ├── rundir.py                                  [R] 复用原生 run directory contract
-│   │   ├── runtimes/alphaapollo_runtime.py            [R] 复用 agent runtime
-│   │   └── workflows/
-│   │       ├── runtime_events.py                      [R] 复用 model/tool event 持久化
-│   │       └── view.py                                [R] 复用 executed-topology Mermaid renderer
-│   └── workflows/
-│       ├── README.md                                  [M] 登记 Apollo-Bio composition entry
-│       ├── __init__.py                                [M] 导出 run_bio_task
-│       └── bio/                                       [A] Apollo-Bio application composition
-│           ├── __init__.py                            [A]
-│           ├── config.py                              [A] 读取 demo 配置
-│           ├── task.py                                [A] DatasetRef / Perturbation /
-│           │                                              ReferenceSequence / ModelCall /
-│           │                                              Prediction / Evaluation /
-│           │                                              Evidence / Claim 及字段检查
-│           ├── run_demo.py                            [A] 组合并执行完整 bio workflow
-│           ├── check_results.py                       [A] 只读 evidence/domain checks
-│           ├── make_report.py                         [A] 生成 evidence-grounded report
-│           ├── tools/
-│           │   ├── __init__.py                        [A]
-│           │   ├── tool_info.py                       [A] 七个 ToolSpec，只放工具说明
-│           │   ├── run_tool.py                        [A] ToolBridge 白名单分发
-│           │   ├── inspect_data.py                    [A] scanpy.inspect
-│           │   ├── preprocess_data.py                 [A] scanpy.preprocess
-│           │   ├── get_sequence.py                    [A] sequence.get
-│           │   ├── run_evo2.py                        [A] evo2.embed / variant_score
-│           │   ├── run_state.py                       [A] state.predict
-│           │   └── evaluate_cells.py                  [A] cell_eval.evaluate
-│           └── ui/
-│               ├── __init__.py                        [A]
-│               ├── app.py                             [A] Apollo-Bio Workbench
-│               ├── state.py                           [A]
-│               ├── run_view.py                        [A] traj.jsonl → UI 展示数据
-│               └── components.py                      [A]
-├── examples/
-│   ├── configs/bio/
-│   │   ├── demo.yaml                                  [A]
-│   │   ├── models.yaml                                [A] Apollo agent 的两个角色配置
-│   │   ├── preprocess.yaml                            [A]
-│   │   └── checks.yaml                                [A]
-│   └── bio/
-│       ├── README.md                                  [A] 数据准备与复现说明
-│       ├── data/
-│       │   ├── manifest.json                          [A] URI / revision / hash / schema
-│       │   ├── raw/
-│       │   │   └── K562_essential_normalized_singlecell_01.h5ad
-│       │   │                                              [D] STATE 配套数据，10.66 GB
-│       │   ├── replogle_k562_mini.h5ad                [G] prepare_bio_data.py 生成
-│       │   └── sequences/
-│       │       └── demo_gene.fa                       [G] 固定 GRCh38 序列与 checksum
-│       ├── models/
-│       │   ├── state_replogle/fewshot/k562/           [D] STATE config/maps/checkpoint
-│       │   └── huggingface/                           [D] Evo 2 Hugging Face cache
-│       ├── fixtures/
-│       │   ├── demo_task.json                         [A]
-│       │   ├── variant_example.json                   [A] Evo 2 smoke path
-│       │   └── expected_metrics.json                  [A]
-│       └── replay/demo_success/                       [A] 真实历史 run 的 replay bundle
-├── scripts/
-│   ├── prepare_bio_data.py                            [A]
-│   ├── download_bio_models.py                         [A] 下载固定 STATE / Evo 2 revision
-│   ├── run_bio_demo.py                                [A] headless CLI
-│   ├── run_bio_ui.py                                  [A] Gradio UI CLI
-│   └── save_bio_replay.py                             [A]
-├── tests/
-│   └── workflows/bio/
-│       ├── test_task.py                               [A]
-│       ├── test_tools.py                              [A]
-│       ├── test_state.py                              [A]
-│       ├── test_evo2.py                               [A]
-│       ├── test_demo.py                               [A]
-│       ├── test_error_fix.py                          [A]
-│       └── test_evaluation.py                         [A]
-└── runs/bio/<run_id>/                                 [G] ArtifactStore + trajectory 输出
+读取当前 proposal strategy、历史实验、失败案例和已有 tool artifacts
+→ 提出一个可证伪的科学假设与 gene/drug proposal
+→ 自主选择并调用 STATE、检索、分析或其他专业模型工具
+→ 综合各工具返回的证据、冲突、失败和不确定性
+→ 优化下一版 proposal、工具调用计划或 proposal policy
+→ 运行冻结 validation evaluator
+→ 按预注册规则 accept/reject
+→ 将 proposal、tool trajectory、证据和决策写入持久 memory
+→ 重复；结束后只调用一次 hidden test evaluator
 ```
 
-### 5.1 为什么放在 `alphaapollo/workflows/bio/`
+每轮必须持久化 proposal、tool calls、model/tool artifacts、Agent analysis 和下一步决策；被接受的
+proposal strategy/policy 成为新的 revision。只修改临时 prompt、机械重复相同工具调用，或没有根据新
+evidence 改变后续 proposal，均不算 self-evolving。
 
-- v3 的依赖方向是 `workflows → reasoning → common → schema`，Apollo-Bio 属于具体 application composition，不应反向污染 `common`。
-- 当前 `common/execution/runtime.py` 只固定实现七个 coding tools；P0 不应为了 demo 把 Scanpy 等 bio policy 变成全局 Common 工具。
-- 当前 `reasoning/workflows/build.py` 已有 `tool_bridge_factory` 模式，但 tool ID 校验仍绑定七个 coding tools。P0 不扩大全局 `PUBLIC_TOOL_IDS`；`bio/run_demo.py` 直接组合相同的公开 runtime/environment/store，并把自己的 `ToolSpec` tuple 与 bio tool runner 注入 `AlphaApolloAgentRuntime`。这不是第二套 runtime。
-- `tools/tool_info.py` 只放 planner 看到的工具说明；`tools/run_state.py`、`tools/run_evo2.py` 等文件只实现对应白名单动作，保持 description/implementation 分离。
-- UI 的 `run_view.py` 从 `TrajectoryEvent` 和 artifact refs 生成展示数据，复用 v3 已有 executed-topology renderer，不自建平行 RunEvent 存储。
+当前版本冻结公开 STATE checkpoint、weights 和 perturbation representation。Agent 必须分析 STATE 与其他
+授权工具返回的 evidence 来改进后续 gene/drug proposal；可持久化的 self-evolving state 包括科学假设、
+工具调用策略、evidence synthesis、proposal history、calibration/ranking 和 acquisition policy，不训练
+新的 STATE。
 
-### 5.2 模块所有权
+该外层流程采用 Rhaister 公开 autoresearch protocol 的关键约束：一次一个假设、validation-driven
+accept/reject、完整实验日志、test 只在最终调用。它是进化协议，不替代科学 benchmark。
 
-| 路径 | Owner | 不应修改 |
+## 4. 公用 pipeline
+
+Apollo-Bio 的核心不是固定顺序地串联模型，而是一个 **model-driven tool loop**：Agent reasoning model
+根据当前问题选择工具、读取结构化 artifact、分析证据并优化 gene/drug proposal。STATE 是必需的细胞响应
+预测工具；检索、数据分析和其他专业模型通过同一个工具接口按需调用。任务本身、已选任务候选集、STATE weights
+和 evaluator 始终冻结。
+
+```mermaid
+flowchart TD
+  PKG["Preselected and frozen task package<br/>dataset、已选候选集、split、evaluator、model/tool grants"]
+
+  subgraph AB["Apollo-Bio — model-driven tool-use discovery pipeline"]
+    direction TD
+
+    subgraph AG["Agent reasoning — core proposal optimization loop"]
+      ER["ExternalAgentRuntime<br/>独立 session、workspace、结果投影"]
+      A["Reasoning model<br/>理解问题、形成假设、选择下一步工具"]
+      C["Structured tool call<br/>tool ID + schema-valid arguments"]
+      Z["Evidence synthesis<br/>比较 artifacts、识别失败与不确定性"]
+      B["Optimized proposal<br/>gene / compound-dose + rationale"]
+      M["Persistent memory<br/>proposal、evidence、decision、parent revision"]
+    end
+
+    subgraph TI["Unified tool interface — one contract for every backend"]
+      MCP["Bio MCP stdio server<br/>external agent 的工具协议入口"]
+      CAT["ToolCatalog / ToolSpec<br/>工具发现与输入输出 schema"]
+      BR["ToolBridge.dispatch<br/>allowlist、budget、timeout、policy"]
+      AR["ArtifactStore + TrajectoryStore<br/>typed outputs、lineage、model/tool revisions"]
+    end
+
+    subgraph DT["Agent-callable scientific tools"]
+      R["Retrieval tools<br/>literature / gene / drug / pathway evidence"]
+      DA["Analysis tools<br/>AnnData QC、DE、enrichment、response summary"]
+      ST["state_predict — required<br/>公开 STATE checkpoint"]
+      OM["specialist_model.run — task-declared<br/>sequence / chemistry / other evidence model"]
+    end
+
+    subgraph VE["Protected ranking and verification tools"]
+      H["effect_to_hit_rank<br/>task-specific score and full ranking"]
+      V["benchmark_validate<br/>只返回 aggregate validation metrics"]
+      Q{"达到预注册 accept 条件?"}
+      L["锁定 best validation revision"]
+      T["test-once coordinator<br/>不属于 Agent tool catalog"]
+      O["Final report<br/>指标、成本、trajectory、provenance"]
+    end
+
+    ER --> A
+    A --> C --> MCP --> BR
+    CAT --> C
+    CAT --> MCP
+    BR --> R
+    BR --> DA
+    BR --> ST
+    BR --> OM
+    BR --> H
+    BR --> V
+    R --> AR
+    DA --> AR
+    ST --> AR
+    OM --> AR
+    H --> AR
+    V --> AR
+    AR --> Z --> B
+    B -->|"继续收集证据"| A
+    B --> H
+    V --> Q
+    Q -->|"accept / reject + metrics"| M --> A
+    M -->|"evolution budget 用尽"| L --> T --> O
+  end
+
+  PKG -->|"public task specification"| ER
+  PKG -->|"tool grants and frozen revisions"| CAT
+  PKG -->|"basal cells and candidate IDs"| ST
+  PKG -->|"task-specific conversion"| H
+  PKG -->|"isolated validation labels"| V
+  PKG -->|"isolated test labels"| T
+```
+
+最外层 `Apollo-Bio` 框表示系统边界，内部四个框分别对应 Agent reasoning、统一工具接口、科学工具和隔离
+评测。当前 Agent 执行入口采用最新 main 的 `ExternalAgentRuntime`；能关闭 built-in tools 的 Claude Code
+或 pi session 通过
+Bio 专属 MCP stdio server 调用 runtime-local scientific tools，再由同一个 `ToolBridge` 执行授权、预算和
+artifact 合同。核心闭环是 `reason → call tool → receive artifact → analyze → update proposal`，而不是
+`prompt → STATE → score` 的固定三步。
+
+框外的 task package 在搭建 pipeline 前已经完成任务选择、数据筛选、checkpoint 兼容性确认和版本冻结，
+不是 evolution loop 的一部分。所有模型和工具输出都先写入 artifact/trajectory，再返回 Agent；STATE 或
+其他专业模型给出的是 proposal-support evidence，不是实验真值。Agent 可以改变工具调用计划、proposal
+和 proposal policy，但不能改变工具实现、公开 checkpoints、task 或 evaluator。
+
+### 4.1 组件权威与责任边界
+
+```mermaid
+flowchart TB
+  subgraph ORCH["Coordinator trust domain"]
+    TP["TaskPackage<br/>候选、split refs、tool grants、digests"]
+    ER["ExternalAgentRuntime<br/>session/workspace/lifecycle"]
+    EV["Evolution state<br/>accepted head、parent、budget、replay"]
+    TC["Test-once coordinator<br/>locked final bundle"]
+  end
+
+  subgraph AGENT["External Agent process"]
+    RM["Reasoning model<br/>hypothesis、tool choice、proposal"]
+  end
+
+  subgraph TOOL["Scientific tool process"]
+    MCP["Bio MCP server<br/>runtime-local ToolSpecs"]
+    TB["ToolBridge<br/>grant、budget、timeout"]
+    ST["STATE / analysis / retrieval / specialist models"]
+    AS["ArtifactStore<br/>typed evidence + lineage"]
+  end
+
+  subgraph EVAL["Protected evaluator trust domain"]
+    VL["Validation labels + evaluator"]
+    TL["Test labels + evaluator"]
+  end
+
+  TP --> ER --> RM
+  TP --> MCP
+  RM <--> MCP --> TB --> ST --> AS --> MCP
+  RM -->|"complete ranking proposal"| EV
+  EV -->|"validation submission"| VL
+  VL -->|"aggregate metrics only"| EV
+  EV -->|"accepted context + artifact refs"| ER
+  EV -->|"locked initial/final/controls"| TC --> TL
+```
+
+| 权威 owner | 唯一负责 | 明确不负责 |
 | --- | --- | --- |
-| `alphaapollo/workflows/bio/{task,run_demo}.py` 与 `tools/` | ruiqiu | UI、expected metrics、v3 Common 合同 |
-| `examples/bio/data/`、`fixtures/`、`check_results.py` | yiming | AlphaApollo core、UI、模型 wrapper |
-| `alphaapollo/workflows/bio/ui/`、replay 与展示脚本 | xieyi | 模型 wrapper、expected metrics、checks verdict |
-| `examples/configs/bio/` 与 bio schema contract | 三人冻结后共享 | 非 blocker 不改字段 |
+| External benchmark | task、labels、split、metric、evaluator | Agent 的工具选择和 reasoning |
+| `TaskPackage` | 公开候选 index、artifact revisions、tool grants | hidden labels、运行时 accept/reject |
+| `ExternalAgentRuntime` | external session、workspace、event projection、cleanup | scientific tool semantics、benchmark scoring |
+| Bio MCP + `ToolBridge` | 工具发现、dispatch、allowlist、budget、typed response | Agent policy、final-test access |
+| Scientific tool adapter | STATE/analysis/retrieval evidence 与 provenance | 实验真值、strategy acceptance |
+| Evolution state | parent revision、accepted head、rollback、replay | 修改 evaluator 或查看逐候选 labels |
+| Protected evaluator | exact-index scoring 与 aggregate receipt | proposal generation、Agent memory |
+| Test-once coordinator | 锁定 bundle、原子 claim、最终 receipt | 给 Agent 提供下一轮 feedback |
 
-### 5.3 数据集下载
+### 4.2 一轮 evolution 的运行时序
 
-> [!important] Demo 数据选择
-> 主输入使用与 `ST-HVG-Replogle` checkpoint 同源、同命名的 Arc Institute K562 文件，先做 checkpoint compatibility check，再生成固定 mini subset。Zenodo 文件只作备用来源，不能在未验证 HVG、`obs` 字段和 perturbation map 的情况下直接送入 STATE。
+```mermaid
+sequenceDiagram
+  participant C as Coordinator
+  participant E as ExternalAgentRuntime
+  participant A as External Agent
+  participant M as Bio MCP / ToolBridge
+  participant S as STATE + scientific tools
+  participant V as Validation sandbox
+  participant R as Evolution state
 
-| 用途 | 入口 | 大小 / 校验 | 本周是否下载 |
+  C->>E: AgentTask(accepted head, aggregate history, artifact refs)
+  E->>A: start isolated external session
+  A->>M: state_predict / artifact_get / analysis call
+  M->>S: validate grant and execute
+  S-->>M: typed artifact + provenance
+  M-->>A: structured tool result
+  A->>A: analyze evidence and revise ranking
+  A-->>E: complete ranking + rationale
+  E-->>C: normalized external outcome
+  C->>V: full-index validation submission
+  V-->>C: aggregate Recall metrics + receipt
+  C->>R: accept or reject revision
+  R-->>E: next accepted context
+```
+
+这里 external Agent 可以在一次 session 内多次调用工具；coordinator 只接受覆盖 frozen index 的最终 ranking。
+validation sandbox 不属于 MCP server，也不向 Agent 暴露原始 labels。`benchmark_validate` 只是 aggregate-only
+validation capability；`benchmark_test` 不存在于任何 Agent tool catalog。
+
+### 4.3 公用输入输出合同
+
+| 阶段 | 输入 | 输出 | 固定边界 |
 | --- | --- | --- | --- |
-| 作者原始归档 | [Replogle et al. 2022 Figshare+](https://plus.figshare.com/articles/dataset/_Mapping_information-rich_genotype-phenotype_landscapes_with_genome-scale_Perturb-seq_Replogle_et_al_2022_processed_Perturb-seq_datasets/20029387) | 全部约 `159.71 GB`；包含 K562 genome-scale、K562 essential-scale、RPE1 essential-scale | 否，只记录 DOI 与来源 |
-| 主输入 | [arcinstitute/Replogle-Nadig-Preprint](https://huggingface.co/datasets/arcinstitute/Replogle-Nadig-Preprint) | 固定 revision `833d2be9f604dd656ebaddf875d9ad3fbf5dda0d` | 是 |
-| 主输入文件 | [`K562_essential_normalized_singlecell_01.h5ad`](https://huggingface.co/datasets/arcinstitute/Replogle-Nadig-Preprint/blob/833d2be9f604dd656ebaddf875d9ad3fbf5dda0d/K562_essential_normalized_singlecell_01.h5ad) | `10,662,212,844 bytes`；SHA-256 `dfd2898643aff82f939ae22876e81f25629b9b7240e2f07564046dfa6c0953b2` | 是，只下载这一文件 |
-| 备用输入 | [Zenodo record 14638780](https://zenodo.org/records/14638780) / [直链](https://zenodo.org/api/records/14638780/files/Replogle_K562essential.h5ad.gz/content) | `2,415,351,415 bytes`；MD5 `7d10957863105af59fdf93b3e6a98195` | 仅主输入失败时 |
+| Proposal | 当前 proposal strategy、历史结果、已有 tool artifacts、公开知识 | gene/drug candidates、rationale 和计划验证的假设 | 一轮只检验一个主要假设 |
+| Tool call | 当前 proposal、tool catalog、artifact refs | schema-valid tool request | 只调用 task grant；allowlist/budget/timeout 强制执行 |
+| Resolution | benchmark candidate、checkpoint manifest | canonical perturbation ID 或明确拒绝 | 不删除无法预测的 benchmark rows |
+| STATE inference | basal cells、合法 perturbation、公开 checkpoint | predicted cells/effects 和 evidence package | weights 与 perturbation mapping 冻结；输出可供 Agent 分析 |
+| Evidence synthesis | 多个 model/tool artifacts、失败信息 | 对假设的支持/反驳、不确定性和下一步建议 | 每个 claim 回链到 artifact |
+| Ranking | 累积 tool/model evidence、当前 proposal strategy | 全候选 hit scores/ranking | STATE evidence 必须参与；不读取 validation/test labels |
+| Validation | ranking、隔离 labels、官方 evaluator | 聚合 discovery metrics | 不返回逐候选答案 |
+| Final test | 锁定的最终 proposal/ranking strategy | 一次最终结果 | test 不回流 evolution memory |
 
-主输入下载与准备命令：
+### 4.4 工具接口与最小工具面
 
-```bash
-python -m pip install -U huggingface_hub
-mkdir -p examples/bio/data/raw
-hf download arcinstitute/Replogle-Nadig-Preprint \
-  --repo-type dataset \
-  --revision 833d2be9f604dd656ebaddf875d9ad3fbf5dda0d \
-  --include K562_essential_normalized_singlecell_01.h5ad \
-  --local-dir examples/bio/data/raw
+所有工具通过仓库现有的 `ToolSpec → ToolCatalog → MCP → ToolBridge.dispatch` 合同暴露。Agent 只能调用 task
+package 显式授权的工具；每次调用必须记录参数、输入输出 artifact refs、backend/model revision、耗时和
+失败状态。工具结果不得只返回自然语言结论，必须提供可复查的结构化字段和 artifact。
 
-python scripts/prepare_bio_data.py \
-  --input examples/bio/data/raw/K562_essential_normalized_singlecell_01.h5ad \
-  --output examples/bio/data/replogle_k562_mini.h5ad \
-  --task examples/bio/fixtures/demo_task.json \
-  --expected-sha256 dfd2898643aff82f939ae22876e81f25629b9b7240e2f07564046dfa6c0953b2 \
-  --state-model examples/bio/models/state_replogle/fewshot/k562
-```
+| 工具类别 | 逻辑接口 | 在 proposal 优化中的作用 | 当前边界 |
+| --- | --- | --- | --- |
+| STATE model | `state_predict` | 预测 proposal 的 post-perturbation cellular response | 已实现注入式 adapter 和 external MCP 暴露；生产 checkpoint/data 尚未接入 |
+| Response analysis | `response_analyze` | 将 STATE response 转成 effect evidence | 已实现；不读取 hidden labels |
+| Ranking | `effect_to_hit_rank` | 将 effect evidence 转成完整候选 ranking | 已实现默认 conversion；Agent proposal ranking 也保留 STATE lineage |
+| Validation | `benchmark_validate` | 返回 aggregate metrics 驱动 proposal/policy 改进 | 已实现；生产路径只能接 Podman validator |
+| Artifact access | `artifact_get` | 读取工具产生的结构化 evidence | 已实现；只能读取当前 run 授权 artifacts |
+| Retrieval / specialist model | task-declared future ToolSpec | 获取文献、sequence、structure 或其他辅助证据 | 统一接口已留 seam，但尚未实现或授权具体 backend |
 
-`prepare_bio_data.py` 必须先校验 SHA-256，再检查 HVG 顺序、control label、`pert_col`、cell type 和 checkpoint perturbation map。然后根据 `demo_task.json` 中冻结的 perturbation、cell limit 和 split 生成 mini subset，把源 URL、revision、源文件 SHA-256、输出 SHA-256、shape、字段映射和 train/held-out 边界写入 `data/manifest.json`。**若 compatibility check 不通过，workflow 必须停止，不能静默补列或重排成“看起来能跑”。**
+以上五个下划线名称是当前实际 `ToolSpec` ID；`benchmark_test` 故意不存在。最终 test 只能由
+coordinator 通过 test-once ledger 调用，结果不回流 Agent。其他专业模型只有在
+task package 明确声明模型、用途、输入输出和 revision 时才能出现。例如 sequence model 可以为 gene
+proposal 提供序列层证据，但不能把 CRISPRi gene label 改写成新 variant 任务；chemistry model 可以分析
+已收录 compound，却不能把新 SMILES 当成当前 Tahoe checkpoint 可执行的扰动。
 
-参考 DNA 序列不依赖演示当天联网。8 月 14 日使用 [Ensembl REST `sequence/id`](https://rest.ensembl.org/documentation/info/sequence_id) 从 GRCh38 获取固定 Ensembl gene ID 对应的窗口，写入 `sequences/demo_gene.fa`；manifest 记录 Ensembl ID、assembly、窗口规则、请求时间和 SHA-256。之后 `sequence.get` 只读本地锁定 FASTA。
+## 5. 外部科学任务
 
-### 5.4 生物预测模型下载与调用
+简单地说，两个任务都是：**给定场景和固定候选集，让 Agent 借助工具把最可能成功的候选排在前面。**
 
-#### STATE Virtual Cell：P0 细胞扰动预测
+| 生物术语 | 对应 ML 术语 | 含义 |
+| --- | --- | --- |
+| Cell context / phenotype | Query / context | 当前要解决的具体场景 |
+| Gene 或 compound-dose | Candidate | Agent 可以选择的候选项 |
+| STATE response 和其他工具结果 | Features / evidence | 帮助 Agent 判断候选是否值得优先选择 |
+| Proposal | Selected candidate / ranked batch | Agent 建议优先验证的候选 |
+| Experimental hit | Hidden positive label | 外部实验认定的真实成功候选 |
+| Recall@Budget / Recall@FDR | Ranking metrics | 衡量有限预算下找回多少真实 positives |
 
-- 官方代码与命令：[Arc Institute `state`](https://github.com/ArcInstitute/state)
-- 官方 checkpoint 集合：[STATE collection](https://huggingface.co/collections/arcinstitute/state)
-- 本 demo checkpoint：[`arcinstitute/ST-HVG-Replogle`](https://huggingface.co/arcinstitute/ST-HVG-Replogle)；[K562 `best.ckpt` 固定版本文件](https://huggingface.co/arcinstitute/ST-HVG-Replogle/blob/bb6a9562cbbf1fd152df14cc53b4cc7517c77175/fewshot/k562/checkpoints/best.ckpt)
-- 固定 revision：`bb6a9562cbbf1fd152df14cc53b4cc7517c77175`
-- K562 checkpoint：`fewshot/k562/checkpoints/best.ckpt`，`471,699,103 bytes`，SHA-256 `c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41`
-- 许可证：Arc Institute Non-Commercial License，并受仓库中的 acceptable-use policy 约束；下载和展示前由 ruiqiu 完成用途、署名与分发检查，权重不进入 Git 或 replay bundle。
+STATE 预测和其他工具输出只是帮助排序的 evidence，不是最终答案；最终分数来自隔离的实验 labels。
 
-只下载 K562 推理所需文件，不下载该模型仓库约 44 GB 的 evaluation outputs：
+### 5.1 G1：PerturbHD gene hit discovery
 
-```bash
-python -m pip install -U huggingface_hub
-uv tool install arc-state
+G1 原样采用 [PerturbHD](https://github.com/snap-stanford/perturb-hd) 的任务定义。本次审计基于 upstream
+revision `36620ca45f18fb088dd894cea5336744524dff0a`；实现时必须把 revision 与 artifact hashes 一并冻结：
 
-hf download arcinstitute/ST-HVG-Replogle \
-  --revision bb6a9562cbbf1fd152df14cc53b4cc7517c77175 \
-  --include "fewshot/k562/config.yaml" \
-  --include "fewshot/k562/data_module.torch" \
-  --include "fewshot/k562/batch_onehot_map.pkl" \
-  --include "fewshot/k562/cell_type_onehot_map.pkl" \
-  --include "fewshot/k562/pert_onehot_map.pt" \
-  --include "fewshot/k562/var_dims.pkl" \
-  --include "fewshot/k562/checkpoints/best.ckpt" \
-  --local-dir examples/bio/models/state_replogle
-```
+- 数据：K562、RPE1、HepG2、Jurkat 四个 essential-gene CRISPRi Perturb-seq screens。
+- 预处理：每细胞 normalize-to-10,000、`log1p`、5,000 HVGs；具体实现以冻结 upstream 为准。
+- Hit：使指定 MSigDB Hallmark gene-set activity 强烈上调的 top 2% perturbations。
+- Split：每个数据集三个公开随机 split；25% perturbations held out，约 500 个 test perturbations，
+  每个 phenotype 约 10 hits。
+- Prediction：每个 held-out gene 的 hit score；分数越高表示越可能是 hit。
+- Experiment prioritization：固定实验预算下的 Recall@Budget；论文主报告 budget 为 5%。
+- Experiment simulation：目标 empirical FDR 下的 maximum recall；论文主报告 FDR 为 20%。
 
-> [!warning] 安装必须锁版本（2026-08-14 实测）
-> 裸装 `uv tool install arc-state` 在本机**必然失败两次**，且两次都发生在模型加载阶段、报错都不指向真因：
-> - 默认 `torch==2.13.0` 对驱动太新 → `The NVIDIA driver on your system is too old (found version 12020)`。本机驱动 `535.183.01` / CUDA 12.2，须钉 `torch==2.7.1`（cu126，靠 CUDA 次版本兼容运行）。arc-state 要求 `torch>=2.7.0`，2.7.1 是可用下界。
-> - 默认 `transformers==5.15.0` 的 `validate_architecture` 会判死本 checkpoint → `The hidden size (328) is not a multiple of the number of attention heads (12)`。**checkpoint 没有问题**：它的 `config.yaml` 显式写了 `head_dim: 64`，Llama 允许 head_dim 与 `hidden_size / num_heads` 解耦，是新校验器不看这个字段。arc-state 只要求 `transformers>=4.52.3`，钉 `4.57.6` 即可。
->
-> 可用组合：`uv tool install arc-state --with "torch==2.7.1" --with "transformers==4.57.6" --index-strategy unsafe-best-match`。另需 `WANDB_MODE=disabled`，因为 arc-state 带入的 wandb 会在无外网的机器上尝试联网。
+PerturbHD 允许任何能产生合法 ranking 的方法。Apollo-Bio 要求 Agent 经统一接口调用多种科学工具，其中
+STATE predicted gene-level effects 是每个 proposal 必须包含的核心证据；检索、response analysis 和可选
+specialist model 用于解释、交叉验证和改进下一批 proposal。不得改变 Hallmark phenotype、top-2% hit
+criterion、split 或 evaluator。
 
-`state.predict` 在 wrapper 完成输入检查后调用官方 CLI：
+#### G1 的 ML task mapping
 
-```bash
-state tx infer \
-  --model-dir examples/bio/models/state_replogle/fewshot/k562 \
-  --checkpoint examples/bio/models/state_replogle/fewshot/k562/checkpoints/best.ckpt \
-  --adata examples/bio/data/replogle_k562_mini.h5ad \
-  --pert-col <frozen-perturbation-column> \
-  --embed-key X_hvg \
-  --output runs/bio/<run_id>/<case_id>/state_prediction.h5ad
-```
+G1 是一个 **gene ranking** 任务：给定细胞场景和目标 phenotype，从固定 gene pool 中优先找出真正的 hits。
 
-这里的 `<frozen-perturbation-column>` 由数据检查后写入 `manifest.json` 和 `demo.yaml`，不能在计划阶段猜测。wrapper 保存 stdout/stderr、退出码、实际 argv、checkpoint hash、输入输出 artifact refs 和 wall time。
-
-#### Evo 2：P0 序列模型调用
-
-- 官方代码：[Arc Institute `evo2`](https://github.com/ArcInstitute/evo2)
-- P0 checkpoint：[`arcinstitute/evo2_1b_base`](https://huggingface.co/arcinstitute/evo2_1b_base)；[`evo2_1b_base.pt` 固定版本文件](https://huggingface.co/arcinstitute/evo2_1b_base/blob/2279e1df422c991037470302360edd40d0d2ea1e/evo2_1b_base.pt)
-- 固定 revision：`2279e1df422c991037470302360edd40d0d2ea1e`
-- 权重：`evo2_1b_base.pt`，`2,698,327,083 bytes`，SHA-256 `8ffba7d0e6445a8f2c92d9ff1c4e772c7f73ca9179f5e0c699b8b0ca1b966f64`
-- 可选 7B：[`arcinstitute/evo2_7b`](https://huggingface.co/arcinstitute/evo2_7b)，revision `bda0089f92582d5baabf0f22d9fc85f3588f6b58`，约 `13.77 GB`；不作为 P0 阻塞项。
-- 许可证：Apache 2.0。官方本地推理要求 Linux/WSL2、NVIDIA GPU 与 CUDA 12.1+；macOS 开发机只做 UI/replay，不作为 live Evo 2 推理机。
-
-P0 选择 1B base，降低下载和显存风险：
-
-```bash
-python -m pip install evo2
-hf download arcinstitute/evo2_1b_base \
-  --revision 2279e1df422c991037470302360edd40d0d2ea1e \
-  --cache-dir examples/bio/models/huggingface
-```
-
-`run_evo2.py` 用官方 `Evo2("evo2_1b_base")` 接口读取锁定 FASTA，主链调用 `evo2.embed` 并保存 embedding、layer、shape、sequence hash 和 checkpoint revision。`evo2.variant_score` 只读取 `variant_example.json` 的显式 ref/alt pair；CRISPRi perturbation 不会被伪装成 DNA variant。
-
-#### cell-eval：固定外部评测器
-
-- 官方仓库：[Arc Institute `cell-eval`](https://github.com/ArcInstitute/cell-eval)
-- 安装：`uv tool install -U git+https://github.com/arcinstitute/cell-eval`
-- 调用：`cell-eval run -ap <state_prediction.h5ad> -ar <heldout_real.h5ad> --profile full`
-
-`evaluate_cells.py` 负责把 ArtifactStore 中的 prediction 与 held-out real data materialize 到隔离临时目录，调用官方 CLI，再把 metrics/DEG 结果 ingest 回 ArtifactStore。Apollo planner 无权修改 evaluator profile 或 expected metrics。
-
-> [!success] STATE 真推理已完成（2026-08-14）
-> 在 A800-80GB 上完成，1500 细胞 × 2000 HVG，单次 `state tx infer` 约 9 秒（首次约 20 秒含冷启动）。自跑推理复现了 Arc 随 checkpoint 发布的预测（pearson 差 0.002–0.02），可作为「调用方式正确」的交叉证据。Evo 2 仍未完成。
-
-> [!warning] 模型运行 Gate
-> 8 月 15 日前必须在最终 GPU 环境分别完成一次 STATE 与 Evo 2 真推理，并将产物写入 ArtifactStore；仅仅完成权重下载或 import 不算通过。8 月 17 日前完成断网缓存测试。现场若 GPU 故障，只能切换到明确标记的真实 replay，不得回退成随机数或手写预测。
-
-> [!tip] 生物模型资源安排
-> STATE、Evo 2 与主数据的净下载量约 `13.8 GB`；加上环境、mini data 和运行产物，bio runner 建议预留不少于 `30 GB` 工作磁盘。Apollo agent 不占用 GPU，整块卡留给 STATE 与 Evo 2。
-
-### 5.5 Apollo agent
-
-> [!important] 2026-08-14 决定：不自托管通用大模型
-> 本节原先冻结 `Qwen/Qwen3.6-27B` 为 planner、`google/gemma-4-31B-it` 为 reviewer。**该方案已作废。** planning、tool-calling、一次修复与只读 review 全部由 **Claude sonnet subagent** 承担，两个模型都不进本项目。
-
-作废的理由是资源与迭代速度，不是能力：两套 BF16 权重合计约 `118.1 GB`，需要两个 vLLM endpoint 和不少于 `180 GB` 工作磁盘；本节原先自己就警告过「不要承诺一张 80 GB GPU 同时常驻两个模型」，还要求实测串行换载能否满足 8 分钟硬 Gate。而本周迭代最快的恰恰是 prompt 与 tool schema，每改一次都要等服务重载。换成 subagent 后，GPU 只留给 STATE 与 Evo 2，现场也不再有「endpoint 不可用」这个失败模式。
+| G1 组件 | ML 对应 |
+| --- | --- |
+| 输入场景 | `dataset + cell context + Hallmark phenotype`，即 query/context |
+| 候选 | Held-out genes，即 candidate pool |
+| 模型与工具 | STATE、检索和表达分析，即 feature/evidence providers |
+| Agent 输出 | 下一批 genes 或完整 gene ranking |
+| 隐藏答案 | 实验定义的 top-2% hit genes，即 positive labels |
+| 指标 | `Recall@Budget(5%)` 和 `Recall@FDR(20%)` |
 
 ```mermaid
 flowchart LR
-    TASK["Bio task + tool schemas"] --> AGENT["Apollo agent<br/>Claude sonnet subagent"]
-    AGENT --> BIO["STATE / Evo 2 / Scanpy"]
-    BIO --> EVAL["cell-eval + artifacts"]
-    EVAL --> REVIEW["Apollo agent<br/>read-only review"]
-    REVIEW -->|pass| REPORT["Final report"]
-    REVIEW -->|one repair request| AGENT
-    EVAL --> CHECK["Code verifier<br/>hard constraints"]
-    CHECK --> REPORT
+  subgraph G1["G1 — PerturbHD gene hit discovery"]
+    direction LR
+    U["Frozen compatible gene task<br/>dataset、候选基因、split"] --> A["Agent proposal<br/>候选 gene + biological rationale"]
+    A --> N["Gene resolver<br/>symbol/ID 归一化"]
+    N --> TI["Unified tool interface"]
+    TI --> R0["gene/pathway/literature retrieval"]
+    TI --> S["state_predict<br/>ST-HVG/SE-Replogle"]
+    TI --> OM["optional specialist model<br/>sequence-level supporting evidence"]
+    C["Matched basal/control cells"] --> S
+    S --> DA["response_analyze<br/>DE、Hallmark effects、uncertainty"]
+    R0 --> E["Typed evidence artifacts"]
+    OM --> E
+    DA --> E
+    E -->|"分析后提出下一批 gene"| A
+    E --> H["Frozen effect-to-hit conversion<br/>Hallmark activity score"]
+    H --> R["Gene hit ranking"]
+    R --> V["PerturbHD evaluator"]
+    V --> O["Recall@Budget 5%<br/>Recall@FDR 20%"]
+  end
 ```
 
-两个职责仍然分离，只是不再由两个不同的模型承担：
+Agent 根据工具 evidence 反复优化 gene proposal；已选任务的候选集、hit 定义、split 和 evaluator 保持冻结。
+Replogle checkpoint 兼容性在 task package 构建阶段确认，不进入运行时 loop。
 
-| 角色 | 可以做 | 不可以做 |
-| --- | --- | --- |
-| `planner` | 生成 plan、调用白名单 tools、根据 schema/verifier 反馈修复一次、草拟报告 | 修改 evaluator、模型输出或 held-out real data |
-| `read_only_reviewer` | 只读检查调用顺序、输入输出类型、证据覆盖和 claim 边界，输出结构化 review | 直接调用生物工具、改 metrics、取代代码 verifier |
+#### G1 的外部评估与 workflow alignment
 
-**reviewer 的只读性靠不给它工具来保证**，是结构性的，不依赖 prompt 约束——比原方案「换一个模型来 review」更硬。planner 与 reviewer 的调用在 trajectory 中分别记录 role，repair 关系照旧可追溯。
+PerturbHD 的公开
+[hit-discovery evaluator](https://github.com/snap-stanford/perturb-hd/blob/main/packages/perturb-hd/src/perturb_hd/hit_discovery.py)
+接收两张表：预测表为 `(pert, pheno, hit_score)`，标签表为 `(pert, pheno, hit)`，其中
+`hit_score` 越大越可能是 hit。真实 AUCell pathway effect 在每个 phenotype 内排名最高的 2% perturbations
+被标为 hits；四个数据集使用 upstream 生成的三个 perturbation splits。
 
-三个角色在代码里是签名同构的可注入函数，`loop.py` / workflow 不认识后端是谁：
+- `Recall@Budget(b)`：按 `hit_score` 降序取前 `ceil(b × n)` 个候选，计算找回的真实 hits 比例；同分候选按
+  所有 tie order 的期望处理。
+- `Recall@FDR(q)`：检查 ranking 的所有 cutoffs，用隐藏 labels 计算 empirical FDR，并报告满足
+  `FDR ≤ q` 的 cutoff 中最大 recall；同分通过固定 seed 的 Monte Carlo permutation 平均。
 
-```python
-propose(context: str) -> dict    # planner
-review(context: str) -> dict     # read_only_reviewer
-predict(task, pert, out_dir)     # Virtual Cell
-```
+`Recall@FDR` 是使用测试 labels 事后选择最佳 cutoff 的 retrospective/best-case 指标，不代表方法能够在真实
+部署时前瞻性控制 FDR。若要声称 prospective FDR control，必须输出预先校准的 q-values，并使用 upstream
+单独提供的 prospective evaluator。
 
-`models.yaml` 里的 `planner` / `reviewer` 两段、两个 revision、`base_url`、`api_key` 与 vllm 启动命令全部作废；`examples/bio/models/` 下不再有 `qwen3.6-27b/` 与 `gemma-4-31b-it/`。
+当前 Agent workflow 与 G1 在接口层面可以对齐：PerturbHD 不限制 ranking 如何产生，所以 Agent 可以调用
+STATE 和其他工具；外部 evaluator 最终只读取完整 ranking。但有效对齐还必须满足：
 
-> [!warning] 演示口径随之改变
-> 本 demo 展示的是**两个专业生物模型 + 一个通用 agent**，不是「四个模型」。现场要讲的是 Apollo 能否正确编排 STATE 与 Evo 2、并在受控工具与独立评测下走完闭环，而不是我们自托管了哪些通用模型。§2.1 的口播、§7.2 的 `Agent Calls` 面板、§8 的分工与 §11 的验收项均已按此调整。
+1. Agent 只从 upstream train/public data 和工具 artifacts 学习；不得收到 test hit labels 或逐候选反馈。
+2. 多轮 evolution 只能使用从 training data 划出的 validation，或 upstream 明确提供的 validation；test
+   evaluator 在 strategy 锁定后只运行一次。
+3. 最终提交 upstream 要求的完整 `(pert, pheno)` evaluation index。官方 evaluator 内部会 inner join，
+   upstream analysis 也会对不同方法取公共交集；若不预先冻结 index，缺失难预测候选可能虚高分数。
+4. 使用官方 evaluator、hit construction、tie handling、四 datasets、三 splits 和聚合方式，不自行重写。
+5. 冻结 STATE checkpoint 的 training-data/split provenance；如果模型训练见过该 test split 的 response 或
+   labels，该组合不能用于声称 held-out discovery performance，必须在 pipeline 搭建前换 checkpoint、
+   task/dataset 或取消。
 
-> [!warning] 现场 Gate
-> 不把模型下载或首次部署放到演示当天。8 月 15 日前完成 Apollo agent 的七工具 structured-call smoke test 与 review-schema smoke test；8 月 17 日前完成三次 E2E 与一次断网/断 API 演练。agent 不可用时，UI 明确标记 degraded mode；确认不可用时才切真实 replay。
+因此当前结论是：**设计接口与 G1 兼容，但只有完成 [`plan.md`](plan.md) 的 M0–M5，才能形成
+benchmark-valid result。** 设计兼容本身不等于完成数据冻结、checkpoint leakage audit、真实工具运行或
+hidden-test 评测。
 
-## 6. 8 月 19 日交付范围
+### 5.2 D1：drug hit discovery
 
-### 6.1 P0：现场必须稳定运行
+#### 一句话任务定义
 
-- [ ] 在 `alphaapollo.workflows.bio` 中完成 runbook 四操作到 v3 原生 seam 的映射，不新建第二套 runtime。
-- [ ] 实现七个工具及 `ToolSpec`、输入/输出 schema、timeout 和资源限制；其中六个进入现场主链，`evo2.variant_score` 为 smoke path。
-- [ ] 实现八个领域对象和关键 constraints。
-- [ ] 下载并校验 STATE K562 checkpoint、Evo 2 1B checkpoint 和配套 Replogle K562 数据。
-- [ ] 固定 Apollo agent 两个角色的 role 名、输出 schema 与只读约束的实施方式（不给 reviewer 工具）。
-- [ ] 准备 Replogle K562 mini subset、GRCh38 FASTA、固定 demo task 和 expected metrics。
-- [ ] 跑通 `plan → inspect → preprocess → sequence.get → evo2.embed → state.predict → cell_eval.evaluate → review → repair/report`。
-- [ ] 注入一个参数错误，Apollo-Bio 能根据 schema/verifier 反馈修复并重试一次。
-- [ ] 每个 claim 都有原生 `ArtifactRef` 和 provenance。
-- [ ] 每个 run 保存完整运行合同；不训练或生成新 checkpoint，但必须记录调用的预训练 checkpoint。
-- [ ] 提供明确标记的 `live` 与 `replay` 两种模式。
-- [ ] 提供单命令启动：`python scripts/run_bio_ui.py --mode live`。
-
-> [!warning] Replay 边界
-> Replay 只能用于 LLM API、网络或现场环境故障时回放真实历史 run，必须在 UI 中显式标记为 `REPLAY`，不得伪装成 live run。Replay 不是预制 UI 动画。
-
-### 6.2 P1：会后完成
-
-- [ ] 增加 3–5 个不同 perturbation cases。
-- [ ] 评估 Evo 2 7B、STATE 其他 checkpoint 和显式 variant cases。
-- [ ] 增加 tool-selection 与 workflow-repair benchmark。
-- [ ] 比较 Apollo-Bio、固定 workflow、无 domain constraints 三种设置。
-- [ ] 输出 completion、correctness、evidence coverage、tool-call budget 曲线。
-- [ ] 评估 Gene Discovery、Drug Discovery 和更多外部 bio tools 的进入条件。
-
-### 6.3 本周明确不做
-
-- 任何机器学习模型的训练、微调、参数搜索或性能比较。
-- Tahoe-100M 全量下载。
-- 用 Evo 2 分数替代 STATE 表达预测，或把两者拼成未经验证的联合生物学结论。
-- Gene Discovery、Drug Discovery 全链路。
-- 在线文献检索和需要 API key 的通路服务。
-- 通用 LIMS、多用户权限与认证。
-- AlphaApollo UI 或 `Common` 的大规模重构。
-- 直接 fork RhineDataLab 或 Biomni。
-
-## 7. 可视化界面
-
-DDL 前使用 Gradio `Blocks`，不做 Next.js。界面采用双栏结构。
-
-### 7.1 左侧：任务与控制
-
-- 固定 demo task 与领域对象摘要。
-- Apollo-Bio 的计划、工具选择理由和纠错说明。
-- `Run / Stop / Finalize` 控件。
-- `LIVE / REPLAY` 强标记。
-
-### 7.2 右侧：执行与证据
-
-- `Workflow`：Plan、Inspect、Preprocess、Sequence、Evo 2、STATE、Evaluate、Report 节点状态。
-- `Domain Objects`：Dataset、Perturbation、ReferenceSequence、ModelCall、Prediction、Evaluation、Claim 的当前值与验证状态。
-- `Agent Calls`：Apollo agent 两个角色的 role、耗时、结构化输出和 repair relation。
-- `Bio Model Calls`：Evo 2 与 STATE 的工具 ID、checkpoint、输入摘要、GPU、耗时和 success/failure/repaired。
-- `Evidence`：FASTA、Evo 2 embedding summary、STATE predicted/real 对照、cell-eval metrics、claim-to-artifact links。
-- `Verification`：通过项、失败项、修复建议和最终状态。
-- `Provenance`：code SHA、data checksum、sequence checksum、checkpoint revision/hash、package/CUDA versions。
-
-### 7.3 UI 直接读取 `traj.jsonl`
-
-`alphaapollo.schema.TrajectoryEvent` 和 `traj.jsonl` 是唯一持久化事实源，不再定义平行 `RunEvent`。界面只消费 `ui/run_view.py` 从真实 trajectory 和 artifact refs 生成的只读展示数据，不得自行模拟进度。
-
-8 月 14 日冻结以下 UI 展示字段；这些字段不是新的 wire schema：
+给定一个外部 benchmark 定义的查询场景 `q`（例如 protein target、assay 或 cell context）和固定药物候选集
+`C(q)`，系统必须为**每个候选**输出一个有限实数 `hit_score`。外部 evaluator 使用不可见的实验 hit labels
+对完整 ranking 评分，衡量有限实验预算下能否更早找到更多 hits。
 
 ```text
-run_id, node_id, phase, status, tool_id,
-model_id, model_revision, model_role, args_summary,
-domain_refs, artifact_refs, checks,
-error, repair_action, started_at, duration_ms
+Input:  query q + fixed candidates C(q) + public train/validation evidence
+Output: {(candidate_id, hit_score)} for every candidate in C(q)
+Hidden: binary experimental hit label for each (q, candidate_id)
+Score:  upstream early-retrieval metric, evaluated on the frozen test split
 ```
 
-状态枚举统一为：
+这等价于 CV 中的 **query-conditioned retrieval/ranking**，不是让 LLM 生成药物，也不是预测一张图的类别：
 
-```text
-pending | running | succeeded | failed | repairing | verified | blocked
-```
-
-## 8. 人员分工
-
-| Owner | 责任边界 | 8 月 16 日 Done condition |
+| D1 概念 | CV / ML 类比 | 工程含义 |
 | --- | --- | --- |
-| ruiqiu | Workflow 与模型接线：任务对象、四操作映射、STATE/Evo 2 wrapper、Apollo agent 两个角色、错误修复、artifact/trajectory | 无 UI 可从 CLI 走完闭环；两个生物 model revision/hash 可追溯；review 可触发一次修复 |
-| yiming | Bio 输入与评测：下载配套数据、mini subset、GRCh38 FASTA、STATE compatibility、held-out real、cell-eval 和 expected metrics | 原始/mini/FASTA checksum 与 manifest 完整；STATE 输入检查通过；cell-eval 指标可复现 |
-| xieyi | 可视化与 demo packaging：Gradio 双栏界面、model-call/run view、产物预览、live/replay、启动脚本 | UI 消费真实 `traj.jsonl` 展示 agent 两个角色与 STATE/Evo 2 调用及评测；故障时可切到明确标记的真实 replay |
+| target、assay 或 cell context | query | 当前要找哪一类 hit |
+| 固定 compound library | gallery | 本次允许排序的全部候选 |
+| compound / compound-dose | gallery item | 一条候选记录；必须有稳定 ID |
+| 实验 hit | hidden positive | evaluator 持有的二元真值 |
+| Agent 输出的 `hit_score` | retrieval score / logit | 分数越高，越应该先做实验 |
+| EF、Recall@Budget、PR-AUC 等 | retrieval metric | 是否把 positives 排到了前面 |
+| STATE、检索、化学模型 | feature extractors | 只提供 evidence，不提供真值 |
 
-### 8.1 协作边界
+#### Benchmark 选择分两关
 
-- ruiqiu 不写 UI。
-- xieyi 不改模型输出、评测方法、expected metrics 或 checks verdict。
-- yiming 不参与 AlphaApollo core 重构。
-- 三人只共享冻结后的 task schema、tool schema 和 UI 展示字段；v3 `TrajectoryEvent` 合同不由 demo 修改。
-- 任一模块未按 Gate 交付，owner 必须同时提交可复现的失败记录和最小替代路径。
-
-> [!warning] 旧任务冲突
-> 当前 Team Board 对 yiming 有“只完成 ICLR”的旧 scope-lock，ruiqiu 也有 8 月 16 日文献表任务。本方案默认 Apollo-Bio DDL 已覆盖这两条旧约束；若没有被正式覆盖，必须在 8 月 14 日前重新缩小 owner scope，而不是在集成日临时补人。
-
-## 9. 倒排时间表
-
-| 日期 | Gate | Done condition |
-| --- | --- | --- |
-| 8/13 周四 | Contract Freeze | 冻结命名、demo task、八个领域对象、七个工具、模型版本、UI 展示字段、增量文件树、owner 和 AlphaApollo 基准 SHA |
-| 8/14 周五 | Inputs Ready | 下载 STATE / Evo 2 / K562 输入并锁定 GRCh38 FASTA；UI 用 agent + 两个生物模型的 schema 起 skeleton |
-| 8/15 周六 | Real Model Calls | 产生 Evo 2 embedding、STATE predicted AnnData 和 cell-eval metrics；agent 的七工具调用与 review schema 分别通过 smoke test |
-| 8/16 周日 18:00 | E2E Alpha | 跑通 `plan → bio models → cell-eval → review → repair/report`；成功与 repair 路径可复现 |
-| 8/17 周一 | Reproducibility Gate | 连跑三次；核对数据、序列、checkpoint、metrics 和 claim links；验证权重缓存与断网启动 |
-| 8/18 周二 | Release Freeze | 完成集成 Gate；代码冻结、完整彩排两次、生成 replay bundle 和 demo script |
-| 8/19 周三 | Go / No-Go | 上午只修 blocker；15:30–16:15 与 yiming 最终验收；18:00 前形成 release candidate |
-
-每日工作窗口遵守 `09:00–22:00`；22:00 后未完成项进入次日 `project_next_action`，不依靠夜间加时补齐。
-
-## 10. Run Artifact 合同
-
-每个 case 使用 v3 `RunDirLayout`，不另造 run directory。固定结构为：
-
-```text
-runs/bio/<run_id>/<case_id>/
-├── traj.jsonl
-├── summary.json
-├── REPLAY.md
-├── generation/
-└── artifacts/
-    └── <content-addressed blobs>
+```mermaid
+flowchart LR
+  subgraph D1["D1 — external drug hit-ranking task"]
+    Q["Public benchmark candidate"] --> A{"Gate A<br/>任务公开且可复现?"}
+    A -->|"否"| R["Reject with reason"]
+    A -->|"是"| P["Reproduce official baseline/evaluator"]
+    P --> B{"Gate B<br/>STATE compatibility audit?"}
+    B -->|"否"| S["Keep as comparison benchmark<br/>do not call it STATE-based D1"]
+    B -->|"是"| F["Freeze official task unit<br/>build D1 TaskPackage"]
+    F --> W["Agent calls STATE/tools<br/>and evolves full ranking"]
+    W --> V["Official hidden-test evaluator"]
+  end
 ```
 
-`summary.json` 保存 request、领域对象、resolved config、model calls、checks、claims 和 report 的 `ArtifactRef`；FASTA、Evo 2 embedding、STATE predicted AnnData、held-out real AnnData 和 cell-eval metrics 都进入现有 `ArtifactStore`，不在 run root 平行存放一套散文件。官方 CLI 的临时输出在 ingest 后删除或移出 run contract。
+Gate A 是 benchmark 自身是否成立，由 benchmark 调研者完成；Gate B 是它能否成为 **STATE-based D1**，由
+Apollo-Bio 团队在拿到数据后完成。不得为了通过 Gate B 删除难映射候选、改变官方 split 或自行定义新 task。
+若 upstream 本身提供多个正式 task/subset，可以选择其中一个完整 task unit，但必须保留其原始候选全集。
 
-`claims` artifact 中每条结论固定为：
+#### Gate A：Ruiqiu 的 benchmark 验收单
+
+以下条件全部满足才进入复现。它们只涉及数据集与评测，不要求生物背景或 LLM 知识。
+
+1. **外部定义**：有公开 paper、repository 和稳定 data release；task、hit、split、metric 由 upstream 定义。
+2. **固定输入**：每个 query 有可枚举的完整候选集；候选有 SMILES 以及 ChEMBL、PubChem、InChIKey 等稳定 ID。
+3. **固定答案**：有 upstream 发布的 binary hit labels，或 upstream 明确发布的 hit-construction code；不能由
+   Apollo-Bio 自己给连续活性值加阈值。
+4. **固定 split**：有官方 train/validation/test files，或精确的 split code、revision 和 seeds。
+5. **Ranking 输出**：提交格式允许对每个 `(query, candidate)` 输出一个 score，并能检查缺失、重复和额外 rows。
+6. **Early-retrieval 指标**：primary metric 直接奖励 top-ranked hits，例如 EF@1%、EF@5%、Recall@Budget、
+   Average Precision/PR-AUC 或 NDCG；只有 MSE、R²、Pearson 的 regression task 不通过。
+7. **可运行 evaluator**：metric、tie handling、query/seed 聚合都有代码或无歧义定义，能在本地从 prediction
+   file 复现；只有私有 leaderboard API 不通过。
+8. **可比较结果**：至少有一个公开 baseline、对应 checkpoint/config 和可核对的官方分数。
+9. **可隔离 test**：test labels 能只交给 evaluator，Agent 不需要逐候选真值或在线反馈。
+10. **可合法使用**：data/code license 允许下载、研究评测和结果发布；记录数据体积与主要依赖。
+
+一票否决项：仅做连续活性回归；没有固定 split/evaluator；需要我们自己造 hit threshold；不同方法使用不同候选
+交集；只评生成的新 SMILES；测试只能通过会泄露逐候选反馈的接口。
+
+#### Gate B：Apollo-Bio 的 STATE 兼容性验收
+
+Ruiqiu 不需要完成这一关，只需在交付物中保留原始 compound、dose 和 context/target 字段。Apollo-Bio 团队负责：
+
+1. 将官方 evaluation index 的 compound/dose/context 映射到公开 ST-Tahoe perturbation mapping，并输出完整
+   coverage 与歧义报告。
+2. 选择 upstream 已正式定义、且完整候选全集能够按同一合同运行的 task unit；不从不同方法的交集造新任务。
+3. 审计 STATE training data 与 benchmark split 的 response/label leakage。
+4. 确认 STATE evidence 对该 query 有明确语义；无法成立时保留该 benchmark 作 external comparison，但不宣称
+   它是 STATE-based D1。
+
+#### Ruiqiu 的最小交付格式
+
+每个候选 benchmark 只需交一页表和一个最小运行记录：
+
+| 字段 | 必须填写的内容 |
+| --- | --- |
+| Identity | benchmark 名称；paper/repo/data URL；commit/DOI；license |
+| Task | 用一句话填写 `给定 ___，对 ___ 排序，隐藏 hit 是 ___` |
+| Data | query 字段；candidate 字段与数量；SMILES/稳定 ID；label 字段 |
+| Split | 官方 split 文件，或生成代码、revision、seed |
+| Submission | prediction columns；完整 index 的来源；score 方向 |
+| Evaluation | primary/secondary metrics；top-k；tie 与聚合规则；evaluator 命令 |
+| Baseline | 至少一个方法、配置/checkpoint、官方分数和本地复现分数 |
+| Runtime | 下载大小、依赖、CPU/GPU、单次 evaluator 时间 |
+| Verdict | 对 Gate A 的 10 项逐项写 `pass/fail + 一行证据`；列出未解决问题 |
+
+验收最小证据是：在官方示例或 baseline prediction 上跑 evaluator，得到与官方一致的 metric；再故意提交一个
+缺 row 或重复 row 的文件，确认我们的 preflight 能拒绝。Ruiqiu 不需要设计 Agent prompt、STATE adapter 或
+self-evolution loop。
+
+#### 当前检索起点
+
+- [CARA](https://tiantz17.github.io/CARA/) 是优先审计对象：其 Virtual Screening task 是 assay-level compound
+  ranking，公开 VS-All/VS-Kinase/VS-GPCR splits，并报告 EF@1%、EF@5%、SR@1%、SR@5%；需要按 Gate A
+  复现后再做 STATE compatibility audit。
+- [Lo-Hi](https://github.com/SteshinSS/lohi_neurips2023) 是可复现的低相似度 hit-identification 对照，使用
+  binary labels、固定 splits 和 PR-AUC；但我们对公开 ST-Tahoe catalog 的初步 ID/SMILES overlap audit 很低，
+  因而不作为 STATE-based D1 的首选。
+- [Rhaister](https://huggingface.co/tahoebio/Rhaister) 当前公开主任务是 growth-rate regression，指标为
+  MSE、MAE、R²、Pearson；它可作 response-prediction 参考，但按 Gate A 第 6 项不属于 D1 hit discovery。
+
+## 6. STATE 的必要角色
+
+STATE 是 G1 以及未来任何被激活 D1 都必须调用的核心领域模型，但它不是 pipeline orchestrator，也不是
+Agent 唯一可用的模型。Agent 通过统一工具接口调用 STATE、检索/分析工具和 task-declared specialist
+models，并负责综合各类 artifact、处理证据冲突、选择下一步工具和优化 proposal。
+
+### 6.1 当前公开 checkpoint 的扰动边界
+
+截至 2026-08-15，当前实现只依赖 Arc Institute 已公开的
+[STATE model collection](https://huggingface.co/collections/arcinstitute/state) 中的 ST checkpoints。该
+collection 提供 HVG 和 SE 两种 basal-cell representation；它们不代表新的扰动类型。公开支持的扰动
+只有以下三类：
+
+| 公开模型族 | 已支持扰动 | Agent 允许提出的结构化候选 | 当前 Apollo-Bio 用途 |
+| --- | --- | --- | --- |
+| `ST-HVG-Replogle` / `ST-SE-Replogle` | Replogle-Nadig 中的单基因 genetic perturbation | 规范化 gene symbol/ID | G1 gene discovery |
+| `ST-HVG-Tahoe` / `ST-SE-Tahoe` | Tahoe-100M 中的 compound-dose condition | 规范化 compound ID/name + 已收录 dose | D1 的候选能力；当前正在筛选外部 benchmark |
+| `ST-HVG-Parse` / `ST-SE-Parse` | Parse 中的 cytokine stimulation | 规范化 cytokine label | 已发布能力，但不属于当前 gene/drug benchmark |
+
+这里的“支持”严格表示：候选能够解析为所选公开 checkpoint 自带的 perturbation mapping，并且 basal
+representation、gene space 和 cell context 通过兼容性检查。公开 ST checkpoint 接收的是结构化
+`pert_col` 标签/编码，不是自然语言，也不是通用 SMILES 编码器。Agent 可以用自然语言形成假设，但执行前
+必须输出结构化 proposal，并由 deterministic resolver 解析：
 
 ```json
-{
-  "claim_id": "claim_001",
-  "statement": "结论文本",
-  "confidence": "high | medium | low",
-  "evidence_refs": [
-    {
-      "id": "<64-hex-digest>",
-      "location": "artifacts/<first-2>/<64-hex-digest>",
-      "hash": "<64-hex-digest>",
-      "type": "application/vnd.apache.parquet"
-    }
-  ],
-  "verification_status": "verified | unsupported | contradicted"
-}
+{"perturbation_type": "gene", "target": "STAT1", "context": "K562"}
+{"perturbation_type": "compound_dose", "compound": "<canonical Tahoe label>", "dose": "<catalogued dose>", "context": "<supported cell line>"}
 ```
 
-## 11. 最终验收 Gate
+resolver 必须对照 checkpoint manifest 做 exact membership check。alias 归一化、单位换算和拒绝原因必须
+可审计；无法唯一解析、超出词表或 context 不兼容的 proposal 不进入 STATE，也不从 benchmark candidate
+universe 中静默删除。Apollo-Bio 当前任务不宣称公开 checkpoint 能对任意新 gene、任意 dose 或任意
+SMILES 做零样本预测。
 
-- [ ] 新机器或干净环境有明确安装与启动命令。
-- [ ] 现场默认路径三次至少成功两次；目标 3–5 分钟，硬 Gate 不超过 8 分钟。
-- [ ] UI 展示的领域对象、工具、参数、checks 和 artifacts 均来自真实 run。
-- [ ] 四个 runbook 操作均映射到 v3 原生 seam；所有 tool calls 和 artifact refs 出现在 `traj.jsonl`。
-- [ ] happy-path、invalid-argument-repair 和 verifier-failure 测试通过。
-- [ ] 数据、GRCh38 FASTA、STATE checkpoint、Evo 2 checkpoint 和 expected metrics 有固定版本与 checksum。
-- [ ] `data/manifest.json` 记录 Hugging Face dataset/revision、原始与 mini SHA-256、shape、字段映射、HVG 顺序及 held-out split。
-- [ ] 真实 `state.predict` 产生 predicted AnnData，真实 `evo2.embed` 产生 embedding，真实 `cell_eval.evaluate` 产生 metrics；三者的 model/tool revision 与输入输出 refs 均在 trajectory 中。
-- [ ] Apollo agent 两个角色的调用已写入 trajectory config snapshot，role 可区分、repair 关系可追溯；不自托管通用大模型，无 endpoint 与密钥需要持久化。
-- [ ] Apollo agent 完成七工具 structured-call smoke test 与只读 review-schema smoke test；E2E 连跑三次。
-- [ ] verifier 只读且不能被 Apollo-Bio 修改。
-- [ ] 相同配置可以确定性复跑，核心结果在容差内一致。
-- [ ] 无证据时 Apollo-Bio 输出 `unsupported`，不会捏造生物学结论。
-- [ ] 运行目录中不存在新训练产生的 checkpoint 或训练日志；预训练 checkpoint 只从外部只读模型缓存加载。
-- [ ] 现场明确说明：当前展示的是 domain-aware workflow and tool orchestration competence。
+### 6.2 STATE 在 pipeline 中的位置
 
-## 12. 核心产品叙事
+STATE 是冻结的 response predictor，不是 benchmark、实验真值或最终 hit judge。G1 图描述 gene ranking，
+D1 图描述 benchmark selection、STATE audit 与 drug ranking 的连接关系。其预测结果必须经过 evidence adapter
+整理成 Agent 可分析的差异表达、通路效应、方向、幅度、不确定性和 context diagnostics；不得只返回一个
+不透明的总分。
 
-> [!quote]
-> Biomni 展示“生物 Agent 可以拥有很多工具”，RhineDataLab 展示“科学工作流应当可见”；Apollo-Bio 要展示的是“Agent 能理解生物领域对象，正确调用预训练生物模型，并在受控工具、独立评测和完整证据链下把任务做完”。
+- G1 在 pipeline 搭建前先筛选 STATE checkpoint 与 PerturbHD task/dataset 组合，审计 context、gene space、
+  evaluation index 和 training split。组合选定后冻结正式提交 index，不得利用缺失 row 缩小评估集合。
+- D1 按 Gate A 选择完整公开的 drug hit-ranking benchmark，再按 Gate B 检查其 ST-Tahoe perturbation vocabulary、drug-dose、
+  gene space、context 和 training split 均通过兼容性审计后，才建立 task package。
+- 每轮必须记录 reasoning-model revision、完整 tool calls、各 backend/model revision、参数、data revision、
+  seed、输出 artifacts 和 proposal lineage。
+- 不支持的候选必须 fail closed；不得删掉 test candidates 或用真实 outcome 替代 STATE prediction。
 
-## 13. 下一步最小动作
+Agent 可以进化工具选择计划、evidence synthesis、proposal policy、retrieval、calibration、hit-score/ranking
+和 acquisition policy；不能修改工具实现、公开 checkpoint weights、perturbation mapping、evaluator、
+hidden labels、split、budget 或 test-access policy。
 
-- [ ] ruiqiu：今天提交八个领域对象 schema、七个 `ToolSpec`、两个 bio wrapper 和 agent 角色配置；done = STATE/Evo 2 checkpoint 明确，agent 两个角色的 schema 与 runner 明确。
-- [ ] yiming：今天开始下载 Arc K562 主输入，冻结 demo perturbation 与 GRCh38 FASTA；done = 源/mini/FASTA SHA-256、shape、perturbation/control 字段、HVG 和 checkpoint map compatibility 明确。
-- [ ] xieyi：今天按文件树提交双栏 UI skeleton；done = Workflow、Domain Objects、LLM Calls、Bio Model Calls、Evidence、Verification、Provenance 七个区域齐全。
-- [ ] 三人：8 月 14 日中午前冻结 naming、Domain Model、tool schema、UI 展示字段和 artifact contract；此后非 blocker 不改字段。
+## 7. Further work：公开 checkpoint 尚未支持的扰动
+
+以下方向不属于当前任务或当前 benchmark，也不得写成现有 STATE 能力：
+
+- 新 SMILES 或分子结构优化；
+- gene pair/多基因、drug combination 或 gene-drug combination；
+- 任意连续剂量、处理时间或给药轨迹；
+- sgRNA 序列、SNP、promoter edit、蛋白变体等 sequence-level perturbation；
+- 基因过表达以及 hypoxia、培养基、温度等未包含在上述公开 checkpoint 的条件。
+- STATE fine-tuning、自定义 perturbation embedding 或任何新训练的 checkpoint。
+
+这些方向需要新的公开实验数据、perturbation encoder、训练或微调以及独立 benchmark。未来只有在发布的
+checkpoint、输入 mapping、外部任务、split、measurement 和 evaluator 均可冻结复现后，才可以转入主任务。
+
+## 8. Measurement
+
+### 8.1 科学发现指标
+
+| Measurement | 定义 | 方向 |
+| --- | --- | --- |
+| Recall@Budget | 测试 ranking 的前 `ceil(b·n)` 个候选后发现的真实 hits 比例 | 越高越好 |
+| Recall@FDR | 在 empirical FDR 不高于目标值的所有 cutoffs 中可达到的最大 hit recall | 越高越好 |
+
+G1 primary endpoint 固定为 PerturbHD 的 Recall@Budget at 5%；Recall@FDR at 20% 为 co-primary。必须同时
+报告完整 budget curve、三 seeds、四 datasets 和 95% confidence intervals。D1 的 discovery
+primary/co-primary 必须从最终选中的公开 drug upstream 继承，不得默认照搬 G1 数值。Rhaister 的 R² 只能
+说明连续 growth-rate regression 的拟合质量，不能作为 D1 discovery measurement。
+
+### 8.2 模型与工具诊断指标
+
+STATE response fidelity 指标只用于诊断为什么 hit discovery 成功或失败，包括 upstream 提供的 MAE、MSE、
+Pearson correlation 及其 top-gene/Systema variants。它们不能替代 Recall@Budget/Recall@FDR，也不能与
+discovery metrics 自行合成 overall score。
+
+其他专业模型和分析工具只报告各自冻结的 diagnostics、coverage、failure rate 和调用成本。辅助模型分数
+不得当作实验标签；tool/model ablation 可以解释哪些证据改善了 proposal，但不能另造综合 benchmark 分数。
+
+### 8.3 进化审计
+
+每轮记录 hypothesis、proposal、tool selection、tool calls、所有 model/tool artifacts、Agent evidence
+synthesis、下一版 proposal、strategy diff、validation metrics、runtime/cost、accept/reject、失败原因和
+parent revision。必须能从下一版 proposal 回溯到具体证据，而不是只保存自然语言摘要。`best-so-far`
+validation curve、accepted/rejected counts、schema-valid tool-call rate 与计算成本用于审计系统是否持续
+改进，但不作为新的生物学 benchmark score。
+
+### 8.4 Benchmark 高分能说明什么
+
+只有在官方 evaluation index、labels、split、evaluator 和 tie handling 全部冻结，checkpoint 无 test-response/
+label 泄漏，Agent 只用 train-derived validation 进化，并在 strategy 锁定后只评一次 test 时，G1 分数才具有
+以下含义：
+
+| 结果 | 可以支持的结论 | 不能推出的结论 |
+| --- | --- | --- |
+| Recall@Budget 更高 | 在相同实验预算下，从四个已测 CRISPRi screens 的指定 Hallmark phenotypes 中找回更多实验定义的 top-2% hits | 发现了尚未被这些实验测量的新基因；证明临床靶点有效或安全 |
+| Recall@FDR 更高 | 在使用 hidden labels 事后选择 cutoff 的 benchmark simulation 中，达到更好的 recall/FDR trade-off | 部署时能够前瞻性控制实验 FDR |
+| 多 datasets/seeds 稳定更高 | 在已测试 context 和 split 范围内结果更稳健 | 泛化到任意 gene、cell type、disease 或 assay |
+| final 优于 initial/no-evolution | 进化后的完整 workflow 比其初始策略更好 | STATE 或 Agent tool use 单独造成提升 |
+| 优于 STATE-only、retrieval-only、no-evolution、random/mean 等预注册 ablations | 对应被移除组件对该 benchmark 排序有增量价值 | 某组件揭示了新的生物因果机制 |
+
+因此，benchmark 高分是**回顾性候选优先级排序能力**的证据，不是新的湿实验发现。若要声称 Agent workflow
+本身有效，必须同时报告 initial/final、上游 baselines、组件 ablations、置信区间、完整 trajectory 和成本；
+若要声称发现新 gene/drug，则需要 benchmark 外的前瞻性实验验证。D1 只有通过 Gate A/Gate B 并完成一次冻结
+test 运行后才有可报告的 hit-discovery performance；即使 Rhaister R² 很高，也只能说明 growth-rate
+regression 表现好。
+
+## 9. 数据隔离与防作弊
+
+- `train`：允许建立 retrieval index，并拟合 checkpoint 外部的 calibration/ranker；不训练或微调 STATE。
+- `validation`：允许每轮 evaluator 返回聚合 metrics，用于 accept/reject；不得返回逐候选 labels。
+- `test`：Agent、scientific tools、strategy memory、日志和 UI 永不可读；整个 evolution run 结束后只评测一次。
+- validation/test evaluator 运行在新的 rootless Podman container：image 必须 digest-pinned，`network=none`、
+  read-only rootfs、无 host mount、capabilities 全部移除，并限制 CPU、memory、PID、timeout 和 stdout 大小。
+- evaluator、split files 和 hit labels 只位于 protected image/evaluator-owned storage；原始 stdout/stderr、逐候选
+  labels、host path、copy-out 和 artifacts 不得返回 Agent，外层只接受固定 aggregate JSON schema。
+- Agent 和所有 scientific tools 只能读取 grant 中列出的 train/public artifacts；验证工具负责隔离 labels。
+- final test 使用 coordinator-only ledger 在调用前原子 claim；initial、final 和预注册 controls 组成一次
+  `FinalEvaluationBundle`，即使 evaluator crash 也消耗本 run 的 test 机会，结果不进入下一轮 context。
+- 最终必须在未用于 evolution 的 datasets/splits 上验证，避免只进化出 validation exploit。
+
+设计是否落地、当前代码到达哪个 milestone、还缺哪些运行证据，统一以 [`plan.md`](plan.md) 为准；本文件不再
+维护第二份实施状态或完成清单。

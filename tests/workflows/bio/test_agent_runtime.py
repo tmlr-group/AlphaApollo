@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import anyio
+import pytest
+
+from alphaapollo.common.execution import ArtifactStore
+from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
+from alphaapollo.workflows.bio import agent_runtime
+from alphaapollo.workflows.bio.agent_runtime import (
+    ExternalAgentRankingProposer,
+    build_bio_external_agent_runtime,
+    build_bio_external_runtime_from_session,
+)
+from alphaapollo.workflows.bio.evolve import (
+    AggregateObservation,
+    ProposalContext,
+    RankingStrategy,
+)
+from alphaapollo.workflows.bio.external_bridge import (
+    BIO_BRIDGE_MODULE,
+    bio_external_bridge,
+    build_bio_mcp_server,
+)
+from alphaapollo.workflows.bio.scientific_tools import BioScientificToolExecutor
+
+
+def _executor(tmp_path: Path) -> tuple[BioScientificToolExecutor, str]:
+    store = ArtifactStore(tmp_path / "artifacts")
+    basal = store.ref(store.put(b"{}", type_="application/json", created_by="test"))
+    executor = BioScientificToolExecutor(
+        artifact_store=store,
+        state_predictor=lambda **kwargs: {
+            "effects": {
+                candidate: float(index) for index, candidate in enumerate(kwargs["candidate_ids"])
+            }
+        },
+        benchmark_validator=lambda **_: {
+            "recall_at_budget": 0.5,
+            "recall_at_fdr": 0.5,
+            "evaluation_receipt_digest": "receipt",
+            "sandboxed": True,
+        },
+        state_revision="state@frozen",
+        benchmark_revision="perturbhd@frozen",
+        frozen_candidate_ids=("G1", "G2"),
+        granted_artifacts=(basal,),
+    )
+    return executor, basal.id
+
+
+def test_bio_mcp_server_advertises_and_executes_injected_tools(tmp_path: Path) -> None:
+    memory = pytest.importorskip("mcp.shared.memory")
+    executor, basal_id = _executor(tmp_path)
+    server, bridge = build_bio_mcp_server(
+        executor,
+        tool_ids=("state_predict", "response_analyze"),
+        max_tool_calls=2,
+    )
+
+    async def run() -> tuple[Any, Any]:
+        async with memory.create_connected_server_and_client_session(
+            server, raise_exceptions=True
+        ) as client:
+            listed = await client.list_tools()
+            result = await client.call_tool(
+                "state_predict",
+                {"basal_artifact_id": basal_id, "candidate_ids": ["G1", "G2"]},
+            )
+            hidden = await client.call_tool("benchmark_validate", {"ranking_artifact_id": "x"})
+            return listed, result, hidden
+
+    try:
+        listed, result, hidden = anyio.run(run)
+    finally:
+        bridge.close()
+
+    assert [tool.name for tool in listed.tools] == ["state_predict", "response_analyze"]
+    assert result.isError is False
+    assert result.structuredContent["tool_id"] == "state_predict"
+    assert result.structuredContent["artifacts"]
+    assert hidden.isError is True
+    assert hidden.structuredContent["error"]["code"] == "tool_not_allowed"
+
+
+def test_external_bridge_declaration_uses_bio_entrypoint(tmp_path: Path) -> None:
+    config = tmp_path / "bridge.json"
+    config.write_text("{}", encoding="utf-8")
+
+    declaration = bio_external_bridge(
+        factory="package.module:create_executor",
+        config=config,
+        tool_ids=("state_predict", "benchmark_validate"),
+        timeout_s=30,
+        max_tool_calls=4,
+    )
+
+    assert declaration["args"][:2] == ["-m", BIO_BRIDGE_MODULE]
+    assert declaration["args"][declaration["args"].index("--tools") + 1] == (
+        "state_predict,benchmark_validate"
+    )
+    assert declaration["args"][declaration["args"].index("--max-tool-calls") + 1] == "4"
+
+
+def test_runtime_builder_uses_registered_external_agent_session(
+    monkeypatch, tmp_path: Path
+) -> None:
+    captured: dict[str, Any] = {}
+    session = FakeExternalSession(answer="done")
+
+    def factory(agent: str, options: dict[str, Any]):
+        captured.update(agent=agent, options=options)
+        return lambda: session
+
+    monkeypatch.setattr(agent_runtime, "registered_session_factory", factory)
+    runtime = build_bio_external_agent_runtime(
+        agent="pi",
+        model="test-model",
+        bridge={"command": "python", "args": ["-m", BIO_BRIDGE_MODULE]},
+        workspace_root=tmp_path,
+    )
+    result = runtime.run(
+        agent_runtime.AgentTask(
+            task_id="external-bio",
+            system="use tools",
+            prompt="rank genes",
+            tools=("state_predict",),
+        )
+    )
+
+    assert result.final_text == "done"
+    assert result.metadata["policy_source"] == "external_agent"
+    assert captured["agent"] == "pi"
+    assert captured["options"]["tool_mode"] == "no_builtin"
+    assert captured["options"]["mcp_servers"]["apollo_bio"]["command"] == "python"
+
+
+def test_runtime_builder_rejects_external_agent_with_unremovable_builtins() -> None:
+    with pytest.raises(ValueError, match="cannot disable native tools"):
+        build_bio_external_agent_runtime(
+            agent="codex",
+            model="test-model",
+            bridge={"command": "python", "args": ["-m", BIO_BRIDGE_MODULE]},
+        )
+
+
+def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Path) -> None:
+    answer = json.dumps({"ranking": ["G2", "G1"], "rationale": "STATE favors G2"})
+    sessions: list[FakeExternalSession] = []
+
+    def session_factory():
+        session = FakeExternalSession(
+            answer=answer,
+            reasoning="Call STATE, inspect effects, then revise the ranking.",
+            tool_id="state_predict",
+            tool_arguments={"candidate_ids": ["G1", "G2"]},
+            tool_result=json.dumps({"effects": {"G1": 0.1, "G2": 0.9}}),
+        )
+        sessions.append(session)
+        return session
+
+    runtime = build_bio_external_runtime_from_session(
+        session_factory,
+        agent="fake-scientist",
+        model="fake-model",
+        workspace_root=tmp_path,
+    )
+    proposer = ExternalAgentRankingProposer(runtime, candidates=("G1", "G2"))
+    context = ProposalContext(
+        accepted_head=RankingStrategy(
+            strategy_id="seed",
+            ranking=("G1", "G2"),
+            revision=0,
+        ),
+        gold_free_artifact_refs=("state-artifact",),
+        aggregate_history=(
+            AggregateObservation(
+                strategy_id="seed",
+                recall_at_budget=0.1,
+                recall_at_fdr=0.2,
+                cost=1.0,
+                accepted=True,
+            ),
+        ),
+    )
+
+    proposal = proposer(context)
+
+    assert proposal.strategy_id == "seed-r1"
+    assert proposal.parent_id == "seed"
+    assert proposal.ranking == ("G2", "G1")
+    assert proposal.state_evidence_refs == ("state-artifact",)
+    assert sessions[0].calls and sessions[0].closed is True
