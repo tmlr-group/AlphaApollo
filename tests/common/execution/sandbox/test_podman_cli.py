@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from alphaapollo.common.execution.backends import podman as podman_cli
+from alphaapollo.common.execution.backends._podman import runner as podman_runner
 from alphaapollo.common.execution.backends.base import CancellationToken
 from alphaapollo.common.execution.backends.podman import (
     WORKSPACE,
@@ -164,7 +164,7 @@ def test_streaming_runner_bounds_drain_on_background_writer(monkeypatch) -> None
     ``output_reader.join()`` hangs the episode (review BLOCKING B1). The test runs
     ``streaming_runner`` on its own thread so a regression fails instead of hanging CI.
     """
-    monkeypatch.setattr(podman_cli, "_OUTPUT_DRAIN_TIMEOUT", 0.5)
+    monkeypatch.setattr(podman_runner, "_OUTPUT_DRAIN_TIMEOUT", 0.5)
     child_writer = (
         "import time\n"
         "e = time.time() + 2\n"
@@ -207,7 +207,7 @@ def test_streaming_podman_exec_drain_is_bounded_on_background_writer(monkeypatch
     never returns False; the drain must be bounded (review BLOCKING B1) or the
     episode hangs forever. This test fakes the reader so every poll makes progress.
     """
-    monkeypatch.setattr(podman_cli, "_OUTPUT_DRAIN_TIMEOUT", 0.2)
+    monkeypatch.setattr(podman_runner, "_OUTPUT_DRAIN_TIMEOUT", 0.2)
 
     class FakeCompleted:
         def __init__(self, stdout: bytes) -> None:
@@ -229,12 +229,12 @@ def test_streaming_podman_exec_drain_is_bounded_on_background_writer(monkeypatch
     def fake_run(argv, **kwargs) -> FakeCompleted:
         return FakeCompleted(b"bg-line\n")
 
-    monkeypatch.setattr(podman_cli.subprocess, "Popen", lambda *a, **k: FakeProcess())
-    monkeypatch.setattr(podman_cli.subprocess, "run", fake_run)
-    monkeypatch.setattr(podman_cli, "default_runner", lambda *a, **k: None)
+    monkeypatch.setattr(podman_runner.subprocess, "Popen", lambda *a, **k: FakeProcess())
+    monkeypatch.setattr(podman_runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(podman_runner, "default_runner", lambda *a, **k: None)
 
     started = time.monotonic()
-    result = podman_cli._streaming_podman_exec(
+    result = podman_runner._streaming_podman_exec(
         "box",
         "echo START; (while true; do echo bg; sleep 0.01; done) & echo DONE",
         timeout_seconds=None,
