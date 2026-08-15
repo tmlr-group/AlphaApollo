@@ -4,6 +4,39 @@ This package owns configuration-driven orchestration above Reasoning. A
 `WorkflowConfig` defines roles, steps, and transitions; a `RunConfig` binds that
 preset to prepared data, runtimes, verifiers, an Environment, and persistence.
 
+## Package layout
+
+```text
+alphaapollo/workflows/
+├── __init__.py       # Small public API: config, records, executor, and run_workflow.
+├── main.py           # Canonical CLI shim; delegates parsing and execution to run.py.
+├── run.py            # Application runner: one run or repeated/resumable scored cells.
+├── config.py         # Immutable config models, Hydra composition, and static graph checks.
+├── resources.py      # Cross-resource validation plus Runtime/Verifier/Environment lifecycle.
+├── data.py           # Public input loading, private-gold alignment, and durable projections.
+├── records.py        # Workflow input/result records and repeated-run scoring records.
+├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
+├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
+├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
+├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
+└── presets/          # Standalone WorkflowConfig topology presets.
+    ├── vanilla_reasoning.yaml  # Compatibility mirror of configs/preset/vanilla_reasoning.
+    └── vanilla_ensemble.yaml   # Majority-vote ensemble topology.
+```
+
+The main dependency paths are:
+
+- CLI: `main.main()` → `run.main()` → the one-run or repeated-run path.
+- One execution: `run_workflow()` → `compose_resources()` → `WorkflowExecutor`
+  → `persist_results()`.
+- Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
+  → `run_workflow()` → post-execution grading → `report.build_report()`.
+
+`executor.py` sees only public `WorkflowInput` values. Private gold is joined in
+the repeated-run data layer and consumed by `scoring.py` only after
+`run_workflow()` returns; `report.py` only reads the resulting `RunRecord`
+values.
+
 Run the no-tool AIME 2026 baseline from the repository root:
 
 ```bash
