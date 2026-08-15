@@ -14,11 +14,11 @@
 
 """Batched AlphaApollo model-to-Environment trajectory runtime.
 
-The Common Generation contract from #185 is not merged on this branch yet, so
-the small private request records below mirror that contract structurally.  The
-execution path is nevertheless the target path: exactly one
-``GenerationBackend.generate_batch`` call for the currently active slots,
-followed by one masked Environment batch step.
+One turn is exactly one ``GenerationBackend.generate_batch`` call for the
+currently active slots, followed by one masked Environment batch step.  The
+requests are Common's canonical :class:`GenerationRequest`/
+:class:`SamplingOptions` records, so a strict Common backend never receives a
+private duck type.
 
 Generation responses are deliberately opaque to action projection.  An
 Environment-owned :class:`EnvironmentProjector` converts a response to an
@@ -31,15 +31,14 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
-import importlib
 import inspect
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, is_dataclass
-from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from alphaapollo.common.generation.base import GenerationRequest, SamplingOptions
 from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
 from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentResult,
@@ -96,36 +95,6 @@ class _EnvironmentProjectionSource(Protocol):
     """Optional batch hook for selecting a slot's Environment projector."""
 
     def projector(self, slot_index: int) -> EnvironmentProjector: ...
-
-
-@dataclass(frozen=True, slots=True)
-class _SamplingOptions:
-    """Structural mirror of #189 ``SamplingOptions`` (one Generation)."""
-
-    temperature: float
-    max_tokens: int
-    top_p: float = 1.0
-
-
-@dataclass(frozen=True, slots=True)
-class _GenerationRequest:
-    """Structural mirror of #189 ``GenerationRequest``.
-
-    Replace this private seam with the Common class when #185 lands.  In
-    particular, ``sample_id`` is an integer and there is no ``n``/candidate
-    nesting anywhere in this contract.
-    """
-
-    request_id: str
-    model: str
-    messages: tuple[Mapping[str, Any], ...]
-    sampling: _SamplingOptions
-    group_id: str = ""
-    sample_id: int = 0
-    tools: tuple[Mapping[str, Any], ...] = ()
-    tool_choice: str | None = None
-    provider_options: Mapping[str, Any] = field(default_factory=dict)
-    routing_key: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -382,8 +351,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         self._environment_batch_factory = environment_batch_factory
         self._environment_factory = environment_factory
         self._environment_projector = environment_projector
-        sampling_type, self._generation_request_type = _generation_record_types()
-        self._sampling = sampling_type(
+        self._sampling = SamplingOptions(
             temperature=float(temperature),
             max_tokens=max_tokens,
             top_p=float(top_p),
@@ -522,7 +490,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         if effective_seed is not None:
             provider_options["seed"] = effective_seed
         messages = slot.message_snapshot()
-        return self._generation_request_type(
+        return GenerationRequest(
             request_id=f"{slot.task.task_id}:{turn_index}",
             model=task_model,
             messages=messages,
@@ -567,30 +535,6 @@ def _terminate_slots_once(
     ]
     if any(termination_mask):
         environment_batch.terminate(termination_mask, reason)
-
-
-def _generation_record_types() -> tuple[type[Any], type[Any]]:
-    """Prefer #189's canonical records when that sibling package is present.
-
-    The current base branch still carries the pre-#189 ``common.generation``
-    package.  Looking for the fixed ``base.py`` path first avoids importing that
-    legacy aggregate (and its platform-specific transitive dependencies) merely
-    to discover that the new contract is absent.  Once #189 is merged, Runtime
-    constructs the real ``SamplingOptions`` and ``GenerationRequest`` records,
-    so strict Common backends do not need to accept private duck types.
-    """
-
-    module_path = Path(__file__).resolve().parents[2] / "common" / "generation" / "base.py"
-    if not module_path.is_file():
-        return _SamplingOptions, _GenerationRequest
-    module = importlib.import_module("alphaapollo.common.generation.base")
-    sampling_type = getattr(module, "SamplingOptions", None)
-    request_type = getattr(module, "GenerationRequest", None)
-    if not isinstance(sampling_type, type) or not isinstance(request_type, type):
-        raise ImportError(
-            "alphaapollo.common.generation.base must export SamplingOptions and GenerationRequest"
-        )
-    return sampling_type, request_type
 
 
 def _index_tool_schemas(
