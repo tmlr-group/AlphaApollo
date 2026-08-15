@@ -18,11 +18,11 @@ alphaapollo/workflows/
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
-├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
-└── presets/          # Standalone WorkflowConfig topology presets.
-    ├── vanilla_reasoning.yaml  # Compatibility mirror of configs/preset/vanilla_reasoning.
-    └── vanilla_ensemble.yaml   # Majority-vote ensemble topology.
+└── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
 ```
+
+Reusable topology presets live in `alphaapollo/configs/preset/` beside the
+other Hydra config groups, rather than inside the execution package.
 
 The main dependency paths are:
 

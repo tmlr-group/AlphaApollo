@@ -25,8 +25,7 @@ from alphaapollo.workflows.config import (
 from alphaapollo.workflows.records import Workflow, WorkflowInput
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
-PRESETS = REPOSITORY_ROOT / "alphaapollo" / "workflows" / "presets"
-CANONICAL_PRESETS = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset"
+PRESETS = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset"
 EXAMPLE_CONFIGS = REPOSITORY_ROOT / "examples" / "aime" / "configs"
 
 
@@ -103,16 +102,9 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
         "execution",
         "scoring",
     }
-    assert config.workflow == load_workflow_config(CANONICAL_PRESETS / "vanilla_reasoning.yaml")
+    assert config.workflow == load_workflow_config(PRESETS / "vanilla_reasoning.yaml")
     assert config.environment.options["enable_python_code"] is True
     assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 60000
-
-
-def test_legacy_workflow_preset_is_a_compatibility_mirror() -> None:
-    canonical = load_workflow_config(CANONICAL_PRESETS / "vanilla_reasoning.yaml")
-    legacy = load_workflow_config(PRESETS / "vanilla_reasoning.yaml")
-
-    assert legacy == canonical
 
 
 def test_packaged_hydra_groups_are_installed_as_resources() -> None:
@@ -120,7 +112,36 @@ def test_packaged_hydra_groups_are_installed_as_resources() -> None:
 
     assert root.joinpath("workflow.yaml").is_file()
     assert root.joinpath("runtime", "alphaapollo.yaml").is_file()
+    assert root.joinpath("runtime", "alphaapollo_verifier.yaml").is_file()
+    assert root.joinpath("runtime", "external.yaml").is_file()
     assert root.joinpath("preset", "vanilla_reasoning.yaml").is_file()
+    assert root.joinpath("preset", "vanilla_ensemble.yaml").is_file()
+    assert root.joinpath("environment", "none.yaml").is_file()
+
+
+def test_ensemble_preset_is_selectable_from_the_hydra_root(tmp_path: Path) -> None:
+    primary = tmp_path / "ensemble.yaml"
+    primary.write_text(
+        """\
+defaults:
+  - workflow
+  - override preset@workflow: vanilla_ensemble
+  - _self_
+
+dataset:
+  path: prepared.jsonl
+
+output:
+  directory: output
+""",
+        encoding="utf-8",
+    )
+
+    config = load_run_config(primary)
+
+    assert config.workflow.name == "vanilla_ensemble"
+    assert config.workflow.ensemble is not None
+    assert config.workflow.ensemble.replicas == 5
 
 
 def test_hydra_primary_paths_still_resolve_relative_to_the_leaf(tmp_path: Path) -> None:

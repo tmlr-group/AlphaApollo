@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from alphaapollo.workflows import resources as workflow_resources
-from alphaapollo.workflows.config import ConfigError, RunConfig, parse_run_config
+from alphaapollo.workflows.config import ConfigError, RunConfig, load_run_config, parse_run_config
 
 workflow_main = importlib.import_module("alphaapollo.workflows.main")
 
@@ -255,6 +255,7 @@ class TestEndToEnd:
     [
         ("external_fake_vanilla.yaml", "fake"),
         ("external_claude_smoke.yaml", "claude_code"),
+        ("external_claude_bridged_smoke.yaml", "claude_code"),
         ("external_codex_smoke.yaml", "codex"),
     ],
 )
@@ -262,9 +263,7 @@ def test_shipped_example_configs_validate(filename: str, agent: str) -> None:
     # The live recipes cost real CLI invocations, so validate them here instead
     # of running them; a broken shipped config should fail in CI, not in a lab.
     path = EXAMPLE_CONFIG.parent / filename
-    config = parse_run_config(
-        workflow_main.read_config_mapping(path), base_dir=EXAMPLE_CONFIG.parent
-    )
+    config = load_run_config(path)
     assert config.environment.type == "none"
     assert {name: resource.type for name, resource in config.runtimes.items()} == {
         "solver": "external",
