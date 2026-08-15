@@ -199,6 +199,42 @@ ValueError: id_key is required when preparing more than one split; without it re
 Duplicate ids in the source are caught later by the build itself, as
 `duplicate task_uid '<hash>'`.
 
+## Row digests are evidence, file digests are enforced
+
+A prepared build carries two kinds of SHA-256, and only one of them is checked.
+
+| Digest | Covers | Verified? |
+| --- | --- | --- |
+| `manifest.json` → `splits.<split>.public_sha256` / `private_sha256` | The bytes of each written `public/` and `private/` split file | **Yes.** `open_dataset()` rehashes both files on every open and raises `prepared dataset digest mismatch for <path>` before returning. Every read path goes through it, so a truncated, corrupted, or hand-edited split file cannot be read silently. |
+| private row column `raw_digest` | The canonical JSON of the single source row that example was normalized from | **No, deliberately.** Nothing in the codebase reads it back. |
+
+`raw_digest` looks like a safeguard and is not one. It is written on every
+private row and never verified, on purpose — do not "fix" that by adding a
+check, and do not delete it as a dead field.
+
+Automatic verification is impossible without re-fetching the source. A prepared
+build keeps the digest but not the row it was computed from, so there is nothing
+local to compare against; the only way to recompute it is to pull the upstream
+data again, normalize it again, and hash it again — which is a rebuild. An
+"integrity check" that rebuilds the dataset is just the rebuild, so there is no
+cheap check available to add.
+
+What the field is for is forensics after a suspicion, not prevention before one.
+The failure it addresses is an upstream dataset silently editing rows while
+keeping the same revision — the one case `source_revision`, `source_fingerprint`,
+and `build_id` cannot catch, because all three would be unchanged. The workflow
+is manual and deliberate:
+
+1. Keep the existing build.
+2. Rebuild the same dataset from the same revision into a different
+   `--output-root` (or a new `--dataset-version`).
+3. Diff the `raw_digest` column of the two private splits, joined on `task_uid`.
+4. Every row whose digest differs is a row upstream changed, named exactly.
+
+Without the column, step 4 could only report that some answer somewhere now
+differs; with it, the changed source rows are identified directly. That is worth
+the 64 bytes per row, which is why the field stays.
+
 ## Reserved private fields
 
 Two private columns are written on every row and read by nothing today. They

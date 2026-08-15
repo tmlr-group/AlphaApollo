@@ -190,6 +190,29 @@ class PreparedExample(BaseModel):
     dataset_license: str
     original_content_owner: str = "unverified"
     original_content_license: str = "unverified"
+    # FORENSIC, not protective, and deliberately never verified automatically.
+    # `raw_digest` is the SHA-256 of the canonical JSON of the source row this
+    # example was normalized from. Nothing reads it back, and that is by design,
+    # not an oversight: verifying it would require the original row, which a
+    # prepared build does not keep -- only the digest survives. Re-fetching the
+    # source to compare is exactly what a rebuild already does, so an automatic
+    # check would be a rebuild wearing a different name. There is no cheap check
+    # to add here; do not add one.
+    #
+    # What it does support is after-the-fact evidence. If an upstream dataset is
+    # suspected of having silently edited rows while keeping the same revision --
+    # the one failure `source_revision` and `build_id` cannot detect -- rebuild
+    # the dataset into a fresh output root and diff the `raw_digest` column
+    # against the old build. Rows whose digest changed are the rows that changed,
+    # named exactly. Without this column a rebuild would only show that some
+    # answer somewhere differs, not which upstream rows moved.
+    #
+    # Contrast with the manifest's per-split `public_sha256`/`private_sha256`,
+    # which `io.open_dataset` does verify on every open and raises on mismatch.
+    # File digests are enforced and protect against local corruption; this row
+    # digest is evidence and protects against nothing on its own. Both are
+    # intentional; see README.md, "Row digests are evidence, file digests are
+    # enforced".
     raw_digest: str
     builder_version: str
 

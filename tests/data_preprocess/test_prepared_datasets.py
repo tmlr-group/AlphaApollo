@@ -11,6 +11,7 @@ from alphaapollo.data_preprocess import (
     canonical_json,
     default_root,
     io,
+    raw_digest,
     read_manifest,
     read_prepared,
     read_records,
@@ -265,6 +266,62 @@ def test_reserved_private_fields_are_written_and_left_empty(tmp_path: Path) -> N
     example = read_prepared("aime_test", "v1", tmp_path / "prepared", split="test")[0]
     assert example.env_payload == {}
     assert example.reference_solution == ""
+
+
+def test_raw_digest_is_recorded_but_never_verified(tmp_path: Path) -> None:
+    """`raw_digest` is forensic evidence, not an enforced check — and it stays.
+
+    It is the SHA-256 of the source row, written on every private row and read by
+    nothing. That is deliberate: a prepared build keeps the digest but not the row
+    it came from, so verifying it would mean re-fetching the source, which is just
+    a rebuild. There is no cheap check to add, and adding one is not the fix.
+
+    The field earns its place after a suspicion, not before one: if an upstream
+    dataset silently edits rows while keeping the same revision — the one failure
+    `source_revision` and `build_id` cannot see — you rebuild, diff this column,
+    and the rows whose digest moved are named exactly. Deleting it as an unread
+    field, the way `answer_space` was deleted, would remove that evidence.
+
+    The contrast is the point, so this test pins both halves: corrupting a row's
+    `raw_digest` (with the manifest kept consistent) reads back clean, while
+    corrupting the split file itself is caught by the manifest's file digest.
+    """
+
+    prepared = _prepare_aime_jsonl(tmp_path)
+    root = tmp_path / "prepared"
+    private_path = prepared.private_splits["test"]
+
+    # It is a real digest of the real source row, not a placeholder.
+    rows = read_records(private_path)
+    assert [row["raw_digest"] for row in rows] == [raw_digest(raw) for raw in _aime_rows()]
+
+    # Corrupt one row digest, then re-stamp the manifest so the *file* digest
+    # still matches. Nothing else looks at the row digest, so the read succeeds.
+    rows[0]["raw_digest"] = "0" * 64
+    _write_jsonl(private_path, rows)
+    manifest = read_manifest(prepared.manifest_path)
+    split = manifest.splits["test"]
+    io.write_manifest(
+        manifest.model_copy(
+            update={
+                "splits": {
+                    "test": split.model_copy(
+                        update={"private_sha256": io.file_sha256(private_path)}
+                    )
+                }
+            }
+        ),
+        prepared.manifest_path,
+    )
+
+    examples = read_prepared("aime_test", "v1", root, split="test")
+    assert examples[0].raw_digest == "0" * 64
+    assert examples[0].answer == "42"
+
+    # The file digest, by contrast, is enforced on every open.
+    private_path.write_text("{}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        read_prepared("aime_test", "v1", root, split="test")
 
 
 def test_a_hub_source_records_the_commit_it_read(
