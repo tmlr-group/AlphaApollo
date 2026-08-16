@@ -50,7 +50,7 @@ def observation_to_payload(observation: RobotObservation) -> dict[str, Any]:
         "state": _json_value(observation.state),
         "artifact_refs": [ref.model_dump(mode="json") for ref in observation.artifact_refs],
         "timestamp": observation.timestamp,
-        "backend_metadata": dict(observation.backend_metadata),
+        "backend_metadata": _json_value(observation.backend_metadata),
     }
 
 
