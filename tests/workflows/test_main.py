@@ -1525,3 +1525,17 @@ def test_conflicting_roles_cannot_share_agent_verifier_target(tmp_path: Path) ->
 
     with pytest.raises(ConfigError, match="conflicting role"):
         workflow_main.run_workflow(config, inputs=())
+
+
+def test_runtime_validation_accepts_and_bounds_image_history_turns(tmp_path: Path) -> None:
+    options = _run_mapping(tmp_path)["runtimes"]["solver"]["options"]
+    options["image_history_turns"] = 4
+    workflow_resources._validate_runtime_resource(
+        "solver", ResourceConfig(type="alphaapollo", options=options)
+    )
+
+    options["image_history_turns"] = 0
+    with pytest.raises(ConfigError, match="image_history_turns"):
+        workflow_resources._validate_runtime_resource(
+            "solver", ResourceConfig(type="alphaapollo", options=options)
+        )

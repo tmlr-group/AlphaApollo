@@ -1423,3 +1423,59 @@ def test_tools_must_be_a_sequence_of_mappings(tools: Any) -> None:
             environment_factory=lambda _task: object(),
             tools=tools,
         )
+
+
+def test_window_image_history_keeps_only_the_newest_n_image_turns() -> None:
+    window = runtime_module._window_image_history
+
+    def image_message(turn: int) -> dict[str, Any]:
+        return {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": f"turn {turn}"},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{turn}"}},
+            ],
+        }
+
+    messages = [
+        {"role": "system", "content": "drive the robot"},
+        image_message(0),
+        {"role": "assistant", "content": "acting"},
+        image_message(1),
+        image_message(2),
+    ]
+
+    windowed = window(tuple(messages), 2)
+
+    assert [m["role"] for m in windowed] == [m["role"] for m in messages]
+    old_blocks = windowed[1]["content"]
+    assert all(block.get("type") != "image_url" for block in old_blocks)
+    assert old_blocks[0] == {"type": "text", "text": "turn 0"}
+    assert "omitted" in old_blocks[-1]["text"]
+    assert any(block.get("type") == "image_url" for block in windowed[3]["content"])
+    assert any(block.get("type") == "image_url" for block in windowed[4]["content"])
+    # The slot's own history must stay complete; only the request copy changes.
+    assert any(block.get("type") == "image_url" for block in messages[1]["content"])
+
+
+def test_window_image_history_none_preserves_every_image() -> None:
+    window = runtime_module._window_image_history
+    messages = (
+        {
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}}],
+        },
+    )
+
+    assert window(messages, None) == messages
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5])
+def test_image_history_turns_must_be_a_positive_integer(value: Any) -> None:
+    with pytest.raises(ValueError, match="image_history_turns"):
+        AlphaApolloAgentRuntime(
+            _Backend({}),
+            model="fake",
+            environment_factory=lambda _task: object(),
+            image_history_turns=value,
+        )
