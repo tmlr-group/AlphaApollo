@@ -7,7 +7,11 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import math
+import urllib.error
+import urllib.request
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
@@ -34,6 +38,132 @@ class RobotRpcTransport(Protocol):
     ) -> Any: ...
 
     def close(self) -> None: ...
+
+
+class RobotRpcError(RuntimeError):
+    """Transport or remote-dispatch failure with stable method identity."""
+
+    def __init__(self, method: str, message: str, *, traceback: str | None = None) -> None:
+        super().__init__(f"{method}: {message}")
+        self.method = method
+        self.server_traceback = traceback
+
+
+def _decode_rpc_json(value: Any) -> Any:
+    if isinstance(value, dict):
+        if "__ndarray__" in value and set(value) <= {"__ndarray__", "dtype", "shape"}:
+            try:
+                import numpy as np
+            except ImportError as exc:
+                raise RuntimeError(
+                    "decoding RPent ndarray responses requires the optional robotics dependencies"
+                ) from exc
+            raw = base64.b64decode(value["__ndarray__"], validate=True)
+            return (
+                np.frombuffer(raw, dtype=value.get("dtype"))
+                .reshape(value.get("shape", (-1,)))
+                .copy()
+            )
+        return {key: _decode_rpc_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_decode_rpc_json(item) for item in value]
+    return value
+
+
+class _RpcJsonEncoder(json.JSONEncoder):
+    def default(self, value: Any) -> Any:
+        try:
+            import numpy as np
+        except ImportError:
+            return super().default(value)
+        if isinstance(value, np.ndarray):
+            return {
+                "__ndarray__": base64.b64encode(value.tobytes()).decode("ascii"),
+                "dtype": str(value.dtype),
+                "shape": list(value.shape),
+            }
+        if isinstance(value, np.integer):
+            return int(value)
+        if isinstance(value, np.floating):
+            return float(value)
+        if isinstance(value, np.bool_):
+            return bool(value)
+        return super().default(value)
+
+
+class HttpRobotRpcTransport:
+    """RPent-compatible HTTP JSON transport using only standard-library I/O."""
+
+    def __init__(self, endpoint: str, *, default_timeout_s: float = 30.0) -> None:
+        if not isinstance(endpoint, str) or not endpoint.strip():
+            raise ValueError("endpoint must be non-empty")
+        normalized = endpoint.strip()
+        if not normalized.startswith(("http://", "https://")):
+            normalized = f"http://{normalized}"
+        if (
+            isinstance(default_timeout_s, bool)
+            or not isinstance(default_timeout_s, (int, float))
+            or not math.isfinite(default_timeout_s)
+            or default_timeout_s <= 0
+        ):
+            raise ValueError("default_timeout_s must be finite and positive")
+        self.endpoint = normalized.rstrip("/")
+        self.default_timeout_s = float(default_timeout_s)
+        self._closed = False
+
+    def call(
+        self,
+        method: str,
+        *,
+        args: tuple[Any, ...] = (),
+        kwargs: Mapping[str, Any] | None = None,
+        timeout_s: float | None = None,
+    ) -> Any:
+        if self._closed:
+            raise RuntimeError("HTTP robot RPC transport is closed")
+        if not isinstance(method, str) or not method.strip():
+            raise ValueError("method must be non-empty")
+        timeout = self.default_timeout_s if timeout_s is None else timeout_s
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ValueError("timeout_s must be finite and positive")
+        body = json.dumps(
+            {"method": method, "args": list(args), "kwargs": dict(kwargs or {})},
+            cls=_RpcJsonEncoder,
+        ).encode("utf-8")
+        request = urllib.request.Request(
+            f"{self.endpoint}/call",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=float(timeout)) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+        except OSError as exc:
+            raise RobotRpcError(method, f"HTTP request failed: {exc}") from exc
+        try:
+            envelope = _decode_rpc_json(json.loads(raw))
+        except (json.JSONDecodeError, ValueError, TypeError) as exc:
+            raise RobotRpcError(method, f"invalid JSON response: {exc}") from exc
+        if not isinstance(envelope, Mapping):
+            raise RobotRpcError(method, f"bad response type: {type(envelope).__name__}")
+        if not envelope.get("ok"):
+            raise RobotRpcError(
+                method,
+                str(envelope.get("error", "remote call failed")),
+                traceback=envelope.get("traceback"),
+            )
+        return envelope.get("result")
+
+    def close(self) -> None:
+        self._closed = True
 
 
 def _mapping(value: Any, *, operation: str) -> dict[str, Any]:
@@ -236,4 +366,9 @@ class RemoteBackend:
             raise RuntimeError(f"reset must be called before {operation}")
 
 
-__all__ = ["RemoteBackend", "RobotRpcTransport"]
+__all__ = [
+    "HttpRobotRpcTransport",
+    "RemoteBackend",
+    "RobotRpcError",
+    "RobotRpcTransport",
+]

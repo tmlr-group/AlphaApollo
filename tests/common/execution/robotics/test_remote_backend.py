@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
+from email.message import Message
 from typing import Any
+from urllib.error import HTTPError
+from urllib.request import Request
 
 import pytest
 
@@ -14,7 +19,11 @@ from alphaapollo.common.execution.robotics import (
     RobotTask,
     RobotTransition,
 )
-from alphaapollo.common.execution.robotics.backends import RemoteBackend
+from alphaapollo.common.execution.robotics.backends import (
+    HttpRobotRpcTransport,
+    RemoteBackend,
+    RobotRpcError,
+)
 
 
 def _observation(frame: int) -> RobotObservation:
@@ -143,3 +152,87 @@ def test_remote_backend_rejects_post_terminal_execution() -> None:
 
     with pytest.raises(RuntimeError, match="terminal"):
         backend.execute(RobotAction(kind="continuous", arguments={"values": [0.2]}))
+
+
+class _HttpResponse(AbstractContextManager["_HttpResponse"]):
+    def __init__(self, payload: object) -> None:
+        self.payload = json.dumps(payload).encode()
+
+    def read(self) -> bytes:
+        return self.payload
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+
+def test_http_transport_matches_rpent_request_and_response_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[tuple[Request, float]] = []
+
+    def urlopen(request: Request, *, timeout: float) -> _HttpResponse:
+        requests.append((request, timeout))
+        return _HttpResponse({"ok": True, "result": {"worker": "a"}})
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    transport = HttpRobotRpcTransport("127.0.0.1:19072", default_timeout_s=20)
+
+    result = transport.call(
+        "env.step",
+        args=([0.1, -0.2],),
+        kwargs={"render": False},
+        timeout_s=12,
+    )
+
+    request, timeout = requests[0]
+    assert request.full_url == "http://127.0.0.1:19072/call"
+    assert request.method == "POST"
+    assert request.get_header("Content-type") == "application/json"
+    assert json.loads(request.data or b"") == {
+        "method": "env.step",
+        "args": [[0.1, -0.2]],
+        "kwargs": {"render": False},
+    }
+    assert timeout == 12
+    assert result == {"worker": "a"}
+
+
+def test_http_transport_preserves_remote_error_identity_and_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = json.dumps(
+        {"ok": False, "error": "the GPU fell over", "traceback": "server trace"}
+    ).encode()
+
+    def urlopen(request: Request, *, timeout: float) -> _HttpResponse:
+        del timeout
+        raise HTTPError(request.full_url, 500, "failure", Message(), _BytesReader(body))
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    transport = HttpRobotRpcTransport("http://127.0.0.1:19072")
+
+    with pytest.raises(RobotRpcError, match="env.reset: the GPU fell over") as captured:
+        transport.call("env.reset")
+
+    assert captured.value.method == "env.reset"
+    assert captured.value.server_traceback == "server trace"
+
+
+class _BytesReader:
+    def __init__(self, value: bytes) -> None:
+        self._value = value
+
+    def read(self) -> bytes:
+        return self._value
+
+    def close(self) -> None:
+        return None
+
+
+def test_http_transport_rejects_calls_after_close() -> None:
+    transport = HttpRobotRpcTransport("http://127.0.0.1:19072")
+
+    transport.close()
+
+    with pytest.raises(RuntimeError, match="closed"):
+        transport.call("healthz")
