@@ -184,7 +184,7 @@ def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
     assert record.completion_tokens > 0
     result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
-    assert result["result_schema_version"] == 3
+    assert result["result_schema_version"] == 4
     assert result["trajectory_schema_version"] == TRAJECTORY_SCHEMA_VERSION
     assert result["metrics_reducer_version"] == METRICS_REDUCER_VERSION
     assert result["metrics_evidence_status"] == "complete"
@@ -439,6 +439,75 @@ _NO_ANSWER_OUTPUT = (
 )
 
 
+def _clipped_turn(finish_reason: str) -> AgentTurn:
+    return AgentTurn(
+        index=0,
+        generation_request=object(),
+        generation_response=SimpleNamespace(finish_reason=finish_reason, usage={}),
+        environment_transition=SimpleNamespace(
+            observation="",
+            reward=0.0,
+            done=True,
+            termination_reason="model_output",
+            metadata={},
+        ),
+    )
+
+
+def test_a_terminal_verifier_does_not_hide_that_the_scored_answer_was_cut_off(
+    tmp_path: Path,
+) -> None:
+    """The fact belongs to the answer's producer, not to whatever ran last.
+
+    With a terminal verifier the last thing that runs is a short, clean verifier
+    reply, so reading truncation off the run's output would report ``False`` for
+    a run whose finalizer was clipped mid-sentence. That is the same resolution
+    ``termination_reason`` already needed, which is why both facts are read from
+    one ``_scored_agent_result``.
+    """
+
+    config = parse_run_config(_mapping(tmp_path))
+    clipped_finalizer = AgentResult(
+        task_id="final",
+        final_text="The final answer is 42, and the remaining case to check is",
+        turns=(_clipped_turn("length"),),
+    )
+    certification = VerificationResult(
+        request_id="certify",
+        verdict="pass",
+        candidate=clipped_finalizer.final_text,
+        candidate_ref=clipped_finalizer.task_id,
+        agent_result=AgentResult(
+            task_id="certify-agent",
+            final_text="VERDICT: PASS",
+            turns=(_clipped_turn("stop"),),
+        ),
+    )
+
+    metrics = cell_module._metrics(
+        WorkflowResult(
+            input_id="p0000",
+            workflow_name="terminal-verifier",
+            steps=(
+                StepResult("p0000", "final", "finalizer", 1, 0, clipped_finalizer),
+                StepResult("p0000", "certify", "verifier", 1, 0, certification),
+            ),
+            output=certification,
+            selected_step_id="certify",
+            selected_branch_index=0,
+            status="completed",
+        ),
+        config,
+    )
+
+    assert metrics.output_truncated is True
+    # The Environment's own verdict is untouched: it still describes a finalizer
+    # that ended cleanly as far as the Environment could tell.
+    assert metrics.termination_reason == "verified"
+    # And the answer stated before the cut is still the scored one.
+    assert metrics.final_answer == "42"
+
+
 def _shipped_preset_mapping(tmp_path: Path, preset: str, *, verdict: str) -> dict:
     """Run a packaged solver preset end to end against the offline fake backend."""
 
@@ -634,6 +703,83 @@ def test_report_counts_an_unextractable_answer_as_unscoreable_not_incorrect(
     assert row[6].strip() == "1"
 
 
+def _clip_every_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the offline fake backend answer with ``finish_reason: length``.
+
+    The fake backend has no knob for this and must not grow one: a decoding
+    detail that only tests set would read as configuration while changing
+    nothing in any shipped run. Patching the one response it builds keeps the
+    rest of the run -- content, usage, identity checks -- exactly as it is.
+    """
+
+    generate_one = workflow_resources._FakeBackend._generate_one
+
+    def clipped(self: object, request: object) -> object:
+        return replace(generate_one(self, request), finish_reason="length")
+
+    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", clipped)
+
+
+def test_a_cut_off_reply_is_recorded_as_cut_off_without_changing_its_score(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Record the truncation; do not let it touch extraction, grading, or the verdict.
+
+    A model may state its answer and then ramble until the sampler clips it. That
+    answer is valid, so the clipped run must differ from the clean one in exactly
+    one field. ``termination_reason`` in particular keeps reporting what the
+    Environment decided, which never saw the ``finish_reason`` at all.
+    """
+
+    config = parse_run_config(_mapping(tmp_path))
+    task = ScoredTask(id="p", problem="1+1?", gold_answer="2")
+
+    clean = run_batch(config, workdir=tmp_path / "clean", problems=[task])[0]
+
+    _clip_every_reply(monkeypatch)
+    clipped = run_batch(config, workdir=tmp_path / "clipped", problems=[task])[0]
+    ledger = json.loads(
+        (tmp_path / "clipped/no_tool/p0000/sample-000/result.json").read_text(encoding="utf-8")
+    )
+
+    assert clean.output_truncated is False
+    assert clipped.output_truncated is True
+    assert ledger["output_truncated"] is True
+    assert (clipped.final_answer, clipped.correct) == (clean.final_answer, clean.correct)
+    assert (clipped.final_answer, clipped.correct) == ("2", True)
+    assert clipped.termination_reason == clean.termination_reason
+    assert clipped.verdict == clean.verdict
+
+
+def test_the_report_counts_a_cut_off_reply_apart_from_every_other_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clipped reply is the one column a reader fixes by raising a number."""
+
+    _clip_every_reply(monkeypatch)
+    config = parse_run_config(_mapping(tmp_path))
+    task = ScoredTask(id="p", problem="1+1?", gold_answer="2")
+
+    records = run_batch(config, workdir=tmp_path / "run", problems=[task])
+    report = build_report(records, model="offline", config_digest="d", seed_base=0, k=1)
+    summary = report["conditions"]["no_tool"]
+
+    assert summary["n_truncated_runs"] == 1
+    # No existing column absorbed it: this cell ran, answered, and scored right.
+    assert summary["n_error_runs"] == 0
+    assert summary["n_max_turns_runs"] == 0
+    assert summary["n_unscoreable"] == 0
+    assert summary["n_correct"] == 1
+    # condition | pass@1 | pass@k | problems | correct | unscoreable |
+    #   typed-fail (err) | max-turns | cut-off | revised | ...
+    row = next(
+        line
+        for line in format_report_markdown(report).splitlines()
+        if line.startswith("| no_tool ")
+    ).split("|")
+    assert row[9].strip() == "1"
+
+
 def test_an_output_that_states_an_answer_is_scored_from_that_answer(tmp_path: Path) -> None:
     raw = _mapping(tmp_path)
     raw["runtimes"]["solver"]["options"]["backend"]["options"]["text"] = (
@@ -647,7 +793,7 @@ def test_an_output_that_states_an_answer_is_scored_from_that_answer(tmp_path: Pa
     assert record.correct is True
 
 
-@pytest.mark.parametrize("stale_version", [1, 2])
+@pytest.mark.parametrize("stale_version", [1, 2, 3])
 def test_a_pre_bump_result_ledger_is_rerun_rather_than_resumed(
     tmp_path: Path, stale_version: int
 ) -> None:
@@ -659,6 +805,9 @@ def test_a_pre_bump_result_ledger_is_rerun_rather_than_resumed(
     terminal certification step, so its ``rounds`` counts a different set of
     steps and it carries neither ``unreadable_verifier_outputs`` nor
     ``revisions``; reading it back would publish 0 for measurements it never took.
+    A v3 ledger carries no ``output_truncated``, and defaulting it would claim
+    "this reply was not cut off" about a run that never looked -- the one thing
+    that separates a model which stated no answer from one the sampler clipped.
     """
 
     config = _no_answer_config(tmp_path)
@@ -670,6 +819,8 @@ def test_a_pre_bump_result_ledger_is_rerun_rather_than_resumed(
     if stale_version == 2:
         stale.pop("unreadable_verifier_outputs", None)
         stale.pop("revisions", None)
+    if stale_version == 3:
+        stale.pop("output_truncated", None)
     result_path.write_text(json.dumps(stale), encoding="utf-8")
 
     resumed = run_batch(config, workdir=tmp_path / "run", problems=[task])[0]

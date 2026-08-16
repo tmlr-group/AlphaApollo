@@ -342,13 +342,27 @@ def _trajectory_results(results: Sequence[WorkflowResult]) -> list[AgentResult]:
 
 
 def _agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
-    """Project the complete Agent trajectory without reflecting runtime objects."""
+    """Project the complete Agent trajectory without reflecting runtime objects.
+
+    ``output_truncated`` is projected beside ``termination_reason`` for the same
+    reason that one is: this record is the complete mirror of one
+    ``AgentResult``, and the two are its two independent answers to "why did this
+    stop". The per-turn ``finish_reason`` it derives from is written verbatim by
+    ``_generation_response_record`` below, so a reader can always check the
+    derived value against its source in the same row.
+
+    Additive, so ``_AGENT_TRAJECTORY_SCHEMA_VERSION`` does not move: this file is
+    written and never read back by this repository, and nothing resumes a run
+    from it. ``RESULT_SCHEMA_VERSION`` is the constant that had to move, because
+    ``result.json`` *is* resumed.
+    """
 
     return {
         "agent_trajectory_schema_version": _AGENT_TRAJECTORY_SCHEMA_VERSION,
         "task_id": result.task_id,
         "final_text": result.final_text,
         "termination_reason": result.termination_reason,
+        "output_truncated": result.output_truncated,
         "metadata": _json_mapping(result.metadata, where="AgentResult.metadata"),
         "turns": [_agent_turn_record(turn) for turn in result.turns],
     }

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import inspect
 from types import SimpleNamespace
 
 import pytest
 
+import alphaapollo.reasoning.verification.agent as verification_agent
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
@@ -228,6 +230,37 @@ def test_a_reply_cut_off_at_max_tokens_is_named_as_truncated() -> None:
     assert result.verdict == "inconclusive"
     assert "max_tokens" in result.feedback
     assert result.details["parse_error"]
+    # Named from the shared fact, not from a second reading of the same source.
+    assert truncated.output_truncated is True
+
+
+def test_the_verifier_names_truncation_from_the_shared_field_not_its_own_lookup() -> None:
+    """``AgentResult.output_truncated`` is the one authority for this fact.
+
+    This module derived it itself from ``turns[-1].generation_response`` while it
+    was the only consumer. The scorer and the report now ask the same question,
+    and a second derivation from the same source is how two readers start
+    disagreeing about one run. Pinned structurally because the two derivations
+    would agree on every input, so no behavioural test could catch a relapse.
+    """
+
+    source = inspect.getsource(verification_agent._unreadable_reason)
+
+    assert "output_truncated" in source
+    assert "finish_reason" not in source.split('"""')[-1]
+
+    clean = AgentResult(task_id="req", final_text="not json", turns=(_turn_finishing_on("stop"),))
+
+    class CleanRuntime:
+        def run_batch(self, _tasks):  # noqa: ANN001
+            return [clean]
+
+    result = AgentVerifier(CleanRuntime(), _config()).verify(
+        VerificationRequest("req", "problem", "candidate")
+    )
+
+    assert clean.output_truncated is False
+    assert "max_tokens" not in result.feedback
 
 
 def test_verdict_line_parser_requires_one_unambiguous_verdict() -> None:
