@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from alphaapollo.common.artifacts.schemas import require_json_value
+from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
 
 
 def _non_empty(value: object, *, path: str) -> str:
@@ -38,6 +38,12 @@ def _freeze_json(value: Any) -> Any:
     return value
 
 
+def _freeze_json_value(value: Any, *, path: str) -> Any:
+    copied = deepcopy(value)
+    require_json_value(copied, path=path)
+    return _freeze_json(copied)
+
+
 def _thaw_json(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {key: _thaw_json(item) for key, item in value.items()}
@@ -51,14 +57,22 @@ def _freeze_mapping(value: Mapping[str, Any], *, path: str) -> Mapping[str, Any]
 
 
 def _freeze_refs(
-    values: Sequence[Mapping[str, Any]],
-) -> tuple[Mapping[str, Any], ...]:
+    values: Sequence[ArtifactRef | Mapping[str, Any]],
+) -> tuple[ArtifactRef, ...]:
     if isinstance(values, (str, bytes, bytearray)) or not isinstance(values, Sequence):
-        raise TypeError("$.artifact_refs must be a sequence of mappings")
-    return tuple(
-        _freeze_mapping(value, path=f"$.artifact_refs[{index}]")
-        for index, value in enumerate(values)
-    )
+        raise TypeError("$.artifact_refs must be a sequence of artifact references")
+    refs: list[ArtifactRef] = []
+    for index, value in enumerate(values):
+        try:
+            ref = (
+                value.model_copy(deep=True)
+                if isinstance(value, ArtifactRef)
+                else ArtifactRef.model_validate(value)
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"$.artifact_refs[{index}] is invalid: {exc}") from exc
+        refs.append(ref)
+    return tuple(refs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,12 +82,14 @@ class RobotTask:
     task_id: str
     benchmark: str
     instruction: str
-    environment_version: str
+    environment_version: str = ""
     backend_metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        for name in ("task_id", "benchmark", "instruction", "environment_version"):
+        for name in ("task_id", "benchmark", "instruction"):
             object.__setattr__(self, name, _non_empty(getattr(self, name), path=f"$.{name}"))
+        if not isinstance(self.environment_version, str):
+            raise TypeError("$.environment_version must be a string")
         object.__setattr__(
             self,
             "backend_metadata",
@@ -94,14 +110,15 @@ class RobotTask:
 class RobotObservation:
     """One backend observation with transport-independent artifact references."""
 
-    state: Mapping[str, Any]
-    timestamp: str
-    artifact_refs: tuple[Mapping[str, Any], ...] = ()
+    state: Any
+    artifact_refs: tuple[ArtifactRef, ...] = ()
+    timestamp: str = ""
     backend_metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "state", _freeze_mapping(self.state, path="$.state"))
-        object.__setattr__(self, "timestamp", _non_empty(self.timestamp, path="$.timestamp"))
+        object.__setattr__(self, "state", _freeze_json_value(self.state, path="$.state"))
+        if not isinstance(self.timestamp, str):
+            raise TypeError("$.timestamp must be a string")
         object.__setattr__(self, "artifact_refs", _freeze_refs(self.artifact_refs))
         object.__setattr__(
             self,
@@ -112,7 +129,7 @@ class RobotObservation:
     def to_dict(self) -> dict[str, Any]:
         return {
             "state": _thaw_json(self.state),
-            "artifact_refs": [_thaw_json(ref) for ref in self.artifact_refs],
+            "artifact_refs": [ref.model_dump(mode="json") for ref in self.artifact_refs],
             "timestamp": self.timestamp,
             "backend_metadata": _thaw_json(self.backend_metadata),
         }
@@ -174,7 +191,7 @@ class RobotTransition:
     steps_used: int
     terminated: bool
     truncated: bool
-    success: bool
+    success: bool | None
     termination_reason: str | None = None
     info: Mapping[str, Any] = field(default_factory=dict)
 
@@ -185,10 +202,12 @@ class RobotTransition:
             raise TypeError("steps_used must be an int")
         if self.steps_used < 0:
             raise ValueError("steps_used must be non-negative")
-        for name in ("terminated", "truncated", "success"):
+        for name in ("terminated", "truncated"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a bool")
-        if self.success and not self.done:
+        if self.success is not None and not isinstance(self.success, bool):
+            raise TypeError("success must be a bool or None")
+        if self.success is True and not self.done:
             raise ValueError("success requires a terminal transition")
         if self.done and self.termination_reason is None:
             raise ValueError("a terminal transition requires termination_reason")

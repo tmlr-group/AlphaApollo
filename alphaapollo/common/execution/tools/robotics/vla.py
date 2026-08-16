@@ -192,7 +192,7 @@ class VLAActTool:
             "backend_info": deepcopy(dict(transition.info)),
             "observation": transition.observation.to_dict(),
             "environment_terminated": transition.done,
-            "environment_success": transition.success,
+            "environment_success": bool(transition.success),
             "next_action_required": not transition.done,
             "terminated": transition.terminated,
             "truncated": transition.truncated,

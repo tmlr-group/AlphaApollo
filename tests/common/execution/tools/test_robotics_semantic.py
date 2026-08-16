@@ -82,6 +82,26 @@ class _Backend:
     terminate_after: int | None = None
     terminal_success: bool = False
 
+    @property
+    def terminated(self) -> bool:
+        return self.terminate_after is not None and len(self.calls) >= self.terminate_after
+
+    @property
+    def truncated(self) -> bool:
+        return False
+
+    @property
+    def success(self) -> bool | None:
+        return self.terminal_success if self.terminated else None
+
+    @property
+    def termination_reason(self) -> str | None:
+        return "task_success" if self.terminated else None
+
+    @property
+    def steps_used(self) -> int:
+        return len(self.calls) * 3
+
     def reset(self, task: RobotTask) -> RobotResetResult:
         return RobotResetResult(observation=self.observe(), info={"task_id": task.task_id})
 

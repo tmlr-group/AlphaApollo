@@ -20,7 +20,13 @@ from alphaapollo.common.execution.robotics.schemas import (
 
 @runtime_checkable
 class RobotBackend(Protocol):
-    """Own robot reset, observation, action execution, and cleanup."""
+    """Own robot execution and expose authoritative cumulative episode state.
+
+    Semantic tools call :meth:`execute`; the environment observes the resulting
+    episode state through the properties below.  ``steps_used`` is cumulative
+    since the latest successful :meth:`reset`, not the delta from the last
+    transition.
+    """
 
     def reset(self, task: RobotTask) -> RobotResetResult: ...
 
@@ -29,6 +35,21 @@ class RobotBackend(Protocol):
     def execute(self, action: RobotAction) -> RobotTransition: ...
 
     def close(self) -> None: ...
+
+    @property
+    def terminated(self) -> bool: ...
+
+    @property
+    def truncated(self) -> bool: ...
+
+    @property
+    def success(self) -> bool | None: ...
+
+    @property
+    def termination_reason(self) -> str | None: ...
+
+    @property
+    def steps_used(self) -> int: ...
 
 
 __all__ = ["RobotBackend"]
