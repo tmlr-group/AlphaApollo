@@ -55,7 +55,7 @@ def _encode_png(image: Any) -> bytes:
     """Encode an RGB observation without importing robotics extras at module load."""
 
     try:
-        import imageio.v2 as imageio
+        import imageio.v3 as iio
         import numpy as np
     except ImportError as exc:
         raise RuntimeError(
@@ -66,7 +66,7 @@ def _encode_png(image: Any) -> bytes:
         raise ValueError(f"RoboCasa RGB image must have HxWx3 shape, got {array.shape}")
     if array.dtype != np.uint8:
         array = array.astype(np.uint8)
-    return imageio.imwrite("<bytes>", array, extension=".png")
+    return iio.imwrite("<bytes>", array, extension=".png")
 
 
 def _json_value(value: Any, *, path: str) -> Any:
