@@ -198,13 +198,18 @@ def _unreadable_reason(agent_result: AgentResult) -> str:
     ``termination_reason == "final"``: the Environment that ends the episode
     never sees the backend's ``finish_reason``. Measured on AIME 2026, one
     verifier spent all 12,000 completion tokens deliberating inside a JSON
-    string and was cut mid-token, so the only evidence that its judgment was
-    incomplete rather than malformed lives on the last generation response. Say
-    which it was, because raising the budget fixes one and never the other.
+    string and was cut mid-token, so its judgment was incomplete rather than
+    malformed. Say which it was, because raising the budget fixes one and never
+    the other.
+
+    ``AgentResult.output_truncated`` is read rather than re-derived from the
+    last turn's ``finish_reason`` here. This function used to do its own lookup,
+    which was correct while it was the only consumer; the scorer and the report
+    now ask the same question, and two derivations of one fact from one source
+    is exactly the drift the field exists to prevent.
     """
 
-    turns = agent_result.turns
-    if turns and getattr(turns[-1].generation_response, "finish_reason", None) == "length":
+    if agent_result.output_truncated:
         return (
             "invalid verifier output (the reply was cut off at the sampling "
             "max_tokens limit, so no complete judgment was ever emitted)"
