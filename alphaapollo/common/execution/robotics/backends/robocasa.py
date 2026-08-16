@@ -108,6 +108,7 @@ class RoboCasaBackend:
         self._create_options = options
         self.env: Any = None
         self._signature: tuple[str, int | None, int | None] | None = None
+        self._last_observation: RobotObservation | None = None
 
     def _create_env(self, spec: RobotEpisodeSpec, seed: int) -> Any:
         from robocasa.utils.env_utils import create_env
@@ -140,7 +141,7 @@ class RoboCasaBackend:
         )
 
     def get_observation(self) -> RobotObservation:
-        if self.env is None:
+        if self._last_observation is None:
             raise RuntimeError("RoboCasa backend must be reset before observation")
         return self._last_observation
 
@@ -149,9 +150,8 @@ class RoboCasaBackend:
             raise RuntimeError("RoboCasa backend must be reset before execute")
         if action.command not in self.action_signatures:
             raise ValueError(f"Unknown RoboCasa skill: {action.command!r}")
-        steps_used, state_changed, failure, observation, info = _execute_skill(
-            self.env, action, camera_names=self.camera_names
-        )
+        steps_used, state_changed, failure, raw_observation, info = _execute_skill(self.env, action)
+        observation = self._observe(raw_observation)
         won = _won(self.env, info)
         done = bool(won)
         return RobotTransition(
@@ -408,77 +408,29 @@ def _place(env: Any, location: str, *, held_object: str | None) -> tuple[int, bo
 def _execute_skill(
     env: Any,
     action: RobotAction,
-    *,
-    camera_names: tuple[str, ...] | list[str],
-) -> tuple[int, bool, str | None, RobotObservation, dict[str, Any]]:
-    """Run one skill to completion; the caller builds the transition."""
+) -> tuple[int, bool, str | None, Any, dict[str, Any]]:
+    """Run one skill to completion; the caller assembles the observation.
+
+    ``info["resolved_object"]`` carries the internal object handle the
+    language name resolved to, for debugging; it is backend bookkeeping,
+    not an agent-facing capability.
+    """
 
     if action.command == "grasp":
         obj_name = _resolve_object(env, action.args["object"])
         steps, ok, obs = _grasp(env, obj_name)
-        return (
-            steps,
-            ok,
-            None if ok else "grasp_failed",
-            _observation_from(env, obs, camera_names),
-            {"object": obj_name},
-        )
+        return steps, ok, None if ok else "grasp_failed", obs, {"resolved_object": obj_name}
     if action.command == "place":
         held = next((name for name in ("obj",) if name in getattr(env, "objects", {})), None)
         steps, ok, obs = _place(env, action.args["location"], held_object=held)
-        return (
-            steps,
-            ok,
-            None if ok else "place_failed",
-            _observation_from(env, obs, camera_names),
-            {},
-        )
+        return steps, ok, None if ok else "place_failed", obs, {}
     if action.command == "pick_place":
         obj_name = _resolve_object(env, action.args["object"])
         steps_grasp, ok, obs = _grasp(env, obj_name)
         if not ok:
-            return (
-                steps_grasp,
-                False,
-                "grasp_failed",
-                _observation_from(env, obs, camera_names),
-                {"object": obj_name},
-            )
+            return steps_grasp, False, "grasp_failed", obs, {"resolved_object": obj_name}
         steps_place, ok_place, obs = _place(env, action.args["location"], held_object=obj_name)
         total = steps_grasp + steps_place
         failure = None if ok_place else "place_failed"
-        return (
-            total,
-            ok_place,
-            failure,
-            _observation_from(env, obs, camera_names),
-            {"object": obj_name},
-        )
+        return total, ok_place, failure, obs, {"resolved_object": obj_name}
     raise ValueError(f"no runtime for skill {action.command!r}")
-
-
-def _observation_from(env: Any, obs: Any, camera_names) -> RobotObservation:
-    """Assemble a RobotObservation from the last raw sim observation."""
-
-    task_name = getattr(env, "name", None) or "unknown"
-    images = {}
-    state = {}
-    text_parts = [f"task={task_name}"]
-    if isinstance(obs, Mapping):
-        for camera in camera_names:
-            key = f"{camera}_image"
-            if key in obs:
-                images[camera] = np.asarray(obs[key])
-        for key in ("robot0_eef_pos", "robot0_gripper_qpos"):
-            if key in obs:
-                state[key] = np.asarray(obs[key]).tolist()
-    eef = state.get("robot0_eef_pos")
-    if eef is not None:
-        coordinates = ", ".join(f"{value:.2f}" for value in eef)
-        text_parts.append(f"end-effector at ({coordinates})")
-    gripper = state.get("robot0_gripper_qpos")
-    if gripper is not None:
-        text_parts.append(f"gripper={gripper}")
-    return RobotObservation(
-        text=" | ".join(text_parts), images=images, state=state, task_name=task_name
-    )

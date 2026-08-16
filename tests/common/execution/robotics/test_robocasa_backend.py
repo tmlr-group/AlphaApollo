@@ -36,6 +36,7 @@ def _fake_backend() -> RoboCasaBackend:
     backend._create_options = {}
     backend.env = None
     backend._signature = None
+    backend._last_observation = None
     return backend
 
 
@@ -91,17 +92,16 @@ def test_backend_observation_assembles_images_and_state() -> None:
     assert "task=coffee" in observation.text
 
 
-def test_backend_execute_reports_steps_and_success(tmp_path, monkeypatch) -> None:
+def test_backend_execute_reports_steps_and_updates_cached_observation(monkeypatch) -> None:
     backend = _fake_backend()
-    env = _FakeGymEnv()
-    backend.env = env
+    backend.env = _FakeGymEnv()
     backend._signature = ("coffee", 1, 1)
     executed: list[RobotAction] = []
 
-    def fake_skill(inner_env, action, *, camera_names):
-        del inner_env, camera_names
+    def fake_skill(inner_env, action):
+        del inner_env
         executed.append(action)
-        return 5, True, None, backend._observe({"robot0_eef_pos": np.zeros(3)}), {"success": True}
+        return 5, True, None, {"robot0_eef_pos": np.array([9.0, 9.0, 9.0])}, {"success": True}
 
     monkeypatch.setattr(
         "alphaapollo.common.execution.robotics.backends.robocasa._execute_skill",
@@ -115,6 +115,8 @@ def test_backend_execute_reports_steps_and_success(tmp_path, monkeypatch) -> Non
     assert transition.termination_reason == "success"
     assert transition.steps_used == 5
     assert transition.info["action_is_effective"] is True
+    # get_observation must reflect the post-execution state, not the reset.
+    assert backend.get_observation().state["robot0_eef_pos"] == [9.0, 9.0, 9.0]
 
 
 def test_backend_rejects_unknown_command_and_uninitialized_use() -> None:

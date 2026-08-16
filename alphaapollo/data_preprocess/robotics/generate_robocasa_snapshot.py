@@ -78,7 +78,6 @@ def _build_row(task_name: str, scene_seed: int) -> dict[str, Any]:
     )
     try:
         env.seed = scene_seed
-        # this numpy build lacks the top-level ``np.default_rng`` alias
         env.rng = np.random.default_rng(scene_seed)
         env.reset()
         ep_meta = env.get_ep_meta()

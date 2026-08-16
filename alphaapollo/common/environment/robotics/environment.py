@@ -96,25 +96,27 @@ class RoboticsEnvironment(BaseEnvironment[Any, str]):
             # A malformed or inadmissible turn burns a primitive call but
             # never touches the backend; validity reaches the trainer.
             self._primitive_calls += 1
-            self._record(action, None, response_format_valid, env_action_valid, 0.0, False, None, 0)
-            transition = EnvironmentTransition(
+            done = self._budget_exhausted()
+            reason = "budget_exhausted" if done else None
+            if done:
+                self._active = False
+            self._record(
+                action, None, response_format_valid, env_action_valid, 0.0, done, reason, 0
+            )
+            return EnvironmentTransition(
                 observation=self._backend.get_observation(),
                 reward=0.0,
-                done=False,
-                success=None,
+                done=done,
+                success=False if done else None,
                 response_format_valid=response_format_valid,
                 env_action_valid=env_action_valid,
-                termination_reason=None,
+                termination_reason=reason,
                 metadata={
-                    **dict(self._backend.get_observation().state),
+                    "invalid_turn": True,
                     "primitive_calls": self._primitive_calls,
                     "simulator_steps": self._simulator_steps,
                 },
             )
-            self._maybe_close_budget()
-            if not self._active:
-                transition = self._terminate_transition(transition, "budget_exhausted")
-            return transition
 
         backend_transition = self._backend.execute(projected)
         self._primitive_calls += 1
@@ -122,8 +124,9 @@ class RoboticsEnvironment(BaseEnvironment[Any, str]):
         done = bool(backend_transition.done)
         reason = backend_transition.termination_reason
         if not done and self._budget_exhausted():
-            done = True
-            reason = "budget_exhausted"
+            done, reason = True, "budget_exhausted"
+        elif done and not reason:
+            reason = "task_terminated"
         if done:
             self._active = False
         self._record(
@@ -143,9 +146,7 @@ class RoboticsEnvironment(BaseEnvironment[Any, str]):
             success=bool(backend_transition.success) if done else None,
             response_format_valid=response_format_valid,
             env_action_valid=env_action_valid,
-            termination_reason=str(reason)
-            if done and reason
-            else ("task_terminated" if done else None),
+            termination_reason=str(reason) if done else None,
             metadata={
                 **dict(backend_transition.info),
                 "primitive_calls": self._primitive_calls,
@@ -173,33 +174,25 @@ class RoboticsEnvironment(BaseEnvironment[Any, str]):
     def simulator_steps(self) -> int:
         return self._simulator_steps
 
-    def trajectory(self) -> tuple[Mapping[str, Any], ...]:
-        """The complete episode record: actions, validity, outcomes, provenance."""
+    @property
+    def is_active(self) -> bool:
+        """Whether an episode is open (initialized and not terminated)."""
 
-        return tuple(self._trajectory)
+        return self._active and not self._closed
+
+    def trajectory(self) -> tuple[Mapping[str, Any], ...]:
+        """The complete episode record: actions, validity, outcomes, provenance.
+
+        Records are copied on read: the trajectory is auditable episode
+        evidence, and a consumer must not be able to rewrite it.
+        """
+
+        return tuple(dict(record) for record in self._trajectory)
 
     def _budget_exhausted(self) -> bool:
         return (
             self._primitive_calls >= self._max_primitive_calls
             or self._simulator_steps >= self._max_simulator_steps
-        )
-
-    def _maybe_close_budget(self) -> None:
-        if self._budget_exhausted():
-            self._active = False
-
-    def _terminate_transition(
-        self, transition: EnvironmentTransition, reason: str
-    ) -> EnvironmentTransition:
-        return EnvironmentTransition(
-            observation=transition.observation,
-            reward=transition.reward,
-            done=True,
-            success=False,
-            response_format_valid=transition.response_format_valid,
-            env_action_valid=transition.env_action_valid,
-            termination_reason=reason,
-            metadata=dict(transition.metadata),
         )
 
     def _record(

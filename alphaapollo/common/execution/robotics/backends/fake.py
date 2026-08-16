@@ -61,6 +61,8 @@ class FakeRobotBackend:
         )
 
     def get_observation(self) -> RobotObservation:
+        if not self.resets:
+            raise RuntimeError("fake backend must be reset before observation")
         calls = len(self.executed)
         return RobotObservation(
             text=f"task={self.resets[-1].task_name if self.resets else 'unknown'} | "

@@ -97,7 +97,7 @@ def test_environment_enforces_the_simulator_step_budget() -> None:
 
     environment.step(_PICK_PLACE)
     assert environment.simulator_steps == 30
-    assert environment._active is True
+    assert environment.is_active is True
 
     second = environment.step(_PICK_PLACE)
     assert second.done is True
@@ -118,6 +118,7 @@ def test_invalid_turn_burns_a_call_without_touching_the_backend() -> None:
     assert transition.termination_reason == "budget_exhausted"
     assert transition.response_format_valid is False
     assert transition.env_action_valid is False
+    assert transition.metadata["invalid_turn"] is True
     record = environment.trajectory()[0]
     assert record["command"] is None and record["steps_used"] == 0
 
@@ -133,6 +134,23 @@ def test_environment_requires_task_name_and_guards_lifecycle() -> None:
     with pytest.raises(RuntimeError, match="current state"):
         environment.init(_context(task_name="task"))
     environment.close()
+
+
+def test_backends_satisfy_the_backend_protocol_structurally() -> None:
+    from alphaapollo.common.execution.robotics import RobotBackend
+
+    assert isinstance(FakeRobotBackend(), RobotBackend)
+
+
+def test_trajectory_records_are_copies() -> None:
+    environment = RoboticsEnvironment(FakeRobotBackend())
+    environment.init(_context(task_name="task"))
+    environment.step(_PICK_PLACE)
+
+    record = environment.trajectory()[0]
+    record["reward"] = 999.0  # type: ignore[index]
+
+    assert environment.trajectory()[0]["reward"] != 999.0
 
 
 def test_registry_creates_robotics_environment() -> None:

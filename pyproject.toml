@@ -83,7 +83,7 @@ math = ["sympy>=1.12,<2"]
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
 # RoboCasa itself and its robosuite backend are installed from source per
-# alphaapollo/common/environment/robocasa/UPSTREAM.md (RoboCasa365 is not on
+# alphaapollo/common/execution/robotics/backends/UPSTREAM.md (RoboCasa365 is not on
 # PyPI); this extra only carries the PyPI-side stack. The commit pins land
 # with the on-GPU milestone that first installs the source trees.
 robocasa = ["gymnasium>=0.29", "mujoco>=3.1", "egl-probe>=1.0", "numpy>=1.24"]
