@@ -4,6 +4,8 @@ The preprocessing package follows a flat, v2-style layout:
 
 - `prepare_aime.py` owns AIME-specific row normalization.
 - `prepare_custom_data.py` maps user-selected columns from local or Hub data.
+- `prepare_robocasa.py` builds the vendored RoboCasa365 task-suite snapshot
+  into a prepared dataset with the scene triplet in `env_payload`.
 - `core.py` owns stable identity, validation, public/private separation, and builds.
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
 
@@ -58,7 +60,7 @@ target directory exists.
 
 ## Which preparer do I want?
 
-Both preparers run the same build pipeline in `core.py` and produce the same
+The preparers run the same build pipeline in `core.py` and produce the same
 directory layout, manifest, and public/private split. They differ in one thing
 only: how a raw row becomes a `PreparedExample`.
 
@@ -79,7 +81,30 @@ only: how a raw row becomes a `PreparedExample`.
 Rule of thumb: reach for `prepare_aime` for an AIME-shaped, integer-answer math
 dataset from a known layout. Reach for `prepare_custom_data` for anything else,
 including AIME-like data whose answers are not integers in `[0, 999]` or whose
-columns you want to select explicitly.
+columns you want to select explicitly. `prepare_robocasa` is not a choice you
+make — it builds the one vendored RoboCasa task suite.
+
+## Prepare RoboCasa
+
+RoboCasa tasks have no text answer: the simulator's success predicate decides
+the outcome. `prepare_robocasa` therefore records a placeholder `answer`,
+declares `grader_id="environment_success"`, and is the first preparer to fill
+the reserved `env_payload` column — the `(task_name, layout_id, style_id,
+scene_seed)` scene triplet that a training-side loader needs to rebuild the
+exact scene (see [Reserved private fields](#reserved-private-fields)).
+
+```bash
+# build from the committed snapshot (370 tasks)
+python -m alphaapollo.data_preprocess.prepare_robocasa
+
+# or from a locally regenerated snapshot (requires the robocasa runtime)
+python -m alphaapollo.data_preprocess.generate_robocasa_snapshot --output my.jsonl
+python -m alphaapollo.data_preprocess.prepare_robocasa --data-source my.jsonl
+```
+
+The snapshot rows are generated deterministically (generator seed 42, matching
+the ENPIRE arXiv 2606.19980 matched-evaluation protocol) and instructions are
+recorded from each built scene, so they embed the sampled object name.
 
 ## Prepare custom data
 

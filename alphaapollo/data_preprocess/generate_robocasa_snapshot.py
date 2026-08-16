@@ -1,8 +1,9 @@
 """Deterministic RoboCasa365 task-suite snapshot generator.
 
-Runs inside the robocasa runtime environment (``alphaapollo-robocasa`` conda
-env with the kitchen assets downloaded); it is deliberately NOT imported by
-``prepare_robocasa``, which only reads the committed snapshot.
+Runs inside an environment with the robocasa runtime installed (see
+docs/environments/robocasa.md for the source-install procedure); it is
+deliberately NOT imported by ``prepare_robocasa``, which only reads the
+committed snapshot.
 
 Protocol: for every registered kitchen task the generator builds the scene
 once with a task-stable seed derived from the generator seed (42, matching
