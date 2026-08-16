@@ -1,8 +1,8 @@
 """Prepare reproducible public/private datasets from Hub or local sources.
 
 The default serialized format is Parquet. JSON and JSONL are available for
-small datasets and debugging. Dataset-specific entry points live in flat
-``prepare_*.py`` modules following the AlphaApollo v2 convention.
+small datasets and debugging. General entry points live in flat ``prepare_*.py``
+modules; benchmark-specific robotics preparers live under ``robotics/``.
 """
 
 from alphaapollo.data_preprocess.core import (

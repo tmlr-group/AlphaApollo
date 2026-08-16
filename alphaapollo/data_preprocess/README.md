@@ -1,9 +1,11 @@
 # Dataset preprocessing
 
-The preprocessing package follows a flat, v2-style layout:
+The preprocessing package keeps general sources flat and groups robotics
+sources by benchmark:
 
 - `prepare_aime.py` owns AIME-specific row normalization.
 - `prepare_custom_data.py` maps user-selected columns from local or Hub data.
+- `robotics/prepare_libero.py` normalizes metadata-only LIBERO task records.
 - `core.py` owns stable identity, validation, public/private separation, and builds.
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
 
@@ -58,7 +60,7 @@ target directory exists.
 
 ## Which preparer do I want?
 
-Both preparers run the same build pipeline in `core.py` and produce the same
+All preparers run the same build pipeline in `core.py` and produce the same
 directory layout, manifest, and public/private split. They differ in one thing
 only: how a raw row becomes a `PreparedExample`.
 
@@ -75,11 +77,37 @@ only: how a raw row becomes a `PreparedExample`.
   as metadata (`--metadata-keys`), and how answers should be graded
   (`--grader-id`). Everything is a string answer with `answer_type="string"`,
   and only the columns you name are carried over.
+- `robotics/prepare_libero.py` accepts one metadata row per LIBERO task. It
+  validates the selected official suite, keeps the language instruction and
+  stable identity public, and stores BDDL, initial-state, and demonstration
+  references in the private environment payload. It never imports LIBERO,
+  reads demonstration trajectories, or starts a simulator.
 
 Rule of thumb: reach for `prepare_aime` for an AIME-shaped, integer-answer math
 dataset from a known layout. Reach for `prepare_custom_data` for anything else,
 including AIME-like data whose answers are not integers in `[0, 999]` or whose
-columns you want to select explicitly.
+columns you want to select explicitly. Reach for `robotics.prepare_libero` for
+metadata exported from one of the five official LIBERO suites.
+
+## Prepare LIBERO task metadata
+
+Each input row names a task instruction, task index and name, problem folder,
+BDDL file, initial-state file, and demonstration path. Select one of
+`libero_spatial`, `libero_object`, `libero_goal`, `libero_90`, or `libero_10`:
+
+```bash
+python -m alphaapollo.data_preprocess.robotics.prepare_libero \
+  --data-source ./libero_spatial.jsonl \
+  --suite libero_spatial \
+  --output-root ./data
+```
+
+The selected suite is also the default dataset name. `libero_90` defaults to a
+`train` split and the other suites default to `test`; `--splits` can override
+that source label. The public projection can be loaded through the ordinary
+Workflow dataset mapping using `statement` as the input and `task_uid` as the
+id. Simulator-facing metadata remains in the private `env_payload` for the
+robotics integration layer.
 
 ## Prepare custom data
 
