@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ruff: noqa: E501 - embedded HTML/CSS stays readable and byte-stable as complete rules
 """Render AlphaApollo run directories into one self-contained HTML trajectory viewer.
 
 The page shows the *complete* interaction for every trajectory: system prompt,
@@ -6,7 +7,7 @@ user prompt, the tools offered, tool_choice, assistant output, tool calls and
 tool results, plus the scored outcome.
 
 Usage:
-    python scripts/visualize_trajectory.py RUN_DIR [RUN_DIR ...] -o OUT.html
+    python -m alphaapollo.workflows.visualize RUN_DIR [RUN_DIR ...] -o OUT.html
 
 A "run dir" is any directory containing cells of the shape
 ``<mode>/<problem>/sample-NNN/`` with ``canonical/trajectories.jsonl`` inside.
@@ -28,7 +29,9 @@ from typing import Any
 # loading
 # --------------------------------------------------------------------------
 
-TASK_ID_RE = re.compile(r"^(?P<input>[^:]+):branch-(?P<branch>\d+):(?P<step>[^:]+):iteration-(?P<iter>\d+)$")
+TASK_ID_RE = re.compile(
+    r"^(?P<input>[^:]+):branch-(?P<branch>\d+):(?P<step>[^:]+):iteration-(?P<iter>\d+)$"
+)
 
 
 def read_json(path: Path) -> tuple[Any, str | None]:
@@ -86,6 +89,7 @@ def find_cells(run_dir: Path) -> list[Path]:
 # verifier verdict analysis  (the headline finding)
 # --------------------------------------------------------------------------
 
+
 def analyse_verifier_text(text: str) -> dict[str, Any]:
     """Try to parse a verifier payload the way the runtime would.
 
@@ -123,12 +127,17 @@ def analyse_verifier_text(text: str) -> dict[str, Any]:
 # html helpers
 # --------------------------------------------------------------------------
 
+
 def esc(value: Any) -> str:
     """Escape anything for HTML text/attribute context. Never returns None."""
     if value is None:
         return ""
     if not isinstance(value, str):
-        value = json.dumps(value, ensure_ascii=False, indent=2) if isinstance(value, (dict, list)) else str(value)
+        value = (
+            json.dumps(value, ensure_ascii=False, indent=2)
+            if isinstance(value, (dict, list))
+            else str(value)
+        )
     return html.escape(value, quote=True)
 
 
@@ -142,14 +151,18 @@ def content_to_text(content: Any) -> str:
         parts = []
         for part in content:
             if isinstance(part, dict):
-                parts.append(part.get("text") or part.get("content") or json.dumps(part, ensure_ascii=False))
+                parts.append(
+                    part.get("text") or part.get("content") or json.dumps(part, ensure_ascii=False)
+                )
             else:
                 parts.append(str(part))
         return "\n".join(parts)
     return json.dumps(content, ensure_ascii=False, indent=2)
 
 
-def block(kind: str, label: str, body_html: str, *, meta: str = "", open_by_default: bool = True) -> str:
+def block(
+    kind: str, label: str, body_html: str, *, meta: str = "", open_by_default: bool = True
+) -> str:
     """A titled, collapsible block. Long bodies scroll inside their own box."""
     op = " open" if open_by_default else ""
     meta_html = f'<span class="meta">{esc(meta)}</span>' if meta else ""
@@ -198,7 +211,7 @@ def render_inline_text(text: str) -> str:
     out: list[str] = []
     pos = 0
     for m in INLINE_TAG_RE.finditer(text):
-        lead = text[pos:m.start()]
+        lead = text[pos : m.start()]
         if lead.strip():
             out.append(pre(lead.strip()))
         tag = m.group("tag").lower()
@@ -211,13 +224,15 @@ def render_inline_text(text: str) -> str:
             except Exception:  # noqa: BLE001
                 pass
         looks_err = kind == "tres" and re.search(r"traceback|error|exception", inner, re.I)
-        out.append(block(
-            "raw" if looks_err else kind,
-            label + (" (error)" if looks_err else ""),
-            pre(inner),
-            meta=f"&lt;{tag}&gt;".replace("&lt;", "<").replace("&gt;", ">"),
-            open_by_default=kind != "think",
-        ))
+        out.append(
+            block(
+                "raw" if looks_err else kind,
+                label + (" (error)" if looks_err else ""),
+                pre(inner),
+                meta=f"&lt;{tag}&gt;".replace("&lt;", "<").replace("&gt;", ">"),
+                open_by_default=kind != "think",
+            )
+        )
         pos = m.end()
     tail = text[pos:]
     if tail.strip():
@@ -228,6 +243,7 @@ def render_inline_text(text: str) -> str:
 # --------------------------------------------------------------------------
 # rendering
 # --------------------------------------------------------------------------
+
 
 def render_tools(tools: Any, tool_choice: Any, tool_calls: Any) -> str:
     """Always render, even with zero calls — absence of tool use is a finding."""
@@ -246,8 +262,10 @@ def render_tools(tools: Any, tool_choice: Any, tool_calls: Any) -> str:
     elif not names:
         # A model_visible=False tool exposes no schema at all; the model drives it
         # with inline special tokens instead. Empty here is correct, not missing.
-        note = ('<span class="flag ok">no schema exposed &mdash; inline special-token tool '
-                '(model_visible=False)</span>')
+        note = (
+            '<span class="flag ok">no schema exposed &mdash; inline special-token tool '
+            "(model_visible=False)</span>"
+        )
     return (
         f'<div class="{cls}">'
         f'<span class="k">tools offered:</span> <code>{esc(offered)}</code>'
@@ -287,7 +305,9 @@ def render_messages(messages: list[Any], start: int) -> str:
             continue
         role = msg.get("role", "?")
         text = content_to_text(msg.get("content"))
-        kind = {"system": "sys", "user": "usr", "tool": "tres", "assistant": "asst"}.get(role, "usr")
+        kind = {"system": "sys", "user": "usr", "tool": "tres", "assistant": "asst"}.get(
+            role, "usr"
+        )
         label = {"tool": "tool result"}.get(role, role)
         meta = ""
         if role == "tool":
@@ -296,8 +316,10 @@ def render_messages(messages: list[Any], start: int) -> str:
         extra = render_tool_calls(msg.get("tool_calls"))
         # Inline special tokens can appear on any role: python mode returns the
         # tool observation as a *user* message carrying <tool_response>.
-        body = render_inline_text(text) if role != "system" else (
-            pre(text) if text else '<p class="empty">(no text)</p>'
+        body = (
+            render_inline_text(text)
+            if role != "system"
+            else (pre(text) if text else '<p class="empty">(no text)</p>')
         )
         out.append(block(kind, label, body + extra, meta=meta, open_by_default=role != "system"))
     return "".join(out)
@@ -319,8 +341,12 @@ def render_turn(turn: dict, prev_msg_count: int) -> tuple[str, int]:
     if reasoning:
         parts.append(block("think", "reasoning", pre(reasoning), open_by_default=False))
     parts.append(
-        block("asst", "assistant", render_inline_text(text),
-              meta=f"finish_reason={finish}" if finish else "")
+        block(
+            "asst",
+            "assistant",
+            render_inline_text(text),
+            meta=f"finish_reason={finish}" if finish else "",
+        )
     )
     parts.append(render_tool_calls(resp.get("tool_calls")))
     parts.append("</div>")
@@ -358,12 +384,10 @@ def render_verifier_panel(traj: dict, wf_output: dict | None, wf_step: dict | No
     if mismatch:
         banner = (
             '<div class="banner">Verdict discarded: the verifier emitted valid-looking JSON claiming '
-            f'<b>{esc(info["claimed_verdict"])}</b>, but it failed to parse, so the runtime recorded '
-            f'<b>{esc(recorded)}</b>. Unescaped LaTeX backslashes are invalid JSON escapes.</div>'
+            f"<b>{esc(info['claimed_verdict'])}</b>, but it failed to parse, so the runtime recorded "
+            f"<b>{esc(recorded)}</b>. Unescaped LaTeX backslashes are invalid JSON escapes.</div>"
         )
-    table = "".join(
-        f'<tr><th>{esc(k)}</th><td><code>{esc(v)}</code></td></tr>' for k, v in rows
-    )
+    table = "".join(f"<tr><th>{esc(k)}</th><td><code>{esc(v)}</code></td></tr>" for k, v in rows)
     return (
         f'<div class="{cls}">{banner}<table class="kv">{table}</table>'
         + block("raw", "raw verifier output (verbatim)", pre(raw), open_by_default=bool(mismatch))
@@ -398,7 +422,9 @@ def render_trajectory(traj: dict, wf_output: dict | None, wf_step: dict | None) 
 
     final_text = traj.get("final_text") or ""
     if final_text and step != "verify":
-        body.append(block("final", "final_text for this step", pre(final_text), open_by_default=False))
+        body.append(
+            block("final", "final_text for this step", pre(final_text), open_by_default=False)
+        )
 
     return f'<section class="step">{head}<div class="stepbody">{"".join(body)}</div></section>'
 
@@ -432,25 +458,34 @@ def render_cell(cell: Path, root: Path) -> tuple[str, dict]:
     def kv(k, v):
         return f'<div class="cellkv"><span>{esc(k)}</span><b>{esc(v)}</b></div>'
 
-    summary = "".join([
-        kv("final answer", result.get("final_answer", "—")),
-        kv("gold answer", result.get("gold_answer", "—")),
-        kv("correct", result.get("correct", "—")),
-        kv("verdict", result.get("verdict", "—")),
-        kv("rounds", result.get("rounds", "—")),
-        kv("solver tool calls", result.get("solver_tool_calls", "—")),
-        kv("prompt tokens", result.get("prompt_tokens", "—")),
-        kv("completion tokens", result.get("completion_tokens", "—")),
-        kv("wall seconds", round(result["wall_seconds"], 1) if isinstance(result.get("wall_seconds"), (int, float)) else "—"),
-        kv("termination", result.get("termination_reason", "—")),
-    ])
+    summary = "".join(
+        [
+            kv("final answer", result.get("final_answer", "—")),
+            kv("gold answer", result.get("gold_answer", "—")),
+            kv("correct", result.get("correct", "—")),
+            kv("verdict", result.get("verdict", "—")),
+            kv("rounds", result.get("rounds", "—")),
+            kv("solver tool calls", result.get("solver_tool_calls", "—")),
+            kv("prompt tokens", result.get("prompt_tokens", "—")),
+            kv("completion tokens", result.get("completion_tokens", "—")),
+            kv(
+                "wall seconds",
+                round(result["wall_seconds"], 1)
+                if isinstance(result.get("wall_seconds"), (int, float))
+                else "—",
+            ),
+            kv("termination", result.get("termination_reason", "—")),
+        ]
+    )
 
     notices = []
     for err in (terr, rerr, werr):
         if err:
             notices.append(f'<div class="notice">{esc(err)}</div>')
     if not trajs:
-        notices.append('<div class="notice">No trajectories on disk for this cell — the run may still be in flight.</div>')
+        notices.append(
+            '<div class="notice">No trajectories on disk for this cell — the run may still be in flight.</div>'
+        )
 
     # step-sequence strip (handles repeats: revise/verify can appear N times)
     seq = []
@@ -460,15 +495,22 @@ def render_cell(cell: Path, root: Path) -> tuple[str, dict]:
     seq_html = f'<div class="seq">{"&rarr;".join(seq)}</div>' if seq else ""
 
     steps_html = "".join(
-        render_trajectory(t, step_out.get(parse_task_id(t.get("task_id", ""))[0:2]),
-                          step_raw.get(parse_task_id(t.get("task_id", ""))[0:2]))
+        render_trajectory(
+            t,
+            step_out.get(parse_task_id(t.get("task_id", ""))[0:2]),
+            step_raw.get(parse_task_id(t.get("task_id", ""))[0:2]),
+        )
         for t in trajs
     )
 
     stats = {
-        "mode": mode, "problem": problem, "cid": cid,
-        "correct": ok, "solver_tool_calls": result.get("solver_tool_calls"),
-        "verdict": result.get("verdict"), "rounds": result.get("rounds"),
+        "mode": mode,
+        "problem": problem,
+        "cid": cid,
+        "correct": ok,
+        "solver_tool_calls": result.get("solver_tool_calls"),
+        "verdict": result.get("verdict"),
+        "rounds": result.get("rounds"),
         "n_steps": len(trajs),
     }
 
@@ -477,7 +519,7 @@ def render_cell(cell: Path, root: Path) -> tuple[str, dict]:
         f'<h2><span class="dot {status}"></span>{esc(problem)} '
         f'<span class="mode">{esc(mode)}</span></h2>'
         f'<div class="path">{esc(str(rel))}</div>'
-        f'{"".join(notices)}'
+        f"{''.join(notices)}"
         f'<div class="cellsum">{summary}</div>'
         f"{seq_html}"
         f"{steps_html}"
@@ -578,7 +620,8 @@ document.addEventListener('DOMContentLoaded',function(){
 
 def build_page(cells_html: list[str], stats: list[dict], sources: list[str]) -> str:
     toc = "".join(
-        f'<a href="#{esc(s["cid"])}">{esc(s["problem"])} &middot; {esc(s["mode"])}</a>' for s in stats
+        f'<a href="#{esc(s["cid"])}">{esc(s["problem"])} &middot; {esc(s["mode"])}</a>'
+        for s in stats
     )
     n_zero = [s for s in stats if s.get("solver_tool_calls") == 0]
     n_incon = [s for s in stats if str(s.get("verdict")) == "inconclusive"]
@@ -614,7 +657,7 @@ side by side.</li>
 {findings}
 <div class="ctrls"><button id="expand" type="button">Expand all</button><button id="collapse" type="button">Collapse all</button></div>
 <nav class="toc">{toc}</nav>
-{''.join(cells_html)}
+{"".join(cells_html)}
 <footer>Sources:<ul style="list-style:none;padding:0">{src}</ul>
 Self-contained: no external CSS, JS, fonts or network requests.</footer>
 </div>
@@ -623,7 +666,9 @@ Self-contained: no external CSS, JS, fonts or network requests.</footer>
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("run_dirs", nargs="+", type=Path, help="AlphaApollo run directories")
     ap.add_argument("-o", "--output", type=Path, required=True, help="output HTML file")
     args = ap.parse_args(argv)
