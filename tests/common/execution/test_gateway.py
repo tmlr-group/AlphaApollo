@@ -19,7 +19,7 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.common.execution.backends.base import OutputChunk
+from alphaapollo.common.execution.sandbox.base import OutputChunk
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 

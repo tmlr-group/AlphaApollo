@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from alphaapollo.common.execution.backends.base import (
+from alphaapollo.common.execution.sandbox.base import (
     CancellationToken,
     OutputSink,
     SandboxBackend,

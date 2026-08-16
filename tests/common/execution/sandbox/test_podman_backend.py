@@ -17,13 +17,13 @@ import dataclasses
 
 import pytest
 
-from alphaapollo.common.execution.backends.base import (
+from alphaapollo.common.execution.sandbox.base import (
     LEAN_DEFAULT,
     PODMAN_DEFAULT,
     PYTHON_DEFAULT,
     SandboxProfileError,
 )
-from alphaapollo.common.execution.backends.podman import (
+from alphaapollo.common.execution.sandbox.podman import (
     PodmanBackend,
     PodmanBackendError,
     PodmanCliError,

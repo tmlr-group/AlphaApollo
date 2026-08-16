@@ -14,9 +14,9 @@ import time
 
 import pytest
 
-from alphaapollo.common.execution.backends._podman import runner as podman_runner
-from alphaapollo.common.execution.backends.base import CancellationToken
-from alphaapollo.common.execution.backends.podman import (
+from alphaapollo.common.execution.sandbox._podman import runner as podman_runner
+from alphaapollo.common.execution.sandbox.base import CancellationToken
+from alphaapollo.common.execution.sandbox.podman import (
     WORKSPACE,
     PodmanCliError,
     PodmanResult,

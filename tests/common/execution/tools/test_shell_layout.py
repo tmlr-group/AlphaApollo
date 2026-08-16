@@ -3,8 +3,8 @@
 from pathlib import Path
 
 from alphaapollo.common.execution import output
-from alphaapollo.common.execution.backends._podman import backend as podman_backend
-from alphaapollo.common.execution.backends._podman import runner as podman_runner
+from alphaapollo.common.execution.sandbox._podman import backend as podman_backend
+from alphaapollo.common.execution.sandbox._podman import runner as podman_runner
 from alphaapollo.common.execution.tools.builtins import shell
 from alphaapollo.common.execution.tools.builtins._files import command as files_command
 from alphaapollo.common.execution.tools.builtins._files import tools as files_tools

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.common.execution.backends.base import (
+from alphaapollo.common.execution.sandbox.base import (
     PYTHON_DEFAULT,
     VERIFIER_DEFAULT,
     SandboxLifecycle,

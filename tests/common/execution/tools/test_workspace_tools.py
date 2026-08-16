@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.common.execution.backends.base import CancellationToken
 from alphaapollo.common.execution.output import DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES
+from alphaapollo.common.execution.sandbox.base import CancellationToken
 from alphaapollo.common.execution.tools import (
     EditTool,
     FindTool,

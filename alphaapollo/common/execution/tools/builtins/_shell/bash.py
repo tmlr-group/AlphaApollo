@@ -10,13 +10,13 @@ from __future__ import annotations
 import logging
 from dataclasses import asdict, dataclass
 
-from alphaapollo.common.execution.backends.base import (
+from alphaapollo.common.execution.output import format_truncated_output, truncate_tail
+from alphaapollo.common.execution.sandbox.base import (
     CancellationToken,
     OutputSink,
     SandboxBackend,
     StreamingSandboxBackend,
 )
-from alphaapollo.common.execution.output import format_truncated_output, truncate_tail
 from alphaapollo.common.execution.tools.base import ToolRequest
 from alphaapollo.common.execution.tools.schemas import CostProgressRecord, ToolCallRecord
 from alphaapollo.common.execution.workspace import ArtifactStore
