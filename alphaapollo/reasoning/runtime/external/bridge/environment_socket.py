@@ -34,6 +34,7 @@ __all__ = [
 
 ENVIRONMENT_SOCKET_NAME = ".alphaapollo-environment.json"
 _MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+_CLOSE_TIMEOUT_S = 2.0
 
 
 class RuntimeEnvironmentSocket:
@@ -48,7 +49,10 @@ class RuntimeEnvironmentSocket:
         self._transitions: list[EnvironmentTransition] = []
         self._errors: list[BaseException] = []
         self._state_lock = threading.Lock()
+        self._close_lock = threading.Lock()
         self._closed = threading.Event()
+        self._terminal_reason: str | None = None
+        self._rejected_post_termination_calls = 0
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)
@@ -87,13 +91,25 @@ class RuntimeEnvironmentSocket:
         with self._state_lock:
             return tuple(self._errors)
 
+    @property
+    def rejected_post_termination_calls(self) -> int:
+        with self._state_lock:
+            return self._rejected_post_termination_calls
+
+    @property
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
     def close(self) -> None:
-        if self._closed.is_set():
-            return
-        self._closed.set()
-        self._server.close()
-        self._thread.join(timeout=2.0)
-        self._path.unlink(missing_ok=True)
+        with self._close_lock:
+            self._closed.set()
+            self._server.close()
+            self._thread.join(timeout=_CLOSE_TIMEOUT_S)
+            self._path.unlink(missing_ok=True)
+            if self._thread.is_alive():
+                raise RuntimeError(
+                    "Environment bridge did not finish its in-flight step before close"
+                )
 
     def _serve(self) -> None:
         while not self._closed.is_set():
@@ -110,29 +126,66 @@ class RuntimeEnvironmentSocket:
     def _serve_one(self, connection: socket.socket) -> None:
         try:
             request = _receive_json(connection)
-            token = request.get("token")
-            if not isinstance(token, str) or not secrets.compare_digest(token, self._token):
-                raise PermissionError("invalid Environment bridge token")
+        except BaseException:  # noqa: BLE001 - an untrusted peer is not the owned session
+            self._send_response(
+                connection,
+                _error_response(
+                    "invalid_environment_bridge_request",
+                    "Environment bridge request is malformed",
+                ),
+            )
+            return
+        token = request.get("token")
+        if not isinstance(token, str) or not secrets.compare_digest(token, self._token):
+            self._send_response(
+                connection,
+                _error_response(
+                    "invalid_environment_bridge_token",
+                    "Environment bridge authentication failed",
+                ),
+            )
+            return
+        try:
             action = request.get("action")
             if not isinstance(action, Mapping):
                 raise TypeError("Environment bridge action must be a JSON object")
+            with self._state_lock:
+                terminal_reason = self._terminal_reason
+                if terminal_reason is not None:
+                    self._rejected_post_termination_calls += 1
+            if terminal_reason is not None:
+                self._send_response(
+                    connection,
+                    _error_response(
+                        "environment_terminated",
+                        "Runtime-owned Environment has already terminated",
+                        termination_reason=terminal_reason,
+                    ),
+                )
+                return
             transition = normalize_environment_transition(self._environment.step(action))
             with self._state_lock:
                 self._transitions.append(transition)
+                if transition.done:
+                    self._terminal_reason = transition.termination_reason
             response = {"payload": _tool_payload(transition)}
         except BaseException as exc:  # noqa: BLE001 - surfaced by the owning Runtime
             with self._state_lock:
                 self._errors.append(exc)
-            response = {
-                "error": {
-                    "code": "environment_bridge_failed",
-                    "message": "Runtime-owned Environment failed to step the tool call",
-                }
-            }
+            response = _error_response(
+                "environment_bridge_failed",
+                "Runtime-owned Environment failed to step the tool call",
+            )
+        self._send_response(connection, response)
+
+    def _send_response(self, connection: socket.socket, response: Mapping[str, Any]) -> None:
         try:
             _send_json(connection, response)
         except OSError:
             return
+        except BaseException as exc:  # noqa: BLE001 - the owning Runtime must see truncation
+            with self._state_lock:
+                self._errors.append(exc)
 
 
 class EnvironmentSocketToolBridge:
@@ -161,7 +214,7 @@ class EnvironmentSocketToolBridge:
             return _RemoteToolResult(
                 {
                     "ok": False,
-                    "status": "failed",
+                    "status": error.get("status", "failed"),
                     "error": dict(error),
                 }
             )
@@ -180,6 +233,10 @@ class _RemoteToolResult:
 
     def observation_payload(self) -> dict[str, Any]:
         return dict(self._payload)
+
+
+def _error_response(code: str, message: str, **details: Any) -> dict[str, Any]:
+    return {"error": {"code": code, "message": message, **details}}
 
 
 def _tool_payload(transition: EnvironmentTransition) -> dict[str, Any]:

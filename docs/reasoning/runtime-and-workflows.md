@@ -66,6 +66,13 @@ always reconstructed. The Environment half has two explicit modes:
   socket into the Runtime-owned Environment. Its real transitions, reward,
   limits, timeout, and termination reason are retained; an unbridged/native
   tool event makes the run fail instead of being mislabeled as Environment-owned;
+- native and external runtimes initialize through the same `EnvironmentContext`
+  and seed resolver. A non-empty initial observation becomes the external
+  session's prompt, and init metadata is retained on the result;
+- a terminal transition closes the Environment action boundary: later MCP calls
+  receive `environment_terminated` without another step. The agent's eventual
+  answer is preserved and the result records that it was produced after the
+  Environment bound;
 - the request messages are a transcript reconstructed from observed events,
   flagged `provider_options["messages_reconstructed"]`, never presented as the
   context the external agent actually sent.

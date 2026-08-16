@@ -23,7 +23,7 @@ agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ 
 | 3 | The CLI spawns the server: `python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server --tools bash`. For pi the client doing the spawning is ours. | `external/bridge/{mcp_server.py,pi_extension.ts}` |
 | 4 | `tools/list` is answered from the canonical `ToolCatalog`. | `common/execution/tools/registry.py` |
 | 5 | A `tools/call` becomes the same function-call action a model would emit. With `environment.type: none` it goes directly to a `ToolBridge`; with a configured Environment it crosses an authenticated per-task loopback socket back to the Runtime process and calls `Environment.step`. | `external/bridge/{mcp_server.py,environment_socket.py}` |
-| 6 | The selected owner applies allowlists, budgets, timeouts, and sandbox policy. Environment-backed runs retain the exact returned transition in the trajectory. | `common/environment/default/environment.py`, `external_agent_runtime.py` |
+| 6 | The selected owner applies allowlists, budgets, timeouts, and sandbox policy. Environment-backed runs retain every returned transition field and mark it as a real Environment step. | `common/environment/default/environment.py`, `external_agent_runtime.py` |
 | 7 | The result becomes the canonical observation payload and returns as an MCP result. | `common/environment/default/projection.py` |
 | 8 | The agent's stream reports the call, which the runtime projects into `AgentTurn` records as for any tool call. | `external_agent_runtime.py` |
 
@@ -41,6 +41,15 @@ Two consequences of the shared sandbox:
 - **Calls are served one at a time.** Agents do issue parallel tool calls (pi
   does by default), and one gateway session owns one container, exactly as an
   Environment steps one action at a time.
+
+When an Environment transition is terminal, the Runtime endpoint stops calling
+`Environment.step` and rejects every later tool request with
+`environment_terminated`. The agent may still finish its vendor-owned model
+loop, but the trajectory records the rejected-call count and
+`bounded_after_termination`; its final answer remains the agent's answer rather
+than being replaced by a tool observation. A parallel-call aggregate is marked
+`synthesized: true` because its summed reward and last observation are a
+projection, while each component transition remains embedded unchanged.
 
 An Environment-backed run requires the external agent to expose only the
 bridge. Claude Code therefore uses `tools: []`, and pi uses

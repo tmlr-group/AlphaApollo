@@ -31,7 +31,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
-import inspect
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -39,16 +38,32 @@ from dataclasses import dataclass, field, is_dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.generation.base import GenerationRequest, SamplingOptions
-from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
+from alphaapollo.reasoning._immutable import _freeze_json_mapping
 from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentResult,
     AgentRuntime,
     AgentTask,
     AgentTurn,
 )
+from alphaapollo.reasoning.runtime.environment_lifecycle import (
+    EnvironmentInitialization,
+)
+from alphaapollo.reasoning.runtime.environment_lifecycle import (
+    effective_task_seed as _task_seed,
+)
+from alphaapollo.reasoning.runtime.environment_lifecycle import (
+    initialize_environment as _init_environment,
+)
+from alphaapollo.reasoning.runtime.environment_lifecycle import (
+    normalize_environment_init as _normalize_init,
+)
 from alphaapollo.reasoning.runtime.trajectory_slot import _TrajectorySlot
 
 __all__ = ["AlphaApolloAgentRuntime", "EnvironmentProjector"]
+
+# Preserve the existing private test/debugging name while shared lifecycle code
+# owns the implementation.
+_EnvironmentInit = EnvironmentInitialization
 
 
 @runtime_checkable
@@ -95,42 +110,6 @@ class _EnvironmentProjectionSource(Protocol):
     """Optional batch hook for selecting a slot's Environment projector."""
 
     def projector(self, slot_index: int) -> EnvironmentProjector: ...
-
-
-@dataclass(frozen=True, slots=True)
-class _EnvironmentContext:
-    """Structural stand-in for the current Common ``EnvironmentContext``.
-
-    Keep this narrow mirror until Common supplies the Runtime-only ``sample_id``
-    and ``routing_key`` fields through a portable EnvironmentBatch contract.
-    """
-
-    session_id: str
-    actor: str
-    task_id: str
-    branch_id: str = "main"
-    round_index: int = 0
-    sample_id: int = 0
-    seed: int | None = None
-    routing_key: str = ""
-    system_prompt: str = ""
-    user_prompt: str = ""
-    task_payload: dict[str, Any] = field(default_factory=dict)
-    environment_config: dict[str, Any] = field(default_factory=dict)
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True, slots=True)
-class _EnvironmentInit:
-    observation: Any
-    metadata: Mapping[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "metadata",
-            _freeze_json_mapping(self.metadata, where="Environment init metadata"),
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,7 +205,7 @@ class _PerSlotEnvironmentBatch:
         for index, (task, environment) in enumerate(zip(tasks, self._environments, strict=True)):
             # A started init is owned even if it raises after acquiring resources.
             self._initialized[index] = True
-            results.append(_normalize_init(_init_environment(environment, task, seed=self._seed)))
+            results.append(_init_environment(environment, task, seed=self._seed))
         return results
 
     def step(
@@ -581,65 +560,6 @@ def _validate_tasks(tasks: Sequence[AgentTask]) -> tuple[AgentTask, ...]:
     return result
 
 
-def _init_environment(environment: Any, task: AgentTask, *, seed: int | None) -> Any:
-    init = getattr(environment, "init", None)
-    if not callable(init):
-        raise TypeError("Environment must expose init()")
-    try:
-        signature = inspect.signature(init)
-        required = [
-            parameter
-            for parameter in signature.parameters.values()
-            if parameter.kind
-            in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            and parameter.default is inspect.Parameter.empty
-        ]
-    except (TypeError, ValueError):
-        required = []
-    if len(required) >= 2:
-        return init(task.system, task.prompt)
-    metadata = _thaw_json(task.metadata)
-    resolved_seed = _task_seed(task, seed)
-    return init(
-        _EnvironmentContext(
-            session_id=str(metadata.pop("session_id", task.task_id)),
-            actor=str(metadata.pop("actor", metadata.pop("role", "agent"))),
-            task_id=task.task_id,
-            branch_id=task.branch_id,
-            round_index=task.round_index,
-            sample_id=task.sample_id,
-            seed=resolved_seed,
-            routing_key=task.routing_key,
-            system_prompt=task.system,
-            user_prompt=task.prompt,
-            task_payload=copy.deepcopy(metadata.pop("task_payload", {})),
-            environment_config=copy.deepcopy(metadata.pop("environment_config", {})),
-            metadata=metadata,
-        )
-    )
-
-
-def _normalize_init(result: Any) -> _EnvironmentInit:
-    """Validate every supported init shape into one Runtime-owned record."""
-
-    if isinstance(result, tuple) and len(result) == 2:
-        observation, metadata = result
-    else:
-        if isinstance(result, type) or not is_dataclass(result):
-            raise TypeError(
-                "Environment init must return a typed init record or (observation, metadata) tuple"
-            )
-        missing = [name for name in ("observation", "metadata") if not hasattr(result, name)]
-        if missing:
-            raise TypeError("Environment init record is missing field(s): " + ", ".join(missing))
-        observation = result.observation
-        metadata = result.metadata
-    metadata = {} if metadata is None else metadata
-    if not isinstance(metadata, Mapping):
-        raise TypeError("Environment init metadata must be a mapping")
-    return _EnvironmentInit(observation, copy.deepcopy(dict(metadata)))
-
-
 def _normalize_transition(result: Any) -> _EnvironmentTransition:
     """Project a pre-#195 transition through one strict temporary adapter.
 
@@ -728,14 +648,6 @@ def _transition_reward(value: Any) -> float:
     if not math.isfinite(reward):
         raise ValueError("Environment transition reward must be finite")
     return reward
-
-
-def _task_seed(task: AgentTask, runtime_seed: int | None) -> int | None:
-    if task.sampling_seed is not None:
-        return task.sampling_seed
-    if runtime_seed is None:
-        return None
-    return runtime_seed + task.sample_id
 
 
 def _generation_group_id(

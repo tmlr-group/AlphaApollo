@@ -712,6 +712,15 @@ def _external_session_options(
                     "Environment owns external-agent tools"
                 )
             session["tool_mode"] = mode
+        elif agent == "fake":
+            if tool_ids:
+                raise ConfigError(
+                    f"{where} cannot grant Environment-owned tools to the scripted fake agent"
+                )
+        else:
+            raise ConfigError(
+                f"{where} agent {agent!r} has no verified exclusive Environment tool mode"
+            )
     if not tool_ids:
         return session
     declared = dict(session.get("mcp_servers") or {})

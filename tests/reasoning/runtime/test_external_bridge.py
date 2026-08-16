@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -281,6 +282,114 @@ def test_mcp_call_steps_the_runtime_owned_environment(tmp_path: Path) -> None:
     action = environment.actions[0]
     assert isinstance(action, dict)
     assert action["function"] == {"name": "bash", "arguments": {"command": "echo hi"}}
+
+
+def test_terminal_environment_rejects_later_calls_without_stepping(tmp_path: Path) -> None:
+    class _Environment:
+        def __init__(self) -> None:
+            self.actions: list[object] = []
+
+        def step(self, action: object) -> EnvironmentTransition:
+            self.actions.append(action)
+            return EnvironmentTransition(
+                observation="limit reached",
+                reward=0.0,
+                done=True,
+                success=False,
+                termination_reason="max_tool_calls",
+                metadata={"tool_request": {"tool_id": "bash"}},
+            )
+
+    environment = _Environment()
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(environment, endpoint)
+    bridge = EnvironmentSocketToolBridge(endpoint)
+    try:
+        first = bridge.dispatch(
+            {"id": "first", "function": {"name": "bash", "arguments": {}}}, None
+        ).observation_payload()
+        second = bridge.dispatch(
+            {"id": "second", "function": {"name": "bash", "arguments": {}}}, None
+        ).observation_payload()
+    finally:
+        owner.close()
+
+    assert first["ok"] is True
+    assert second["error"]["code"] == "environment_terminated"
+    assert second["error"]["termination_reason"] == "max_tool_calls"
+    assert len(environment.actions) == 1
+    assert len(owner.transitions) == 1
+    assert owner.rejected_post_termination_calls == 1
+    assert owner.errors == ()
+
+
+def test_rejected_local_peers_do_not_poison_the_owned_session(tmp_path: Path) -> None:
+    class _Environment:
+        def step(self, _action: object) -> EnvironmentTransition:
+            return EnvironmentTransition(observation="ok", reward=0.0, done=False)
+
+    endpoint_path = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(_Environment(), endpoint_path)
+    endpoint = json.loads(endpoint_path.read_text())
+    address = (endpoint["host"], endpoint["port"])
+    try:
+        with socket.create_connection(address) as connection:
+            connection.sendall(b'{"token":"wrong","action":{}}\n')
+            assert json.loads(connection.makefile().readline())["error"]["code"] == (
+                "invalid_environment_bridge_token"
+            )
+        with socket.create_connection(address) as connection:
+            connection.sendall(b"{")
+        payload = (
+            EnvironmentSocketToolBridge(endpoint_path)
+            .dispatch({"id": "owned", "function": {"name": "bash", "arguments": {}}}, None)
+            .observation_payload()
+        )
+    finally:
+        owner.close()
+
+    assert payload == {"ok": True, "content": "ok"}
+    assert len(owner.transitions) == 1
+    assert owner.errors == ()
+
+
+def test_close_fails_loudly_while_an_environment_step_is_in_flight(tmp_path: Path) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class _Environment:
+        def step(self, _action: object) -> EnvironmentTransition:
+            started.set()
+            assert release.wait(timeout=10.0)
+            return EnvironmentTransition(observation="done", reward=0.0, done=False)
+
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(_Environment(), endpoint)
+    results: list[dict[str, Any]] = []
+
+    def dispatch() -> None:
+        results.append(
+            EnvironmentSocketToolBridge(endpoint)
+            .dispatch({"id": "slow", "function": {"name": "bash", "arguments": {}}}, None)
+            .observation_payload()
+        )
+
+    worker = threading.Thread(target=dispatch)
+    worker.start()
+    assert started.wait(timeout=2.0)
+
+    with pytest.raises(RuntimeError, match="in-flight step"):
+        owner.close()
+    assert owner.is_alive is True
+
+    release.set()
+    worker.join(timeout=2.0)
+    owner.close()
+
+    assert worker.is_alive() is False
+    assert owner.is_alive is False
+    assert results == [{"ok": True, "content": "done"}]
+    assert len(owner.transitions) == 1
 
 
 def test_build_server_rejects_a_selection_it_cannot_serve() -> None:

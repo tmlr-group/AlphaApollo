@@ -230,7 +230,10 @@ class TestEndToEnd:
         )
         assert trajectory["metadata"]["environment"]["stepped"] is True
         transition = trajectory["turns"][0]["environment_transition"]
-        assert "external" not in transition["metadata"]
+        assert transition["metadata"]["external_environment"] == {
+            "environment_stepped": True,
+            "synthesized": False,
+        }
         assert transition["termination_reason"] == "model_output"
 
     def test_external_run_persists_results_and_labelled_trajectories(self, tmp_path: Path) -> None:
@@ -353,6 +356,33 @@ class TestBridgedToolGrants:
         assert args[args.index("--environment-socket") + 1] == (".alphaapollo-environment.json")
         assert "--max-tool-calls" not in args
         assert session["tools"] == ()
+
+    def test_environment_backed_agent_requires_an_explicit_exclusive_mode(self) -> None:
+        from alphaapollo.workflows.config import ResourceConfig
+
+        resource = ResourceConfig(
+            type="external",
+            options={"agent": "future_vendor", "model": "m", "session": {}},
+        )
+
+        with pytest.raises(ConfigError, match="no verified exclusive Environment tool mode"):
+            workflow_resources._external_session_options(
+                resource,
+                ("bash",),
+                where="runtimes.solver",
+                environment_backed=True,
+            )
+
+    def test_fake_agent_cannot_claim_environment_owned_tools(self, tmp_path: Path) -> None:
+        config = parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
+
+        with pytest.raises(ConfigError, match="scripted fake agent"):
+            workflow_resources._external_session_options(
+                config.runtimes["solver"],
+                ("bash",),
+                where="runtimes.solver",
+                environment_backed=True,
+            )
 
     def test_a_role_grant_reaches_the_runtime_that_executes_it(self, tmp_path: Path) -> None:
         mapping = self._bridged(tmp_path)

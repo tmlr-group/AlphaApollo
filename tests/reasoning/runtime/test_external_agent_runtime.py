@@ -15,7 +15,11 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.environment.base import EnvironmentObservation, EnvironmentTransition
+from alphaapollo.common.environment.base import (
+    EnvironmentInitResult,
+    EnvironmentObservation,
+    EnvironmentTransition,
+)
 from alphaapollo.common.generation.base import SamplingOptions, ToolCall
 from alphaapollo.common.trajectory.recorder import SensitiveEnvironmentInputError
 from alphaapollo.reasoning.runtime.agent_runtime import AgentResult, AgentTask
@@ -44,9 +48,9 @@ class _RecordingEnvironment:
         self.initialized = False
         self.closed = False
 
-    def init(self, _context: object) -> object:
+    def init(self, _context: object) -> EnvironmentInitResult:
         self.initialized = True
-        return object()
+        return EnvironmentInitResult(observation=None)
 
     def step(self, action: object) -> EnvironmentTransition:
         self.actions.append(action)
@@ -321,6 +325,8 @@ class TestHonestLabelling:
         aggregate = result.turns[0].environment_transition
         assert aggregate.reward == 1.0
         assert aggregate.metadata["external_environment"]["aggregated_parallel_steps"] == 2
+        assert aggregate.metadata["external_environment"]["environment_stepped"] is True
+        assert aggregate.metadata["external_environment"]["synthesized"] is True
         assert result.turns[1].environment_transition.termination_reason == "model_output"
 
     def test_environment_termination_discards_later_external_turns(self) -> None:
@@ -344,8 +350,36 @@ class TestHonestLabelling:
 
         assert len(result.turns) == 1
         assert result.termination_reason == "max_steps"
-        assert result.final_text == "observation:bash"
+        assert result.final_text == "answer after the limit"
         assert result.metadata["environment"]["discarded_post_termination_turns"] == 1
+        assert result.metadata["environment"]["bounded_after_termination"] is True
+
+    def test_terminal_parallel_step_retains_answer_and_accounts_for_rejected_call(self) -> None:
+        events = (
+            ExternalEvent(kind="tool_call", tool_call=_tool_call(0)),
+            ExternalEvent(kind="tool_call", tool_call=_tool_call(1, name="read")),
+            ExternalEvent(kind="tool_result", content="limit", call_id="call-0", tool_id="bash"),
+            ExternalEvent(kind="tool_result", content="rejected", call_id="call-1", tool_id="read"),
+            ExternalEvent(kind="message", content="bounded answer"),
+        )
+        outcome = ExternalRunOutcome(final_text="bounded answer", events=events)
+
+        result = project_outcome(
+            _task(),
+            outcome,
+            agent="fake",
+            model="m",
+            sampling=SAMPLING,
+            environment_transitions=(
+                _real_transition(tool_id="bash", done=True, reason="max_tool_calls"),
+            ),
+            rejected_post_termination_calls=1,
+        )
+
+        assert result.final_text == "bounded answer"
+        assert result.termination_reason == "max_tool_calls"
+        assert result.metadata["environment"]["rejected_post_termination_tool_calls"] == 1
+        assert result.metadata["environment"]["bounded_after_termination"] is True
 
     def test_task_metadata_is_preserved_alongside_the_labels(self) -> None:
         outcome = ExternalRunOutcome(
@@ -389,15 +423,81 @@ class TestRunBatchContract:
         assert environment.initialized is True
         assert environment.closed is True
         assert len(result.turns) == 2
-        assert result.turns[0].environment_transition is environment.transitions[0]
-        assert result.turns[1].environment_transition is environment.transitions[1]
+        assert result.turns[0].environment_transition.observation == (
+            environment.transitions[0].observation
+        )
+        assert result.turns[1].environment_transition.observation == (
+            environment.transitions[1].observation
+        )
         assert result.metadata["environment"] == {
             "stepped": True,
             "transitions": 2,
             "discarded_post_termination_turns": 0,
+            "rejected_post_termination_tool_calls": 0,
+            "bounded_after_termination": False,
         }
-        assert "external" not in result.turns[0].environment_transition.metadata
+        marker = result.turns[0].environment_transition.metadata["external_environment"]
+        assert marker == {"environment_stepped": True, "synthesized": False}
         assert result.termination_reason == "model_output"
+
+    def test_fresh_environments_remain_distinct_across_a_large_batch(self) -> None:
+        environments: list[_RecordingEnvironment] = []
+
+        def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
+            environment = _RecordingEnvironment()
+            environments.append(environment)
+            return environment
+
+        runtime = ExternalAgentRuntime(
+            session_factory("fake"),
+            agent="fake",
+            model="m",
+            environment_factory=environment_factory,
+            concurrency=4,
+        )
+
+        results = runtime.run_batch([_task(f"task-{index}") for index in range(30)])
+
+        assert len(results) == 30
+        assert len({id(environment) for environment in environments}) == 30
+        assert all(environment.closed for environment in environments)
+
+    def test_external_and_native_context_fields_and_initial_observation_are_shared(self) -> None:
+        captured: list[object] = []
+        seen_prompts: list[str] = []
+
+        class InitialEnvironment(_RecordingEnvironment):
+            def init(self, context: object) -> EnvironmentInitResult:
+                captured.append(context)
+                self.initialized = True
+                return EnvironmentInitResult(
+                    observation="Environment-projected problem",
+                    metadata={"source": "environment"},
+                )
+
+        class PromptSession(FakeExternalSession):
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                seen_prompts.append(task.prompt)
+                return super().run(task, workspace=workspace)
+
+        runtime = ExternalAgentRuntime(
+            PromptSession,
+            agent="fake",
+            model="m",
+            environment_factory=lambda _task: InitialEnvironment(),
+        )
+        result = runtime.run(_task("context", sample_id=7, routing_key="sticky", sampling_seed=13))
+
+        context = captured[0]
+        assert context.sample_id == 7  # type: ignore[attr-defined]
+        assert context.routing_key == "sticky"  # type: ignore[attr-defined]
+        assert context.seed == 13  # type: ignore[attr-defined]
+        assert context.metadata == {}  # type: ignore[attr-defined]
+        assert seen_prompts == ["Environment-projected problem"]
+        assert result.turns[0].generation_request.messages[1]["content"] == (
+            "Environment-projected problem"
+        )
+        assert result.metadata["environment_init"] == {"source": "environment"}
 
     def test_unbridged_tool_activity_cannot_masquerade_as_environment_steps(self) -> None:
         runtime = ExternalAgentRuntime(
@@ -416,6 +516,76 @@ class TestRunBatchContract:
 
         with pytest.raises(RuntimeError, match="did not match"):
             runtime.run(_task(tools=("bash",)))
+
+    def test_environment_budget_stops_later_calls_without_losing_the_answer(self) -> None:
+        environments: list[_RecordingEnvironment] = []
+
+        class TerminalEnvironment(_RecordingEnvironment):
+            def step(self, action: object) -> EnvironmentTransition:
+                self.actions.append(action)
+                transition = EnvironmentTransition(
+                    observation="budget reached",
+                    reward=0.0,
+                    done=True,
+                    success=False,
+                    termination_reason="max_tool_calls",
+                    metadata={"tool_request": {"tool_id": "bash"}},
+                )
+                self.transitions.append(transition)
+                return transition
+
+        class IgnoringSession:
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                bridge = EnvironmentSocketToolBridge(workspace / ENVIRONMENT_SOCKET_NAME)
+                calls = (_tool_call(0), _tool_call(1))
+                payloads = [
+                    bridge.dispatch(
+                        {
+                            "id": call.id,
+                            "function": {"name": call.name, "arguments": {}},
+                        },
+                        None,
+                    ).observation_payload()
+                    for call in calls
+                ]
+                return ExternalRunOutcome(
+                    final_text="The final answer is 204.",
+                    events=(
+                        *(ExternalEvent(kind="tool_call", tool_call=call) for call in calls),
+                        *(
+                            ExternalEvent(
+                                kind="tool_result",
+                                content=json.dumps(payload),
+                                call_id=call.id,
+                                tool_id=call.name,
+                                failed=not payload["ok"],
+                            )
+                            for call, payload in zip(calls, payloads, strict=True)
+                        ),
+                        ExternalEvent(kind="message", content="The final answer is 204."),
+                    ),
+                )
+
+            def close(self) -> None:
+                return None
+
+        def environment_factory(_task: AgentTask) -> TerminalEnvironment:
+            environment = TerminalEnvironment()
+            environments.append(environment)
+            return environment
+
+        result = ExternalAgentRuntime(
+            IgnoringSession,
+            agent="fake",
+            model="m",
+            environment_factory=environment_factory,
+        ).run(_task(tools=("bash",)))
+
+        assert result.final_text == "The final answer is 204."
+        assert result.termination_reason == "max_tool_calls"
+        assert len(environments[0].actions) == 1
+        assert result.metadata["environment"]["rejected_post_termination_tool_calls"] == 1
+        assert result.metadata["environment"]["bounded_after_termination"] is True
 
     def test_preserves_order_and_identity(self) -> None:
         runtime = ExternalAgentRuntime(
