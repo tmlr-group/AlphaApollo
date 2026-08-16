@@ -981,6 +981,59 @@ def test_json_top_level_split_does_not_require_redundant_record_labels(
     assert inputs == (WorkflowInput("one", "public problem", {"source": "safe"}),)
 
 
+def test_loader_joins_environment_task_payload_without_exposing_it_as_metadata(
+    tmp_path: Path,
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["dataset"].update(  # type: ignore[union-attr]
+        {
+            "path": "public.jsonl",
+            "format": "jsonl",
+            "task_payload_path": "private.jsonl",
+            "task_payload_key": "env_payload",
+            "task_payload_envelope": "robot_task",
+        }
+    )
+    (tmp_path / "public.jsonl").write_text(
+        json.dumps(
+            {
+                "task_id": "one",
+                "question": "pick up the cup",
+                "source": "libero",
+                "source_id": "libero",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "private.jsonl").write_text(
+        json.dumps(
+            {
+                "task_id": "one",
+                "env_payload": json.dumps({"suite": "libero_spatial", "task": 3, "seed": 7}),
+                "answer": "must not cross",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    inputs = workflow_data.load_prepared_inputs(config)
+
+    assert inputs[0].metadata == {"source": "libero"}
+    assert inputs[0].task_payload == {
+        "instruction": "pick up the cup",
+        "benchmark": "libero",
+        "backend_metadata": {
+            "suite": "libero_spatial",
+            "task": 3,
+            "seed": 7,
+        },
+    }
+    assert "answer" not in repr(inputs[0])
+
+
 def test_fake_backend_enforces_batch_identity() -> None:
     request_type = type(
         "Request",

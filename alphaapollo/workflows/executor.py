@@ -209,6 +209,8 @@ class WorkflowExecutor:
                 "role": role.id,
             }
         )
+        if slot.workflow_input.task_payload:
+            metadata["task_payload"] = _thaw_json(slot.workflow_input.task_payload)
         template = step.input_template
         if template is None:
             template = role.input_template

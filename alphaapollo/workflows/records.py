@@ -148,11 +148,17 @@ class Workflow:
 
 @dataclass(frozen=True, slots=True)
 class WorkflowInput:
-    """The GT-free data visible to one Workflow execution."""
+    """Public workflow input plus an Environment-only task payload.
+
+    ``metadata`` may be rendered into prompts. ``task_payload`` is carried to
+    the Runtime-owned Environment and is deliberately excluded from template
+    values and invocation attribution.
+    """
 
     input_id: str
     problem: str
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    task_payload: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.input_id, str) or not self.input_id.strip():
@@ -161,10 +167,17 @@ class WorkflowInput:
             raise ValueError("problem must be a non-empty string")
         if not isinstance(self.metadata, Mapping):
             raise TypeError("metadata must be a mapping")
+        if not isinstance(self.task_payload, Mapping):
+            raise TypeError("task_payload must be a mapping")
         object.__setattr__(
             self,
             "metadata",
             _freeze_json_mapping(self.metadata, "workflow input.metadata"),
+        )
+        object.__setattr__(
+            self,
+            "task_payload",
+            _freeze_json_mapping(self.task_payload, "workflow input.task_payload"),
         )
 
 

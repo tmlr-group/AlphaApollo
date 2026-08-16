@@ -661,6 +661,44 @@ def test_executor_rejects_runtime_reordering() -> None:
         )
 
 
+def test_task_payload_reaches_runtime_environment_metadata_but_not_prompt() -> None:
+    raw = {
+        "version": 1,
+        "name": "private-environment-payload",
+        "roles": [
+            {
+                "id": "solver",
+                "target": "runtime",
+                "system_prompt": "solve",
+                "input_template": "{problem}\npublic={metadata}",
+            }
+        ],
+        "steps": [{"id": "answer", "kind": "agent", "role": "solver", "output": True}],
+        "entry_step": "answer",
+        "transitions": [],
+    }
+    runtime = FakeRuntime(lambda task: task.prompt)
+    executor = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": runtime},
+        verifiers={},
+    )
+
+    executor.run(
+        WorkflowInput(
+            input_id="robot-one",
+            problem="pick up the cup",
+            metadata={"source": "public"},
+            task_payload={"scene_seed": 42},
+        )
+    )
+
+    task = runtime.batches[0][0]
+    assert "scene_seed" not in task.prompt
+    assert task.metadata["task_payload"] == {"scene_seed": 42}
+    assert task.metadata["source"] == "public"
+
+
 def test_workflow_result_retains_agent_and_verifier_trajectory_ids() -> None:
     class ProvenanceVerifier(FakeVerifier):
         def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:

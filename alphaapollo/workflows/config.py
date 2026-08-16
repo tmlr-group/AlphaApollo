@@ -86,6 +86,7 @@ _AGENT_VERIFIER_OUTPUT_FORMATS = frozenset({"json", "verdict-line"})
 _ENSEMBLE_STRATEGIES = frozenset({"first", "majority_vote"})
 _ENSEMBLE_SELECTION_KEYS = frozenset({"exact_text", "declared_answer"})
 _DATASET_FORMATS = frozenset({"json", "jsonl", "parquet"})
+_TASK_PAYLOAD_ENVELOPES = frozenset({"direct", "robot_task"})
 _OUTPUT_FORMATS = frozenset({"json", "jsonl"})
 _MAX_LOOP_ITERATIONS = 100
 _MAX_SEMANTIC_ROUTE_STATES = 100_000
@@ -422,6 +423,9 @@ class DatasetConfig:
     input_key: str = "problem"
     id_key: str | None = "id"
     metadata_keys: tuple[str, ...] = ()
+    task_payload_path: Path | None = None
+    task_payload_key: str = "env_payload"
+    task_payload_envelope: str = "direct"
 
     def __post_init__(self) -> None:
         if not isinstance(self.path, Path):
@@ -435,6 +439,18 @@ class DatasetConfig:
         _require_non_empty_string(self.input_key, "dataset.input_key")
         if self.id_key is not None:
             _require_non_empty_string(self.id_key, "dataset.id_key")
+        if self.task_payload_path is not None:
+            if not isinstance(self.task_payload_path, Path):
+                raise ConfigError("dataset.task_payload_path must resolve to a pathlib.Path")
+            if self.id_key is None:
+                raise ConfigError("dataset.task_payload_path requires dataset.id_key")
+        _require_non_empty_string(self.task_payload_key, "dataset.task_payload_key")
+        if self.task_payload_envelope not in _TASK_PAYLOAD_ENVELOPES:
+            raise ConfigError(
+                f"dataset.task_payload_envelope must be one of {sorted(_TASK_PAYLOAD_ENVELOPES)}"
+            )
+        if self.task_payload_envelope != "direct" and self.task_payload_path is None:
+            raise ConfigError("dataset.task_payload_envelope requires dataset.task_payload_path")
         object.__setattr__(
             self,
             "metadata_keys",
@@ -860,7 +876,17 @@ def _parse_ensemble(value: Any) -> EnsembleConfig:
 def _parse_dataset(value: Any, base_dir: Path) -> DatasetConfig:
     where = "run.dataset"
     raw = _mapping(value, where)
-    allowed = {"path", "format", "split", "input_key", "id_key", "metadata_keys"}
+    allowed = {
+        "path",
+        "format",
+        "split",
+        "input_key",
+        "id_key",
+        "metadata_keys",
+        "task_payload_path",
+        "task_payload_key",
+        "task_payload_envelope",
+    }
     _reject_unknown(raw, allowed, where)
     _require_keys(raw, {"path"}, where)
     raw_id_key = raw.get("id_key", "id")
@@ -873,6 +899,19 @@ def _parse_dataset(value: Any, base_dir: Path) -> DatasetConfig:
         input_key=_raw_string(raw.get("input_key", "problem"), f"{where}.input_key"),
         id_key=raw_id_key,
         metadata_keys=_raw_string_tuple(raw.get("metadata_keys", ()), f"{where}.metadata_keys"),
+        task_payload_path=(
+            _resolve_path(raw["task_payload_path"], base_dir, f"{where}.task_payload_path")
+            if raw.get("task_payload_path") is not None
+            else None
+        ),
+        task_payload_key=_raw_string(
+            raw.get("task_payload_key", "env_payload"),
+            f"{where}.task_payload_key",
+        ),
+        task_payload_envelope=_raw_string(
+            raw.get("task_payload_envelope", "direct"),
+            f"{where}.task_payload_envelope",
+        ),
     )
 
 
@@ -1450,6 +1489,7 @@ def config_digest(config: RunConfig | object) -> str:
     payload = _jsonable(coerce_config(config))
     payload.pop("output", None)
     payload.get("dataset", {}).pop("path", None)
+    payload.get("dataset", {}).pop("task_payload_path", None)
     scoring = payload.get("scoring")
     if isinstance(scoring, dict):
         scoring.pop("dataset_root", None)

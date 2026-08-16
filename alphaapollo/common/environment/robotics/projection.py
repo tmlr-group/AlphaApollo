@@ -25,8 +25,8 @@ from alphaapollo.common.environment.default.projection import (
     normalize,
     tool_response_payload,
 )
-from alphaapollo.common.environment.robotics._contracts import RobotObservation
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
+from alphaapollo.common.execution.robotics import RobotObservation
 
 __all__ = [
     "format_observation",

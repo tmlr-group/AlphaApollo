@@ -32,12 +32,6 @@ from alphaapollo.common.environment.base import (
 )
 from alphaapollo.common.environment.default.bridge import ToolBridge, ToolBridgeResult
 from alphaapollo.common.environment.default.projection import FEEDBACK_MODES, FeedbackMode
-from alphaapollo.common.environment.robotics._contracts import (
-    RobotBackend,
-    RobotObservation,
-    RobotResetResult,
-    RobotTask,
-)
 from alphaapollo.common.environment.robotics.projection import (
     format_observation,
     observation_payload,
@@ -46,6 +40,12 @@ from alphaapollo.common.environment.robotics.projection import (
     tool_call_payload,
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
+from alphaapollo.common.execution.robotics import (
+    RobotBackend,
+    RobotObservation,
+    RobotResetResult,
+    RobotTask,
+)
 from alphaapollo.common.trajectory.recorder import (
     EnvironmentCapture,
     EnvironmentCaptureKind,

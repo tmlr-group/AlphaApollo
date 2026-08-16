@@ -976,6 +976,22 @@ def test_workflow_input_nested_metadata_is_immutable_and_json_serializable() -> 
         workflow_input.metadata["source"]["name"] = "changed"  # type: ignore[index]
 
 
+def test_workflow_input_task_payload_is_immutable_and_separate_from_metadata() -> None:
+    payload = {"scene": {"seed": 7}, "objects": ["cup"]}
+
+    workflow_input = WorkflowInput(
+        input_id="robot-one",
+        problem="pick up the cup",
+        metadata={"source": "public"},
+        task_payload=payload,
+    )
+
+    assert json.loads(json.dumps(workflow_input.task_payload)) == payload
+    assert "scene" not in workflow_input.metadata
+    with pytest.raises(TypeError, match="do not support mutation"):
+        workflow_input.task_payload["scene"]["seed"] = 9  # type: ignore[index]
+
+
 def test_resource_options_support_deepcopy_and_explicit_mutable_thaw() -> None:
     resource = ResourceConfig(
         type="openai",
