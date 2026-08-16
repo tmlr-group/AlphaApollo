@@ -11,9 +11,11 @@ No Docker/Ray imports at module top level (acceptance criterion).
 
 from __future__ import annotations
 
+import io
 import os
 import pathlib
 import subprocess
+import tarfile
 
 import pytest
 
@@ -126,6 +128,47 @@ def test_persisted_store_round_trip(tmp_path: pathlib.Path) -> None:
     # A brand-new snapshotter (empty memory) must restore from the on-disk store.
     WorkspaceSnapshotter(store_root=store).restore(ws, ref)
     assert _read_tree(ws) == before
+
+
+def test_python310_fallback_restores_snapshot(monkeypatch, tmp_path: pathlib.Path) -> None:
+    """The validated fallback preserves restore support without PEP 706 APIs."""
+
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "file.txt").write_text("original")
+    snapshotter = WorkspaceSnapshotter()
+    ref = snapshotter.snapshot(ws)
+    (ws / "file.txt").write_text("mutated")
+
+    snapshotter.restore(ws, ref)
+
+    assert (ws / "file.txt").read_text() == "original"
+
+
+def test_python310_fallback_rejects_path_traversal(
+    monkeypatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    """The compatibility path must not weaken PEP 706 traversal protection."""
+
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    buffer = io.BytesIO()
+    payload = b"escaped"
+    with tarfile.open(fileobj=buffer, mode="w:") as tar:
+        member = tarfile.TarInfo("../escaped.txt")
+        member.size = len(payload)
+        tar.addfile(member, io.BytesIO(payload))
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    snapshotter = WorkspaceSnapshotter()
+    snapshotter._mem_store["malicious"] = buffer.getvalue()
+
+    with pytest.raises(SnapshotError, match="escapes the workspace"):
+        snapshotter.restore(ws, "malicious")
+
+    assert not (tmp_path / "escaped.txt").exists()
 
 
 # ---------------------------------------------------------------------------
