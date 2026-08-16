@@ -99,10 +99,24 @@ def prepare(
         statement = str(raw["instruction"]).strip()
         if not record_id or not statement:
             raise ValueError("robocasa row needs a non-empty id and instruction")
-        env_payload: dict[str, Any] = {}
-        for field in _TRIPLET_FIELDS:
+        task_name = str(raw["task_name"]).strip()
+        if not task_name:
+            raise ValueError(f"robocasa row {record_id!r} has an empty task_name")
+        env_payload: dict[str, Any] = {"task_name": task_name}
+        for field in ("layout_id", "style_id", "scene_seed"):
             value = raw[field]
-            env_payload[field] = int(value) if field != "task_name" else str(value)
+            if isinstance(value, float) and not value.is_integer():
+                raise ValueError(f"robocasa row {record_id!r} has a non-integer {field}: {value!r}")
+            number = int(value)
+            minimum = 0 if field == "scene_seed" else 1
+            if number < minimum:
+                # RoboCasa resolves layout/style ids through its registry;
+                # id 0 fails there with a cryptic KeyError, so refuse it here.
+                raise ValueError(
+                    f"robocasa row {record_id!r} has {field}={number}; "
+                    f"robocasa ids are >= {minimum}"
+                )
+            env_payload[field] = number
         extra = {key: value for key, value in raw.items() if key not in _MAPPED_FIELDS}
         return PreparedExample(
             task_uid=task_uid(context.source_id, record_id),

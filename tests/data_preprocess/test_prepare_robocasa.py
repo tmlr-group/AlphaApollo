@@ -14,8 +14,8 @@ _ROWS = [
     {
         "id": "coffee-setup-000",
         "task_name": "CoffeeSetup",
-        "layout_id": 0,
-        "style_id": 0,
+        "layout_id": 2,
+        "style_id": 5,
         "scene_seed": 42,
         "instruction": "set up the coffee machine on the counter",
         "horizon": 120,
@@ -67,8 +67,8 @@ def test_env_payload_carries_the_scene_triplet(tmp_path: Path) -> None:
     assert example.grader_id == "environment_success"
     assert example.env_payload == {
         "task_name": "CoffeeSetup",
-        "layout_id": 0,
-        "style_id": 0,
+        "layout_id": 2,
+        "style_id": 5,
         "scene_seed": 42,
     }
     # Unmapped raw fields stay private.
@@ -95,11 +95,31 @@ def test_build_is_deterministic(tmp_path: Path) -> None:
 
 
 def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
-    complete = {"layout_id": 0, "style_id": 0, "scene_seed": 1}
+    complete = {"layout_id": 1, "style_id": 1, "scene_seed": 1}
     bad_rows = [
         {"task_name": "T", **complete},  # no id, no instruction
         {"id": "x-000", "instruction": "do it", **complete},  # no task_name
         {"id": "x-001", "task_name": "T", **complete},  # no instruction
+        # empty task_name slips past nothing else
+        {"id": "x-002", "task_name": "  ", "instruction": "do it", **complete},
+        # layout id 0 breaks robocasa's registry with a cryptic KeyError
+        {
+            "id": "x-003",
+            "task_name": "T",
+            "instruction": "do it",
+            "layout_id": 0,
+            "style_id": 1,
+            "scene_seed": 1,
+        },
+        # fractional ids truncate silently if not refused
+        {
+            "id": "x-004",
+            "task_name": "T",
+            "instruction": "do it",
+            "layout_id": 1.5,
+            "style_id": 1,
+            "scene_seed": 1,
+        },
     ]
     for row in bad_rows:
         source = tmp_path / "bad.jsonl"

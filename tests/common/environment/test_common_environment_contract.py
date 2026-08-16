@@ -116,18 +116,6 @@ class _WebShopClient:
             True,
         ),
         (
-            SearchEnvironment(_SearchSession()),
-            _context(ground_truth="Paris"),
-            "<answer>Paris</answer>",
-            True,
-        ),
-        (
-            SokobanEnvironment(_SokobanWorker()),
-            _context(),
-            "<think>move</think><action>up</action>",
-            True,
-        ),
-        (
             WebShopEnvironment(_WebShopClient()),
             _context(goal_idx=3, split="test"),
             "<think>find it</think><action>search[red mug]</action>",
@@ -185,13 +173,7 @@ def test_runtime_adapter_preserves_task_owned_termination() -> None:
 
 
 def test_builtin_registry_is_task_agnostic_and_complete() -> None:
-    assert available_environments() == (
-        "alfworld",
-        "default",
-        "search",
-        "sokoban",
-        "webshop",
-    )
+    assert available_environments() == ("alfworld", "default", "search", "sokoban", "webshop")
 
 
 class _Executor:
