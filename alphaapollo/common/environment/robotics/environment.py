@@ -1,0 +1,687 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""The agent-facing robotic environment for one manipulation episode.
+
+One planner action is one tool call, mirroring the coding environment's turn
+shape. The environment is backend-agnostic: a simulator (LIBERO, RoboCasa, ...)
+or a physical robot is injected as a :class:`RobotBackend`, and the semantic
+robotics tools (``vla_act``, ``segment``, ``finish``, ...) are executed through
+the shared ``ToolBridge``.
+
+Only the backend decides whether the episode ended and whether it succeeded.
+Planner prose and ``finish(...)`` are recorded as agent claims but never scored.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from alphaapollo.common.environment.base import (
+    BaseEnvironment,
+    EnvironmentContext,
+    EnvironmentInitResult,
+    EnvironmentLifecycleError,
+    EnvironmentSession,
+    EnvironmentState,
+    EnvironmentTransition,
+)
+from alphaapollo.common.environment.default.bridge import ToolBridge, ToolBridgeResult
+from alphaapollo.common.environment.default.projection import FEEDBACK_MODES, FeedbackMode
+from alphaapollo.common.environment.robotics._contracts import (
+    RobotBackend,
+    RobotObservation,
+    RobotResetResult,
+    RobotTask,
+)
+from alphaapollo.common.environment.robotics.projection import (
+    format_observation,
+    observation_payload,
+    project_model_action,
+    robot_continuation_messages,
+    tool_call_payload,
+)
+from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
+from alphaapollo.common.trajectory.recorder import (
+    EnvironmentCapture,
+    EnvironmentCaptureKind,
+    EnvironmentEventKind,
+    EnvironmentEventSink,
+    NullEnvironmentEventSink,
+)
+
+__all__ = ["RobotEnvironment"]
+
+ArtifactLoader = Callable[[Any], bytes]
+
+_TERMINATION_ENVIRONMENT = "environment_terminated"
+_TERMINATION_TURNS = "max_turns_exhausted"
+_TERMINATION_STEPS = "max_episode_steps_exhausted"
+_TERMINATION_INTERNAL = "internal_error"
+
+
+def _positive_int_or_none(value: object, *, name: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer when provided")
+    return value
+
+
+class RobotEnvironment(BaseEnvironment[str, Any]):
+    """One backend-owned episode between an agent runtime and robotics tools.
+
+    Two budgets are enforced because one tool call can span many simulator
+    steps: ``max_turns`` bounds primitive calls and ``max_episode_steps`` bounds
+    the simulator steps they consume in total.
+    """
+
+    def __init__(
+        self,
+        *,
+        backend: RobotBackend,
+        tool_bridge: ToolBridge,
+        event_sink: EnvironmentEventSink | None = None,
+        max_turns: int | None = None,
+        max_episode_steps: int | None = None,
+        tool_timeout_s: float | None = None,
+        feedback_mode: FeedbackMode = "differentiated",
+        finish_tool_id: str = "finish",
+        load_artifact: ArtifactLoader | None = None,
+        on_close: Callable[[], None] | None = None,
+    ) -> None:
+        if not isinstance(backend, RobotBackend):
+            raise TypeError("backend must implement RobotBackend")
+        if not isinstance(tool_bridge, ToolBridge):
+            raise TypeError("tool_bridge must implement ToolBridge")
+        if tool_timeout_s is not None and (
+            isinstance(tool_timeout_s, bool)
+            or not isinstance(tool_timeout_s, (int, float))
+            or not math.isfinite(tool_timeout_s)
+            or tool_timeout_s <= 0
+        ):
+            raise ValueError("tool_timeout_s must be finite and positive when provided")
+        if feedback_mode not in FEEDBACK_MODES:
+            raise ValueError(
+                f"unknown feedback_mode {feedback_mode!r}; expected one of {sorted(FEEDBACK_MODES)}"
+            )
+        if not isinstance(finish_tool_id, str) or not finish_tool_id.strip():
+            raise ValueError("finish_tool_id must be non-empty")
+        if load_artifact is not None and not callable(load_artifact):
+            raise TypeError("load_artifact must be callable when provided")
+        if on_close is not None and not callable(on_close):
+            raise TypeError("on_close must be callable when provided")
+        self._backend = backend
+        self._tool_bridge = tool_bridge
+        self._events = event_sink or NullEnvironmentEventSink()
+        self._max_turns = _positive_int_or_none(max_turns, name="max_turns")
+        self._max_episode_steps = _positive_int_or_none(
+            max_episode_steps,
+            name="max_episode_steps",
+        )
+        self._tool_timeout_s = tool_timeout_s
+        self._feedback_mode = feedback_mode
+        self._finish_tool_id = finish_tool_id
+        self._load_artifact = load_artifact
+        self._on_close = on_close
+        self._session: EnvironmentSession | None = None
+        self._closed = False
+        self._turns = 0
+        self._steps = 0
+        self._task: RobotTask | None = None
+        self._last_observation: RobotObservation | None = None
+        self._last_request: ToolRequest | None = None
+        self._last_result: ToolResponse | ToolError | None = None
+        self._last_call_id: str | None = None
+        self._agent_claim: str | None = None
+        self._last_observation_str: str | None = None
+
+    @property
+    def session(self) -> EnvironmentSession | None:
+        return self._session
+
+    @property
+    def state(self) -> EnvironmentState:
+        if self._session is None:
+            return EnvironmentState.CLOSED if self._closed else EnvironmentState.CREATED
+        return self._session.state
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+    def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
+        if self._session is not None or self._closed:
+            raise EnvironmentLifecycleError(f"init requires created state, got {self.state.value}")
+        task = self._build_task(context)
+        session = EnvironmentSession(
+            session_id=context.session_id,
+            actor=context.actor,
+            branch_id=context.branch_id,
+        )
+        session.activate()
+        self._session = session
+        self._task = task
+        try:
+            reset = self._backend.reset(task)
+        except Exception:
+            self._session = None
+            raise
+        if not isinstance(reset, RobotResetResult):
+            self._session = None
+            raise TypeError("backend.reset() must return RobotResetResult")
+        self._last_observation = reset.observation
+        self._steps = int(self._backend.steps_used)
+        self._emit(
+            EnvironmentEventKind.INITIALIZED,
+            {"task_id": task.task_id, "benchmark": task.benchmark},
+            capture=EnvironmentCapture(
+                kind=EnvironmentCaptureKind.MODEL_INPUT,
+                content={"role": "environment", "content": task.instruction},
+            ),
+        )
+        return EnvironmentInitResult(
+            observation=task.instruction,
+            metadata={
+                "session": session.snapshot(),
+                "task_id": task.task_id,
+                "benchmark": task.benchmark,
+                "max_turns": self._max_turns,
+                "max_episode_steps": self._max_episode_steps,
+            },
+        )
+
+    def step(self, action: Any) -> EnvironmentTransition:
+        session = self._require_session()
+        session.advance()
+        self._emit(
+            EnvironmentEventKind.ACTION_RECEIVED,
+            {"action_type": type(action).__name__},
+            capture=EnvironmentCapture(
+                kind=EnvironmentCaptureKind.MODEL_OUTPUT,
+                content=_capture_model_action(action),
+            ),
+        )
+        self._last_request = None
+        self._last_result = None
+        self._last_call_id = None
+        try:
+            projected = project_model_action(action)
+        except Exception as exc:  # noqa: BLE001 - a malformed action is an internal step
+            return self._internal_failure(exc)
+
+        # Planner prose is never ground truth: it cannot terminate the episode.
+        if projected is None:
+            return self._planner_text(action)
+
+        # Bound the episode before consuming another primitive call.
+        budget_stop = self._budget_termination()
+        if budget_stop is not None:
+            return self._terminal(
+                budget_stop,
+                success=False,
+                payload=_base_payload(self._turns, self._steps),
+            )
+        self._turns += 1
+
+        if isinstance(projected, ToolError):
+            self._last_result = projected
+            self._last_call_id = projected.call_id
+            self._emit(
+                EnvironmentEventKind.PREFLIGHT_FAILED,
+                {
+                    "call_id": projected.call_id,
+                    "tool_id": projected.tool_id,
+                    "stage": projected.stage,
+                    "code": projected.code,
+                    "attempted": False,
+                },
+                capture=EnvironmentCapture(
+                    kind=EnvironmentCaptureKind.TOOL_ERROR,
+                    content=_tool_error_capture(projected),
+                ),
+            )
+            return self._after_action(projected, request=None)
+
+        request = projected
+        self._last_request = request
+        self._last_call_id = request.call_id
+
+        if request.tool_id == self._finish_tool_id:
+            # Advisory only: record the claim and defer to the backend oracle.
+            self._agent_claim = _agent_status(request)
+            self._emit(
+                EnvironmentEventKind.TOOL_REQUESTED,
+                {"call_id": request.call_id, "tool_id": request.tool_id, "advisory": True},
+                capture=EnvironmentCapture(
+                    kind=EnvironmentCaptureKind.TOOL_REQUEST,
+                    content=_tool_request_capture(request),
+                ),
+            )
+            return self._after_action(None, request=request)
+
+        try:
+            result = self._tool_bridge.dispatch(
+                action,
+                session.execution_context(timeout_s=self._tool_timeout_s),
+            )
+        except Exception as exc:  # noqa: BLE001 - a bridge failure is an internal step
+            return self._internal_failure(exc)
+        if not isinstance(result, ToolBridgeResult):
+            return self._internal_failure(
+                TypeError(
+                    f"tool bridge returned {type(result).__name__}, expected ToolBridgeResult"
+                )
+            )
+        self._emit_tool_result(result)
+        self._last_result = self._outcome_of(result)
+        return self._after_action(self._last_result, request=request)
+
+    def terminate(self, reason: str = "runtime_requested") -> None:
+        super().terminate(reason)
+        session = self._session
+        if session is not None and session.state is EnvironmentState.ACTIVE:
+            session.terminate(reason)
+            self._emit(EnvironmentEventKind.TERMINATED, {"reason": reason})
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        cleanup_errors: list[str] = []
+        try:
+            close = getattr(self._tool_bridge, "close", None)
+            if callable(close):
+                close()
+        except Exception as exc:  # noqa: BLE001 - cleanup is best-effort and retryable
+            cleanup_errors.append(f"{type(exc).__name__}: tool bridge cleanup failed")
+        try:
+            self._backend.close()
+        except Exception as exc:  # noqa: BLE001 - cleanup is best-effort and retryable
+            cleanup_errors.append(f"{type(exc).__name__}: backend cleanup failed")
+        try:
+            if self._on_close is not None:
+                self._on_close()
+        except Exception:  # noqa: BLE001 - a leased endpoint must not be stranded
+            pass
+        session = self._session
+        if session is not None and session.state is not EnvironmentState.CLOSED:
+            session.close()
+        self._emit(
+            EnvironmentEventKind.CLOSED,
+            {"cleanup_errors": cleanup_errors, "event_errors": []},
+        )
+
+    # ------------------------------------------------------------------
+    # Runtime projection
+    # ------------------------------------------------------------------
+    def project_response(self, response: object) -> Any:
+        """Project a generation into the message shape ``normalize`` accepts."""
+
+        tool_calls = getattr(response, "tool_calls", ())
+        if tool_calls:
+            return {"tool_calls": [tool_call_payload(call) for call in tool_calls]}
+        return getattr(response, "content", "") or ""
+
+    def continuation_messages(
+        self,
+        response: object,
+        transition: object,
+    ) -> tuple[Mapping[str, Any], ...]:
+        if bool(getattr(transition, "done", False)) or self._last_observation_str is None:
+            return ()
+        assistant: dict[str, Any] = {
+            "role": "assistant",
+            "content": getattr(response, "content", "") or "",
+        }
+        tool_calls = getattr(response, "tool_calls", ())
+        if tool_calls:
+            assistant["tool_calls"] = [tool_call_payload(call) for call in tool_calls]
+        return robot_continuation_messages(
+            assistant_message=assistant,
+            observation_text=self._last_observation_str,
+            observation=self._last_observation,
+            load_artifact=self._load_artifact,
+            call_id=self._last_call_id,
+        )
+
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+    def _require_session(self) -> EnvironmentSession:
+        if self._closed:
+            raise EnvironmentLifecycleError("environment is closed")
+        if self._session is None:
+            raise EnvironmentLifecycleError("operation requires an initialized environment")
+        self._session.require_active()
+        return self._session
+
+    def _build_task(self, context: EnvironmentContext) -> RobotTask:
+        task_payload = context.task_payload or {}
+        backend_metadata = task_payload.get("backend_metadata", {})
+        if backend_metadata is None:
+            backend_metadata = {}
+        if not isinstance(backend_metadata, Mapping):
+            backend_metadata = {"value": backend_metadata}
+        instruction = str(task_payload.get("instruction") or context.user_prompt or "")
+        benchmark = str(task_payload.get("benchmark") or "unknown")
+        environment_version = str(task_payload.get("environment_version") or "")
+        return RobotTask(
+            task_id=str(context.task_id or context.session_id),
+            benchmark=benchmark,
+            instruction=instruction,
+            environment_version=environment_version,
+            backend_metadata=dict(backend_metadata),
+        )
+
+    def _refresh_oracle(self) -> RobotObservation:
+        observation = self._backend.observe()
+        if not isinstance(observation, RobotObservation):
+            raise TypeError("backend.observe() must return RobotObservation")
+        self._last_observation = observation
+        self._steps = int(self._backend.steps_used)
+        return observation
+
+    def _planner_text(self, action: Any) -> EnvironmentTransition:
+        observation = self._refresh_oracle()
+        done = bool(self._backend.terminated) or bool(self._backend.truncated)
+        payload = observation_payload(
+            None,
+            request=None,
+            observation=observation,
+            environment_terminated=bool(self._backend.terminated),
+            environment_success=bool(self._backend.success),
+            next_action_required=not done,
+            feedback_mode=self._feedback_mode,
+        )
+        payload["planner_text"] = _capture_model_action(action)
+        self._last_observation_str = format_observation(payload)
+        if done:
+            return self._terminal_from_backend(payload)
+        return self._nonterminal(payload)
+
+    def _after_action(
+        self,
+        outcome: ToolResponse | ToolError | None,
+        *,
+        request: ToolRequest | None,
+    ) -> EnvironmentTransition:
+        observation = self._refresh_oracle()
+        terminated = bool(self._backend.terminated)
+        truncated = bool(self._backend.truncated)
+        success = self._backend.success
+        done = terminated or truncated
+        payload = observation_payload(
+            outcome,
+            request=request,
+            observation=observation,
+            environment_terminated=terminated,
+            environment_success=bool(success),
+            next_action_required=not done,
+            feedback_mode=self._feedback_mode,
+        )
+        payload["turns_used"] = self._turns
+        payload["episode_steps_used"] = self._steps
+        if self._agent_claim is not None:
+            payload["agent_claim"] = self._agent_claim
+        self._last_observation_str = format_observation(payload)
+        if done:
+            return self._terminal_from_backend(payload)
+        budget_stop = self._steps_termination()
+        if budget_stop is not None:
+            return self._terminal(budget_stop, success=False, payload=payload)
+        return self._nonterminal(payload)
+
+    def _terminal_from_backend(self, payload: dict[str, Any]) -> EnvironmentTransition:
+        terminated = bool(self._backend.terminated)
+        success = bool(self._backend.success) if terminated else False
+        reason = self._backend.termination_reason
+        if not reason:
+            reason = _TERMINATION_ENVIRONMENT if terminated else "truncated"
+        return self._terminal(reason, success=success, payload=payload)
+
+    def _nonterminal(self, payload: dict[str, Any]) -> EnvironmentTransition:
+        return EnvironmentTransition(
+            observation=format_observation(payload),
+            reward=0.0,
+            done=False,
+            metadata=self._metadata(payload),
+        )
+
+    def _terminal(
+        self,
+        reason: str,
+        *,
+        success: bool,
+        payload: dict[str, Any],
+    ) -> EnvironmentTransition:
+        session = self._session
+        if session is not None and session.state is EnvironmentState.ACTIVE:
+            session.terminate(reason)
+        observation = format_observation(payload)
+        self._emit(
+            EnvironmentEventKind.TERMINATED,
+            {"reason": reason, "success": success},
+            capture=EnvironmentCapture(
+                kind=EnvironmentCaptureKind.FINAL_OUTPUT,
+                content={"role": "assistant", "content": observation},
+            ),
+        )
+        metadata = self._metadata(payload)
+        metadata["termination_reason"] = reason
+        return EnvironmentTransition(
+            observation=observation,
+            reward=1.0 if success else 0.0,
+            done=True,
+            success=success,
+            termination_reason=reason,
+            metadata=metadata,
+        )
+
+    def _internal_failure(self, exc: Exception) -> EnvironmentTransition:
+        session = self._require_session()
+        session.fail(_TERMINATION_INTERNAL)
+        payload = _base_payload(self._turns, self._steps)
+        payload["error"] = {
+            "stage": "internal",
+            "code": "environment_internal_error",
+            "message": str(exc),
+        }
+        self._last_observation_str = format_observation(payload)
+        self._emit(
+            EnvironmentEventKind.FAILED,
+            {"error_type": type(exc).__name__, "error_code": "environment_internal_error"},
+        )
+        metadata = self._metadata(payload)
+        metadata["termination_reason"] = _TERMINATION_INTERNAL
+        return EnvironmentTransition(
+            observation=format_observation(payload),
+            reward=0.0,
+            done=True,
+            success=False,
+            termination_reason=_TERMINATION_INTERNAL,
+            metadata=metadata,
+        )
+
+    def _budget_termination(self) -> str | None:
+        # Pre-dispatch check: refuse to consume another primitive call.
+        if self._max_turns is not None and self._turns >= self._max_turns:
+            return _TERMINATION_TURNS
+        if self._max_episode_steps is not None and self._steps >= self._max_episode_steps:
+            return _TERMINATION_STEPS
+        return None
+
+    def _steps_termination(self) -> str | None:
+        # Post-oracle check: a tool may have consumed simulator steps.
+        if self._max_episode_steps is not None and self._steps >= self._max_episode_steps:
+            return _TERMINATION_STEPS
+        return None
+
+    def _metadata(self, payload: dict[str, Any]) -> dict[str, Any]:
+        session = self._session
+        metadata: dict[str, Any] = {
+            "observation": payload,
+            "session": session.snapshot() if session is not None else {},
+            "turns_used": self._turns,
+            "episode_steps_used": self._steps,
+        }
+        if self._last_request is not None:
+            metadata["tool_request"] = _tool_request_capture(self._last_request)
+        if isinstance(self._last_result, ToolResponse):
+            metadata["tool_response"] = _tool_response_capture(self._last_result)
+        elif isinstance(self._last_result, ToolError):
+            metadata["tool_error"] = _tool_error_capture(self._last_result)
+        return metadata
+
+    def _outcome_of(self, result: ToolBridgeResult) -> ToolResponse | ToolError | None:
+        if result.refused:
+            return ToolError(
+                stage="policy",
+                code=result.refusal_code or "tool_refused",
+                message=result.refusal_message or "tool refused",
+                call_id=result.request.call_id if result.request else None,
+                tool_id=result.request.tool_id if result.request else None,
+            )
+        if result.error is not None:
+            return result.error
+        if result.response is not None:
+            return result.response
+        return None
+
+    def _emit_tool_result(self, result: ToolBridgeResult) -> None:
+        if result.refused:
+            self._emit(
+                EnvironmentEventKind.TOOL_REFUSED,
+                {"code": result.refusal_code, "attempted": False},
+            )
+            return
+        if result.request is not None:
+            self._emit(
+                EnvironmentEventKind.TOOL_REQUESTED,
+                {
+                    "call_id": result.request.call_id,
+                    "tool_id": result.request.tool_id,
+                    "source": result.request.source,
+                },
+                capture=EnvironmentCapture(
+                    kind=EnvironmentCaptureKind.TOOL_REQUEST,
+                    content=_tool_request_capture(result.request),
+                ),
+            )
+        if isinstance(result.error, ToolError):
+            self._emit(
+                EnvironmentEventKind.PREFLIGHT_FAILED,
+                {
+                    "call_id": result.error.call_id,
+                    "tool_id": result.error.tool_id,
+                    "stage": result.error.stage,
+                    "code": result.error.code,
+                    "attempted": False,
+                },
+                capture=EnvironmentCapture(
+                    kind=EnvironmentCaptureKind.TOOL_ERROR,
+                    content=_tool_error_capture(result.error),
+                ),
+            )
+            return
+        if result.response is None:
+            return
+        self._emit(
+            EnvironmentEventKind.EXECUTION_ATTEMPTED,
+            {
+                "call_id": result.response.call_id,
+                "tool_id": result.response.tool_id,
+                "attempted": True,
+            },
+        )
+        self._emit(
+            EnvironmentEventKind.EXECUTION_COMPLETED,
+            {
+                "call_id": result.response.call_id,
+                "tool_id": result.response.tool_id,
+                "ok": result.response.exit_code == 0,
+                "attempted": True,
+                "exit_code": result.response.exit_code,
+            },
+            capture=EnvironmentCapture(
+                kind=EnvironmentCaptureKind.TOOL_RESPONSE,
+                content=_tool_response_capture(result.response),
+                artifact_refs=result.response.artifacts,
+            ),
+        )
+
+    def _emit(
+        self,
+        kind: EnvironmentEventKind,
+        payload: dict[str, Any],
+        *,
+        capture: EnvironmentCapture | None = None,
+    ) -> None:
+        session = self._session
+        if session is None:
+            return
+        try:
+            self._events.emit(kind, session, payload, capture)
+        except Exception:  # noqa: BLE001 - trajectory recording is best-effort
+            pass
+
+
+def _base_payload(turns_used: int, steps_used: int) -> dict[str, Any]:
+    return {
+        "environment_terminated": False,
+        "environment_success": False,
+        "next_action_required": False,
+        "turns_used": turns_used,
+        "episode_steps_used": steps_used,
+    }
+
+
+def _agent_status(request: ToolRequest) -> str | None:
+    status = request.arguments.get("status")
+    return status if isinstance(status, str) and status.strip() else None
+
+
+def _capture_model_action(action: Any) -> Any:
+    if isinstance(action, (str, Mapping)):
+        return action
+    dump = getattr(action, "model_dump", None)
+    if callable(dump):
+        try:
+            value = dump()
+        except Exception:  # noqa: BLE001 - a capture should never fail the episode
+            return ""
+        return value if isinstance(value, (str, Mapping)) else ""
+    return str(action)
+
+
+def _tool_request_capture(request: ToolRequest) -> dict[str, Any]:
+    return {
+        "call_id": request.call_id,
+        "tool_id": request.tool_id,
+        "arguments": request.arguments,
+        "source": request.source,
+    }
+
+
+def _tool_response_capture(response: ToolResponse) -> dict[str, Any]:
+    return {
+        "call_id": response.call_id,
+        "tool_id": response.tool_id,
+        "stdout": response.stdout,
+        "stderr": response.stderr,
+        "exit_code": response.exit_code,
+        "artifacts": [ref.model_dump(mode="json") for ref in response.artifacts],
+    }
+
+
+def _tool_error_capture(error: ToolError) -> dict[str, Any]:
+    return {
+        "call_id": error.call_id,
+        "tool_id": error.tool_id,
+        "stage": error.stage,
+        "code": error.code,
+        "message": error.message,
+    }
