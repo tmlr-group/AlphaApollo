@@ -20,13 +20,13 @@ control, which is what a steering or multi-turn driver would need; a single
 ``AgentTask`` does not, so this adapter stays on the simpler unidirectional
 mode.
 
-pi is the one agent whose built-in tool ids (``read``, ``bash``, ``edit``,
+pi-hosted runs are the ones whose built-in tool ids (``read``, ``bash``, ``edit``,
 ``write``, ``grep``, ``find``, ``ls``) are exactly this repository's
 ``PUBLIC_TOOL_IDS`` -- they were vendored from it (see ``PI_SOURCE``).  It is
 also the one with no MCP client, so ``mcp_servers`` is served through
 ``pi_extension.ts``, a bundled extension that speaks MCP to the same server the
-other two spawn.  Because an extension registers plain names, a bridged pi is
-the only one of the three whose model-facing surface matches the native path:
+other native runners spawn.  Because an extension registers plain names, a
+bridged pi-hosted run is the one whose model-facing surface matches the native path:
 ``bash``, not ``mcp__alphaapollo__bash``.  Bridging costs the tool mode --
 ``--no-tools`` would disable extension tools too, and the default leaves pi's
 own beside ours -- so a bridged run must choose ``no_builtin`` or ``allowlist``.
@@ -55,7 +55,13 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import (
     flatten_content_blocks,
 )
 
-__all__ = ["EXTENSION_PATH", "SERVERS_ENV", "PiSession", "parse_mode_json"]
+__all__ = [
+    "EXTENSION_PATH",
+    "SERVERS_ENV",
+    "CodexViaPiSession",
+    "PiSession",
+    "parse_mode_json",
+]
 
 _TOOL_MODES = ("default", "none", "no_builtin", "allowlist")
 
@@ -162,6 +168,35 @@ class PiSession:
 
     def close(self) -> None:
         self._closed = True
+
+
+class CodexViaPiSession(PiSession):
+    """Run an OpenAI Codex provider through pi's exclusive tool loop.
+
+    Native ``codex exec`` still exposes Codex-owned execution tools.  pi can
+    select the same ``openai-codex`` provider while ``--no-builtin-tools``
+    leaves only the AlphaApollo extension visible, so Environment-backed runs
+    use this explicit adapter instead of claiming the native CLI is bounded.
+    """
+
+    def __init__(self, *, provider: str = "openai-codex", **options: Any) -> None:
+        if provider != "openai-codex":
+            raise ValueError("CodexViaPiSession provider is fixed to 'openai-codex'")
+        super().__init__(provider=provider, **options)
+
+    def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+        outcome = super().run(task, workspace=workspace)
+        return ExternalRunOutcome(
+            final_text=outcome.final_text,
+            events=outcome.events,
+            termination_reason=outcome.termination_reason,
+            usage=outcome.usage,
+            provider_metadata={
+                **outcome.provider_metadata,
+                "agent": "codex_via_pi",
+                "runner": "pi",
+            },
+        )
 
 
 def parse_mode_json(stdout: str) -> ExternalRunOutcome:

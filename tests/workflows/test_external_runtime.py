@@ -152,12 +152,67 @@ class TestEnvironmentRequirement:
                 parse_run_config(mapping, base_dir=tmp_path)
             )
 
-    def test_configured_environment_is_rejected_when_nothing_can_use_it(
+    def test_external_runtime_accepts_and_receives_a_configured_environment(
         self, tmp_path: Path
     ) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["environment"] = {"type": "text_only", "options": {}}
-        with pytest.raises(ConfigError, match="use environment.type 'none'"):
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        workflow_resources._validate_composition_config(config)
+        with workflow_resources.compose_resources(config) as resources:
+            runtime = resources.runtimes["solver"]
+            assert runtime._environment_factory is not None  # type: ignore[attr-defined]
+
+    def test_native_codex_refuses_an_environment_it_cannot_exclusively_own(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["environment"] = {"type": "text_only", "options": {}}
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex", session={"sandbox": "read-only"}
+        )
+
+        with pytest.raises(ConfigError, match="Codex cannot disable all native execution tools"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
+    def test_codex_via_pi_uses_the_runtime_model_and_exclusive_tool_mode(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["environment"] = {"type": "default", "options": {}}
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex_via_pi",
+            model="gpt-5.4-mini",
+            tools=["bash"],
+            session={},
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        workflow_resources._validate_composition_config(config)
+        session_options = workflow_resources._external_session_options(
+            config.runtimes["solver"],
+            ("bash",),
+            where="runtimes.solver",
+            environment_backed=True,
+        )
+
+        assert session_options["model"] == "gpt-5.4-mini"
+        assert session_options["tool_mode"] == "no_builtin"
+        assert "alphaapollo" in session_options["mcp_servers"]
+
+    def test_codex_via_pi_rejects_conflicting_model_authorities(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["environment"] = {"type": "text_only", "options": {}}
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex_via_pi",
+            model="gpt-5.4-mini",
+            session={"model": "gpt-5.6-sol"},
+        )
+
+        with pytest.raises(ConfigError, match="options.model and .*session.model must match"):
             workflow_resources._validate_composition_config(
                 parse_run_config(mapping, base_dir=tmp_path)
             )
@@ -205,6 +260,23 @@ class TestEnvironmentRequirement:
 
 
 class TestEndToEnd:
+    def test_external_run_persists_real_environment_transition(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["environment"] = {"type": "text_only", "options": {}}
+
+        workflow_main.run_workflow(parse_run_config(mapping, base_dir=tmp_path))
+
+        trajectory = json.loads(
+            (tmp_path / "output" / "trajectories.jsonl").read_text().splitlines()[0]
+        )
+        assert trajectory["metadata"]["environment"]["stepped"] is True
+        transition = trajectory["turns"][0]["environment_transition"]
+        assert transition["metadata"]["external_environment"] == {
+            "environment_stepped": True,
+            "synthesized": False,
+        }
+        assert transition["termination_reason"] == "model_output"
+
     def test_external_run_persists_results_and_labelled_trajectories(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["options"]["session"] = {
@@ -305,6 +377,53 @@ class TestBridgedToolGrants:
             "alphaapollo.reasoning.runtime.external.bridge.mcp_server",
         ]
         assert server["args"][server["args"].index("--tools") + 1] == "bash"
+
+    def test_environment_backed_grant_routes_the_bridge_to_the_runtime(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = self._bridged(tmp_path, tools=["bash"])
+        mapping["runtimes"]["solver"]["options"]["session"]["tools"] = []
+        mapping["environment"] = {"type": "default", "options": {"max_tool_calls": 2}}
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        session = workflow_resources._external_session_options(
+            config.runtimes["solver"],
+            ("bash",),
+            where="runtimes.solver",
+            environment_backed=True,
+        )
+
+        args = session["mcp_servers"]["alphaapollo"]["args"]
+        assert args[args.index("--environment-socket") + 1] == (".alphaapollo-environment.json")
+        assert "--max-tool-calls" not in args
+        assert session["tools"] == ()
+
+    def test_environment_backed_agent_requires_an_explicit_exclusive_mode(self) -> None:
+        from alphaapollo.workflows.config import ResourceConfig
+
+        resource = ResourceConfig(
+            type="external",
+            options={"agent": "future_vendor", "model": "m", "session": {}},
+        )
+
+        with pytest.raises(ConfigError, match="no verified exclusive Environment tool mode"):
+            workflow_resources._external_session_options(
+                resource,
+                ("bash",),
+                where="runtimes.solver",
+                environment_backed=True,
+            )
+
+    def test_fake_agent_cannot_claim_environment_owned_tools(self, tmp_path: Path) -> None:
+        config = parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
+
+        with pytest.raises(ConfigError, match="scripted fake agent"):
+            workflow_resources._external_session_options(
+                config.runtimes["solver"],
+                ("bash",),
+                where="runtimes.solver",
+                environment_backed=True,
+            )
 
     def test_a_role_grant_reaches_the_runtime_that_executes_it(self, tmp_path: Path) -> None:
         mapping = self._bridged(tmp_path)

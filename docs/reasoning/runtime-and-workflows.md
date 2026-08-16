@@ -50,18 +50,29 @@ provider tool.
 
 `ExternalAgentRuntime` implements the same `AgentRuntime` contract for agents
 that own their own model-to-tool loop (issue #197). `WorkflowExecutor`, the
-presets, and `AgentVerifier` are unchanged; only the composition root learned
-`runtime.type: external` and `environment.type: none`.
+presets, and `AgentVerifier` are unchanged. `environment.type: none` preserves
+the vendor-owned loop, while a real Environment routes the exclusive external
+tool surface back through the Runtime.
 
-Because an external agent never calls a Generation backend and never steps an
-Environment, both halves of a turn are reconstructed rather than driven:
+An external agent never calls a Generation backend, so the generation half is
+always reconstructed. The Environment half has two explicit modes:
 
 - one turn per assistant output, closed by the tool results that answered it,
   so parallel tool calls collapse into a single turn instead of inventing
   generations;
-- the transition is a canonical Common `EnvironmentTransition` whose
-  `metadata["external"]` self-reports that it was synthesized, carrying an
-  `EnvironmentObservation` for the tool results and zero reward;
+- without an Environment, the canonical transition self-reports synthesis in
+  `metadata["external"]` and carries zero reward;
+- with an Environment, MCP calls cross an authenticated per-task loopback
+  socket into the Runtime-owned Environment. Its real transitions, reward,
+  limits, timeout, and termination reason are retained; an unbridged/native
+  tool event makes the run fail instead of being mislabeled as Environment-owned;
+- native and external runtimes initialize through the same `EnvironmentContext`
+  and seed resolver. A non-empty initial observation becomes the external
+  session's prompt, and init metadata is retained on the result;
+- a terminal transition closes the Environment action boundary: later MCP calls
+  receive `environment_terminated` without another step. The agent's eventual
+  answer is preserved and the result records that it was produced after the
+  Environment bound;
 - the request messages are a transcript reconstructed from observed events,
   flagged `provider_options["messages_reconstructed"]`, never presented as the
   context the external agent actually sent.
@@ -78,19 +89,23 @@ session per task, no shared forward pass. Failures propagate as they do in the
 AlphaApollo runtime; sessions and workspaces are released on success, failure,
 and cancellation, and a cleanup failure never masks the error that caused it.
 
-Three agents ship, each on its vendor's own documented headless seam, plus a
+Three native agent runners ship, plus an explicit Codex-through-pi runner and a
 scripted `fake` for offline runs:
 
 | `agent` | Command | System prompt | Exclusive tool surface |
 |---|---|---|---|
 | `claude_code` | `claude -p --output-format stream-json` | `--system-prompt` replaces | yes — `--tools ""` |
-| `codex` | `codex exec - --json` | none; inlined into the prompt | no — its shell cannot be disabled |
+| `codex` | `codex exec - --json` | none; inlined into the prompt | no — `apply_patch` remains independently registered when `shell_tool=false` |
+| `codex_via_pi` | `pi -p --mode json --provider openai-codex` | `--system-prompt` | yes — `--no-builtin-tools` |
 | `pi` | `pi -p --mode json` | `--system-prompt` | yes — `--no-builtin-tools` |
 
-The differences are contract-visible, not cosmetic. Codex records
+The differences are contract-visible, not cosmetic. Native Codex records
 `system_prompt_inlined` so no reader assumes it received a separate system
-message, and it cannot be made a matched condition against the other two while
-its own shell stays reachable. pi's seven built-in tool ids are exactly this
+message, and it cannot be made a matched condition while its own shell stays
+reachable. `codex_via_pi` selects pi's `openai-codex` provider but keeps pi as
+the agent loop, so its metadata records both that logical agent and
+`runner="pi"`; it is not a claim that `codex exec` itself became exclusive.
+pi's seven built-in tool ids are exactly this
 repository's `PUBLIC_TOOL_IDS` — they were vendored from it — so a bridged pi
 run presents a byte-identical model-facing tool surface to the native path.
 
