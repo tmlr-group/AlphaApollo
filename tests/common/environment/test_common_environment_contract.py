@@ -14,7 +14,6 @@ from alphaapollo.common.environment import (
     available_environments,
 )
 from alphaapollo.common.environment.alfworld import AlfWorldEnvironment
-from alphaapollo.common.environment.robotics import RoboticsEnvironment
 from alphaapollo.common.environment.search import SearchEnvironment
 from alphaapollo.common.environment.sokoban import SokobanEnvironment
 from alphaapollo.common.environment.webshop import WebShopEnvironment
@@ -39,48 +38,6 @@ class _AlfWorldWorker:
     def step(self, action: str):
         assert action == "go north"
         return "goal", 1.0, True, {"won": True, "admissible_commands": []}
-
-    def close(self) -> None:
-        pass
-
-
-class _FakeRobotBackendForContract:
-    action_signatures = {"pick_place": ("object", "location")}
-
-    def reset(self, spec):
-        assert spec.task_name == "pick_place_counter_to_cabinet"
-        from alphaapollo.common.execution.robotics.schemas import (
-            RobotObservation,
-            RobotResetResult,
-        )
-
-        return RobotResetResult(
-            observation=RobotObservation(text="scene", task_name=spec.task_name),
-            info={"data_source": "fake"},
-        )
-
-    def get_observation(self):
-        from alphaapollo.common.execution.robotics.schemas import RobotObservation
-
-        return RobotObservation(text="scene", task_name="pick_place_counter_to_cabinet")
-
-    def execute(self, action):
-        from alphaapollo.common.execution.robotics.schemas import (
-            RobotObservation,
-            RobotTransition,
-        )
-
-        assert action.command == "pick_place"
-        assert dict(action.args) == {"object": "bowl", "location": "counter"}
-        return RobotTransition(
-            observation=RobotObservation(text="scene-done"),
-            reward=1.0,
-            done=True,
-            success=True,
-            termination_reason="success",
-            steps_used=5,
-            info={"action_is_effective": True},
-        )
 
     def close(self) -> None:
         pass
@@ -159,9 +116,15 @@ class _WebShopClient:
             True,
         ),
         (
-            RoboticsEnvironment(_FakeRobotBackendForContract()),
-            _context(task_name="pick_place_counter_to_cabinet"),
-            '<think>plan</think><action>pick_place(object="bowl", location="counter")</action>',
+            SearchEnvironment(_SearchSession()),
+            _context(ground_truth="Paris"),
+            "<answer>Paris</answer>",
+            True,
+        ),
+        (
+            SokobanEnvironment(_SokobanWorker()),
+            _context(),
+            "<think>move</think><action>up</action>",
             True,
         ),
         (
@@ -225,7 +188,6 @@ def test_builtin_registry_is_task_agnostic_and_complete() -> None:
     assert available_environments() == (
         "alfworld",
         "default",
-        "robotics",
         "search",
         "sokoban",
         "webshop",

@@ -1,4 +1,9 @@
-# Upstream provenance
+# Upstream provenance for the committed task-suite snapshot
+
+This file records what generated
+`snapshots/robocasa365_tasks.jsonl` and what it takes to regenerate it; the
+execution backend that consumes the triplets is owned by the execution
+slice of issue #252.
 
 - Upstream project: RoboCasa — https://github.com/robocasa/robocasa (MIT license)
 - Version pinned: **RoboCasa365 v1.0.1**, `main` branch tarball (sha256

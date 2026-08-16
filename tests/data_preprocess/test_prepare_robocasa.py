@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from alphaapollo.data_preprocess import OutputFormat, read_manifest, read_prepared, read_records
 from alphaapollo.data_preprocess.robotics.prepare_robocasa import prepare
 
@@ -90,6 +92,36 @@ def test_build_is_deterministic(tmp_path: Path) -> None:
     for split in first.public_splits:
         assert first.public_splits[split].read_bytes() == second.public_splits[split].read_bytes()
         assert first.private_splits[split].read_bytes() == second.private_splits[split].read_bytes()
+
+
+def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
+    complete = {"layout_id": 0, "style_id": 0, "scene_seed": 1}
+    bad_rows = [
+        {"task_name": "T", **complete},  # no id, no instruction
+        {"id": "x-000", "instruction": "do it", **complete},  # no task_name
+        {"id": "x-001", "task_name": "T", **complete},  # no instruction
+    ]
+    for row in bad_rows:
+        source = tmp_path / "bad.jsonl"
+        source.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        with pytest.raises((ValueError, KeyError)):
+            prepare(
+                dataset_name="robocasa_bad",
+                data_source=str(source),
+                output_root=tmp_path / "prepared",
+                output_format=OutputFormat.JSONL,
+            )
+
+
+def test_empty_snapshot_is_rejected(tmp_path: Path) -> None:
+    source = tmp_path / "empty.jsonl"
+    source.write_text("\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="empty"):
+        prepare(
+            dataset_name="robocasa_empty",
+            data_source=str(source),
+            output_root=tmp_path / "prepared",
+        )
 
 
 def test_vendored_snapshot_builds(tmp_path: Path) -> None:

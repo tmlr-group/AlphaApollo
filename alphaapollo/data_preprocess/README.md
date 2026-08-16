@@ -106,6 +106,12 @@ The snapshot rows are generated deterministically (generator seed 42, matching
 the ENPIRE arXiv 2606.19980 matched-evaluation protocol) and instructions are
 recorded from each built scene, so they embed the sampled object name.
 
+Regenerating the snapshot requires the robocasa runtime — a source install of
+RoboCasa365 v1.0.1 with robosuite **master** (the 1.5.2 wheel lacks kwargs
+robocasa calls) plus the ~10 GB kitchen assets; the exact pins, the
+network-restricted install routes, and the asset mirror procedure are in
+`robotics/UPSTREAM.md`. Preparation itself never starts a simulator.
+
 ## Prepare custom data
 
 Take an input file `questions.jsonl`:
