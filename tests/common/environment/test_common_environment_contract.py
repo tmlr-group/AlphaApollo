@@ -14,7 +14,7 @@ from alphaapollo.common.environment import (
     available_environments,
 )
 from alphaapollo.common.environment.alfworld import AlfWorldEnvironment
-from alphaapollo.common.environment.robocasa import RoboCasaEnvironment
+from alphaapollo.common.environment.robotics import RoboticsEnvironment
 from alphaapollo.common.environment.search import SearchEnvironment
 from alphaapollo.common.environment.sokoban import SokobanEnvironment
 from alphaapollo.common.environment.webshop import WebShopEnvironment
@@ -44,18 +44,43 @@ class _AlfWorldWorker:
         pass
 
 
-class _RoboCasaWorker:
-    task_name = "pick_place_counter_to_cabinet"
+class _FakeRobotBackendForContract:
+    action_signatures = {"pick_place": ("object", "location")}
 
-    def reset(self, seed: int, task_config: dict[str, Any] | None = None):
-        assert seed == 7
-        assert task_config is not None and task_config["task_name"] == self.task_name
-        return "scene", {"won": False, "data_source": "robocasa", "task_name": self.task_name}
+    def reset(self, spec):
+        assert spec.task_name == "pick_place_counter_to_cabinet"
+        from alphaapollo.common.execution.robotics.schemas import (
+            RobotObservation,
+            RobotResetResult,
+        )
 
-    def step(self, skill):
-        assert skill is not None and skill.name == "pick_place"
-        assert skill.args == {"object": "bowl", "location": "counter"}
-        return "scene-done", 1.0, True, {"won": True, "action_is_effective": True}
+        return RobotResetResult(
+            observation=RobotObservation(text="scene", task_name=spec.task_name),
+            info={"data_source": "fake"},
+        )
+
+    def get_observation(self):
+        from alphaapollo.common.execution.robotics.schemas import RobotObservation
+
+        return RobotObservation(text="scene", task_name="pick_place_counter_to_cabinet")
+
+    def execute(self, action):
+        from alphaapollo.common.execution.robotics.schemas import (
+            RobotObservation,
+            RobotTransition,
+        )
+
+        assert action.command == "pick_place"
+        assert dict(action.args) == {"object": "bowl", "location": "counter"}
+        return RobotTransition(
+            observation=RobotObservation(text="scene-done"),
+            reward=1.0,
+            done=True,
+            success=True,
+            termination_reason="success",
+            steps_used=5,
+            info={"action_is_effective": True},
+        )
 
     def close(self) -> None:
         pass
@@ -134,7 +159,7 @@ class _WebShopClient:
             True,
         ),
         (
-            RoboCasaEnvironment(_RoboCasaWorker()),
+            RoboticsEnvironment(_FakeRobotBackendForContract()),
             _context(task_name="pick_place_counter_to_cabinet"),
             '<think>plan</think><action>pick_place(object="bowl", location="counter")</action>',
             True,
@@ -200,7 +225,7 @@ def test_builtin_registry_is_task_agnostic_and_complete() -> None:
     assert available_environments() == (
         "alfworld",
         "default",
-        "robocasa",
+        "robotics",
         "search",
         "sokoban",
         "webshop",

@@ -95,31 +95,6 @@ _CONSUMER_VARIABLES = (
     ),
     ("environments.sokoban", "visual_template", "render_visual", set()),
     (
-        "environments.robocasa",
-        "user_template",
-        "render_user",
-        {"task_instruction", "current_observation"},
-    ),
-    (
-        "environments.robocasa",
-        "continuation_template",
-        "render_continuation",
-        {
-            "task_instruction",
-            "step_count",
-            "history_length",
-            "action_history",
-            "current_step",
-            "current_observation",
-        },
-    ),
-    (
-        "environments.robocasa",
-        "visual_template",
-        "render_visual",
-        {"task_instruction"},
-    ),
-    (
         "environments.webshop",
         "user_template",
         "render_user",

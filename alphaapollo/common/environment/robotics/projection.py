@@ -3,38 +3,32 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Action projection for RoboCasa skill primitives."""
+"""Model-output projection for the robotics environment.
+
+Maps one model turn — a ``<think>...</think>`` block plus exactly one
+``<action>command(arg="value", ...)</action>`` call — onto a
+``RobotAction`` against a backend's declared signatures. Format validity
+(well-formed call) is distinguished from environment validity (the command
+exists with exactly its declared arguments); task-level applicability is
+reported by the backend as ``action_is_effective``.
+"""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+
+from alphaapollo.common.execution.robotics.schemas import RobotAction
+
+__all__ = ["robotics_projection"]
 
 _ACTION = re.compile(r"<action>(.*?)</action>", re.IGNORECASE | re.DOTALL)
 _THINK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 _CALL = re.compile(r"^\s*([a-z_][a-z0-9_]*)\s*(?:\((.*)\))?\s*$", re.DOTALL)
 _ARG = re.compile(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([A-Za-z0-9_.+-]+))")
 
-# The first-cut skill vocabulary covers the pick-and-place family of RoboCasa
-# atomic tasks (see UPSTREAM.md); the composite-task subtask primitives are a
-# follow-up once the primitive runtime lands.
-SKILL_SIGNATURES: dict[str, tuple[str, ...]] = {
-    "pick_place": ("object", "location"),
-    "grasp": ("object",),
-    "place": ("location",),
-}
 
-
-@dataclass(frozen=True)
-class SkillCommand:
-    """One projected skill call: ``pick_place(object="bowl", location="counter")``."""
-
-    name: str
-    args: dict[str, str] = field(default_factory=dict)
-
-
-def _parse_call(candidate: str) -> SkillCommand | None:
+def _parse_call(candidate: str) -> RobotAction | None:
     match = _CALL.match(candidate)
     if match is None:
         return None
@@ -56,42 +50,34 @@ def _parse_call(candidate: str) -> SkillCommand | None:
                 remainder = remainder[1:].lstrip()
             elif remainder:
                 return None
-    return SkillCommand(name=name, args=args)
+    return RobotAction(command=name, args=args)
 
 
-def _skill_is_admissible(
-    command: SkillCommand | None,
+def _action_is_admissible(
+    action: RobotAction | None,
     signatures: Mapping[str, tuple[str, ...]],
 ) -> bool:
-    if command is None:
+    if action is None:
         return False
-    expected = signatures.get(command.name)
+    expected = signatures.get(action.command)
     if expected is None:
         return False
-    return tuple(sorted(command.args)) == tuple(sorted(expected))
+    return tuple(sorted(action.args)) == tuple(sorted(expected))
 
 
-def robocasa_projection(
+def robotics_projection(
     responses: Sequence[str],
     *,
-    skill_signatures: Mapping[str, tuple[str, ...]] | None = None,
+    signatures: Mapping[str, tuple[str, ...]],
     require_think: bool = True,
     return_validity_details: bool = False,
 ) -> (
-    tuple[list[SkillCommand | None], list[int]]
-    | tuple[list[SkillCommand | None], list[int], list[int], list[int]]
+    tuple[list[RobotAction | None], list[int]]
+    | tuple[list[RobotAction | None], list[int], list[int], list[int]]
 ):
-    """Map one action block to a RoboCasa skill call.
+    """Map one action block per response onto backend ``RobotAction``s."""
 
-    Set ``return_validity_details`` to distinguish response-format validity
-    (exactly one ``<action>`` block with a syntactically parseable call) from
-    environment validity (the skill is in the vocabulary with exactly its
-    declared arguments). Task-level applicability is decided by the worker,
-    which reports ``action_is_effective``.
-    """
-
-    signatures = dict(SKILL_SIGNATURES if skill_signatures is None else skill_signatures)
-    commands: list[SkillCommand | None] = []
+    actions: list[RobotAction | None] = []
     valids: list[int] = []
     response_format_valids: list[int] = []
     env_action_valids: list[int] = []
@@ -101,14 +87,14 @@ def robocasa_projection(
         response_format_valid = len(matches) == 1 and bool(candidate)
         if require_think and not _THINK.search(response or ""):
             response_format_valid = False
-        command = _parse_call(candidate) if candidate else None
-        if candidate and command is None:
+        action = _parse_call(candidate) if candidate else None
+        if candidate and action is None:
             response_format_valid = False
-        env_action_valid = _skill_is_admissible(command, signatures)
-        commands.append(command if command is not None else None)
+        env_action_valid = _action_is_admissible(action, signatures)
+        actions.append(action)
         response_format_valids.append(int(response_format_valid))
         env_action_valids.append(int(env_action_valid))
         valids.append(int(response_format_valid and env_action_valid))
     if return_validity_details:
-        return commands, valids, response_format_valids, env_action_valids
-    return commands, valids
+        return actions, valids, response_format_valids, env_action_valids
+    return actions, valids
