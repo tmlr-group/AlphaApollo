@@ -22,8 +22,8 @@ agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ 
 | 2 | The session renders it into its CLI's dialect and adds the flags that pin the run to it. | `external/agents/{claude_code,codex,pi}.py` |
 | 3 | The CLI spawns the server: `python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server --tools bash`. For pi the client doing the spawning is ours. | `external/bridge/{mcp_server.py,pi_extension.ts}` |
 | 4 | `tools/list` is answered from the canonical `ToolCatalog`. | `common/execution/tools/registry.py` |
-| 5 | A `tools/call` becomes the same function-call action a model would emit and goes to a `ToolBridge` — the seam `DefaultEnvironment` uses. | `external/bridge/mcp_server.py` |
-| 6 | `GatewayToolBridge` applies the allowlist and budget; `ToolGateway` re-checks catalog and policy and runs it in podman at `/workspace`. | `common/environment/default/environment.py`, `common/execution/session.py` |
+| 5 | A `tools/call` becomes the same function-call action a model would emit. With `environment.type: none` it goes directly to a `ToolBridge`; with a configured Environment it crosses an authenticated per-task loopback socket back to the Runtime process and calls `Environment.step`. | `external/bridge/{mcp_server.py,environment_socket.py}` |
+| 6 | The selected owner applies allowlists, budgets, timeouts, and sandbox policy. Environment-backed runs retain the exact returned transition in the trajectory. | `common/environment/default/environment.py`, `external_agent_runtime.py` |
 | 7 | The result becomes the canonical observation payload and returns as an MCP result. | `common/environment/default/projection.py` |
 | 8 | The agent's stream reports the call, which the runtime projects into `AgentTurn` records as for any tool call. | `external_agent_runtime.py` |
 
@@ -41,6 +41,12 @@ Two consequences of the shared sandbox:
 - **Calls are served one at a time.** Agents do issue parallel tool calls (pi
   does by default), and one gateway session owns one container, exactly as an
   Environment steps one action at a time.
+
+An Environment-backed run requires the external agent to expose only the
+bridge. Claude Code therefore uses `tools: []`, and pi uses
+`tool_mode: no_builtin`. Codex cannot disable its native tools, so composition
+rejects Codex with a configured Environment instead of publishing a trajectory
+that falsely claims those native actions were bounded by it.
 
 ## What bridging costs, per agent
 

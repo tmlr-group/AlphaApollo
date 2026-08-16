@@ -50,18 +50,22 @@ provider tool.
 
 `ExternalAgentRuntime` implements the same `AgentRuntime` contract for agents
 that own their own model-to-tool loop (issue #197). `WorkflowExecutor`, the
-presets, and `AgentVerifier` are unchanged; only the composition root learned
-`runtime.type: external` and `environment.type: none`.
+presets, and `AgentVerifier` are unchanged. `environment.type: none` preserves
+the vendor-owned loop, while a real Environment routes the exclusive external
+tool surface back through the Runtime.
 
-Because an external agent never calls a Generation backend and never steps an
-Environment, both halves of a turn are reconstructed rather than driven:
+An external agent never calls a Generation backend, so the generation half is
+always reconstructed. The Environment half has two explicit modes:
 
 - one turn per assistant output, closed by the tool results that answered it,
   so parallel tool calls collapse into a single turn instead of inventing
   generations;
-- the transition is a canonical Common `EnvironmentTransition` whose
-  `metadata["external"]` self-reports that it was synthesized, carrying an
-  `EnvironmentObservation` for the tool results and zero reward;
+- without an Environment, the canonical transition self-reports synthesis in
+  `metadata["external"]` and carries zero reward;
+- with an Environment, MCP calls cross an authenticated per-task loopback
+  socket into the Runtime-owned Environment. Its real transitions, reward,
+  limits, timeout, and termination reason are retained; an unbridged/native
+  tool event makes the run fail instead of being mislabeled as Environment-owned;
 - the request messages are a transcript reconstructed from observed events,
   flagged `provider_options["messages_reconstructed"]`, never presented as the
   context the external agent actually sent.

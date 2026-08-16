@@ -57,6 +57,7 @@ def alphaapollo_bridge(
     tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
     timeout_s: float | None = None,
     max_tool_calls: int | None = None,
+    environment_socket: str | None = None,
 ) -> dict[str, Any]:
     """Return the stdio server declaration for AlphaApollo's own tool bridge.
 
@@ -72,6 +73,12 @@ def alphaapollo_bridge(
         args.extend(("--timeout-s", str(float(timeout_s))))
     if max_tool_calls is not None:
         args.extend(("--max-tool-calls", str(int(max_tool_calls))))
+    if environment_socket is not None:
+        if not isinstance(environment_socket, str) or not environment_socket.strip():
+            raise ValueError("environment_socket must be a non-empty string when provided")
+        if timeout_s is not None or max_tool_calls is not None:
+            raise ValueError("Environment-owned limits cannot also be declared on the MCP bridge")
+        args.extend(("--environment-socket", environment_socket))
     return {"command": sys.executable, "args": args}
 
 

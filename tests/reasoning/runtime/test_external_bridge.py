@@ -13,6 +13,7 @@ from typing import Any
 import anyio
 import pytest
 
+from alphaapollo.common.environment.base import EnvironmentTransition
 from alphaapollo.common.environment.default.environment import (
     FakeToolBridge,
     GatewayToolBridge,
@@ -32,6 +33,11 @@ from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.agents.claude_code import ClaudeCodeSession
 from alphaapollo.reasoning.runtime.external.agents.codex import CodexSession
 from alphaapollo.reasoning.runtime.external.agents.pi import EXTENSION_PATH, SERVERS_ENV, PiSession
+from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+    ENVIRONMENT_SOCKET_NAME,
+    EnvironmentSocketToolBridge,
+    RuntimeEnvironmentSocket,
+)
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_MODULE,
     alphaapollo_bridge,
@@ -241,6 +247,40 @@ def test_parallel_calls_never_share_the_one_sandbox() -> None:
     anyio.run(_run)
 
     assert probe.max_active == 1
+
+
+def test_mcp_call_steps_the_runtime_owned_environment(tmp_path: Path) -> None:
+    class _Environment:
+        def __init__(self) -> None:
+            self.actions: list[object] = []
+
+        def step(self, action: object) -> EnvironmentTransition:
+            self.actions.append(action)
+            return EnvironmentTransition(
+                observation='<tool_response>\n{"ok": true, "content": "hi"}\n</tool_response>',
+                reward=0.5,
+                done=False,
+                metadata={"tool_request": {"tool_id": "bash"}},
+            )
+
+    environment = _Environment()
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(environment, endpoint)
+    try:
+        result = _call(
+            EnvironmentSocketToolBridge(endpoint),
+            "bash",
+            {"command": "echo hi"},
+            tool_ids=("bash",),
+        )
+    finally:
+        owner.close()
+
+    assert result.structuredContent == {"ok": True, "content": "hi"}
+    assert len(owner.transitions) == 1
+    action = environment.actions[0]
+    assert isinstance(action, dict)
+    assert action["function"] == {"name": "bash", "arguments": {"command": "echo hi"}}
 
 
 def test_build_server_rejects_a_selection_it_cannot_serve() -> None:

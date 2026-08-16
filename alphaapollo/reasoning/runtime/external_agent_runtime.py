@@ -14,16 +14,15 @@
 
 """Run a third-party coding agent behind the shared :class:`AgentRuntime` contract.
 
-An external agent owns its own model-to-tool loop, so this Runtime never drives
-generation or steps an Environment.  It hands one :class:`AgentTask` to a session,
-receives the events that already happened, and projects them onto the same
-``AgentResult``/``AgentTurn`` records the AlphaApollo Runtime produces.
+An external agent owns its model loop.  It may either own its tools too, in
+which case transitions are explicitly synthesized, or call AlphaApollo's tools
+through a Runtime-owned Environment and retain those real transitions.
 
 Two properties are deliberate:
 
-* ``AgentTurn.environment_transition`` stays mandatory.  Rather than relaxing that
-  contract or faking an Environment, each turn carries a synthesized canonical
-  :class:`EnvironmentTransition` whose metadata self-reports the external origin.
+* ``AgentTurn.environment_transition`` stays mandatory.  A run without an
+  Environment carries a synthesized transition whose metadata says so; an
+  Environment-backed run never silently falls back to synthesis.
 * The generation records are honest.  An external agent returns text, not a
   trainable token span, so ``provenance`` and every token/logprob field stay
   ``None`` and ``AgentResult.metadata`` is labelled ``policy_source=external_agent``
@@ -37,13 +36,18 @@ import copy
 import json
 import shutil
 import tempfile
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from alphaapollo.common.environment.base import EnvironmentObservation, EnvironmentTransition
+from alphaapollo.common.environment.base import (
+    EnvironmentContext,
+    EnvironmentObservation,
+    EnvironmentTransition,
+)
 from alphaapollo.common.generation.base import (
     GenerationRequest,
     GenerationResponse,
@@ -257,6 +261,116 @@ def _transition(
     )
 
 
+def _aggregate_environment_transitions(
+    transitions: Sequence[EnvironmentTransition],
+) -> EnvironmentTransition:
+    """Represent parallel calls from one generation without losing any step."""
+
+    if len(transitions) == 1:
+        return transitions[0]
+    if not transitions:
+        raise ValueError("at least one Environment transition is required")
+    if any(transition.done for transition in transitions[:-1]):
+        raise RuntimeError("Environment stepped again after a terminal transition")
+    last = transitions[-1]
+    return EnvironmentTransition(
+        observation=last.observation,
+        reward=sum(transition.reward for transition in transitions),
+        done=last.done,
+        success=last.success,
+        response_format_valid=all(transition.response_format_valid for transition in transitions),
+        env_action_valid=all(transition.env_action_valid for transition in transitions),
+        termination_reason=last.termination_reason,
+        metadata={
+            "external_environment": {
+                "aggregated_parallel_steps": len(transitions),
+                "transitions": [
+                    {
+                        "observation": _json_observation(transition.observation),
+                        "reward": transition.reward,
+                        "done": transition.done,
+                        "success": transition.success,
+                        "response_format_valid": transition.response_format_valid,
+                        "env_action_valid": transition.env_action_valid,
+                        "termination_reason": transition.termination_reason,
+                        "metadata": copy.deepcopy(transition.metadata),
+                    }
+                    for transition in transitions
+                ],
+            }
+        },
+    )
+
+
+def _json_observation(observation: Any) -> Any:
+    renderer = getattr(observation, "to_dict", None)
+    return copy.deepcopy(renderer() if callable(renderer) else observation)
+
+
+def _bind_environment_transitions(
+    drafts: Sequence[_TurnDraft],
+    transitions: Sequence[EnvironmentTransition],
+) -> tuple[list[_TurnDraft], list[EnvironmentTransition], int]:
+    """Match real Environment steps to generations and reject unbridged tools."""
+
+    remaining = tuple(transitions)
+    if any(not isinstance(item, EnvironmentTransition) for item in remaining):
+        raise TypeError("environment_transitions must contain EnvironmentTransition records")
+    bound_drafts: list[_TurnDraft] = []
+    bound_transitions: list[EnvironmentTransition] = []
+    cursor = 0
+    for index, draft in enumerate(drafts):
+        step_count = max(1, len(draft.tool_calls))
+        end = cursor + step_count
+        if end > len(remaining):
+            raise RuntimeError(
+                "external agent reported tool activity that did not step the "
+                "Runtime-owned Environment"
+            )
+        step_transitions = remaining[cursor:end]
+        environment_tool_ids = [_environment_tool_id(item) for item in step_transitions]
+        if draft.tool_calls:
+            reported_tool_ids = [_unprefix_tool_id(call.name) for call in draft.tool_calls]
+            if sorted(tool_id or "" for tool_id in environment_tool_ids) != sorted(
+                reported_tool_ids
+            ):
+                raise RuntimeError(
+                    "external agent reported tool activity that did not match the "
+                    "Runtime-owned Environment steps"
+                )
+        elif any(tool_id is not None for tool_id in environment_tool_ids):
+            raise RuntimeError(
+                "Runtime-owned Environment tool step has no matching external tool call"
+            )
+        transition = _aggregate_environment_transitions(step_transitions)
+        bound_drafts.append(draft)
+        bound_transitions.append(transition)
+        cursor = end
+        if transition.done:
+            if cursor != len(remaining):
+                raise RuntimeError("Environment produced transitions after termination")
+            return bound_drafts, bound_transitions, len(drafts) - index - 1
+    if cursor != len(remaining):
+        raise RuntimeError(
+            "Runtime-owned Environment stepped without a matching external agent turn"
+        )
+    return bound_drafts, bound_transitions, 0
+
+
+def _environment_tool_id(transition: EnvironmentTransition) -> str | None:
+    request = transition.metadata.get("tool_request")
+    if not isinstance(request, Mapping):
+        return None
+    tool_id = request.get("tool_id")
+    return tool_id if isinstance(tool_id, str) else None
+
+
+def _unprefix_tool_id(tool_id: str) -> str:
+    """Remove the vendor-specific MCP server prefix from a canonical tool id."""
+
+    return tool_id.rsplit("__", 1)[-1].rsplit(".", 1)[-1]
+
+
 def _continuation_messages(draft: _TurnDraft) -> list[dict[str, Any]]:
     """Reconstruct the transcript this turn added, for the next turn's request."""
 
@@ -287,6 +401,7 @@ def project_outcome(
     agent: str,
     model: str,
     sampling: SamplingOptions,
+    environment_transitions: Sequence[EnvironmentTransition] | None = None,
 ) -> AgentResult:
     """Project one external outcome onto the canonical Runtime trajectory records.
 
@@ -301,6 +416,21 @@ def project_outcome(
         raise TypeError("sampling must be a SamplingOptions")
 
     drafts = _split_turns(outcome.events)
+    if environment_transitions is not None and not drafts:
+        drafts = [_TurnDraft(text_parts=[outcome.final_text])]
+    bound_transitions: list[EnvironmentTransition] | None = None
+    discarded_turns = 0
+    if environment_transitions is not None:
+        drafts, bound_transitions, discarded_turns = _bind_environment_transitions(
+            drafts, environment_transitions
+        )
+    termination_reason = outcome.termination_reason
+    final_text = outcome.final_text
+    if bound_transitions and bound_transitions[-1].done:
+        if outcome.termination_reason == "final" or discarded_turns:
+            termination_reason = bound_transitions[-1].termination_reason or termination_reason
+        if discarded_turns:
+            final_text = str(bound_transitions[-1].observation)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": task.system},
         {"role": "user", "content": task.prompt},
@@ -333,7 +463,7 @@ def project_outcome(
             group_id=request.group_id,
             sample_id=request.sample_id,
             reasoning_content="".join(draft.reasoning_parts) or None,
-            finish_reason=outcome.termination_reason if terminal else None,
+            finish_reason=termination_reason if terminal else None,
             tool_calls=tuple(draft.tool_calls),
             # Usage is reported once per invocation, so attribute it to the turn
             # that carries the terminal transition instead of duplicating it.
@@ -349,11 +479,15 @@ def project_outcome(
                 index=index,
                 generation_request=request,
                 generation_response=response,
-                environment_transition=_transition(
-                    draft,
-                    terminal=terminal,
-                    termination_reason=outcome.termination_reason,
-                    agent=agent,
+                environment_transition=(
+                    bound_transitions[index]
+                    if bound_transitions is not None
+                    else _transition(
+                        draft,
+                        terminal=terminal,
+                        termination_reason=outcome.termination_reason,
+                        agent=agent,
+                    )
                 ),
             )
         )
@@ -365,11 +499,17 @@ def project_outcome(
         trainable=False,
         external={"agent": agent, "model": model, **copy.deepcopy(dict(outcome.provider_metadata))},
     )
+    if bound_transitions is not None:
+        metadata["environment"] = {
+            "stepped": True,
+            "transitions": len(environment_transitions or ()),
+            "discarded_post_termination_turns": discarded_turns,
+        }
     return AgentResult(
         task_id=task.task_id,
-        final_text=outcome.final_text,
+        final_text=final_text,
         turns=tuple(turns),
-        termination_reason=outcome.termination_reason,
+        termination_reason=termination_reason,
         metadata=metadata,
     )
 
@@ -377,6 +517,36 @@ def project_outcome(
 def _safe_directory_name(task_id: str, index: int) -> str:
     cleaned = "".join(char if char.isalnum() or char in "-_" else "-" for char in task_id)
     return f"{index:04d}-{cleaned[:80] or 'task'}"
+
+
+def _init_external_environment(environment: Any, task: AgentTask) -> None:
+    init = getattr(environment, "init", None)
+    if not callable(init):
+        raise TypeError("Environment must expose init()")
+    metadata = copy.deepcopy(dict(task.metadata))
+    session_id = str(metadata.pop("session_id", task.task_id))
+    actor = str(metadata.pop("actor", metadata.pop("role", "agent")))
+    task_payload = metadata.pop("task_payload", {})
+    environment_config = metadata.pop("environment_config", {})
+    if not isinstance(task_payload, Mapping) or not isinstance(environment_config, Mapping):
+        raise TypeError("task_payload and environment_config metadata must be mappings")
+    metadata.setdefault("sample_id", task.sample_id)
+    metadata.setdefault("routing_key", task.routing_key)
+    init(
+        EnvironmentContext(
+            session_id=session_id,
+            actor=actor,
+            task_id=task.task_id,
+            branch_id=task.branch_id,
+            round_index=task.round_index,
+            seed=task.sampling_seed,
+            system_prompt=task.system,
+            user_prompt=task.prompt,
+            task_payload=copy.deepcopy(dict(task_payload)),
+            environment_config=copy.deepcopy(dict(environment_config)),
+            metadata=metadata,
+        )
+    )
 
 
 class ExternalAgentRuntime(AgentRuntime):
@@ -398,12 +568,15 @@ class ExternalAgentRuntime(AgentRuntime):
         workspace_root: Path | str | None = None,
         keep_workspaces: bool = False,
         concurrency: int = 1,
+        environment_factory: Callable[[AgentTask], Any] | None = None,
         temperature: float = 1.0,
         max_tokens: int = 4096,
         top_p: float = 1.0,
     ) -> None:
         if not callable(session_factory):
             raise TypeError("session_factory must be callable")
+        if environment_factory is not None and not callable(environment_factory):
+            raise TypeError("environment_factory must be callable when provided")
         for name, value in (("agent", agent), ("model", model)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
@@ -417,6 +590,7 @@ class ExternalAgentRuntime(AgentRuntime):
         self._workspace_root = Path(workspace_root) if workspace_root is not None else None
         self._keep_workspaces = keep_workspaces
         self._concurrency = concurrency
+        self._environment_factory = environment_factory
         # Declared, not enforced: an external agent decides its own decoding, so
         # this records what AlphaApollo asked for, never what it guarantees.
         self._sampling = SamplingOptions(
@@ -447,6 +621,8 @@ class ExternalAgentRuntime(AgentRuntime):
 
         root, cleanup_root = self._workspace_base()
         sessions: list[ExternalAgentSession] = []
+        environment_ids: set[int] = set()
+        environment_ids_lock = threading.Lock()
         workspaces: list[Path] = []
         primary_error: BaseException | None = None
         try:
@@ -463,19 +639,86 @@ class ExternalAgentRuntime(AgentRuntime):
                     raise TypeError("session_factory must return an ExternalAgentSession")
                 sessions.append(session)
                 task = materialized[index]
-                outcome = session.run(task, workspace=workspaces[index])
-                if not isinstance(outcome, ExternalRunOutcome):
-                    raise TypeError(
-                        f"session for task {task.task_id!r} returned {type(outcome).__name__}; "
-                        "expected ExternalRunOutcome"
+                environment = None
+                environment_socket = None
+                execution_error: BaseException | None = None
+                try:
+                    if self._environment_factory is not None:
+                        environment = self._environment_factory(task)
+                        if environment is None:
+                            raise TypeError("environment_factory must return an Environment")
+                        with environment_ids_lock:
+                            if id(environment) in environment_ids:
+                                raise TypeError(
+                                    "environment_factory must return a distinct Environment "
+                                    "for each task"
+                                )
+                            environment_ids.add(id(environment))
+                        _init_external_environment(environment, task)
+                        from alphaapollo.reasoning.runtime.external.bridge import (
+                            environment_socket as socket_bridge,
+                        )
+
+                        environment_socket = socket_bridge.RuntimeEnvironmentSocket(
+                            environment,
+                            workspaces[index] / socket_bridge.ENVIRONMENT_SOCKET_NAME,
+                        )
+                    outcome = session.run(task, workspace=workspaces[index])
+                    if not isinstance(outcome, ExternalRunOutcome):
+                        raise TypeError(
+                            f"session for task {task.task_id!r} returned "
+                            f"{type(outcome).__name__}; expected ExternalRunOutcome"
+                        )
+                    transitions: list[EnvironmentTransition] | None = None
+                    if environment is not None:
+                        assert environment_socket is not None
+                        environment_socket.close()
+                        if environment_socket.errors:
+                            raise environment_socket.errors[0]
+                        transitions = list(environment_socket.transitions)
+                        if not transitions or not transitions[-1].done:
+                            response = GenerationResponse(
+                                request_id=f"{task.task_id}:final",
+                                content=outcome.final_text,
+                                group_id=task.task_id,
+                                sample_id=task.sample_id,
+                            )
+                            projector = getattr(environment, "project_response", None)
+                            action = (
+                                projector(response) if callable(projector) else outcome.final_text
+                            )
+                            transitions.append(
+                                socket_bridge.normalize_environment_transition(
+                                    environment.step(action)
+                                )
+                            )
+                    return project_outcome(
+                        task,
+                        outcome,
+                        agent=self._agent,
+                        model=self._model,
+                        sampling=self._sampling,
+                        environment_transitions=transitions,
                     )
-                return project_outcome(
-                    task,
-                    outcome,
-                    agent=self._agent,
-                    model=self._model,
-                    sampling=self._sampling,
-                )
+                except BaseException as exc:
+                    execution_error = exc
+                    raise
+                finally:
+                    cleanup_errors: list[BaseException] = []
+                    if environment_socket is not None:
+                        try:
+                            environment_socket.close()
+                        except BaseException as exc:  # noqa: BLE001 - preserve primary error
+                            cleanup_errors.append(exc)
+                    if environment is not None:
+                        close = getattr(environment, "close", None)
+                        if callable(close):
+                            try:
+                                close()
+                            except BaseException as exc:  # noqa: BLE001 - preserve primary error
+                                cleanup_errors.append(exc)
+                    if cleanup_errors and execution_error is None:
+                        raise cleanup_errors[0]
 
             if self._concurrency == 1:
                 return [execute(index) for index in range(len(materialized))]

@@ -152,12 +152,26 @@ class TestEnvironmentRequirement:
                 parse_run_config(mapping, base_dir=tmp_path)
             )
 
-    def test_configured_environment_is_rejected_when_nothing_can_use_it(
+    def test_external_runtime_accepts_and_receives_a_configured_environment(
         self, tmp_path: Path
     ) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["environment"] = {"type": "text_only", "options": {}}
-        with pytest.raises(ConfigError, match="use environment.type 'none'"):
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        workflow_resources._validate_composition_config(config)
+        with workflow_resources.compose_resources(config) as resources:
+            runtime = resources.runtimes["solver"]
+            assert runtime._environment_factory is not None  # type: ignore[attr-defined]
+
+    def test_codex_refuses_an_environment_it_cannot_exclusively_own(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["environment"] = {"type": "text_only", "options": {}}
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex", session={"sandbox": "read-only"}
+        )
+
+        with pytest.raises(ConfigError, match="Codex cannot disable its native tools"):
             workflow_resources._validate_composition_config(
                 parse_run_config(mapping, base_dir=tmp_path)
             )
@@ -205,6 +219,20 @@ class TestEnvironmentRequirement:
 
 
 class TestEndToEnd:
+    def test_external_run_persists_real_environment_transition(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["environment"] = {"type": "text_only", "options": {}}
+
+        workflow_main.run_workflow(parse_run_config(mapping, base_dir=tmp_path))
+
+        trajectory = json.loads(
+            (tmp_path / "output" / "trajectories.jsonl").read_text().splitlines()[0]
+        )
+        assert trajectory["metadata"]["environment"]["stepped"] is True
+        transition = trajectory["turns"][0]["environment_transition"]
+        assert "external" not in transition["metadata"]
+        assert transition["termination_reason"] == "model_output"
+
     def test_external_run_persists_results_and_labelled_trajectories(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["runtimes"]["solver"]["options"]["session"] = {
@@ -305,6 +333,26 @@ class TestBridgedToolGrants:
             "alphaapollo.reasoning.runtime.external.bridge.mcp_server",
         ]
         assert server["args"][server["args"].index("--tools") + 1] == "bash"
+
+    def test_environment_backed_grant_routes_the_bridge_to_the_runtime(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = self._bridged(tmp_path, tools=["bash"])
+        mapping["runtimes"]["solver"]["options"]["session"]["tools"] = []
+        mapping["environment"] = {"type": "default", "options": {"max_tool_calls": 2}}
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        session = workflow_resources._external_session_options(
+            config.runtimes["solver"],
+            ("bash",),
+            where="runtimes.solver",
+            environment_backed=True,
+        )
+
+        args = session["mcp_servers"]["alphaapollo"]["args"]
+        assert args[args.index("--environment-socket") + 1] == (".alphaapollo-environment.json")
+        assert "--max-tool-calls" not in args
+        assert session["tools"] == ()
 
     def test_a_role_grant_reaches_the_runtime_that_executes_it(self, tmp_path: Path) -> None:
         mapping = self._bridged(tmp_path)
