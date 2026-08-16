@@ -6,6 +6,7 @@ import importlib
 import json
 import sys
 import weakref
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -110,6 +111,45 @@ def _run_mapping(tmp_path: Path) -> dict[str, Any]:
 
 def _config(tmp_path: Path) -> RunConfig:
     return parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
+
+
+def _robotics_options() -> dict[str, Any]:
+    return {
+        "backend": {
+            "type": "fake",
+            "options": {
+                "initial_observation": {"state": {"frame": 0}},
+                "transitions": [
+                    {
+                        "observation": {"state": {"frame": 1}},
+                        "steps_used": 1,
+                        "terminated": True,
+                        "truncated": False,
+                        "success": True,
+                        "termination_reason": "task_success",
+                        "info": {"oracle": "fake-environment"},
+                    }
+                ],
+            },
+        },
+        "providers": {
+            "vla": {
+                "type": "fake",
+                "options": {
+                    "actions": [
+                        {
+                            "kind": "continuous",
+                            "arguments": {"values": [0.1, -0.2]},
+                            "provenance": {"provider": "fake-vla"},
+                        }
+                    ]
+                },
+            },
+            "perception": {"type": "fake", "options": {"items": []}},
+        },
+        "max_turns": 2,
+        "max_episode_steps": 4,
+    }
 
 
 def _solver_then_verifier(raw: dict[str, Any]) -> dict[str, Any]:
@@ -1032,6 +1072,96 @@ def test_loader_joins_environment_task_payload_without_exposing_it_as_metadata(
         },
     }
     assert "answer" not in repr(inputs[0])
+
+
+def test_robotics_resources_run_closed_loop_through_generic_workflow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["workflow"]["roles"][0]["tools"] = ["vla_act", "finish"]
+    raw["environment"] = {"type": "robotics", "options": _robotics_options()}
+    config = parse_run_config(raw, base_dir=tmp_path)
+    original = workflow_resources._FakeBackend._generate_one
+
+    def vla_call(backend: object, request: object) -> object:
+        response = original(backend, request)  # type: ignore[arg-type]
+        return replace(
+            response,
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=(
+                SimpleNamespace(
+                    id="vla-call-1",
+                    name="vla_act",
+                    arguments=json.dumps({"instruction": "pick up the cup"}),
+                ),
+            ),
+        )
+
+    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", vla_call)
+
+    results = workflow_main.run_workflow(
+        config,
+        inputs=(
+            WorkflowInput(
+                input_id="libero-one",
+                problem="pick up the cup",
+                task_payload={
+                    "instruction": "pick up the cup",
+                    "benchmark": "libero",
+                    "backend_metadata": {
+                        "suite": "libero_spatial",
+                        "task": 3,
+                        "seed": 7,
+                    },
+                },
+            ),
+        ),
+    )
+
+    assert len(results) == 1
+    assert isinstance(results[0].output, AgentResult)
+    turn = results[0].output.turns[0]
+    transition = turn.environment_transition
+    payload = json.loads(transition.observation)
+    assert transition.done is True
+    assert transition.success is True
+    assert transition.termination_reason == "task_success"
+    assert payload["environment_success"] is True
+    assert payload["observation"]["state"]["frame"] == 1
+    assert payload["tool"]["ok"] is True
+    assert payload["tool"]["tool_id"] == "vla_act"
+    assert payload["tool"]["exit_code"] == 0
+    assert turn.generation_response.tool_calls[0].name == "vla_act"
+
+
+def test_robotics_resource_construction_failure_closes_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[object] = []
+    original = workflow_resources._fake_robot_backend
+
+    def tracked_backend(value: object) -> object:
+        backend = original(value)
+        created.append(backend)
+        return backend
+
+    def fail_vla(_value: object) -> object:
+        raise RuntimeError("VLA provider construction failed")
+
+    monkeypatch.setattr(workflow_resources, "_fake_robot_backend", tracked_backend)
+    monkeypatch.setattr(workflow_resources, "_fake_vla_provider", fail_vla)
+
+    with pytest.raises(RuntimeError, match="VLA provider construction failed"):
+        workflow_resources._robotics_environment(
+            SimpleNamespace(tools=()),
+            _robotics_options(),
+        )
+
+    assert len(created) == 1
+    with pytest.raises(RuntimeError, match="fake backend is closed"):
+        created[0].reset(object())  # type: ignore[attr-defined]
 
 
 def test_fake_backend_enforces_batch_identity() -> None:

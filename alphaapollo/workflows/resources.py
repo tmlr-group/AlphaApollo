@@ -131,6 +131,78 @@ class _TextOnlyEnvironment:
         self._closed = True
 
 
+class _ScriptedVLAProvider:
+    def __init__(
+        self,
+        actions: Sequence[Mapping[str, Any]],
+        *,
+        provider: str = "fake-vla",
+        model: str | None = None,
+    ) -> None:
+        from alphaapollo.common.execution.robotics import RobotAction
+
+        try:
+            self._actions = tuple(RobotAction(**_thaw_json(action)) for action in actions)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"environment fake VLA actions are invalid: {exc}") from exc
+        if not self._actions:
+            raise ConfigError("environment fake VLA actions must not be empty")
+        self._provider = _non_empty_string(provider, "environment fake VLA provider")
+        self._model = model
+        if model is not None:
+            _non_empty_string(model, "environment fake VLA model")
+
+    def predict(self, request: object) -> object:
+        from alphaapollo.common.execution.tools.robotics import VLARequest, VLAResult
+
+        if not isinstance(request, VLARequest):
+            raise TypeError("fake VLA provider expects VLARequest")
+        return VLAResult(
+            actions=self._actions[: request.max_actions],
+            provider=self._provider,
+            model=self._model,
+        )
+
+    def close(self) -> None:
+        return None
+
+
+class _ScriptedPerceptionProvider:
+    def __init__(
+        self,
+        items: Sequence[Mapping[str, Any]],
+        *,
+        provider: str = "fake-perception",
+        model: str | None = None,
+    ) -> None:
+        if isinstance(items, (str, bytes)) or not isinstance(items, Sequence):
+            raise ConfigError("environment fake perception items must be a sequence")
+        if any(not isinstance(item, Mapping) for item in items):
+            raise ConfigError("environment fake perception items must contain mappings")
+        self._items = tuple(dict(item) for item in items)
+        self._provider = _non_empty_string(provider, "environment fake perception provider")
+        self._model = model
+        if model is not None:
+            _non_empty_string(model, "environment fake perception model")
+
+    def inspect(self, request: object) -> object:
+        from alphaapollo.common.execution.tools.robotics import (
+            PerceptionRequest,
+            PerceptionResult,
+        )
+
+        if not isinstance(request, PerceptionRequest):
+            raise TypeError("fake perception provider expects PerceptionRequest")
+        return PerceptionResult(
+            items=self._items,
+            provider=self._provider,
+            model=self._model,
+        )
+
+    def close(self) -> None:
+        return None
+
+
 class _OwnedEnvironment:
     """Make Runtime-owned Environment cleanup observable and idempotent."""
 
@@ -824,9 +896,13 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
             where="environment.options",
         )
         return
+    if resource.type == "robotics":
+        _validate_robotics_environment_options(resource.options)
+        return
     if resource.type != "default":
         raise ConfigError(
-            f"environment.type must be 'default', 'text_only', or 'none', got {resource.type!r}"
+            "environment.type must be 'default', 'robotics', 'text_only', or 'none', "
+            f"got {resource.type!r}"
         )
     options = _closed_options(
         resource.options,
@@ -867,6 +943,182 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
     enable_python_code = options.get("enable_python_code", False)
     if not isinstance(enable_python_code, bool):
         raise ConfigError("environment.options.enable_python_code must be a bool")
+
+
+def _validate_robotics_environment_options(value: object) -> None:
+    options = _closed_options(
+        value,
+        allowed={
+            "backend",
+            "providers",
+            "max_turns",
+            "max_episode_steps",
+            "tool_timeout_s",
+            "feedback_mode",
+        },
+        required={"backend", "providers"},
+        where="environment.options",
+    )
+    for name in ("max_turns", "max_episode_steps"):
+        if options.get(name) is not None:
+            _positive_int(options[name], f"environment.options.{name}")
+    timeout = options.get("tool_timeout_s")
+    if timeout is not None and (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ConfigError("environment.options.tool_timeout_s must be finite and positive")
+    feedback_mode = options.get("feedback_mode", "differentiated")
+    if feedback_mode not in {"differentiated", "generic", "missing"}:
+        raise ConfigError(
+            "environment.options.feedback_mode must be differentiated, generic, or missing"
+        )
+    _fake_robot_backend(options["backend"])
+    providers = _closed_options(
+        options["providers"],
+        allowed={"vla", "perception"},
+        required={"vla", "perception"},
+        where="environment.options.providers",
+    )
+    _fake_vla_provider(providers["vla"])
+    _fake_perception_provider(providers["perception"])
+
+
+def _nested_resource(value: object, *, where: str) -> ResourceConfig:
+    raw = _closed_options(
+        value,
+        allowed={"type", "options"},
+        required={"type"},
+        where=where,
+    )
+    resource_type = _non_empty_string(raw["type"], f"{where}.type")
+    options = raw.get("options", {})
+    if not isinstance(options, Mapping):
+        raise ConfigError(f"{where}.options must be a mapping")
+    return ResourceConfig(type=resource_type, options=options)
+
+
+def _robot_observation(value: object, *, where: str) -> object:
+    from alphaapollo.common.execution.robotics import RobotObservation
+
+    raw = _closed_options(
+        value,
+        allowed={"state", "artifact_refs", "timestamp", "backend_metadata"},
+        required={"state"},
+        where=where,
+    )
+    try:
+        return RobotObservation(
+            state=raw["state"],
+            artifact_refs=tuple(raw.get("artifact_refs", ())),
+            timestamp=raw.get("timestamp", ""),
+            backend_metadata=raw.get("backend_metadata", {}),
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where} is invalid: {exc}") from exc
+
+
+def _robot_transition(value: object, *, where: str) -> object:
+    from alphaapollo.common.execution.robotics import RobotTransition
+
+    raw = _closed_options(
+        value,
+        allowed={
+            "observation",
+            "steps_used",
+            "terminated",
+            "truncated",
+            "success",
+            "termination_reason",
+            "info",
+        },
+        required={"observation", "steps_used", "terminated", "truncated", "success"},
+        where=where,
+    )
+    try:
+        return RobotTransition(
+            observation=_robot_observation(raw["observation"], where=f"{where}.observation"),
+            steps_used=raw["steps_used"],
+            terminated=raw["terminated"],
+            truncated=raw["truncated"],
+            success=raw["success"],
+            termination_reason=raw.get("termination_reason"),
+            info=raw.get("info", {}),
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where} is invalid: {exc}") from exc
+
+
+def _fake_robot_backend(value: object) -> object:
+    from alphaapollo.common.execution.robotics.backends import FakeBackend
+
+    resource = _nested_resource(value, where="environment.options.backend")
+    if resource.type != "fake":
+        raise ConfigError("environment.options.backend.type currently must be 'fake'")
+    options = _closed_options(
+        resource.options,
+        allowed={"initial_observation", "transitions", "reset_info"},
+        required={"initial_observation"},
+        where="environment.options.backend.options",
+    )
+    transitions = options.get("transitions", ())
+    if isinstance(transitions, (str, bytes)) or not isinstance(transitions, Sequence):
+        raise ConfigError("environment.options.backend.options.transitions must be a sequence")
+    return FakeBackend(
+        initial_observation=_robot_observation(
+            options["initial_observation"],
+            where="environment.options.backend.options.initial_observation",
+        ),
+        transitions=tuple(
+            _robot_transition(
+                transition,
+                where=f"environment.options.backend.options.transitions[{index}]",
+            )
+            for index, transition in enumerate(transitions)
+        ),
+        reset_info=options.get("reset_info", {}),
+    )
+
+
+def _fake_vla_provider(value: object) -> _ScriptedVLAProvider:
+    resource = _nested_resource(value, where="environment.options.providers.vla")
+    if resource.type != "fake":
+        raise ConfigError("environment.options.providers.vla.type currently must be 'fake'")
+    options = _closed_options(
+        resource.options,
+        allowed={"actions", "provider", "model"},
+        required={"actions"},
+        where="environment.options.providers.vla.options",
+    )
+    actions = options["actions"]
+    if isinstance(actions, (str, bytes)) or not isinstance(actions, Sequence):
+        raise ConfigError("environment.options.providers.vla.options.actions must be a sequence")
+    if any(not isinstance(action, Mapping) for action in actions):
+        raise ConfigError("environment fake VLA actions must contain mappings")
+    return _ScriptedVLAProvider(
+        actions,
+        provider=options.get("provider", "fake-vla"),
+        model=options.get("model"),
+    )
+
+
+def _fake_perception_provider(value: object) -> _ScriptedPerceptionProvider:
+    resource = _nested_resource(value, where="environment.options.providers.perception")
+    if resource.type != "fake":
+        raise ConfigError("environment.options.providers.perception.type currently must be 'fake'")
+    options = _closed_options(
+        resource.options,
+        allowed={"items", "provider", "model"},
+        required=set(),
+        where="environment.options.providers.perception.options",
+    )
+    return _ScriptedPerceptionProvider(
+        options.get("items", ()),
+        provider=options.get("provider", "fake-perception"),
+        model=options.get("model"),
+    )
 
 
 def _validate_verifier_resource(name: str, resource: ResourceConfig, config: RunConfig) -> None:
@@ -1052,9 +1304,14 @@ def _runtime_tool_schemas(
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve Workflow tool grants through Common's canonical catalog."""
 
-    from alphaapollo.common.execution.tools import ToolCatalog
+    from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
 
-    catalog = ToolCatalog()
+    if config.environment.type == "robotics":
+        from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+
+        catalog = ToolCatalog((*list_tool_specs(include_internal=True), *ROBOTICS_TOOL_SPECS))
+    else:
+        catalog = ToolCatalog()
     schemas: list[Mapping[str, Any]] = []
     for tool_id in _runtime_tool_ids(config, verifier_specs, runtime_name):
         try:
@@ -1084,6 +1341,16 @@ def _validate_tool_composition(
         schemas_by_runtime[name] for name in runtime_names
     ):
         raise ConfigError("tools require environment.type='default'")
+    if config.environment.type == "robotics":
+        from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+
+        allowed = {spec.tool_id for spec in ROBOTICS_TOOL_SPECS}
+        for name in runtime_names:
+            unsupported = sorted(set(_runtime_tool_ids(config, verifier_specs, name)) - allowed)
+            if unsupported:
+                raise ConfigError(
+                    f"runtime {name!r} grants non-robotics tools to RobotEnvironment: {unsupported}"
+                )
     for name in native_names:
         sampling = dict(_thaw_json(config.runtimes[name].options).get("sampling", {}))
         if sampling.get("tool_choice") is not None and not schemas_by_runtime[name]:
@@ -1225,6 +1492,8 @@ def _environment_factory(resource: ResourceConfig) -> Any:
             )
         if resource.type == "text_only":
             environment: object = _TextOnlyEnvironment()
+        elif resource.type == "robotics":
+            environment = _robotics_environment(task, options)
         else:
             from alphaapollo.common.environment.default import (
                 DefaultEnvironment,
@@ -1268,6 +1537,51 @@ def _environment_factory(resource: ResourceConfig) -> Any:
         return wrapped
 
     return create
+
+
+def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
+    from alphaapollo.common.environment.default import ExecutorToolBridge
+    from alphaapollo.common.environment.robotics import RobotEnvironment
+    from alphaapollo.common.execution.tools import ToolCatalog
+    from alphaapollo.common.execution.tools.robotics import (
+        ROBOTICS_TOOL_SPECS,
+        RoboticsToolExecutor,
+        build_robotics_tool_executors,
+    )
+
+    backend = _fake_robot_backend(options["backend"])
+    resources: list[object] = [backend]
+    try:
+        providers = dict(options["providers"])
+        vla_provider = _fake_vla_provider(providers["vla"])
+        resources.append(vla_provider)
+        perception_provider = _fake_perception_provider(providers["perception"])
+        resources.append(perception_provider)
+        executor = RoboticsToolExecutor(
+            build_robotics_tool_executors(
+                vla_provider=vla_provider,
+                perception_provider=perception_provider,
+                backend=backend,
+            )
+        )
+        resources = [backend, executor]
+        allowed_tools = tuple(getattr(task, "tools", ()) or ())
+        bridge = ExecutorToolBridge(
+            executor,
+            catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+            allowed_tool_ids=allowed_tools,
+        )
+        return RobotEnvironment(
+            backend=backend,
+            tool_bridge=bridge,
+            max_turns=options.get("max_turns"),
+            max_episode_steps=options.get("max_episode_steps"),
+            tool_timeout_s=options.get("tool_timeout_s"),
+            feedback_mode=options.get("feedback_mode", "differentiated"),
+        )
+    except BaseException:
+        _shutdown_resources(resources)
+        raise
 
 
 def _build_verifier(

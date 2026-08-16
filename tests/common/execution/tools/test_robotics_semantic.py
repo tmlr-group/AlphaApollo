@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.environment.default import ExecutorToolBridge
 from alphaapollo.common.execution.robotics import (
     RobotAction,
     RobotObservation,
@@ -31,6 +32,7 @@ from alphaapollo.common.execution.tools.robotics import (
     MCPVLAProvider,
     PerceptionRequest,
     PerceptionResult,
+    RoboticsToolExecutor,
     VLARequest,
     VLAResult,
     build_robotics_tool_executors,
@@ -321,6 +323,57 @@ def test_handlers_close_providers_without_taking_backend_ownership() -> None:
     assert vla.closes == 1
     assert perception.closes == 1
     assert backend.closes == 0
+
+
+def test_composite_executor_dispatches_and_closes_shared_handlers_once() -> None:
+    handlers, vla, perception, backend = _handlers()
+    executor = RoboticsToolExecutor(handlers)
+
+    response = executor.execute(
+        ToolRequest(
+            call_id="vla-composite",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup", "max_actions": 2},
+        ),
+        ExecutionContext(session_id="episode-composite"),
+    )
+    executor.close()
+    executor.close()
+
+    assert response.exit_code == 0
+    assert len(backend.calls) == 2
+    assert vla.closes == 1
+    assert perception.closes == 1
+    assert backend.closes == 0
+
+
+def test_executor_bridge_applies_robotics_catalog_before_attempting_tool() -> None:
+    handlers, _, _, backend = _handlers()
+    bridge = ExecutorToolBridge(
+        RoboticsToolExecutor(handlers),
+        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+    )
+
+    result = bridge.dispatch(
+        {
+            "tool_calls": [
+                {
+                    "id": "bad-vla",
+                    "type": "function",
+                    "function": {
+                        "name": "vla_act",
+                        "arguments": json.dumps({"instruction": "move", "provider": "not-allowed"}),
+                    },
+                }
+            ]
+        },
+        ExecutionContext(session_id="episode-catalog"),
+    )
+
+    assert isinstance(result.error, ToolError)
+    assert result.error.stage == "catalog"
+    assert result.record is None
+    assert backend.calls == []
 
 
 @dataclass

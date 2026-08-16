@@ -246,7 +246,10 @@ class TestEnvironmentRequirement:
     def test_unknown_environment_type_names_the_supported_kinds(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["environment"] = {"type": "sandboxed", "options": {}}
-        with pytest.raises(ConfigError, match="'default', 'text_only', or 'none'"):
+        with pytest.raises(
+            ConfigError,
+            match="'default', 'robotics', 'text_only', or 'none'",
+        ):
             workflow_resources._validate_composition_config(
                 parse_run_config(mapping, base_dir=tmp_path)
             )
