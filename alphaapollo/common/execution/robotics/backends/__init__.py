@@ -3,7 +3,9 @@
 from alphaapollo.common.execution.robotics.backends.fake import FakeBackend
 from alphaapollo.common.execution.robotics.backends.libero import LiberoBackend
 from alphaapollo.common.execution.robotics.backends.remote import (
+    HttpRobotRpcTransport,
     RemoteBackend,
+    RobotRpcError,
     RobotRpcTransport,
 )
 from alphaapollo.common.execution.robotics.backends.robocasa import (
@@ -13,9 +15,11 @@ from alphaapollo.common.execution.robotics.backends.robocasa import (
 
 __all__ = [
     "FakeBackend",
+    "HttpRobotRpcTransport",
     "LiberoBackend",
     "RemoteBackend",
     "RoboCasaBackend",
+    "RobotRpcError",
     "RobotRpcTransport",
     "create_robocasa_environment",
 ]
