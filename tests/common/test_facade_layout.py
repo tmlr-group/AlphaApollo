@@ -22,7 +22,7 @@ _README = _COMMON_ROOT / "README.md"
 
 _FACADES = (
     "environment/default/environment.py",
-    "execution/backends/podman.py",
+    "execution/sandbox/podman.py",
     "execution/session.py",
     "execution/tools/builtins/files.py",
     "execution/tools/builtins/shell.py",

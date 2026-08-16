@@ -17,8 +17,8 @@ from alphaapollo.common.execution._session.backend import (
     _SessionSandboxManager,
     _ToolAdapter,
 )
-from alphaapollo.common.execution.backends.base import PODMAN_DEFAULT, CancellationToken, OutputSink
-from alphaapollo.common.execution.backends.manager import SandboxManager
+from alphaapollo.common.execution.sandbox.base import PODMAN_DEFAULT, CancellationToken, OutputSink
+from alphaapollo.common.execution.sandbox.manager import SandboxManager
 from alphaapollo.common.execution.tools.base import ExecutionContext, ToolError, ToolRequest
 from alphaapollo.common.execution.tools.builtins.files import (
     EditTool,

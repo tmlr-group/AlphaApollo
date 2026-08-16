@@ -20,13 +20,13 @@ import sys
 
 import pytest
 
-from alphaapollo.common.execution.backends import local as local_backend
-from alphaapollo.common.execution.backends.local import (
+from alphaapollo.common.execution.sandbox import local as local_backend
+from alphaapollo.common.execution.sandbox.local import (
     DEFAULT_ADDRESS_SPACE_BYTES,
     LocalSubprocessBackend,
     SandboxError,
 )
-from alphaapollo.common.execution.backends.manager import SandboxManager
+from alphaapollo.common.execution.sandbox.manager import SandboxManager
 
 
 def _run_isolated(code: str) -> str:
@@ -214,7 +214,7 @@ def test_a_cap_above_the_host_hard_limit_is_refused_not_silently_dropped() -> No
     probe = (
         "import resource\n"
         "resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))\n"
-        "from alphaapollo.common.execution.backends.local import (\n"
+        "from alphaapollo.common.execution.sandbox.local import (\n"
         "    LocalSubprocessBackend, SandboxError,\n"
         ")\n"
         "try:\n"

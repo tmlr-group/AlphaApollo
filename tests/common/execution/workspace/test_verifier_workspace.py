@@ -11,7 +11,7 @@ import pathlib
 
 import pytest
 
-from alphaapollo.common.execution.backends.base import VERIFIER_DEFAULT
+from alphaapollo.common.execution.sandbox.base import VERIFIER_DEFAULT
 from alphaapollo.common.execution.workspace import (
     VerifierWorkspace,
     VerifierWorkspaceError,

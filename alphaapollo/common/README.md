@@ -22,13 +22,14 @@ primitive. Their filenames are kept stable for import compatibility:
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.
-- `execution/backends/docker.py` owns the Docker CLI environment and backend.
-  `backends/local.py` owns host-local subprocess execution,
-  `backends/manager.py` selects a backend, and
-  `execution/backends/podman.py` owns the stable rootless Podman facade.
+- `execution/sandbox/docker.py` owns the Docker CLI environment and backend.
+  `sandbox/local.py` owns host-local subprocess execution,
+  `sandbox/manager.py` selects a backend, and
+  `execution/sandbox/podman.py` owns the stable rootless Podman facade.
   Podman subprocess runners, CLI lifecycle,
-  and backend adaptation live under `backends/_podman/`. The former imports
-  from `docker.py` remain available as compatibility aliases.
+  and backend adaptation live under `sandbox/_podman/`. The former imports
+  from `docker.py` and all established `execution/backends/` paths remain
+  available as compatibility aliases.
 - `execution/session.py` is the stable session import facade. Backend borrowing,
   runtime sessions, the Environment-facing tool gateway, and the legacy session
   live in focused `execution/_session/` modules. `execution/tools/gateway.py`
@@ -38,8 +39,8 @@ primitive. Their filenames are kept stable for import compatibility:
   storage, leases, snapshots, host exports, and disposable verifier staging.
 - `execution/output.py` owns backend-neutral bounded output capture and rendering.
   Podman runners and shell tools depend on this lower-level primitive instead
-  of backends importing tool builtins.
-- `execution/backends/local.py` bounds wall clock, CPU time and open files, and
+  of sandbox backends importing tool builtins.
+- `execution/sandbox/local.py` bounds wall clock, CPU time and open files, and
   bounds address space where the platform enforces `RLIMIT_AS` (macOS does not,
   and says so). It does **not** bound process count at any setting: `RLIMIT_NPROC`
   is enforced per real uid rather than per sandbox, so the OS's per-user limit is

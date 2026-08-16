@@ -13,9 +13,9 @@ import time
 
 import pytest
 
-from alphaapollo.common.execution.backends import docker as mgr
-from alphaapollo.common.execution.backends.base import SandboxBackend
-from alphaapollo.common.execution.backends.docker import (
+from alphaapollo.common.execution.sandbox import docker as mgr
+from alphaapollo.common.execution.sandbox.base import SandboxBackend
+from alphaapollo.common.execution.sandbox.docker import (
     DockerBackend,
     LocalSubprocessBackend,
     SandboxError,

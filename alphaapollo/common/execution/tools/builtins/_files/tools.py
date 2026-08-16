@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from alphaapollo.common.execution.backends.base import CancellationToken, OutputSink, SandboxBackend
+from alphaapollo.common.execution.sandbox.base import CancellationToken, OutputSink, SandboxBackend
 from alphaapollo.common.execution.tools.base import ToolRequest
 from alphaapollo.common.execution.tools.builtins._files.command import (
     build_workspace_command,

@@ -13,7 +13,7 @@ import shutil
 import tempfile
 from typing import Any
 
-from alphaapollo.common.execution.backends.base import VERIFIER_DEFAULT, SandboxProfile
+from alphaapollo.common.execution.sandbox.base import VERIFIER_DEFAULT, SandboxProfile
 
 logger = logging.getLogger(__name__)
 

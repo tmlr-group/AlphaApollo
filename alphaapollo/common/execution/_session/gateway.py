@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from alphaapollo.common.execution._session.runtime import ExecutionRuntime, ToolInvocationResult
-from alphaapollo.common.execution.backends.base import CancellationToken, OutputSink
+from alphaapollo.common.execution.sandbox.base import CancellationToken, OutputSink
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolError,
