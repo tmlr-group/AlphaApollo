@@ -1,0 +1,44 @@
+defaults:
+  - workflow
+  - override runtime@runtimes.solver: external
+  - override runtime@runtimes.verifier_runtime: external
+  - override environment: default
+  - _self_
+
+# LIVE recipe: an OpenAI Codex provider in pi's agent loop, with only Apollo's
+# Environment-owned tools visible. Native `codex exec` is deliberately not used
+# because it retains execution tools outside the Environment boundary.
+#
+# Requires `pi` with working `openai-codex` credentials, rootless podman, and
+# the optional MCP extra (`pip install -e ".[mcp]"`).
+#
+#   python -m alphaapollo.workflows.main \
+#     --config examples/aime/configs/external_codex_via_pi_environment_smoke.yaml
+dataset:
+  path: ../data/aime2024_smoke1/public.jsonl
+  format: jsonl
+  split: test
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [constraints, domain, prompt]
+
+runtimes:
+  solver:
+    options:
+      agent: codex_via_pi
+      model: gpt-5.4-mini
+      concurrency: 1
+      tools: [bash]
+      session:
+        timeout_s: 300
+
+  verifier_runtime:
+    options:
+      agent: codex_via_pi
+      model: gpt-5.4-mini
+      session:
+        timeout_s: 300
+
+output:
+  directory: ../../../runs/external_codex_via_pi_environment_smoke
+  format: jsonl

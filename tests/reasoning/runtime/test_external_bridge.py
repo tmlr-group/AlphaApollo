@@ -425,6 +425,40 @@ def test_the_entrypoint_serves_the_selected_tools_over_real_stdio() -> None:
     assert anyio.run(_run) == ["read", "bash"]
 
 
+def test_the_environment_entrypoint_serves_tools_over_real_stdio(tmp_path: Path) -> None:
+    stdio = pytest.importorskip("mcp.client.stdio")
+    session = pytest.importorskip("mcp.client.session")
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+
+    class Environment:
+        def step(self, _action: object) -> EnvironmentTransition:
+            return EnvironmentTransition(observation="unused", reward=0, done=False)
+
+    owner = RuntimeEnvironmentSocket(Environment(), endpoint)
+    params = stdio.StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            BRIDGE_MODULE,
+            "--tools",
+            "bash",
+            "--environment-socket",
+            str(endpoint),
+        ],
+    )
+
+    async def _run() -> list[str]:
+        async with stdio.stdio_client(params) as (read_stream, write_stream):
+            async with session.ClientSession(read_stream, write_stream) as client:
+                await client.initialize()
+                return [tool.name for tool in (await client.list_tools()).tools]
+
+    try:
+        assert anyio.run(_run) == ["bash"]
+    finally:
+        owner.close()
+
+
 # --- the wiring: how each CLI is told about it -------------------------------
 
 

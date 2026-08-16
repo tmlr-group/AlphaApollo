@@ -688,12 +688,22 @@ def _external_session_options(
 
     options = _thaw_json(resource.options)
     session = dict(options.get("session", {}))
+    if options["agent"] == "codex_via_pi":
+        runtime_model = options["model"]
+        session_model = session.get("model")
+        if session_model is not None and session_model != runtime_model:
+            raise ConfigError(
+                f"{where}.options.model and {where}.options.session.model must match for "
+                "agent 'codex_via_pi'"
+            )
+        session["model"] = runtime_model
     if environment_backed:
         agent = options["agent"]
         if agent == "codex":
             raise ConfigError(
-                f"{where} cannot use an Environment because Codex cannot disable its "
-                "native tools; use environment.type 'none'"
+                f"{where} cannot use an Environment because Codex cannot disable all "
+                "native execution tools; use environment.type 'none' or agent "
+                "'codex_via_pi'"
             )
         if agent == "claude_code":
             native_tools = session.get("tools")
@@ -703,7 +713,7 @@ def _external_session_options(
                     "owns external-agent tools"
                 )
             session["tools"] = ()
-        elif agent == "pi":
+        elif agent in {"pi", "codex_via_pi"}:
             required_mode = "no_builtin" if tool_ids else "none"
             mode = session.get("tool_mode", required_mode)
             if mode != required_mode:

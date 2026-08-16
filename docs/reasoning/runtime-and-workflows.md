@@ -89,19 +89,23 @@ session per task, no shared forward pass. Failures propagate as they do in the
 AlphaApollo runtime; sessions and workspaces are released on success, failure,
 and cancellation, and a cleanup failure never masks the error that caused it.
 
-Three agents ship, each on its vendor's own documented headless seam, plus a
+Three native agent runners ship, plus an explicit Codex-through-pi runner and a
 scripted `fake` for offline runs:
 
 | `agent` | Command | System prompt | Exclusive tool surface |
 |---|---|---|---|
 | `claude_code` | `claude -p --output-format stream-json` | `--system-prompt` replaces | yes — `--tools ""` |
-| `codex` | `codex exec - --json` | none; inlined into the prompt | no — its shell cannot be disabled |
+| `codex` | `codex exec - --json` | none; inlined into the prompt | no — `apply_patch` remains independently registered when `shell_tool=false` |
+| `codex_via_pi` | `pi -p --mode json --provider openai-codex` | `--system-prompt` | yes — `--no-builtin-tools` |
 | `pi` | `pi -p --mode json` | `--system-prompt` | yes — `--no-builtin-tools` |
 
-The differences are contract-visible, not cosmetic. Codex records
+The differences are contract-visible, not cosmetic. Native Codex records
 `system_prompt_inlined` so no reader assumes it received a separate system
-message, and it cannot be made a matched condition against the other two while
-its own shell stays reachable. pi's seven built-in tool ids are exactly this
+message, and it cannot be made a matched condition while its own shell stays
+reachable. `codex_via_pi` selects pi's `openai-codex` provider but keeps pi as
+the agent loop, so its metadata records both that logical agent and
+`runner="pi"`; it is not a claim that `codex exec` itself became exclusive.
+pi's seven built-in tool ids are exactly this
 repository's `PUBLIC_TOOL_IDS` — they were vendored from it — so a bridged pi
 run presents a byte-identical model-facing tool surface to the native path.
 

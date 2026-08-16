@@ -164,14 +164,55 @@ class TestEnvironmentRequirement:
             runtime = resources.runtimes["solver"]
             assert runtime._environment_factory is not None  # type: ignore[attr-defined]
 
-    def test_codex_refuses_an_environment_it_cannot_exclusively_own(self, tmp_path: Path) -> None:
+    def test_native_codex_refuses_an_environment_it_cannot_exclusively_own(
+        self, tmp_path: Path
+    ) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["environment"] = {"type": "text_only", "options": {}}
         mapping["runtimes"]["solver"]["options"].update(
             agent="codex", session={"sandbox": "read-only"}
         )
 
-        with pytest.raises(ConfigError, match="Codex cannot disable its native tools"):
+        with pytest.raises(ConfigError, match="Codex cannot disable all native execution tools"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
+    def test_codex_via_pi_uses_the_runtime_model_and_exclusive_tool_mode(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["environment"] = {"type": "default", "options": {}}
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex_via_pi",
+            model="gpt-5.4-mini",
+            tools=["bash"],
+            session={},
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        workflow_resources._validate_composition_config(config)
+        session_options = workflow_resources._external_session_options(
+            config.runtimes["solver"],
+            ("bash",),
+            where="runtimes.solver",
+            environment_backed=True,
+        )
+
+        assert session_options["model"] == "gpt-5.4-mini"
+        assert session_options["tool_mode"] == "no_builtin"
+        assert "alphaapollo" in session_options["mcp_servers"]
+
+    def test_codex_via_pi_rejects_conflicting_model_authorities(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["environment"] = {"type": "text_only", "options": {}}
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex_via_pi",
+            model="gpt-5.4-mini",
+            session={"model": "gpt-5.6-sol"},
+        )
+
+        with pytest.raises(ConfigError, match="options.model and .*session.model must match"):
             workflow_resources._validate_composition_config(
                 parse_run_config(mapping, base_dir=tmp_path)
             )

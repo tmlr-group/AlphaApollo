@@ -53,19 +53,22 @@ projection, while each component transition remains embedded unchanged.
 
 An Environment-backed run requires the external agent to expose only the
 bridge. Claude Code therefore uses `tools: []`, and pi uses
-`tool_mode: no_builtin`. Codex cannot disable its native tools, so composition
-rejects Codex with a configured Environment instead of publishing a trajectory
-that falsely claims those native actions were bounded by it.
+`tool_mode: no_builtin`. Native `codex exec` cannot remove every execution tool,
+so composition still rejects `agent: codex` with a configured Environment.
+`agent: codex_via_pi` is the supported Codex path: pi selects the
+`openai-codex` provider and disables its built-ins, leaving only the Apollo
+extension. The trajectory records `agent=codex_via_pi` and `runner=pi` so this
+does not masquerade as a native Codex CLI run.
 
 ## What bridging costs, per agent
 
-| | Claude Code | Codex | pi |
-|---|---|---|---|
-| MCP client | built in | built in | **none** — a bundled extension is the client |
-| Tool name the model sees | `mcp__alphaapollo__bash` | `alphaapollo.bash` | **`bash`** |
-| Native tools removable | yes, `tools: []` | **no** | yes, `tool_mode: no_builtin` |
-| Price of admission | `safe_mode: false` — `--safe-mode` disables MCP servers, including ones named on the command line | `sandbox: null` — `codex exec` auto-denies MCP calls unless `--approve-for-me` answers them, and that flag cannot be combined with `-s` | `tool_mode` must be `no_builtin` or `allowlist` — `--no-tools` disables extension tools too, and the default leaves pi's own tools beside ours |
-| Isolation kept | `--strict-mcp-config`, `--setting-sources ""` | `--ephemeral`, `--ignore-user-config`, `--ignore-rules` | `--no-session`, `--no-approve` |
+| | Claude Code | Native Codex | Codex via pi | pi |
+|---|---|---|---|---|
+| MCP client | built in | built in | bundled pi extension | **none** — a bundled extension is the client |
+| Tool name the model sees | `mcp__alphaapollo__bash` | `alphaapollo.bash` | **`bash`** | **`bash`** |
+| Native tools removable | yes, `tools: []` | **no** | yes, `tool_mode: no_builtin` | yes, `tool_mode: no_builtin` |
+| Price of admission | `safe_mode: false` — `--safe-mode` disables MCP servers, including ones named on the command line | `sandbox: null` — `codex exec` auto-denies MCP calls unless `--approve-for-me` answers them, and that flag cannot be combined with `-s` | pi credentials for `openai-codex`; the runtime model is pinned into the pi session | `tool_mode` must be `no_builtin` or `allowlist` — `--no-tools` disables extension tools too, and the default leaves pi's own tools beside ours |
+| Isolation kept | `--strict-mcp-config`, `--setting-sources ""` | `--ephemeral`, `--ignore-user-config`, `--ignore-rules` | `--no-session`, `--no-approve` | `--no-session`, `--no-approve` |
 
 Each price is enforced at session construction, because each bad combination
 would otherwise produce a full paid run whose tools silently never worked —
@@ -73,13 +76,16 @@ Codex answers "user cancelled MCP tool call" and then answers from its own head,
 and Claude Code under `--safe-mode` reports `available_tools: []` and does the
 arithmetic itself.
 
-**pi is the only one whose bridged surface matches the native path.** Its seven
-built-in tool ids are exactly `PUBLIC_TOOL_IDS` — vendored from this repository
-— and a pi extension registers plain names. The other two prefix.
+**pi-hosted runs are the ones whose bridged surface matches the native path.**
+Their seven built-in tool ids are exactly `PUBLIC_TOOL_IDS` — vendored from this
+repository — and a pi extension registers plain names. The native Claude and
+Codex clients prefix tool names.
 
-**Codex is not a matched condition.** Its shell survives bridging and it usually
-prefers it, and under `--approve-for-me` that shell runs workspace-write rather
-than read-only. Read the `via` column before treating a bridged Codex number as
+**Native Codex is not a matched condition.** In the default bridged mode its
+shell survives and usually wins; setting `shell_tool=false` removes that shell
+but does not remove the separately registered `apply_patch` tool. Under
+`--approve-for-me`, retained native execution runs workspace-write rather than
+read-only. Read the `via` column before treating a bridged Codex number as
 evidence about our tools:
 
 ```
@@ -100,7 +106,7 @@ python -m alphaapollo.workflows.main \
 
 # The same task through each agent, native then bridged.
 python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex,pi
-python -m alphaapollo.reasoning.runtime.external.smoke --agents claude_code,codex,pi --bridged
+python -m alphaapollo.reasoning.runtime.external.smoke --agents codex_via_pi --bridged
 ```
 
 The YAML part that matters:
@@ -123,6 +129,25 @@ thing — these AlphaApollo tools, through the same catalog, policy, and sandbox
 Only the delivery differs, and the composition root wires that up, so a bridged
 recipe never spells out an MCP server. `role.tools` works too, and reaches
 whichever runtime executes that role.
+
+For a Codex model bounded by an Environment, use
+`examples/aime/configs/external_codex_via_pi_environment_smoke.yaml`. Its
+essential runtime block is:
+
+```yaml
+runtimes:
+  solver:
+    options:
+      agent: codex_via_pi
+      model: gpt-5.4-mini
+      tools: [bash]
+      session:
+        timeout_s: 300
+```
+
+The composition root copies the one authoritative `options.model` into the pi
+session, pins `provider: openai-codex`, selects `tool_mode: no_builtin`, and
+connects the Apollo bridge to the Runtime-owned Environment.
 
 Do not confuse it with `session.tools`, which is the *agent's own* built-in
 allowlist. The two live in different namespaces on purpose: one grants our
