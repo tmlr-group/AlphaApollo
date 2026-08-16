@@ -65,11 +65,10 @@ class RuntimeEnvironmentSocket:
         self._server.settimeout(0.1)
         host, port = self._server.getsockname()
         try:
-            path.write_text(
-                json.dumps({"host": host, "port": port, "token": self._token}),
-                encoding="utf-8",
-            )
-            os.chmod(path, 0o600)
+            descriptor = json.dumps({"host": host, "port": port, "token": self._token})
+            file_descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(file_descriptor, "w", encoding="utf-8") as endpoint_file:
+                endpoint_file.write(descriptor)
             self._thread = threading.Thread(
                 target=self._serve,
                 name="alphaapollo-environment-socket",
@@ -120,7 +119,9 @@ class RuntimeEnvironmentSocket:
             except OSError:
                 return
             with connection:
-                connection.settimeout(5.0)
+                # A peer that has not authenticated must not be able to hold the
+                # single Environment server past its close deadline.
+                connection.settimeout(1.0)
                 self._serve_one(connection)
 
     def _serve_one(self, connection: socket.socket) -> None:

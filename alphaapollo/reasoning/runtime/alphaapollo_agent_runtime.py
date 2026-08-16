@@ -47,15 +47,9 @@ from alphaapollo.reasoning.runtime.agent_runtime import (
 )
 from alphaapollo.reasoning.runtime.environment_lifecycle import (
     EnvironmentInitialization,
-)
-from alphaapollo.reasoning.runtime.environment_lifecycle import (
-    effective_task_seed as _task_seed,
-)
-from alphaapollo.reasoning.runtime.environment_lifecycle import (
-    initialize_environment as _init_environment,
-)
-from alphaapollo.reasoning.runtime.environment_lifecycle import (
-    normalize_environment_init as _normalize_init,
+    effective_task_seed,
+    initialize_environment,
+    normalize_environment_init,
 )
 from alphaapollo.reasoning.runtime.trajectory_slot import _TrajectorySlot
 
@@ -64,6 +58,7 @@ __all__ = ["AlphaApolloAgentRuntime", "EnvironmentProjector"]
 # Preserve the existing private test/debugging name while shared lifecycle code
 # owns the implementation.
 _EnvironmentInit = EnvironmentInitialization
+_normalize_init = normalize_environment_init
 
 
 @runtime_checkable
@@ -205,7 +200,7 @@ class _PerSlotEnvironmentBatch:
         for index, (task, environment) in enumerate(zip(tasks, self._environments, strict=True)):
             # A started init is owned even if it raises after acquiring resources.
             self._initialized[index] = True
-            results.append(_init_environment(environment, task, seed=self._seed))
+            results.append(initialize_environment(environment, task, seed=self._seed))
         return results
 
     def step(
@@ -465,7 +460,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             copy.deepcopy(self._tool_schemas_by_name[name]) for name in slot.task.tools
         )
         provider_options = copy.deepcopy(self._provider_options)
-        effective_seed = _task_seed(slot.task, self._seed)
+        effective_seed = effective_task_seed(slot.task, self._seed)
         if effective_seed is not None:
             provider_options["seed"] = effective_seed
         messages = slot.message_snapshot()

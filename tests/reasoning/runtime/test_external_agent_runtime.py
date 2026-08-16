@@ -371,7 +371,9 @@ class TestHonestLabelling:
             model="m",
             sampling=SAMPLING,
             environment_transitions=(
-                _real_transition(tool_id="bash", done=True, reason="max_tool_calls"),
+                # Parallel dispatch order is not guaranteed to match event
+                # order: the second reported call may reach the socket first.
+                _real_transition(tool_id="read", done=True, reason="max_tool_calls"),
             ),
             rejected_post_termination_calls=1,
         )
@@ -440,7 +442,10 @@ class TestRunBatchContract:
         assert marker == {"environment_stepped": True, "synthesized": False}
         assert result.termination_reason == "model_output"
 
-    def test_fresh_environments_remain_distinct_across_a_large_batch(self) -> None:
+    @pytest.mark.parametrize("concurrency", [1, 4])
+    def test_fresh_environments_remain_distinct_across_a_large_batch(
+        self, concurrency: int
+    ) -> None:
         environments: list[_RecordingEnvironment] = []
 
         def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
@@ -453,7 +458,7 @@ class TestRunBatchContract:
             agent="fake",
             model="m",
             environment_factory=environment_factory,
-            concurrency=4,
+            concurrency=concurrency,
         )
 
         results = runtime.run_batch([_task(f"task-{index}") for index in range(30)])

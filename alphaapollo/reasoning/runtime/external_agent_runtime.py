@@ -37,6 +37,7 @@ import json
 import shutil
 import tempfile
 import threading
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -359,12 +360,11 @@ def _bind_environment_transitions(
         step_transitions = remaining[cursor:end]
         environment_tool_ids = [_environment_tool_id(item) for item in step_transitions]
         if draft.tool_calls:
-            reported_tool_ids = [
-                _unprefix_tool_id(call.name) for call in draft.tool_calls[: len(step_transitions)]
-            ]
-            if sorted(tool_id or "" for tool_id in environment_tool_ids) != sorted(
-                reported_tool_ids
-            ):
+            reported_tool_ids = [_unprefix_tool_id(call.name) for call in draft.tool_calls]
+            stepped = Counter(tool_id or "" for tool_id in environment_tool_ids)
+            reported = Counter(reported_tool_ids)
+            complete_generation = len(step_transitions) == len(draft.tool_calls)
+            if (complete_generation and stepped != reported) or (stepped - reported):
                 raise RuntimeError(
                     "external agent reported tool activity that did not match the "
                     "Runtime-owned Environment steps"

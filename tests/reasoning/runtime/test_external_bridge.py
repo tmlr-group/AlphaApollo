@@ -267,6 +267,7 @@ def test_mcp_call_steps_the_runtime_owned_environment(tmp_path: Path) -> None:
     environment = _Environment()
     endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
     owner = RuntimeEnvironmentSocket(environment, endpoint)
+    assert endpoint.stat().st_mode & 0o777 == 0o600
     try:
         result = _call(
             EnvironmentSocketToolBridge(endpoint),
