@@ -1,0 +1,84 @@
+version: 1
+
+workflow:
+  version: 1
+  name: libero_demo
+  roles:
+    - id: solver
+      target: solver
+      system_prompt: >-
+        You are controlling a LIBERO robot. Inspect the observation, use the
+        available robotics tools to complete the instruction, and finish only
+        after the environment reports success.
+      tools: [vla_act, segment, detect_objects, finish]
+  steps:
+    - id: solve
+      kind: agent
+      role: solver
+      output: true
+  entry_step: solve
+  transitions: []
+
+dataset:
+  path: ../data/libero_demo_public.jsonl
+  format: jsonl
+  input_key: problem
+  id_key: task_id
+  metadata_keys: [source_id]
+  task_payload_path: ../data/libero_demo_env.jsonl
+  task_payload_key: env_payload
+  task_payload_envelope: robot_task
+
+runtimes:
+  solver:
+    type: alphaapollo
+    options:
+      backend:
+        type: openai_compatible
+        options:
+          base_url: http://127.0.0.1:8001/v1
+          api_key: EMPTY
+          timeout: 300
+      model: served-model
+      tools: [vla_act, segment, detect_objects, finish]
+      sampling:
+        temperature: 0.0
+        max_tokens: 2048
+      max_turns: 8
+
+verifiers: {}
+
+environment:
+  type: robotics
+  options:
+    artifact_root: runs/libero_demo/artifacts
+    backend:
+      type: libero
+      options:
+        camera_height: 256
+        camera_width: 256
+        max_episode_steps: 300
+        image_orientation: upright
+    providers:
+      vla:
+        type: mcp
+        options:
+          endpoint: http://127.0.0.1:8002/mcp
+          provider: demo-vla
+          tool_name: vla_act
+          timeout_s: 60
+      perception:
+        type: mcp
+        options:
+          endpoint: http://127.0.0.1:8003/mcp
+          provider: demo-perception
+          segment_tool_name: segment
+          detect_tool_name: detect_objects
+          timeout_s: 60
+    max_turns: 8
+    max_episode_steps: 300
+    tool_timeout_s: 60
+
+output:
+  directory: runs/libero_demo
+  format: jsonl

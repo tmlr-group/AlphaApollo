@@ -213,15 +213,27 @@ def _records_to_inputs(
                     f"prepared dataset record {index} has no task payload for id {input_id!r}"
                 )
             if dataset.task_payload_envelope == "robot_task":
-                source_id = record.get("source_id")
-                if not isinstance(source_id, str) or not source_id.strip():
+                # Per #260 the private env_payload names the robot benchmark and
+                # simulator checkout itself; source_id stays dataset provenance
+                # and must not be treated as an alias for either.
+                payload = dict(task_payload)
+                benchmark = payload.pop("benchmark", None)
+                if not isinstance(benchmark, str) or not benchmark.strip():
                     raise InputDataError(
-                        f"prepared robotics record {index} needs a non-empty source_id"
+                        f"prepared robotics record {index} needs a non-empty "
+                        "'benchmark' in its env_payload"
+                    )
+                environment_version = payload.pop("environment_version", "")
+                if not isinstance(environment_version, str):
+                    raise InputDataError(
+                        f"prepared robotics record {index} env_payload "
+                        "'environment_version' must be a string"
                     )
                 task_payload = {
                     "instruction": problem,
-                    "benchmark": source_id.strip(),
-                    "backend_metadata": dict(task_payload),
+                    "benchmark": benchmark.strip(),
+                    "environment_version": environment_version,
+                    "backend_metadata": payload,
                 }
             inputs.append(
                 WorkflowInput(

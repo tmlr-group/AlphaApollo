@@ -14,10 +14,12 @@ from alphaapollo.common.execution.tools.base import (
     ToolSpec,
 )
 from alphaapollo.common.execution.tools.robotics.mcp import (
+    MCPClientError,
     MCPPerceptionProvider,
     MCPProviderError,
     MCPToolClient,
     MCPVLAProvider,
+    StreamableHTTPMCPClient,
 )
 from alphaapollo.common.execution.tools.robotics.perception import (
     DETECT_OBJECTS_SPEC,
@@ -139,6 +141,7 @@ __all__ = [
     "DETECT_OBJECTS_SPEC",
     "FINISH_SPEC",
     "FINISH_TOOL_SOURCE",
+    "MCPClientError",
     "MCPPerceptionProvider",
     "MCPProviderError",
     "MCPToolClient",
@@ -151,6 +154,7 @@ __all__ = [
     "ROBOTICS_TOOL_SPECS",
     "RoboticsToolExecutor",
     "SEGMENT_SPEC",
+    "StreamableHTTPMCPClient",
     "VLA_ACT_SPEC",
     "VLAActTool",
     "VLAProvider",

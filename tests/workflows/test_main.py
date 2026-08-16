@@ -12,6 +12,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
@@ -1050,7 +1051,15 @@ def test_loader_joins_environment_task_payload_without_exposing_it_as_metadata(
         json.dumps(
             {
                 "task_id": "one",
-                "env_payload": json.dumps({"suite": "libero_spatial", "task": 3, "seed": 7}),
+                "env_payload": json.dumps(
+                    {
+                        "benchmark": "libero",
+                        "environment_version": "libero-v1.0.1",
+                        "suite": "libero_spatial",
+                        "task_index": 3,
+                        "initial_state_index": 1,
+                    }
+                ),
                 "answer": "must not cross",
             }
         )
@@ -1065,10 +1074,11 @@ def test_loader_joins_environment_task_payload_without_exposing_it_as_metadata(
     assert inputs[0].task_payload == {
         "instruction": "pick up the cup",
         "benchmark": "libero",
+        "environment_version": "libero-v1.0.1",
         "backend_metadata": {
             "suite": "libero_spatial",
-            "task": 3,
-            "seed": 7,
+            "task_index": 3,
+            "initial_state_index": 1,
         },
     }
     assert "answer" not in repr(inputs[0])
@@ -1162,6 +1172,188 @@ def test_robotics_resource_construction_failure_closes_backend(
     assert len(created) == 1
     with pytest.raises(RuntimeError, match="fake backend is closed"):
         created[0].reset(object())  # type: ignore[attr-defined]
+
+
+def test_libero_resource_composition_wires_artifact_store_loader(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    options = _robotics_options()
+    options["artifact_root"] = str(tmp_path / "artifacts")
+    options["backend"] = {
+        "type": "libero",
+        "options": {"camera_height": 128, "camera_width": 128},
+    }
+    workflow_resources._validate_robotics_environment_options(options)
+
+    captured: dict[str, object] = {}
+
+    def build_backend(value: object, *, artifact_store: object | None = None) -> object:
+        captured["artifact_store"] = artifact_store
+        return workflow_resources._fake_robot_backend(_robotics_options()["backend"])
+
+    monkeypatch.setattr(workflow_resources, "_libero_robot_backend", build_backend)
+    environment = workflow_resources._robotics_environment(
+        SimpleNamespace(tools=()),
+        options,
+    )
+    try:
+        store = captured["artifact_store"]
+        artifact = store.put(  # type: ignore[union-attr]
+            b"frame",
+            type_="image/png",
+            created_by="test",
+        )
+        assert environment._load_artifact(store.ref(artifact)) == b"frame"  # type: ignore[union-attr]
+    finally:
+        environment.close()
+
+
+def test_libero_resource_validation_requires_artifact_root() -> None:
+    options = _robotics_options()
+    options["backend"] = {
+        "type": "libero",
+        "options": {"camera_height": 128},
+    }
+
+    with pytest.raises(ConfigError, match="artifact_root is required"):
+        workflow_resources._validate_robotics_environment_options(options)
+
+
+def test_libero_resource_validation_rejects_transport_options() -> None:
+    options = _robotics_options()
+    options["artifact_root"] = "runs/test/artifacts"
+    options["backend"] = {
+        "type": "libero",
+        "options": {"endpoint": "http://libero.test"},
+    }
+
+    with pytest.raises(ConfigError, match="endpoint"):
+        workflow_resources._validate_robotics_environment_options(options)
+
+
+def test_mcp_provider_resources_are_created_and_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from alphaapollo.common.execution.tools.robotics import mcp as mcp_adapters
+
+    options = _robotics_options()
+    clients: list[object] = []
+
+    class FakeClient:
+        def __init__(self, endpoint: str, *, default_timeout_s: float) -> None:
+            self.endpoint = endpoint
+            self.default_timeout_s = default_timeout_s
+            self.closed = False
+            clients.append(self)
+
+        def call_tool(
+            self,
+            _name: str,
+            _arguments: object,
+            *,
+            timeout_s: float | None = None,
+        ) -> object:
+            return {"timeout_s": timeout_s}
+
+        def close(self) -> None:
+            self.closed = True
+
+    options["providers"] = {
+        "vla": {
+            "type": "mcp",
+            "options": {
+                "endpoint": "http://vla.test/mcp",
+                "provider": "vla-service",
+                "timeout_s": 11,
+            },
+        },
+        "perception": {
+            "type": "mcp",
+            "options": {
+                "endpoint": "http://perception.test/mcp",
+                "provider": "perception-service",
+            },
+        },
+    }
+    workflow_resources._validate_robotics_environment_options(options)
+    monkeypatch.setattr(mcp_adapters, "StreamableHTTPMCPClient", FakeClient)
+
+    environment = workflow_resources._robotics_environment(SimpleNamespace(tools=()), options)
+    environment.close()
+
+    assert [client.endpoint for client in clients] == [
+        "http://vla.test/mcp",
+        "http://perception.test/mcp",
+    ]
+    assert [client.closed for client in clients] == [True, True]
+
+
+def test_provider_validation_rejects_unknown_transport_types(tmp_path: Path) -> None:
+    options = _robotics_options()
+    options["artifact_root"] = str(tmp_path / "artifacts")
+    options["providers"] = {
+        "vla": {
+            "type": "grpc",
+            "options": {"endpoint": "http://vla.test", "provider": "some-vla"},
+        },
+        "perception": {
+            "type": "mcp",
+            "options": {"endpoint": "http://sam3.test/mcp", "provider": "sam3"},
+        },
+    }
+
+    with pytest.raises(ConfigError, match="must be 'fake' or 'mcp'"):
+        workflow_resources._validate_robotics_environment_options(options)
+
+
+@pytest.mark.parametrize(
+    ("backend_type", "helper_name"),
+    (("remote", "_remote_robot_backend"), ("robocasa", "_robocasa_robot_backend")),
+)
+def test_other_production_backends_compose_with_artifact_store(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend_type: str,
+    helper_name: str,
+) -> None:
+    options = _robotics_options()
+    options["artifact_root"] = str(tmp_path / "artifacts")
+    backend_options = {"endpoint": "http://robot.test"} if backend_type == "remote" else {}
+    options["backend"] = {"type": backend_type, "options": backend_options}
+    workflow_resources._validate_robotics_environment_options(options)
+
+    captured: dict[str, object] = {}
+
+    def build_backend(value: object, *, artifact_store: object | None = None) -> object:
+        captured["artifact_store"] = artifact_store
+        return workflow_resources._fake_robot_backend(_robotics_options()["backend"])
+
+    monkeypatch.setattr(workflow_resources, helper_name, build_backend)
+    environment = workflow_resources._robotics_environment(SimpleNamespace(tools=()), options)
+    try:
+        if backend_type == "remote":
+            assert callable(environment._load_artifact)
+        else:
+            assert captured["artifact_store"].root == tmp_path / "artifacts"  # type: ignore[union-attr]
+    finally:
+        environment.close()
+
+
+def test_libero_demo_example_loads_robot_task_payload() -> None:
+    repository_root = Path(__file__).parents[2]
+    config = parse_run_config(
+        yaml.safe_load(
+            (repository_root / "examples/robotics/configs/libero_demo.yaml").read_text()
+        ),
+        base_dir=repository_root / "examples/robotics/configs",
+    )
+    inputs = workflow_data.load_prepared_inputs(config)
+
+    assert inputs[0].task_payload["benchmark"] == "libero"
+    assert inputs[0].task_payload["environment_version"] == "libero-v1.0.1"
+    assert inputs[0].task_payload["backend_metadata"]["suite"] == "libero_spatial"
+    assert inputs[0].task_payload["backend_metadata"]["task_index"] == 0
 
 
 def test_fake_backend_enforces_batch_identity() -> None:

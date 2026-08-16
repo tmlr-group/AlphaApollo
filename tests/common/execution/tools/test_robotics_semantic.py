@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from alphaapollo.common.environment.default import ExecutorToolBridge
 from alphaapollo.common.execution.robotics import (
     RobotAction,
@@ -37,6 +39,7 @@ from alphaapollo.common.execution.tools.robotics import (
     VLAResult,
     build_robotics_tool_executors,
 )
+from alphaapollo.common.execution.tools.robotics import mcp as mcp_adapters
 
 
 def _observation(*, frame: str = "frame-1") -> RobotObservation:
@@ -380,6 +383,7 @@ def test_executor_bridge_applies_robotics_catalog_before_attempting_tool() -> No
 class _MCPClient:
     response: object
     calls: list[tuple[str, dict[str, Any], float | None]] = field(default_factory=list)
+    closed: bool = False
 
     def call_tool(
         self,
@@ -390,6 +394,9 @@ class _MCPClient:
     ) -> object:
         self.calls.append((name, arguments, timeout_s))
         return self.response
+
+    def close(self) -> None:
+        self.closed = True
 
 
 @dataclass
@@ -479,6 +486,74 @@ def test_mcp_perception_adapter_normalizes_json_text_content() -> None:
     assert result.items[0]["mask_ref"] == "artifact://mask/remote"
     assert client.calls[0][0] == "sam_segment"
     assert client.calls[0][2] == 7
+
+
+def test_mcp_provider_close_releases_owned_client() -> None:
+    vla_client = _MCPClient(_MCPResult(structured_content={"actions": []}))
+    perception_client = _MCPClient(_MCPResult(structured_content={"items": []}))
+
+    MCPVLAProvider(client=vla_client, provider="remote-vla").close()
+    MCPPerceptionProvider(client=perception_client, provider="remote-perception").close()
+
+    assert vla_client.closed is True
+    assert perception_client.closed is True
+
+
+def test_streamable_http_client_owns_one_async_session_and_closes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    class FakeTransport:
+        async def __aenter__(self) -> tuple[object, object, None]:
+            events.append("transport-enter")
+            return object(), object(), None
+
+        async def __aexit__(self, *_args: object) -> None:
+            events.append("transport-exit")
+
+    class FakeSession:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeSession:
+            events.append("session-enter")
+            return self
+
+        async def initialize(self) -> None:
+            events.append("initialize")
+
+        async def call_tool(
+            self,
+            name: str,
+            arguments: dict[str, Any],
+            **_kwargs: object,
+        ) -> object:
+            events.append(f"call:{name}:{arguments['value']}")
+            return {"ok": True}
+
+        async def __aexit__(self, *_args: object) -> None:
+            events.append("session-exit")
+
+    monkeypatch.setattr(
+        mcp_adapters,
+        "_load_mcp_sdk",
+        lambda: (FakeSession, lambda _endpoint: FakeTransport()),
+    )
+
+    client = mcp_adapters.StreamableHTTPMCPClient("http://mcp.test", default_timeout_s=1)
+    assert client.call_tool("probe", {"value": 3}) == {"ok": True}
+    client.close()
+    client.close()
+
+    assert events == [
+        "transport-enter",
+        "session-enter",
+        "initialize",
+        "call:probe:3",
+        "session-exit",
+        "transport-exit",
+    ]
 
 
 def test_executable_specs_exclude_environment_owned_finish() -> None:

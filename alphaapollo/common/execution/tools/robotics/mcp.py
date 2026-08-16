@@ -12,9 +12,13 @@ adapters normalize ``call_tool`` results into the core provider records.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import json
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics import RobotAction
@@ -34,6 +38,10 @@ class MCPProviderError(RuntimeError):
     """Raised when an MCP provider returns no usable structured result."""
 
 
+class MCPClientError(RuntimeError):
+    """Raised when the optional Streamable HTTP MCP client cannot run."""
+
+
 @runtime_checkable
 class MCPToolClient(Protocol):
     def call_tool(
@@ -43,6 +51,223 @@ class MCPToolClient(Protocol):
         *,
         timeout_s: float | None = None,
     ) -> object: ...
+
+
+def _load_mcp_sdk() -> tuple[Any, Any]:
+    """Load the optional MCP SDK only when a configured client is built."""
+
+    try:
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+    except ImportError as exc:  # pragma: no cover - exercised in optional envs
+        raise MCPClientError(
+            "MCP providers require the optional 'mcp' dependency; "
+            "install AlphaApollo with the mcp extra"
+        ) from exc
+    return ClientSession, streamable_http_client
+
+
+def _positive_timeout(value: float | None, *, name: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ValueError(f"{name} must be finite and positive")
+    return float(value)
+
+
+class StreamableHTTPMCPClient:
+    """Synchronous ``MCPToolClient`` facade with one owned async session.
+
+    Workflows call providers synchronously, while the official MCP SDK exposes
+    an async Streamable HTTP client.  A private event-loop thread owns the
+    transport and session for the entire provider lifetime; calls are submitted
+    to that loop and ``close`` tears down both contexts exactly once.
+    """
+
+    def __init__(self, endpoint: str, *, default_timeout_s: float = 30.0) -> None:
+        if not isinstance(endpoint, str) or not endpoint.strip():
+            raise ValueError("endpoint must be non-empty")
+        timeout = _positive_timeout(default_timeout_s, name="default_timeout_s")
+        assert timeout is not None
+        self.endpoint = endpoint.strip()
+        self.default_timeout_s = timeout
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._ready = threading.Event()
+        self._state_lock = threading.Lock()
+        self._session: Any = None
+        self._session_task: asyncio.Task[Any] | None = None
+        self._startup_event: asyncio.Event | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._startup_error: BaseException | None = None
+        self._closed = False
+
+        thread = threading.Thread(
+            target=self._thread_main,
+            name="alphaapollo-mcp-client",
+            daemon=True,
+        )
+        self._thread = thread
+        thread.start()
+        if not self._ready.wait(timeout=30.0):
+            self.close()
+            raise MCPClientError("timed out while initializing the MCP session")
+        if self._startup_error is not None:
+            error = self._startup_error
+            with self._state_lock:
+                self._closed = True
+                thread = self._thread
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=30.0)
+            if isinstance(error, MCPClientError):
+                raise error
+            raise MCPClientError(
+                f"failed to initialize MCP endpoint {self.endpoint!r}: {error}"
+            ) from error
+
+    def call_tool(
+        self,
+        name: str,
+        arguments: Mapping[str, Any],
+        *,
+        timeout_s: float | None = None,
+    ) -> object:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("name must be non-empty")
+        if not isinstance(arguments, Mapping):
+            raise TypeError("arguments must be a mapping")
+        timeout = self.default_timeout_s if timeout_s is None else _positive_timeout(
+            timeout_s,
+            name="timeout_s",
+        )
+        assert timeout is not None
+        with self._state_lock:
+            if self._closed:
+                raise MCPClientError("MCP client is closed")
+            loop = self._loop
+            thread = self._thread
+        if loop is None or thread is None or not thread.is_alive():
+            raise MCPClientError("MCP client session is not running")
+        future = asyncio.run_coroutine_threadsafe(
+            self._call_tool(name, dict(arguments), timeout_s=timeout),
+            loop,
+        )
+        try:
+            return future.result(timeout=timeout + 5.0)
+        except concurrent.futures.TimeoutError as exc:
+            future.cancel()
+            raise MCPClientError(f"MCP tool {name!r} timed out after {timeout:g}s") from exc
+
+    def close(self) -> None:
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            loop = self._loop
+            thread = self._thread
+        if loop is None or thread is None or not thread.is_alive():
+            return
+        stop_event = self._stop_event
+        session_task = self._session_task
+        if stop_event is None or session_task is None:
+            return
+        loop.call_soon_threadsafe(stop_event.set)
+        future = asyncio.run_coroutine_threadsafe(
+            self._await_session_task(session_task),
+            loop,
+        )
+        error: BaseException | None = None
+        try:
+            future.result(timeout=30.0)
+        except BaseException as exc:  # noqa: BLE001 - preserve cleanup failure
+            error = exc
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=30.0)
+        if error is not None:
+            raise error
+
+    def _thread_main(self) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        self._startup_event = asyncio.Event()
+        self._stop_event = asyncio.Event()
+        session_task = loop.create_task(self._session_main())
+        self._session_task = session_task
+        try:
+            loop.run_until_complete(self._wait_for_startup(session_task))
+        except BaseException as exc:  # noqa: BLE001 - report startup to constructor
+            self._startup_error = self._startup_error or exc
+            self._ready.set()
+            if not session_task.done():
+                self._stop_event.set()
+                loop.run_until_complete(session_task)
+            loop.close()
+            return
+        self._ready.set()
+        try:
+            loop.run_forever()
+        finally:
+            if not session_task.done():
+                self._stop_event.set()
+                loop.run_until_complete(session_task)
+            else:
+                session_task.exception()
+            loop.close()
+
+    async def _session_main(self) -> None:
+        ClientSession, streamable_http_client = _load_mcp_sdk()
+        try:
+            async with streamable_http_client(self.endpoint) as (read_stream, write_stream, _):
+                async with ClientSession(
+                    read_stream,
+                    write_stream,
+                    read_timeout_seconds=timedelta(seconds=self.default_timeout_s),
+                ) as session:
+                    self._session = session
+                    await session.initialize()
+                    assert self._startup_event is not None
+                    self._startup_event.set()
+                    self._ready.set()
+                    assert self._stop_event is not None
+                    await self._stop_event.wait()
+        except BaseException as exc:  # noqa: BLE001 - report startup/serve failure
+            self._startup_error = exc
+            if self._startup_event is not None:
+                self._startup_event.set()
+            self._ready.set()
+            raise
+        finally:
+            self._session = None
+
+    async def _wait_for_startup(self, session_task: asyncio.Task[Any]) -> None:
+        assert self._startup_event is not None
+        await self._startup_event.wait()
+        if session_task.done():
+            session_task.exception()
+
+    async def _call_tool(
+        self,
+        name: str,
+        arguments: Mapping[str, Any],
+        *,
+        timeout_s: float,
+    ) -> object:
+        session = self._session
+        if session is None:
+            raise MCPClientError("MCP client session is not initialized")
+        return await asyncio.wait_for(
+            session.call_tool(
+                name,
+                dict(arguments),
+                read_timeout_seconds=timedelta(seconds=timeout_s),
+            ),
+            timeout=timeout_s,
+        )
+
+    async def _await_session_task(self, session_task: asyncio.Task[Any]) -> None:
+        await session_task
 
 
 def _mapping_result(value: object) -> dict[str, Any]:
@@ -152,6 +377,11 @@ class MCPVLAProvider(VLAProvider):
             metadata=metadata,
         )
 
+    def close(self) -> None:
+        close = getattr(self.client, "close", None)
+        if callable(close):
+            close()
+
 
 @dataclass(slots=True)
 class MCPPerceptionProvider(PerceptionProvider):
@@ -203,10 +433,17 @@ class MCPPerceptionProvider(PerceptionProvider):
             metadata=metadata,
         )
 
+    def close(self) -> None:
+        close = getattr(self.client, "close", None)
+        if callable(close):
+            close()
+
 
 __all__ = [
     "MCPPerceptionProvider",
+    "MCPClientError",
     "MCPProviderError",
     "MCPToolClient",
     "MCPVLAProvider",
+    "StreamableHTTPMCPClient",
 ]
