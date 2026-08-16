@@ -46,7 +46,9 @@ BUILDER_VERSION = "1"
 # The vendored snapshot ships as package data beside this module; io.py
 # fingerprints a local path by content, which is exactly the provenance a
 # machine-generated snapshot has (no Hub commit to name).
-_SNAPSHOT_PATH = Path(__file__).resolve().parent / "snapshots" / "robocasa365_tasks.jsonl"
+_SNAPSHOT_PATH = (
+    Path(__file__).resolve().parents[1] / "snapshots" / "robocasa365_tasks.jsonl"
+)
 _TRIPLET_FIELDS = ("task_name", "layout_id", "style_id", "scene_seed")
 _MAPPED_FIELDS = frozenset({"id", "instruction", *_TRIPLET_FIELDS})
 _PLACEHOLDER_ANSWER = "decided by the environment success predicate"

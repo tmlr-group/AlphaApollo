@@ -4,8 +4,8 @@ The preprocessing package follows a flat, v2-style layout:
 
 - `prepare_aime.py` owns AIME-specific row normalization.
 - `prepare_custom_data.py` maps user-selected columns from local or Hub data.
-- `prepare_robocasa.py` builds the vendored RoboCasa365 task-suite snapshot
-  into a prepared dataset with the scene triplet in `env_payload`.
+- `robotics/prepare_robocasa.py` builds the vendored RoboCasa365 task-suite
+  snapshot into a prepared dataset with the scene triplet in `env_payload`.
 - `core.py` owns stable identity, validation, public/private separation, and builds.
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
 
@@ -95,11 +95,11 @@ exact scene (see [Reserved private fields](#reserved-private-fields)).
 
 ```bash
 # build from the committed snapshot (370 tasks)
-python -m alphaapollo.data_preprocess.prepare_robocasa
+python -m alphaapollo.data_preprocess.robotics.prepare_robocasa
 
 # or from a locally regenerated snapshot (requires the robocasa runtime)
-python -m alphaapollo.data_preprocess.generate_robocasa_snapshot --output my.jsonl
-python -m alphaapollo.data_preprocess.prepare_robocasa --data-source my.jsonl
+python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot --output my.jsonl
+python -m alphaapollo.data_preprocess.robotics.prepare_robocasa --data-source my.jsonl
 ```
 
 The snapshot rows are generated deterministically (generator seed 42, matching

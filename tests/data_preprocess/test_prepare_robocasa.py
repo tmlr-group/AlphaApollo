@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from alphaapollo.data_preprocess import OutputFormat, read_manifest, read_prepared, read_records
-from alphaapollo.data_preprocess.prepare_robocasa import prepare
+from alphaapollo.data_preprocess.robotics.prepare_robocasa import prepare
 
 _ROWS = [
     {
