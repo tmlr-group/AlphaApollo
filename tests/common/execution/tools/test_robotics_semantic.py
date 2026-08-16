@@ -1,0 +1,427 @@
+"""Semantic robotics tool and provider-adapter contract tests."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from alphaapollo.common.execution.robotics import (
+    RobotAction,
+    RobotObservation,
+    RobotResetResult,
+    RobotTask,
+    RobotTransition,
+)
+from alphaapollo.common.execution.tools import (
+    ExecutionContext,
+    ToolCatalog,
+    ToolError,
+    ToolExecutor,
+    ToolRequest,
+    ToolResponse,
+)
+from alphaapollo.common.execution.tools.robotics import (
+    FINISH_SPEC,
+    ROBOTICS_EXECUTABLE_SPECS,
+    ROBOTICS_TOOL_SPECS,
+    MCPPerceptionProvider,
+    MCPVLAProvider,
+    PerceptionRequest,
+    PerceptionResult,
+    VLARequest,
+    VLAResult,
+    build_robotics_tool_executors,
+)
+
+
+def _observation(*, frame: str = "frame-1") -> RobotObservation:
+    return RobotObservation(
+        state={"camera": {"artifact_id": f"sha256:{frame}", "media_type": "image/png"}},
+        artifact_refs=({"id": frame, "location": f"artifact://{frame}"},),
+        timestamp="2026-08-16T00:00:00Z",
+        backend_metadata={"backend": "fake"},
+    )
+
+
+@dataclass
+class _VLAProvider:
+    requests: list[VLARequest] = field(default_factory=list)
+    closes: int = 0
+
+    def predict(self, request: VLARequest) -> VLAResult:
+        self.requests.append(request)
+        return VLAResult(
+            actions=(
+                RobotAction(
+                    kind="joint_delta",
+                    arguments={"values": [0.1, 0.0]},
+                    provenance={"provider": "fake-vla"},
+                ),
+                RobotAction(
+                    kind="set_gripper",
+                    arguments={"state": "close"},
+                    provenance={"provider": "fake-vla"},
+                ),
+            ),
+            provider="fake-vla",
+            model="fake-v1",
+            metadata={"checkpoint": "artifact://vla/fake-v1"},
+        )
+
+    def close(self) -> None:
+        self.closes += 1
+
+
+@dataclass
+class _Backend:
+    calls: list[RobotAction] = field(default_factory=list)
+    closes: int = 0
+    terminate_after: int | None = None
+    terminal_success: bool = False
+
+    def reset(self, task: RobotTask) -> RobotResetResult:
+        return RobotResetResult(observation=self.observe(), info={"task_id": task.task_id})
+
+    def observe(self) -> RobotObservation:
+        return _observation()
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        self.calls.append(action)
+        terminal = self.terminate_after is not None and len(self.calls) >= self.terminate_after
+        return RobotTransition(
+            observation=_observation(frame=f"frame-{len(self.calls) + 1}"),
+            steps_used=3,
+            terminated=terminal,
+            truncated=False,
+            success=self.terminal_success if terminal else False,
+            termination_reason="task_success" if terminal else None,
+            info={"backend": "fake"},
+        )
+
+    def close(self) -> None:
+        self.closes += 1
+
+
+@dataclass
+class _PerceptionProvider:
+    requests: list[PerceptionRequest] = field(default_factory=list)
+    closes: int = 0
+
+    def inspect(self, request: PerceptionRequest) -> PerceptionResult:
+        self.requests.append(request)
+        item = (
+            {"label": request.query, "mask_ref": "artifact://mask/1", "score": 0.9}
+            if request.operation == "segment"
+            else {"label": request.query or "cup", "box": [1, 2, 3, 4], "score": 0.8}
+        )
+        return PerceptionResult(
+            items=(item,),
+            provider="fake-perception",
+            model="fake-p1",
+        )
+
+    def close(self) -> None:
+        self.closes += 1
+
+
+def _handlers() -> tuple[
+    Mapping[str, ToolExecutor],
+    _VLAProvider,
+    _PerceptionProvider,
+    _Backend,
+]:
+    vla = _VLAProvider()
+    perception = _PerceptionProvider()
+    backend = _Backend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=vla,
+        perception_provider=perception,
+        backend=backend,
+    )
+    return handlers, vla, perception, backend
+
+
+def _invoke(
+    handlers: Mapping[str, ToolExecutor],
+    request: ToolRequest,
+    context: ExecutionContext,
+) -> ToolResponse:
+    resolved = ToolCatalog(ROBOTICS_EXECUTABLE_SPECS).resolve(request)
+    assert not isinstance(resolved, ToolError)
+    return handlers[request.tool_id].execute(request, context)
+
+
+def test_specs_are_semantic_provider_neutral_and_catalog_compatible() -> None:
+    assert [spec.tool_id for spec in ROBOTICS_TOOL_SPECS] == [
+        "finish",
+        "vla_act",
+        "segment",
+        "detect_objects",
+    ]
+    assert [spec.tool_id for spec in ToolCatalog(ROBOTICS_TOOL_SPECS).list_specs()] == [
+        "finish",
+        "vla_act",
+        "segment",
+        "detect_objects",
+    ]
+    assert "advisory" in FINISH_SPEC.description
+    assert all("pi0" not in spec.tool_id.lower() for spec in ROBOTICS_TOOL_SPECS)
+
+
+def test_catalog_enforces_semantic_tool_schema_constraints() -> None:
+    catalog = ToolCatalog(ROBOTICS_TOOL_SPECS)
+    invalid_requests = (
+        ToolRequest(
+            call_id="finish-invalid",
+            tool_id="finish",
+            arguments={"status": "maybe", "summary": "unclear"},
+        ),
+        ToolRequest(
+            call_id="segment-invalid",
+            tool_id="segment",
+            arguments={"query": "cup", "point": [0.1, 0.2, 0.3]},
+        ),
+        ToolRequest(
+            call_id="detect-invalid",
+            tool_id="detect_objects",
+            arguments={"min_score": 1.1},
+        ),
+        ToolRequest(
+            call_id="vla-extra",
+            tool_id="vla_act",
+            arguments={"instruction": "move", "provider": "pi0"},
+        ),
+    )
+
+    errors = tuple(catalog.resolve(request) for request in invalid_requests)
+
+    assert all(isinstance(error, ToolError) for error in errors)
+    assert "must be one of" in errors[0].message
+    assert "at most 2" in errors[1].message
+    assert "less than or equal to 1.0" in errors[2].message
+    assert "provider is not allowed" in errors[3].message
+
+
+def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> None:
+    handlers, provider, _, backend = _handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-1",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup", "max_actions": 4},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+    payload = json.loads(response.stdout)
+
+    assert response.exit_code == 0
+    assert provider.requests[0].observation.state["camera"]["artifact_id"] == "sha256:frame-1"
+    assert provider.requests[0].timeout_s == 12
+    assert [action.kind for action in backend.calls] == ["joint_delta", "set_gripper"]
+    assert payload["actions_executed"] == 2
+    assert payload["steps_used"] == 6
+    assert payload["provider"] == "fake-vla"
+    assert payload["observation"]["state"]["camera"]["artifact_id"] == "sha256:frame-3"
+    assert payload["environment_terminated"] is False
+    assert payload["environment_success"] is False
+    assert payload["next_action_required"] is True
+
+
+def test_vla_act_stops_chunk_on_backend_terminal_success() -> None:
+    handlers, _, _, backend = _handlers()
+    backend.terminate_after = 1
+    backend.terminal_success = True
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-terminal",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup"},
+        ),
+        ExecutionContext(session_id="episode-1"),
+    )
+    payload = json.loads(response.stdout)
+
+    assert len(backend.calls) == 1
+    assert payload["actions_requested"] == 2
+    assert payload["actions_executed"] == 1
+    assert payload["environment_terminated"] is True
+    assert payload["environment_success"] is True
+    assert payload["next_action_required"] is False
+    assert payload["termination_reason"] == "task_success"
+
+
+def test_perception_tools_read_observation_without_executing_backend() -> None:
+    handlers, _, provider, backend = _handlers()
+
+    segment = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="segment-1",
+            tool_id="segment",
+            arguments={"query": "red cup", "point": [0.4, 0.6]},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=8),
+    )
+    detections = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="detect-1",
+            tool_id="detect_objects",
+            arguments={"min_score": 0.4},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=8),
+    )
+
+    segment_payload = json.loads(segment.stdout)
+    detection_payload = json.loads(detections.stdout)
+    assert [request.operation for request in provider.requests] == [
+        "segment",
+        "detect_objects",
+    ]
+    assert segment_payload["items"][0]["mask_ref"] == "artifact://mask/1"
+    assert segment_payload["observation"]["state"]["camera"]["artifact_id"] == ("sha256:frame-1")
+    assert detection_payload["items"][0]["label"] == "cup"
+    assert backend.calls == []
+
+
+def test_handlers_close_providers_without_taking_backend_ownership() -> None:
+    handlers, vla, perception, backend = _handlers()
+    unique_handlers = {id(handler): handler for handler in handlers.values()}
+
+    for handler in unique_handlers.values():
+        handler.close()
+
+    assert vla.closes == 1
+    assert perception.closes == 1
+    assert backend.closes == 0
+
+
+@dataclass
+class _MCPClient:
+    response: object
+    calls: list[tuple[str, dict[str, Any], float | None]] = field(default_factory=list)
+
+    def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        timeout_s: float | None = None,
+    ) -> object:
+        self.calls.append((name, arguments, timeout_s))
+        return self.response
+
+
+@dataclass
+class _MCPResult:
+    structured_content: dict[str, Any] | None = None
+    content: tuple[object, ...] = ()
+
+
+@dataclass
+class _TextBlock:
+    text: str
+
+
+def test_mcp_vla_adapter_hides_transport_and_normalizes_structured_result() -> None:
+    client = _MCPClient(
+        _MCPResult(
+            structured_content={
+                "actions": [
+                    {
+                        "kind": "joint_delta",
+                        "arguments": {"values": [0.1]},
+                        "provenance": {"request_id": "remote-action-1"},
+                    }
+                ],
+                "provider": "untrusted-remote-name",
+                "model": "untrusted-remote-model",
+                "metadata": {"request_id": "remote-1"},
+            }
+        )
+    )
+    provider = MCPVLAProvider(client=client, provider="remote-vla", model="vla-1")
+
+    result = provider.predict(
+        VLARequest(
+            instruction="move left",
+            observation=_observation(),
+            max_actions=3,
+            timeout_s=5,
+        )
+    )
+
+    assert result.provider == "remote-vla"
+    assert result.model == "vla-1"
+    assert result.metadata["reported_provider"] == "untrusted-remote-name"
+    assert result.metadata["reported_model"] == "untrusted-remote-model"
+    assert result.actions[0].to_dict()["arguments"]["values"] == [0.1]
+    assert result.actions[0].provenance["provider"] == "remote-vla"
+    assert result.actions[0].provenance["transport"] == "mcp"
+    assert client.calls[0][0] == "vla_act"
+    assert client.calls[0][2] == 5
+
+
+def test_mcp_perception_adapter_normalizes_json_text_content() -> None:
+    client = _MCPClient(
+        _MCPResult(
+            content=(
+                _TextBlock(
+                    json.dumps(
+                        {
+                            "items": [
+                                {
+                                    "label": "cup",
+                                    "mask_ref": "artifact://mask/remote",
+                                }
+                            ]
+                        }
+                    )
+                ),
+            )
+        )
+    )
+    provider = MCPPerceptionProvider(
+        client=client,
+        provider="remote-perception",
+        segment_tool_name="sam_segment",
+    )
+
+    result = provider.inspect(
+        PerceptionRequest(
+            operation="segment",
+            observation=_observation(),
+            query="cup",
+            timeout_s=7,
+        )
+    )
+
+    assert result.items[0]["mask_ref"] == "artifact://mask/remote"
+    assert client.calls[0][0] == "sam_segment"
+    assert client.calls[0][2] == 7
+
+
+def test_executable_specs_exclude_environment_owned_finish() -> None:
+    assert [spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS] == [
+        "vla_act",
+        "segment",
+        "detect_objects",
+    ]
+
+
+def test_package_layout_has_no_domain_specific_executor_or_duplicate_specs_module() -> None:
+    package = Path(__file__).parents[4] / "alphaapollo/common/execution/tools/robotics"
+
+    for forbidden in ("executor.py", "specs.py", "finish.py"):
+        assert not (package / forbidden).exists()
+    for module_name in ("vla.py", "perception.py"):
+        source = (package / module_name).read_text()
+        assert "tools.robotic." not in source
+        assert "FastMCP" not in source

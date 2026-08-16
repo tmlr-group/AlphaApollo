@@ -1,0 +1,222 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Provider-neutral VLA tool contracts and the ``vla_act`` handler."""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
+
+from alphaapollo.common.artifacts.schemas import require_json_value
+from alphaapollo.common.execution.robotics import (
+    RobotAction,
+    RobotBackend,
+    RobotObservation,
+)
+from alphaapollo.common.execution.tools.base import (
+    ExecutionContext,
+    ToolRequest,
+    ToolResponse,
+    ToolSpec,
+)
+
+VLA_TOOL_SOURCE = "AlphaApollo robotics semantic VLA tool"
+
+
+def _object_schema(
+    properties: dict[str, dict[str, Any]],
+    *,
+    required: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": False,
+    }
+    if required:
+        schema["required"] = list(required)
+    return schema
+
+
+VLA_ACT_SPEC = ToolSpec(
+    tool_id="vla_act",
+    description=(
+        "Ask the configured vision-language-action provider for an action chunk, "
+        "execute it, and return the updated environment observation."
+    ),
+    parameters=_object_schema(
+        {
+            "instruction": {
+                "type": "string",
+                "description": "The immediate robot objective stated without provider names.",
+            },
+            "max_actions": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of actions the provider may return.",
+            },
+        },
+        required=("instruction",),
+    ),
+    source=VLA_TOOL_SOURCE,
+)
+
+
+def _json_mapping(value: Mapping[str, Any], *, path: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{path} must be a mapping")
+    copied = deepcopy(dict(value))
+    require_json_value(copied, path=path)
+    return copied
+
+
+def _positive_int(value: object, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class VLARequest:
+    instruction: str
+    observation: RobotObservation
+    max_actions: int
+    timeout_s: float | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.instruction, str) or not self.instruction.strip():
+            raise ValueError("instruction must be non-empty")
+        if not isinstance(self.observation, RobotObservation):
+            raise TypeError("observation must be a RobotObservation")
+        object.__setattr__(self, "max_actions", _positive_int(self.max_actions, name="max_actions"))
+        if self.timeout_s is not None and (
+            isinstance(self.timeout_s, bool)
+            or not isinstance(self.timeout_s, (int, float))
+            or not math.isfinite(self.timeout_s)
+            or self.timeout_s <= 0
+        ):
+            raise ValueError("timeout_s must be finite and positive when provided")
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "instruction": self.instruction,
+            "observation": self.observation.to_dict(),
+            "max_actions": self.max_actions,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class VLAResult:
+    actions: tuple[RobotAction, ...]
+    provider: str
+    model: str | None = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        actions = tuple(self.actions)
+        if not actions:
+            raise ValueError("actions must not be empty")
+        if any(not isinstance(action, RobotAction) for action in actions):
+            raise TypeError("actions must contain only RobotAction values")
+        if not isinstance(self.provider, str) or not self.provider.strip():
+            raise ValueError("provider must be non-empty")
+        if self.model is not None and (not isinstance(self.model, str) or not self.model.strip()):
+            raise ValueError("model must be non-empty when provided")
+        object.__setattr__(self, "actions", actions)
+        object.__setattr__(self, "metadata", _json_mapping(self.metadata, path="$.metadata"))
+
+
+@runtime_checkable
+class VLAProvider(Protocol):
+    def predict(self, request: VLARequest) -> VLAResult: ...
+
+
+@dataclass(slots=True)
+class VLAActTool:
+    provider: VLAProvider
+    backend: RobotBackend
+    default_max_actions: int = 16
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.provider, VLAProvider):
+            raise TypeError("provider must implement VLAProvider")
+        if not isinstance(self.backend, RobotBackend):
+            raise TypeError("backend must implement RobotBackend")
+        self.default_max_actions = _positive_int(
+            self.default_max_actions,
+            name="default_max_actions",
+        )
+
+    def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+        if request.tool_id != VLA_ACT_SPEC.tool_id:
+            raise ValueError(f"VLAActTool cannot execute {request.tool_id!r}")
+        instruction = request.arguments["instruction"]
+        max_actions = request.arguments.get("max_actions", self.default_max_actions)
+        prediction = self.provider.predict(
+            VLARequest(
+                instruction=instruction,
+                observation=self.backend.observe(),
+                max_actions=max_actions,
+                timeout_s=context.effective_timeout_s(),
+            )
+        )
+        if len(prediction.actions) > max_actions:
+            raise ValueError(
+                f"VLA provider returned {len(prediction.actions)} actions; limit is {max_actions}"
+            )
+        transition = None
+        actions_executed = 0
+        steps_used = 0
+        for action in prediction.actions:
+            transition = self.backend.execute(action)
+            actions_executed += 1
+            steps_used += transition.steps_used
+            if transition.done:
+                break
+        if transition is None:
+            raise RuntimeError("VLA provider returned no executable actions")
+        payload = {
+            "actions_requested": len(prediction.actions),
+            "actions_executed": actions_executed,
+            "steps_used": steps_used,
+            "provider": prediction.provider,
+            "model": prediction.model,
+            "provider_metadata": deepcopy(dict(prediction.metadata)),
+            "backend_info": deepcopy(dict(transition.info)),
+            "observation": transition.observation.to_dict(),
+            "environment_terminated": transition.done,
+            "environment_success": transition.success,
+            "next_action_required": not transition.done,
+            "terminated": transition.terminated,
+            "truncated": transition.truncated,
+            "termination_reason": transition.termination_reason,
+        }
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout=json.dumps(payload, sort_keys=True),
+        )
+
+    def close(self) -> None:
+        """Close the provider; ``RobotEnvironment`` owns backend cleanup."""
+
+        close = getattr(self.provider, "close", None)
+        if callable(close):
+            close()
+
+
+__all__ = [
+    "VLA_TOOL_SOURCE",
+    "VLA_ACT_SPEC",
+    "VLAActTool",
+    "VLAProvider",
+    "VLARequest",
+    "VLAResult",
+]

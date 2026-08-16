@@ -83,6 +83,8 @@ def _validate_value(value: Any, schema: Mapping[str, Any], *, path: str) -> str 
         for name, item in value.items():
             item_schema = properties.get(name)
             if item_schema is None:
+                if schema.get("additionalProperties") is False:
+                    return f"{path}.{name} is not allowed"
                 continue
             problem = _validate_value(item, item_schema, path=f"{path}.{name}")
             if problem is not None:
@@ -94,6 +96,9 @@ def _validate_value(value: Any, schema: Mapping[str, Any], *, path: str) -> str 
         minimum = schema.get("minItems")
         if isinstance(minimum, int) and not isinstance(minimum, bool) and len(value) < minimum:
             return f"{path} must contain at least {minimum} item(s)"
+        maximum = schema.get("maxItems")
+        if isinstance(maximum, int) and not isinstance(maximum, bool) and len(value) > maximum:
+            return f"{path} must contain at most {maximum} item(s)"
         item_schema = schema.get("items")
         if isinstance(item_schema, Mapping):
             for index, item in enumerate(value):
@@ -102,7 +107,12 @@ def _validate_value(value: Any, schema: Mapping[str, Any], *, path: str) -> str 
                     return problem
         return None
     if expected == "string":
-        return None if isinstance(value, str) else f"{path} must be a string"
+        if not isinstance(value, str):
+            return f"{path} must be a string"
+        allowed = schema.get("enum")
+        if isinstance(allowed, (list, tuple)) and value not in allowed:
+            return f"{path} must be one of {list(allowed)!r}"
+        return None
     if expected == "number":
         if (
             isinstance(value, bool)
@@ -110,6 +120,12 @@ def _validate_value(value: Any, schema: Mapping[str, Any], *, path: str) -> str 
             or not math.isfinite(value)
         ):
             return f"{path} must be a finite number"
+        minimum = schema.get("minimum")
+        if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) and value < minimum:
+            return f"{path} must be greater than or equal to {minimum}"
+        maximum = schema.get("maximum")
+        if isinstance(maximum, (int, float)) and not isinstance(maximum, bool) and value > maximum:
+            return f"{path} must be less than or equal to {maximum}"
         return None
     if expected == "integer":
         if isinstance(value, bool) or not isinstance(value, int):
@@ -117,6 +133,9 @@ def _validate_value(value: Any, schema: Mapping[str, Any], *, path: str) -> str 
         minimum = schema.get("minimum")
         if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) and value < minimum:
             return f"{path} must be greater than or equal to {minimum}"
+        maximum = schema.get("maximum")
+        if isinstance(maximum, (int, float)) and not isinstance(maximum, bool) and value > maximum:
+            return f"{path} must be less than or equal to {maximum}"
         return None
     if expected == "boolean":
         return None if isinstance(value, bool) else f"{path} must be a boolean"
