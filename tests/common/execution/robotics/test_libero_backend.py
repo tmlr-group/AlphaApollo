@@ -1,8 +1,7 @@
-"""LIBERO backend tests against the RPent RPC surface."""
+"""In-process LIBERO backend tests against the #260 prepared-payload contract."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -13,111 +12,137 @@ from alphaapollo.common.execution.robotics.backends import LiberoBackend
 from alphaapollo.common.execution.workspace import ArtifactStore
 
 _INSTRUCTION = "pick up the black bowl and place it on the plate"
+_TASK_NAME = "pick_up_the_black_bowl_and_place_it_on_the_plate"
+_ACTION = (0.1, -0.2, 0.0, 0.0, 0.0, 0.0, -1.0)
 
 
 def _task(**metadata: Any) -> RobotTask:
     values = {
         "suite": "libero_spatial",
-        "task": 3,
-        "seed": 7,
+        "task_order_index": 0,
+        "task_index": 3,
+        "task_name": _TASK_NAME,
+        "problem_folder": "libero_spatial",
+        "bddl_file": f"{_TASK_NAME}.bddl",
+        "init_states_file": f"{_TASK_NAME}.pruned_init",
+        "demonstration_id": "demo_0",
+        "demonstration_path": f"libero_spatial/{_TASK_NAME}_demo.hdf5",
+        "initial_state_index": 1,
         "max_episode_steps": 3,
     }
     values.update(metadata)
     return RobotTask(
-        task_id="libero-spatial-3-7",
+        task_id="libero-spatial-3-1",
         benchmark="libero",
         instruction=_INSTRUCTION,
-        environment_version="libero-0.1.0",
+        environment_version="libero-v1.0.1",
         backend_metadata=values,
     )
 
 
-def _observation(step: int) -> dict[str, Any]:
-    return {
-        "states": [float(step), 0.25],
-        "main_images": [[[step, 0, 0]]],
-        "wrist_images": None,
-        "extra_view_images": None,
-        "task_descriptions": [_INSTRUCTION],
-    }
+class _SuiteTask:
+    name = _TASK_NAME
+    language = _INSTRUCTION
+    problem_folder = "libero_spatial"
+    bddl_file = f"{_TASK_NAME}.bddl"
+    init_states_file = f"{_TASK_NAME}.pruned_init"
 
 
-class _Transport:
+class _Suite:
+    def __init__(self) -> None:
+        self.requested: list[int] = []
+        self.task = _SuiteTask()
+
+    def get_task(self, index: int) -> _SuiteTask:
+        self.requested.append(index)
+        return self.task
+
+    def get_task_init_states(self, index: int) -> list[list[float]]:
+        return [[0.0, 0.0], [1.0, 2.0]]
+
+
+class _Env:
     def __init__(self, *, succeeds_after: int | None = 2) -> None:
         self.succeeds_after = succeeds_after
         self.steps = 0
         self.closed = False
-        self.calls: list[tuple[str, tuple[Any, ...], float | None]] = []
-        self.metadata = {
-            "suite": "libero_spatial",
-            "task": 3,
-            "seed": 7,
-            "max_episode_steps": 3,
+        self.init_state: Any = None
+        self.actions: list[list[float]] = []
+
+    def _obs(self) -> dict[str, Any]:
+        return {
+            "agentview_image": [[[self.steps, 0, 0]]],
+            "robot0_eye_in_hand_image": None,
+            "robot0_joint_pos": [0.1] * 7,
+            "robot0_eef_pos": [0.0, 0.1, 0.2],
         }
 
-    def call(
-        self,
-        method: str,
-        *,
-        args: tuple[Any, ...] = (),
-        kwargs: Mapping[str, Any] | None = None,
-        timeout_s: float | None = None,
-    ) -> Any:
-        assert kwargs is None
-        self.calls.append((method, args, timeout_s))
-        if method == "env.get_env_meta":
-            return dict(self.metadata)
-        if method == "env.reset":
-            self.steps = 0
-            return _observation(0), {"reset_id": 17}
-        if method == "env.get_task_language":
-            return _INSTRUCTION
-        if method == "env.step":
-            assert args == ((0.1, -0.2),)
-            self.steps += 1
-            succeeded = self.succeeds_after is not None and self.steps >= self.succeeds_after
-            return (
-                _observation(self.steps),
-                1.0 if succeeded else 0.0,
-                [succeeded],
-                [False],
-                {"step": self.steps},
-            )
-        raise AssertionError(method)
+    def reset(self) -> dict[str, Any]:
+        self.steps = 0
+        return self._obs()
+
+    def set_init_state(self, state: Any) -> dict[str, Any]:
+        self.init_state = state
+        return self._obs()
+
+    def step(self, action: list[float]) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+        assert len(action) == 7
+        self.actions.append(list(action))
+        self.steps += 1
+        succeeded = self.succeeds_after is not None and self.steps >= self.succeeds_after
+        return self._obs(), 1.0 if succeeded else 0.0, succeeded, {}
+
+    def check_success(self) -> bool:
+        return self.succeeds_after is not None and self.steps >= self.succeeds_after
 
     def close(self) -> None:
         self.closed = True
 
 
-def _action() -> RobotAction:
+def _action(values: Any = _ACTION) -> RobotAction:
     return RobotAction(
         kind="continuous",
-        arguments={"values": [0.1, -0.2]},
+        arguments={"values": list(values)},
         provenance={"provider": "fake-vla"},
     )
 
 
-def _backend(transport: _Transport, artifact_dir: Path) -> LiberoBackend:
+def _backend(
+    env: _Env,
+    artifact_dir: Path | None,
+    *,
+    suite: _Suite | None = None,
+    **kwargs: Any,
+) -> LiberoBackend:
+    store = None if artifact_dir is None else ArtifactStore(artifact_dir)
     return LiberoBackend(
-        transport,
-        artifact_store=ArtifactStore(artifact_dir),
+        artifact_store=store,
+        image_orientation="raw",
+        suite_loader=lambda name, order: suite or _Suite(),
+        env_factory=lambda folder, bddl, *, camera_height, camera_width: env,
         image_encoder=lambda image: f"png:{image}".encode(),
         clock=lambda: "2026-08-16T00:00:00Z",
-        timeout_s=12,
+        **kwargs,
     )
 
 
-def test_libero_backend_uses_rpc_success_signal_and_publishes_artifacts(tmp_path: Path) -> None:
-    transport = _Transport()
-    backend = _backend(transport, tmp_path / "artifacts")
+def test_libero_backend_uses_simulator_success_signal_and_publishes_artifacts(
+    tmp_path: Path,
+) -> None:
+    env = _Env()
+    suite = _Suite()
+    backend = _backend(env, tmp_path / "artifacts", suite=suite)
 
     reset = backend.reset(_task())
     first = backend.execute(_action())
     second = backend.execute(_action())
 
     assert isinstance(backend, RobotBackend)
-    assert reset.info["environment"]["task"] == 3
-    assert reset.observation.state["states"] == (0.0, 0.25)
+    assert suite.requested == [3]
+    assert env.init_state == [1.0, 2.0]
+    assert reset.info["environment"]["task_index"] == 3
+    assert reset.info["initial_states_available"] == 2
+    assert reset.observation.state["proprio"]["robot0_eef_pos"] == (0.0, 0.1, 0.2)
     assert reset.observation.artifact_refs[0].type == "image/png"
     assert reset.observation.backend_metadata["artifact_roles"]["fixed_camera"]
     assert first.done is False
@@ -126,13 +151,11 @@ def test_libero_backend_uses_rpc_success_signal_and_publishes_artifacts(tmp_path
     assert second.success is True
     assert second.termination_reason == "task_success"
     assert backend.steps_used == 2
-    assert all(call[2] == 12 for call in transport.calls)
 
 
 def test_libero_backend_treats_truncation_as_failure(tmp_path: Path) -> None:
-    transport = _Transport(succeeds_after=None)
-    transport.metadata["max_episode_steps"] = 1
-    backend = _backend(transport, tmp_path / "artifacts")
+    env = _Env(succeeds_after=None)
+    backend = _backend(env, tmp_path / "artifacts")
     backend.reset(_task(max_episode_steps=1))
 
     transition = backend.execute(_action())
@@ -143,52 +166,125 @@ def test_libero_backend_treats_truncation_as_failure(tmp_path: Path) -> None:
     assert transition.termination_reason == "time_limit"
 
 
-def test_libero_backend_rejects_stale_environment_before_reset(tmp_path: Path) -> None:
-    transport = _Transport()
-    transport.metadata["seed"] = 8
-    backend = _backend(transport, tmp_path / "artifacts")
+def test_libero_backend_executes_action_chunks_and_stops_at_terminal(
+    tmp_path: Path,
+) -> None:
+    env = _Env(succeeds_after=2)
+    backend = _backend(env, tmp_path / "artifacts")
+    backend.reset(_task())
 
-    with pytest.raises(ValueError, match="metadata mismatch"):
-        backend.reset(_task())
+    transition = backend.execute(_action([list(_ACTION), list(_ACTION), list(_ACTION)]))
 
-    assert [call[0] for call in transport.calls] == ["env.get_env_meta"]
+    assert transition.steps_used == 2
+    assert transition.terminated is True
+    assert transition.success is True
+    assert len(env.actions) == 2
+    assert backend.steps_used == 2
+
+
+def test_libero_backend_rejects_a_different_suite_task(tmp_path: Path) -> None:
+    backend = _backend(_Env(), tmp_path / "artifacts")
+
+    with pytest.raises(ValueError, match="task spec mismatch"):
+        backend.reset(_task(task_name="a_different_task"))
+
     with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()
 
 
 def test_libero_backend_rejects_different_task_language(tmp_path: Path) -> None:
-    class _WrongLanguageTransport(_Transport):
-        def call(self, method: str, **kwargs: Any) -> Any:
-            if method == "env.get_task_language":
-                return "a different task"
-            return super().call(method, **kwargs)
-
-    backend = _backend(_WrongLanguageTransport(), tmp_path / "artifacts")
+    suite = _Suite()
+    suite.task.language = "a different task"
+    backend = _backend(_Env(), tmp_path / "artifacts", suite=suite)
 
     with pytest.raises(ValueError, match="prepared instruction"):
         backend.reset(_task())
 
-    with pytest.raises(RuntimeError, match="reset must be called"):
-        backend.observe()
+
+def test_libero_backend_validates_the_prepared_payload(tmp_path: Path) -> None:
+    backend = _backend(_Env(), tmp_path / "artifacts")
+
+    with pytest.raises(ValueError, match="missing"):
+        backend.reset(
+            RobotTask(
+                task_id="t",
+                benchmark="libero",
+                instruction=_INSTRUCTION,
+                environment_version="libero-v1.0.1",
+                backend_metadata={"suite": "libero_spatial"},
+            )
+        )
+    with pytest.raises(ValueError, match="unsupported LIBERO suite"):
+        backend.reset(_task(suite="libero_11"))
+    with pytest.raises(ValueError, match="out of range"):
+        backend.reset(_task(initial_state_index=9))
+    with pytest.raises(ValueError, match="environment_version"):
+        backend.reset(
+            RobotTask(
+                task_id="t",
+                benchmark="libero",
+                instruction=_INSTRUCTION,
+                backend_metadata=dict(_task().backend_metadata),
+            )
+        )
+
+
+def test_libero_backend_rejects_an_environment_version_mismatch(tmp_path: Path) -> None:
+    backend = _backend(_Env(), tmp_path / "artifacts", environment_version="libero-v1.0.2")
+
+    with pytest.raises(ValueError, match="environment_version mismatch"):
+        backend.reset(_task())
 
 
 def test_libero_backend_requires_artifact_store_for_camera_observations() -> None:
-    backend = LiberoBackend(_Transport(), image_encoder=lambda image: b"png")
+    backend = _backend(_Env(), None)
 
     with pytest.raises(RuntimeError, match="artifact_store"):
         backend.reset(_task())
 
 
-def test_libero_backend_validates_actions_and_closes_transport(tmp_path: Path) -> None:
-    transport = _Transport()
-    backend = _backend(transport, tmp_path / "artifacts")
+def test_libero_backend_validates_actions_and_closes_the_environment(
+    tmp_path: Path,
+) -> None:
+    env = _Env()
+    backend = _backend(env, tmp_path / "artifacts")
     backend.reset(_task())
 
     with pytest.raises(TypeError, match="must be numeric"):
-        backend.execute(RobotAction(kind="continuous", arguments={"values": [True]}))
+        backend.execute(_action([True] * 7))
+    with pytest.raises(ValueError, match="7 values"):
+        backend.execute(_action([0.1, -0.2]))
 
     backend.close()
     backend.close()
-    assert transport.closed is True
+    assert env.closed is True
     with pytest.raises(RuntimeError, match="closed"):
         backend.observe()
+
+
+def test_libero_backend_orients_images_upright(tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    captured: list[Any] = []
+
+    def _encoder(image: Any) -> bytes:
+        captured.append(np.asarray(image))
+        return b"png"
+
+    class _TinyImageEnv(_Env):
+        def _obs(self) -> dict[str, Any]:
+            return {
+                "agentview_image": np.asarray([[[0, 0, 0]], [[255, 255, 255]]], dtype=np.uint8),
+                "robot0_joint_pos": [0.1] * 7,
+            }
+
+    backend = LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_orientation="upright",
+        suite_loader=lambda name, order: _Suite(),
+        env_factory=lambda folder, bddl, *, camera_height, camera_width: _TinyImageEnv(),
+        image_encoder=_encoder,
+        clock=lambda: "2026-08-16T00:00:00Z",
+    )
+
+    backend.reset(_task())
+    assert captured and captured[0][0][0][0] == 255

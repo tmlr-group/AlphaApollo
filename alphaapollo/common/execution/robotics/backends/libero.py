@@ -3,17 +3,25 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""LIBERO adapter for an RPent-compatible remote environment service."""
+"""In-process LIBERO backend driving the official simulator directly.
+
+Tasks arrive through the prepared-dataset private payload produced by
+``alphaapollo.data_preprocess.robotics.prepare_libero`` (#260): the payload's
+task-spec fields land in :attr:`RobotTask.backend_metadata` and identify one
+task inside one official LIBERO suite. The backend resolves that spec against
+the installed LIBERO checkout, owns the simulator lifecycle, and remains the
+only authority on episode termination and success.
+"""
 
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
-from alphaapollo.common.execution.robotics.backends.remote import RobotRpcTransport
+from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.robotics.schemas import (
     RobotAction,
     RobotObservation,
@@ -25,13 +33,42 @@ from alphaapollo.common.execution.workspace import ArtifactStore
 
 ImageEncoder = Callable[[Any], bytes]
 Clock = Callable[[], str]
+SuiteLoader = Callable[[str, int], Any]
+EnvFactory = Callable[..., Any]
+
+LIBERO_SUITES = (
+    "libero_spatial",
+    "libero_object",
+    "libero_goal",
+    "libero_90",
+    "libero_10",
+)
+
+ACTION_DIM = 7
 
 _IMAGE_ROLES = {
-    "main_images": "fixed_camera",
-    "wrist_images": "wrist_camera",
-    "extra_view_images": "extra_camera",
+    "agentview_image": "fixed_camera",
+    "robot0_eye_in_hand_image": "wrist_camera",
 }
-_TASK_FIELDS = ("suite", "task", "seed")
+_PROPRIO_KEYS = (
+    "robot0_joint_pos",
+    "robot0_gripper_qpos",
+    "robot0_eef_pos",
+    "robot0_eef_quat",
+)
+_REQUIRED_SPEC_FIELDS = (
+    "suite",
+    "task_order_index",
+    "task_index",
+    "task_name",
+    "problem_folder",
+    "bddl_file",
+    "init_states_file",
+    "initial_state_index",
+)
+_OPTIONAL_SPEC_STRINGS = ("demonstration_id", "demonstration_path")
+_IMAGE_ORIENTATIONS = ("raw", "upright", "rotate_180")
+_SETTLE_ACTION = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0)
 
 
 def _utc_now() -> str:
@@ -42,7 +79,7 @@ def _encode_png(image: Any) -> bytes:
     """Encode an RGB observation without importing robotics extras at module load."""
 
     try:
-        import imageio.v2 as imageio
+        import imageio.v3 as iio
         import numpy as np
     except ImportError as exc:
         raise RuntimeError(
@@ -53,99 +90,177 @@ def _encode_png(image: Any) -> bytes:
         raise ValueError(f"LIBERO RGB image must have HxWx3 shape, got {array.shape}")
     if array.dtype != np.uint8:
         array = array.astype(np.uint8)
-    return imageio.imwrite("<bytes>", array, extension=".png")
+    return iio.imwrite("<bytes>", array, extension=".png")
 
 
-def _json_value(value: Any, *, path: str) -> Any:
+def _default_suite_loader(suite: str, task_order_index: int) -> Any:
+    """Instantiate the official LIBERO benchmark suite for one task ordering."""
+
+    try:
+        from libero.libero.benchmark import get_benchmark_dict
+    except ImportError as exc:
+        raise RuntimeError(
+            "the in-process LIBERO backend requires the optional 'libero' dependency"
+        ) from exc
+    benchmarks = get_benchmark_dict()
+    if suite not in benchmarks:
+        raise ValueError(f"LIBERO suite {suite!r} is not registered in this checkout")
+    return benchmarks[suite](task_order_index)
+
+
+def _default_env_factory(
+    problem_folder: str,
+    bddl_file: str,
+    *,
+    camera_height: int,
+    camera_width: int,
+) -> Any:
+    """Open an offscreen LIBERO environment for one BDDL task file."""
+
+    try:
+        from libero.libero import get_libero_path
+        from libero.libero.envs import OffScreenRenderEnv
+    except ImportError as exc:
+        raise RuntimeError(
+            "the in-process LIBERO backend requires the optional 'libero' dependency"
+        ) from exc
+    bddl_path = os.path.join(get_libero_path("bddl_files"), problem_folder, bddl_file)
+    if not os.path.isfile(bddl_path):
+        raise FileNotFoundError(f"LIBERO BDDL file does not exist: {bddl_path}")
+    return OffScreenRenderEnv(
+        bddl_file_name=bddl_path,
+        camera_heights=camera_height,
+        camera_widths=camera_width,
+    )
+
+
+def _to_json(value: Any, *, path: str) -> Any:
     if hasattr(value, "tolist") and callable(value.tolist):
         value = value.tolist()
     elif hasattr(value, "item") and callable(value.item):
         value = value.item()
     if isinstance(value, Mapping):
-        value = {str(key): _json_value(item, path=f"{path}.{key}") for key, item in value.items()}
-    elif isinstance(value, tuple):
-        value = [_json_value(item, path=f"{path}[]") for item in value]
-    elif isinstance(value, list):
-        value = [_json_value(item, path=f"{path}[]") for item in value]
-    require_json_value(value, path=path)
-    return value
+        return {str(key): _to_json(item, path=f"{path}.{key}") for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_json(item, path=f"{path}[]") for item in value]
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{path} must be finite")
+        return value
+    raise TypeError(f"{path} has non-JSON type {type(value).__name__}")
 
 
-def _signal(value: Any, *, name: str) -> bool:
-    if hasattr(value, "tolist") and callable(value.tolist):
-        value = value.tolist()
-    elif hasattr(value, "item") and callable(value.item):
-        value = value.item()
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        return any(_signal(item, name=name) for item in value)
-    if not isinstance(value, (bool, int)):
-        raise TypeError(f"LIBERO {name} must be bool-like")
-    return bool(value)
-
-
-def _task_metadata(task: RobotTask) -> dict[str, Any]:
-    if task.benchmark.lower() != "libero":
-        raise ValueError(f"LiberoBackend cannot reset benchmark {task.benchmark!r}")
-    metadata = dict(task.backend_metadata)
-    missing = [field for field in _TASK_FIELDS if field not in metadata]
-    if missing:
-        raise ValueError(f"LIBERO task metadata is missing {missing}")
-    suite = metadata["suite"]
-    if not isinstance(suite, str) or not suite.strip():
-        raise ValueError("LIBERO suite must be a non-empty string")
-    normalized: dict[str, Any] = {"suite": suite.strip()}
-    for field in ("task", "seed"):
-        value = metadata[field]
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise TypeError(f"LIBERO {field} must be an integer")
-        if value < 0:
-            raise ValueError(f"LIBERO {field} must be non-negative")
-        normalized[field] = value
-    if "max_episode_steps" in metadata:
-        normalized["max_episode_steps"] = _positive_limit(
-            metadata["max_episode_steps"], name="max_episode_steps"
-        )
-    return normalized
-
-
-def _positive_limit(value: Any, *, name: str) -> int:
+def _positive_int(value: Any, *, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"LIBERO {name} must be a positive integer")
     return value
 
 
+def _nonnegative_int(value: Any, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"LIBERO {name} must be an integer")
+    if value < 0:
+        raise ValueError(f"LIBERO {name} must be non-negative")
+    return value
+
+
+def _nonempty_str(value: Any, *, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"LIBERO {name} must be a non-empty string")
+    return value.strip()
+
+
+def _task_spec(task: RobotTask) -> dict[str, Any]:
+    """Validate the #260 prepared-payload task spec carried in backend_metadata."""
+
+    if task.benchmark.lower() != "libero":
+        raise ValueError(f"LiberoBackend cannot reset benchmark {task.benchmark!r}")
+    if not task.environment_version.strip():
+        raise ValueError("LIBERO tasks require a non-empty environment_version")
+    metadata = dict(task.backend_metadata)
+    missing = [field for field in _REQUIRED_SPEC_FIELDS if field not in metadata]
+    if missing:
+        raise ValueError(f"LIBERO task metadata is missing {missing}")
+    suite = _nonempty_str(metadata["suite"], name="suite")
+    if suite not in LIBERO_SUITES:
+        raise ValueError(
+            f"unsupported LIBERO suite {suite!r}; expected one of {list(LIBERO_SUITES)}"
+        )
+    spec: dict[str, Any] = {
+        "suite": suite,
+        "task_order_index": _nonnegative_int(metadata["task_order_index"], name="task_order_index"),
+        "task_index": _nonnegative_int(metadata["task_index"], name="task_index"),
+        "task_name": _nonempty_str(metadata["task_name"], name="task_name"),
+        "problem_folder": _nonempty_str(metadata["problem_folder"], name="problem_folder"),
+        "bddl_file": _nonempty_str(metadata["bddl_file"], name="bddl_file"),
+        "init_states_file": _nonempty_str(metadata["init_states_file"], name="init_states_file"),
+        "initial_state_index": _nonnegative_int(
+            metadata["initial_state_index"], name="initial_state_index"
+        ),
+    }
+    for field in _OPTIONAL_SPEC_STRINGS:
+        if field in metadata and metadata[field] is not None:
+            spec[field] = _nonempty_str(metadata[field], name=field)
+    if "max_episode_steps" in metadata:
+        spec["max_episode_steps"] = _positive_int(
+            metadata["max_episode_steps"], name="max_episode_steps"
+        )
+    return spec
+
+
 class LiberoBackend:
-    """Execute prepared LIBERO tasks using only environment-owned success signals."""
+    """Execute prepared LIBERO tasks in-process with environment-owned success."""
 
     def __init__(
         self,
-        transport: RobotRpcTransport,
         *,
         artifact_store: ArtifactStore | None = None,
+        camera_height: int = 256,
+        camera_width: int = 256,
+        max_episode_steps: int | None = None,
+        environment_version: str | None = None,
+        image_orientation: str = "upright",
+        settle_steps: int = 0,
+        suite_loader: SuiteLoader = _default_suite_loader,
+        env_factory: EnvFactory = _default_env_factory,
         image_encoder: ImageEncoder = _encode_png,
         clock: Clock = _utc_now,
-        timeout_s: float | None = None,
     ) -> None:
-        if not isinstance(transport, RobotRpcTransport):
-            raise TypeError("transport must implement RobotRpcTransport")
         if artifact_store is not None and not isinstance(artifact_store, ArtifactStore):
             raise TypeError("artifact_store must be an ArtifactStore")
+        self._camera_height = _positive_int(camera_height, name="camera_height")
+        self._camera_width = _positive_int(camera_width, name="camera_width")
+        self._default_max_episode_steps = (
+            None
+            if max_episode_steps is None
+            else _positive_int(max_episode_steps, name="max_episode_steps")
+        )
+        if environment_version is not None:
+            environment_version = _nonempty_str(environment_version, name="environment_version")
+        if image_orientation not in _IMAGE_ORIENTATIONS:
+            raise ValueError(
+                f"image_orientation must be one of {list(_IMAGE_ORIENTATIONS)}, "
+                f"got {image_orientation!r}"
+            )
+        self._settle_steps = _nonnegative_int(settle_steps, name="settle_steps")
+        if not callable(suite_loader):
+            raise TypeError("suite_loader must be callable")
+        if not callable(env_factory):
+            raise TypeError("env_factory must be callable")
         if not callable(image_encoder):
             raise TypeError("image_encoder must be callable")
         if not callable(clock):
             raise TypeError("clock must be callable")
-        if timeout_s is not None and (
-            isinstance(timeout_s, bool)
-            or not isinstance(timeout_s, (int, float))
-            or not math.isfinite(timeout_s)
-            or timeout_s <= 0
-        ):
-            raise ValueError("timeout_s must be finite and positive when provided")
-        self._transport = transport
         self._artifact_store = artifact_store
+        self._environment_version = environment_version
+        self._image_orientation = image_orientation
+        self._suite_loader = suite_loader
+        self._env_factory = env_factory
         self._image_encoder = image_encoder
         self._clock = clock
-        self._timeout_s = None if timeout_s is None else float(timeout_s)
+        self._env: Any = None
         self._task: RobotTask | None = None
         self._observation: RobotObservation | None = None
         self._environment_metadata: dict[str, Any] | None = None
@@ -181,38 +296,62 @@ class LiberoBackend:
         self._require_open()
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")
-        expected = _task_metadata(task)
-        actual = self._environment_meta()
-        self._validate_environment(expected, actual)
-        result = self._transport.call("env.reset", timeout_s=self._timeout_s)
-        if isinstance(result, (str, bytes, bytearray)) or not isinstance(result, Sequence):
-            raise TypeError("LIBERO env.reset must return (observation, info)")
-        if len(result) != 2:
-            raise ValueError("LIBERO env.reset must return (observation, info)")
-        raw_observation, raw_info = result
-        instruction = self._transport.call("env.get_task_language", timeout_s=self._timeout_s)
-        self._validate_instruction(task, instruction)
-        observation = self._convert_observation(raw_observation, task=task, env_meta=actual)
+        spec = _task_spec(task)
+        self._validate_environment_version(task)
 
+        suite = self._suite_loader(spec["suite"], spec["task_order_index"])
+        suite_task = suite.get_task(spec["task_index"])
+        self._validate_suite_task(spec, suite_task, instruction=task.instruction)
+        init_states = suite.get_task_init_states(spec["task_index"])
+        if spec["initial_state_index"] >= len(init_states):
+            raise ValueError(
+                f"LIBERO initial_state_index {spec['initial_state_index']} is out of "
+                f"range for {len(init_states)} prepared initial states"
+            )
+
+        self._close_env()
+        env = self._env_factory(
+            spec["problem_folder"],
+            spec["bddl_file"],
+            camera_height=self._camera_height,
+            camera_width=self._camera_width,
+        )
+        try:
+            env.reset()
+            raw = env.set_init_state(init_states[spec["initial_state_index"]])
+            for _ in range(self._settle_steps):
+                raw, _, _, _ = env.step(list(_SETTLE_ACTION))
+        except BaseException:
+            self._safe_close(env)
+            raise
+
+        environment_metadata = {
+            "backend": "libero",
+            "suite": spec["suite"],
+            "task_order_index": spec["task_order_index"],
+            "task_index": spec["task_index"],
+            "task_name": spec["task_name"],
+            "problem_folder": spec["problem_folder"],
+            "bddl_file": spec["bddl_file"],
+            "initial_state_index": spec["initial_state_index"],
+            "environment_version": task.environment_version,
+            "camera": {"height": self._camera_height, "width": self._camera_width},
+        }
+        self._env = env
         self._task = task
-        self._observation = observation
-        self._environment_metadata = actual
+        self._environment_metadata = environment_metadata
         self._terminated = False
         self._truncated = False
         self._success = None
         self._termination_reason = None
         self._steps_used = 0
-        configured_limit = expected.get("max_episode_steps", actual.get("max_episode_steps"))
-        self._max_episode_steps = (
-            None
-            if configured_limit is None
-            else _positive_limit(configured_limit, name="max_episode_steps")
-        )
+        self._max_episode_steps = spec.get("max_episode_steps", self._default_max_episode_steps)
+        self._observation = self._convert_observation(raw, task=task)
         return RobotResetResult(
-            observation=observation,
+            observation=self._observation,
             info={
-                "environment": actual,
-                "reset": self._info(raw_info, path="$.reset_info"),
+                "environment": environment_metadata,
+                "initial_states_available": len(init_states),
             },
         )
 
@@ -227,106 +366,92 @@ class LiberoBackend:
             raise TypeError("action must be a RobotAction")
         if self._terminated or self._truncated:
             raise RuntimeError("cannot execute an action after the LIBERO episode is terminal")
-        result = self._transport.call(
-            "env.step",
-            args=(self._action_values(action),),
-            timeout_s=self._timeout_s,
-        )
-        if isinstance(result, (str, bytes, bytearray)) or not isinstance(result, Sequence):
-            raise TypeError("LIBERO env.step must return five values")
-        if len(result) != 5:
-            raise ValueError("LIBERO env.step must return five values")
-        raw_observation, reward, terminated, truncated, raw_info = result
-
-        self._steps_used += 1
-        self._terminated = self._terminated or _signal(terminated, name="terminated")
-        self._truncated = self._truncated or _signal(truncated, name="truncated")
-        if (
-            not self._terminated
-            and self._max_episode_steps is not None
-            and self._steps_used >= self._max_episode_steps
-        ):
-            self._truncated = True
-        if self._terminated:
-            self._success = True
-            self._termination_reason = "task_success"
-        elif self._truncated:
-            self._success = False
-            self._termination_reason = "time_limit"
-        else:
-            self._success = None
-            self._termination_reason = None
+        rows = self._action_rows(action)
         assert self._task is not None
-        assert self._environment_metadata is not None
-        self._observation = self._convert_observation(
-            raw_observation,
-            task=self._task,
-            env_meta=self._environment_metadata,
-        )
+        assert self._env is not None
+
+        executed = 0
+        last_reward: float | None = None
+        raw = None
+        for row in rows:
+            raw, reward, done, _ = self._env.step(list(row))
+            executed += 1
+            self._steps_used += 1
+            last_reward = None if reward is None else float(reward)
+            succeeded = self._check_success(done)
+            if succeeded:
+                self._terminated = True
+                self._success = True
+                self._termination_reason = "task_success"
+                break
+            if bool(done) or (
+                self._max_episode_steps is not None and self._steps_used >= self._max_episode_steps
+            ):
+                self._truncated = True
+                self._success = False
+                self._termination_reason = "time_limit"
+                break
+
+        assert raw is not None
+        self._observation = self._convert_observation(raw, task=self._task)
         return RobotTransition(
             observation=self._observation,
-            steps_used=1,
+            steps_used=executed,
             terminated=self._terminated,
             truncated=self._truncated,
             success=self._success,
             termination_reason=self._termination_reason,
-            info={
-                "reward": _json_value(reward, path="$.reward"),
-                "environment": self._info(raw_info, path="$.info"),
-            },
+            info={} if last_reward is None else {"reward": last_reward},
         )
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        self._transport.close()
+        self._close_env()
 
-    def _environment_meta(self) -> dict[str, Any]:
-        raw = self._transport.call("env.get_env_meta", timeout_s=self._timeout_s)
-        if not isinstance(raw, Mapping):
-            raise TypeError("LIBERO env.get_env_meta must return a mapping")
-        return _json_value(dict(raw), path="$.environment_metadata")
+    def _check_success(self, done: Any) -> bool:
+        check = getattr(self._env, "check_success", None)
+        if callable(check):
+            return bool(check())
+        return bool(done)
 
-    @staticmethod
-    def _validate_environment(expected: Mapping[str, Any], actual: Mapping[str, Any]) -> None:
-        for field in _TASK_FIELDS:
-            if actual.get(field) != expected[field]:
-                raise ValueError(
-                    "LIBERO environment metadata mismatch: "
-                    f"expected {field}={expected[field]!r}, actual={actual.get(field)!r}"
-                )
+    def _validate_environment_version(self, task: RobotTask) -> None:
         if (
-            "max_episode_steps" in expected
-            and actual.get("max_episode_steps") != expected["max_episode_steps"]
+            self._environment_version is not None
+            and task.environment_version.strip() != self._environment_version
         ):
             raise ValueError(
-                "LIBERO environment metadata mismatch: expected "
-                f"max_episode_steps={expected['max_episode_steps']!r}, "
-                f"actual={actual.get('max_episode_steps')!r}"
+                "LIBERO environment_version mismatch: the prepared task requires "
+                f"{task.environment_version!r}, this backend serves "
+                f"{self._environment_version!r}"
             )
 
     @staticmethod
-    def _validate_instruction(task: RobotTask, value: Any) -> None:
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError("LIBERO env.get_task_language must return a non-empty string")
-        if value.strip() != task.instruction:
+    def _validate_suite_task(spec: Mapping[str, Any], suite_task: Any, *, instruction: str) -> None:
+        for field, attribute in (
+            ("task_name", "name"),
+            ("problem_folder", "problem_folder"),
+            ("bddl_file", "bddl_file"),
+            ("init_states_file", "init_states_file"),
+        ):
+            actual = getattr(suite_task, attribute, None)
+            if actual is not None and actual != spec[field]:
+                raise ValueError(
+                    "LIBERO task spec mismatch: prepared "
+                    f"{field}={spec[field]!r}, suite has {actual!r}; "
+                    "refusing to run a different task"
+                )
+        language = getattr(suite_task, "language", None)
+        if isinstance(language, str) and language.strip() != instruction.strip():
             raise ValueError(
                 "LIBERO task language does not match the prepared instruction; "
                 "refusing to run a different task"
             )
 
-    def _convert_observation(
-        self,
-        raw: Any,
-        *,
-        task: RobotTask,
-        env_meta: Mapping[str, Any],
-    ) -> RobotObservation:
+    def _convert_observation(self, raw: Any, *, task: RobotTask) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise TypeError("LIBERO observation must be a mapping")
-        if "states" not in raw:
-            raise ValueError("LIBERO observation is missing states")
         artifact_refs: list[ArtifactRef] = []
         artifact_roles: dict[str, str] = {}
         for source, role in _IMAGE_ROLES.items():
@@ -339,7 +464,7 @@ class LiberoBackend:
                 raise RuntimeError(
                     f"LIBERO observation contains {source!r}, but no artifact_store was configured"
                 )
-            encoded = self._image_encoder(image)
+            encoded = self._image_encoder(self._orient(image))
             if not isinstance(encoded, bytes):
                 raise TypeError("image_encoder must return bytes")
             artifact = self._artifact_store.put(
@@ -350,56 +475,81 @@ class LiberoBackend:
             ref = self._artifact_store.ref(artifact)
             artifact_refs.append(ref)
             artifact_roles[role] = ref.id
+        proprio = {
+            key: _to_json(raw[key], path=f"$.state.{key}") for key in _PROPRIO_KEYS if key in raw
+        }
+        assert self._environment_metadata is not None
         metadata = {
             "backend": "libero",
             "task_id": task.task_id,
-            "environment": dict(env_meta),
+            "environment": dict(self._environment_metadata),
             "artifact_roles": artifact_roles,
+            "steps_used": self._steps_used,
         }
-        description = self._task_description(raw.get("task_descriptions"))
-        if description:
-            metadata["task_description"] = description
         return RobotObservation(
-            state={"states": _json_value(raw["states"], path="$.state.states")},
+            state={"proprio": proprio},
             artifact_refs=tuple(artifact_refs),
             timestamp=self._clock(),
             backend_metadata=metadata,
         )
 
-    @staticmethod
-    def _task_description(value: Any) -> str:
-        if value is None:
-            return ""
-        if isinstance(value, str):
-            return value.strip()
-        if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
-            if not value:
-                return ""
-            return str(value[0]).strip()
-        return str(value).strip()
+    def _orient(self, image: Any) -> Any:
+        if self._image_orientation == "raw":
+            return image
+        try:
+            import numpy as np
+        except ImportError as exc:
+            raise RuntimeError(
+                "LIBERO image orientation requires the optional robotics dependencies"
+            ) from exc
+        array = np.asarray(image)
+        # MuJoCo offscreen buffers render bottom-up; "upright" restores the
+        # human-upright view and "rotate_180" additionally mirrors horizontally
+        # for VLA providers trained on that convention.
+        if self._image_orientation == "upright":
+            return array[::-1]
+        return array[::-1, ::-1]
 
     @staticmethod
-    def _info(value: Any, *, path: str) -> Any:
-        if isinstance(value, Mapping):
-            return _json_value(dict(value), path=path)
-        return {"raw": _json_value(value, path=f"{path}.raw")}
-
-    @staticmethod
-    def _action_values(action: RobotAction) -> tuple[float, ...]:
+    def _action_rows(action: RobotAction) -> tuple[tuple[float, ...], ...]:
         raw = action.arguments.get("values")
         if isinstance(raw, (str, bytes, bytearray)) or not isinstance(raw, Sequence):
             raise ValueError("LIBERO actions require a numeric arguments.values array")
-        values: list[float] = []
-        for index, value in enumerate(raw):
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise TypeError(f"LIBERO action value {index} must be numeric")
-            number = float(value)
-            if not math.isfinite(number):
-                raise ValueError(f"LIBERO action value {index} must be finite")
-            values.append(number)
-        if not values:
+        if not raw:
             raise ValueError("LIBERO action values must not be empty")
-        return tuple(values)
+        nested = all(
+            isinstance(item, Sequence) and not isinstance(item, (str, bytes, bytearray))
+            for item in raw
+        )
+        rows = raw if nested else (raw,)
+        converted: list[tuple[float, ...]] = []
+        for row_index, row in enumerate(rows):
+            values: list[float] = []
+            for index, value in enumerate(row):
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise TypeError(f"LIBERO action value [{row_index}][{index}] must be numeric")
+                number = float(value)
+                if not math.isfinite(number):
+                    raise ValueError(f"LIBERO action value [{row_index}][{index}] must be finite")
+                values.append(number)
+            if len(values) != ACTION_DIM:
+                raise ValueError(
+                    f"LIBERO actions require {ACTION_DIM} values per step, "
+                    f"got {len(values)} at row {row_index}"
+                )
+            converted.append(tuple(values))
+        return tuple(converted)
+
+    def _close_env(self) -> None:
+        env, self._env = self._env, None
+        if env is not None:
+            self._safe_close(env)
+
+    @staticmethod
+    def _safe_close(env: Any) -> None:
+        close = getattr(env, "close", None)
+        if callable(close):
+            close()
 
     def _require_open(self) -> None:
         if self._closed:
@@ -411,4 +561,4 @@ class LiberoBackend:
             raise RuntimeError(f"reset must be called before {operation}")
 
 
-__all__ = ["LiberoBackend"]
+__all__ = ["ACTION_DIM", "LIBERO_SUITES", "LiberoBackend"]
