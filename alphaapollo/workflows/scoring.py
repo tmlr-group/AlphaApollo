@@ -262,6 +262,7 @@ def run_cell(
         unreadable_verifier_outputs=metrics.unreadable_verifier_outputs,
         repeated_steps=metrics.repeated_steps,
         termination_reason=metrics.termination_reason,
+        output_truncated=metrics.output_truncated,
         solver_tool_calls=metrics.solver_tool_calls,
         verifier_tool_calls=metrics.verifier_tool_calls,
         solver_tool_failures=metrics.solver_tool_failures,
@@ -326,6 +327,13 @@ class _Metrics:
     # counts the terminal certification step that every run performs.
     repeated_steps: int
     termination_reason: str
+    # Whether the reply that produced the scored answer was cut off at
+    # ``max_tokens``. Beside ``termination_reason``, never folded into it: the
+    # Environment's reason and the sampler's reason are different facts that can
+    # both be true, and ``termination_reason``'s values already have consumers
+    # (the report's ``max_turns`` and ``error`` counters) that a widened value
+    # domain would silently retire.
+    output_truncated: bool
     solver_tool_calls: int = 0
     verifier_tool_calls: int = 0
     solver_tool_failures: int = 0
@@ -375,6 +383,7 @@ def _metrics(
     verifier_rounds = len(verifications)
     ensemble = config.workflow.ensemble
     selection = _workflow_selection(config)
+    scored_producer = _scored_agent_result(outcome, selected_steps)
     return _Metrics(
         final_answer=final_answer,
         verdict=(
@@ -386,7 +395,14 @@ def _metrics(
             1 for verification in verifications if _verifier_output_unreadable(verification)
         ),
         repeated_steps=sum(1 for step in selected_steps if step.iteration > 1),
-        termination_reason=_termination_reason(outcome, selected_steps),
+        termination_reason=_termination_reason(outcome, scored_producer),
+        # Deliberately does not touch ``final_answer`` or ``correct`` above. A
+        # model may state ``\boxed{79}`` and then ramble until it is cut off;
+        # that answer is valid and is graded exactly as an untruncated one. This
+        # records the fact so a reader can tell "the model stated no answer"
+        # (capability limit) from "the model was cut off" (configuration bug),
+        # which are the same unscoreable row without it.
+        output_truncated=scored_producer is not None and scored_producer.output_truncated,
         plan_mode=None if selection == "single" else selection,
         n_branches=ensemble.replicas if ensemble is not None else None,
         vote=(
@@ -412,7 +428,40 @@ def _verifier_output_unreadable(verification: VerificationResult) -> bool:
     return "parse_error" in details or bool(details.get("parse_skipped"))
 
 
-def _termination_reason(outcome: WorkflowResult, selected_steps: Sequence[StepResult]) -> str:
+def _scored_agent_result(
+    outcome: WorkflowResult,
+    selected_steps: Sequence[StepResult],
+) -> AgentResult | None:
+    """The agent result whose text became the scored answer, if there is one.
+
+    With a terminal verifier as the output step, the run's output is a
+    ``VerificationResult`` whose ``candidate_ref`` names the agent result it
+    judged. Every per-run fact about *how the answer was produced* -- how the
+    episode ended, whether the reply was cut off -- has to be read from that one
+    record, so it is resolved once here rather than once per fact. Two resolvers
+    would eventually disagree about which step they were describing.
+
+    ``None`` when the run has no agent-produced output at all (a failed or
+    verifier-only outcome), which is not the same as an agent result that ended
+    cleanly and must not be reported as one.
+    """
+
+    output = outcome.output
+    if isinstance(output, AgentResult):
+        return output
+    if not isinstance(output, VerificationResult):
+        return None
+    return next(
+        (
+            step.output
+            for step in selected_steps
+            if isinstance(step.output, AgentResult) and step.output.task_id == output.candidate_ref
+        ),
+        None,
+    )
+
+
+def _termination_reason(outcome: WorkflowResult, producer: AgentResult | None) -> str:
     """How the run ended, from the perspective of the answer that was scored.
 
     With a terminal verifier as the output step the last thing that ran is
@@ -422,6 +471,11 @@ def _termination_reason(outcome: WorkflowResult, selected_steps: Sequence[StepRe
     ``verified``. The producing agent result is named by ``candidate_ref``, so
     its own termination reason is recoverable and outranks ``verified``
     whenever it was not a clean finish.
+
+    This value domain is closed on purpose. A reply cut off at ``max_tokens`` is
+    reported by ``_Metrics.output_truncated`` instead of by a new reason here,
+    because the Environment's verdict and the sampler's are different facts that
+    can both be true, and the counters above match on exact values.
     """
 
     output = outcome.output
@@ -429,14 +483,6 @@ def _termination_reason(outcome: WorkflowResult, selected_steps: Sequence[StepRe
         return output.termination_reason
     if not isinstance(output, VerificationResult):
         return outcome.status
-    producer = next(
-        (
-            step.output
-            for step in selected_steps
-            if isinstance(step.output, AgentResult) and step.output.task_id == output.candidate_ref
-        ),
-        None,
-    )
     if producer is not None and producer.termination_reason != "final":
         return producer.termination_reason
     return "verified"

@@ -246,6 +246,15 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
     # error rather than a scored final answer.
     n_error_runs = sum(1 for r in records if r.termination_reason == "error")
     n_max_turns_runs = sum(1 for r in records if r.termination_reason == "max_turns")
+    # Counted apart from every column above, because it is the only one a reader
+    # fixes by raising a number. A run whose reply was cut off at ``max_tokens``
+    # is not a typed failure and not a turn-budget exhaustion -- those are read
+    # from ``termination_reason``, which the Environment decides without ever
+    # seeing the sampler's ``finish_reason``. It also does not imply an
+    # unscoreable row: a truncated reply that still stated its answer scores
+    # normally and is counted here as well, so this is "how many replies were
+    # clipped", not "how many runs were spoiled".
+    n_truncated_runs = sum(1 for r in records if r.output_truncated)
     # A revised run is one where the Workflow looped, i.e. executed some step
     # more than once. Read from the record rather than from ``rounds > 1``: the
     # shipped solver presets end on a terminal certification verifier, so every
@@ -341,6 +350,7 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
         "n_false_positive_certifications": n_false_positive_certifications,
         "n_error_runs": n_error_runs,
         "n_max_turns_runs": n_max_turns_runs,
+        "n_truncated_runs": n_truncated_runs,
         "n_revised_runs": n_revised_runs,
         "verifier": {
             "verdict_counts": dict(verdict_counts),
@@ -609,9 +619,14 @@ def format_report_markdown(report: dict[str, Any]) -> str:
         # claim about how many samples were drawn whatever k actually was. The
         # parameter is spelled out rather than substituted into the name, so a k=1
         # report does not print two columns both headed `pass@1`.
+        # ``cut-off`` sits beside ``typed-fail`` and ``max-turns`` and is none of
+        # them: it is the count of runs whose scored reply hit the sampling
+        # ``max_tokens`` ceiling, which is the one column here that a reader
+        # answers by editing a number rather than by changing model or prompt.
         f"| condition | pass@1 | pass@k (k={prov['k']}) | problems | correct | unscoreable |"
-        " typed-fail (err) | max-turns | revised | tokens (c) | token evidence | wall (s) |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        " typed-fail (err) | max-turns | cut-off | revised | tokens (c) | token evidence"
+        " | wall (s) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for name, summary in report["conditions"].items():
         token_evidence = summary["tokens"]
@@ -635,7 +650,7 @@ def format_report_markdown(report: dict[str, Any]) -> str:
             f"| {name} | {summary['pass_at_1']:.3f} | {summary['pass_at_k']:.3f} | "
             f"{summary['n_problems']} | {summary['n_correct']} | {summary['n_unscoreable']} | "
             f"{summary['n_error_runs']} | {summary['n_max_turns_runs']} | "
-            f"{summary['n_revised_runs']} | "
+            f"{summary['n_truncated_runs']} | {summary['n_revised_runs']} | "
             f"{summary['tokens']['completion']} | {evidence_label} | "
             f"{summary['wall_seconds']:.1f} |"
         )

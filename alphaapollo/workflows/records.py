@@ -306,7 +306,15 @@ class ScoredTask:
 # supply them -- defaulting them to 0 would publish "nothing was unreadable"
 # and "nothing was revised" for a run that measured neither. The bump makes
 # those cells re-run instead.
-RESULT_SCHEMA_VERSION = 3
+#
+# v4: ``output_truncated`` is new and a v3 cell cannot supply it. Defaulting it
+# to ``false`` would publish "this reply was not cut off" for a run that never
+# looked, and the whole point of the field is to separate a model that stated no
+# answer from one the sampler cut off at ``max_tokens`` -- opposite diagnoses
+# that were previously the same ``correct: null`` row. The evidence is in the
+# cell's ``canonical/trajectories.jsonl``, but scoring reads the ledger, so the
+# bump makes those cells re-run rather than be read under the new rule.
+RESULT_SCHEMA_VERSION = 4
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
@@ -357,6 +365,17 @@ class RunRecord:
     # ``rounds`` now includes a certification step every run performs.
     repeated_steps: int = field(default=0, kw_only=True)
     termination_reason: str
+    # Whether the reply that produced the scored answer was cut off at the
+    # sampler's ``max_tokens``. Read beside ``correct``, never instead of it:
+    # ``correct: None`` says the run is unscoreable and this says why it might
+    # be. "The model stated no answer" is a capability limit answered by a
+    # different model or prompt; "the model was cut off" is a configuration bug
+    # answered by raising a number, and the two used to be the same row.
+    #
+    # Scoring is deliberately unaffected. A truncated reply that still carries an
+    # extractable answer is graded exactly like an untruncated one -- the report
+    # counts it here instead of failing the cell.
+    output_truncated: bool = field(default=False, kw_only=True)
     solver_tool_calls: int
     verifier_tool_calls: int
     solver_tool_failures: int
@@ -572,6 +591,7 @@ def _load_record(
             unreadable_verifier_outputs=data["unreadable_verifier_outputs"],
             repeated_steps=data["repeated_steps"],
             termination_reason=data["termination_reason"],
+            output_truncated=data["output_truncated"],
             solver_tool_calls=data["solver_tool_calls"],
             verifier_tool_calls=data["verifier_tool_calls"],
             solver_tool_failures=data["solver_tool_failures"],
