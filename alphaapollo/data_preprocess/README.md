@@ -92,8 +92,9 @@ metadata exported from one of the five official LIBERO suites.
 ## Prepare LIBERO task metadata
 
 Each input row names a task instruction, task index and name, problem folder,
-BDDL file, initial-state file, and demonstration path. Select one of
-`libero_spatial`, `libero_object`, `libero_goal`, `libero_90`, or `libero_10`:
+BDDL file, initial-state file, demonstration path, and explicit
+`environment_version`. Select one of `libero_spatial`, `libero_object`,
+`libero_goal`, `libero_90`, or `libero_10`:
 
 ```bash
 python -m alphaapollo.data_preprocess.robotics.prepare_libero \
@@ -108,6 +109,21 @@ that source label. The public projection can be loaded through the ordinary
 Workflow dataset mapping using `statement` as the input and `task_uid` as the
 id. Simulator-facing metadata remains in the private `env_payload` for the
 robotics integration layer.
+
+The private payload has an explicit boundary with the shared `RobotTask`
+contract. It contains `benchmark="libero"`, the required `environment_version`,
+and the LIBERO task spec: `suite`, `task_order_index`, `task_index`, `task_name`,
+`problem_folder`, `bddl_file`, `init_states_file`, `demonstration_id`,
+`demonstration_path`, and `initial_state_index`. The integration layer uses the
+two named envelope fields for `RobotTask.benchmark` and
+`RobotTask.environment_version`, and passes the task-spec fields as
+`RobotTask.backend_metadata`.
+
+`source_id` and `source_revision` remain provenance for the metadata dataset.
+They are not aliases for the robot benchmark or simulator version. In
+particular, a local metadata file may have `source_revision="local"` while its
+required `environment_version` identifies the official LIBERO checkout used to
+execute the task.
 
 ## Prepare custom data
 
@@ -316,14 +332,14 @@ a named consumer.
 
 | Field | For | Who would fill it | Who would read it | Today |
 | --- | --- | --- | --- | --- |
-| `env_payload` | Handing gold to an environment for in-loop RL reward | A preparer, or a training-side loader that maps a prepared row into `EnvironmentContext.task_payload` | `DefaultEnvironment`, via `_gold_from_payload` in `alphaapollo/common/environment/default/environment.py`, which reads `context.task_payload["answer"]` | Always `{}`. Nothing populates `task_payload` from a prepared build, which is exactly the missing link in the training path. |
+| `env_payload` | Handing private environment construction data to an execution backend | A benchmark preparer such as `robotics/prepare_libero.py` | The robotics integration layer, which maps it into `RobotTask` without inferring benchmark or simulator version from provenance fields | LIBERO fills it with explicit benchmark and environment-version fields plus the suite, BDDL, initial-state, and demonstration task spec. It remains absent from the public projection. |
 | `reference_solution` | The worked gold derivation, as distinct from the final `answer` | A preparer for a dataset that ships solutions alongside answers | The SFT export, which skipped tasks whose reference solution was empty | Always `""`. That export has been removed, so nothing reads it. |
 
-If you are building the training path, `env_payload` is where to plug in: fill
-it in a preparer's normalizer, then have the training-side loader copy it into
-`EnvironmentContext.task_payload`. Evaluation deliberately does not use this
-channel — it grades after the fact from the private `answer` column and never
-configures a grader on the environment.
+If you are building an environment-backed path, `env_payload` is where to plug
+in: fill it in a benchmark preparer, then have the owning integration layer map
+the private row into its environment task contract. Evaluation deliberately
+does not expose this channel to the model; it joins private data only after the
+public execution boundary.
 
 ## Install
 

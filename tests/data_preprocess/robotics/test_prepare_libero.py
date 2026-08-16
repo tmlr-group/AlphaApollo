@@ -28,8 +28,9 @@ def _row(*, suite: str = "libero_spatial", **updates: object) -> dict[str, objec
         "demonstration_id": "open_drawer_demo",
         "demonstration_path": f"{suite}/open_drawer_demo.hdf5",
         "initial_state_index": 0,
+        "environment_version": "libero-fixture-revision",
         "source_uri": "https://github.com/Lifelong-Robot-Learning/LIBERO",
-        "source_revision": "fixture-revision",
+        "source_revision": "metadata-fixture-revision",
         "scene_category": "kitchen",
     }
     row.update(updates)
@@ -68,8 +69,10 @@ def test_all_official_libero_suites_use_the_shared_prepared_layout(
     assert example.answer == "environment"
     assert example.answer_type == "none"
     assert example.grader_id == "environment_success"
+    assert example.builder_version == "2"
     assert example.env_payload == {
         "benchmark": "libero",
+        "environment_version": "libero-fixture-revision",
         "suite": suite,
         "task_order_index": 0,
         "task_index": 3,
@@ -83,7 +86,27 @@ def test_all_official_libero_suites_use_the_shared_prepared_layout(
     }
     assert example.extra["source_metadata"] == {"scene_category": "kitchen"}
     assert example.source_uri == "https://github.com/Lifelong-Robot-Learning/LIBERO"
-    assert example.source_revision == "fixture-revision"
+    assert example.source_revision == "metadata-fixture-revision"
+
+
+def test_libero_environment_version_is_not_inferred_from_source_revision(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "libero.jsonl"
+    row = _row()
+    row.pop("source_revision")
+    _write_jsonl(source, [row])
+
+    prepare(
+        data_source=str(source),
+        suite="libero_spatial",
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    example = read_prepared("libero_spatial", "v1", tmp_path / "prepared")[0]
+    assert example.source_revision == "local"
+    assert example.env_payload["environment_version"] == "libero-fixture-revision"
 
 
 def test_libero_identity_is_stable_and_can_be_derived_from_suite_metadata(
@@ -124,6 +147,7 @@ def test_libero_identity_is_stable_and_can_be_derived_from_suite_metadata(
         ("bddl_file", "BDDL file"),
         ("init_states_file", "initial-states file"),
         ("demonstration_path", "demonstration path"),
+        ("environment_version", "environment_version"),
     ],
 )
 def test_libero_malformed_rows_fail_with_the_missing_field(

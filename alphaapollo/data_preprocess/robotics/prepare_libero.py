@@ -32,7 +32,7 @@ __all__ = ["LIBERO_SUITES", "prepare"]
 
 
 BUILDER_NAME = "libero"
-BUILDER_VERSION = "1"
+BUILDER_VERSION = "2"
 LIBERO_SUITES = (
     "libero_spatial",
     "libero_object",
@@ -210,6 +210,10 @@ def _normalizer(
         problem_folder = _nonempty_string(problem_folder_value, field="problem folder")
         bddl_file = _nonempty_string(bddl_value, field="BDDL file")
         init_states_file = _nonempty_string(init_states_value, field="initial-states file")
+        environment_version = _nonempty_string(
+            raw.get("environment_version"),
+            field="environment_version",
+        )
         task_order_index = _nonnegative_integer(
             raw.get("task_order_index", 0), field="task_order_index"
         )
@@ -246,6 +250,7 @@ def _normalizer(
             "task_order_index",
             "task_index",
             "initial_state_index",
+            "environment_version",
             *_PROVENANCE_KEYS,
         }
         if suite_key is not None:
@@ -279,9 +284,14 @@ def _normalizer(
             domain="robotics",
             answer="environment",
             answer_type="none",
-            env_payload={"benchmark": "libero", **backend_metadata},
+            env_payload={
+                "benchmark": "libero",
+                "environment_version": environment_version,
+                **backend_metadata,
+            },
             extra={
                 "benchmark": "libero",
+                "environment_version": environment_version,
                 **backend_metadata,
                 "source_instruction_key": instruction_key,
                 "source_id_key": id_key,
