@@ -1,0 +1,224 @@
+"""RoboCasa backend contract tests without importing MuJoCo or RoboCasa."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+from alphaapollo.common.execution.robotics import RobotAction, RobotBackend, RobotTask
+from alphaapollo.common.execution.robotics.backends import (
+    RoboCasaBackend,
+    create_robocasa_environment,
+)
+from alphaapollo.common.execution.workspace import ArtifactStore
+
+
+def _task(**metadata: Any) -> RobotTask:
+    scene = {
+        "task_name": "CoffeeSetup",
+        "layout_id": 2,
+        "style_id": 5,
+        "scene_seed": 42,
+        "max_episode_steps": 4,
+    }
+    scene.update(metadata)
+    return RobotTask(
+        task_id="coffee-setup-000",
+        benchmark="robocasa",
+        instruction="set up the coffee machine on the counter",
+        environment_version="robocasa365-1.0.1",
+        backend_metadata=scene,
+    )
+
+
+def _observation(step: int) -> dict[str, Any]:
+    return {
+        "robot0_proprio-state": [float(step), 0.0],
+        "robot0_agentview_left_image": [[[step, 0, 0]]],
+    }
+
+
+class _Environment:
+    layout_id = 2
+    style_id = 5
+    horizon = 10
+
+    def __init__(self, *, succeeds_after: int | None = 2) -> None:
+        self.succeeds_after = succeeds_after
+        self.steps = 0
+        self.closed = False
+
+    def reset(self) -> dict[str, Any]:
+        self.steps = 0
+        return _observation(0)
+
+    def step(self, action: Any) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+        assert tuple(action) == (0.1, -0.2)
+        self.steps += 1
+        return _observation(self.steps), 0.25, False, {"step": self.steps}
+
+    def get_ep_meta(self) -> dict[str, Any]:
+        return {"lang": "set up the coffee machine on the counter"}
+
+    def _check_success(self) -> bool:
+        return self.succeeds_after is not None and self.steps >= self.succeeds_after
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _action() -> RobotAction:
+    return RobotAction(
+        kind="continuous",
+        arguments={"values": [0.1, -0.2]},
+        provenance={"provider": "fake-vla"},
+    )
+
+
+def test_robocasa_backend_rebuilds_exact_scene_and_uses_native_success(
+    tmp_path: Path,
+) -> None:
+    environment = _Environment()
+    tasks: list[RobotTask] = []
+
+    def factory(task: RobotTask) -> _Environment:
+        tasks.append(task)
+        return environment
+
+    backend = RoboCasaBackend(
+        environment_factory=factory,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: f"png:{image}".encode(),
+        clock=lambda: "2026-08-16T00:00:00Z",
+    )
+
+    reset = backend.reset(_task())
+    first = backend.execute(_action())
+    second = backend.execute(_action())
+
+    assert isinstance(backend, RobotBackend)
+    assert tasks[0].backend_metadata["scene_seed"] == 42
+    assert reset.info["scene"] == {
+        "task_name": "CoffeeSetup",
+        "layout_id": 2,
+        "style_id": 5,
+        "scene_seed": 42,
+    }
+    assert reset.observation.state["robot0_proprio-state"] == (0.0, 0.0)
+    assert reset.observation.artifact_refs[0].type == "image/png"
+    assert first.done is False
+    assert first.success is None
+    assert second.terminated is True
+    assert second.success is True
+    assert second.termination_reason == "task_success"
+    assert backend.steps_used == 2
+    assert backend.success is True
+
+
+def test_robocasa_backend_truncates_at_prepared_episode_limit(tmp_path: Path) -> None:
+    environment = _Environment(succeeds_after=None)
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+    backend.reset(_task(max_episode_steps=1))
+
+    transition = backend.execute(_action())
+
+    assert transition.terminated is False
+    assert transition.truncated is True
+    assert transition.success is False
+    assert transition.termination_reason == "time_limit"
+    assert backend.success is False
+
+
+def test_robocasa_backend_rejects_wrong_or_incomplete_prepared_scene() -> None:
+    calls = 0
+
+    def factory(task: RobotTask) -> _Environment:
+        nonlocal calls
+        calls += 1
+        return _Environment()
+
+    backend = RoboCasaBackend(environment_factory=factory)
+    with pytest.raises(ValueError, match="missing"):
+        backend.reset(
+            RobotTask(
+                task_id="bad",
+                benchmark="robocasa",
+                instruction="do it",
+                backend_metadata={"task_name": "CoffeeSetup"},
+            )
+        )
+    with pytest.raises(ValueError, match="benchmark"):
+        backend.reset(
+            RobotTask(
+                task_id="bad",
+                benchmark="libero",
+                instruction="do it",
+                backend_metadata={
+                    "task_name": "CoffeeSetup",
+                    "layout_id": 2,
+                    "style_id": 5,
+                    "scene_seed": 42,
+                },
+            )
+        )
+    assert calls == 0
+
+
+def test_robocasa_backend_rejects_reset_scene_mismatch_and_closes_it() -> None:
+    environment = _Environment()
+    environment.layout_id = 3
+    backend = RoboCasaBackend(environment_factory=lambda task: environment)
+
+    with pytest.raises(ValueError, match="layout_id"):
+        backend.reset(_task())
+
+    assert environment.closed is True
+
+
+def test_robocasa_backend_requires_artifact_store_for_camera_observations() -> None:
+    environment = _Environment()
+    backend = RoboCasaBackend(environment_factory=lambda task: environment)
+
+    with pytest.raises(RuntimeError, match="artifact_store"):
+        backend.reset(_task())
+
+    assert environment.closed is True
+
+
+def test_official_factory_receives_pr256_scene_triplet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    environment = _Environment()
+    robocasa = ModuleType("robocasa")
+    utils = ModuleType("robocasa.utils")
+    env_utils = ModuleType("robocasa.utils.env_utils")
+
+    def create_env(**kwargs: Any) -> _Environment:
+        calls.append(kwargs)
+        return environment
+
+    env_utils.create_env = create_env  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "robocasa", robocasa)
+    monkeypatch.setitem(sys.modules, "robocasa.utils", utils)
+    monkeypatch.setitem(sys.modules, "robocasa.utils.env_utils", env_utils)
+
+    actual = create_robocasa_environment(_task())
+
+    assert actual is environment
+    assert calls == [
+        {
+            "env_name": "CoffeeSetup",
+            "layout_and_style_ids": [(2, 5)],
+            "seed": 42,
+            "render_onscreen": False,
+        }
+    ]

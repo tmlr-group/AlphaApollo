@@ -1,0 +1,387 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""RoboCasa365 adapter for the backend-neutral robot execution contract."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timezone
+from typing import Any, Protocol
+
+from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
+from alphaapollo.common.execution.robotics.schemas import (
+    RobotAction,
+    RobotObservation,
+    RobotResetResult,
+    RobotTask,
+    RobotTransition,
+)
+from alphaapollo.common.execution.workspace import ArtifactStore
+
+ImageEncoder = Callable[[Any], bytes]
+Clock = Callable[[], str]
+EnvironmentFactory = Callable[[RobotTask], "RoboCasaEnvironment"]
+
+_SCENE_FIELDS = ("task_name", "layout_id", "style_id", "scene_seed")
+
+
+class RoboCasaEnvironment(Protocol):
+    """The small upstream surface used by :class:`RoboCasaBackend`."""
+
+    layout_id: int
+    style_id: int
+    horizon: int
+
+    def reset(self) -> Mapping[str, Any]: ...
+
+    def step(self, action: Sequence[float]) -> tuple[Any, Any, Any, Any]: ...
+
+    def get_ep_meta(self) -> Mapping[str, Any]: ...
+
+    def _check_success(self) -> Any: ...
+
+    def close(self) -> None: ...
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _encode_png(image: Any) -> bytes:
+    """Encode an RGB observation without importing robotics extras at module load."""
+
+    try:
+        import imageio.v2 as imageio
+        import numpy as np
+    except ImportError as exc:
+        raise RuntimeError(
+            "RoboCasa image encoding requires the optional robotics dependencies"
+        ) from exc
+    array = np.asarray(image)
+    if array.ndim != 3 or array.shape[-1] != 3:
+        raise ValueError(f"RoboCasa RGB image must have HxWx3 shape, got {array.shape}")
+    if array.dtype != np.uint8:
+        array = array.astype(np.uint8)
+    return imageio.imwrite("<bytes>", array, extension=".png")
+
+
+def _json_value(value: Any, *, path: str) -> Any:
+    if hasattr(value, "tolist") and callable(value.tolist):
+        value = value.tolist()
+    elif hasattr(value, "item") and callable(value.item):
+        value = value.item()
+    if isinstance(value, Mapping):
+        value = {str(key): _json_value(item, path=f"{path}.{key}") for key, item in value.items()}
+    elif isinstance(value, tuple):
+        value = [_json_value(item, path=f"{path}[]") for item in value]
+    elif isinstance(value, list):
+        value = [_json_value(item, path=f"{path}[]") for item in value]
+    require_json_value(value, path=path)
+    return value
+
+
+def _scalar_bool(value: Any, *, name: str) -> bool:
+    if hasattr(value, "item") and callable(value.item):
+        try:
+            value = value.item()
+        except ValueError as exc:
+            raise ValueError(f"{name} must be scalar") from exc
+    if not isinstance(value, (bool, int)):
+        raise TypeError(f"{name} must be bool-like")
+    return bool(value)
+
+
+def _scene_metadata(task: RobotTask) -> dict[str, Any]:
+    if task.benchmark.lower() not in {"robocasa", "robocasa365"}:
+        raise ValueError(f"RoboCasaBackend cannot reset benchmark {task.benchmark!r}")
+    metadata = dict(task.backend_metadata)
+    missing = [field for field in _SCENE_FIELDS if field not in metadata]
+    if missing:
+        raise ValueError(f"RoboCasa task metadata is missing {missing}")
+    task_name = metadata["task_name"]
+    if not isinstance(task_name, str) or not task_name.strip():
+        raise ValueError("RoboCasa task_name must be a non-empty string")
+    scene = {"task_name": task_name.strip()}
+    for field in ("layout_id", "style_id", "scene_seed"):
+        value = metadata[field]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"RoboCasa {field} must be an integer")
+        minimum = 0 if field == "scene_seed" else 1
+        if value < minimum:
+            raise ValueError(f"RoboCasa {field} must be >= {minimum}")
+        scene[field] = value
+    return scene
+
+
+def create_robocasa_environment(task: RobotTask) -> RoboCasaEnvironment:
+    """Create the exact scene triplet emitted by ``prepare_robocasa``.
+
+    Imports stay inside the factory so base AlphaApollo does not require the
+    RoboCasa runtime, MuJoCo, or NumPy merely to import execution contracts.
+    """
+
+    scene = _scene_metadata(task)
+    try:
+        from robocasa.utils.env_utils import create_env
+    except ImportError as exc:
+        raise RuntimeError(
+            "creating a RoboCasa backend requires the optional 'robocasa' dependencies"
+        ) from exc
+    return create_env(
+        env_name=scene["task_name"],
+        layout_and_style_ids=[(scene["layout_id"], scene["style_id"])],
+        seed=scene["scene_seed"],
+        render_onscreen=False,
+    )
+
+
+class RoboCasaBackend:
+    """Execute one prepared RoboCasa scene through its native success oracle."""
+
+    def __init__(
+        self,
+        *,
+        environment_factory: EnvironmentFactory = create_robocasa_environment,
+        artifact_store: ArtifactStore | None = None,
+        image_encoder: ImageEncoder = _encode_png,
+        clock: Clock = _utc_now,
+    ) -> None:
+        if not callable(environment_factory):
+            raise TypeError("environment_factory must be callable")
+        if artifact_store is not None and not isinstance(artifact_store, ArtifactStore):
+            raise TypeError("artifact_store must be an ArtifactStore")
+        if not callable(image_encoder):
+            raise TypeError("image_encoder must be callable")
+        if not callable(clock):
+            raise TypeError("clock must be callable")
+        self._environment_factory = environment_factory
+        self._artifact_store = artifact_store
+        self._image_encoder = image_encoder
+        self._clock = clock
+        self._environment: RoboCasaEnvironment | None = None
+        self._task: RobotTask | None = None
+        self._observation: RobotObservation | None = None
+        self._terminated = False
+        self._truncated = False
+        self._success: bool | None = None
+        self._termination_reason: str | None = None
+        self._steps_used = 0
+        self._max_episode_steps: int | None = None
+        self._closed = False
+
+    @property
+    def terminated(self) -> bool:
+        return self._terminated
+
+    @property
+    def truncated(self) -> bool:
+        return self._truncated
+
+    @property
+    def success(self) -> bool | None:
+        return self._success
+
+    @property
+    def termination_reason(self) -> str | None:
+        return self._termination_reason
+
+    @property
+    def steps_used(self) -> int:
+        return self._steps_used
+
+    def reset(self, task: RobotTask) -> RobotResetResult:
+        self._require_open()
+        if not isinstance(task, RobotTask):
+            raise TypeError("task must be a RobotTask")
+        scene = _scene_metadata(task)
+        self._close_environment()
+        environment = self._environment_factory(task)
+        try:
+            raw_observation = environment.reset()
+            self._validate_reset(environment, task, scene)
+            observation = self._convert_observation(raw_observation, task=task)
+        except Exception:
+            environment.close()
+            raise
+
+        self._environment = environment
+        self._task = task
+        self._observation = observation
+        self._terminated = False
+        self._truncated = False
+        self._success = None
+        self._termination_reason = None
+        self._steps_used = 0
+        configured_limit = dict(task.backend_metadata).get("max_episode_steps")
+        if configured_limit is None:
+            configured_limit = getattr(environment, "horizon", None)
+        self._max_episode_steps = self._positive_limit(configured_limit)
+        return RobotResetResult(observation=observation, info={"scene": scene})
+
+    def observe(self) -> RobotObservation:
+        self._require_active("observe")
+        assert self._observation is not None
+        return self._observation
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        self._require_active("execute")
+        if not isinstance(action, RobotAction):
+            raise TypeError("action must be a RobotAction")
+        if self._terminated or self._truncated:
+            raise RuntimeError("cannot execute an action after the RoboCasa episode is terminal")
+        values = self._action_values(action)
+        assert self._environment is not None
+        result = self._environment.step(values)
+        if not isinstance(result, Sequence) or isinstance(result, (str, bytes)) or len(result) != 4:
+            raise ValueError("RoboCasa env.step must return (observation, reward, done, info)")
+        raw_observation, reward, done, raw_info = result
+        if not isinstance(raw_info, Mapping):
+            raise TypeError("RoboCasa env.step info must be a mapping")
+
+        self._steps_used += 1
+        succeeded = _scalar_bool(self._environment._check_success(), name="_check_success")
+        limit_reached = (
+            self._max_episode_steps is not None and self._steps_used >= self._max_episode_steps
+        )
+        ended = _scalar_bool(done, name="done")
+        self._terminated = succeeded
+        self._truncated = not succeeded and (ended or limit_reached)
+        self._success = succeeded if self._terminated or self._truncated else None
+        if self._terminated:
+            self._termination_reason = "task_success"
+        elif self._truncated:
+            self._termination_reason = "time_limit"
+        else:
+            self._termination_reason = None
+        self._observation = self._convert_observation(raw_observation, task=self._task)
+        info = _json_value(dict(raw_info), path="$.info")
+        info["reward"] = _json_value(reward, path="$.reward")
+        return RobotTransition(
+            observation=self._observation,
+            steps_used=1,
+            terminated=self._terminated,
+            truncated=self._truncated,
+            success=self._success,
+            termination_reason=self._termination_reason,
+            info=info,
+        )
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._close_environment()
+
+    def _validate_reset(
+        self,
+        environment: RoboCasaEnvironment,
+        task: RobotTask,
+        scene: Mapping[str, Any],
+    ) -> None:
+        if int(environment.layout_id) != scene["layout_id"]:
+            raise ValueError("RoboCasa reset produced a different layout_id")
+        if int(environment.style_id) != scene["style_id"]:
+            raise ValueError("RoboCasa reset produced a different style_id")
+        metadata = environment.get_ep_meta()
+        if not isinstance(metadata, Mapping):
+            raise TypeError("RoboCasa get_ep_meta must return a mapping")
+        instruction = str(metadata.get("lang", "")).strip()
+        if instruction != task.instruction:
+            raise ValueError(
+                "RoboCasa reset instruction does not match the prepared task; "
+                "refusing to run a different sampled scene"
+            )
+
+    def _convert_observation(
+        self,
+        raw: Any,
+        *,
+        task: RobotTask | None,
+    ) -> RobotObservation:
+        if not isinstance(raw, Mapping):
+            raise TypeError("RoboCasa observation must be a mapping")
+        state: dict[str, Any] = {}
+        artifact_refs: list[ArtifactRef] = []
+        artifact_roles: dict[str, str] = {}
+        for key, value in raw.items():
+            name = str(key)
+            if name.endswith("_image") or name.endswith("_rgb"):
+                if value is None:
+                    continue
+                if self._artifact_store is None:
+                    raise RuntimeError(
+                        f"RoboCasa observation contains {name!r}, but no artifact_store "
+                        "was configured"
+                    )
+                encoded = self._image_encoder(value)
+                if not isinstance(encoded, bytes):
+                    raise TypeError("image_encoder must return bytes")
+                artifact = self._artifact_store.put(
+                    encoded,
+                    type_="image/png",
+                    created_by="robocasa-backend",
+                )
+                ref = self._artifact_store.ref(artifact)
+                artifact_refs.append(ref)
+                artifact_roles[name] = ref.id
+                continue
+            state[name] = _json_value(value, path=f"$.state.{name}")
+        metadata: dict[str, Any] = {
+            "backend": "robocasa",
+            "artifact_roles": artifact_roles,
+        }
+        if task is not None:
+            metadata["task_id"] = task.task_id
+        return RobotObservation(
+            state=state,
+            artifact_refs=tuple(artifact_refs),
+            timestamp=self._clock(),
+            backend_metadata=metadata,
+        )
+
+    @staticmethod
+    def _action_values(action: RobotAction) -> tuple[float, ...]:
+        raw = action.arguments.get("values")
+        if isinstance(raw, (str, bytes, bytearray)) or not isinstance(raw, Sequence):
+            raise ValueError("RoboCasa actions require a numeric arguments.values array")
+        values: list[float] = []
+        for index, value in enumerate(raw):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"RoboCasa action value {index} must be numeric")
+            number = float(value)
+            if not math.isfinite(number):
+                raise ValueError(f"RoboCasa action value {index} must be finite")
+            values.append(number)
+        if not values:
+            raise ValueError("RoboCasa action values must not be empty")
+        return tuple(values)
+
+    @staticmethod
+    def _positive_limit(value: Any) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError("RoboCasa max_episode_steps must be a positive integer")
+        return value
+
+    def _close_environment(self) -> None:
+        environment = self._environment
+        self._environment = None
+        if environment is not None:
+            environment.close()
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("RoboCasa backend is closed")
+
+    def _require_active(self, operation: str) -> None:
+        self._require_open()
+        if self._environment is None or self._task is None:
+            raise RuntimeError(f"reset must be called before {operation}")
+
+
+__all__ = ["RoboCasaBackend", "RoboCasaEnvironment", "create_robocasa_environment"]
