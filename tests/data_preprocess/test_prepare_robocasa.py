@@ -97,7 +97,7 @@ def test_build_is_deterministic(tmp_path: Path) -> None:
 def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
     complete = {"layout_id": 1, "style_id": 1, "scene_seed": 1}
     bad_rows = [
-        {"task_name": "T", **complete},  # no id, no instruction
+        {"task_name": "T", **complete},  # no id, no instruction -> ValueError
         {"id": "x-000", "instruction": "do it", **complete},  # no task_name
         {"id": "x-001", "task_name": "T", **complete},  # no instruction
         # empty task_name slips past nothing else
@@ -120,11 +120,20 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
             "style_id": 1,
             "scene_seed": 1,
         },
+        # booleans pass int() as 1; refuse them like prepare_aime does
+        {
+            "id": "x-005",
+            "task_name": "T",
+            "instruction": "do it",
+            "layout_id": True,
+            "style_id": 1,
+            "scene_seed": 1,
+        },
     ]
     for row in bad_rows:
         source = tmp_path / "bad.jsonl"
         source.write_text(json.dumps(row) + "\n", encoding="utf-8")
-        with pytest.raises((ValueError, KeyError)):
+        with pytest.raises(ValueError):
             prepare(
                 dataset_name="robocasa_bad",
                 data_source=str(source),

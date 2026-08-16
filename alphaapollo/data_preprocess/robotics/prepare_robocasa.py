@@ -95,6 +95,9 @@ def prepare(
     )
 
     def normalize(raw: Mapping[str, Any], context: NormalizeContext) -> PreparedExample:
+        for field in ("id", "instruction", "task_name"):
+            if field not in raw:
+                raise ValueError(f"robocasa row is missing {field}")
         record_id = str(raw["id"]).strip()
         statement = str(raw["instruction"]).strip()
         if not record_id or not statement:
@@ -104,7 +107,13 @@ def prepare(
             raise ValueError(f"robocasa row {record_id!r} has an empty task_name")
         env_payload: dict[str, Any] = {"task_name": task_name}
         for field in ("layout_id", "style_id", "scene_seed"):
+            if field not in raw:
+                raise ValueError(f"robocasa row {record_id!r} is missing {field}")
             value = raw[field]
+            if isinstance(value, bool):
+                # int(True) == 1 would silently pass validation (same stance
+                # prepare_aime takes on boolean answers).
+                raise ValueError(f"robocasa row {record_id!r} has a boolean {field}")
             if isinstance(value, float) and not value.is_integer():
                 raise ValueError(f"robocasa row {record_id!r} has a non-integer {field}: {value!r}")
             number = int(value)
