@@ -76,6 +76,16 @@ def test_search_launcher_targets_task_local_server() -> None:
 
 
 def test_training_launchers_are_valid_shell_and_select_task_config() -> None:
+    exposed_config_keys = (
+        "data.max_prompt_length",
+        "actor_rollout_ref.actor.optim.lr",
+        "actor_rollout_ref.rollout.tensor_model_parallel_size",
+        "alphaapollo.use_invalid_action_penalty",
+        "env.env_name",
+        "env.history_length",
+        "env.rollout.n",
+        "trainer.total_training_steps",
+    )
     for task in ("alfworld", "search", "sokoban", "webshop"):
         launcher_path = _EXAMPLES / task / f"run_{task}.sh"
         result = subprocess.run(
@@ -88,7 +98,13 @@ def test_training_launchers_are_valid_shell_and_select_task_config() -> None:
 
         launcher = launcher_path.read_text(encoding="utf-8")
         assert f'examples/{task}/configs"' in launcher
-        assert "--config-name train" in launcher
+        assert 'model_path="${AA_MODEL_PATH:-' in launcher
+        assert 'group_size="${AA_GROUP_SIZE:-' in launcher
+        assert 'total_training_steps="${AA_TOTAL_TRAINING_STEPS:-' in launcher
+        assert '"$python_bin" -m alphaapollo.learning.on_policy.main_on_policy' in launcher
+        for config_key in exposed_config_keys:
+            assert config_key in launcher
+        assert '"$@"' in launcher
 
 
 def test_docs_do_not_reference_the_removed_holding_area() -> None:
