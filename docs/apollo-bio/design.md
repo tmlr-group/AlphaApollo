@@ -572,8 +572,8 @@ Ruiqiu's acceptance evidence includes: strict request/result schema tests; dense
 fixtures; ungranted/wrong-kind/corrupt/digest-mismatch/empty/non-2D refusal tests; path/symlink,
 binding/tool-ID mismatch, per-call override refusal, network, resource-limit, timeout, output-size,
 cleanup, and concurrent-call tests; proof that no matrix values or paths reach stdout; one
-rootless-Podman smoke; and one real external-model trace in which
-the model calls `response_matrix_inspect`, receives the independently verified dimensions of a
+rootless-Podman smoke; and one real external-model trace in which the model calls
+`response_matrix_inspect`, receives the independently verified dimensions of a
 captured VC response, and cites them. A constructed fixture alone is insufficient.
 
 #### 4.6.2 Common request and artifact rules
@@ -730,9 +730,10 @@ Each PR provides one constructed unit fixture, one captured real fixture where r
 tests, grant/candidate/artifact refusal tests, timeout/backend-failure tests, coverage and deterministic
 ordering tests, provenance/cost/redaction tests, an MCP round trip, and proof that execution uses the
 `BIO-PR-11` sandbox receipt rather than an in-process or alternate launcher. PR-23 additionally tests
-grant resolution before side effects and stages its pinned model inputs without network. Yiming hands Xuan one two-round teaching trace in which the Agent
-reads an analysis or retrieval observation, makes an observation-dependent second tool choice, and
-changes the complete ranking policy; one round must reject and roll back, and the other must satisfy
+grant resolution before side effects and stages its pinned model inputs without network. Yiming
+hands Xuan one two-round teaching trace in which the Agent reads an analysis or retrieval observation,
+makes an observation-dependent second tool choice, and changes the complete ranking policy; one
+round must reject and roll back, and the other must satisfy
 the preregistered acceptance comparator. The trace may use captured public evidence but must be
 label-free and visibly marked captured.
 
