@@ -18,7 +18,8 @@ alphaapollo/workflows/
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
-└── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
+├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
+└── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
 ```
 
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the
@@ -54,6 +55,18 @@ The main dependency paths are:
   → `persist_results()`.
 - Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
   → `run_workflow()` → post-execution grading → `report.build_report()`.
+
+Render one or more completed or in-flight run directories as a self-contained
+HTML trajectory viewer with the workflow-owned module entry point:
+
+```bash
+python -m alphaapollo.workflows.visualize RUN_DIR [RUN_DIR ...] -o OUT.html
+```
+
+The viewer reads each cell's canonical trajectory, workflow-step results, and
+scored result when present. Missing or malformed cell artifacts are shown as
+visible notices so one bad or still-running cell does not hide the rest of the
+run.
 
 `executor.py` sees only public `WorkflowInput` values. Private gold is joined in
 the repeated-run data layer and consumed by `scoring.py` only after

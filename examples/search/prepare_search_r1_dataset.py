@@ -21,7 +21,10 @@ def process_row(row: pd.Series, split: str) -> pd.Series:
         {
             "data_source": data_source,
             "prompt": [
-                {"role": "system", "content": "You are a helpful and harmless assistant."},
+                {
+                    "role": "system",
+                    "content": "You are a helpful and harmless assistant.",
+                },
                 {"role": "user", "content": question},
             ],
             "ability": row.get("ability"),

@@ -36,24 +36,79 @@ prompts unchanged so it stays the baseline the tool arms are measured against.
 runtimes (Claude Code, Codex, and a fake stand-in). They reuse one AIME problem
 from `data/aime2024_smoke1/` as their fixture, which is why they live here.
 
-## `_unowned/`
+## Environment tasks
 
-Material with no owner in this repository right now. It is kept because
-documentation still points at it, not because it is maintained: nothing here is
-covered by a test, and none of it has been run against the current code.
+Environment examples follow the same task-owned layout as `aime/`: configuration,
+data preparation, launchers, and task-specific support code stay together under
+the task that runs them. The environment YAML files are fragments to merge into
+an on-policy training configuration. Each task also owns a `configs/train.yaml`
+recipe and `run_<task>.sh` launcher that compose its fragment with AlphaApollo's
+shared on-policy defaults.
 
-Treat a file here as a starting point that needs verification, not as a working
-example. If you own one of these areas, move it back out under a real name and
-add a test that runs it.
+Each launcher lists the common experiment controls near the top: model and data,
+batch sizes, token lengths, optimizer/KL settings, rollout engine and memory,
+Environment parallelism, logging, and training duration. Edit those defaults or
+set the corresponding `AA_*` environment variables. Arguments after the script
+are forwarded to Hydra last and therefore take precedence.
 
-| Path | Referenced by | Likely owner |
-| --- | --- | --- |
-| `configs/environments/alfworld_textworld.yaml` | `docs/environments/alfworld.md`, and `tests/research/test_alfworld_webshop_registration.py` for its data root only | AlfWorld environment |
-| `configs/environments/sokoban.yaml` | `docs/environments/sokoban.md` | Sokoban environment |
-| `configs/environments/webshop_local.yaml` | `docs/environments/webshop.md` | WebShop environment |
-| `configs/environments/search.yaml` | `docs/environments/search.md` | Search environment |
-| `data_preprocess/preprocess_search_r1_dataset.py` | `docs/environments/search.md` | Search environment |
-| `search/retriever/` | `docs/environments/search.md` | Search environment |
+For example, this runs a short one-GPU WebShop debug recipe without editing the
+script:
 
-`data_preprocess/` here is unrelated to the `alphaapollo.data_preprocess`
-package: it is one Search-R1 specific script that predates it.
+```bash
+AA_MODEL_PATH=/path/to/model \
+AA_TRAIN_FILES=/path/to/train.parquet \
+AA_VAL_FILES=/path/to/validation.parquet \
+AA_TRAIN_BATCH_SIZE=1 \
+AA_VAL_BATCH_SIZE=1 \
+AA_GROUP_SIZE=1 \
+AA_N_GPUS_PER_NODE=1 \
+AA_TOTAL_TRAINING_STEPS=2 \
+bash examples/webshop/run_webshop.sh \
+  actor_rollout_ref.rollout.gpu_memory_utilization=0.4
+```
+
+Use `--cfg job` to inspect a fully composed recipe without starting training.
+Search additionally requires `run_retrieval_server.sh`; each task's environment
+guide documents its optional dependencies and data preparation.
+
+The four entrypoints are:
+
+```bash
+bash examples/alfworld/run_alfworld.sh
+bash examples/search/run_search.sh
+bash examples/sokoban/run_sokoban.sh
+bash examples/webshop/run_webshop.sh
+```
+
+### `alfworld/`
+
+`configs/alfworld.yaml` is the AlphaApollo environment fragment;
+`configs/alfworld_textworld.yaml` configures the underlying `AlfredTWEnv` and
+uses `$ALFWORLD_DATA` for portable dataset and logic paths. See
+`docs/environments/alfworld.md` for installation and a one-step smoke test.
+
+### `search/`
+
+The Search-R1 task keeps its complete external-service recipe together:
+
+- `configs/search.yaml` is the AlphaApollo environment fragment;
+- `prepare_search_r1_dataset.py` writes the train/test parquet files and their
+  `env_kwargs` records;
+- `retriever/download_search_r1.py` prepares the E5 index and Wikipedia corpus;
+- `retriever/retrieval_server.py` serves `POST /retrieve`;
+- `run_retrieval_server.sh` launches that service from any directory.
+
+The retriever uses optional dependencies from `.[search-retriever]` and large
+external data, so its live download/GPU path is not part of the default test
+suite. See `docs/environments/search.md` for the complete procedure.
+
+### `sokoban/`
+
+`configs/sokoban.yaml` is the compact 6x6 text-grid environment fragment. See
+`docs/environments/sokoban.md` for the optional dependency and rollout setup.
+
+### `webshop/`
+
+`configs/webshop_local.yaml` selects the vendored local WebShop backend and its
+small validated dataset mode. See `docs/environments/webshop.md` for asset and
+index preparation.
