@@ -278,18 +278,25 @@ def _mapping_result(value: object) -> dict[str, Any]:
         if isinstance(structured, Mapping):
             return dict(structured)
     content = getattr(value, "content", None)
+    texts: list[str] = []
     if isinstance(content, Sequence) and not isinstance(content, (str, bytes, bytearray)):
         for block in content:
             text = block.get("text") if isinstance(block, Mapping) else getattr(block, "text", None)
             if not isinstance(text, str):
                 continue
+            texts.append(text)
             try:
                 decoded = json.loads(text)
             except json.JSONDecodeError:
                 continue
             if isinstance(decoded, Mapping):
                 return dict(decoded)
-    raise MCPProviderError("MCP tool returned no structured mapping")
+    # A tool exception on the server side arrives as a plain error text block;
+    # surface it, or the caller only ever sees this generic complaint.
+    detail = " ".join(" ".join(text.split()) for text in texts if text.strip())[:300]
+    raise MCPProviderError(
+        "MCP tool returned no structured mapping" + (f"; server said: {detail}" if detail else "")
+    )
 
 
 def _provider_fields(
