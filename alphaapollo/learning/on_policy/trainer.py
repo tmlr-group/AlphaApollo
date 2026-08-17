@@ -25,6 +25,7 @@ estimators, uses the same ``compute_advantage`` call as verl's own fit loop.
 
 from __future__ import annotations
 
+import json
 from pprint import pprint
 
 import numpy as np
@@ -44,6 +45,40 @@ from verl.utils.tracking import Tracking
 
 from . import metrics as aa_metrics
 from .reward_manager import penalty as algos
+
+
+def _tokenizer_provenance(tokenizer, tokenizer_id: str) -> tuple[str, str]:
+    """Fingerprint the tokenizer revision and exact chat template used for rollout."""
+
+    init_kwargs = getattr(tokenizer, "init_kwargs", {}) or {}
+    revision = str(
+        getattr(tokenizer, "_commit_hash", "")
+        or init_kwargs.get("_commit_hash", "")
+        or init_kwargs.get("revision", "")
+    )
+    added_tokens = getattr(tokenizer, "added_tokens_encoder", {}) or {}
+    tokenizer_identity = json.dumps(
+        {
+            "id": tokenizer_id,
+            "revision": revision,
+            "vocab_size": getattr(tokenizer, "vocab_size", None),
+            "added_tokens": sorted(
+                (str(token), int(index)) for token, index in added_tokens.items()
+            ),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    chat_template = getattr(tokenizer, "chat_template", None)
+    if not isinstance(chat_template, str) or not chat_template.strip():
+        get_chat_template = getattr(tokenizer, "get_chat_template", None)
+        chat_template = get_chat_template() if callable(get_chat_template) else None
+    if not isinstance(chat_template, str) or not chat_template.strip():
+        raise ValueError("training tokenizer must expose the chat template used for rollout")
+
+    from alphaapollo.common.generation import fingerprint
+
+    return fingerprint(tokenizer_identity), fingerprint(chat_template)
 
 
 class AlphaApolloRayPPOTrainer(RayPPOTrainer):
@@ -106,17 +141,36 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         from alphaapollo.common.generation import VerlLLMServerGenerationBackend
 
         model_name = str(self.config.actor_rollout_ref.model.path)
+        tokenizer_id = str(getattr(self.tokenizer, "name_or_path", model_name))
+        tokenizer_fingerprint, chat_template_fingerprint = _tokenizer_provenance(
+            self.tokenizer,
+            tokenizer_id,
+        )
         backend = VerlLLMServerGenerationBackend(
             client=self.llm_server_manager.get_client(),
             tokenizer=self.tokenizer,
             model_name=model_name,
-            tokenizer_id=str(getattr(self.tokenizer, "name_or_path", model_name)),
+            tokenizer_id=tokenizer_id,
+            tokenizer_fingerprint=tokenizer_fingerprint,
+            chat_template_fingerprint=chat_template_fingerprint,
             actor="policy",
             max_prompt_tokens=int(self.config.data.max_prompt_length),
             prompt_truncation=str(self.config.data.get("truncation", "error")),
         )
+        self._generation_backend = backend
+        self._rollout_sync_count = 0
         self.traj_collector.set_generation_backend(backend)
         self.traj_collector.set_trajectory_postprocessor(self._postprocess_trajectories)
+
+    def _sync_rollout_weights(self) -> None:
+        """Synchronize rollout replicas, then publish the version they now serve."""
+
+        self.checkpoint_manager.update_weights(self.global_steps)
+        sync_count = self._rollout_sync_count + 1
+        self._generation_backend.update_weights_version(
+            f"step-{self.global_steps}-sync-{sync_count}"
+        )
+        self._rollout_sync_count = sync_count
 
     # ------------------------------------------------------------------ fit
     def fit(self):
@@ -128,7 +182,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         )
         self.global_steps = 0
         self._load_checkpoint()
-        self.checkpoint_manager.update_weights(self.global_steps)
+        self._sync_rollout_weights()
 
         if self.config.trainer.get("val_before_train", True):
             logger.log(self._validate(), step=self.global_steps)
@@ -163,7 +217,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
 
                 with marked_timer("step", timing_raw):
                     # ============ rollout seam ============
-                    self.checkpoint_manager.update_weights(self.global_steps)
+                    self._sync_rollout_weights()
                     with marked_timer("gen", timing_raw, color="red"):
                         gen_batch_output = self.traj_collector.multi_turn_loop(
                             gen_batch=gen_batch,
@@ -297,7 +351,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         with marked_timer("update_actor", timing_raw, color="red"):
                             a_out = self._update_actor(batch)
                         metrics.update(reduce_metrics(a_out.meta_info["metrics"]))
-                    self.checkpoint_manager.update_weights(self.global_steps)
+                    self._sync_rollout_weights()
 
                 # checkpoint / validate
                 if self.config.trainer.save_freq > 0 and (

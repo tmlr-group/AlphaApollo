@@ -28,6 +28,7 @@ from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
 class _Backend(GenerationBackend):
     def __init__(self) -> None:
         self.batch_sizes: list[int] = []
+        self.seeds: list[list[int | None]] = []
 
     @property
     def capabilities(self) -> BackendCapabilities:
@@ -40,6 +41,7 @@ class _Backend(GenerationBackend):
 
     def _generate_batch(self, requests):
         self.batch_sizes.append(len(requests))
+        self.seeds.append([request.provider_options.get("seed") for request in requests])
         return [
             GenerationResponse(
                 request_id=request.request_id,
@@ -186,3 +188,120 @@ def test_reasoning_consumer_batches_active_trajectories_and_preserves_signals():
     assert rows[0][0]["raw_next_observation"] == "raw-obs-0-1"
     assert rows[0][0]["next_prompt"] == "next-prompt-0-1"
     assert "rm_scores" not in rows[0][0]
+
+
+def test_model_and_environment_seed_streams_are_independent() -> None:
+    backend = _Backend()
+    consumer = ReasoningRolloutConsumer(
+        backend=backend,
+        tokenizer=SimpleNamespace(pad_token_id=0),
+        config=_config(),
+    )
+    environment_seeds: list[int | None] = []
+    next_environment_seed = 40
+
+    class Environment(_Environment):
+        def init(self, context):
+            environment_seeds.append(context.seed)
+            return super().init(context)
+
+    def prepare(active_size: int):
+        nonlocal next_environment_seed
+        next_environment_seed += 1
+        return [next_environment_seed] * active_size
+
+    provider = EnvironmentProvider(
+        _Pool(),
+        lambda slot, payload: Environment(slot, payload),
+        prepare_batch=prepare,
+    )
+    env_kwargs = np.asarray([{"case": 1}, {"case": 2}], dtype=object)
+    batch = SimpleNamespace(
+        batch=np.zeros((2, 1)),
+        non_tensor_batch={"env_kwargs": env_kwargs},
+    )
+
+    consumer.collect(batch, provider, group_size=2, validate=False)
+    consumer.collect(batch, provider, group_size=2, validate=False)
+
+    assert environment_seeds == [41, 41, 42, 42]
+    assert backend.seeds == [[7, 7], [7], [7, 7], [7]]
+
+
+def test_runtime_termination_is_projected_onto_the_last_learning_turn() -> None:
+    config = _config()
+    config.env.max_steps = 1
+
+    class NeverDone(_Environment):
+        def step(self, action):
+            transition = super().step(action)
+            return EnvironmentTransition(
+                observation=transition.observation,
+                reward=transition.reward,
+                done=False,
+                success=None,
+                metadata=transition.metadata,
+                previous_observation=transition.previous_observation,
+                raw_observation=transition.raw_observation,
+                executed_action=transition.executed_action,
+            )
+
+    consumer = ReasoningRolloutConsumer(
+        backend=_Backend(),
+        tokenizer=SimpleNamespace(pad_token_id=0),
+        config=config,
+    )
+    batch = SimpleNamespace(
+        batch=np.zeros((1, 1)),
+        non_tensor_batch={"env_kwargs": np.asarray([{"case": 1}], dtype=object)},
+    )
+
+    trajectories = consumer.collect(
+        batch,
+        EnvironmentProvider(_Pool(), lambda slot, payload: NeverDone(slot, payload)),
+        group_size=1,
+        validate=False,
+    )
+    row = consumer.to_step_rows(trajectories)[0][-1]
+
+    assert row["environment_done"] is False
+    assert row["done"] is True
+    assert row["termination_reason"] == "max_turns"
+    assert row["is_success_terminal"] is False
+
+
+def test_consumer_rejects_incomplete_provenance() -> None:
+    class IncompleteBackend(_Backend):
+        def _generate_batch(self, requests):
+            responses = super()._generate_batch(requests)
+            return [
+                GenerationResponse(
+                    request_id=response.request_id,
+                    group_id=response.group_id,
+                    sample_id=response.sample_id,
+                    content=response.content,
+                    prompt_token_ids=response.prompt_token_ids,
+                    response_token_ids=response.response_token_ids,
+                    response_logprobs=response.response_logprobs,
+                    provenance=Provenance(policy_model="model", tokenizer_id="tokenizer"),
+                )
+                for response in responses
+            ]
+
+    consumer = ReasoningRolloutConsumer(
+        backend=IncompleteBackend(),
+        tokenizer=SimpleNamespace(pad_token_id=0),
+        config=_config(),
+    )
+    batch = SimpleNamespace(
+        batch=np.zeros((1, 1)),
+        non_tensor_batch={"env_kwargs": np.asarray([{"case": 1}], dtype=object)},
+    )
+
+    with pytest.raises(ValueError, match="weights_version"):
+        consumer.collect(
+            batch,
+            EnvironmentProvider(_Pool(), lambda slot, payload: _Environment(slot, payload)),
+            group_size=1,
+            validate=False,
+        )

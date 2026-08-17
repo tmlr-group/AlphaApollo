@@ -153,19 +153,23 @@ class SokobanVectorEnv:
         self._active_size = self.batch_size
         self._closed = False
 
-    def _group_seeds(self, active_size: int) -> list[int]:
+    def next_group_seeds(self, active_size: int) -> list[int]:
+        """Return one reproducible seed per group and advance the reset stream."""
+
         offset = 0 if self.is_train else 2**16
         rng = np.random.RandomState(self.seed + self._reset_count)
         high = 2**16 if self.is_train else 2**32 - 1
         logical_count = (active_size + self.group_n - 1) // self.group_n
         logical = rng.randint(offset, high, size=logical_count, dtype=np.uint32)
-        return np.repeat(logical, self.group_n).astype(np.uint64).tolist()[:active_size]
+        seeds = np.repeat(logical, self.group_n).astype(np.uint64).tolist()[:active_size]
+        self._reset_count += 1
+        return seeds
 
     def reset(self, kwargs: Sequence[Mapping[str, Any]] | None = None):
         if kwargs is not None and len(kwargs) > self.batch_size:
             raise ValueError(f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}")
         self._active_size = len(kwargs) if kwargs is not None else self.batch_size
-        seeds = self._group_seeds(self._active_size)
+        seeds = self.next_group_seeds(self._active_size)
         results = self._ray.get(
             [self.workers[index].reset.remote(seeds[index]) for index in range(self._active_size)]
         )
@@ -173,7 +177,6 @@ class SokobanVectorEnv:
         self._done[:] = False
         self._last_obs[: self._active_size] = observations
         self._last_infos[: self._active_size] = infos
-        self._reset_count += 1
         return observations, infos
 
     def step(self, actions: Sequence[int]):

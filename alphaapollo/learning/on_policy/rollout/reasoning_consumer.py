@@ -45,6 +45,7 @@ class LearningTurn:
     raw_observation: Any
     next_prompt: Any
     raw_env_reward: float | None
+    environment_done: bool
     done: bool
     terminal_success: bool | None
     termination_reason: str | None
@@ -111,7 +112,7 @@ class ReasoningRolloutConsumer:
             if reset_kwargs is not None
             else [{} for _ in range(batch_size)]
         )
-        environment_seed_base = int(getattr(self.config.env, "seed", 0))
+        environment_seeds = envs.episode_seeds(payloads)
         tasks = [
             AgentTask(
                 task_id=trajectory_ids[index],
@@ -121,9 +122,8 @@ class ReasoningRolloutConsumer:
                 routing_key=trajectory_ids[index],
                 branch_id="learning",
                 sample_id=index % max(group_size, 1),
-                sampling_seed=_sampling_seed(self.config, index),
                 environment_slot=index,
-                environment_seed=environment_seed_base + index // max(group_size, 1),
+                environment_seed=environment_seeds[index],
                 environment_payload=payloads[index],
                 metadata={"data_source": data_sources[index]},
             )
@@ -138,15 +138,17 @@ class ReasoningRolloutConsumer:
             top_p=sampling["top_p"],
             max_tokens=int(self.config.actor_rollout_ref.rollout.response_length),
             max_turns=int(self.config.env.max_steps),
-            seed=getattr(self.config.env, "seed", None),
+            seed=None,
             provider_options=sampling["provider_options"],
         )
+        expected_provenance = getattr(self.backend, "current_provenance", None)
         results = tuple(runtime.run_batch(tasks))
         trajectories = self.consume_results(
             results,
             group_ids=group_ids,
             trajectory_ids=trajectory_ids,
             data_sources=data_sources,
+            expected_provenance=expected_provenance,
         )
         return trajectories
 
@@ -157,6 +159,7 @@ class ReasoningRolloutConsumer:
         group_ids: Sequence[str],
         trajectory_ids: Sequence[str],
         data_sources: Sequence[str],
+        expected_provenance: Any | None = None,
     ) -> LearningTrajectoryBatch:
         """Convert public Reasoning records into the stable Learning contract."""
 
@@ -166,9 +169,22 @@ class ReasoningRolloutConsumer:
             zip(results, group_ids, trajectory_ids, data_sources, strict=True)
         ):
             learning_turns: list[LearningTurn] = []
-            for turn in result.turns:
+            for turn_position, turn in enumerate(result.turns):
                 response = turn.generation_response
                 transition = turn.environment_transition
+                is_last_turn = turn_position == len(result.turns) - 1
+                runtime_terminated = is_last_turn and not transition.done
+                episode_done = transition.done or runtime_terminated
+                termination_reason = (
+                    transition.termination_reason
+                    if transition.done
+                    else result.termination_reason
+                    if runtime_terminated
+                    else None
+                )
+                terminal_success = (
+                    transition.success if transition.done else False if runtime_terminated else None
+                )
                 if (
                     response.prompt_token_ids is None
                     or response.response_token_ids is None
@@ -181,6 +197,7 @@ class ReasoningRolloutConsumer:
                 _validate_provenance(
                     response.provenance,
                     expected_model=str(self.config.actor_rollout_ref.model.path),
+                    expected=expected_provenance,
                 )
                 current_identity = tuple(
                     getattr(response.provenance, field)
@@ -209,9 +226,10 @@ class ReasoningRolloutConsumer:
                         raw_observation=transition.raw_observation,
                         next_prompt=transition.observation,
                         raw_env_reward=float(transition.reward),
-                        done=transition.done,
-                        terminal_success=transition.success,
-                        termination_reason=transition.termination_reason,
+                        environment_done=transition.done,
+                        done=episode_done,
+                        terminal_success=terminal_success,
+                        termination_reason=termination_reason,
                         response_format_valid=transition.response_format_valid,
                         env_action_valid=transition.env_action_valid,
                         environment_metadata=dict(transition.metadata),
@@ -282,6 +300,7 @@ class ReasoningRolloutConsumer:
                     next_prompt=turn.next_prompt,
                     rewards=turn.raw_env_reward,
                     raw_env_reward=turn.raw_env_reward,
+                    environment_done=turn.environment_done,
                     done=turn.done,
                     active_masks=True,
                     is_success_terminal=turn.terminal_success,
@@ -330,12 +349,12 @@ def _runtime_sampling(config: Any, *, validate: bool) -> dict[str, Any]:
     }
 
 
-def _sampling_seed(config: Any, index: int) -> int | None:
-    seed = getattr(config.actor_rollout_ref.rollout, "seed", None)
-    return None if seed is None else int(seed) + index
-
-
-def _validate_provenance(value: Any, *, expected_model: str) -> None:
+def _validate_provenance(
+    value: Any,
+    *,
+    expected_model: str,
+    expected: Any | None = None,
+) -> None:
     required = (
         "policy_model",
         "tokenizer_id",
@@ -350,8 +369,17 @@ def _validate_provenance(value: Any, *, expected_model: str) -> None:
         raise ValueError(
             f"rollout policy model {value.policy_model!r} does not match {expected_model!r}"
         )
-    if not isinstance(value.tokenizer_id, str) or not value.tokenizer_id.strip():
-        raise ValueError("rollout provenance requires a tokenizer identity")
+    for field in (
+        "tokenizer_id",
+        "weights_version",
+        "tokenizer_fingerprint",
+        "chat_template_fingerprint",
+    ):
+        field_value = getattr(value, field)
+        if not isinstance(field_value, str) or not field_value.strip():
+            raise ValueError(f"rollout provenance requires a non-empty {field}")
+    if expected is not None and value != expected:
+        raise ValueError("rollout provenance does not match the synchronized policy identity")
 
 
 __all__ = [

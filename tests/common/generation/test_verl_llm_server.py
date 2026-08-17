@@ -103,6 +103,20 @@ def test_backend_forces_logprobs_and_stamps_provenance() -> None:
     )
 
 
+def test_weights_version_changes_only_when_learning_publishes_a_sync() -> None:
+    backend = _backend(_FakeClient())
+
+    assert backend.current_provenance.weights_version == "step-7"
+    backend.update_weights_version("step-8")
+
+    response = backend.generate(_req("after-sync"))
+    assert response.provenance == backend.current_provenance
+    assert response.provenance.weights_version == "step-8"
+
+    with pytest.raises(ValueError, match="non-empty"):
+        backend.update_weights_version("")
+
+
 @pytest.mark.parametrize(
     ("policy", "expected"),
     [

@@ -219,6 +219,26 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
     def capabilities(self) -> BackendCapabilities:
         return _VERL_CAPABILITIES
 
+    @property
+    def current_provenance(self) -> Provenance:
+        """Return the policy identity that new responses will carry."""
+
+        return Provenance(
+            policy_model=self._model_name,
+            tokenizer_id=self._tokenizer_id,
+            weights_version=self._weights_version,
+            tokenizer_fingerprint=self._tokenizer_fingerprint,
+            chat_template_fingerprint=self._chat_template_fingerprint,
+            actor=self._actor,
+        )
+
+    def update_weights_version(self, weights_version: str) -> None:
+        """Stamp generations only after Learning has synchronized rollout weights."""
+
+        if not isinstance(weights_version, str) or not weights_version.strip():
+            raise ValueError("weights_version must be a non-empty string")
+        self._weights_version = weights_version
+
     def _generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
         try:
             asyncio.get_running_loop()
@@ -321,14 +341,7 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
             prompt_token_ids=prompt_ids,
             response_token_ids=response_ids,
             response_logprobs=_float_tuple(log_probs, request.request_id),
-            provenance=Provenance(
-                policy_model=self._model_name,
-                tokenizer_id=self._tokenizer_id,
-                weights_version=self._weights_version,
-                tokenizer_fingerprint=self._tokenizer_fingerprint,
-                chat_template_fingerprint=self._chat_template_fingerprint,
-                actor=self._actor,
-            ),
+            provenance=self.current_provenance,
         )
 
     def _encode_prompt(self, request: GenerationRequest) -> tuple[int, ...]:

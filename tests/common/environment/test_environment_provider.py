@@ -43,6 +43,23 @@ def test_provider_vends_distinct_environments_by_explicit_slot() -> None:
     assert (second.slot, second.payload) == (1, {"case": 2})
 
 
+def test_provider_prepares_one_environment_seed_stream_per_batch() -> None:
+    reset_count = 0
+
+    def prepare(active_size: int):
+        nonlocal reset_count
+        reset_count += 1
+        return [100 + reset_count] * active_size
+
+    provider = EnvironmentProvider(_Pool(), lambda slot, payload: object(), prepare_batch=prepare)
+
+    assert provider.episode_seeds([{}, {}]) == (101, 101)
+    assert provider.episode_seeds([{"task_seed": 7}, {"seed": 8}]) == (7, 8)
+
+    with pytest.raises(ValueError, match="active_size"):
+        provider.episode_seeds([{}, {}, {}])
+
+
 def test_provider_owns_pool_lifecycle() -> None:
     pool = _Pool()
     provider = EnvironmentProvider(pool, lambda slot, payload: object())

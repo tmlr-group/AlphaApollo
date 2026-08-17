@@ -8,6 +8,7 @@ wrapper per trajectory; it never depends on a vector reset/step API.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from numbers import Integral
 from typing import Any
 
 from omegaconf import OmegaConf
@@ -57,12 +58,43 @@ class EnvironmentProvider:
         pool: Any,
         builder: Callable[[int, Mapping[str, Any]], BaseEnvironment[Any, str]],
         *,
-        before_batch: Callable[[], None] | None = None,
+        prepare_batch: Callable[[int], Sequence[int | None]] | None = None,
     ) -> None:
         self._pool = pool
         self._builder = builder
-        self._before_batch = before_batch
+        self._prepare_batch = prepare_batch
         self._closed = False
+
+    def episode_seeds(
+        self,
+        payloads: Sequence[Mapping[str, Any]],
+    ) -> tuple[int | None, ...]:
+        """Advance the Environment seed stream, preserving explicit task seeds."""
+
+        if self._closed:
+            raise RuntimeError("cannot prepare a batch from a closed provider")
+        active_size = len(payloads)
+        if active_size < 0 or active_size > int(self._pool.batch_size):
+            raise ValueError(
+                f"active_size must be in [0, {self._pool.batch_size}], got {active_size}"
+            )
+        defaults = (
+            tuple(self._prepare_batch(active_size))
+            if self._prepare_batch is not None
+            else (None,) * active_size
+        )
+        if len(defaults) != active_size:
+            raise RuntimeError(
+                "Environment batch preparation returned "
+                f"{len(defaults)} seeds for {active_size} episodes"
+            )
+        seeds: list[int | None] = []
+        for payload, default in zip(payloads, defaults, strict=True):
+            seed = payload.get("task_seed", payload.get("seed", default))
+            if seed is not None and (isinstance(seed, bool) or not isinstance(seed, Integral)):
+                raise TypeError("Environment task seed must be an integer when provided")
+            seeds.append(None if seed is None else int(seed))
+        return tuple(seeds)
 
     def environment_factory(self, task: Any) -> BaseEnvironment[Any, str]:
         if self._closed:
@@ -70,8 +102,6 @@ class EnvironmentProvider:
         slot = int(getattr(task, "environment_slot", -1))
         if slot < 0 or slot >= int(self._pool.batch_size):
             raise ValueError(f"invalid environment_slot {slot}")
-        if slot == 0 and self._before_batch is not None:
-            self._before_batch()
         payload = getattr(task, "environment_payload", {})
         if not isinstance(payload, Mapping):
             raise TypeError("task_payload must be a mapping")
@@ -433,7 +463,11 @@ def _make_provider(
             )
             return _PresentedEnvironment(inner, name="sokoban", config=config)
 
-        return EnvironmentProvider(pool, build)
+        return EnvironmentProvider(
+            pool,
+            build,
+            prepare_batch=lambda active_size: pool.next_group_seeds(active_size),
+        )
     if "alfworld" in name:
         string_choice(
             value_or_default(OmegaConf.select(config, "env.alfworld.backend"), "textworld"),
@@ -492,8 +526,12 @@ def _make_provider(
         local = hasattr(pool, "workers")
         resources_by_slot = pool.workers if local else pool.clients
 
-        def prepare_batch() -> None:
-            goals[:] = pool._sample_group_goals(pool.batch_size)
+        def prepare_batch(active_size: int) -> Sequence[int | None]:
+            goals[:] = pool._sample_group_goals(active_size)
+            next_group_seeds = getattr(pool, "next_group_seeds", None)
+            if callable(next_group_seeds):
+                return next_group_seeds(active_size)
+            return (None,) * active_size
 
         def build(slot: int, payload: Mapping[str, Any]):
             del payload
@@ -512,10 +550,11 @@ def _make_provider(
             inner = WebShopEnvironment(
                 client,
                 require_think=_require_think(config, "webshop"),
+                default_split=("train" if is_train else str(pool.eval_split)),
             )
             return _PresentedEnvironment(inner, name="webshop", config=config)
 
-        return EnvironmentProvider(pool, build, before_batch=prepare_batch)
+        return EnvironmentProvider(pool, build, prepare_batch=prepare_batch)
     raise ValueError(f"Environment {config.env.env_name} not supported")
 
 
