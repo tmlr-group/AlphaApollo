@@ -14,7 +14,6 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from alphaapollo.common.artifacts.schemas import require_json_value
 from alphaapollo.common.execution.robotics import RobotBackend, RobotObservation
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -22,40 +21,13 @@ from alphaapollo.common.execution.tools.base import (
     ToolResponse,
     ToolSpec,
 )
+from alphaapollo.common.execution.tools.robotics._shared import (
+    json_mapping,
+    object_schema,
+    runtime_failure,
+)
 
 PERCEPTION_TOOL_SOURCE = "AlphaApollo robotics semantic perception tools"
-
-
-def _runtime_failure(request: ToolRequest, exc: Exception) -> ToolResponse:
-    """Convert a provider fault into a failed, recoverable tool result.
-
-    A flaky perception service is episode data the planner must see and react
-    to within the same episode (#252 demonstration point 4), not an
-    environment-internal error that kills the episode.
-    """
-
-    return ToolResponse(
-        call_id=request.call_id,
-        tool_id=request.tool_id,
-        stdout="",
-        stderr=f"{type(exc).__name__}: {exc}",
-        exit_code=1,
-    )
-
-
-def _object_schema(
-    properties: dict[str, dict[str, Any]],
-    *,
-    required: tuple[str, ...] = (),
-) -> dict[str, Any]:
-    schema: dict[str, Any] = {
-        "type": "object",
-        "properties": properties,
-        "additionalProperties": False,
-    }
-    if required:
-        schema["required"] = list(required)
-    return schema
 
 
 _MIN_SCORE = {
@@ -76,7 +48,7 @@ SEGMENT_SPEC = ToolSpec(
         "names, which ground poorly. Check the top instance is plausible "
         "before acting on it."
     ),
-    parameters=_object_schema(
+    parameters=object_schema(
         {
             "query": {
                 "type": "string",
@@ -104,7 +76,7 @@ DETECT_OBJECTS_SPEC = ToolSpec(
         "box. Use a short visual query (attributes plus spatial relation) "
         "rather than dataset-internal names."
     ),
-    parameters=_object_schema(
+    parameters=object_schema(
         {
             "query": {
                 "type": "string",
@@ -117,14 +89,6 @@ DETECT_OBJECTS_SPEC = ToolSpec(
 )
 
 PerceptionOperation = Literal["segment", "detect_objects"]
-
-
-def _json_mapping(value: Mapping[str, Any], *, path: str) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        raise TypeError(f"{path} must be a mapping")
-    copied = deepcopy(dict(value))
-    require_json_value(copied, path=path)
-    return copied
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +158,7 @@ class PerceptionResult:
             self,
             "items",
             tuple(
-                _json_mapping(item, path=f"$.items[{index}]")
+                json_mapping(item, path=f"$.items[{index}]")
                 for index, item in enumerate(self.items)
             ),
         )
@@ -202,7 +166,7 @@ class PerceptionResult:
             raise ValueError("provider must be non-empty")
         if self.model is not None and (not isinstance(self.model, str) or not self.model.strip()):
             raise ValueError("model must be non-empty when provided")
-        object.__setattr__(self, "metadata", _json_mapping(self.metadata, path="$.metadata"))
+        object.__setattr__(self, "metadata", json_mapping(self.metadata, path="$.metadata"))
 
 
 @runtime_checkable
@@ -246,7 +210,7 @@ class PerceptionTools:
                 )
             )
         except Exception as exc:  # noqa: BLE001 - provider faults are episode data
-            return _runtime_failure(request, exc)
+            return runtime_failure(request, exc)
         payload: dict[str, Any] = {
             "operation": request.tool_id,
             "items": [deepcopy(dict(item)) for item in result.items],
