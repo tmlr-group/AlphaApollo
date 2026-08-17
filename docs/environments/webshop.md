@@ -184,7 +184,7 @@ re-enabled with an index provenance manifest and a full-data retrieval smoke tes
 
 ## AlphaApollo configuration
 
-The repository includes a [local WebShop configuration example](../../examples/_unowned/configs/environments/webshop_local.yaml). Merge the following settings into the training configuration:
+The repository includes a [local WebShop configuration example](../../examples/webshop/configs/webshop_local.yaml). Merge the following settings into the training configuration:
 
 ```yaml
 data:
