@@ -1,0 +1,17 @@
+# Complete ALFWorld on-policy training recipe.
+
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - alphaapollo_on_policy
+  - alfworld
+  - _self_
+
+data:
+  train_batch_size: 8
+  val_batch_size: 8
+
+trainer:
+  experiment_name: alfworld_grpo

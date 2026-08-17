@@ -41,11 +41,48 @@ from `data/aime2024_smoke1/` as their fixture, which is why they live here.
 Environment examples follow the same task-owned layout as `aime/`: configuration,
 data preparation, launchers, and task-specific support code stay together under
 the task that runs them. The environment YAML files are fragments to merge into
-an on-policy training configuration; they are not complete standalone Workflow
-configs.
+an on-policy training configuration. Each task also owns a `configs/train.yaml`
+recipe and `run_<task>.sh` launcher that compose its fragment with AlphaApollo's
+shared on-policy defaults.
+
+Each launcher lists the common experiment controls near the top: model and data,
+batch sizes, token lengths, optimizer/KL settings, rollout engine and memory,
+Environment parallelism, logging, and training duration. Edit those defaults or
+set the corresponding `AA_*` environment variables. Arguments after the script
+are forwarded to Hydra last and therefore take precedence.
+
+For example, this runs a short one-GPU WebShop debug recipe without editing the
+script:
+
+```bash
+AA_MODEL_PATH=/path/to/model \
+AA_TRAIN_FILES=/path/to/train.parquet \
+AA_VAL_FILES=/path/to/validation.parquet \
+AA_TRAIN_BATCH_SIZE=1 \
+AA_VAL_BATCH_SIZE=1 \
+AA_GROUP_SIZE=1 \
+AA_N_GPUS_PER_NODE=1 \
+AA_TOTAL_TRAINING_STEPS=2 \
+bash examples/webshop/run_webshop.sh \
+  actor_rollout_ref.rollout.gpu_memory_utilization=0.4
+```
+
+Use `--cfg job` to inspect a fully composed recipe without starting training.
+Search additionally requires `run_retrieval_server.sh`; each task's environment
+guide documents its optional dependencies and data preparation.
+
+The four entrypoints are:
+
+```bash
+bash examples/alfworld/run_alfworld.sh
+bash examples/search/run_search.sh
+bash examples/sokoban/run_sokoban.sh
+bash examples/webshop/run_webshop.sh
+```
 
 ### `alfworld/`
 
+`configs/alfworld.yaml` is the AlphaApollo environment fragment;
 `configs/alfworld_textworld.yaml` configures the underlying `AlfredTWEnv` and
 uses `$ALFWORLD_DATA` for portable dataset and logic paths. See
 `docs/environments/alfworld.md` for installation and a one-step smoke test.

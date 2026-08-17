@@ -4,6 +4,8 @@ env:
   seed: 0
   max_steps: 4
   history_length: 4
+  rollout:
+    n: 5
   resources_per_worker:
     num_cpus: 0.1
   search:

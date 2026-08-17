@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -14,16 +15,27 @@ _EXAMPLES = _ROOT / "examples"
 def test_environment_examples_are_grouped_by_task() -> None:
     assert not (_EXAMPLES / "_unowned").exists()
     expected = {
-        "alfworld": ("configs/alfworld_textworld.yaml",),
+        "alfworld": (
+            "configs/alfworld.yaml",
+            "configs/alfworld_textworld.yaml",
+            "configs/train.yaml",
+            "run_alfworld.sh",
+        ),
         "search": (
             "configs/search.yaml",
+            "configs/train.yaml",
             "prepare_search_r1_dataset.py",
             "retriever/download_search_r1.py",
             "retriever/retrieval_server.py",
             "run_retrieval_server.sh",
+            "run_search.sh",
         ),
-        "sokoban": ("configs/sokoban.yaml",),
-        "webshop": ("configs/webshop_local.yaml",),
+        "sokoban": ("configs/sokoban.yaml", "configs/train.yaml", "run_sokoban.sh"),
+        "webshop": (
+            "configs/webshop_local.yaml",
+            "configs/train.yaml",
+            "run_webshop.sh",
+        ),
     }
     for task, relative_paths in expected.items():
         for relative_path in relative_paths:
@@ -32,12 +44,16 @@ def test_environment_examples_are_grouped_by_task() -> None:
 
 def test_environment_fragments_name_their_task() -> None:
     expected = {
+        "alfworld": "alfworld",
         "search": "search",
         "sokoban": "sokoban",
         "webshop": "webshop",
     }
     for task, env_name in expected.items():
-        config_name = "webshop_local.yaml" if task == "webshop" else f"{task}.yaml"
+        config_name = {
+            "alfworld": "alfworld.yaml",
+            "webshop": "webshop_local.yaml",
+        }.get(task, f"{task}.yaml")
         config = yaml.safe_load(
             (_EXAMPLES / task / "configs" / config_name).read_text(encoding="utf-8")
         )
@@ -57,6 +73,38 @@ def test_task_owned_python_examples_parse() -> None:
 def test_search_launcher_targets_task_local_server() -> None:
     launcher = (_EXAMPLES / "search/run_retrieval_server.sh").read_text(encoding="utf-8")
     assert "${search_script_dir}/retriever/retrieval_server.py" in launcher
+
+
+def test_training_launchers_are_valid_shell_and_select_task_config() -> None:
+    exposed_config_keys = (
+        "data.max_prompt_length",
+        "actor_rollout_ref.actor.optim.lr",
+        "actor_rollout_ref.rollout.tensor_model_parallel_size",
+        "alphaapollo.use_invalid_action_penalty",
+        "env.env_name",
+        "env.history_length",
+        "env.rollout.n",
+        "trainer.total_training_steps",
+    )
+    for task in ("alfworld", "search", "sokoban", "webshop"):
+        launcher_path = _EXAMPLES / task / f"run_{task}.sh"
+        result = subprocess.run(
+            ["bash", "-n", launcher_path],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+
+        launcher = launcher_path.read_text(encoding="utf-8")
+        assert f'examples/{task}/configs"' in launcher
+        assert 'model_path="${AA_MODEL_PATH:-' in launcher
+        assert 'group_size="${AA_GROUP_SIZE:-' in launcher
+        assert 'total_training_steps="${AA_TOTAL_TRAINING_STEPS:-' in launcher
+        assert '"$python_bin" -m alphaapollo.learning.on_policy.main_on_policy' in launcher
+        for config_key in exposed_config_keys:
+            assert config_key in launcher
+        assert '"$@"' in launcher
 
 
 def test_docs_do_not_reference_the_removed_holding_area() -> None:
