@@ -145,9 +145,13 @@ class StreamableHTTPMCPClient:
             raise ValueError("name must be non-empty")
         if not isinstance(arguments, Mapping):
             raise TypeError("arguments must be a mapping")
-        timeout = self.default_timeout_s if timeout_s is None else _positive_timeout(
-            timeout_s,
-            name="timeout_s",
+        timeout = (
+            self.default_timeout_s
+            if timeout_s is None
+            else _positive_timeout(
+                timeout_s,
+                name="timeout_s",
+            )
         )
         assert timeout is not None
         with self._state_lock:
