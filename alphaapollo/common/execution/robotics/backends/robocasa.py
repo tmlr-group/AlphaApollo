@@ -51,6 +51,22 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _action_array(values: Sequence[float]) -> Any:
+    """Hand robosuite a mutable array; composite controllers slice and copy it.
+
+    A tuple breaks robosuite's mobile-base controllers, which call
+    ``action.copy()`` on their slice of the action vector. NumPy is always
+    present in a real simulator runtime; contract tests without it get a list,
+    which supports the same slice-and-copy usage.
+    """
+
+    try:
+        import numpy as np
+    except ImportError:
+        return list(values)
+    return np.asarray(values, dtype=np.float64)
+
+
 def _encode_png(image: Any) -> bytes:
     """Encode an RGB observation without importing robotics extras at module load."""
 
@@ -235,7 +251,7 @@ class RoboCasaBackend:
             raise RuntimeError("cannot execute an action after the RoboCasa episode is terminal")
         values = self._action_values(action)
         assert self._environment is not None
-        result = self._environment.step(values)
+        result = self._environment.step(_action_array(values))
         if not isinstance(result, Sequence) or isinstance(result, (str, bytes)) or len(result) != 4:
             raise ValueError("RoboCasa env.step must return (observation, reward, done, info)")
         raw_observation, reward, done, raw_info = result
