@@ -1,9 +1,9 @@
 """Launch the Apollo-Bio Workbench against a runs directory.
 
-    python scripts/run_bio_ui.py --runs runs/bio
+    python examples/bio/run_ui.py --runs runs/bio
 
 It shows the runs already on disk; it does not start one. Point it at whatever
-directory ``run_bio_gene_demo.py --out`` wrote to, including a scratch tree of
+directory ``run_gene_discovery.py --out`` wrote to, including a scratch tree of
 several runs -- every ``demo_run.json`` underneath is found.
 """
 
@@ -13,7 +13,7 @@ import argparse
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from alphaapollo.workflows.bio.ui.app import serve  # noqa: E402
 

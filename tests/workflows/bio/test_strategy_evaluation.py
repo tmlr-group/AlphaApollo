@@ -8,9 +8,9 @@ import pytest
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.workflows.bio.evolve import RankingStrategy, StateEvolutionRunner
-from alphaapollo.workflows.bio.scientific_tools import BioScientificToolExecutor
-from alphaapollo.workflows.bio.state_evolve_client import (
+from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
+from alphaapollo.workflows.bio.evolution import RankingStrategy, StateEvolutionRunner
+from alphaapollo.workflows.bio.strategy_evaluation import (
     ScientificToolExecutionError,
     StateScientificToolClient,
 )

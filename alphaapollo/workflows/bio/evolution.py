@@ -1,4 +1,4 @@
-"""Gold-free, STATE-backed strategy evolution.
+"""Gold-free, STATE-backed ranking evolution.
 
 The proposer never receives candidate labels.  A separately injected scientific
 tool client evaluates complete rankings in a sandbox and returns aggregates plus

@@ -20,15 +20,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.environment.bio import build_bio_tool_bridge
 from alphaapollo.common.execution import ExecutionContext
-
-from .scientific_tools import (
+from alphaapollo.common.execution.tools.bio import (
     BIO_TOOL_IDS,
     BioScientificToolExecutor,
-    build_bio_tool_bridge,
 )
 
-BIO_BRIDGE_MODULE = "alphaapollo.workflows.bio.external_bridge"
+BIO_BRIDGE_MODULE = "alphaapollo.workflows.bio.tool_bridge"
 BIO_BRIDGE_SERVER_NAME = "apollo_bio"
 
 

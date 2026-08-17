@@ -6,6 +6,10 @@ The preprocessing package follows a flat, v2-style layout:
 - `prepare_custom_data.py` maps user-selected columns from local or Hub data.
 - `core.py` owns stable identity, validation, public/private separation, and builds.
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
+- `bio/task_package.py` owns the frozen public discovery index and STATE
+  compatibility report.
+- `bio/prepare_gene_discovery.py` owns real Replogle/PerturbHD preparation for
+  the Apollo-Bio demo; it does not run the Agent workflow or render results.
 
 ## Prepare AIME
 

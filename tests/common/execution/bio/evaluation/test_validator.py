@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from alphaapollo.workflows.bio.evaluation import (
+from alphaapollo.common.execution.bio.evaluation import (
     EvaluationKey,
     PodmanEvaluationSandbox,
     PodmanRankingValidator,

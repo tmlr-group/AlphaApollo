@@ -1,4 +1,4 @@
-"""Adapter from frozen ranking strategies to the Apollo-Bio scientific tools."""
+"""Evaluate frozen ranking strategies through Apollo-Bio scientific tools."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from typing import Any
 
 from alphaapollo.common.artifacts.schemas import ProvenanceRef
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
-from alphaapollo.workflows.bio.evolve import RankingStrategy, RevisionEvaluation
-from alphaapollo.workflows.bio.scientific_tools import BioScientificToolExecutor
+from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
+from alphaapollo.workflows.bio.evolution import RankingStrategy, RevisionEvaluation
 
 _RANKING_TYPE = "application/vnd.alphaapollo.bio+json"
 _REQUIRED_TOOLS = frozenset({"state_predict", "response_analyze", "benchmark_validate"})

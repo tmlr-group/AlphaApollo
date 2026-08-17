@@ -3,13 +3,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from alphaapollo.common.environment.bio import build_bio_tool_bridge
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
-from alphaapollo.workflows.bio.scientific_tools import (
+from alphaapollo.common.execution.tools.bio import (
     BIO_TOOL_IDS,
     BIO_TOOL_SPECS,
     BioScientificToolExecutor,
     bio_tool_catalog,
-    build_bio_tool_bridge,
 )
 
 

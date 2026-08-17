@@ -8,24 +8,24 @@ import anyio
 import pytest
 
 from alphaapollo.common.execution import ArtifactStore
+from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
 from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
-from alphaapollo.workflows.bio import agent_runtime
-from alphaapollo.workflows.bio.agent_runtime import (
+from alphaapollo.workflows.bio import agent as agent_runtime
+from alphaapollo.workflows.bio.agent import (
     ExternalAgentRankingProposer,
     build_bio_external_agent_runtime,
 )
-from alphaapollo.workflows.bio.evolve import (
+from alphaapollo.workflows.bio.evolution import (
     AggregateObservation,
     ProposalContext,
     RankingStrategy,
 )
-from alphaapollo.workflows.bio.external_bridge import (
+from alphaapollo.workflows.bio.tool_bridge import (
     BIO_BRIDGE_MODULE,
     bio_external_bridge,
     build_bio_mcp_server,
 )
-from alphaapollo.workflows.bio.scientific_tools import BioScientificToolExecutor
 
 
 def _executor(tmp_path: Path) -> tuple[BioScientificToolExecutor, str]:

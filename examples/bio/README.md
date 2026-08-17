@@ -10,14 +10,15 @@ The demo requires a real Replogle STATE checkpoint, compatible basal-control
 cells, and the prepared PerturbHD-derived task inputs described by the CLI:
 
 ```bash
-python scripts/run_bio_gene_demo.py --help
+python examples/bio/run_gene_discovery.py --help
 ```
 
 Run at least five evolution rounds and write a `demo_run.json` manifest:
 
 ```bash
-python scripts/run_bio_gene_demo.py \
+python examples/bio/run_gene_discovery.py \
   --state-model-dir /path/to/state-checkpoint \
+  --perturbhd-parquet /path/to/perturbhd.parquet \
   --out runs/bio/gene-demo \
   --rounds 5
 ```
@@ -25,7 +26,7 @@ python scripts/run_bio_gene_demo.py \
 Then inspect the evidence trail in the read-only UI:
 
 ```bash
-python scripts/run_bio_ui.py --runs runs/bio
+python examples/bio/run_ui.py --runs runs/bio
 ```
 
 The Agent is granted only `state_predict` in the minimum demo. It must analyze

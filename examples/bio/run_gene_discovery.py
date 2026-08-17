@@ -7,9 +7,10 @@ import argparse
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from alphaapollo.workflows.bio.gene_demo import GeneDemoPaths, run_gene_demo
+from alphaapollo.data_preprocess.bio import GeneDiscoveryInputs
+from alphaapollo.workflows.bio.gene_discovery import run_gene_discovery
 
 
 def main() -> None:
@@ -22,8 +23,8 @@ def main() -> None:
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--model", default="gpt-5.4")
     args = parser.parse_args()
-    result = run_gene_demo(
-        GeneDemoPaths(
+    result = run_gene_discovery(
+        GeneDiscoveryInputs(
             state_model_dir=args.state_model_dir,
             perturbhd_parquet=args.perturbhd_parquet,
             run_dir=args.out,

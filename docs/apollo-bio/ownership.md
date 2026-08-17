@@ -66,10 +66,14 @@ explicitly a PerturbHD-derived validation slice and is not formal benchmark perf
 
 | Gap | Why it matters | PR | Due | Completion signal |
 | --- | --- | --- | --- | --- |
-| Freeze shared schemas and fixtures | Prevent four branches from interpreting TaskPackage, trajectory, and evidence differently | `BIO-PR-00` | 08-18 | schema version, three shared fixtures, producers/consumers, and failure behavior are explicit |
+| Freeze foundational schemas and fixtures | Prevent downstream branches from interpreting TaskPackage, trajectory, and STATE response handoffs differently | `BIO-PR-00` | 08-18 | schema version, three shared fixtures, producers/consumers, and failure behavior are explicit |
 | Reproducible minimum five-round demo | Convert a historical run into a clean one-command demo | `BIO-PR-01` | **DDL-1 · 08-19** | one command in a clean output directory runs real STATE, five rounds, Podman validation, and produces the UI manifest |
 | Public D1 task contract | No reproduced external drug-ranking benchmark exists yet | `BIO-PR-10` | 08-21 | query, gallery, hidden positives, prediction row, metric, and reproducible official baseline |
+| Sandboxed Bio tool foundation | Agent-callable Bio tools do not yet share an isolated matrix-reading execution contract | `BIO-PR-11` | 08-20 | a real model calls `response_matrix_inspect`; rootless Podman reads a captured VC response matrix and returns only verified dimensions plus a typed receipt |
 | Evolution UI detail | Current UI does not clearly explain how evidence changes proposals | `BIO-PR-20` | 08-21 | five rounds distinguish evidence, ranking diff, cost, accepted, rejected, and failed states |
+| Bio analysis tools | Current response summary does not provide sandboxed QC, DE, or pathway rows | `BIO-PR-21` | 08-22 | `anndata_qc`, `differential_expression`, and `pathway_enrich` pass contracts, MCP tests, and `BIO-PR-11` sandbox-receipt checks |
+| Public Bio retrieval | The Agent cannot inspect cited literature/gene/drug/pathway evidence | `BIO-PR-22` | 08-24 | `bio_retrieve` returns cited, bounded, replayable public evidence and distinguishes no-match from backend failure |
+| Specialist model evidence | No task-declared sequence/chemistry model can contribute typed candidate evidence | `BIO-PR-23` | 08-25 | `specialist_model_run` resolves one concrete grant before execution and records complete model/mapping lineage |
 | Tahoe compound-dose adapter | D1 must use a perturbation supported by a public STATE model | `BIO-PR-30` | 08-24 | canonical IDs resolve; real or replay evidence records checkpoint/config/map digests |
 | First frozen G1 task unit | Compatibility slice cannot represent the formal task | post-demo backlog | after demo | one complete upstream task unit with ordered index, public/protected boundary, and provenance |
 | D1 + Tahoe composition | Benchmark and model adapter must use the shared Agent/evolution pipeline | `BIO-PR-50` | **DDL-2 · 08-26** | consumes accepted `BIO-PR-10/30` contracts without changing the task or shared tool contract |
@@ -108,7 +112,7 @@ produces evidence; it does not determine hits. The UI only renders captured stat
 | Gate | Scope | Failure policy |
 | --- | --- | --- |
 | **DDL-1 · 2026-08-19** | real five-round loop on the existing G1 slice; contributor extensions are not dependencies | if it cannot rerun, stop and report the concrete failure; do not substitute an old run |
-| **DDL-2 · 2026-08-26** | independently accepted D1 contract, Tahoe adapter, Evolution UI, and D1 composition form the candidate | if any required PR fails, mark DDL-2 failed; do not rewrite missing work in the integration PR |
+| **DDL-2 · 2026-08-26** | independently accepted D1 contract, Bio tool sandbox, Tahoe adapter, Evolution UI, Bio analysis/retrieval/specialist tools, and D1 composition form the candidate | if any required PR fails, mark DDL-2 failed; do not rewrite missing work in the integration PR |
 | **Final · 2026-08-28** | cross-module regression, docs, launch command, revisions, and package freeze | no new features after DDL-2; release a clearly partial demo if the gate is not restored |
 
 ### 4.3 Correct behavior in every evolution round
@@ -151,21 +155,33 @@ from the latest `origin/apollo-bio`, and every sprint PR targets `apollo-bio`, n
 | `BIO-PR-00` | Xuan | 08-18 | `xuan/bio-demo-contracts` | `apollo-bio` | freeze demo schemas and three shared fixtures | runtime and new UI features | none | pending |
 | `BIO-PR-01` | Xuan | **08-19** | `xuan/bio-min-demo` | `apollo-bio` | reproducible five-round STATE gene demo | formal benchmark, new models, extra UI | `BIO-PR-00` | pending |
 | `BIO-PR-10` | Ruiqiu | ~08-21 | `ruiqiu/bio-d1-benchmark` | `apollo-bio` | D1 benchmark, baseline, evaluator fixture, and public TaskPackage | STATE adapter, UI, protected evaluator | `BIO-PR-01` | pending |
+| `BIO-PR-11` | Ruiqiu | 08-20 | `ruiqiu/bio-tool-sandbox` | `apollo-bio` | isolated Bio tool sandbox, shared request/receipt/evidence schemas, and `response_matrix_inspect` | protected evaluator, biological analysis, retrieval, specialist models, arbitrary code execution | `BIO-PR-01` | pending |
 | `BIO-PR-20` | Yiming | ~08-21 | `yiming/bio-evolution-ui` | `apollo-bio` | evidence/revision/cost UI on the minimum demo | trajectory writer, STATE, metric | `BIO-PR-01` | pending |
+| `BIO-PR-21` | Yiming | 08-22 | `yiming/bio-analysis-tools` | `apollo-bio` | sandboxed AnnData QC, DE, and pathway-enrichment tools | sandbox launcher/policy, retrieval, specialist models, UI, ranking policy | `BIO-PR-11` | pending |
+| `BIO-PR-22` | Yiming | 08-24 | `yiming/bio-retrieval-tool` | `apollo-bio` | cited public literature/gene/drug/pathway retrieval with captured replay | analysis algorithms, specialist models, evaluator, ranking policy | `BIO-PR-21` | pending |
+| `BIO-PR-23` | Yiming | 08-25 | `yiming/bio-specialist-tool` | `apollo-bio` | task-granted specialist-model interface plus one concrete adapter and replay/live evidence | model training, arbitrary models/prompts, benchmark or candidate changes | `BIO-PR-21` | pending |
 | `BIO-PR-30` | Xieyi | ~08-24 | `xieyi/bio-tahoe-adapter` | `apollo-bio` | Tahoe compound-dose adapter on the shared tool contract | benchmark selection, full D1, UI, runtime refactor | `BIO-PR-01` | pending |
 | `BIO-PR-50` | Ruiqiu | **08-26** | `ruiqiu/bio-d1-compose` | `apollo-bio` | compose accepted D1 TaskPackage and Tahoe evidence into the minimum pipeline | rewriting Agent/evolution or filling in adapter/UI work | `BIO-PR-10`, `BIO-PR-30` | pending |
-| `BIO-PR-60` | Xuan | **08-28** | `xuan/bio-demo-release` | `apollo-bio` | integration acceptance and two-week demo freeze | implementing contributor-side features | `BIO-PR-20`, `BIO-PR-50` | pending |
+| `BIO-PR-60` | Xuan | **08-28** | `xuan/bio-demo-release` | `apollo-bio` | integration acceptance and two-week demo freeze | implementing contributor-side features | `BIO-PR-11`, `BIO-PR-20/21/22/23`, `BIO-PR-50` | pending |
 
 Canonical new-file paths are frozen in the
 [`design.md` package tree](design.md#41-target-package-tree-and-code-ownership):
 
 - `BIO-PR-10`: `drug_task.py`, `benchmarks/d1.md`, `test_drug_task.py`;
+- `BIO-PR-11`: `tools/bio/sandbox.py`, `tools/bio/evidence.py`,
+  `tools/bio/response_matrix.py`, `test_sandbox.py`, `test_response_matrix.py`;
 - `BIO-PR-20`: `ui/evolution_view.py`, `test_evolution_view.py`;
+- `BIO-PR-21`: `tools/bio/analysis.py`, `test_analysis.py`;
+- `BIO-PR-22`: `tools/bio/retrieval.py`, `test_retrieval.py`;
+- `BIO-PR-23`: `tools/bio/specialist.py`, `test_specialist.py`;
 - `BIO-PR-30`: `tahoe.py`, `test_tahoe.py`;
 - `BIO-PR-50`: `drug_demo.py`, `run_bio_drug_demo.py`, `test_drug_demo.py` only.
 
 Ruiqiu's task is equivalent to CV retrieval: score every gallery item for a query and evaluate against
-official hidden positives with an early-retrieval metric. Yiming consumes only captured trajectory.
+official hidden positives with an early-retrieval metric. Separately, Ruiqiu owns the no-network Bio
+tool sandbox and its minimum matrix-inspection reference tool; this sandbox never owns evaluator
+labels. Yiming owns read-only UI projection and the label-free analysis/retrieval/specialist evidence
+tools built on Ruiqiu's accepted sandbox contract, but not ranking acceptance or evaluator code.
 Xieyi extends only the STATE adapter.
 
 ### 6.1 Branch and PR rules
@@ -195,7 +211,11 @@ flowchart TD
   C["BIO-PR-00 · Xuan<br/>contracts + fixtures<br/>08-18"]
   D["BIO-PR-01 · Xuan<br/>minimum five-round demo<br/>DDL-1 · 08-19"]
   R["BIO-PR-10 · Ruiqiu<br/>D1 benchmark + TaskPackage<br/>~08-21"]
+  B["BIO-PR-11 · Ruiqiu<br/>Bio tool sandbox + matrix inspect<br/>08-20"]
   U["BIO-PR-20 · Yiming<br/>Evolution UI<br/>~08-21"]
+  A["BIO-PR-21 · Yiming<br/>analysis + evidence schemas<br/>08-22"]
+  R2["BIO-PR-22 · Yiming<br/>Bio retrieval<br/>08-24"]
+  M["BIO-PR-23 · Yiming<br/>specialist model<br/>08-25"]
   S["BIO-PR-30 · Xieyi<br/>Tahoe adapter<br/>~08-24"]
   I["BIO-PR-50 · Ruiqiu<br/>D1 + Tahoe composition<br/>08-26"]
   K["DDL-2 gate<br/>integration candidate<br/>08-26"]
@@ -204,32 +224,44 @@ flowchart TD
   C --> D
   D --> R --> I
   D --> U --> K
+  D --> B --> A --> R2 --> K
+  A --> M --> K
   D --> S --> I --> K
   K --> F
 
   classDef xuan fill:#162033,stroke:#62d9ff,color:#f4fbff,stroke-width:2px;
   classDef student fill:#241a35,stroke:#bd8cff,color:#fff7ff,stroke-width:2px;
   class C,D,K,F xuan;
-  class R,U,S,I student;
+  class R,B,U,A,R2,M,S,I student;
 ```
 
-`BIO-PR-01` is the shared runnable baseline. `BIO-PR-10/20/30` begin only after it merges. DDL-2
-requires independent acceptance of `BIO-PR-10/20/30/50`; Xuan does not copy or take over delayed
-extensions to manufacture apparent completion.
+`BIO-PR-01` is the shared runnable baseline. `BIO-PR-10/11/20/30` begin only after it merges.
+`BIO-PR-21` consumes the sandbox request/receipt and evidence envelope frozen by `BIO-PR-11`;
+`BIO-PR-22/23` then consume the accepted analysis/evidence contract. DDL-2 requires independent
+acceptance of `BIO-PR-10/11/20/21/22/23/30/50`; Xuan does not copy or take over delayed extensions
+to manufacture apparent completion.
 
 ### 6.3 Handoff contracts and code ownership
 
 | Producer → Consumer | Required output | Fail closed when | Canonical owner |
 | --- | --- | --- | --- |
 | Xuan → Yiming | versioned manifest, ordered events, artifact refs, captured/constructed flag | event/ref is missing; UI must show unavailable | Xuan: `ui/run_view.py`; Yiming: new `ui/evolution_view.py` |
+| Xuan → Ruiqiu sandbox | frozen candidate index; public query/basal artifacts; STATE response manifest with ordered candidates, predicted-cell artifact, context/gene-space and checkpoint/config/map digests; tool grants; artifact store; bridge budget | unknown grant/artifact/candidate, hidden field, missing manifest field, or incompatible schema | Xuan: shared catalog/bridge and task grants; Ruiqiu: sandbox staging and matrix tool |
+| Ruiqiu sandbox → Yiming tools | versioned sandbox request/receipt and evidence schemas; fixed no-network Podman policy; `response_matrix_inspect`; captured VC fixture; MCP/model trace | alternate launcher/policy, unverified artifact, missing receipt, matrix value/path leakage, evaluator mount, or sandbox smoke failure | Ruiqiu: `sandbox.py`, `evidence.py`, `response_matrix.py`; Yiming: domain adapters only |
+| Yiming analysis → Agent | QC/DE/pathway artifacts with complete dispositions, method revisions, digests, cost, captured flag, and Ruiqiu sandbox receipt | duplicate/non-finite row, missing disposition/receipt, incompatible gene space/context, ungranted profile, or in-process execution | Yiming: `analysis.py`; Xuan: Agent/evolution composition |
+| Yiming retrieval → Agent | bounded cited evidence plus candidate/kind match status, snapshot/query digests, and Ruiqiu sandbox receipt | missing/corrupt index is reported as no-match, citation/receipt is missing, or content exposes labels/private paths | Yiming: `retrieval.py`; Xuan: Agent/evolution composition |
+| Yiming specialist → Agent | one disposition per requested candidate, model/checkpoint/mapping lineage, and Ruiqiu sandbox receipt | unresolved grant, arbitrary model/prompt/path, incomplete coverage, missing receipt, alternate launcher, or gateway has no concrete adapter | Yiming: `specialist.py`; Xuan: Agent/evolution composition |
 | Ruiqiu → D1 composition | public TaskPackage, ordered index, metric config, baseline; labels separately sealed | missing/extra/duplicate/NaN/index drift | Ruiqiu: `drug_task.py`; composition: `drug_demo.py` |
-| Xieyi → Ruiqiu | canonical compound-dose mapping, checkpoint/config/map digests, coverage, evidence artifact | unknown/ambiguous ID, incompatible context, nonzero exit | Xieyi: `tahoe.py`; Xuan: shared `scientific_tools.py` contract |
+| Xieyi → Ruiqiu | canonical compound-dose mapping, checkpoint/config/map digests, coverage, evidence artifact | unknown/ambiguous ID, incompatible context, nonzero exit | Xieyi: `common/execution/tools/bio/tahoe.py`; Xuan: shared `tools/bio/scientific.py` contract |
 | Xuan → Agent | typed evidence, coverage, cost, provenance; no hidden responses/labels | host path, ungranted tool, unreadable artifact, missing lineage | Xuan: Agent/evolution/composition |
 | Xuan → final demo | accepted PR digests, launch command, limitations, regression record | unaccepted PR or undocumented manual dependency | Xuan: release manifest |
 
-`BIO-PR-00` freezes after merge. A shared-contract change requires a separate Xuan-reviewed contract
-PR naming producers, consumers, defaults, and failure behavior. Do not copy resolvers, metrics, accept
-comparators, or UI projections into composition modules.
+`BIO-PR-00` freezes after merge. `BIO-PR-11` is the named additive sandbox/evidence-contract PR and
+must not rewrite the foundational TaskPackage, trajectory, or STATE response handoff. Yiming's PRs
+consume that contract without adding another launcher, receipt, or policy. Any other shared-contract
+change requires a separate Xuan-reviewed contract PR naming producers, consumers, defaults, and
+failure behavior. Do not copy resolvers, metrics, accept comparators, or UI projections into
+composition modules.
 
 The current discovery UI contract is produced by `ui/discovery_view.py` and discovered by
 `ui/run_view.py`. New task, adapter, evolution, and UI work must extend this contract rather than

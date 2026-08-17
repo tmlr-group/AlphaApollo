@@ -1,4 +1,4 @@
-"""Constrained scientific tools for the Apollo-Bio evolution loop.
+"""Constrained scientific tools for Apollo-Bio evolution.
 
 This module deliberately contains composition and policy, not a benchmark
 implementation.  STATE and validation are injected capabilities; in particular
@@ -16,7 +16,6 @@ from typing import Any, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef, require_json_value
-from alphaapollo.common.environment import DefaultEnvironment, ExecutorToolBridge
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
 
@@ -470,40 +469,6 @@ class BioScientificToolExecutor:
         )
 
 
-def build_bio_tool_bridge(
-    executor: BioScientificToolExecutor,
-    *,
-    max_tool_calls: int = 12,
-    allowed_tool_ids: Iterable[str] | None = None,
-) -> ExecutorToolBridge:
-    """Compose the executor with the same allowlist enforced by the bridge."""
-
-    allowed = executor.allowed_tool_ids if allowed_tool_ids is None else frozenset(allowed_tool_ids)
-    if not allowed.issubset(executor.allowed_tool_ids):
-        raise ValueError("bridge tools must be granted by the Bio executor")
-    return ExecutorToolBridge(
-        executor,
-        max_tool_calls=max_tool_calls,
-        allowed_tool_ids=allowed,
-    )
-
-
-def build_bio_environment(
-    executor: BioScientificToolExecutor,
-    *,
-    max_tool_calls: int = 12,
-    max_steps: int | None = None,
-    tool_timeout_s: float | None = None,
-) -> DefaultEnvironment:
-    """Minimal DefaultEnvironment composition for a STATE-based evolve turn."""
-
-    return DefaultEnvironment(
-        tool_bridge=build_bio_tool_bridge(executor, max_tool_calls=max_tool_calls),
-        max_steps=max_steps,
-        tool_timeout_s=tool_timeout_s,
-    )
-
-
 __all__ = [
     "BIO_TOOL_IDS",
     "BIO_TOOL_SOURCE",
@@ -517,6 +482,4 @@ __all__ = [
     "StatePredictInput",
     "StatePredictor",
     "bio_tool_catalog",
-    "build_bio_environment",
-    "build_bio_tool_bridge",
 ]

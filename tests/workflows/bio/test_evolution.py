@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.workflows.bio.evolve import (
+from alphaapollo.workflows.bio.evolution import (
     RankingStrategy,
     RevisionEvaluation,
     StateEvolutionRunner,

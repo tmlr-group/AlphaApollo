@@ -10,10 +10,12 @@ from pathlib import Path
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
 _COMMON_ROOT = _PACKAGE_ROOT / "common"
+_DATA_PREPROCESS_ROOT = _PACKAGE_ROOT / "data_preprocess"
 _REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
 _WORKFLOWS_ROOT = _PACKAGE_ROOT / "workflows"
 _PRODUCTS = ("reasoning", "learning", "evolving")
 _PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
+_COMMON_FORBIDDEN = _PRODUCT_PREFIXES | {"alphaapollo.workflows"}
 # The #186 layout contract, minus the four `environment/<task>/prompts.py`
 # modules. Prompt centralization (b53dee3c) moved every environment prompt into
 # `common/prompts/resources/environments/*.yaml`, reached through
@@ -172,7 +174,13 @@ def test_task_environment_provenance_is_retained() -> None:
 
 
 def test_common_has_no_product_line_imports() -> None:
-    assert _find_violations(_COMMON_ROOT, _PRODUCT_PREFIXES) == []
+    assert _find_violations(_COMMON_ROOT, _COMMON_FORBIDDEN) == []
+
+
+def test_data_preparation_has_no_runtime_or_workflow_imports() -> None:
+    forbidden = {"alphaapollo.reasoning", "alphaapollo.workflows"}
+
+    assert _find_violations(_DATA_PREPROCESS_ROOT, forbidden) == []
 
 
 def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Path) -> None:

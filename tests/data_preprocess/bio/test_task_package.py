@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from alphaapollo.workflows.bio.task_package import (
+from alphaapollo.data_preprocess.bio import (
     CandidateKey,
     TaskPackage,
     check_state_compatibility,

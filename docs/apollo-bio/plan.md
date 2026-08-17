@@ -72,15 +72,17 @@ evaluation index and has not completed checkpoint-leakage auditing. It proves ex
 not benchmark performance.
 
 The remote package now has one current discovery path and one run manifest, `demo_run.json`.
-Superseded task, predictor, scoring, loop, scripts, tests, and UI projection have been removed. This
-closes the file-ownership ambiguity; migration to generic WorkflowExecutor and generic
-TrajectoryStore remains a separately scoped architecture step.
+Ownership follows the repository's domain pattern: preparation is under `data_preprocess/bio`, Bio
+execution and tools are under `common`, reusable Agent/evolution composition is under
+`workflows/bio`, and runnable commands are under `examples/bio`. Superseded task, predictor, scoring,
+loop, scripts, tests, and UI projection have been removed. Migration to generic WorkflowExecutor and
+generic TrajectoryStore remains a separately scoped architecture step.
 
 | Capability | Current implementation | Verified | Remaining boundary |
 | --- | --- | --- | --- |
 | Frozen task | `TaskPackage` freezes `(pert, pheno)` index, manifest digest, compatibility report | missing/extra/duplicate candidates fail closed | materialize 12 formal units, splits, and hashes |
 | External Agent | `ExternalAgentRuntime` + `ExternalAgentRankingProposer`; isolated session/workspace per revision | real five-round `codex-via-pi / gpt-5.4`; strict schema and candidate coverage | observation-driven multi-tool teaching trace; native `codex exec` MCP remains disallowed because built-ins cannot be disabled |
-| Scientific tools | `state_predict`, `response_analyze`, `effect_to_hit_rank`, `artifact_get`, `benchmark_validate` | schema, grant, budget, MCP round trip, artifact lineage, real Replogle GPU inference | formal factory, leakage audit, retrieval/specialist tools |
+| Scientific tools | `state_predict`, `response_analyze`, `effect_to_hit_rank`, `artifact_get`, `benchmark_validate` | schema, grant, budget, MCP round trip, artifact lineage, real Replogle GPU inference | Ruiqiu's sandboxed `response_matrix_inspect`, formal factory, leakage audit, and Yiming's analysis/retrieval/specialist tools |
 | Evolution | immutable parent/head, aggregate comparator, rollback, resume/replay/lock | real seed + five rounds, one acceptance, four tie rollbacks | locked initial/final strategy bundle; stronger per-round optimization signal |
 | Validation | exact-index preflight and PerturbHD tie semantics | metric golden tests and synthetic Podman smoke | differential reproduction against pinned upstream evaluator/data |
 | Test isolation | digest-pinned Podman, validation budget, test-once ledger, atomic bundle | timeout, redaction, concurrency, crash, bundle tests | production image, ACL, leakage audit, label canary |
@@ -90,7 +92,8 @@ TrajectoryStore remains a separately scoped architecture step.
 
 - **DDL-1 — 2026-08-19:** Xuan closes the reproducible minimum loop. Contributor features are not
   prerequisites.
-- **DDL-2 — 2026-08-26:** only independently accepted task, UI, and model extensions are composed.
+- **DDL-2 — 2026-08-26:** only independently accepted task, Bio tool sandbox, UI, Bio
+  evidence-tool, and model extensions are composed.
 - **Final — 2026-08-28:** regression and release freeze; no new functionality.
 
 After `BIO-PR-01` merges, other contributors extend the runnable baseline in parallel using independent
@@ -121,7 +124,7 @@ generic blockers.
 | M0 Freeze G1 | partial | immutable label-free PerturbHD task package | pinned code/data/splits; 12 units; ordered index; public/protected manifests; compatibility/leakage report | revisions and hashes are auditable; no validation/test labels in Agent input; index is not reduced by method intersection |
 | M1 Reproduce PerturbHD | partial | prove local evaluator is the same task as upstream | hit construction; Recall@Budget/FDR differential tests; Mean and runnable baselines; four-dataset × three-seed aggregation | pinned-upstream agreement; audited deviations; no invented overall score |
 | M2 Trusted STATE | partial | auditable G1 evidence without test leakage | checkpoint/config/map hashes; public basal artifacts; batch inference; Hallmark effects; coverage report | checkpoint did not see target responses/labels; full mapping; nonzero exit/missing row/context mismatch fail closed |
-| M3 External Agent + tools | partial | observation-driven hypotheses and full-ranking changes | MCP composition; live session; parser; STATE/analysis/retrieval artifacts; teaching trace; grants/costs | trajectory shows non-fixed tool use and observation-dependent choices; no shell/hidden test; every revision covers all candidates |
+| M3 External Agent + tools | partial | observation-driven hypotheses and full-ranking changes | MCP composition; Ruiqiu's isolated Bio tool sandbox and `response_matrix_inspect`; STATE plus `anndata_qc`/DE/pathway/retrieval/specialist artifacts; teaching trace; grants/costs | all tool contracts in design §4.6 pass; every Yiming tool carries the shared sandbox receipt; trajectory shows non-fixed tool use and observation-dependent choices; no shell/hidden test; every revision covers all candidates |
 | M4 Isolated self-evolution | partial | autonomous validation evolution with rollback and no leakage | 3–5 rounds; accepted/rejected/failed revisions; label canary; protected image; replay; fixed budget | STATE lineage per scored revision; aggregate-only feedback; rejected head does not move; no test in Agent catalog/memory |
 | M5 Formal G1 | not started | one-shot initial/final/control evaluation and auditable report | locked bundle; test-once receipt; recall curves; 95% CI; baselines; ablations; runtime/cost; trajectory | one test claim; four datasets × three seeds; claims limited to benchmark evidence |
 | M6 Select D1 | partial | select a reproducible public drug hit-ranking task that can be audited for STATE | benchmark card; official baseline/evaluator reproduction; Gate A verdict; original IDs/context for Gate B | all Gate A items pass; metric matches official evaluator; rejected candidates have explicit reasons |
@@ -155,6 +158,15 @@ generic blockers.
   `codex exec` MCP while its built-ins cannot be disabled.
 - Connect `ExternalAgentRankingProposer` to `StateEvolutionRunner`; coordinator validates hypothesis,
   parent, ranking-policy diff, evidence refs, and full coverage.
+- Ruiqiu delivers `BIO-PR-11`: one reusable rootless-Podman scientific-tool sandbox plus
+  `response_matrix_inspect`. A real external model must call it; the sandbox reads the captured VC
+  response matrix and returns only independently verified dimension metadata. It is physically and
+  logically separate from the protected evaluator sandbox.
+- Yiming delivers `BIO-PR-21/22/23` on top of the accepted `BIO-PR-11` request/receipt and evidence
+  schemas: AnnData QC, differential expression, pathway enrichment, public Bio retrieval, and one
+  concrete task-declared specialist-model adapter. Exact requests, artifact rows, provenance,
+  coverage, and fail-closed behavior are frozen in design §4.6; no tool may use an in-process or
+  alternate launcher.
 - Add a two-round annotated trace with one rejection/rollback, one acceptance, and at least one
   observation-dependent additional tool call or strategy change.
 - Capture every call ID, arguments, artifact ref, revision, duration, failure, and cost.

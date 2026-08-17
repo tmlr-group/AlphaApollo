@@ -6,11 +6,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from alphaapollo.data_preprocess.bio import PHENOTYPE, PreparedGeneDiscovery
 from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
-from alphaapollo.workflows.bio.gene_demo import (
-    PHENOTYPE,
-    PreparedGeneDemo,
+from alphaapollo.workflows.bio.gene_discovery import (
     _pi_network_environment,
     _run_prepared_demo,
     create_state_only_executor,
@@ -31,10 +30,10 @@ class _HitFirstEvaluator:
         return {"schema_version": 1, "aggregates": aggregates}
 
 
-def _prepared(tmp_path: Path) -> PreparedGeneDemo:
+def _prepared(tmp_path: Path) -> PreparedGeneDiscovery:
     state_output = tmp_path / "state.h5ad"
     state_output.write_bytes(b"real-state-output-placeholder")
-    return PreparedGeneDemo(
+    return PreparedGeneDiscovery(
         candidates=("G1", "G2", "G3"),
         effects={"G1": 0.1, "G2": 0.9, "G3": -0.2},
         labels={"G1": False, "G2": True, "G3": False},
@@ -69,9 +68,9 @@ def test_state_factory_exposes_only_state_and_exact_frozen_candidates(tmp_path: 
     ).hexdigest()
 
 
-def test_gene_demo_cli_imports_the_current_worktree() -> None:
+def test_gene_discovery_cli_imports_the_current_worktree() -> None:
     completed = subprocess.run(
-        [sys.executable, "scripts/run_bio_gene_demo.py", "--help"],
+        [sys.executable, "examples/bio/run_gene_discovery.py", "--help"],
         cwd=REPO,
         capture_output=True,
         text=True,

@@ -4,13 +4,13 @@ import math
 
 import pytest
 
-from alphaapollo.workflows.bio.evaluation import (
+from alphaapollo.common.execution.bio import CandidateKey
+from alphaapollo.common.execution.bio.evaluation import (
     EvaluationKey,
     RankingSubmission,
     evaluate_perturb_hd,
     evaluate_perturb_hd_details,
 )
-from alphaapollo.workflows.bio.task_package import CandidateKey
 
 
 def test_evaluation_key_is_the_task_package_candidate_key() -> None:

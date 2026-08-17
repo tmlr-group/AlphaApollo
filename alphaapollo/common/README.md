@@ -57,6 +57,13 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/tools/builtins/files.py` is the stable workspace-tool facade.
   Worker source, command construction, and host-side adapters live separately
   under `execution/tools/builtins/_files/`.
+- `execution/bio/schemas.py` owns public Bio row identity, while
+  `execution/bio/evaluation/` owns exact-index submissions, PerturbHD metrics,
+  Podman isolation, budgets, and the test-once bundle. Protected labels do not
+  cross this evaluator boundary.
+- `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
+  executor. `environment/bio/environment.py` binds that executor to the shared
+  `DefaultEnvironment` grant and budget policy.
 - `trajectory/recorder.py` is the stable recording facade. Episode assembly,
   capture contracts, sinks, bounded sanitization, and typed replay live in
   focused `trajectory/_recorder/` modules.

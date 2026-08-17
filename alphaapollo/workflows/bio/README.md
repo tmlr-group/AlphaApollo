@@ -1,48 +1,92 @@
-# Apollo-Bio package
+# Apollo-Bio architecture
 
-Apollo-Bio owns task-specific composition for STATE-backed gene and drug hit
-discovery. Generic Agent sessions, tool contracts, environments, artifacts,
-sandboxes, and trajectory primitives remain in their existing AlphaApollo
-packages.
+Apollo-Bio follows the same ownership pattern as the Robotics workflows: data
+preparation, domain execution, tools, workflow composition, and runnable
+examples live in separate layers. `workflows/bio/` owns only the scientific
+Agent loop and its presentation.
 
 ## Module map
 
 ```text
-bio/
-├── task_package.py          # Frozen public candidate index and STATE compatibility.
-├── scientific_tools.py      # Bio ToolSpecs, typed artifacts, grants, and adapters.
-├── external_bridge.py       # Runtime-local Bio tools exposed over MCP stdio.
-├── agent_runtime.py         # External-Agent ranking-proposal composition.
-├── evolve.py                # Immutable ranking revisions and accepted-head decisions.
-├── state_evolve_client.py   # Strategy evaluation through the granted scientific tools.
-├── gene_demo.py             # Reproducible real-STATE gene-demo composition.
-├── evaluation/              # Protected exact-index metrics, sandbox, and test-once ledger.
-├── ui/
-│   ├── run_view.py          # Finds and projects current demo_run.json manifests.
-│   ├── discovery_view.py    # Current ranking-evolution manifest projection.
-│   ├── components.py        # Read-only HTML rendering.
-│   ├── app.py               # HTTP composition and lifecycle.
-│   └── state.py             # Run selection constrained to the configured root.
-└── __init__.py              # Package boundary only.
+alphaapollo/
+├── data_preprocess/
+│   └── bio/
+│       ├── __init__.py
+│       ├── task_package.py              # Frozen public index and STATE compatibility.
+│       └── prepare_gene_discovery.py     # Real Replogle/PerturbHD preparation.
+├── common/
+│   ├── environment/
+│   │   └── bio/
+│   │       ├── __init__.py
+│   │       └── environment.py            # Tool grants and DefaultEnvironment binding.
+│   └── execution/
+│       ├── bio/
+│       │   ├── __init__.py
+│       │   ├── schemas.py                # CandidateKey shared execution schema.
+│       │   └── evaluation/
+│       │       ├── __init__.py            # Supported evaluator import surface.
+│       │       ├── models.py             # Exact-index ranking submissions.
+│       │       ├── metrics.py            # PerturbHD aggregate metrics.
+│       │       ├── sandbox.py            # One-way Podman evaluator runner.
+│       │       ├── validator.py          # Proposal-to-ranking validation adapter.
+│       │       ├── ledger.py             # Validation budget and test-once claim.
+│       │       └── bundle.py             # Atomic initial/final/control evaluation.
+│       └── tools/
+│           └── bio/
+│               ├── __init__.py
+│               └── scientific.py         # STATE ToolSpecs and typed executor.
+├── reasoning/
+│   └── runtime/                           # Generic AgentRuntime implementations.
+└── workflows/
+    └── bio/
+        ├── __init__.py                    # Workflow package boundary.
+        ├── agent.py                       # External-Agent proposal composition.
+        ├── tool_bridge.py                 # Bio MCP stdio composition.
+        ├── evolution.py                   # Immutable revisions and accepted head.
+        ├── strategy_evaluation.py         # Strategy → scientific tool chain.
+        ├── gene_discovery.py              # Five-round task composition.
+        └── ui/
+            ├── __init__.py                # Lazy UI import surface.
+            ├── run_view.py                # demo_run.json → stable view model.
+            ├── discovery_view.py          # Evolution projection.
+            ├── components.py              # Read-only HTML components.
+            ├── app.py                     # HTTP server composition.
+            └── state.py                   # Root-constrained run selection.
+
+examples/bio/
+├── README.md
+├── run_gene_discovery.py                  # Real model/data demo entrypoint.
+└── run_ui.py                              # Evidence UI entrypoint.
 ```
 
-## Canonical dependency paths
-
-Current discovery:
+## Dependency direction
 
 ```text
-TaskPackage
-→ ExternalAgentRuntime + Bio MCP
-→ scientific tool artifacts
-→ complete RankingStrategy revision
-→ protected aggregate validation
-→ accepted-head update or rollback
-→ read-only discovery view
+data_preprocess/bio ───────────────┐
+                                  v
+common/execution/bio + tools/bio → workflows/bio → examples/bio
+              common/environment/bio ────────┘
+reasoning/runtime ────────────────────────────┘
 ```
 
-The discovery view reads only `demo_run.json`. New work must extend the typed
-task, tool, evolution, evaluation, and view contracts above rather than add a
-second loop or manifest format.
+- `common/` never imports `workflows/` or `reasoning/`.
+- Data preparation may depend on public execution schemas, but never on Agent or
+  UI code.
+- Protected labels belong only to trusted preparation and
+  `common/execution/bio/evaluation/`; they never enter tools, Agent prompts,
+  evolution state, artifacts granted to the Agent, or UI projections.
+- `workflows/bio/` composes existing contracts. It does not define a second
+  ToolSpec, evaluator, task package, or Agent runtime.
+- `examples/bio/` contains operator-facing entrypoints, not reusable logic.
 
-Protected labels belong only to `evaluation/`. Scientific tools, Agent prompts,
-evolution state, UI views, and artifacts must never import or receive them.
+The current execution path is:
+
+```text
+prepare frozen task
+→ start ExternalAgentRuntime with Bio MCP grant
+→ call STATE and store typed evidence
+→ emit a complete RankingStrategy
+→ validate in the protected evaluator
+→ accept or roll back the revision
+→ render demo_run.json
+```

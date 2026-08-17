@@ -1,4 +1,4 @@
-"""Frozen, label-free task contracts for Apollo-Bio discovery runs."""
+"""Prepare frozen, label-free task contracts for Apollo-Bio discovery runs."""
 
 from __future__ import annotations
 
@@ -8,22 +8,7 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-
-@dataclass(frozen=True, slots=True, order=True)
-class CandidateKey:
-    """One public row in the benchmark evaluation index."""
-
-    pert: str
-    pheno: str
-
-    def __post_init__(self) -> None:
-        for field_name in ("pert", "pheno"):
-            value = getattr(self, field_name)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{field_name} must be a non-empty string")
-
-    def to_dict(self) -> dict[str, str]:
-        return {"pert": self.pert, "pheno": self.pheno}
+from alphaapollo.common.execution.bio import CandidateKey
 
 
 @dataclass(frozen=True, slots=True)

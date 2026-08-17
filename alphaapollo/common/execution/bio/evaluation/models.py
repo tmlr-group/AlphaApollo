@@ -6,7 +6,7 @@ import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from ..task_package import CandidateKey
+from alphaapollo.common.execution.bio.schemas import CandidateKey
 
 # Keep the established evaluator import while making TaskPackage the only owner
 # of evaluation-row identity and validation.

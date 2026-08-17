@@ -102,8 +102,8 @@ prototype and its compatibility surfaces have been removed; the authoritative pa
 ## Two-week demo sprint
 
 - **2026-08-19:** Xuan delivers the reproducible five-round minimum demo.
-- **2026-08-26:** independently accepted benchmark, UI, and model extensions form the integration
-  candidate.
+- **2026-08-26:** independently accepted benchmark, Bio tool sandbox, UI, Bio
+  analysis/retrieval/specialist tools, and model extensions form the integration candidate.
 - **2026-08-28:** regression, documentation, and release freeze.
 
 All personal branches start from `origin/apollo-bio`; every sprint PR targets `apollo-bio`, not

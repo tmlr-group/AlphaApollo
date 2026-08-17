@@ -36,7 +36,7 @@ def _empty(runs_dir: Path) -> str:
         f"<h1>{TITLE}</h1>"
         f"<p class=sub>Nothing to show: no <code>demo_run.json</code> under "
         f"<code>{components.esc(runs_dir)}</code>.</p>"
-        "<p class=sub>Generate one with <code>scripts/run_bio_gene_demo.py --out</code>.</p>"
+        "<p class=sub>Generate one with <code>examples/bio/run_gene_discovery.py --out</code>.</p>"
     )
 
 

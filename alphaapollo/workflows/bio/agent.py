@@ -1,8 +1,8 @@
-"""External-agent composition for Apollo-Bio proposal evolution.
+"""External-agent composition for Apollo-Bio ranking evolution.
 
 The latest main runtime gives an external agent ownership of its multi-turn
 reasoning loop.  Scientific tools are supplied through the MCP declaration
-created by :mod:`alphaapollo.workflows.bio.external_bridge`; the final answer is
+created by :mod:`alphaapollo.workflows.bio.tool_bridge`; the final answer is
 parsed into a coordinator-owned immutable strategy revision.
 """
 
@@ -17,15 +17,15 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
+from alphaapollo.common.execution.tools.bio import BIO_TOOL_IDS
 from alphaapollo.reasoning.runtime import AgentTask
 from alphaapollo.reasoning.runtime.external import session_factory as registered_session_factory
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
 )
 
-from .evolve import ProposalContext, RankingStrategy
-from .external_bridge import BIO_BRIDGE_SERVER_NAME
-from .scientific_tools import BIO_TOOL_IDS
+from .evolution import ProposalContext, RankingStrategy
+from .tool_bridge import BIO_BRIDGE_SERVER_NAME
 
 _STRICT = ConfigDict(extra="forbid", frozen=True, strict=True)
 
