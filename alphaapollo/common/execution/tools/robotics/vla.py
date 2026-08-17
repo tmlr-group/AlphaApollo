@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from alphaapollo.common.artifacts.schemas import require_json_value
 from alphaapollo.common.execution.robotics import (
     RobotAction,
     RobotBackend,
@@ -26,40 +26,20 @@ from alphaapollo.common.execution.tools.base import (
     ToolResponse,
     ToolSpec,
 )
+from alphaapollo.common.execution.tools.robotics._shared import (
+    json_mapping,
+    object_schema,
+    runtime_failure,
+)
 
 VLA_TOOL_SOURCE = "AlphaApollo robotics semantic VLA tool"
 
+# Hard cap on the per-call action budget: the loop pays one provider inference
+# round trip per re-prediction, so the budget bounds provider cost as well as
+# episode consumption. Matches the largest primitive max_steps cap.
+MAX_ACTIONS_LIMIT = 200
 
-def _runtime_failure(request: ToolRequest, exc: Exception) -> ToolResponse:
-    """Convert a provider or backend fault into a failed, recoverable tool result.
-
-    A flaky VLA service or a refused robot action is episode data the planner
-    must see and react to within the same episode (#252 demonstration point 4),
-    not an environment-internal error that kills the episode.
-    """
-
-    return ToolResponse(
-        call_id=request.call_id,
-        tool_id=request.tool_id,
-        stdout="",
-        stderr=f"{type(exc).__name__}: {exc}",
-        exit_code=1,
-    )
-
-
-def _object_schema(
-    properties: dict[str, dict[str, Any]],
-    *,
-    required: tuple[str, ...] = (),
-) -> dict[str, Any]:
-    schema: dict[str, Any] = {
-        "type": "object",
-        "properties": properties,
-        "additionalProperties": False,
-    }
-    if required:
-        schema["required"] = list(required)
-    return schema
+_monotonic = time.monotonic
 
 
 VLA_ACT_SPEC = ToolSpec(
@@ -73,7 +53,7 @@ VLA_ACT_SPEC = ToolSpec(
         "the immediate objective in plain visual language. Prefer repeated "
         "small calls over one long run so you can react between chunks."
     ),
-    parameters=_object_schema(
+    parameters=object_schema(
         {
             "instruction": {
                 "type": "string",
@@ -82,11 +62,15 @@ VLA_ACT_SPEC = ToolSpec(
             "max_actions": {
                 "type": "integer",
                 "minimum": 1,
+                "maximum": MAX_ACTIONS_LIMIT,
                 "description": (
-                    "Simulator-step budget for this call (default 25). The tool "
-                    "re-predicts between chunks until the budget is spent or the "
-                    "episode ends, so one call completes a whole skill segment; "
-                    "prefer the default over small values."
+                    "Upper bound on VLA actions executed in this call "
+                    "(default 25, maximum 200). The tool re-predicts between "
+                    "chunks until the budget is spent or the episode ends, so "
+                    "one call completes a whole skill segment; prefer the "
+                    "default over small values. Simulator steps may exceed this "
+                    "count when the backend expands one action into several "
+                    "steps; the response reports both."
                 ),
             },
         },
@@ -94,14 +78,6 @@ VLA_ACT_SPEC = ToolSpec(
     ),
     source=VLA_TOOL_SOURCE,
 )
-
-
-def _json_mapping(value: Mapping[str, Any], *, path: str) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        raise TypeError(f"{path} must be a mapping")
-    copied = deepcopy(dict(value))
-    require_json_value(copied, path=path)
-    return copied
 
 
 def _positive_int(value: object, *, name: str) -> int:
@@ -157,7 +133,7 @@ class VLAResult:
         if self.model is not None and (not isinstance(self.model, str) or not self.model.strip()):
             raise ValueError("model must be non-empty when provided")
         object.__setattr__(self, "actions", actions)
-        object.__setattr__(self, "metadata", _json_mapping(self.metadata, path="$.metadata"))
+        object.__setattr__(self, "metadata", json_mapping(self.metadata, path="$.metadata"))
 
 
 @runtime_checkable
@@ -180,6 +156,8 @@ class VLAActTool:
             self.default_max_actions,
             name="default_max_actions",
         )
+        if self.default_max_actions > MAX_ACTIONS_LIMIT:
+            raise ValueError(f"default_max_actions must be <= {MAX_ACTIONS_LIMIT}")
 
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if request.tool_id != VLA_ACT_SPEC.tool_id:
@@ -187,24 +165,41 @@ class VLAActTool:
         instruction = request.arguments["instruction"]
         max_actions = request.arguments.get("max_actions", self.default_max_actions)
         try:
+            max_actions = _positive_int(max_actions, name="max_actions")
+            if max_actions > MAX_ACTIONS_LIMIT:
+                raise ValueError(f"max_actions must be <= {MAX_ACTIONS_LIMIT}")
+            if self.backend.terminated or self.backend.truncated:
+                raise RuntimeError("the episode is already terminal")
             # Re-predict between chunks until the action budget is spent or the
             # episode ends: one call completes a whole closed-loop skill
             # segment, so task progress does not depend on how often the
             # planner is willing to call the tool. Providers bound the chunk
             # they return per predict; the loop supplies the fresh observation
-            # each time.
+            # each time. The call-level timeout is one budget across every
+            # re-prediction, not a fresh allowance per iteration.
+            total_timeout = context.effective_timeout_s()
+            deadline = None if total_timeout is None else _monotonic() + total_timeout
             transition = None
             prediction = None
             actions_requested = 0
             actions_executed = 0
             steps_used = 0
             while actions_executed < max_actions:
+                remaining_s: float | None = None
+                if deadline is not None:
+                    remaining_s = deadline - _monotonic()
+                    if remaining_s <= 0:
+                        if transition is None:
+                            raise TimeoutError(
+                                "vla_act timeout budget exhausted before any action executed"
+                            )
+                        break
                 prediction = self.provider.predict(
                     VLARequest(
                         instruction=instruction,
                         observation=self.backend.observe(),
                         max_actions=max_actions - actions_executed,
-                        timeout_s=context.effective_timeout_s(),
+                        timeout_s=remaining_s,
                     )
                 )
                 if len(prediction.actions) > max_actions - actions_executed:
@@ -224,7 +219,7 @@ class VLAActTool:
                 if transition.done:
                     break
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
-            return _runtime_failure(request, exc)
+            return runtime_failure(request, exc)
         payload = {
             "actions_requested": actions_requested,
             "actions_executed": actions_executed,
@@ -235,7 +230,9 @@ class VLAActTool:
             "backend_info": deepcopy(dict(transition.info)),
             "observation": transition.observation.to_dict(),
             "environment_terminated": transition.done,
-            "environment_success": bool(transition.success),
+            # Three-valued on purpose: null means the environment has not
+            # decided yet, which the planner must not read as failure.
+            "environment_success": transition.success,
             "next_action_required": not transition.done,
             "terminated": transition.terminated,
             "truncated": transition.truncated,

@@ -25,21 +25,13 @@ from alphaapollo.common.execution.tools.base import (
     ToolResponse,
     ToolSpec,
 )
+from alphaapollo.common.execution.tools.robotics._shared import (
+    object_schema,
+    proprio_view,
+    runtime_failure,
+)
 
 INSPECTION_TOOL_SOURCE = "AlphaApollo robotics inspection tools"
-
-
-def _object_schema(
-    properties: dict[str, dict[str, Any]],
-    *,
-    required: tuple[str, ...] = (),
-) -> dict[str, Any]:
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": list(required),
-        "additionalProperties": False,
-    }
 
 
 VIEW_ENV_STATE_SPEC = ToolSpec(
@@ -50,7 +42,7 @@ VIEW_ENV_STATE_SPEC = ToolSpec(
         "termination flags. Read-only. Primitives already return the updated "
         "observation — use this only when re-checking state without acting."
     ),
-    parameters=_object_schema({}),
+    parameters=object_schema({}),
     source=INSPECTION_TOOL_SOURCE,
 )
 
@@ -61,7 +53,7 @@ VIEW_CAMERA_META_SPEC = ToolSpec(
         "resolution) per camera role. Read-only; use it for pixel-to-geometry "
         "reasoning alongside segment results."
     ),
-    parameters=_object_schema(
+    parameters=object_schema(
         {
             "camera": {
                 "type": "string",
@@ -71,35 +63,6 @@ VIEW_CAMERA_META_SPEC = ToolSpec(
     ),
     source=INSPECTION_TOOL_SOURCE,
 )
-
-
-def _runtime_failure(request: ToolRequest, exc: Exception) -> ToolResponse:
-    """Convert an inspection fault into a failed, recoverable tool result."""
-
-    return ToolResponse(
-        call_id=request.call_id,
-        tool_id=request.tool_id,
-        stdout="",
-        stderr=f"{type(exc).__name__}: {exc}",
-        exit_code=1,
-    )
-
-
-def _proprio_view(state: Any) -> dict[str, Any]:
-    """Extract the robot-state view from either nested or flat observations."""
-
-    if isinstance(state, Mapping):
-        proprio = state.get("proprio")
-        if isinstance(proprio, Mapping):
-            return dict(proprio)
-        flat = {
-            str(key): value
-            for key, value in state.items()
-            if any(marker in str(key) for marker in ("eef", "gripper", "joint", "base"))
-        }
-        if flat:
-            return flat
-    return {}
 
 
 def _camera_view(metadata: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -127,10 +90,10 @@ class InspectionTools:
         if request.tool_id not in (VIEW_ENV_STATE_SPEC.tool_id, VIEW_CAMERA_META_SPEC.tool_id):
             raise ValueError(f"InspectionTools cannot execute {request.tool_id!r}")
         try:
-            observation = self.backend.observe().to_dict()
+            observation = self.backend.observe()
             if request.tool_id == VIEW_ENV_STATE_SPEC.tool_id:
                 payload: dict[str, Any] = {
-                    "proprio": _proprio_view(observation["state"]),
+                    "proprio": proprio_view(observation),
                     "steps_used": self.backend.steps_used,
                     "terminated": self.backend.terminated,
                     "truncated": self.backend.truncated,
@@ -138,7 +101,7 @@ class InspectionTools:
                     "termination_reason": self.backend.termination_reason,
                 }
             else:
-                cameras = _camera_view(observation["backend_metadata"])
+                cameras = _camera_view(observation.to_dict()["backend_metadata"])
                 if not cameras:
                     raise RuntimeError(
                         "this backend does not publish camera metadata for the current scene"
@@ -152,7 +115,7 @@ class InspectionTools:
                     cameras = {selected: cameras[selected]}
                 payload = {"cameras": dict(cameras)}
         except Exception as exc:  # noqa: BLE001 - inspection faults are episode data
-            return _runtime_failure(request, exc)
+            return runtime_failure(request, exc)
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,

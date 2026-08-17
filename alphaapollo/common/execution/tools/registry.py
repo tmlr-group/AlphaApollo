@@ -33,6 +33,7 @@ class ToolCatalog:
         for spec in selected:
             if spec.tool_id in by_id:
                 raise ValueError(f"duplicate tool id: {spec.tool_id}")
+            _validate_schema(spec.parameters, path=f"{spec.tool_id}.parameters")
             by_id[spec.tool_id] = spec
         object.__setattr__(self, "_specs", MappingProxyType(by_id))
 
@@ -62,6 +63,50 @@ class ToolCatalog:
         return tuple(
             spec for spec in self._specs.values() if include_internal or spec.model_visible
         )
+
+
+# Schema keywords _validate_value actually enforces, per declared type. A spec
+# using anything else (pattern, multipleOf, minLength, ...) would validate as a
+# silent no-op, so registration rejects it instead.
+_COMMON_SCHEMA_KEYWORDS = frozenset({"type", "description"})
+_NUMERIC_SCHEMA_KEYWORDS = _COMMON_SCHEMA_KEYWORDS | {
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+}
+_SCHEMA_KEYWORDS_BY_TYPE: Mapping[str, frozenset[str]] = {
+    "object": _COMMON_SCHEMA_KEYWORDS | {"properties", "required", "additionalProperties"},
+    "array": _COMMON_SCHEMA_KEYWORDS | {"items", "minItems", "maxItems"},
+    "string": _COMMON_SCHEMA_KEYWORDS | {"enum"},
+    "number": frozenset(_NUMERIC_SCHEMA_KEYWORDS),
+    "integer": frozenset(_NUMERIC_SCHEMA_KEYWORDS),
+    "boolean": _COMMON_SCHEMA_KEYWORDS,
+}
+
+
+def _validate_schema(schema: object, *, path: str) -> None:
+    if not isinstance(schema, Mapping):
+        raise ValueError(f"{path} must be a schema mapping")
+    expected = schema.get("type")
+    allowed = _SCHEMA_KEYWORDS_BY_TYPE.get(expected) if isinstance(expected, str) else None
+    if allowed is None:
+        raise ValueError(f"{path} uses unsupported schema type {expected!r}")
+    unknown = sorted(set(map(str, schema)) - allowed)
+    if unknown:
+        raise ValueError(
+            f"{path} uses schema keyword(s) {unknown} that argument validation does not "
+            f"enforce; supported for type {expected!r}: {sorted(allowed)}"
+        )
+    if expected == "object":
+        properties = schema.get("properties", {})
+        if isinstance(properties, Mapping):
+            for name, item in properties.items():
+                _validate_schema(item, path=f"{path}.{name}")
+    elif expected == "array":
+        items = schema.get("items")
+        if items is not None:
+            _validate_schema(items, path=f"{path}[]")
 
 
 def _validate_value(value: Any, schema: Mapping[str, Any], *, path: str) -> str | None:
@@ -120,26 +165,36 @@ def _validate_value(value: Any, schema: Mapping[str, Any], *, path: str) -> str 
             or not math.isfinite(value)
         ):
             return f"{path} must be a finite number"
-        minimum = schema.get("minimum")
-        if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) and value < minimum:
-            return f"{path} must be greater than or equal to {minimum}"
-        maximum = schema.get("maximum")
-        if isinstance(maximum, (int, float)) and not isinstance(maximum, bool) and value > maximum:
-            return f"{path} must be less than or equal to {maximum}"
-        return None
+        return _numeric_bounds_problem(value, schema, path=path)
     if expected == "integer":
         if isinstance(value, bool) or not isinstance(value, int):
             return f"{path} must be an integer"
-        minimum = schema.get("minimum")
-        if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) and value < minimum:
-            return f"{path} must be greater than or equal to {minimum}"
-        maximum = schema.get("maximum")
-        if isinstance(maximum, (int, float)) and not isinstance(maximum, bool) and value > maximum:
-            return f"{path} must be less than or equal to {maximum}"
-        return None
+        return _numeric_bounds_problem(value, schema, path=path)
     if expected == "boolean":
         return None if isinstance(value, bool) else f"{path} must be a boolean"
     return f"{path} uses unsupported schema type {expected!r}"
+
+
+def _numeric_bounds_problem(value: float, schema: Mapping[str, Any], *, path: str) -> str | None:
+    def _bound(keyword: str) -> int | float | None:
+        candidate = schema.get(keyword)
+        if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+            return candidate
+        return None
+
+    minimum = _bound("minimum")
+    if minimum is not None and value < minimum:
+        return f"{path} must be greater than or equal to {minimum}"
+    exclusive_minimum = _bound("exclusiveMinimum")
+    if exclusive_minimum is not None and value <= exclusive_minimum:
+        return f"{path} must be greater than {exclusive_minimum}"
+    maximum = _bound("maximum")
+    if maximum is not None and value > maximum:
+        return f"{path} must be less than or equal to {maximum}"
+    exclusive_maximum = _bound("exclusiveMaximum")
+    if exclusive_maximum is not None and value >= exclusive_maximum:
+        return f"{path} must be less than {exclusive_maximum}"
+    return None
 
 
 def _catalog_error(request: ToolRequest, code: str, message: str) -> ToolError:
