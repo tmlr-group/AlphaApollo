@@ -1,10 +1,12 @@
 """Prepare LIBERO task metadata with AlphaApollo's shared dataset contracts.
 
 The input is a metadata-only JSON, JSONL, Parquet, or Hugging Face dataset. One
-row identifies a LIBERO task, demonstration, and initial-state selection; this
-preparer does not read HDF5 trajectories, import LIBERO, or start a simulator.
-``core.py`` and ``io.py`` remain the owners of identity, validation,
-public/private separation, manifests, integrity checks, and atomic writes.
+row identifies a LIBERO task and initial-state selection; demonstration fields
+are optional provenance. The default preparer does not read HDF5 trajectories,
+import LIBERO, or start a simulator. The opt-in checkout validator imports only
+LIBERO's metadata API and never starts the simulator. ``core.py`` and ``io.py``
+remain the owners of identity, validation, public/private separation, manifests,
+integrity checks, and atomic writes.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ __all__ = ["LIBERO_SUITES", "prepare"]
 
 
 BUILDER_NAME = "libero"
-BUILDER_VERSION = "3"
+BUILDER_VERSION = "4"
 LIBERO_SUITES = (
     "libero_spatial",
     "libero_object",
@@ -65,6 +67,7 @@ _TASK_NAME_KEYS = ("task_name", "name")
 _PROBLEM_FOLDER_KEYS = ("problem_folder",)
 _BDDL_KEYS = ("bddl_file", "bddl_file_name")
 _INIT_STATES_KEYS = ("init_states_file", "initial_states_file")
+_MAX_EPISODE_STEPS_KEYS = ("max_episode_steps",)
 
 
 def _first_present(
@@ -76,6 +79,27 @@ def _first_present(
         if name in raw and raw[name] is not None:
             return name, raw[name]
     raise ValueError(f"LIBERO row is missing {label}; tried {list(names)}")
+
+
+def _instruction(raw: Mapping[str, Any]) -> tuple[str, str]:
+    """Resolve one instruction and reject conflicting aliases."""
+
+    present = [
+        (name, raw[name]) for name in _INSTRUCTION_KEYS if name in raw and raw[name] is not None
+    ]
+    if not present:
+        raise ValueError(f"LIBERO row is missing task instruction; tried {list(_INSTRUCTION_KEYS)}")
+    normalized = [
+        (name, _nonempty_string(value, field="task instruction")) for name, value in present
+    ]
+    values = {value for _, value in normalized}
+    if len(values) > 1:
+        fields = ", ".join(name for name, _ in normalized)
+        raise ValueError(
+            "LIBERO task instruction is ambiguous across fields: "
+            f"{fields}; provide one value or matching aliases"
+        )
+    return normalized[0]
 
 
 def _optional_present(
@@ -105,6 +129,13 @@ def _nonnegative_integer(value: Any, *, field: str) -> int:
         raise ValueError(f"LIBERO {field} must be a non-negative integer")
     if converted < 0:
         raise ValueError(f"LIBERO {field} must be a non-negative integer")
+    return converted
+
+
+def _positive_integer(value: Any, *, field: str) -> int:
+    converted = _nonnegative_integer(value, field=field)
+    if converted == 0:
+        raise ValueError(f"LIBERO {field} must be a positive integer")
     return converted
 
 
@@ -284,9 +315,7 @@ def _normalizer(
 ):
     def normalize(raw: Mapping[str, Any], context: NormalizeContext) -> PreparedExample:
         row_suite, suite_key = _row_suite(raw, suite)
-        instruction_key, instruction_value = _first_present(
-            raw, _INSTRUCTION_KEYS, "task instruction"
-        )
+        instruction_key, instruction = _instruction(raw)
         task_name_key, task_name_value = _first_present(raw, _TASK_NAME_KEYS, "task name")
         demo_path_key, demo_path_value = _optional_present(raw, _DEMONSTRATION_PATH_KEYS)
         problem_folder_key, problem_folder_value = _first_present(
@@ -297,7 +326,6 @@ def _normalizer(
             raw, _INIT_STATES_KEYS, "initial-states file"
         )
 
-        instruction = _nonempty_string(instruction_value, field="task instruction")
         task_name = _nonempty_string(task_name_value, field="task name")
         # Demonstrations are provenance, not an execution requirement: an
         # evaluation-only source (task x initial state) has none, and the
@@ -317,6 +345,14 @@ def _normalizer(
         task_index = _nonnegative_integer(raw.get("task_index"), field="task_index")
         initial_state_index = _nonnegative_integer(
             raw.get("initial_state_index", 0), field="initial_state_index"
+        )
+        max_episode_steps_key, max_episode_steps_value = _optional_present(
+            raw, _MAX_EPISODE_STEPS_KEYS
+        )
+        max_episode_steps = (
+            None
+            if max_episode_steps_key is None
+            else _positive_integer(max_episode_steps_value, field="max_episode_steps")
         )
         demo_id_key, demo_id_value = _optional_present(raw, _DEMONSTRATION_ID_KEYS)
         demonstration_id = (
@@ -359,6 +395,7 @@ def _normalizer(
             "task_order_index",
             "task_index",
             "initial_state_index",
+            "max_episode_steps",
             "environment_version",
             "source_uri",
         }
@@ -385,6 +422,8 @@ def _normalizer(
             backend_metadata["demonstration_id"] = demonstration_id
         if demonstration_path is not None:
             backend_metadata["demonstration_path"] = demonstration_path
+        if max_episode_steps is not None:
+            backend_metadata["max_episode_steps"] = max_episode_steps
 
         return PreparedExample(
             task_uid=task_uid(context.source_id, record_id),
@@ -403,9 +442,6 @@ def _normalizer(
                 **backend_metadata,
             },
             extra={
-                "benchmark": "libero",
-                "environment_version": environment_version,
-                **backend_metadata,
                 "source_instruction_key": instruction_key,
                 "source_id_key": id_key,
                 "source_suite_key": suite_key or "configured",
@@ -504,6 +540,7 @@ def prepare(
         build_options={
             "suite": normalized_suite,
             "environment_version": environment_version,
+            "validate_against_checkout": validate_against_checkout,
             "dataset_license": dataset_license,
             "original_content_owner": original_content_owner,
             "original_content_license": original_content_license,

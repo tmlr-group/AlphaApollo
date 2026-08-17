@@ -72,7 +72,7 @@ def test_all_official_libero_suites_use_the_shared_prepared_layout(
     assert example.answer == "environment"
     assert example.answer_type == "none"
     assert example.grader_id == "environment_success"
-    assert example.builder_version == "3"
+    assert example.builder_version == "4"
     assert example.env_payload == {
         "benchmark": "libero",
         "environment_version": _ENVIRONMENT_VERSION,
@@ -91,6 +91,9 @@ def test_all_official_libero_suites_use_the_shared_prepared_layout(
         "scene_category": "kitchen",
         "source_revision": "metadata-fixture-revision",
     }
+    assert "benchmark" not in example.extra
+    assert "environment_version" not in example.extra
+    assert "task_name" not in example.extra
     assert example.source_uri == "https://github.com/Lifelong-Robot-Learning/LIBERO"
     assert example.source_revision == "local"
     assert example.dataset_license == "unverified"
@@ -196,6 +199,37 @@ def test_libero_rejects_a_row_from_another_suite(tmp_path: Path) -> None:
         )
 
 
+def test_libero_rejects_conflicting_instruction_aliases(tmp_path: Path) -> None:
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row(problem="open the bottom drawer")])
+
+    with pytest.raises(ValueError, match="instruction is ambiguous"):
+        prepare(
+            data_source=str(source),
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
+
+
+def test_libero_accepts_matching_instruction_aliases(tmp_path: Path) -> None:
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row(instruction="open the top drawer")])
+
+    prepare(
+        data_source=str(source),
+        suite="libero_spatial",
+        environment_version=_ENVIRONMENT_VERSION,
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    example = read_prepared("libero_spatial", "v1", tmp_path / "prepared")[0]
+    assert example.statement == "open the top drawer"
+    assert example.extra["source_instruction_key"] == "language"
+
+
 def test_libero_public_output_is_a_generic_workflow_input(tmp_path: Path) -> None:
     source = tmp_path / "libero.jsonl"
     _write_jsonl(source, [_row()])
@@ -275,6 +309,41 @@ def test_libero_accepts_a_matching_row_environment_version(tmp_path: Path) -> No
     example = read_prepared("libero_spatial", "v1", tmp_path / "prepared")[0]
     assert example.env_payload["environment_version"] == _ENVIRONMENT_VERSION
     assert "environment_version" not in example.extra["source_metadata"]
+
+
+def test_libero_carries_a_per_task_episode_horizon(tmp_path: Path) -> None:
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row(max_episode_steps=123)])
+
+    prepare(
+        data_source=str(source),
+        suite="libero_spatial",
+        environment_version=_ENVIRONMENT_VERSION,
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    example = read_prepared("libero_spatial", "v1", tmp_path / "prepared")[0]
+    assert example.env_payload["max_episode_steps"] == 123
+    assert "max_episode_steps" not in example.extra["source_metadata"]
+
+
+@pytest.mark.parametrize("value", [0, -1, True, ""])
+def test_libero_rejects_an_invalid_per_task_episode_horizon(
+    tmp_path: Path,
+    value: object,
+) -> None:
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row(max_episode_steps=value)])
+
+    with pytest.raises(ValueError, match="max_episode_steps"):
+        prepare(
+            data_source=str(source),
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
 
 
 def test_libero_preserves_row_provenance_without_overriding_build_claims(
@@ -521,3 +590,30 @@ def test_libero_checkout_validation_is_off_by_default(tmp_path: Path) -> None:
     )
 
     assert (prepared.root / "private" / "test.jsonl").exists()
+
+
+def test_libero_checkout_validation_mode_prevents_unvalidated_reuse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_libero_checkout(monkeypatch, language="open the top drawer")
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row()])
+
+    prepare(
+        data_source=str(source),
+        suite="libero_spatial",
+        environment_version=_ENVIRONMENT_VERSION,
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    with pytest.raises(ValueError, match="different spec"):
+        prepare(
+            data_source=str(source),
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+            validate_against_checkout=True,
+        )
