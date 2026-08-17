@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from alphaapollo.common.execution.robotics import (
     RobotAction,
     RobotObservation,
@@ -28,6 +30,7 @@ from alphaapollo.common.execution.tools.robotics import (
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
     MCPPerceptionProvider,
+    MCPProviderError,
     MCPVLAProvider,
     PerceptionRequest,
     PerceptionResult,
@@ -437,6 +440,23 @@ def test_mcp_perception_adapter_normalizes_json_text_content() -> None:
     assert result.items[0]["mask_ref"] == "artifact://mask/remote"
     assert client.calls[0][0] == "sam_segment"
     assert client.calls[0][2] == 7
+
+
+def test_mcp_vla_adapter_surfaces_server_error_text() -> None:
+    client = _MCPClient(
+        _MCPResult(content=(_TextBlock("Error executing tool vla_act: artifact not found"),))
+    )
+    provider = MCPVLAProvider(client=client, provider="remote-vla")
+
+    with pytest.raises(MCPProviderError, match="server said: Error executing tool vla_act"):
+        provider.predict(
+            VLARequest(
+                instruction="move left",
+                observation=_observation(),
+                max_actions=3,
+                timeout_s=5,
+            )
+        )
 
 
 def test_executable_specs_exclude_environment_owned_finish() -> None:
