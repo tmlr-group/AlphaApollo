@@ -6,9 +6,12 @@ execution backend that consumes the triplets is owned by the execution
 slice of issue #252.
 
 - Upstream project: RoboCasa — https://github.com/robocasa/robocasa (MIT license)
-- Version pinned: **RoboCasa365 v1.0.1**, `main` branch tarball (sha256
-  `dd7e31d53e2fca5bb11eda08ef873ae994dca03703b51c33676fd15280390f74`,
-  fetched 2026-08-15), installed editable from a local source checkout.
+- Version pinned for snapshot generation: **robocasa@921c9a5** (the
+  checkout the execution backend validates against; the committed snapshot
+  was regenerated on it) + **robosuite@5ce6643**. An earlier build on the
+  v1.0.1 `main` tarball (sha256
+  `dd7e31d53e2fca5bb11eda08ef873ae994dca03703b51c33676fd15280390f74`) is
+  what the `robocasa` conda env first installed; same asset overlay.
 - Backend stack: **robosuite master** (the 1.5.2 PyPI wheel is insufficient —
   robocasa 1.0.1 calls `load_model_on_init` and other master-only kwargs, so
   the tarball above's asserts are a lower bound only), **mujoco 3.3.1**,
@@ -27,6 +30,10 @@ slice of issue #252.
   instructions, `_check_success` predicates). No upstream source is vendored
   or adapted here.
 - Evaluation protocol alignment: the task-suite snapshot (see
-  `alphaapollo/data_preprocess/generate_robocasa_snapshot.py`) uses fixed
+  `generate_robocasa_snapshot.py` in this package) uses fixed
   (scene_seed, layout_id, style_id) triplets derived from generator seed 42,
   matching the ENPIRE (arXiv 2606.19980) RoboCasa365 evaluation protocol.
+  The committed rows are prepared with
+  `environment_version="robocasa-921c9a5+robosuite-5ce6643"`, and the
+  generator's phase-two build replicates the backend factory call so the
+  recorded instructions validate against it by construction.
