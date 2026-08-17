@@ -22,7 +22,8 @@ Each episode lands in its own ``episode-NNN`` directory:
   cumulative ``steps_used``, so a transcript's per-tool-call step counts
   segment this trace into per-turn ranges.
 - ``episode.mp4`` — every rendered frame of the episode at the simulator
-  control rate, written when the episode ends.
+  control rate. Frames are appended to the encoder as they arrive, so
+  memory use is bounded regardless of episode length.
 
 Recording is strictly opt-in and fails loudly: a recorder error is a real
 loss of the requested data, not something to paper over mid-demo.
@@ -34,26 +35,49 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
-VideoWriter = Callable[[Path, Sequence[Any], int], None]
-
-__all__ = ["EpisodeRecorder", "VideoWriter", "write_mp4"]
+__all__ = ["EpisodeRecorder", "VideoSink", "VideoSinkFactory", "open_mp4_sink"]
 
 
-def write_mp4(path: Path, frames: Sequence[Any], fps: int) -> None:
-    """Encode RGB frames to H.264 via imageio's ffmpeg plugin."""
+@runtime_checkable
+class VideoSink(Protocol):
+    """Incremental video encoder: one ``append`` per frame, ``close`` to flush."""
 
-    try:
-        import imageio.v2 as iio
-        import numpy as np
-    except ImportError as exc:
-        raise RuntimeError(
-            "episode video recording requires the optional robotics dependencies "
-            "(imageio with the ffmpeg plugin)"
-        ) from exc
-    arrays = [np.asarray(frame, dtype=np.uint8) for frame in frames]
-    iio.mimwrite(str(path), arrays, fps=fps)
+    def append(self, frame: Any) -> None: ...
+
+    def close(self) -> None: ...
+
+
+VideoSinkFactory = Callable[[Path, int], VideoSink]
+
+
+class _FFmpegSink:
+    """Stream RGB frames to H.264 via imageio's ffmpeg writer."""
+
+    def __init__(self, path: Path, fps: int) -> None:
+        try:
+            import imageio.v2 as iio
+            import numpy as np
+        except ImportError as exc:
+            raise RuntimeError(
+                "episode video recording requires the optional robotics dependencies "
+                "(imageio with the ffmpeg plugin)"
+            ) from exc
+        self._np = np
+        self._writer = iio.get_writer(str(path), fps=fps)
+
+    def append(self, frame: Any) -> None:
+        self._writer.append_data(self._np.asarray(frame, dtype=self._np.uint8))
+
+    def close(self) -> None:
+        self._writer.close()
+
+
+def open_mp4_sink(path: Path, fps: int) -> VideoSink:
+    """Default sink factory: an ffmpeg-backed incremental mp4 writer."""
+
+    return _FFmpegSink(path, fps)
 
 
 def _json_number(value: Any) -> Any:
@@ -84,22 +108,23 @@ class EpisodeRecorder:
         root: str | Path,
         *,
         fps: int = 20,
-        video_writer: VideoWriter = write_mp4,
+        video_sink_factory: VideoSinkFactory = open_mp4_sink,
         clock: Callable[[], str] | None = None,
     ) -> None:
         if isinstance(fps, bool) or not isinstance(fps, int) or fps < 1:
             raise ValueError("recorder fps must be a positive integer")
-        if not callable(video_writer):
-            raise TypeError("video_writer must be callable")
+        if not callable(video_sink_factory):
+            raise TypeError("video_sink_factory must be callable")
         if clock is not None and not callable(clock):
             raise TypeError("clock must be callable")
         self._root = Path(root)
         self._fps = fps
-        self._video_writer = video_writer
+        self._video_sink_factory = video_sink_factory
         self._clock = clock
         self._episode_dir: Path | None = None
         self._trace_file: Any = None
-        self._frames: list[Any] = []
+        self._sink: VideoSink | None = None
+        self._frames = 0
         self._metadata: dict[str, Any] = {}
         self._steps = 0
 
@@ -138,7 +163,8 @@ class EpisodeRecorder:
         self._episode_dir = episode_dir
         self._metadata = prepared
         self._trace_file = trace_file
-        self._frames = []
+        self._sink = None
+        self._frames = 0
         self._steps = 0
         self._write_episode_json()
         return episode_dir
@@ -178,16 +204,22 @@ class EpisodeRecorder:
         self._trace_file.write(json.dumps(record) + "\n")
         self._trace_file.flush()
         if frame is not None:
-            self._frames.append(frame)
+            # Stream to the encoder immediately: buffering whole episodes in
+            # RAM would OOM exactly the long runs recording is meant to debug.
+            if self._sink is None:
+                assert self._episode_dir is not None
+                self._sink = self._video_sink_factory(self._episode_dir / "episode.mp4", self._fps)
+            self._sink.append(frame)
+            self._frames += 1
         if action is not None:
             self._steps += 1
 
     def finish(self, *, reason: str) -> None:
-        """Close the episode: write the video and the terminal summary.
+        """Close the episode: flush the video and write the terminal summary.
 
-        A video-writer failure still deactivates the recorder and records an
-        honest summary — a recorder stuck "active" with its trace file gone
-        would corrupt the next episode — and then re-raises.
+        A sink failure still deactivates the recorder and records an honest
+        summary — a recorder stuck "active" with its trace file gone would
+        corrupt the next episode — and then re-raises.
         """
 
         if not self.active:
@@ -197,20 +229,21 @@ class EpisodeRecorder:
         trace_file, self._trace_file = self._trace_file, None
         if trace_file is not None:
             trace_file.close()
-        frames, self._frames = self._frames, []
+        sink, self._sink = self._sink, None
+        frames, self._frames = self._frames, 0
         steps, self._steps = self._steps, 0
         metadata, self._metadata = self._metadata, {}
         self._episode_dir = None
         summary: dict[str, Any] = {
             "reason": reason,
             "steps_recorded": steps,
-            "frames_recorded": len(frames),
+            "frames_recorded": frames,
         }
         if self._clock is not None:
             summary["finished_at"] = self._clock()
         try:
-            if frames:
-                self._video_writer(episode_dir / "episode.mp4", frames, self._fps)
+            if sink is not None:
+                sink.close()
         except BaseException as exc:
             summary["video_error"] = f"{type(exc).__name__}: {exc}"
             metadata["summary"] = summary
