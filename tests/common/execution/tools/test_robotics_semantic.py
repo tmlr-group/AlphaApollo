@@ -472,14 +472,30 @@ def test_composite_executor_dispatches_and_closes_shared_handlers_once() -> None
     assert backend.closes == 0
 
 
-def test_executor_bridge_applies_robotics_catalog_before_attempting_tool() -> None:
+def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> None:
+    # Argument validation stays a precondition of execution: the robotics
+    # environment resolves requests through the catalog before dispatch, so
+    # an invalid call never reaches the backend.
+    from alphaapollo.common.environment.base import EnvironmentContext
+    from alphaapollo.common.environment.robotics import RobotEnvironment
+
     handlers, _, _, backend = _handlers()
-    bridge = ExecutorToolBridge(
-        RoboticsToolExecutor(handlers),
+    environment = RobotEnvironment(
+        backend=backend,
+        tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
         catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
     )
+    environment.init(
+        EnvironmentContext(
+            session_id="episode-catalog",
+            actor="solver",
+            task_id="t1",
+            user_prompt="move",
+            task_payload={"benchmark": "fake", "environment_version": "test-v1"},
+        )
+    )
 
-    result = bridge.dispatch(
+    transition = environment.step(
         {
             "tool_calls": [
                 {
@@ -491,13 +507,12 @@ def test_executor_bridge_applies_robotics_catalog_before_attempting_tool() -> No
                     },
                 }
             ]
-        },
-        ExecutionContext(session_id="episode-catalog"),
+        }
     )
 
-    assert isinstance(result.error, ToolError)
-    assert result.error.stage == "catalog"
-    assert result.record is None
+    payload = json.loads(transition.observation)
+    assert transition.done is False
+    assert payload["tool"]["error"]["stage"] == "catalog"
     assert backend.calls == []
 
 

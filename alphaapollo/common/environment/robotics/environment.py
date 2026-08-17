@@ -46,6 +46,7 @@ from alphaapollo.common.execution.robotics import (
     RobotResetResult,
     RobotTask,
 )
+from alphaapollo.common.execution.tools import ToolCatalog
 from alphaapollo.common.trajectory.recorder import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
@@ -92,6 +93,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         feedback_mode: FeedbackMode = "differentiated",
         finish_tool_id: str = "finish",
         load_artifact: ArtifactLoader | None = None,
+        catalog: ToolCatalog | None = None,
         on_close: Callable[[], None] | None = None,
     ) -> None:
         if not isinstance(backend, RobotBackend):
@@ -115,6 +117,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             raise TypeError("load_artifact must be callable when provided")
         if on_close is not None and not callable(on_close):
             raise TypeError("on_close must be callable when provided")
+        if catalog is not None and not isinstance(catalog, ToolCatalog):
+            raise TypeError("catalog must be a ToolCatalog when provided")
+        self._catalog = catalog
         self._backend = backend
         self._tool_bridge = tool_bridge
         self._events = event_sink or NullEnvironmentEventSink()
@@ -263,6 +268,26 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
             return self._after_action(None, request=request)
 
+        if self._catalog is not None:
+            resolved = self._catalog.resolve(request)
+            if isinstance(resolved, ToolError):
+                self._last_result = resolved
+                self._last_call_id = resolved.call_id
+                self._emit(
+                    EnvironmentEventKind.PREFLIGHT_FAILED,
+                    {
+                        "call_id": resolved.call_id,
+                        "tool_id": resolved.tool_id,
+                        "stage": resolved.stage,
+                        "code": resolved.code,
+                        "attempted": False,
+                    },
+                    capture=EnvironmentCapture(
+                        kind=EnvironmentCaptureKind.TOOL_ERROR,
+                        content=_tool_error_capture(resolved),
+                    ),
+                )
+                return self._after_action(resolved, request=request)
         try:
             result = self._tool_bridge.dispatch(
                 action,

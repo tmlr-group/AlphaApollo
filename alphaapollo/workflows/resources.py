@@ -1061,12 +1061,12 @@ def _runtime_tool_schemas(
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve Workflow tool grants through Common's canonical catalog."""
 
-    from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
+    from alphaapollo.common.execution.tools import ToolCatalog
 
     if config.environment.type == "robotics":
-        from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+        from alphaapollo.workflows.robotics import robotics_tool_catalog
 
-        catalog = ToolCatalog((*list_tool_specs(include_internal=True), *ROBOTICS_TOOL_SPECS))
+        catalog = robotics_tool_catalog()
     else:
         catalog = ToolCatalog()
     schemas: list[Mapping[str, Any]] = []
@@ -1099,15 +1099,10 @@ def _validate_tool_composition(
     ):
         raise ConfigError("tools require environment.type='default'")
     if config.environment.type == "robotics":
-        from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+        from alphaapollo.workflows.robotics import validate_robotics_tool_grants
 
-        allowed = {spec.tool_id for spec in ROBOTICS_TOOL_SPECS}
         for name in runtime_names:
-            unsupported = sorted(set(_runtime_tool_ids(config, verifier_specs, name)) - allowed)
-            if unsupported:
-                raise ConfigError(
-                    f"runtime {name!r} grants non-robotics tools to RobotEnvironment: {unsupported}"
-                )
+            validate_robotics_tool_grants(name, _runtime_tool_ids(config, verifier_specs, name))
     for name in native_names:
         sampling = dict(_thaw_json(config.runtimes[name].options).get("sampling", {}))
         if sampling.get("tool_choice") is not None and not schemas_by_runtime[name]:

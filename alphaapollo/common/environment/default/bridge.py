@@ -28,7 +28,6 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
-from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 
@@ -297,14 +296,11 @@ class ExecutorToolBridge:
         self,
         executor: ToolExecutor,
         *,
-        catalog: ToolCatalog | None = None,
         max_tool_calls: int | None = None,
         allowed_tool_ids: Iterable[str] | None = None,
     ) -> None:
         if not isinstance(executor, ToolExecutor):
             raise TypeError("ExecutorToolBridge requires ToolExecutor")
-        if catalog is not None and not isinstance(catalog, ToolCatalog):
-            raise TypeError("catalog must be a ToolCatalog when provided")
         if max_tool_calls is not None and (
             isinstance(max_tool_calls, bool)
             or not isinstance(max_tool_calls, int)
@@ -314,7 +310,6 @@ class ExecutorToolBridge:
         if isinstance(allowed_tool_ids, (str, bytes)):
             raise TypeError("allowed_tool_ids must be an iterable of tool ids")
         self._executor = executor
-        self._catalog = catalog
         self._max_tool_calls = max_tool_calls
         self._allowed_tool_ids = None if allowed_tool_ids is None else frozenset(allowed_tool_ids)
         if self._allowed_tool_ids is not None and any(
@@ -349,10 +344,6 @@ class ExecutorToolBridge:
                     tool_id=parsed.tool_id,
                 )
             )
-        if self._catalog is not None:
-            resolved = self._catalog.resolve(parsed)
-            if isinstance(resolved, ToolError):
-                return ToolBridgeResult(request=parsed, error=resolved)
         response = self._executor.execute(parsed, context)
         if not isinstance(response, ToolResponse):
             raise TypeError("ToolExecutor must return ToolResponse")

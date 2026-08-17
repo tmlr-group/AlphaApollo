@@ -687,12 +687,15 @@ def build_robotics_environment(task: object, options: Mapping[str, Any]) -> obje
         allowed_tools = tuple(getattr(task, "tools", ()) or ())
         bridge = ExecutorToolBridge(
             executor,
-            catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
             allowed_tool_ids=allowed_tools,
         )
         return RobotEnvironment(
             backend=backend,
             tool_bridge=bridge,
+            # Argument validation stays a precondition of execution; the
+            # environment resolves requests through the catalog before
+            # dispatch, keeping the shared bridge robotics-free.
+            catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
             max_turns=options.get("max_turns"),
             max_episode_steps=options.get("max_episode_steps"),
             tool_timeout_s=options.get("tool_timeout_s"),
@@ -738,3 +741,25 @@ def robot_task_envelope(
         "environment_version": environment_version,
         "backend_metadata": payload,
     }
+
+
+def robotics_tool_catalog() -> Any:
+    """The full catalog a robotics run resolves against: base + robotics specs."""
+
+    from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
+    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+
+    return ToolCatalog((*list_tool_specs(include_internal=True), *ROBOTICS_TOOL_SPECS))
+
+
+def validate_robotics_tool_grants(runtime_name: str, tool_ids: Sequence[str]) -> None:
+    """Refuse tool grants RobotEnvironment cannot execute."""
+
+    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+
+    allowed = {spec.tool_id for spec in ROBOTICS_TOOL_SPECS}
+    unsupported = sorted(set(tool_ids) - allowed)
+    if unsupported:
+        raise ConfigError(
+            f"runtime {runtime_name!r} grants non-robotics tools to RobotEnvironment: {unsupported}"
+        )
