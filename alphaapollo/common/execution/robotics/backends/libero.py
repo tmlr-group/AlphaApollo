@@ -22,6 +22,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
+from alphaapollo.common.execution.robotics.backends.recording import (
+    EpisodeRecorder,
+    VideoWriter,
+    write_mp4,
+)
 from alphaapollo.common.execution.robotics.schemas import (
     RobotAction,
     RobotObservation,
@@ -263,9 +268,12 @@ class LiberoBackend:
         environment_version: str | None = None,
         image_orientation: str = "upright",
         settle_steps: int = 0,
+        record_dir: str | os.PathLike[str] | None = None,
+        record_fps: int = 20,
         suite_loader: SuiteLoader = _default_suite_loader,
         env_factory: EnvFactory = _default_env_factory,
         image_encoder: ImageEncoder = _encode_png,
+        video_writer: VideoWriter = write_mp4,
         clock: Clock = _utc_now,
     ) -> None:
         if artifact_store is not None and not isinstance(artifact_store, ArtifactStore):
@@ -296,6 +304,11 @@ class LiberoBackend:
         self._artifact_store = artifact_store
         self._environment_version = environment_version
         self._image_orientation = image_orientation
+        self._recorder = (
+            None
+            if record_dir is None
+            else EpisodeRecorder(record_dir, fps=record_fps, video_writer=video_writer, clock=clock)
+        )
         self._suite_loader = suite_loader
         self._env_factory = env_factory
         self._image_encoder = image_encoder
@@ -395,6 +408,15 @@ class LiberoBackend:
         self._steps_used = 0
         self._max_episode_steps = spec.get("max_episode_steps", self._default_max_episode_steps)
         self._observation = self._convert_observation(raw, task=task)
+        if self._recorder is not None:
+            self._recorder.start(
+                {
+                    "task_id": task.task_id,
+                    "instruction": task.instruction,
+                    "environment": environment_metadata,
+                }
+            )
+            self._record_step(raw, action=None, reward=None)
         return RobotResetResult(
             observation=self._observation,
             info={
@@ -431,16 +453,19 @@ class LiberoBackend:
                 self._terminated = True
                 self._success = True
                 self._termination_reason = "task_success"
-                break
-            if bool(done) or (
+            elif bool(done) or (
                 self._max_episode_steps is not None and self._steps_used >= self._max_episode_steps
             ):
                 self._truncated = True
                 self._success = False
                 self._termination_reason = "time_limit"
+            self._record_step(raw, action=row, reward=last_reward)
+            if self._terminated or self._truncated:
                 break
 
         assert raw is not None
+        if self._recorder is not None and (self._terminated or self._truncated):
+            self._recorder.finish(reason=self._termination_reason or "terminal")
         self._observation = self._convert_observation(raw, task=self._task)
         return RobotTransition(
             observation=self._observation,
@@ -456,7 +481,40 @@ class LiberoBackend:
         if self._closed:
             return
         self._closed = True
+        if self._recorder is not None:
+            self._recorder.finish(reason="backend_closed")
         self._close_env()
+
+    def _record_step(
+        self, raw: Any, *, action: Sequence[float] | None, reward: float | None
+    ) -> None:
+        if self._recorder is None or not self._recorder.active:
+            return
+        proprio = None
+        frame = None
+        if isinstance(raw, Mapping):
+            proprio = {
+                key: _to_json(raw[key], path=f"$.record.{key}")
+                for key in _PROPRIO_KEYS
+                if key in raw
+            }
+            image = raw.get("agentview_image")
+            if (
+                image is not None
+                and getattr(image, "size", None) != 0
+                and not (isinstance(image, Sequence) and not image)
+            ):
+                frame = self._orient(image)
+        self._recorder.record_step(
+            step=self._steps_used,
+            action=action,
+            reward=reward,
+            terminated=self._terminated,
+            truncated=self._truncated,
+            success=self._success,
+            proprio=proprio,
+            frame=frame,
+        )
 
     def _check_success(self, done: Any) -> bool:
         check = getattr(self._env, "check_success", None)

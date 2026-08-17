@@ -288,3 +288,82 @@ def test_libero_backend_orients_images_upright(tmp_path: Path) -> None:
 
     backend.reset(_task())
     assert captured and captured[0][0][0][0] == 255
+
+
+def test_libero_backend_records_a_dense_episode_trace_and_video(tmp_path: Path) -> None:
+    import json
+
+    videos: list[tuple[Path, list[Any], int]] = []
+
+    def _video_writer(path: Path, frames: Any, fps: int) -> None:
+        videos.append((path, list(frames), fps))
+        path.write_bytes(b"mp4")
+
+    env = _Env()
+    backend = _backend(
+        env,
+        tmp_path / "artifacts",
+        record_dir=tmp_path / "rollout",
+        record_fps=10,
+        video_writer=_video_writer,
+    )
+    backend.reset(_task())
+    backend.execute(_action())
+    backend.execute(_action())
+
+    episode_dir = tmp_path / "rollout" / "episode-000"
+    trace = [
+        json.loads(line)
+        for line in (episode_dir / "trace.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    # Reset frame plus one line per simulator step, indexed by cumulative steps_used.
+    assert [record["step"] for record in trace] == [0, 1, 2]
+    assert trace[0]["action"] is None
+    assert trace[1]["action"] == list(_ACTION)
+    assert trace[1]["terminated"] is False and trace[1]["reward"] == 0.0
+    assert trace[2]["terminated"] is True and trace[2]["success"] is True
+    assert trace[2]["reward"] == 1.0
+    assert trace[1]["proprio"]["robot0_eef_pos"] == [0.0, 0.1, 0.2]
+
+    episode = json.loads((episode_dir / "episode.json").read_text())
+    assert episode["instruction"] == _INSTRUCTION
+    assert episode["environment"]["task_name"] == _TASK_NAME
+    assert episode["summary"] == {
+        "reason": "task_success",
+        "steps_recorded": 2,
+        "frames_recorded": 3,
+        "finished_at": "2026-08-16T00:00:00Z",
+    }
+    assert videos and videos[0][0] == episode_dir / "episode.mp4"
+    assert len(videos[0][1]) == 3 and videos[0][2] == 10
+
+
+def test_libero_backend_recorder_closes_open_episodes(tmp_path: Path) -> None:
+    videos: list[Path] = []
+
+    def _video_writer(path: Path, frames: Any, fps: int) -> None:
+        videos.append(path)
+        path.write_bytes(b"mp4")
+
+    env = _Env(succeeds_after=None)
+    backend = _backend(
+        env,
+        tmp_path / "artifacts",
+        record_dir=tmp_path / "rollout",
+        video_writer=_video_writer,
+    )
+    backend.reset(_task(max_episode_steps=99))
+    backend.execute(_action())
+    # A new reset supersedes the open episode; close() flushes the last one.
+    backend.reset(_task(max_episode_steps=99))
+    backend.close()
+
+    import json
+
+    first = json.loads((tmp_path / "rollout" / "episode-000" / "episode.json").read_text())
+    second = json.loads((tmp_path / "rollout" / "episode-001" / "episode.json").read_text())
+    assert first["summary"]["reason"] == "superseded_by_reset"
+    assert first["summary"]["steps_recorded"] == 1
+    assert second["summary"]["reason"] == "backend_closed"
+    assert len(videos) == 2
