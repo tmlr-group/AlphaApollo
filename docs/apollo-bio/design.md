@@ -3,9 +3,9 @@
 ## 1. 目标
 
 Apollo-Bio 解决一个开放式、可验证的问题：**让 Agent 调用 STATE、检索、分析和其他专业模型工具，持续
-优化 gene/drug proposal，并在外部冻结 benchmark 上用更少实验预算发现更多真实 hits。**
+优化 gene/drug hit ranking，并在外部冻结 benchmark 上用更少实验预算发现更多真实 hits。**
 
-开放式体现在 Agent 可以自由形成科学假设、选择工具、组合多源证据并提出候选池内尚未尝试的候选；可验证性来自冻结的
+开放式体现在 Agent 可以自由形成科学假设、选择工具、组合多源证据并改变冻结候选池的优先级；可验证性来自冻结的
 validation/test data、hit labels 和 evaluator，而不是 LLM judge。目标不是提高某个模型自身的分数，
 而是通过 model/tool use 更有效地解决 gene discovery 和 drug discovery 问题。
 
@@ -13,7 +13,7 @@ validation/test data、hit labels 和 evaluator，而不是 LLM judge。目标�
 
 1. **外部任务定义正确性。** Candidate、hit、split、evaluator 和 measurement 继承公开 benchmark；Apollo-Bio
    只优化解题方法，不创造更容易的任务。
-2. **Agent 是决策者，工具是 evidence provider。** Reasoning model 决定假设、工具选择和 proposal；STATE、
+2. **Agent 是决策者，工具是 evidence provider。** Reasoning model 决定假设、工具选择和 proposal revision；STATE、
    retrieval、analysis 和 specialist models 返回证据，不直接充当实验真值。
 3. **一个概念只有一个权威来源。** `design.md` 定义任务和系统合同，`plan.md` 定义实施状态；task manifest
    定义候选与版本，ToolCatalog 定义可调用工具，evaluator 定义指标，accepted head 定义当前 strategy。
@@ -21,7 +21,7 @@ validation/test data、hit labels 和 evaluator，而不是 LLM judge。目标�
    不能改变 STATE weights、candidate universe、labels、split、metric 或 test-access policy。
 5. **验证与探索分离。** Agent workspace 和 validation/test evaluator 使用不同信任域；validation 只返回
    aggregate feedback，test 在 strategy 锁定后只调用一次。
-6. **证据链优先于自然语言结论。** 每次 proposal change 必须回链到 tool call、typed artifact、model/data
+6. **证据链优先于自然语言结论。** 每次 proposal revision change 必须回链到 tool call、typed artifact、model/data
    revision 和 aggregate decision；无法重放的“灵感”不构成可验证 evolution。
 
 这套设计刻意保持三层：external Agent runtime 负责推理生命周期，Bio tool layer 负责科学证据，benchmark
@@ -29,25 +29,135 @@ layer 负责不可被 Agent 修改的验证。三层通过已有合同连接，�
 
 ## 3. 什么才算 self-evolving
 
+### 3.1 先区分 response prediction 和 hit discovery
+
+最容易产生的误解是把任务理解成：**输入一个 drug，调用一次 STATE，回答“这个 drug 作用到细胞上会怎样”。**
+那是单候选的 response-prediction task，不是 Apollo-Bio 要完成的 discovery task。
+
+Apollo-Bio 接收的是一个 query 和一整个冻结候选库，并输出对**每个候选**的分数与完整排序：
+
+| 问题 | 输入 | 输出 | STATE 的角色 | 最终怎样判分 |
+| --- | --- | --- | --- | --- |
+| 单候选 response prediction | 一个 gene/drug perturbation + cell context | 预测扰动后的细胞状态 | 直接生成所问 response | response 与实测 response 的误差或相关性 |
+| Gene/drug hit discovery | cell/phenotype query + 完整 gene/drug 候选库 | 每个候选的 `hit_score` 和完整 ranking | 为候选提供 predicted response features | ranking 在有限预算下找回多少实验 hits |
+
+因此，`state_predict(drug_a)` 的输出不是答案。Agent 需要把 drug A 与同一候选库中的其他 drugs 比较，结合
+response analysis、retrieval 和其他授权证据，决定哪些候选更应排在前面。G1 对 genes 做同一件事，D1 对
+compound-dose candidates 做同一件事。
+
+对熟悉 CV/检索的实现者，这更像 query-conditioned retrieval：cell/phenotype context 是 query，gene 或
+compound-dose 是 gallery item，实验 hit 是 hidden relevance label，Agent 输出全 gallery 的 relevance score，
+Recall@Budget/Recall@FDR 衡量 top-ranked items 找回了多少 positives。STATE 类似一个昂贵的 feature extractor，
+不是 ground-truth classifier。
+
+### 3.2 传统 hit discovery 流程如何映射到本系统
+
+传统 gene/drug discovery 通常不是“一次模型调用”，而是一个 design–make/test–learn 循环：先明确目标和实验
+场景，从候选库中优先选择一批做 assay，分析 hits/non-hits 与机制证据，再据此调整下一批候选。Apollo-Bio
+保留这个循环的决策结构，但用冻结 benchmark 的 validation evaluator 代替昂贵的湿实验反馈。
+
+Apollo-Bio 当前只覆盖传统流程中的 **hit identification / virtual screening**，不是完整制药流程：
+
+| 传统阶段 | 实际工作 | Apollo-Bio 当前映射 |
+| --- | --- | --- |
+| Target/problem definition | 确定疾病目标、assay、cell context 和成功标准 | 由外部 benchmark 的 query、hit definition 和 metric 冻结；Agent 不修改 |
+| Library triage / virtual screening | 从大量 genes/compounds 中决定先测谁 | 核心任务：Agent 用 STATE/工具为完整候选库排序 |
+| Primary assay | 对 top candidates 做实验并记录 hits/non-hits | validation/test hidden labels 在 evaluator 内模拟这一步 |
+| Learn and reprioritize | 分析证据，改变下一批候选和筛选规则 | aggregate validation 驱动 ranking revision accept/rollback |
+| Hit-to-lead / lead optimization | 改结构、剂量、选择性、ADMET，再做新实验 | 不在当前任务；新 SMILES、连续 dose 和分子优化属于 Further Work |
+
+所以这里的 “drug discovery” 更准确地说是 **drug hit discovery**：目标是更早找出 benchmark 已实验定义的 hits，
+不是从头设计新分子，也不覆盖 lead optimization、毒理、临床有效性或安全性。
+
+```mermaid
+flowchart LR
+  Q["定义目标场景<br/>cell context + phenotype"] --> L["候选库<br/>genes / compound-dose"]
+  L --> P["优先排序<br/>选择有限实验预算"]
+  P --> X["实验 assay<br/>测得 hits / non-hits"]
+  X --> A["分析机制与失败<br/>更新筛选策略"]
+  A --> P
+
+  Q -. "benchmark mapping" .-> BQ["Query"]
+  L -.-> BC["Frozen candidate index"]
+  P -.-> BR["Complete ranking revision"]
+  X -.-> BV["Protected validation/test labels"]
+  A -.-> BE["Agent evidence analysis<br/>aggregate accept/reject"]
+```
+
+这里有一个重要的 benchmark 安全差异：传统项目团队可以看到每个已测候选的 assay 结果；Apollo-Bio Agent
+不能看到 validation/test 的逐候选 labels，只能得到 aggregate validation metrics。它进化的是**产生完整排序
+的方法**，而不是记住哪个候选已经被 benchmark 告知为 hit。正式 test 只在方法锁定后调用一次。
+
+### 3.3 “可证伪假设”和 “proposal revision” 到底是什么
+
+文档从此统一使用下面三个对象，不再把它们混成“提一个 gene/drug”：
+
+| 对象 | 精确定义 | 不是 |
+| --- | --- | --- |
+| Candidate | 冻结候选 index 中的一个 gene 或 compound-dose | 一份完整 solution |
+| 可证伪科学假设 | 一个会导致**可观察 evidence 预期**和**明确 ranking 改动**的机制/筛选主张，并预先说明什么结果会推翻它 | “这个 gene 很重要”之类不可判定的理由 |
+| Proposal revision | `hypothesis + tool plan + evidence refs + ranking policy + 完整候选 ranking + parent revision` | 单个候选、自然语言答案或一次 STATE 输出 |
+
+一个合格假设必须同时回答四个问题：
+
+1. **主张是什么？** 哪类可观察的 predicted response/机制 evidence 应与 hit 富集相关？
+2. **调用什么来检查？** STATE、response analysis、retrieval 或哪个 task-declared specialist model？
+3. **如果主张成立，ranking 怎样改变？** 哪个 score、权重或 acquisition rule 会变化？
+4. **怎样算被推翻？** 新 revision 未改善 primary metric、违反 guardrail，或所需 evidence 没有出现。
+
+G1 示意例子：`在给定 K562 phenotype query 下，STATE 预测会产生特定 Hallmark response 的 gene 应在 hits 中
+富集。` Agent 批量取得候选的 STATE response，计算该 response evidence，并据此重排**整个** gene index；若
+validation Recall@Budget 没有改善或 Recall@FDR guardrail 回退，该 hypothesis revision 被 reject。
+
+D1 示意例子：`在给定 cell context 下，STATE 预测会把细胞状态推向 benchmark 所定义目标方向的
+compound-dose 应优先于其余候选。` Agent 比较候选库内兼容 compound-dose 的 predicted responses，并可结合
+公开 mechanism/structure evidence 重排**整个** compound index；是否接受仍由外部 benchmark 的正式 metric
+决定，而不是由 STATE 自己判断“药有效”。实际 target direction、candidate 和 hit definition 必须来自最终
+选定的 D1 benchmark，不能由这个例子替 benchmark 发明。
+
+### 3.4 Round、Agent session 和 tool call 的关系
+
+`round` 是一次完整 ranking revision 的产生与 accept/reject，不等于一次 tool call。一次 round 内，
+External Agent session 可以按 evidence 自适应地调用零次、一次或多次辅助工具；一个可评分 revision 必须至少有
+一次真实 STATE lineage。典型控制流是：
+
 ```text
-读取当前 proposal strategy、历史实验、失败案例和已有 tool artifacts
-→ 提出一个可证伪的科学假设与 gene/drug proposal
+读取 task + accepted head
+→ 形成一个主要 hypothesis
+→ 调 STATE（通常对 task unit 批量推理并复用缓存）
+→ 读取 response artifact
+→ 根据结果再调用 response analysis、retrieval 或 specialist model
+→ 比较证据；必要时继续调用工具
+→ 产出一个完整 ranking revision
+→ validation aggregate metrics
+→ accept 或 rollback
+```
+
+工具不是“每种只用一次”的固定流水线：Agent 决定调用顺序和是否需要追加证据，tool budget 决定上限。缓存的
+STATE batch artifact 可以被多次分析，不应为了制造多轮感而重复昂贵 inference。一个 round 只检验一个主要
+hypothesis，是为了让 strategy diff 与 accept/reject 原因可归因；它不限制该 hypothesis 需要多少证据调用。
+
+### 3.5 Self-evolution 合同
+
+```text
+读取当前 accepted proposal revision、历史 aggregate decisions 和已有 tool artifacts
+→ 提出一个可证伪的科学假设与候选 ranking 改动
 → 自主选择并调用 STATE、检索、分析或其他专业模型工具
 → 综合各工具返回的证据、冲突、失败和不确定性
-→ 优化下一版 proposal、工具调用计划或 proposal policy
+→ 生成下一版完整 proposal revision
 → 运行冻结 validation evaluator
 → 按预注册规则 accept/reject
-→ 将 proposal、tool trajectory、证据和决策写入持久 memory
+→ 将 revision、tool trajectory、证据和决策写入持久 memory
 → 重复；结束后只调用一次 hidden test evaluator
 ```
 
-每轮必须持久化 proposal、tool calls、model/tool artifacts、Agent analysis 和下一步决策；被接受的
-proposal strategy/policy 成为新的 revision。只修改临时 prompt、机械重复相同工具调用，或没有根据新
-evidence 改变后续 proposal，均不算 self-evolving。
+每轮必须持久化 proposal revision、tool calls、model/tool artifacts、Agent analysis 和下一步决策；只有
+通过 validation comparator 的 revision 才成为新的 accepted head。只修改临时 prompt、机械重复相同工具
+调用，或没有根据新 evidence 改变后续完整 ranking，均不算 self-evolving。
 
 当前版本冻结公开 STATE checkpoint、weights 和 perturbation representation。Agent 必须分析 STATE 与其他
-授权工具返回的 evidence 来改进后续 gene/drug proposal；可持久化的 self-evolving state 包括科学假设、
-工具调用策略、evidence synthesis、proposal history、calibration/ranking 和 acquisition policy，不训练
+授权工具返回的 evidence 来改进后续 gene/drug ranking；可持久化的 self-evolving state 包括科学假设、
+工具调用策略、evidence synthesis、revision history、calibration/ranking 和 acquisition policy，不训练
 新的 STATE。
 
 该外层流程采用 Rhaister 公开 autoresearch protocol 的关键约束：一次一个假设、validation-driven
@@ -56,7 +166,7 @@ accept/reject、完整实验日志、test 只在最终调用。它是进化协�
 ## 4. 公用 pipeline
 
 Apollo-Bio 的核心不是固定顺序地串联模型，而是一个 **model-driven tool loop**：Agent reasoning model
-根据当前问题选择工具、读取结构化 artifact、分析证据并优化 gene/drug proposal。STATE 是必需的细胞响应
+根据当前问题选择工具、读取结构化 artifact、分析证据并优化 gene/drug hit ranking。STATE 是必需的细胞响应
 预测工具；检索、数据分析和其他专业模型通过同一个工具接口按需调用。任务本身、已选任务候选集、STATE weights
 和 evaluator 始终冻结。
 
@@ -67,13 +177,13 @@ flowchart TD
   subgraph AB["Apollo-Bio — model-driven tool-use discovery pipeline"]
     direction TD
 
-    subgraph AG["Agent reasoning — core proposal optimization loop"]
+    subgraph AG["Agent reasoning — core ranking-revision loop"]
       ER["ExternalAgentRuntime<br/>独立 session、workspace、结果投影"]
       A["Reasoning model<br/>理解问题、形成假设、选择下一步工具"]
       C["Structured tool call<br/>tool ID + schema-valid arguments"]
       Z["Evidence synthesis<br/>比较 artifacts、识别失败与不确定性"]
-      B["Optimized proposal<br/>gene / compound-dose + rationale"]
-      M["Persistent memory<br/>proposal、evidence、decision、parent revision"]
+      B["Proposal revision<br/>hypothesis、policy、full ranking、evidence refs"]
+      M["Persistent memory<br/>revision、evidence、decision、parent"]
     end
 
     subgraph TI["Unified tool interface — one contract for every backend"]
@@ -135,13 +245,13 @@ flowchart TD
 评测。当前 Agent 执行入口采用最新 main 的 `ExternalAgentRuntime`；能关闭 built-in tools 的 Claude Code
 或 pi session 通过
 Bio 专属 MCP stdio server 调用 runtime-local scientific tools，再由同一个 `ToolBridge` 执行授权、预算和
-artifact 合同。核心闭环是 `reason → call tool → receive artifact → analyze → update proposal`，而不是
+artifact 合同。核心闭环是 `reason → call tool → receive artifact → analyze → update full ranking`，而不是
 `prompt → STATE → score` 的固定三步。
 
 框外的 task package 在搭建 pipeline 前已经完成任务选择、数据筛选、checkpoint 兼容性确认和版本冻结，
 不是 evolution loop 的一部分。所有模型和工具输出都先写入 artifact/trajectory，再返回 Agent；STATE 或
-其他专业模型给出的是 proposal-support evidence，不是实验真值。Agent 可以改变工具调用计划、proposal
-和 proposal policy，但不能改变工具实现、公开 checkpoints、task 或 evaluator。
+其他专业模型给出的是 ranking-support evidence，不是实验真值。Agent 可以改变工具调用计划、evidence
+synthesis 和 ranking policy，但不能改变工具实现、公开 checkpoints、task 或 evaluator。
 
 ### 4.1 组件权威与责任边界
 
@@ -155,7 +265,7 @@ flowchart TB
   end
 
   subgraph AGENT["External Agent process"]
-    RM["Reasoning model<br/>hypothesis、tool choice、proposal"]
+    RM["Reasoning model<br/>hypothesis、tool choice、ranking revision"]
   end
 
   subgraph TOOL["Scientific tool process"]
@@ -188,7 +298,7 @@ flowchart TB
 | Bio MCP + `ToolBridge` | 工具发现、dispatch、allowlist、budget、typed response | Agent policy、final-test access |
 | Scientific tool adapter | STATE/analysis/retrieval evidence 与 provenance | 实验真值、strategy acceptance |
 | Evolution state | parent revision、accepted head、rollback、replay | 修改 evaluator 或查看逐候选 labels |
-| Protected evaluator | exact-index scoring 与 aggregate receipt | proposal generation、Agent memory |
+| Protected evaluator | exact-index scoring 与 aggregate receipt | ranking generation、Agent memory |
 | Test-once coordinator | 锁定 bundle、原子 claim、最终 receipt | 给 Agent 提供下一轮 feedback |
 
 ### 4.2 一轮 evolution 的运行时序
@@ -226,14 +336,14 @@ validation capability；`benchmark_test` 不存在于任何 Agent tool catalog�
 
 | 阶段 | 输入 | 输出 | 固定边界 |
 | --- | --- | --- | --- |
-| Proposal | 当前 proposal strategy、历史结果、已有 tool artifacts、公开知识 | gene/drug candidates、rationale 和计划验证的假设 | 一轮只检验一个主要假设 |
-| Tool call | 当前 proposal、tool catalog、artifact refs | schema-valid tool request | 只调用 task grant；allowlist/budget/timeout 强制执行 |
+| Hypothesis + plan | accepted head、历史 aggregate decisions、已有 tool artifacts、公开知识 | 一个主要可证伪假设、预期 evidence、ranking intervention 和 tool plan | 不读取逐候选 validation/test outcomes |
+| Tool call | hypothesis、tool catalog、artifact refs | schema-valid tool request | 同一 round 可按 evidence 多次调用；只调用 task grant；allowlist/budget/timeout 强制执行 |
 | Resolution | benchmark candidate、checkpoint manifest | canonical perturbation ID 或明确拒绝 | 不删除无法预测的 benchmark rows |
 | STATE inference | basal cells、合法 perturbation、公开 checkpoint | predicted cells/effects 和 evidence package | weights 与 perturbation mapping 冻结；输出可供 Agent 分析 |
 | Evidence synthesis | 多个 model/tool artifacts、失败信息 | 对假设的支持/反驳、不确定性和下一步建议 | 每个 claim 回链到 artifact |
-| Ranking | 累积 tool/model evidence、当前 proposal strategy | 全候选 hit scores/ranking | STATE evidence 必须参与；不读取 validation/test labels |
+| Proposal revision | hypothesis、tool plan、累积 evidence、parent revision | ranking policy、evidence refs 和全候选 hit scores/ranking | STATE evidence 必须参与；完整覆盖 frozen index；不读取 validation/test labels |
 | Validation | ranking、隔离 labels、官方 evaluator | 聚合 discovery metrics | 不返回逐候选答案 |
-| Final test | 锁定的最终 proposal/ranking strategy | 一次最终结果 | test 不回流 evolution memory |
+| Final test | 锁定的最终 ranking strategy 与完整 ranking | 一次最终结果 | test 不回流 evolution memory |
 
 ### 4.4 工具接口与最小工具面
 
@@ -241,19 +351,19 @@ validation capability；`benchmark_test` 不存在于任何 Agent tool catalog�
 package 显式授权的工具；每次调用必须记录参数、输入输出 artifact refs、backend/model revision、耗时和
 失败状态。工具结果不得只返回自然语言结论，必须提供可复查的结构化字段和 artifact。
 
-| 工具类别 | 逻辑接口 | 在 proposal 优化中的作用 | 当前边界 |
+| 工具类别 | 逻辑接口 | 在 ranking revision 中的作用 | 当前边界 |
 | --- | --- | --- | --- |
-| STATE model | `state_predict` | 预测 proposal 的 post-perturbation cellular response | 已实现注入式 adapter 和 external MCP 暴露；生产 checkpoint/data 尚未接入 |
+| STATE model | `state_predict` | 为候选生成 post-perturbation cellular-response evidence | 已实现注入式 adapter 和 external MCP 暴露；生产 checkpoint/data 尚未接入 |
 | Response analysis | `response_analyze` | 将 STATE response 转成 effect evidence | 已实现；不读取 hidden labels |
-| Ranking | `effect_to_hit_rank` | 将 effect evidence 转成完整候选 ranking | 已实现默认 conversion；Agent proposal ranking 也保留 STATE lineage |
-| Validation | `benchmark_validate` | 返回 aggregate metrics 驱动 proposal/policy 改进 | 已实现；生产路径只能接 Podman validator |
+| Ranking | `effect_to_hit_rank` | 将 effect evidence 转成完整候选 ranking | 已实现默认 conversion；Agent ranking revision 也保留 STATE lineage |
+| Validation | `benchmark_validate` | 返回 aggregate metrics 驱动 ranking-policy 改进 | 已实现；生产路径只能接 Podman validator |
 | Artifact access | `artifact_get` | 读取工具产生的结构化 evidence | 已实现；只能读取当前 run 授权 artifacts |
 | Retrieval / specialist model | task-declared future ToolSpec | 获取文献、sequence、structure 或其他辅助证据 | 统一接口已留 seam，但尚未实现或授权具体 backend |
 
 以上五个下划线名称是当前实际 `ToolSpec` ID；`benchmark_test` 故意不存在。最终 test 只能由
 coordinator 通过 test-once ledger 调用，结果不回流 Agent。其他专业模型只有在
 task package 明确声明模型、用途、输入输出和 revision 时才能出现。例如 sequence model 可以为 gene
-proposal 提供序列层证据，但不能把 CRISPRi gene label 改写成新 variant 任务；chemistry model 可以分析
+ranking 提供序列层证据，但不能把 CRISPRi gene label 改写成新 variant 任务；chemistry model 可以分析
 已收录 compound，却不能把新 SMILES 当成当前 Tahoe checkpoint 可执行的扰动。
 
 ## 5. 外部科学任务
@@ -263,9 +373,9 @@ proposal 提供序列层证据，但不能把 CRISPRi gene label 改写成新 va
 | 生物术语 | 对应 ML 术语 | 含义 |
 | --- | --- | --- |
 | Cell context / phenotype | Query / context | 当前要解决的具体场景 |
-| Gene 或 compound-dose | Candidate | Agent 可以选择的候选项 |
+| Gene 或 compound-dose | Candidate / gallery item | 完整候选库中的一个可排序对象 |
 | STATE response 和其他工具结果 | Features / evidence | 帮助 Agent 判断候选是否值得优先选择 |
-| Proposal | Selected candidate / ranked batch | Agent 建议优先验证的候选 |
+| Proposal revision | Scoring/ranking policy + full ranked list | Agent 本轮建议的完整排序方法与结果；top-ranked batch 才是建议优先实验的候选 |
 | Experimental hit | Hidden positive label | 外部实验认定的真实成功候选 |
 | Recall@Budget / Recall@FDR | Ranking metrics | 衡量有限预算下找回多少真实 positives |
 
@@ -286,8 +396,8 @@ revision `36620ca45f18fb088dd894cea5336744524dff0a`；实现时必须把 revisio
 - Experiment simulation：目标 empirical FDR 下的 maximum recall；论文主报告 FDR 为 20%。
 
 PerturbHD 允许任何能产生合法 ranking 的方法。Apollo-Bio 要求 Agent 经统一接口调用多种科学工具，其中
-STATE predicted gene-level effects 是每个 proposal 必须包含的核心证据；检索、response analysis 和可选
-specialist model 用于解释、交叉验证和改进下一批 proposal。不得改变 Hallmark phenotype、top-2% hit
+STATE predicted gene-level effects 是每个可评分 revision 必须包含的核心证据；检索、response analysis 和可选
+specialist model 用于解释、交叉验证和改进下一版完整 ranking。不得改变 Hallmark phenotype、top-2% hit
 criterion、split 或 evaluator。
 
 #### G1 的 ML task mapping
@@ -299,7 +409,7 @@ G1 是一个 **gene ranking** 任务：给定细胞场景和目标 phenotype，�
 | 输入场景 | `dataset + cell context + Hallmark phenotype`，即 query/context |
 | 候选 | Held-out genes，即 candidate pool |
 | 模型与工具 | STATE、检索和表达分析，即 feature/evidence providers |
-| Agent 输出 | 下一批 genes 或完整 gene ranking |
+| Agent 输出 | 每个 `(gene, phenotype)` 的 `hit_score` 与完整 gene ranking；top-ranked genes 是建议实验的 batch |
 | 隐藏答案 | 实验定义的 top-2% hit genes，即 positive labels |
 | 指标 | `Recall@Budget(5%)` 和 `Recall@FDR(20%)` |
 
@@ -307,26 +417,28 @@ G1 是一个 **gene ranking** 任务：给定细胞场景和目标 phenotype，�
 flowchart LR
   subgraph G1["G1 — PerturbHD gene hit discovery"]
     direction LR
-    U["Frozen compatible gene task<br/>dataset、候选基因、split"] --> A["Agent proposal<br/>候选 gene + biological rationale"]
-    A --> N["Gene resolver<br/>symbol/ID 归一化"]
-    N --> TI["Unified tool interface"]
+    U["Frozen compatible gene task<br/>query、完整候选基因、split"] --> A["Agent hypothesis + tool plan<br/>预期 evidence、ranking intervention"]
+    A --> TI["Unified tool interface"]
     TI --> R0["gene/pathway/literature retrieval"]
     TI --> S["state_predict<br/>ST-HVG/SE-Replogle"]
     TI --> OM["optional specialist model<br/>sequence-level supporting evidence"]
+    A --> N["Gene resolver<br/>每个 STATE request 的 symbol/ID 归一化"] --> S
     C["Matched basal/control cells"] --> S
     S --> DA["response_analyze<br/>DE、Hallmark effects、uncertainty"]
     R0 --> E["Typed evidence artifacts"]
     OM --> E
     DA --> E
-    E -->|"分析后提出下一批 gene"| A
-    E --> H["Frozen effect-to-hit conversion<br/>Hallmark activity score"]
-    H --> R["Gene hit ranking"]
+    E --> Z["Agent evidence synthesis<br/>支持、反驳、不确定性"]
+    Z -->|"证据不足时继续调用工具"| A
+    Z --> H["Ranking policy<br/>生成所有 candidate hit scores"]
+    H --> R["Complete gene hit ranking revision"]
     R --> V["PerturbHD evaluator"]
     V --> O["Recall@Budget 5%<br/>Recall@FDR 20%"]
+    O -->|"aggregate accept / rollback"| A
   end
 ```
 
-Agent 根据工具 evidence 反复优化 gene proposal；已选任务的候选集、hit 定义、split 和 evaluator 保持冻结。
+Agent 根据工具 evidence 反复优化完整 gene ranking；已选任务的候选集、hit 定义、split 和 evaluator 保持冻结。
 Replogle checkpoint 兼容性在 task package 构建阶段确认，不进入运行时 loop。
 
 #### G1 的外部评估与 workflow alignment
@@ -389,6 +501,12 @@ Score:  upstream early-retrieval metric, evaluated on the frozen test split
 | Agent 输出的 `hit_score` | retrieval score / logit | 分数越高，越应该先做实验 |
 | EF、Recall@Budget、PR-AUC 等 | retrieval metric | 是否把 positives 排到了前面 |
 | STATE、检索、化学模型 | feature extractors | 只提供 evidence，不提供真值 |
+
+D1 的 Agent 不是拿一个 drug 问一次“它对细胞有什么影响”。一轮 D1 evolution 从完整 compound library 和当前
+accepted ranking 开始：Agent 先提出一个会改变排序的 hypothesis，再为候选批量取得 STATE-compatible response
+evidence，按结果决定是否追加 mechanism/structure/retrieval 工具，最后为**所有** `(query, candidate)` 重新
+打分。validation 只告诉 coordinator 新 ranking 的 aggregate metric 是否改善；Agent 不会得到“drug A 是 hit、
+drug B 不是”的逐候选答案。下一轮优化的是 evidence-to-score 方法，而不是重复询问同一个 drug。
 
 #### Benchmark 选择分两关
 
@@ -477,7 +595,7 @@ self-evolution loop。
 
 STATE 是 G1 以及未来任何被激活 D1 都必须调用的核心领域模型，但它不是 pipeline orchestrator，也不是
 Agent 唯一可用的模型。Agent 通过统一工具接口调用 STATE、检索/分析工具和 task-declared specialist
-models，并负责综合各类 artifact、处理证据冲突、选择下一步工具和优化 proposal。
+models，并负责综合各类 artifact、处理证据冲突、选择下一步工具和优化完整 ranking revision。
 
 ### 6.1 当前公开 checkpoint 的扰动边界
 
@@ -494,8 +612,8 @@ collection 提供 HVG 和 SE 两种 basal-cell representation；它们不代表�
 
 这里的“支持”严格表示：候选能够解析为所选公开 checkpoint 自带的 perturbation mapping，并且 basal
 representation、gene space 和 cell context 通过兼容性检查。公开 ST checkpoint 接收的是结构化
-`pert_col` 标签/编码，不是自然语言，也不是通用 SMILES 编码器。Agent 可以用自然语言形成假设，但执行前
-必须输出结构化 proposal，并由 deterministic resolver 解析：
+`pert_col` 标签/编码，不是自然语言，也不是通用 SMILES 编码器。Agent 可以用自然语言形成假设，但每个
+STATE tool request 都必须输出结构化 perturbation candidate，并由 deterministic resolver 解析：
 
 ```json
 {"perturbation_type": "gene", "target": "STAT1", "context": "K562"}
@@ -503,7 +621,7 @@ representation、gene space 和 cell context 通过兼容性检查。公开 ST c
 ```
 
 resolver 必须对照 checkpoint manifest 做 exact membership check。alias 归一化、单位换算和拒绝原因必须
-可审计；无法唯一解析、超出词表或 context 不兼容的 proposal 不进入 STATE，也不从 benchmark candidate
+可审计；无法唯一解析、超出词表或 context 不兼容的 tool request 不进入 STATE，也不从 benchmark candidate
 universe 中静默删除。Apollo-Bio 当前任务不宣称公开 checkpoint 能对任意新 gene、任意 dose 或任意
 SMILES 做零样本预测。
 
@@ -519,10 +637,10 @@ D1 图描述 benchmark selection、STATE audit 与 drug ranking 的连接关系�
 - D1 按 Gate A 选择完整公开的 drug hit-ranking benchmark，再按 Gate B 检查其 ST-Tahoe perturbation vocabulary、drug-dose、
   gene space、context 和 training split 均通过兼容性审计后，才建立 task package。
 - 每轮必须记录 reasoning-model revision、完整 tool calls、各 backend/model revision、参数、data revision、
-  seed、输出 artifacts 和 proposal lineage。
+  seed、输出 artifacts 和 proposal-revision lineage。
 - 不支持的候选必须 fail closed；不得删掉 test candidates 或用真实 outcome 替代 STATE prediction。
 
-Agent 可以进化工具选择计划、evidence synthesis、proposal policy、retrieval、calibration、hit-score/ranking
+Agent 可以进化工具选择计划、evidence synthesis、ranking policy、retrieval、calibration、hit-score/ranking
 和 acquisition policy；不能修改工具实现、公开 checkpoint weights、perturbation mapping、evaluator、
 hidden labels、split、budget 或 test-access policy。
 
@@ -561,13 +679,13 @@ Pearson correlation 及其 top-gene/Systema variants。它们不能替代 Recall
 discovery metrics 自行合成 overall score。
 
 其他专业模型和分析工具只报告各自冻结的 diagnostics、coverage、failure rate 和调用成本。辅助模型分数
-不得当作实验标签；tool/model ablation 可以解释哪些证据改善了 proposal，但不能另造综合 benchmark 分数。
+不得当作实验标签；tool/model ablation 可以解释哪些证据改善了 ranking revision，但不能另造综合 benchmark 分数。
 
 ### 8.3 进化审计
 
-每轮记录 hypothesis、proposal、tool selection、tool calls、所有 model/tool artifacts、Agent evidence
-synthesis、下一版 proposal、strategy diff、validation metrics、runtime/cost、accept/reject、失败原因和
-parent revision。必须能从下一版 proposal 回溯到具体证据，而不是只保存自然语言摘要。`best-so-far`
+每轮记录 hypothesis、tool plan、tool calls、所有 model/tool artifacts、Agent evidence synthesis、完整
+proposal revision、strategy/ranking diff、validation metrics、runtime/cost、accept/reject、失败原因和
+parent revision。必须能从下一版 ranking 回溯到具体证据，而不是只保存自然语言摘要。`best-so-far`
 validation curve、accepted/rejected counts、schema-valid tool-call rate 与计算成本用于审计系统是否持续
 改进，但不作为新的生物学 benchmark score。
 

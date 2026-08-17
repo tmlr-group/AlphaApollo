@@ -4,15 +4,62 @@
 做到什么、下一步做什么、按什么 milestone 验收。当前执行主线是 PerturbHD gene hit discovery；drug hit
 benchmark 的筛选可以并行进行，选择标准直接引用 design 的 D1 Gate A/Gate B，不在这里维护第二份任务定义。
 
-## 1. 当前代码能力
+## 1. 任务心智模型与当前代码能力
+
+### 1.1 实现者先掌握的运行模型
+
+任务定义、对象和例子只以 [`design.md` §3](design.md#3-什么才算-self-evolving) 为准。实现时先固定以下五个
+事实，否则很容易把系统写成“选一个 drug，调用一次 STATE，看细胞会怎样”的 response demo：
+
+1. **输入是一整个检索任务。** 一个 query/context 加一个冻结 gene 或 compound-dose candidate index，不是一个
+   待预测的 drug。
+2. **STATE 是 feature tool。** 它预测候选的 cellular response；它不知道 benchmark hit label，也不决定哪个
+   drug/gene 最终有效。
+3. **Agent 的最终输出是 proposal revision。** 它包含一个可证伪 hypothesis、tool/evidence lineage、ranking
+   policy 和覆盖完整 candidate index 的 scores；单个 gene/drug 只是其中一行。
+4. **一个 round 可以有多个 tool calls。** Agent 必须读取前一个工具的 observation，才能决定继续分析、检索、
+   调其他模型或结束本轮；不是每个工具按固定顺序各调用一次。
+5. **多轮更新的是排序方法。** validation 只返回 aggregate metrics；accept 就更新 head，reject 就 rollback。
+   Agent 不会得到逐候选 hit/non-hit 答案，test 也不会参与下一轮。
+
+范围同样要说清：当前只实现传统 discovery 的 hit-identification / virtual-screening 环节。Target definition 由
+benchmark 固定；新 SMILES、hit-to-lead、ADMET、剂量优化和临床结论都不在当前实现范围。
+
+下面是一条实现和 UI 都应能直接展示的最小 teaching trace。它只说明控制流，不是 benchmark 结果：
+
+```text
+Seed
+  输入：frozen query + 完整 candidate index
+  输出：initial full ranking，成为 accepted head
+
+Round 1
+  hypothesis H1：某类 STATE response evidence 应让 hits 更靠前
+  Agent → state_predict → 读取 response artifact
+        → response_analyze → 读取 pathway/effect summary
+        → 发现证据不足 → retrieval / specialist tool → 读取补充 evidence
+        → 生成覆盖完整 index 的 ranking revision r1
+  validation：aggregate primary/guardrail 未改善
+  decision：reject r1；accepted head 仍是 seed；r1 和证据链进入历史
+
+Round 2
+  hypothesis H2：根据上一轮失败，更换 evidence-to-score 规则
+  Agent → 读取已授权缓存 artifacts → 按需追加工具 → 生成完整 ranking revision r2
+  validation：满足预注册 accept 条件
+  decision：accept r2；r2 成为下一轮 parent
+```
+
+代码、测试、trajectory 和 UI 至少要能区分 `candidate`、`hypothesis`、`tool observation`、`proposal revision`、
+`aggregate decision` 和 `accepted head`。把它们压成一个自然语言“proposal”字段会重新制造本次理解问题。
+
+### 1.2 当前代码能到哪里
 
 当前代码已具备 self-evolving workflow 的主要控制面，但尚未具备正式 G1 的科学资产。准确地说，以下三段边界
 已分别验证：
 
-1. `ExternalAgentRuntime` 可以运行 proposal session，将 Bio scientific tools 通过 MCP 暴露给 external Agent，
+1. `ExternalAgentRuntime` 可以运行 revision-planning session，将 Bio scientific tools 通过 MCP 暴露给 external Agent，
    并把最终 JSON 严格解析为 coordinator-owned ranking revision。
-2. STATE→response analysis→完整 proposal ranking→aggregate validation→accept/reject→rollback/replay 可以运行，
-   proposal、artifacts、metrics 和 decision 有完整 lineage。
+2. STATE→response analysis→完整 ranking revision→aggregate validation→accept/reject→rollback/replay 可以运行，
+   hypothesis、tool artifacts、ranking、metrics 和 decision 有完整 lineage。
 3. validation/test evaluator 可以在隔离边界中执行完整索引校验、PerturbHD metrics、validation budget 和
    test-once bundle；synthetic rootless Podman smoke 已跑通。
 
@@ -22,7 +69,7 @@ benchmark 的筛选可以并行进行，选择标准直接引用 design 的 D1 G
 | 能力 | 当前实现 | 已验证 | 剩余边界 |
 | --- | --- | --- | --- |
 | 冻结任务 | `TaskPackage` 固定 `(pert, pheno)` index、manifest digest 和 STATE compatibility report | 缺失、多余、重复候选 fail closed | 12 个正式 G1 task units、split 与 hashes 尚未物化 |
-| External Agent | `ExternalAgentRuntime` + `ExternalAgentRankingProposer`；每个 revision 使用独立 session/workspace | external outcome projection、严格 proposal schema、完整候选覆盖 | 尚未运行 live Claude Code/pi scientific session；当前 Codex MCP 模式不能关闭 built-ins，故 fail closed |
+| External Agent | `ExternalAgentRuntime` + `ExternalAgentRankingProposer`；每个 revision 使用独立 session/workspace | external outcome projection、严格 revision schema、完整候选覆盖 | 尚未运行 live Claude Code/pi scientific session；当前 Codex MCP 模式不能关闭 built-ins，故 fail closed |
 | Scientific tools | `state_predict`、`response_analyze`、`effect_to_hit_rank`、`artifact_get`、`benchmark_validate` | schema、grant、budget、MCP round-trip、artifact lineage、红化失败 | 真实 STATE/validator factory config、retrieval/specialist tools 尚未部署 |
 | Evolution state | immutable parent、accepted head、aggregate comparator、reject rollback、resume/replay/lock | seed、accept、reject、failure、tie、lineage 测试 | 尚无正式 initial/final strategy bundle |
 | Validation | exact-index preflight、PerturbHD tie semantics、aggregate-only result | metrics golden tests 与 synthetic Podman smoke | 尚未对 pinned upstream evaluator/data 做 differential reproduction |
@@ -51,7 +98,7 @@ flowchart LR
 | M0 冻结 G1 任务 | partial | 把 PerturbHD 变成不可漂移、label-free 的公开 task package | pinned code/data/splits；12 task units；ordered index；public/protected manifests；STATE compatibility 与 leakage report | 所有 revision/hash 可复查；Agent 输入不含 validation/test labels；不从方法交集缩小 index |
 | M1 复现 PerturbHD | partial | 证明本地 evaluator 与 upstream 是同一任务 | hit construction；Recall@Budget/FDR differential tests；Mean 与可运行 baselines；四 datasets × 三 seeds 聚合 | 指标与 pinned upstream 一致；差异有审计说明；不自建 overall score |
 | M2 接入可信 STATE | partial | 为正式 G1 生成可审计且无 test leakage 的 STATE evidence | checkpoint/config/map hashes；公开 basal/control artifacts；batch inference；Hallmark effect artifacts；coverage report | checkpoint 未见所选 test responses/labels；完整 index 可映射；非零退出、缺 row 和不兼容 context fail closed |
-| M3 External Agent + scientific tools | partial | 让 external reasoning Agent 真正调用工具、分析结果并改 proposal | Bio MCP composition；live external session；proposal parser；STATE/analysis/retrieval artifacts；tool grants 与成本记录 | trajectory 证明 Agent 读取真实 tool result 后改变 ranking；不能调用 shell/hidden test；每个 revision 完整覆盖候选集 |
+| M3 External Agent + scientific tools | partial | 让 external reasoning Agent 根据 tool observations 形成可证伪假设并修改完整 ranking | Bio MCP composition；live external session；revision parser；STATE/analysis/retrieval artifacts；annotated teaching trace；tool grants 与成本记录 | trajectory 证明工具调用不是固定一次流水线，且 Agent 读取真实 observation 后改变后续 tool choice 或 ranking；不能调用 shell/hidden test；每个 revision 完整覆盖候选集 |
 | M4 隔离 self-evolution | partial | 在 validation 上无人干预地多轮进化，并保持可回滚和不可泄漏 | 3–5 轮 smoke；accepted/rejected/failed revisions；label canary；protected evaluator image；resume/replay；固定预算 | 每个评分 revision 有 STATE lineage；只返回 aggregate validation；reject 后 head 不动；test 不进入 Agent catalog/memory |
 | M5 正式 G1 评测 | not started | 一次性评估冻结的 initial/final/controls 并形成可复查报告 | locked strategy bundle；test-once receipt；Recall curves；95% CI；baselines；ablations；runtime/cost；trajectory | test ledger 只 claim 一次；报告四 datasets × 三 seeds；性能结论不超出 benchmark 支持范围 |
 | M6 选择 D1 benchmark | partial | 按 design §5.2 从公开任务中选出可复现且可做 STATE audit 的 drug hit-ranking benchmark | Ruiqiu benchmark card；官方 baseline/evaluator 复现；Gate A verdict；供 Gate B 使用的原始 IDs/context 字段 | Gate A 十项全 pass；本地指标与官方一致；失败候选有明确 reject reason |
@@ -83,15 +130,21 @@ flowchart LR
 - 使用最新 main 的 `ExternalAgentRuntime`；external session 通过 Bio MCP stdio server 调用 runtime-local tools。
 - production session 必须关闭 Agent 自带的 shell/file tools，仅保留 task-granted scientific tools。当前使用
   Claude Code 或 pi；最新 main 的 Codex MCP 模式无法关闭 native tools，因此明确拒绝该组合。
-- 将 `ExternalAgentRankingProposer` 接入 `StateEvolutionRunner`，对 proposal JSON、parent、revision 和完整候选覆盖
-  由 coordinator 校验，Agent 不能自行改变 lineage。
+- 将 `ExternalAgentRankingProposer` 接入 `StateEvolutionRunner`；coordinator 校验 hypothesis、parent、ranking-policy
+  diff、evidence refs 和完整候选覆盖，Agent 不能自行改变 lineage。
+- 增加一条与 §1.1 同构的两轮 annotated teaching trace：至少包含一次 reject/rollback 和一次 accept；其中一轮
+  必须证明 Agent 在读取 `state_predict` observation 后才决定下一次 analysis/retrieval/specialist call，并在最终
+  ranking revision 中引用这些 artifacts。constructed fixture 必须标记为控制流示意，不能显示成 benchmark 成绩。
+- 增加反例测试：只输出一个 candidate、只有自然语言理由、没有 STATE lineage、每个工具机械调用一次但 observation
+  未被后续决策消费，均不得记为成功 evolution revision。
 - 增加 retrieval/specialist tool 前，先冻结它的输入、输出、revision、成本和 provenance；不建立通用空框架。
 
 ### M4 — 隔离 self-evolution
 
 - 构建签名、digest-pinned protected evaluator image，并运行 no-network/no-mount/read-only label canary。
 - 预注册轮数、validation calls、compute budget、primary/guardrail comparator 和失败策略。
-- 跑 3–5 轮 live smoke；核对 Agent analysis→tool evidence→strategy diff 的因果链和 append-only replay。
+- 跑 3–5 轮 live smoke；核对 hypothesis→tool observation→Agent analysis→ranking diff→aggregate decision 的因果链
+  和 append-only replay；同一 round 允许多次调用工具，但昂贵 STATE batch inference 应按 task/revision 缓存复用。
 - test-once 在调用前 claim；crash 也消耗机会；test receipt 不写回下一轮 prompt 或 memory。
 
 ### M5 — 正式 G1 评测
@@ -102,10 +155,15 @@ flowchart LR
 
 ### M6 — 选择 D1 benchmark
 
+- Ruiqiu 的目标不是实现“drug 作用到一个 cell 会怎样”的单样本 predictor，也不是设计 discovery Agent；他的目标
+  是找到并复现一个标准 query-to-gallery ranking benchmark：给定 query，对官方完整 compound library 的每条
+  candidate 输出 score，再用官方 hidden hit labels 和 early-retrieval metric 判分。
 - 将 [`design.md` §5.2](design.md#52-d1drug-hit-discovery) 的 Gate A 验收单直接交给 Ruiqiu；不要求他设计
   STATE、Agent prompt 或 self-evolution。
 - 优先复现 CARA Virtual Screening；Lo-Hi 作为外部 ranking 对照；Rhaister regression 记录为 reject case。
 - 对每个候选提交一页 benchmark card、Gate A 逐项证据、官方 baseline prediction 和本地 evaluator 输出。
+- benchmark card 顶部必须先用一行 CV/ML 语言写清 `query / gallery / hidden positive / prediction row / primary
+  metric`，再列生物字段名；若无法填满这五项，说明 task 尚未 formalize，不能进入 Gate B。
 - Apollo-Bio 团队只对 Gate A 通过者做 Gate B；任何失败都写明缺失合同和下一步，不自行补 hit threshold。
 
 ### M7 — 实现并评测 D1
@@ -142,7 +200,8 @@ test 才能产生 benchmark performance。D1 不属于 G1 完成条件；M6 负�
 ## 6. 强制边界
 
 - 不修改外部 task、hit definition、split、budget、evaluator 或 hidden labels。
-- 不把没有真实 tool call、artifact feedback 和 proposal change 的多轮对话称为 self-evolution。
+- 不把没有真实 tool observation、evidence-backed ranking diff 和 accept/rollback decision 的多轮对话称为
+  self-evolution。
 - 不用 LLM judge 评生物学正确性，不从 test artifacts、cache、日志或异常信息恢复 labels。
 - 不只报告 best run；accepted、rejected、failed revisions 全部保留。
 - 当前 G1 只使用通过 split 审计的公开 Replogle 单基因扰动；Tahoe compound-dose 用于 M6/M7 的 D1 兼容审计。
@@ -153,7 +212,7 @@ test 才能产生 benchmark performance。D1 不属于 G1 完成条件；M6 负�
 
 ## 7. 当前验证记录
 
-- `tests/workflows/bio` 覆盖 task package、scientific tools、ExternalAgentRuntime proposal、MCP round-trip、
+- `tests/workflows/bio` 覆盖 task package、scientific tools、ExternalAgentRuntime ranking revision、MCP round-trip、
   evolution state、PerturbHD metrics、sandbox policy 和 test-once failure paths。
 - synthetic Podman smoke 已验证 seed→STATE-informed revision→aggregate validation→accept→trajectory persistence；
   synthetic Recall 只用于控制流验证，不是 benchmark 分数。
