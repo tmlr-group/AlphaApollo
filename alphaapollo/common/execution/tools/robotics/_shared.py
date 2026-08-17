@@ -19,7 +19,14 @@ from alphaapollo.common.artifacts.schemas import require_json_value
 from alphaapollo.common.execution.robotics import RobotObservation
 from alphaapollo.common.execution.tools.base import ToolRequest, ToolResponse
 
-__all__ = ["json_mapping", "object_schema", "proprio_value", "proprio_view", "runtime_failure"]
+__all__ = [
+    "json_mapping",
+    "object_schema",
+    "proprio_value",
+    "proprio_view",
+    "runtime_failure",
+    "thaw_json",
+]
 
 
 def object_schema(
@@ -62,6 +69,20 @@ def json_mapping(value: Mapping[str, Any], *, path: str) -> dict[str, Any]:
     copied = deepcopy(dict(value))
     require_json_value(copied, path=path)
     return copied
+
+
+def thaw_json(value: Any) -> Any:
+    """Deep-convert frozen record values (MappingProxyType/tuple) to plain JSON.
+
+    Frozen records nest ``MappingProxyType``, which neither ``deepcopy`` nor
+    ``json.dumps`` accepts; tool payloads must thaw before serializing.
+    """
+
+    if isinstance(value, Mapping):
+        return {str(key): thaw_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [thaw_json(item) for item in value]
+    return value
 
 
 def proprio_view(observation: RobotObservation) -> dict[str, Any]:

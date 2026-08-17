@@ -120,7 +120,7 @@ class _Backend:
             steps_used=3,
             terminated=terminal,
             truncated=False,
-            success=self.terminal_success if terminal else False,
+            success=self.terminal_success if terminal else None,
             termination_reason="task_success" if terminal else None,
             info={"backend": "fake"},
         )
@@ -302,7 +302,7 @@ def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> No
     assert payload["provider"] == "fake-vla"
     assert payload["observation"]["state"]["camera"]["artifact_id"] == "sha256:frame-5"
     assert payload["environment_terminated"] is False
-    assert payload["environment_success"] is False
+    assert payload["environment_success"] is None
     assert payload["next_action_required"] is True
 
 

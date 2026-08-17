@@ -45,9 +45,29 @@ class MCPToolClient(Protocol):
     ) -> object: ...
 
 
+def _content_texts(value: object) -> list[str]:
+    content = getattr(value, "content", None)
+    texts: list[str] = []
+    if isinstance(content, Sequence) and not isinstance(content, (str, bytes, bytearray)):
+        for block in content:
+            text = block.get("text") if isinstance(block, Mapping) else getattr(block, "text", None)
+            if isinstance(text, str):
+                texts.append(text)
+    return texts
+
+
+def _error_detail(texts: Sequence[str]) -> str:
+    return " ".join(" ".join(text.split()) for text in texts if text.strip())[:300]
+
+
 def _mapping_result(value: object) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
+    # A server-side tool exception arrives as isError=True whose text block may
+    # itself be JSON; it must never parse as a successful structured result.
+    if bool(getattr(value, "isError", False)) or bool(getattr(value, "is_error", False)):
+        detail = _error_detail(_content_texts(value))
+        raise MCPProviderError("MCP tool reported an error" + (f": {detail}" if detail else ""))
     for attribute in ("structured_content", "structuredContent"):
         structured = getattr(value, attribute, None)
         if isinstance(structured, Mapping):
@@ -68,7 +88,7 @@ def _mapping_result(value: object) -> dict[str, Any]:
                 return dict(decoded)
     # A tool exception on the server side arrives as a plain error text block;
     # surface it, or the caller only ever sees this generic complaint.
-    detail = " ".join(" ".join(text.split()) for text in texts if text.strip())[:300]
+    detail = _error_detail(texts)
     raise MCPProviderError(
         "MCP tool returned no structured mapping" + (f"; server said: {detail}" if detail else "")
     )

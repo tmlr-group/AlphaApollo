@@ -98,11 +98,41 @@ def _validate_schema(schema: object, *, path: str) -> None:
             f"{path} uses schema keyword(s) {unknown} that argument validation does not "
             f"enforce; supported for type {expected!r}: {sorted(allowed)}"
         )
+    # Keyword values that _validate_value would silently skip (a string bound,
+    # a schema-valued additionalProperties, draft-4 boolean exclusive bounds)
+    # are exactly the no-op class this check exists to reject.
+    for keyword in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
+        if keyword in schema:
+            bound = schema[keyword]
+            if isinstance(bound, bool) or not isinstance(bound, (int, float)):
+                raise ValueError(f"{path}.{keyword} must be a number")
+    for keyword in ("minItems", "maxItems"):
+        if keyword in schema:
+            count = schema[keyword]
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                raise ValueError(f"{path}.{keyword} must be a non-negative integer")
+    if "enum" in schema:
+        options = schema["enum"]
+        if (
+            isinstance(options, (str, bytes))
+            or not isinstance(options, (list, tuple))
+            or not options
+        ):
+            raise ValueError(f"{path}.enum must be a non-empty list")
+    if "additionalProperties" in schema and not isinstance(schema["additionalProperties"], bool):
+        raise ValueError(
+            f"{path}.additionalProperties must be a boolean; "
+            "schema-valued additionalProperties is not enforced"
+        )
     if expected == "object":
         properties = schema.get("properties", {})
-        if isinstance(properties, Mapping):
-            for name, item in properties.items():
-                _validate_schema(item, path=f"{path}.{name}")
+        if not isinstance(properties, Mapping):
+            raise ValueError(f"{path}.properties must be a mapping")
+        required = schema.get("required", ())
+        if isinstance(required, (str, bytes)) or not isinstance(required, (list, tuple)):
+            raise ValueError(f"{path}.required must be a list of field names")
+        for name, item in properties.items():
+            _validate_schema(item, path=f"{path}.{name}")
     elif expected == "array":
         items = schema.get("items")
         if items is not None:
@@ -167,6 +197,10 @@ def _validate_value(value: Any, schema: Mapping[str, Any], *, path: str) -> str 
             return f"{path} must be a finite number"
         return _numeric_bounds_problem(value, schema, path=path)
     if expected == "integer":
+        # JSON Schema counts integral floats (25.0) as integers, and models
+        # routinely emit them; rejecting each one burns a planner turn.
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
         if isinstance(value, bool) or not isinstance(value, int):
             return f"{path} must be an integer"
         return _numeric_bounds_problem(value, schema, path=path)
