@@ -362,6 +362,12 @@ class LiberoBackend:
                 f"range for {len(init_states)} prepared initial states"
             )
 
+        # Invalidate the previous episode before any fallible step: a failed
+        # re-reset must leave the backend inactive, not serving the stale
+        # episode's observation as if it belonged to the new task.
+        self._task = None
+        self._observation = None
+        self._environment_metadata = None
         self._close_env()
         env = self._env_factory(
             spec["problem_folder"],
@@ -481,9 +487,13 @@ class LiberoBackend:
         if self._closed:
             return
         self._closed = True
-        if self._recorder is not None:
-            self._recorder.finish(reason="backend_closed")
-        self._close_env()
+        try:
+            if self._recorder is not None:
+                self._recorder.finish(reason="backend_closed")
+        finally:
+            # A recorder/video failure must not leak the MuJoCo env: close()
+            # is unrepeatable once _closed is set.
+            self._close_env()
 
     def _record_step(
         self, raw: Any, *, action: Sequence[float] | None, reward: float | None

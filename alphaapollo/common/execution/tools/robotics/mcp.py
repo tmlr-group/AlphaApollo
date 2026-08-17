@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import math
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -70,7 +71,12 @@ def _load_mcp_sdk() -> tuple[Any, Any]:
 def _positive_timeout(value: float | None, *, name: str) -> float | None:
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
         raise ValueError(f"{name} must be finite and positive")
     return float(value)
 
@@ -110,7 +116,10 @@ class StreamableHTTPMCPClient:
         self._thread = thread
         thread.start()
         if not self._ready.wait(timeout=30.0):
-            self.close()
+            try:
+                self.close()
+            except BaseException:  # noqa: BLE001 - the timeout is the real error
+                pass
             raise MCPClientError("timed out while initializing the MCP session")
         if self._startup_error is not None:
             error = self._startup_error
@@ -245,7 +254,13 @@ class StreamableHTTPMCPClient:
         assert self._startup_event is not None
         await self._startup_event.wait()
         if session_task.done():
-            session_task.exception()
+            # Re-raise, don't just retrieve: returning normally here would
+            # send the thread into run_forever() after a failed connect,
+            # leaving the constructor to hit its 30s join timeout and leak a
+            # parked event-loop thread forever.
+            exc = session_task.exception()
+            if exc is not None:
+                raise exc
 
     async def _call_tool(
         self,
@@ -270,9 +285,29 @@ class StreamableHTTPMCPClient:
         await session_task
 
 
+def _content_texts(value: object) -> list[str]:
+    content = getattr(value, "content", None)
+    texts: list[str] = []
+    if isinstance(content, Sequence) and not isinstance(content, (str, bytes, bytearray)):
+        for block in content:
+            text = block.get("text") if isinstance(block, Mapping) else getattr(block, "text", None)
+            if isinstance(text, str):
+                texts.append(text)
+    return texts
+
+
+def _error_detail(texts: Sequence[str]) -> str:
+    return " ".join(" ".join(text.split()) for text in texts if text.strip())[:300]
+
+
 def _mapping_result(value: object) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
+    # A server-side tool exception arrives as isError=True whose text block may
+    # itself be JSON; it must never parse as a successful structured result.
+    if bool(getattr(value, "isError", False)) or bool(getattr(value, "is_error", False)):
+        detail = _error_detail(_content_texts(value))
+        raise MCPProviderError("MCP tool reported an error" + (f": {detail}" if detail else ""))
     for attribute in ("structured_content", "structuredContent"):
         structured = getattr(value, attribute, None)
         if isinstance(structured, Mapping):
@@ -293,7 +328,7 @@ def _mapping_result(value: object) -> dict[str, Any]:
                 return dict(decoded)
     # A tool exception on the server side arrives as a plain error text block;
     # surface it, or the caller only ever sees this generic complaint.
-    detail = " ".join(" ".join(text.split()) for text in texts if text.strip())[:300]
+    detail = _error_detail(texts)
     raise MCPProviderError(
         "MCP tool returned no structured mapping" + (f"; server said: {detail}" if detail else "")
     )

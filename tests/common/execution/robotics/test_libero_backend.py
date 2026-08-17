@@ -368,3 +368,78 @@ def test_libero_backend_recorder_closes_open_episodes(tmp_path: Path) -> None:
     assert first["summary"]["steps_recorded"] == 1
     assert second["summary"]["reason"] == "backend_closed"
     assert len(videos) == 2
+
+
+def test_libero_backend_video_failure_still_closes_the_simulator(tmp_path: Path) -> None:
+    import json
+
+    def _broken_writer(path: Path, frames: Any, fps: int) -> None:
+        raise RuntimeError("no ffmpeg plugin")
+
+    env = _Env(succeeds_after=None)
+    backend = _backend(
+        env,
+        tmp_path / "artifacts",
+        record_dir=tmp_path / "rollout",
+        video_writer=_broken_writer,
+    )
+    backend.reset(_task(max_episode_steps=99))
+    backend.execute(_action())
+
+    with pytest.raises(RuntimeError, match="no ffmpeg plugin"):
+        backend.close()
+
+    # The env must not leak behind an unrepeatable close(), and the episode
+    # metadata must record the video failure honestly.
+    assert env.closed is True
+    episode = json.loads((tmp_path / "rollout" / "episode-000" / "episode.json").read_text())
+    assert episode["summary"]["reason"] == "backend_closed"
+    assert "no ffmpeg plugin" in episode["summary"]["video_error"]
+    assert episode["summary"]["steps_recorded"] == 1
+
+
+def test_libero_backend_failed_reset_leaves_the_backend_inactive(tmp_path: Path) -> None:
+    env = _Env()
+    calls = {"count": 0}
+
+    def _factory(folder: str, bddl: str, *, camera_height: int, camera_width: int) -> Any:
+        calls["count"] += 1
+        if calls["count"] > 1:
+            raise FileNotFoundError("bddl file gone")
+        return env
+
+    store = ArtifactStore(tmp_path / "artifacts")
+    backend = LiberoBackend(
+        artifact_store=store,
+        image_orientation="raw",
+        suite_loader=lambda name, order: _Suite(),
+        env_factory=_factory,
+        image_encoder=lambda image: b"png",
+        clock=lambda: "2026-08-17T00:00:00Z",
+    )
+    backend.reset(_task())
+    first = backend.observe()
+    assert first is not None
+
+    with pytest.raises(FileNotFoundError):
+        backend.reset(_task())
+
+    # The stale episode must not survive the failed re-reset.
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
+
+
+def test_episode_recorder_numbering_survives_directory_collisions(tmp_path: Path) -> None:
+    from alphaapollo.common.execution.robotics.backends import EpisodeRecorder
+
+    root = tmp_path / "rollout"
+    (root / "episode-000").mkdir(parents=True)
+    (root / "episode-002").mkdir()
+    recorder = EpisodeRecorder(root, video_writer=lambda path, frames, fps: None)
+
+    # Two existing dirs -> index 2 collides with the pre-created episode-002;
+    # mkdir itself must be the collision test, retrying to 003.
+    episode_dir = recorder.start({"task": "t"})
+
+    assert episode_dir.name == "episode-003"
+    recorder.finish(reason="test")

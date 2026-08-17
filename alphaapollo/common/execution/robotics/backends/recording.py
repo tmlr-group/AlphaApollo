@@ -116,21 +116,31 @@ class EpisodeRecorder:
 
         if self.active:
             self.finish(reason="superseded_by_reset")
-        self._root.mkdir(parents=True, exist_ok=True)
-        index = sum(1 for entry in self._root.glob("episode-*") if entry.is_dir())
-        episode_dir = self._root / f"episode-{index:03d}"
-        while episode_dir.exists():
-            index += 1
-            episode_dir = self._root / f"episode-{index:03d}"
-        episode_dir.mkdir()
-        self._episode_dir = episode_dir
-        self._metadata = {"fps": self._fps, **_json_ready(metadata)}
+        # Validate the metadata before touching disk: a failure here must not
+        # leave a half-started episode behind.
+        prepared = {"fps": self._fps, **_json_ready(metadata)}
         if self._clock is not None:
-            self._metadata["started_at"] = self._clock()
-        self._write_episode_json()
-        self._trace_file = (episode_dir / "trace.jsonl").open("w", encoding="utf-8")
+            prepared["started_at"] = self._clock()
+        json.dumps(prepared)
+        self._root.mkdir(parents=True, exist_ok=True)
+        # mkdir itself is the collision test: concurrent recorders sharing one
+        # root would otherwise race the exists() check.
+        index = sum(1 for entry in self._root.glob("episode-*") if entry.is_dir())
+        while True:
+            episode_dir = self._root / f"episode-{index:03d}"
+            try:
+                episode_dir.mkdir()
+                break
+            except FileExistsError:
+                index += 1
+        trace_file = (episode_dir / "trace.jsonl").open("w", encoding="utf-8")
+        # Commit recorder state only once every fallible step has succeeded.
+        self._episode_dir = episode_dir
+        self._metadata = prepared
+        self._trace_file = trace_file
         self._frames = []
         self._steps = 0
+        self._write_episode_json()
         return episode_dir
 
     def record_step(
@@ -173,30 +183,46 @@ class EpisodeRecorder:
             self._steps += 1
 
     def finish(self, *, reason: str) -> None:
-        """Close the episode: write the video and the terminal summary."""
+        """Close the episode: write the video and the terminal summary.
+
+        A video-writer failure still deactivates the recorder and records an
+        honest summary — a recorder stuck "active" with its trace file gone
+        would corrupt the next episode — and then re-raises.
+        """
 
         if not self.active:
             return
-        assert self._episode_dir is not None
+        episode_dir = self._episode_dir
+        assert episode_dir is not None
         trace_file, self._trace_file = self._trace_file, None
         if trace_file is not None:
             trace_file.close()
         frames, self._frames = self._frames, []
-        if frames:
-            self._video_writer(self._episode_dir / "episode.mp4", frames, self._fps)
-        self._metadata["summary"] = {
+        steps, self._steps = self._steps, 0
+        metadata, self._metadata = self._metadata, {}
+        self._episode_dir = None
+        summary: dict[str, Any] = {
             "reason": reason,
-            "steps_recorded": self._steps,
+            "steps_recorded": steps,
             "frames_recorded": len(frames),
         }
         if self._clock is not None:
-            self._metadata["summary"]["finished_at"] = self._clock()
-        self._write_episode_json()
-        self._episode_dir = None
-        self._metadata = {}
-        self._steps = 0
+            summary["finished_at"] = self._clock()
+        try:
+            if frames:
+                self._video_writer(episode_dir / "episode.mp4", frames, self._fps)
+        except BaseException as exc:
+            summary["video_error"] = f"{type(exc).__name__}: {exc}"
+            metadata["summary"] = summary
+            self._write_metadata(episode_dir, metadata)
+            raise
+        metadata["summary"] = summary
+        self._write_metadata(episode_dir, metadata)
+
+    def _write_metadata(self, episode_dir: Path, metadata: Mapping[str, Any]) -> None:
+        path = episode_dir / "episode.json"
+        path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
     def _write_episode_json(self) -> None:
         assert self._episode_dir is not None
-        path = self._episode_dir / "episode.json"
-        path.write_text(json.dumps(self._metadata, indent=2) + "\n", encoding="utf-8")
+        self._write_metadata(self._episode_dir, self._metadata)

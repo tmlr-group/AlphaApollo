@@ -97,13 +97,23 @@ def test_nonterminal_transition_has_no_invented_success() -> None:
         steps_used=2,
         terminated=False,
         truncated=False,
-        success=False,
+        success=None,
         info={"backend": "fake"},
     )
 
     assert transition.done is False
-    assert transition.success is False
+    assert transition.success is None
     assert transition.to_dict()["info"] == {"backend": "fake"}
+
+    # success is three-valued: any definitive value mid-episode is invented.
+    with pytest.raises(ValueError, match="terminal"):
+        RobotTransition(
+            observation=_observation(),
+            steps_used=2,
+            terminated=False,
+            truncated=False,
+            success=False,
+        )
 
 
 def test_truncation_is_terminal_without_fabricating_success() -> None:
