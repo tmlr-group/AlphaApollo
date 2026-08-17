@@ -1120,6 +1120,7 @@ def test_robotics_resources_run_closed_loop_through_generic_workflow(
                 task_payload={
                     "instruction": "pick up the cup",
                     "benchmark": "libero",
+                    "environment_version": "libero-v1.0.1",
                     "backend_metadata": {
                         "suite": "libero_spatial",
                         "task": 3,
@@ -1640,6 +1641,7 @@ def test_robotics_episode_recovers_from_a_provider_failure(
                 task_payload={
                     "instruction": "pick up the cup",
                     "benchmark": "libero",
+                    "environment_version": "libero-v1.0.1",
                     "backend_metadata": {"suite": "libero_spatial", "task": 3, "seed": 7},
                 },
             ),
