@@ -227,7 +227,6 @@ The tree distinguishes current code from planned sprint files:
 
 - `[shared]`: generic AlphaApollo infrastructure; do not fork it for Bio.
 - `[current]`: implementation currently present on `apollo-bio`.
-- `[compat]`: earlier loop surface retained for compatibility; do not extend it this sprint.
 - `[BIO-PR-*]`: canonical planned path; it does not exist until that PR merges.
 
 ```text
@@ -262,20 +261,11 @@ alphaapollo/
     ├── ui/
     │   ├── run_view.py                                 [current]  # manifest → stable view model
     │   ├── discovery_view.py                           [current]  # current evolution projection
-    │   ├── legacy_view.py                              [compat]   # historical summary projection
     │   ├── components.py                               [current]  # HTML components
     │   ├── app.py                                      [current]  # UI server
     │   ├── state.py                                    [current]  # selection state
     │   └── evolution_view.py                           [BIO-PR-20] # evidence/ranking/cost deltas
-    ├── legacy/                                         [compat]   # superseded response-scoring owner
-    │   ├── task.py
-    │   ├── vc.py
-    │   ├── loop.py
-    │   └── score.py
-    ├── task.py                                         [compat]   # stable facade only
-    ├── vc.py                                           [compat]   # stable facade only
-    ├── loop.py                                         [compat]   # stable facade only
-    └── score.py                                        [compat]   # stable facade only
+    └── __init__.py                                     [current]  # package boundary only
 scripts/
 ├── run_bio_gene_demo.py                                [current]
 ├── run_bio_ui.py                                       [current]
@@ -286,7 +276,7 @@ tests/workflows/bio/
 ├── test_agent_runtime.py                               [current]
 ├── test_evolve.py                                      [current]
 ├── test_scientific_tools.py                            [current]
-├── test_ui.py                                          [current]
+├── test_layout.py                                      [current]
 ├── test_drug_task.py                                   [BIO-PR-10]
 ├── test_evolution_view.py                              [BIO-PR-20]
 ├── test_tahoe.py                                       [BIO-PR-30]
@@ -308,12 +298,10 @@ Boundaries:
    test-once behavior. Agent, STATE adapter, UI, and composition never read those labels.
 3. D1 task contract, Tahoe adapter, and D1 composition remain separate because they respectively
    define what is evaluated, how evidence is generated, and how existing components are wired.
-4. `ui/run_view.py` is the sole manifest dispatcher and rejects a directory that mixes current and
-   legacy manifests. Current discovery projection lives in `discovery_view.py`; `legacy_view.py` is
-   the only UI module allowed to import the quarantined prototype. `evolution_view.py` consumes the
-   current view model and cannot infer missing trajectory events.
-5. `legacy/` is a compatibility quarantine, not an extension point. Root-level `task.py`, `vc.py`,
-   `loop.py`, and `score.py` are identity-tested facades. New discovery code must not import them.
+4. `ui/run_view.py` discovers only `demo_run.json`; `discovery_view.py` owns its stable projection.
+   `evolution_view.py` consumes that current view model and cannot infer missing trajectory events.
+5. The package has one discovery architecture. Superseded task, predictor, loop, scoring, script,
+   test, and UI-manifest surfaces are not remote extension points.
 
 Planned files, owners, dependencies, and dates are authoritative in [`ownership.md`](ownership.md).
 

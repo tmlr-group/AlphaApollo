@@ -71,11 +71,10 @@ rollback. The compatibility-filtered PerturbHD-derived K562 validation slice is 
 evaluation index and has not completed checkpoint-leakage auditing. It proves executable control flow,
 not benchmark performance.
 
-The package now gives the superseded response-scoring prototype a single owner under `bio/legacy/`.
-Existing root import paths are identity-tested facades, and current `demo_run.json` projection no
-longer imports the legacy loop. Mixed current/legacy manifests fail instead of being selected by
-precedence. This closes the file-ownership ambiguity; migration to generic WorkflowExecutor and
-generic TrajectoryStore remains a separately scoped architecture step.
+The remote package now has one current discovery path and one run manifest, `demo_run.json`.
+Superseded task, predictor, scoring, loop, scripts, tests, and UI projection have been removed. This
+closes the file-ownership ambiguity; migration to generic WorkflowExecutor and generic
+TrajectoryStore remains a separately scoped architecture step.
 
 | Capability | Current implementation | Verified | Remaining boundary |
 | --- | --- | --- | --- |
@@ -85,7 +84,7 @@ generic TrajectoryStore remains a separately scoped architecture step.
 | Evolution | immutable parent/head, aggregate comparator, rollback, resume/replay/lock | real seed + five rounds, one acceptance, four tie rollbacks | locked initial/final strategy bundle; stronger per-round optimization signal |
 | Validation | exact-index preflight and PerturbHD tie semantics | metric golden tests and synthetic Podman smoke | differential reproduction against pinned upstream evaluator/data |
 | Test isolation | digest-pinned Podman, validation budget, test-once ledger, atomic bundle | timeout, redaction, concurrency, crash, bundle tests | production image, ACL, leakage audit, label canary |
-| Package ownership | current discovery modules, protected evaluation, UI projection, and legacy compatibility have explicit owners | facade identity and mixed-manifest failure tests | generic WorkflowExecutor/TrajectoryStore integration remains future work |
+| Package ownership | current discovery modules, protected evaluation, and one UI projection have explicit owners | current-manifest discovery and missing-manifest failure tests | generic WorkflowExecutor/TrajectoryStore integration remains future work |
 
 ### 1.3 Two-week demo split
 

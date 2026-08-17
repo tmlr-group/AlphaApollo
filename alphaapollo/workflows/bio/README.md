@@ -18,21 +18,12 @@ bio/
 ├── gene_demo.py             # Reproducible real-STATE gene-demo composition.
 ├── evaluation/              # Protected exact-index metrics, sandbox, and test-once ledger.
 ├── ui/
-│   ├── run_view.py          # Stable manifest dispatcher; refuses ambiguous directories.
+│   ├── run_view.py          # Finds and projects current demo_run.json manifests.
 │   ├── discovery_view.py    # Current ranking-evolution manifest projection.
-│   ├── legacy_view.py       # Historical response-scoring summary projection.
 │   ├── components.py        # Read-only HTML rendering.
 │   ├── app.py               # HTTP composition and lifecycle.
 │   └── state.py             # Run selection constrained to the configured root.
-├── legacy/                  # Superseded single-candidate response-scoring prototype.
-│   ├── task.py
-│   ├── vc.py
-│   ├── score.py
-│   └── loop.py
-├── task.py                  # Compatibility facade over legacy/task.py.
-├── vc.py                    # Compatibility facade over legacy/vc.py.
-├── score.py                 # Compatibility facade over legacy/score.py.
-└── loop.py                  # Compatibility facade over legacy/loop.py.
+└── __init__.py              # Package boundary only.
 ```
 
 ## Canonical dependency paths
@@ -49,16 +40,9 @@ TaskPackage
 → read-only discovery view
 ```
 
-Historical compatibility:
-
-```text
-root facade → legacy implementation → historical scripts/tests only
-```
-
-New code must not import `bio.legacy` or the four compatibility facades. The
-current discovery view reads only `demo_run.json`; the legacy view reads only
-`summary.json`. A directory containing both is rejected rather than resolved by
-precedence.
+The discovery view reads only `demo_run.json`. New work must extend the typed
+task, tool, evolution, evaluation, and view contracts above rather than add a
+second loop or manifest format.
 
 Protected labels belong only to `evaluation/`. Scientific tools, Agent prompts,
 evolution state, UI views, and artifacts must never import or receive them.

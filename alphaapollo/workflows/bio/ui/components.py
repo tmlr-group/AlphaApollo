@@ -1,23 +1,4 @@
-"""The Workbench's pieces: run list, task panel, round stream, provenance.
-
-Each takes the display model ``run_view`` builds and returns an HTML fragment.
-Plain strings and no template engine, because every value is either a number the
-loop computed or text a model wrote, and the second kind is why everything user
-supplied goes through ``esc``: a proposal's reason is arbitrary text from an LLM,
-and it is shown verbatim.
-
-**The visual language is RhineDataLab's** (design.md 3.3 says to borrow it):
-cards on a grid canvas, arranged in workflow lanes and joined by connection
-lines, entering with a staggered rise; pill status badges in semantic colour;
-soft layered elevation on generous radii; an archive tray for the cards that were
-cancelled rather than run; and one overview chart above the stream. Its tokens
-are copied outright -- the #f5f5f7 ground, the glass panels, the green/amber/gray
-semantics, the 420ms cubic-bezier -- so the two read as the same product.
-
-What is *not* borrowed is its content model. There, a card is a task a manager
-dispatched. Here, a card is one stage of one round the loop actually recorded, so
-the lane stops where the run stopped.
-"""
+"""HTML components for the current self-evolving discovery Workbench."""
 
 from __future__ import annotations
 
@@ -219,8 +200,7 @@ td.r { text-align: right; color: var(--muted); }
   * { animation: none !important; transition: none !important; }
 }
 
-/* Apollo evolution cockpit. The earlier rules remain the compact fallback for
-   legacy runs; these additions own the STATE demo's graph and revision trail. */
+/* Apollo evolution cockpit: STATE workflow graph and revision trail. */
 :root {
   --bg: #070b14; --panel: rgba(13,20,35,.78); --panel-solid: #111a2b;
   --panel-2: #0c1423; --line: rgba(148,163,184,.13);
@@ -464,14 +444,6 @@ def _number(name: str, value: float) -> str:
     return f"{value:.3f}"
 
 
-def _size(count: int) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
-        if count < 1024 or unit == "GB":
-            return f"{count:,.0f} {unit}" if unit == "B" else f"{count:.1f} {unit}"
-        count /= 1024
-    return ""
-
-
 def run_list(runs: list[Path], current: Path | None) -> str:
     """Every run found, newest first, the open one marked."""
     if not runs:
@@ -483,22 +455,6 @@ def run_list(runs: list[Path], current: Path | None) -> str:
         for run in runs
     )
     return f"<h2>Runs ({len(runs)})</h2><div class=runs>{items}</div>"
-
-
-def task_panel(view: dict) -> str:
-    """The task as it was put to the proposer (design.md 7.1)."""
-    listed = "candidates listed" if view["mode"] == "listed" else "candidates withheld"
-    tape = "".join(f'<i class="{one["status"]}"></i>' for one in view["rounds"])
-    return f"""<h2>Task</h2>
-<dl>
-  <dt>task</dt><dd>{esc(view["task"])} perturbation</dd>
-  <dt>mode</dt><dd>{esc(view["mode"])} &mdash; {listed}</dd>
-  <dt>objective</dt><dd class=mono>{esc(", ".join(view["objective"]))}</dd>
-  <dt>system</dt><dd>{esc(view["system"])}</dd>
-  <dt>control</dt><dd class=mono>{esc(view["control"])}</dd>
-  <dt>scorable</dt><dd class=num>{view["candidates"]:,}</dd>
-</dl>
-<div class=tape title="every round in order">{tape}</div>"""
 
 
 def demo_task_panel(view: dict) -> str:
@@ -514,34 +470,6 @@ def demo_task_panel(view: dict) -> str:
 </dl>
 <p class=foot>{esc(task["scope_note"])}</p>
 <div class=tape title="seed then evolution rounds">{tape}</div>"""
-
-
-def overview(view: dict) -> str:
-    """One chart: the objective, round by round, longest bar first in the eye.
-
-    Scaled within the run, because the objective's units differ by task and only
-    the comparison between these rounds is meaningful here.
-    """
-    objective = view["objective"][0]
-    scored = [one for one in view["rounds"] if one["status"] == "scored"]
-    values = [
-        (one, dict((name, value) for name, value, _ in one["metrics"]).get(objective, 0.0))
-        for one in scored
-    ]
-    if not values:
-        return ""
-    top = max(value for _, value in values) or 1.0
-    bars = "".join(
-        f'<div class="bar {"best" if objective in one["leads"] else ""}">'
-        f'<span class=who title="{esc(one["pert"])}">{esc(one["pert"])}</span>'
-        f'<span class=track><span class=fill style="width:{100 * value / top:.1f}%;'
-        f'animation-delay:{index * 60}ms"></span></span>'
-        f'<span class="val num mono">{esc(_number(objective, value))}</span></div>'
-        for index, (one, value) in enumerate(values)
-    )
-    has_lead = any(objective in one["leads"] for one, _ in values)
-    note = "Scaled within this run." + (" Green is the best of it." if has_lead else "")
-    return f"<h2>{esc(objective)} by round</h2><div class=bars>{bars}</div><p class=foot>{note}</p>"
 
 
 def _virtual_cell_visual(view: dict) -> str:
@@ -671,84 +599,6 @@ def _node(title: str, body: str, dim: bool = False, index: int = 0) -> str:
     )
 
 
-def _lane(one: dict, index: int) -> str:
-    """One round as a lane of connected cards: propose -> predict -> score.
-
-    The connector between two cards is solid only where the round actually got
-    there. A refused round shows the line breaking after propose, because the
-    Virtual Cell was never called -- there is no card to draw and pretending
-    otherwise is the one thing this page is built not to do.
-    """
-    fields = " ".join(
-        f"<b>{esc(name)}</b>=<span class=mono>{esc(value)}</span>" for name, value in one["fields"]
-    )
-    rationale = f"<p class=why>{esc(one['rationale'])}</p>" if one["rationale"] else ""
-    nodes = [_node("propose", f"<p class=pert>{fields}</p>{rationale}", index=index)]
-
-    if one["status"] == "scored":
-        artifact = Path(one["artifact"]).name if one["artifact"] else "not recorded"
-        nodes.append(
-            _node(
-                "predict",
-                f'<p class="mono small">{esc(artifact)}</p>'
-                f"<p class=foot>by <b>{esc(one['backend'] or '--')}</b></p>",
-                index=index + 1,
-            )
-        )
-        metrics = "".join(
-            _metric(name, value, is_objective, name in one["leads"])
-            for name, value, is_objective in one["metrics"]
-        )
-        nodes.append(_node("score", f"<div class=metrics>{metrics}</div>", index=index + 2))
-        links = ['<div class="link"></div>', '<div class="link"></div>']
-    else:
-        nodes.append(_node("predict", "<p class=foot>never called</p>", dim=True, index=index + 1))
-        nodes.append(
-            _node("score", f'<p class="why verdict">{esc(one["verdict"])}</p>', True, index + 2)
-        )
-        links = ['<div class="link broken"></div>', '<div class="link broken"></div>']
-
-    return f"""<section class=lane>
-  <div class=lane-label>
-    <span class=lane-no>round {one["round"]}</span>
-    <span class="pill {one["status"]}">{one["status"]}</span>
-  </div>
-  <div class=flow>{nodes[0]}{links[0]}{nodes[1]}{links[1]}{nodes[2]}</div>
-</section>"""
-
-
-def stream(view: dict) -> str:
-    """Every round the loop recorded, refusals included (design.md 7.2).
-
-    The refusals are half the evidence: what a proposer asked for and was told is
-    what the next round was reasoned from, and a stream of only the scored rounds
-    would show a run that never happened. Free misses go to the tray rather than
-    the stream -- they cost no budget, which is exactly what a tray means -- but
-    they are folded, never dropped.
-    """
-    tally = view["tally"]
-    charged = [one for one in view["rounds"] if one["status"] != "free"]
-    free = [one for one in view["rounds"] if one["status"] == "free"]
-
-    tray = ""
-    if free:
-        tray = (
-            f"<details class=tray><summary>{len(free)} refused for free &mdash; "
-            "outside the scorable set, so the loop asked again without spending a round"
-            "</summary>" + "".join(_lane(one, 0) for one in free) + "</details>"
-        )
-    return (
-        f"<h2>Rounds &mdash; {tally['spent']} spent, {tally['scored']} scored</h2>"
-        # design.md 3.3 borrows RhineDataLab's Run -> Asset -> Claim -> Review
-        # chain. Three of those four exist in a v1 run; saying so is better than
-        # drawing a Review stage that no run has ever filled.
-        "<p class=sub>Each round runs <b>propose &rarr; predict &rarr; score</b>. There is no "
-        "review stage yet &mdash; nothing here has been checked by a second reader.</p>"
-        + "".join(_lane(one, index) for index, one in enumerate(charged))
-        + tray
-    )
-
-
 def demo_stream(view: dict) -> str:
     lanes = "".join(_demo_lane(one, index) for index, one in enumerate(view["rounds"]))
     return (
@@ -834,28 +684,6 @@ def _demo_lane(one: dict, index: int) -> str:
     <div class=link></div>{decision}</div>{meter}
   </details>
 </section>"""
-
-
-def provenance(view: dict) -> str:
-    """Where the numbers came from (design.md 7.2).
-
-    ``vc`` is the load-bearing field: ``fake`` is a seeded stand-in, ``released``
-    reads Arc's published predictions, and only ``real`` ran the checkpoint here.
-    A screenshot without it says nothing about whether a model was involved.
-    """
-    files = "".join(
-        f'<tr><td class=mono>{esc(name)}</td><td class="r num">{esc(_size(size))}</td></tr>'
-        for name, size in view["artifacts"]
-    )
-    return f"""<h2>Provenance</h2>
-<dl>
-  <dt>predictor</dt><dd>{esc(view["vc"])}</dd>
-  <dt>proposer</dt><dd>{esc(view["proposer"])}</dd>
-  <dt>data</dt><dd class=mono>{esc(view["adata"])}</dd>
-  <dt>checkpoint</dt><dd class=mono>{esc(view["model_dir"] or "--")}</dd>
-  <dt>run dir</dt><dd class=mono>{esc(view["run_dir"])}</dd>
-</dl>
-<div class=scroll><table>{files}</table></div>"""
 
 
 def demo_provenance(view: dict) -> str:

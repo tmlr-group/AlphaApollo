@@ -1,24 +1,4 @@
-"""Assemble and serve the Workbench.
-
-Left is the task and the run list, right is execution and evidence (design.md
-7.1, 7.2).
-
-**Not Gradio, and why.** design.md 7 froze Gradio ``Blocks``. This serves the
-same two columns from ``http.server`` instead, for two reasons. The Workbench
-reads finished runs, so there is no callback, no streaming and no server-side
-session to hold -- the page is a function of one directory, and a framework
-would be carrying a websocket runtime for a static read. And gradio is not in
-this environment: installing it would resolve fastapi, pydantic and
-huggingface-hub in a checkout that also has vllm, verl and sglang pinned, which
-is a real risk to take for layout alone. Everything that would be worth keeping
-in a Gradio port lives in ``run_view.build_view``, which imports nothing from
-here; the port would be re-binding those fields to widgets.
-
-Live orchestration -- design.md 7.1's ``Run / Stop / Finalize`` and the
-``--mode live`` CLI -- is not here either. Those controls drive the v2 workflow;
-what exists today is ``scripts/run_bio_loop.py``, and a button that shells out to
-it would be a second, untested way to start a run.
-"""
+"""Assemble and serve the read-only self-evolving discovery Workbench."""
 
 from __future__ import annotations
 
@@ -43,12 +23,9 @@ def _header(view: dict) -> str:
         f'<span class="pill plain">{components.esc(text)}</span>'
         for text in (view["task"], view["mode"], f"vc={view['vc']}", view["proposer"], *counts)
     )
-    is_demo = view.get("kind") == "state_gene_discovery_demo"
-    kicker = "SELF-EVOLVING SCIENCE RUN" if is_demo else "PERTURBATION RUN"
-    title = "Gene discovery · live evidence trail" if is_demo else view["run_id"]
     return (
-        f"<div class=hero-kicker><span class=live-dot></span>{kicker}</div>"
-        f"<h1 class=hero-title>{components.esc(title)}</h1>"
+        "<div class=hero-kicker><span class=live-dot></span>SELF-EVOLVING SCIENCE RUN</div>"
+        "<h1 class=hero-title>Gene discovery · live evidence trail</h1>"
         f'<p class="sub hero-sub">{components.esc(view["system"])}</p>'
         f'<div class=pills style="margin-top:18px">{pills}</div>'
     )
@@ -57,10 +34,9 @@ def _header(view: dict) -> str:
 def _empty(runs_dir: Path) -> str:
     return (
         f"<h1>{TITLE}</h1>"
-        f"<p class=sub>Nothing to show: no <code>summary.json</code> or "
-        f"<code>demo_run.json</code> under "
+        f"<p class=sub>Nothing to show: no <code>demo_run.json</code> under "
         f"<code>{components.esc(runs_dir)}</code>.</p>"
-        "<p class=sub>Runs land there from <code>scripts/run_bio_loop.py --out</code>.</p>"
+        "<p class=sub>Generate one with <code>scripts/run_bio_gene_demo.py --out</code>.</p>"
     )
 
 
@@ -77,32 +53,16 @@ def render(runs_dir: Path, query: str = "") -> str:
         for block in (
             f"<h1>{TITLE}</h1><p class=sub>{components.esc(runs_dir)}</p>",
             components.run_list(runs, selection.run),
-            (
-                components.demo_task_panel(view)
-                if view.get("kind") == "state_gene_discovery_demo"
-                else components.task_panel(view)
-            ),
+            components.demo_task_panel(view),
         )
     )
     right = "".join(
         f"<div class=panel>{block}</div>"
         for block in (
             _header(view),
-            (
-                components.demo_overview(view)
-                if view.get("kind") == "state_gene_discovery_demo"
-                else components.overview(view)
-            ),
-            (
-                components.demo_stream(view)
-                if view.get("kind") == "state_gene_discovery_demo"
-                else components.stream(view)
-            ),
-            (
-                components.demo_provenance(view)
-                if view.get("kind") == "state_gene_discovery_demo"
-                else components.provenance(view)
-            ),
+            components.demo_overview(view),
+            components.demo_stream(view),
+            components.demo_provenance(view),
         )
         if block
     )

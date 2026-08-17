@@ -231,10 +231,9 @@ extensions to manufacture apparent completion.
 PR naming producers, consumers, defaults, and failure behavior. Do not copy resolvers, metrics, accept
 comparators, or UI projections into composition modules.
 
-The current discovery UI contract is produced by `ui/discovery_view.py` and dispatched by
-`ui/run_view.py`. `ui/legacy_view.py` and `bio/legacy/` are compatibility-only owners and are outside
-all new feature PR scopes. A contributor must not import legacy facades to implement a new task,
-adapter, evolution rule, or UI panel.
+The current discovery UI contract is produced by `ui/discovery_view.py` and discovered by
+`ui/run_view.py`. New task, adapter, evolution, and UI work must extend this contract rather than
+reintroduce a second manifest or parallel loop.
 
 ## 7. Uniform PR acceptance checklist
 

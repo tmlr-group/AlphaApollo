@@ -14,7 +14,7 @@ def _artifacts(run_dir: Path) -> list[tuple[str, int]]:
 
 
 def build_discovery_view(run_dir: Path) -> dict:
-    """Read one self-evolving discovery run without importing legacy scoring code."""
+    """Read one self-evolving discovery run into the stable UI view model."""
 
     payload = json.loads((run_dir / "demo_run.json").read_text())
     task = payload["task"]

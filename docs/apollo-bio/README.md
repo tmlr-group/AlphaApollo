@@ -95,10 +95,9 @@ The production external-Agent path supports Claude Code, pi, and the latest-main
 when built-in tools can be disabled. Native `codex exec` with MCP currently cannot disable its native
 tools and therefore fails closed.
 
-The original single-candidate response-scoring prototype is quarantined under
-`alphaapollo/workflows/bio/legacy/`. Its historical import paths remain thin compatibility facades,
-but current task, evolution, evaluation, demo, and UI code do not extend that loop. The authoritative
-package map is [`alphaapollo/workflows/bio/README.md`](../../alphaapollo/workflows/bio/README.md).
+The remote package contains only the current discovery workflow. The superseded single-candidate
+prototype and its compatibility surfaces have been removed; the authoritative package map is
+[`alphaapollo/workflows/bio/README.md`](../../alphaapollo/workflows/bio/README.md).
 
 ## Two-week demo sprint
 
@@ -115,4 +114,3 @@ All personal branches start from `origin/apollo-bio`; every sprint PR targets `a
 - Task, architecture, benchmark contracts, and measurements: [`design.md`](design.md)
 - Milestones, gates, and current implementation status: [`plan.md`](plan.md)
 - PR ownership, dates, handoffs, and acceptance: [`ownership.md`](ownership.md)
-- Superseded historical documents: [`archive/README.md`](archive/README.md)
