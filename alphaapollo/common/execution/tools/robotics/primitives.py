@@ -67,7 +67,11 @@ _HOLD_GRIPPER = {
 
 SET_GRIPPER_SPEC = ToolSpec(
     tool_id="set_gripper",
-    description="Open or close the gripper in place.",
+    description=(
+        "Open or close the gripper in place by holding the command for a few "
+        "simulator steps. Close to secure a grasp; re-issue close after a "
+        "lift to lock a slipping grasp."
+    ),
     parameters=_object_schema(
         {
             "open": {"type": "boolean", "description": "True opens, false closes."},
@@ -86,8 +90,9 @@ SET_GRIPPER_SPEC = ToolSpec(
 RETREAT_SPEC = ToolSpec(
     tool_id="retreat",
     description=(
-        "Lift the end effector straight up by a distance to clear the scene, "
-        "e.g. to recover after a failed grasp."
+        "Lift the end effector straight up (world +z) by a distance — the "
+        "standard recovery move after a failed or uncertain grasp, and the "
+        "safe first move before a long traversal."
     ),
     parameters=_object_schema(
         {
@@ -106,8 +111,12 @@ RETREAT_SPEC = ToolSpec(
 MOVE_TO_SPEC = ToolSpec(
     tool_id="move_to",
     description=(
-        "Servo the end effector to a world-frame position. Use view_env_state "
-        "or camera geometry to pick the target."
+        "Servo the end effector to a world-frame position in meters, closing "
+        "on proprioceptive feedback. Holds orientation; the gripper stays "
+        "open unless hold_gripper_closed. Prefer several short moves of a few "
+        "centimeters over one long traversal, and approach targets from "
+        "above: move at carry height first, then descend vertically. Use "
+        "view_env_state for the current position."
     ),
     parameters=_object_schema(
         {
@@ -125,7 +134,11 @@ MOVE_TO_SPEC = ToolSpec(
 
 ROTATE_WRIST_SPEC = ToolSpec(
     tool_id="rotate_wrist",
-    description="Rotate the wrist about the world z-axis by a relative angle.",
+    description=(
+        "Rotate the wrist about the world z-axis by a relative angle in "
+        "radians, closing on measured yaw. Use to align the gripper with an "
+        "object's orientation before grasping."
+    ),
     parameters=_object_schema(
         {
             "delta_yaw_rad": {

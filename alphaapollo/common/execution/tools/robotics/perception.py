@@ -67,7 +67,15 @@ _MIN_SCORE = {
 
 SEGMENT_SPEC = ToolSpec(
     tool_id="segment",
-    description="Segment an object in the current observation using the configured provider.",
+    description=(
+        "Segment an object in the current camera frame with a text query; "
+        "read-only, never moves the robot. Returns per-instance score, pixel "
+        "bounding box, and mask statistics in image coordinates. Phrase the "
+        "query as visible attributes plus a spatial relation — e.g. 'the "
+        "black bowl on the stove' — and avoid dataset-internal or brand "
+        "names, which ground poorly. Check the top instance is plausible "
+        "before acting on it."
+    ),
     parameters=_object_schema(
         {
             "query": {
@@ -90,7 +98,12 @@ SEGMENT_SPEC = ToolSpec(
 
 DETECT_OBJECTS_SPEC = ToolSpec(
     tool_id="detect_objects",
-    description="Return structured object detections from the current observation.",
+    description=(
+        "Detect object instances in the current camera frame; read-only, "
+        "never moves the robot. Returns per-instance score and pixel bounding "
+        "box. Use a short visual query (attributes plus spatial relation) "
+        "rather than dataset-internal names."
+    ),
     parameters=_object_schema(
         {
             "query": {
