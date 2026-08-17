@@ -244,11 +244,20 @@ def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> No
     assert response.exit_code == 0
     assert provider.requests[0].observation.state["camera"]["artifact_id"] == "sha256:frame-1"
     assert provider.requests[0].timeout_s == 12
-    assert [action.kind for action in backend.calls] == ["joint_delta", "set_gripper"]
-    assert payload["actions_executed"] == 2
-    assert payload["steps_used"] == 6
+    # The budget of 4 spans two predict/execute chunks of two actions each,
+    # each chunk conditioned on the fresh observation.
+    assert len(provider.requests) == 2
+    assert provider.requests[1].max_actions == 2
+    assert [action.kind for action in backend.calls] == [
+        "joint_delta",
+        "set_gripper",
+        "joint_delta",
+        "set_gripper",
+    ]
+    assert payload["actions_executed"] == 4
+    assert payload["steps_used"] == 12
     assert payload["provider"] == "fake-vla"
-    assert payload["observation"]["state"]["camera"]["artifact_id"] == "sha256:frame-3"
+    assert payload["observation"]["state"]["camera"]["artifact_id"] == "sha256:frame-5"
     assert payload["environment_terminated"] is False
     assert payload["environment_success"] is False
     assert payload["next_action_required"] is True

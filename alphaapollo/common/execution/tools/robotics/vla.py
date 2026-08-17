@@ -82,7 +82,12 @@ VLA_ACT_SPEC = ToolSpec(
             "max_actions": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "Maximum number of actions the provider may return.",
+                "description": (
+                    "Simulator-step budget for this call (default 25). The tool "
+                    "re-predicts between chunks until the budget is spent or the "
+                    "episode ends, so one call completes a whole skill segment; "
+                    "prefer the default over small values."
+                ),
             },
         },
         required=("instruction",),
@@ -164,7 +169,7 @@ class VLAProvider(Protocol):
 class VLAActTool:
     provider: VLAProvider
     backend: RobotBackend
-    default_max_actions: int = 16
+    default_max_actions: int = 25
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider, VLAProvider):
@@ -182,34 +187,46 @@ class VLAActTool:
         instruction = request.arguments["instruction"]
         max_actions = request.arguments.get("max_actions", self.default_max_actions)
         try:
-            prediction = self.provider.predict(
-                VLARequest(
-                    instruction=instruction,
-                    observation=self.backend.observe(),
-                    max_actions=max_actions,
-                    timeout_s=context.effective_timeout_s(),
-                )
-            )
-            if len(prediction.actions) > max_actions:
-                raise ValueError(
-                    f"VLA provider returned {len(prediction.actions)} actions; "
-                    f"limit is {max_actions}"
-                )
+            # Re-predict between chunks until the action budget is spent or the
+            # episode ends: one call completes a whole closed-loop skill
+            # segment, so task progress does not depend on how often the
+            # planner is willing to call the tool. Providers bound the chunk
+            # they return per predict; the loop supplies the fresh observation
+            # each time.
             transition = None
+            prediction = None
+            actions_requested = 0
             actions_executed = 0
             steps_used = 0
-            for action in prediction.actions:
-                transition = self.backend.execute(action)
-                actions_executed += 1
-                steps_used += transition.steps_used
+            while actions_executed < max_actions:
+                prediction = self.provider.predict(
+                    VLARequest(
+                        instruction=instruction,
+                        observation=self.backend.observe(),
+                        max_actions=max_actions - actions_executed,
+                        timeout_s=context.effective_timeout_s(),
+                    )
+                )
+                if len(prediction.actions) > max_actions - actions_executed:
+                    raise ValueError(
+                        f"VLA provider returned {len(prediction.actions)} actions; "
+                        f"limit is {max_actions - actions_executed}"
+                    )
+                actions_requested += len(prediction.actions)
+                for action in prediction.actions:
+                    transition = self.backend.execute(action)
+                    actions_executed += 1
+                    steps_used += transition.steps_used
+                    if transition.done:
+                        break
+                if transition is None:
+                    raise RuntimeError("VLA provider returned no executable actions")
                 if transition.done:
                     break
-            if transition is None:
-                raise RuntimeError("VLA provider returned no executable actions")
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
             return _runtime_failure(request, exc)
         payload = {
-            "actions_requested": len(prediction.actions),
+            "actions_requested": actions_requested,
             "actions_executed": actions_executed,
             "steps_used": steps_used,
             "provider": prediction.provider,
