@@ -1050,11 +1050,13 @@ def _validate_libero_backend_options(value: object) -> None:
             "environment_version",
             "image_orientation",
             "settle_steps",
+            "record_dir",
+            "record_fps",
         },
         required=set(),
         where="environment.options.backend.options",
     )
-    for name in ("camera_height", "camera_width", "max_episode_steps"):
+    for name in ("camera_height", "camera_width", "max_episode_steps", "record_fps"):
         if name in options:
             candidate = options[name]
             if isinstance(candidate, bool) or not isinstance(candidate, int) or candidate < 1:
@@ -1071,6 +1073,11 @@ def _validate_libero_backend_options(value: object) -> None:
         _non_empty_string(
             options["environment_version"],
             "environment.options.backend.options.environment_version",
+        )
+    if "record_dir" in options:
+        _non_empty_string(
+            options["record_dir"],
+            "environment.options.backend.options.record_dir",
         )
     if "image_orientation" in options and options["image_orientation"] not in {
         "raw",
@@ -1204,6 +1211,8 @@ def _libero_robot_backend(
         environment_version=options.get("environment_version"),
         image_orientation=options.get("image_orientation", "upright"),
         settle_steps=options.get("settle_steps", 0),
+        record_dir=options.get("record_dir"),
+        record_fps=options.get("record_fps", 20),
     )
 
 

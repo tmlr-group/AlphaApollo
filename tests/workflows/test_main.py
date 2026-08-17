@@ -1232,6 +1232,24 @@ def test_libero_resource_validation_rejects_transport_options() -> None:
         workflow_resources._validate_robotics_environment_options(options)
 
 
+def test_libero_resource_validation_checks_recording_options() -> None:
+    options = _robotics_options()
+    options["artifact_root"] = "runs/test/artifacts"
+    options["backend"] = {
+        "type": "libero",
+        "options": {"record_dir": "runs/test/rollout", "record_fps": 20},
+    }
+    workflow_resources._validate_robotics_environment_options(options)
+
+    options["backend"]["options"] = {"record_dir": " "}
+    with pytest.raises(ConfigError, match="record_dir"):
+        workflow_resources._validate_robotics_environment_options(options)
+
+    options["backend"]["options"] = {"record_fps": 0}
+    with pytest.raises(ConfigError, match="record_fps"):
+        workflow_resources._validate_robotics_environment_options(options)
+
+
 def test_mcp_provider_resources_are_created_and_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
