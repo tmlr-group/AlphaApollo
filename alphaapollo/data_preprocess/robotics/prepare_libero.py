@@ -136,7 +136,7 @@ def _source_record_id(
     task_order_index: int,
     task_index: int,
     task_name: str,
-    demonstration_id: str,
+    demonstration_id: str | None,
     initial_state_index: int,
 ) -> tuple[str, str]:
     source_key, value = _optional_present(raw, _ID_KEYS)
@@ -151,11 +151,11 @@ def _source_record_id(
         if not record_id:
             raise ValueError("LIBERO task id must be non-empty")
         return record_id, source_key
-    return (
-        f"{suite}:{task_order_index}:{task_index}:{task_name}:"
-        f"{demonstration_id}:{initial_state_index}",
-        "derived",
-    )
+    parts = [str(suite), str(task_order_index), str(task_index), task_name]
+    if demonstration_id is not None:
+        parts.append(demonstration_id)
+    parts.append(str(initial_state_index))
+    return ":".join(parts), "derived"
 
 
 def _row_source_uri(
@@ -183,6 +183,94 @@ def _validate_row_environment_version(
         )
 
 
+def _checkout_validator():
+    """Cross-check each row against the installed LIBERO checkout, fail-closed.
+
+    This mirrors the reset-time validation the in-process backend performs
+    (task_name/problem_folder/bddl_file/init_states_file per index, exact
+    instruction wording, initial-state range): any drift between the metadata
+    source and the checkout would otherwise pass preparation silently and
+    refuse 100% of episodes at run time — the failure mode that cost the
+    RoboCasa snapshot 133/370 wrong instructions in #256. The checkout cannot
+    self-report a version, so the caller asserts that the installed checkout
+    is the one --environment-version names.
+    """
+
+    try:
+        from libero.libero.benchmark import get_benchmark_dict
+    except ImportError as exc:
+        raise RuntimeError(
+            "validate_against_checkout requires the optional 'libero' dependency; "
+            "install the LIBERO checkout named by --environment-version"
+        ) from exc
+    benchmarks = get_benchmark_dict()
+    suites: dict[tuple[str, int], Any] = {}
+    init_counts: dict[tuple[str, int, int], int] = {}
+
+    def validate(
+        *,
+        suite: str,
+        task_order_index: int,
+        task_index: int,
+        task_name: str,
+        problem_folder: str,
+        bddl_file: str,
+        init_states_file: str,
+        initial_state_index: int,
+        instruction: str,
+    ) -> None:
+        if suite not in benchmarks:
+            raise ValueError(f"LIBERO suite {suite!r} is not registered in this checkout")
+        suite_key = (suite, task_order_index)
+        suite_obj = suites.get(suite_key)
+        if suite_obj is None:
+            suite_obj = suites[suite_key] = benchmarks[suite](task_order_index)
+        try:
+            task = suite_obj.get_task(task_index)
+        except Exception as exc:
+            raise ValueError(
+                f"LIBERO task_index {task_index} is not available in suite {suite!r} "
+                f"under task_order_index {task_order_index}: {exc}"
+            ) from exc
+        for field, expected, attribute in (
+            ("task_name", task_name, "name"),
+            ("problem_folder", problem_folder, "problem_folder"),
+            ("bddl_file", bddl_file, "bddl_file"),
+            ("init_states_file", init_states_file, "init_states_file"),
+        ):
+            actual = getattr(task, attribute, None)
+            if actual is None:
+                raise ValueError(
+                    f"checkout task exposes no {attribute!r}; cannot verify the row's {field}"
+                )
+            if actual != expected:
+                raise ValueError(
+                    f"LIBERO {field} mismatch against the installed checkout: "
+                    f"row has {expected!r}, checkout has {actual!r}"
+                )
+        language = getattr(task, "language", None)
+        if not isinstance(language, str) or not language.strip():
+            raise ValueError(
+                "checkout task exposes no language; cannot verify the row's instruction"
+            )
+        if language.strip() != instruction.strip():
+            raise ValueError(
+                "LIBERO instruction does not match the checkout task language: "
+                f"row has {instruction!r}, checkout has {language!r}"
+            )
+        count_key = (suite, task_order_index, task_index)
+        count = init_counts.get(count_key)
+        if count is None:
+            count = init_counts[count_key] = len(suite_obj.get_task_init_states(task_index))
+        if initial_state_index >= count:
+            raise ValueError(
+                f"LIBERO initial_state_index {initial_state_index} is out of range for "
+                f"{count} prepared initial states"
+            )
+
+    return validate
+
+
 def _normalizer(
     *,
     suite: str,
@@ -192,6 +280,7 @@ def _normalizer(
     dataset_license: str,
     original_content_owner: str,
     original_content_license: str,
+    validator=None,
 ):
     def normalize(raw: Mapping[str, Any], context: NormalizeContext) -> PreparedExample:
         row_suite, suite_key = _row_suite(raw, suite)
@@ -199,9 +288,7 @@ def _normalizer(
             raw, _INSTRUCTION_KEYS, "task instruction"
         )
         task_name_key, task_name_value = _first_present(raw, _TASK_NAME_KEYS, "task name")
-        demo_path_key, demo_path_value = _first_present(
-            raw, _DEMONSTRATION_PATH_KEYS, "demonstration path"
-        )
+        demo_path_key, demo_path_value = _optional_present(raw, _DEMONSTRATION_PATH_KEYS)
         problem_folder_key, problem_folder_value = _first_present(
             raw, _PROBLEM_FOLDER_KEYS, "problem folder"
         )
@@ -212,7 +299,14 @@ def _normalizer(
 
         instruction = _nonempty_string(instruction_value, field="task instruction")
         task_name = _nonempty_string(task_name_value, field="task name")
-        demonstration_path = _nonempty_string(demo_path_value, field="demonstration path")
+        # Demonstrations are provenance, not an execution requirement: an
+        # evaluation-only source (task x initial state) has none, and the
+        # backend treats both fields as optional strings.
+        demonstration_path = (
+            None
+            if demo_path_key is None
+            else _nonempty_string(demo_path_value, field="demonstration path")
+        )
         problem_folder = _nonempty_string(problem_folder_value, field="problem folder")
         bddl_file = _nonempty_string(bddl_value, field="BDDL file")
         init_states_file = _nonempty_string(init_states_value, field="initial-states file")
@@ -230,6 +324,18 @@ def _normalizer(
             if demo_id_key is None
             else _nonempty_string(demo_id_value, field="demonstration id")
         )
+        if validator is not None:
+            validator(
+                suite=row_suite,
+                task_order_index=task_order_index,
+                task_index=task_index,
+                task_name=task_name,
+                problem_folder=problem_folder,
+                bddl_file=bddl_file,
+                init_states_file=init_states_file,
+                initial_state_index=initial_state_index,
+                instruction=instruction,
+            )
         record_id, id_key = _source_record_id(
             raw,
             suite=row_suite,
@@ -247,7 +353,6 @@ def _normalizer(
         consumed_keys = {
             instruction_key,
             task_name_key,
-            demo_path_key,
             problem_folder_key,
             bddl_key,
             init_states_key,
@@ -263,6 +368,8 @@ def _normalizer(
             consumed_keys.add(id_key)
         if demo_id_key is not None:
             consumed_keys.add(demo_id_key)
+        if demo_path_key is not None:
+            consumed_keys.add(demo_path_key)
         source_metadata = {key: value for key, value in raw.items() if key not in consumed_keys}
         backend_metadata = {
             "suite": row_suite,
@@ -272,10 +379,12 @@ def _normalizer(
             "problem_folder": problem_folder,
             "bddl_file": bddl_file,
             "init_states_file": init_states_file,
-            "demonstration_id": demonstration_id,
-            "demonstration_path": demonstration_path,
             "initial_state_index": initial_state_index,
         }
+        if demonstration_id is not None:
+            backend_metadata["demonstration_id"] = demonstration_id
+        if demonstration_path is not None:
+            backend_metadata["demonstration_path"] = demonstration_path
 
         return PreparedExample(
             task_uid=task_uid(context.source_id, record_id),
@@ -329,6 +438,7 @@ def prepare(
     splits: Sequence[str] | None = None,
     output_format: OutputFormat | str = OutputFormat.PARQUET,
     if_exists: ExistingPolicy | str = ExistingPolicy.REUSE,
+    validate_against_checkout: bool = False,
     dataset_license: str = "unverified",
     original_content_owner: str = "unverified",
     original_content_license: str = "unverified",
@@ -376,6 +486,7 @@ def prepare(
         else f"https://huggingface.co/datasets/{data_source}"
     )
 
+    validator = _checkout_validator() if validate_against_checkout else None
     return prepare_dataset(
         request,
         _normalizer(
@@ -386,6 +497,7 @@ def prepare(
             dataset_license=dataset_license,
             original_content_owner=original_content_owner,
             original_content_license=original_content_license,
+            validator=validator,
         ),
         builder_name=BUILDER_NAME,
         builder_version=BUILDER_VERSION,
@@ -429,6 +541,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--if-exists", choices=[item.value for item in ExistingPolicy], default="reuse"
     )
+    parser.add_argument(
+        "--validate-against-checkout",
+        action="store_true",
+        help="Cross-check every row (task fields, instruction wording, initial-state "
+        "range) against the installed LIBERO checkout; requires the optional "
+        "'libero' dependency and asserts the checkout is the one named by "
+        "--environment-version.",
+    )
     parser.add_argument("--dataset-license", default="unverified")
     parser.add_argument("--original-content-owner", default="unverified")
     parser.add_argument("--original-content-license", default="unverified")
@@ -453,6 +573,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_root=args.output_root,
         output_format=args.format,
         if_exists=args.if_exists,
+        validate_against_checkout=args.validate_against_checkout,
         dataset_license=args.dataset_license,
         original_content_owner=args.original_content_owner,
         original_content_license=args.original_content_license,

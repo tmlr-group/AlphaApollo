@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -157,7 +158,6 @@ def test_libero_identity_is_stable_and_can_be_derived_from_suite_metadata(
         ("task_index", "task_index"),
         ("bddl_file", "BDDL file"),
         ("init_states_file", "initial-states file"),
-        ("demonstration_path", "demonstration path"),
     ],
 )
 def test_libero_malformed_rows_fail_with_the_missing_field(
@@ -384,3 +384,140 @@ def test_libero_build_options_prevent_stale_reuse(tmp_path: Path) -> None:
         )
 
     assert read_prepared("shared-name", "v1", output_root)[0].group_id == "libero_spatial"
+
+
+def test_libero_accepts_an_evaluation_row_without_demonstrations(tmp_path: Path) -> None:
+    """Demonstrations are provenance, not an execution requirement.
+
+    An evaluation-only source (task x initial state) has no demonstration to
+    name; the backend treats both demonstration fields as optional strings.
+    """
+
+    source = tmp_path / "libero.jsonl"
+    row = _row()
+    row.pop("demonstration_path")
+    row.pop("demonstration_id")
+    _write_jsonl(source, [row])
+
+    prepared = prepare(
+        data_source=str(source),
+        suite="libero_spatial",
+        environment_version=_ENVIRONMENT_VERSION,
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    example = read_prepared("libero_spatial", "v1", tmp_path / "prepared")[0]
+    assert "demonstration_id" not in example.env_payload
+    assert "demonstration_path" not in example.env_payload
+    assert example.env_payload["task_name"] == "open_drawer"
+
+
+def _fake_libero_checkout(monkeypatch: pytest.MonkeyPatch, *, language: str) -> None:
+    """Install a stub libero package exposing one benchmark suite."""
+
+    class _Task:
+        name = "open_drawer"
+        problem_folder = "libero_spatial"
+        bddl_file = "open_drawer.bddl"
+        init_states_file = "open_drawer.pruned_init"
+
+    _Task.language = language
+
+    class _Suite:
+        def __init__(self, task_order_index: int) -> None:
+            del task_order_index
+
+        def get_task(self, index: int) -> _Task:
+            if index != 3:
+                raise IndexError(index)
+            return _Task()
+
+        def get_task_init_states(self, index: int) -> list[list[float]]:
+            return [[0.0], [1.0]]
+
+    libero_pkg = ModuleType("libero")
+    libero_inner = ModuleType("libero.libero")
+    benchmark = ModuleType("libero.libero.benchmark")
+    benchmark.get_benchmark_dict = lambda: {"libero_spatial": _Suite}  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "libero", libero_pkg)
+    monkeypatch.setitem(sys.modules, "libero.libero", libero_inner)
+    monkeypatch.setitem(sys.modules, "libero.libero.benchmark", benchmark)
+
+
+def test_libero_checkout_validation_accepts_a_matching_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_libero_checkout(monkeypatch, language="open the top drawer")
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row()])
+
+    prepared = prepare(
+        data_source=str(source),
+        suite="libero_spatial",
+        environment_version=_ENVIRONMENT_VERSION,
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+        validate_against_checkout=True,
+    )
+
+    assert (prepared.root / "private" / "test.jsonl").exists()
+
+
+def test_libero_checkout_validation_rejects_instruction_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The #256 failure class fails at preparation, not at the first episode.
+
+    A metadata source exported from a different checkout samples different
+    wording; the backend would refuse 100% of resets, so the drift must
+    surface while the dataset is being built.
+    """
+
+    _fake_libero_checkout(monkeypatch, language="open the bottom drawer")
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row()])
+
+    with pytest.raises(ValueError, match="does not match the checkout task language"):
+        prepare(
+            data_source=str(source),
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+            validate_against_checkout=True,
+        )
+
+
+def test_libero_checkout_validation_rejects_an_out_of_range_initial_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_libero_checkout(monkeypatch, language="open the top drawer")
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row(initial_state_index=9)])
+
+    with pytest.raises(ValueError, match="out of range"):
+        prepare(
+            data_source=str(source),
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+            validate_against_checkout=True,
+        )
+
+
+def test_libero_checkout_validation_is_off_by_default(tmp_path: Path) -> None:
+    # No libero stub installed: the default path must never import it.
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row()])
+
+    prepared = prepare(
+        data_source=str(source),
+        suite="libero_spatial",
+        environment_version=_ENVIRONMENT_VERSION,
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    assert (prepared.root / "private" / "test.jsonl").exists()
