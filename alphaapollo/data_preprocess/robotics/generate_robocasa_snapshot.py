@@ -26,8 +26,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 GENERATOR_SEED = 42
 DEFAULT_OUTPUT = Path(__file__).resolve().parent / "snapshots" / "robocasa365_tasks.jsonl"
 
@@ -71,14 +69,23 @@ def generate_rows(*, seed: int = GENERATOR_SEED, limit: int | None = None) -> li
 def _build_row(task_name: str, scene_seed: int) -> dict[str, Any]:
     from robocasa.utils.env_utils import create_env
 
+    # Phase one: sample the scene pair from a plain seeded build.
+    sampler = create_env(env_name=task_name, seed=scene_seed, render_onscreen=False)
+    try:
+        sampler.reset()
+        layout_id, style_id = int(sampler.layout_id), int(sampler.style_id)
+    finally:
+        sampler.close()
+
+    # Phase two: the backend's exact factory call. The instruction is read
+    # from THIS build only — it is the one the backend will reproduce.
     env = create_env(
         env_name=task_name,
+        layout_and_style_ids=[(layout_id, style_id)],
         seed=scene_seed,
         render_onscreen=False,
     )
     try:
-        env.seed = scene_seed
-        env.rng = np.random.default_rng(scene_seed)
         env.reset()
         ep_meta = env.get_ep_meta()
         instruction = str(ep_meta.get("lang", "")).strip()

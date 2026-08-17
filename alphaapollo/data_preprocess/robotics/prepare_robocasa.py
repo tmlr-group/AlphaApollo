@@ -2,12 +2,12 @@
 
 RoboCasa tasks are not Q&A records: correctness is decided by the
 simulator's success predicate, not by comparing an answer string. The row
-therefore keeps a non-empty placeholder answer (the persisted schema
-requires one) while the real payload — the ``(task_name, layout_id,
-style_id, scene_seed)`` scene triplet — travels in ``env_payload``, the
-reserved private channel for in-loop environment reward. ``grader_id`` is
-``environment_success``: the environment, not a text scorer, decides the
-outcome.
+records the contract's environment-grading shape — ``answer="environment"``
+with ``answer_type="none"`` — while the real payload, the
+``(task_name, layout_id, style_id, scene_seed)`` scene triplet, travels in
+``env_payload``, the reserved private channel for in-loop environment
+reward. ``grader_id`` is ``environment_success``: the environment, not a
+text scorer, decides the outcome.
 
 The private payload follows the robotics envelope contract frozen in #260:
 ``benchmark`` and ``environment_version`` are explicit named fields (they
@@ -56,7 +56,6 @@ BUILDER_VERSION = "1"
 _SNAPSHOT_PATH = Path(__file__).resolve().parents[1] / "snapshots" / "robocasa365_tasks.jsonl"
 _TRIPLET_FIELDS = ("task_name", "layout_id", "style_id", "scene_seed")
 _MAPPED_FIELDS = frozenset({"id", "instruction", *_TRIPLET_FIELDS})
-_PLACEHOLDER_ANSWER = "decided by the environment success predicate"
 
 
 def _snapshot_rows(data_source: str | None) -> list[dict[str, Any]]:
@@ -160,8 +159,8 @@ def prepare(
             split=context.split,
             statement=statement,
             domain="robotics",
-            answer=_PLACEHOLDER_ANSWER,
-            answer_type="string",
+            answer="environment",
+            answer_type="none",
             env_payload=env_payload,
             extra=extra,
             grader_id="environment_success",
