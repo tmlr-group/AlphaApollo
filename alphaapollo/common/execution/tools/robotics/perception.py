@@ -26,6 +26,23 @@ from alphaapollo.common.execution.tools.base import (
 PERCEPTION_TOOL_SOURCE = "AlphaApollo robotics semantic perception tools"
 
 
+def _runtime_failure(request: ToolRequest, exc: Exception) -> ToolResponse:
+    """Convert a provider fault into a failed, recoverable tool result.
+
+    A flaky perception service is episode data the planner must see and react
+    to within the same episode (#252 demonstration point 4), not an
+    environment-internal error that kills the episode.
+    """
+
+    return ToolResponse(
+        call_id=request.call_id,
+        tool_id=request.tool_id,
+        stdout="",
+        stderr=f"{type(exc).__name__}: {exc}",
+        exit_code=1,
+    )
+
+
 def _object_schema(
     properties: dict[str, dict[str, Any]],
     *,
@@ -203,17 +220,20 @@ class PerceptionTools:
             raise ValueError(f"PerceptionTools cannot execute {request.tool_id!r}")
         raw_point = request.arguments.get("point")
         point = None if raw_point is None else tuple(raw_point)
-        observation = self.backend.observe()
-        result = self.provider.inspect(
-            PerceptionRequest(
-                operation=request.tool_id,
-                observation=observation,
-                query=request.arguments.get("query"),
-                point=point,
-                min_score=request.arguments.get("min_score", self.default_min_score),
-                timeout_s=context.effective_timeout_s(),
+        try:
+            observation = self.backend.observe()
+            result = self.provider.inspect(
+                PerceptionRequest(
+                    operation=request.tool_id,
+                    observation=observation,
+                    query=request.arguments.get("query"),
+                    point=point,
+                    min_score=request.arguments.get("min_score", self.default_min_score),
+                    timeout_s=context.effective_timeout_s(),
+                )
             )
-        )
+        except Exception as exc:  # noqa: BLE001 - provider faults are episode data
+            return _runtime_failure(request, exc)
         payload: dict[str, Any] = {
             "operation": request.tool_id,
             "items": [deepcopy(dict(item)) for item in result.items],
