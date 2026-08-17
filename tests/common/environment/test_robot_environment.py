@@ -313,3 +313,22 @@ def test_project_model_action_tool_call() -> None:
     projected = project_model_action(_tool_call("vla_act"))
     assert isinstance(projected, ToolRequest)
     assert projected.tool_id == "vla_act"
+
+
+def test_observation_payload_serializes_nested_frozen_backend_metadata() -> None:
+    from alphaapollo.common.environment.robotics.projection import observation_to_payload
+
+    observation = RobotObservation(
+        state={"proprio": {"robot0_eef_pos": [0.0, 0.1, 1.0]}},
+        backend_metadata={
+            "backend": "libero",
+            "environment": {"suite": "libero_spatial", "camera": {"height": 256}},
+            "artifact_roles": {"fixed_camera": "abc123"},
+        },
+    )
+
+    payload = observation_to_payload(observation)
+
+    encoded = json.loads(json.dumps(payload, sort_keys=True))
+    assert encoded["backend_metadata"]["environment"]["camera"]["height"] == 256
+    assert encoded["state"]["proprio"]["robot0_eef_pos"] == [0.0, 0.1, 1.0]
