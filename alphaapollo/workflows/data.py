@@ -213,16 +213,31 @@ def _records_to_inputs(
                     f"prepared dataset record {index} has no task payload for id {input_id!r}"
                 )
             if dataset.task_payload_envelope == "robot_task":
-                # The robotics envelope lives with the rest of the robotics
-                # composition; this shared loader only dispatches on the name.
-                from alphaapollo.workflows.robotics import robot_task_envelope
-
-                task_payload = robot_task_envelope(
-                    task_payload,
-                    problem=problem,
-                    index=index,
-                    error=InputDataError,
-                )
+                # Per #260 the private env_payload names the robot benchmark and
+                # simulator checkout itself; source_id stays dataset provenance
+                # and must not be treated as an alias for either. Both identity
+                # fields are required non-empty at load time: tolerating an
+                # empty value only defers the failure to episode init, where it
+                # aborts the whole batch instead of one record.
+                payload = dict(task_payload)
+                benchmark = payload.pop("benchmark", None)
+                if not isinstance(benchmark, str) or not benchmark.strip():
+                    raise InputDataError(
+                        f"prepared robotics record {index} needs a non-empty "
+                        "'benchmark' in its env_payload"
+                    )
+                environment_version = payload.pop("environment_version", "")
+                if not isinstance(environment_version, str) or not environment_version.strip():
+                    raise InputDataError(
+                        f"prepared robotics record {index} needs a non-empty "
+                        "'environment_version' in its env_payload"
+                    )
+                task_payload = {
+                    "instruction": problem,
+                    "benchmark": benchmark.strip(),
+                    "environment_version": environment_version,
+                    "backend_metadata": payload,
+                }
             inputs.append(
                 WorkflowInput(
                     input_id=input_id,

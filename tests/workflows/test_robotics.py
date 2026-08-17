@@ -15,7 +15,6 @@ import yaml
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows import resources as workflow_resources
-from alphaapollo.workflows import robotics as workflow_robotics
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.records import WorkflowInput
 
@@ -183,7 +182,7 @@ def test_robotics_resource_construction_failure_closes_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     created: list[object] = []
-    original = workflow_robotics._fake_robot_backend
+    original = workflow_resources._fake_robot_backend
 
     def tracked_backend(value: object) -> object:
         backend = original(value)
@@ -193,11 +192,11 @@ def test_robotics_resource_construction_failure_closes_backend(
     def fail_vla(_value: object) -> object:
         raise RuntimeError("VLA provider construction failed")
 
-    monkeypatch.setattr(workflow_robotics, "_fake_robot_backend", tracked_backend)
-    monkeypatch.setattr(workflow_robotics, "_fake_vla_provider", fail_vla)
+    monkeypatch.setattr(workflow_resources, "_fake_robot_backend", tracked_backend)
+    monkeypatch.setattr(workflow_resources, "_fake_vla_provider", fail_vla)
 
     with pytest.raises(RuntimeError, match="VLA provider construction failed"):
-        workflow_robotics.build_robotics_environment(
+        workflow_resources._robotics_environment(
             SimpleNamespace(tools=()),
             _robotics_options(),
         )
@@ -217,16 +216,16 @@ def test_libero_resource_composition_wires_artifact_store_loader(
         "type": "libero",
         "options": {"camera_height": 128, "camera_width": 128},
     }
-    workflow_robotics.validate_robotics_environment_options(options)
+    workflow_resources._validate_robotics_environment_options(options)
 
     captured: dict[str, object] = {}
 
     def build_backend(value: object, *, artifact_store: object | None = None) -> object:
         captured["artifact_store"] = artifact_store
-        return workflow_robotics._fake_robot_backend(_robotics_options()["backend"])
+        return workflow_resources._fake_robot_backend(_robotics_options()["backend"])
 
-    monkeypatch.setattr(workflow_robotics, "_libero_robot_backend", build_backend)
-    environment = workflow_robotics.build_robotics_environment(
+    monkeypatch.setattr(workflow_resources, "_libero_robot_backend", build_backend)
+    environment = workflow_resources._robotics_environment(
         SimpleNamespace(tools=()),
         options,
     )
@@ -250,7 +249,7 @@ def test_libero_resource_validation_requires_artifact_root() -> None:
     }
 
     with pytest.raises(ConfigError, match="artifact_root is required"):
-        workflow_robotics.validate_robotics_environment_options(options)
+        workflow_resources._validate_robotics_environment_options(options)
 
 
 def test_libero_resource_validation_rejects_transport_options() -> None:
@@ -262,7 +261,7 @@ def test_libero_resource_validation_rejects_transport_options() -> None:
     }
 
     with pytest.raises(ConfigError, match="endpoint"):
-        workflow_robotics.validate_robotics_environment_options(options)
+        workflow_resources._validate_robotics_environment_options(options)
 
 
 def test_libero_resource_validation_checks_recording_options() -> None:
@@ -272,15 +271,15 @@ def test_libero_resource_validation_checks_recording_options() -> None:
         "type": "libero",
         "options": {"record_dir": "runs/test/rollout", "record_fps": 20},
     }
-    workflow_robotics.validate_robotics_environment_options(options)
+    workflow_resources._validate_robotics_environment_options(options)
 
     options["backend"]["options"] = {"record_dir": " "}
     with pytest.raises(ConfigError, match="record_dir"):
-        workflow_robotics.validate_robotics_environment_options(options)
+        workflow_resources._validate_robotics_environment_options(options)
 
     options["backend"]["options"] = {"record_fps": 0}
     with pytest.raises(ConfigError, match="record_fps"):
-        workflow_robotics.validate_robotics_environment_options(options)
+        workflow_resources._validate_robotics_environment_options(options)
 
 
 def test_mcp_provider_resources_are_created_and_closed(
@@ -327,10 +326,10 @@ def test_mcp_provider_resources_are_created_and_closed(
             },
         },
     }
-    workflow_robotics.validate_robotics_environment_options(options)
+    workflow_resources._validate_robotics_environment_options(options)
     monkeypatch.setattr(mcp_adapters, "StreamableHTTPMCPClient", FakeClient)
 
-    environment = workflow_robotics.build_robotics_environment(SimpleNamespace(tools=()), options)
+    environment = workflow_resources._robotics_environment(SimpleNamespace(tools=()), options)
     environment.close()
 
     assert [client.endpoint for client in clients] == [
@@ -421,9 +420,9 @@ def test_robotics_episode_recovers_from_a_provider_failure(
             if callable(close):
                 close()
 
-    original_provider = workflow_robotics._fake_vla_provider
+    original_provider = workflow_resources._fake_vla_provider
     monkeypatch.setattr(
-        workflow_robotics,
+        workflow_resources,
         "_fake_vla_provider",
         lambda value: _FlakyVLAProvider(original_provider(value)),
     )
@@ -478,7 +477,7 @@ def test_provider_validation_rejects_unknown_transport_types(tmp_path: Path) -> 
     }
 
     with pytest.raises(ConfigError, match="must be 'fake' or 'mcp'"):
-        workflow_robotics.validate_robotics_environment_options(options)
+        workflow_resources._validate_robotics_environment_options(options)
 
 
 @pytest.mark.parametrize(
@@ -495,16 +494,16 @@ def test_other_production_backends_compose_with_artifact_store(
     options["artifact_root"] = str(tmp_path / "artifacts")
     backend_options = {"endpoint": "http://robot.test"} if backend_type == "remote" else {}
     options["backend"] = {"type": backend_type, "options": backend_options}
-    workflow_robotics.validate_robotics_environment_options(options)
+    workflow_resources._validate_robotics_environment_options(options)
 
     captured: dict[str, object] = {}
 
     def build_backend(value: object, *, artifact_store: object | None = None) -> object:
         captured["artifact_store"] = artifact_store
-        return workflow_robotics._fake_robot_backend(_robotics_options()["backend"])
+        return workflow_resources._fake_robot_backend(_robotics_options()["backend"])
 
-    monkeypatch.setattr(workflow_robotics, helper_name, build_backend)
-    environment = workflow_robotics.build_robotics_environment(SimpleNamespace(tools=()), options)
+    monkeypatch.setattr(workflow_resources, helper_name, build_backend)
+    environment = workflow_resources._robotics_environment(SimpleNamespace(tools=()), options)
     try:
         if backend_type == "remote":
             assert callable(environment._load_artifact)
