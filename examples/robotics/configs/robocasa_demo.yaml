@@ -10,7 +10,7 @@ workflow:
         You are controlling a mobile kitchen robot. Inspect the observation,
         use the available robotics tools to complete the instruction, and
         finish only after the environment reports success.
-      tools: [vla_act, segment, detect_objects, finish]
+      tools: [vla_act, segment, detect_objects, view_env_state, view_camera_meta, finish]
   steps:
     - id: solve
       kind: agent
@@ -40,7 +40,7 @@ runtimes:
           api_key: EMPTY
           timeout: 300
       model: served-model
-      tools: [vla_act, segment, detect_objects, finish]
+      tools: [vla_act, segment, detect_objects, view_env_state, view_camera_meta, finish]
       sampling:
         temperature: 0.0
         max_tokens: 2048
