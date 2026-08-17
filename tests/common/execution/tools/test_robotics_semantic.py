@@ -573,3 +573,48 @@ def test_package_layout_has_no_domain_specific_executor_or_duplicate_specs_modul
         source = (package / module_name).read_text()
         assert "tools.robotic." not in source
         assert "FastMCP" not in source
+
+
+def test_vla_act_converts_provider_failure_into_recoverable_response() -> None:
+    handlers, provider, _, backend = _handlers()
+
+    def boom(request: Any) -> Any:
+        raise RuntimeError("VLA service unreachable")
+
+    provider.predict = boom  # type: ignore[method-assign]
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-fail-1",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup"},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    assert response.exit_code == 1
+    assert "VLA service unreachable" in response.stderr
+    assert response.stdout == ""
+    assert backend.calls == []
+
+
+def test_perception_converts_provider_failure_into_recoverable_response() -> None:
+    handlers, _, perception, backend = _handlers()
+
+    def boom(request: Any) -> Any:
+        raise TimeoutError("segmentation service timed out")
+
+    perception.inspect = boom  # type: ignore[method-assign]
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="seg-fail-1",
+            tool_id="segment",
+            arguments={"query": "black bowl"},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    assert response.exit_code == 1
+    assert "segmentation service timed out" in response.stderr
+    assert backend.calls == []

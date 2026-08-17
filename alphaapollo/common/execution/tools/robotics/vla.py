@@ -30,6 +30,23 @@ from alphaapollo.common.execution.tools.base import (
 VLA_TOOL_SOURCE = "AlphaApollo robotics semantic VLA tool"
 
 
+def _runtime_failure(request: ToolRequest, exc: Exception) -> ToolResponse:
+    """Convert a provider or backend fault into a failed, recoverable tool result.
+
+    A flaky VLA service or a refused robot action is episode data the planner
+    must see and react to within the same episode (#252 demonstration point 4),
+    not an environment-internal error that kills the episode.
+    """
+
+    return ToolResponse(
+        call_id=request.call_id,
+        tool_id=request.tool_id,
+        stdout="",
+        stderr=f"{type(exc).__name__}: {exc}",
+        exit_code=1,
+    )
+
+
 def _object_schema(
     properties: dict[str, dict[str, Any]],
     *,
@@ -159,29 +176,33 @@ class VLAActTool:
             raise ValueError(f"VLAActTool cannot execute {request.tool_id!r}")
         instruction = request.arguments["instruction"]
         max_actions = request.arguments.get("max_actions", self.default_max_actions)
-        prediction = self.provider.predict(
-            VLARequest(
-                instruction=instruction,
-                observation=self.backend.observe(),
-                max_actions=max_actions,
-                timeout_s=context.effective_timeout_s(),
+        try:
+            prediction = self.provider.predict(
+                VLARequest(
+                    instruction=instruction,
+                    observation=self.backend.observe(),
+                    max_actions=max_actions,
+                    timeout_s=context.effective_timeout_s(),
+                )
             )
-        )
-        if len(prediction.actions) > max_actions:
-            raise ValueError(
-                f"VLA provider returned {len(prediction.actions)} actions; limit is {max_actions}"
-            )
-        transition = None
-        actions_executed = 0
-        steps_used = 0
-        for action in prediction.actions:
-            transition = self.backend.execute(action)
-            actions_executed += 1
-            steps_used += transition.steps_used
-            if transition.done:
-                break
-        if transition is None:
-            raise RuntimeError("VLA provider returned no executable actions")
+            if len(prediction.actions) > max_actions:
+                raise ValueError(
+                    f"VLA provider returned {len(prediction.actions)} actions; "
+                    f"limit is {max_actions}"
+                )
+            transition = None
+            actions_executed = 0
+            steps_used = 0
+            for action in prediction.actions:
+                transition = self.backend.execute(action)
+                actions_executed += 1
+                steps_used += transition.steps_used
+                if transition.done:
+                    break
+            if transition is None:
+                raise RuntimeError("VLA provider returned no executable actions")
+        except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
+            return _runtime_failure(request, exc)
         payload = {
             "actions_requested": len(prediction.actions),
             "actions_executed": actions_executed,
