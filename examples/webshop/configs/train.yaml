@@ -1,0 +1,17 @@
+# Complete WebShop on-policy training recipe.
+
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - alphaapollo_on_policy
+  - webshop_local
+  - _self_
+
+data:
+  train_batch_size: 4
+  val_batch_size: 4
+
+trainer:
+  experiment_name: webshop_grpo

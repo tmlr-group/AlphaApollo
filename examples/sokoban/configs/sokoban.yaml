@@ -4,6 +4,8 @@ env:
   seed: 0
   max_steps: 15
   history_length: 2
+  rollout:
+    n: 8
   resources_per_worker:
     num_cpus: 0.1
   sokoban:

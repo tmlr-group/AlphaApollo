@@ -41,11 +41,31 @@ from `data/aime2024_smoke1/` as their fixture, which is why they live here.
 Environment examples follow the same task-owned layout as `aime/`: configuration,
 data preparation, launchers, and task-specific support code stay together under
 the task that runs them. The environment YAML files are fragments to merge into
-an on-policy training configuration; they are not complete standalone Workflow
-configs.
+an on-policy training configuration. Each task also owns a `configs/train.yaml`
+recipe and `run_<task>.sh` launcher that compose its fragment with AlphaApollo's
+shared on-policy defaults.
+
+Set the model and prepared train/validation parquet files, then run a launcher
+from any directory. Additional arguments are forwarded to Hydra:
+
+```bash
+export AA_MODEL_PATH=/path/to/model
+export AA_TRAIN_FILES=/path/to/train.parquet
+export AA_VAL_FILES=/path/to/validation.parquet
+
+bash examples/alfworld/run_alfworld.sh
+bash examples/search/run_search.sh
+bash examples/sokoban/run_sokoban.sh
+bash examples/webshop/run_webshop.sh
+```
+
+Use `--cfg job` to inspect a fully composed recipe without starting training.
+Search additionally requires `run_retrieval_server.sh`; each task's environment
+guide documents its optional dependencies and data preparation.
 
 ### `alfworld/`
 
+`configs/alfworld.yaml` is the AlphaApollo environment fragment;
 `configs/alfworld_textworld.yaml` configures the underlying `AlfredTWEnv` and
 uses `$ALFWORLD_DATA` for portable dataset and logic paths. See
 `docs/environments/alfworld.md` for installation and a one-step smoke test.
