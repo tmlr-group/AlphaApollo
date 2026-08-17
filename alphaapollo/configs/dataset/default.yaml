@@ -6,6 +6,3 @@ split: null
 input_key: problem
 id_key: id
 metadata_keys: []
-task_payload_path: null
-task_payload_key: env_payload
-task_payload_envelope: direct

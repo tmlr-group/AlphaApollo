@@ -213,31 +213,16 @@ def _records_to_inputs(
                     f"prepared dataset record {index} has no task payload for id {input_id!r}"
                 )
             if dataset.task_payload_envelope == "robot_task":
-                # Per #260 the private env_payload names the robot benchmark and
-                # simulator checkout itself; source_id stays dataset provenance
-                # and must not be treated as an alias for either.
-                payload = dict(task_payload)
-                benchmark = payload.pop("benchmark", None)
-                if not isinstance(benchmark, str) or not benchmark.strip():
-                    raise InputDataError(
-                        f"prepared robotics record {index} needs a non-empty "
-                        "'benchmark' in its env_payload"
-                    )
-                environment_version = payload.pop("environment_version", "")
-                # Required non-empty like benchmark: RobotTask refuses an empty
-                # version, so tolerating one here only defers the failure from
-                # load time to episode init, where it aborts the whole batch.
-                if not isinstance(environment_version, str) or not environment_version.strip():
-                    raise InputDataError(
-                        f"prepared robotics record {index} needs a non-empty "
-                        "'environment_version' in its env_payload"
-                    )
-                task_payload = {
-                    "instruction": problem,
-                    "benchmark": benchmark.strip(),
-                    "environment_version": environment_version,
-                    "backend_metadata": payload,
-                }
+                # The robotics envelope lives with the rest of the robotics
+                # composition; this shared loader only dispatches on the name.
+                from alphaapollo.workflows.robotics import robot_task_envelope
+
+                task_payload = robot_task_envelope(
+                    task_payload,
+                    problem=problem,
+                    index=index,
+                    error=InputDataError,
+                )
             inputs.append(
                 WorkflowInput(
                     input_id=input_id,
