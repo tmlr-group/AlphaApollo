@@ -242,8 +242,8 @@ flowchart TD
 ```
 
 最外层 `Apollo-Bio` 框表示系统边界，内部四个框分别对应 Agent reasoning、统一工具接口、科学工具和隔离
-评测。当前 Agent 执行入口采用最新 main 的 `ExternalAgentRuntime`；能关闭 built-in tools 的 Claude Code
-或 pi session 通过
+评测。当前 Agent 执行入口采用最新 main 的 `ExternalAgentRuntime`；能关闭 built-in tools 的 Claude Code、
+pi 或 `codex_via_pi` session 通过
 Bio 专属 MCP stdio server 调用 runtime-local scientific tools，再由同一个 `ToolBridge` 执行授权、预算和
 artifact 合同。核心闭环是 `reason → call tool → receive artifact → analyze → update full ranking`，而不是
 `prompt → STATE → score` 的固定三步。

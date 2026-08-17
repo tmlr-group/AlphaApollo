@@ -50,18 +50,29 @@ provider tool.
 
 `ExternalAgentRuntime` implements the same `AgentRuntime` contract for agents
 that own their own model-to-tool loop (issue #197). `WorkflowExecutor`, the
-presets, and `AgentVerifier` are unchanged; only the composition root learned
-`runtime.type: external` and `environment.type: none`.
+presets, and `AgentVerifier` are unchanged. `environment.type: none` preserves
+the vendor-owned loop, while a real Environment routes the exclusive external
+tool surface back through the Runtime.
 
-Because an external agent never calls a Generation backend and never steps an
-Environment, both halves of a turn are reconstructed rather than driven:
+An external agent never calls a Generation backend, so the generation half is
+always reconstructed. The Environment half has two explicit modes:
 
 - one turn per assistant output, closed by the tool results that answered it,
   so parallel tool calls collapse into a single turn instead of inventing
   generations;
-- the transition is a canonical Common `EnvironmentTransition` whose
-  `metadata["external"]` self-reports that it was synthesized, carrying an
-  `EnvironmentObservation` for the tool results and zero reward;
+- without an Environment, the canonical transition self-reports synthesis in
+  `metadata["external"]` and carries zero reward;
+- with an Environment, MCP calls cross an authenticated per-task loopback
+  socket into the Runtime-owned Environment. Its real transitions, reward,
+  limits, timeout, and termination reason are retained; an unbridged/native
+  tool event makes the run fail instead of being mislabeled as Environment-owned;
+- native and external runtimes initialize through the same `EnvironmentContext`
+  and seed resolver. A non-empty initial observation becomes the external
+  session's prompt, and init metadata is retained on the result;
+- a terminal transition closes the Environment action boundary: later MCP calls
+  receive `environment_terminated` without another step. The agent's eventual
+  answer is preserved and the result records that it was produced after the
+  Environment bound;
 - the request messages are a transcript reconstructed from observed events,
   flagged `provider_options["messages_reconstructed"]`, never presented as the
   context the external agent actually sent.
@@ -78,19 +89,23 @@ session per task, no shared forward pass. Failures propagate as they do in the
 AlphaApollo runtime; sessions and workspaces are released on success, failure,
 and cancellation, and a cleanup failure never masks the error that caused it.
 
-Three agents ship, each on its vendor's own documented headless seam, plus a
+Three native agent runners ship, plus an explicit Codex-through-pi runner and a
 scripted `fake` for offline runs:
 
 | `agent` | Command | System prompt | Exclusive tool surface |
 |---|---|---|---|
 | `claude_code` | `claude -p --output-format stream-json` | `--system-prompt` replaces | yes — `--tools ""` |
-| `codex` | `codex exec - --json` | none; inlined into the prompt | no — its shell cannot be disabled |
+| `codex` | `codex exec - --json` | none; inlined into the prompt | no — `apply_patch` remains independently registered when `shell_tool=false` |
+| `codex_via_pi` | `pi -p --mode json --provider openai-codex` | `--system-prompt` | yes — `--no-builtin-tools` |
 | `pi` | `pi -p --mode json` | `--system-prompt` | yes — `--no-builtin-tools` |
 
-The differences are contract-visible, not cosmetic. Codex records
+The differences are contract-visible, not cosmetic. Native Codex records
 `system_prompt_inlined` so no reader assumes it received a separate system
-message, and it cannot be made a matched condition against the other two while
-its own shell stays reachable. pi's seven built-in tool ids are exactly this
+message, and it cannot be made a matched condition while its own shell stays
+reachable. `codex_via_pi` selects pi's `openai-codex` provider but keeps pi as
+the agent loop, so its metadata records both that logical agent and
+`runner="pi"`; it is not a claim that `codex exec` itself became exclusive.
+pi's seven built-in tool ids are exactly this
 repository's `PUBLIC_TOOL_IDS` — they were vendored from it — so a bridged pi
 run presents a byte-identical model-facing tool surface to the native path.
 
@@ -162,7 +177,13 @@ selection is deterministic. An ensemble must
 declare whether it groups exact output text or an explicitly declared answer;
 empty/unparseable branches abstain instead of winning a vote. A terminal
 verifier branch is eligible only when its verdict is `pass`, and the shipped
-declared-answer preset requires an explicit `Final answer: <answer>` marker.
+declared-answer preset asks its solver roles for the answer inside
+`<answer>...</answer>` as `\boxed{...}`, keeping the explicit
+`Final answer: <answer>` marker as a fallback for a truncated branch. Vote-key
+extraction resolves the same span the scorer does — after the last `</think>`,
+then the last closed `<answer>` block — and widens to the whole text only when
+that span declares nothing, so branches are grouped by what they stand behind
+rather than by rejected scratch work.
 
 `AgentVerifier` only renders configured input, calls its injected
 `AgentRuntime.run_batch()`, and normalizes configured structured output.
@@ -186,6 +207,39 @@ strings, quotations, and metaprogramming declarations cannot host the hole. Ever
 verification result retains the exact candidate, its digest, and its producing
 result reference, so a verdict or witness cannot be reassigned to a different
 final answer.
+
+That binding is why the three single-branch solver presets end on a terminal
+`certify` verifier step rather than on the finalizer. A judgment is scored only
+when it is bound to the selected output, and an agent finalizer rewrites the
+text an earlier verifier saw, so a preset ending on `final` records
+`inconclusive` regardless of what its verifier said. Judging the finalizer's own
+output makes the binding hold by construction. `vanilla_ensemble` deliberately
+still ends on `final`: `selection._output_key` abstains for any terminal
+verification whose verdict is not `pass`, which would silently shrink the
+electorate and fail the run outright when every branch abstains. Two
+consequences of the terminal step are worth knowing: a run's verifier-round
+count now includes the certification call, so a first-try pass reports two
+rounds, and `certified` stays `false` — `VerificationResult` accepts a
+certificate only with `trust_level >= 2`, zero false-positive risk, and a
+witness, none of which `AgentVerifier` supplies. Passing is not certifying.
+
+The shipped verifier role asks for `verdict-line` output rather than JSON.
+Its candidates are mathematics, so its feedback is too, and JSON requires the
+model to escape every backslash inside a free-text string: on three AIME 2026
+problems across two tool arms, 6 of 11 verifier replies were discarded at
+`json.loads`, five of them on `\le`, `\sqrt`, or `\rho`. Verdict lines need no
+escaping, and putting the verdict on the first line keeps it readable when a
+reply is cut off at the sampling limit. The prompt and the parser must agree —
+a prompt demanding JSON under a `verdict-line` parser discards 100% of
+judgments — so a test pins that every shipped verifier role's prompt names the
+format its `output_format` selects. `verdict-line` carries no structured
+`details` object; nothing consumed the JSON `details` field, which was never
+persisted in `canonical/workflow_results.jsonl`.
+
+A reply that could not be read is recorded as `inconclusive`, because that is
+the only verdict the contract allows, and counted separately in the report as
+`unreadable verifier outputs` so it does not read as a verifier that
+deliberated and declined to decide.
 
 ## Migration and schema boundary
 
@@ -246,5 +300,15 @@ scoring, resumption, trajectory metrics, and reporting to the evaluation package
 
 The compatibility `<python_code>` and native `bash` examples are available as
 `run_aime26_tool.sh` and `run_aime26_cli.sh`, respectively. They use the same prepared AIME
-boundary, vanilla solver-and-verifier Workflow, prompts, and persistence path.
-Only their tool grants and tool-capable Environment settings differ.
+boundary, solver-and-verifier topology, and persistence path. Their tool grants,
+tool-capable Environment settings, and solver role prompts differ.
+
+The prompts differ because they have to. A grant reaches the API without
+reaching the model's instructions: measured on a 27B server over three AIME 2026
+problems, `aime26_cli.yaml` offered `bash` on every solver turn and drew zero
+calls, because no packaged role prompt named a tool. Each tool arm now selects
+the preset whose solver prompts state the tool, what it runs, and when it is
+worth a call -- `preset/bash_reasoning.yaml` and
+`preset/python_code_reasoning.yaml`. The vanilla arm keeps the packaged
+`roles.*` prompts unchanged, so it remains the baseline the tool arms are
+compared against.

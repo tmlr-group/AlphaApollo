@@ -25,11 +25,20 @@ def _example(name: str):
 def test_aime26_examples_fit_their_turn_budget_without_a_thinking_trace() -> None:
     """`max_tokens` is bounded by the turn budget, not by the prompt.
 
-    Every turn's output is retained in the next turn's prompt, so one problem
-    costs `prompt + max_turns * max_tokens` and the server rejects the request
-    that would exceed `max_model_len`. At 65536 with `max_turns: 4` the ceiling
-    is about 15,800 whatever the prompt is, which is why 60000 could never have
-    worked. Thinking is off for the same budget: a trace is retained too.
+    Every turn's output is retained in the next turn's prompt, so one role-step
+    episode costs `base_prompt + max_turns * max_tokens + retained tool results`
+    and the server rejects the request that would exceed `max_model_len`.
+    Thinking is off for the same budget: a trace is retained too.
+
+    This asserts the terms each config owns and that all three arms hold the same
+    values, so the arms stay comparable. The full bound -- including the retained
+    tool results, which the Environment now caps per stream -- is pinned by
+    `tests/common/environment/test_budget_context_bound.py`, which is the one
+    place the whole sum is checked against 65,536.
+
+    Solver and verifier hold different ceilings on purpose: the verifier runs a
+    single turn, so the turn budget never squeezes it and cutting it would only
+    truncate the one role measured to run away.
     """
 
     for name in ("vanilla", "tool", "cli"):
@@ -38,9 +47,10 @@ def test_aime26_examples_fit_their_turn_budget_without_a_thinking_trace() -> Non
         )
         solver = raw["runtimes"]["solver"]["options"]
         assert solver["sampling"]["max_tokens"] * solver["max_turns"] < 65536
+        assert solver["sampling"]["max_tokens"] == 6000
+        assert raw["runtimes"]["verifier_runtime"]["options"]["sampling"]["max_tokens"] == 12000
         for runtime in raw["runtimes"].values():
             sampling = runtime["options"]["sampling"]
-            assert sampling["max_tokens"] == 12000
             assert (
                 sampling["provider_options"]["extra_body"]["chat_template_kwargs"][
                     "enable_thinking"
@@ -84,7 +94,19 @@ def test_aime26_variants_override_the_general_base_directly() -> None:
     assert set(raw["vanilla"]) == common
     assert set(raw["tool"]) == common | {"environment"}
     assert set(raw["cli"]) == common
-    assert all(value["defaults"] == ["workflow", "_self_"] for value in raw.values())
+    # A tool arm selects the preset whose role prompts state the tool it grants.
+    # Vanilla keeps the packaged default, which is what makes it the baseline.
+    assert raw["vanilla"]["defaults"] == ["workflow", "_self_"]
+    assert raw["tool"]["defaults"] == [
+        "workflow",
+        {"override preset@workflow": "python_code_reasoning"},
+        "_self_",
+    ]
+    assert raw["cli"]["defaults"] == [
+        "workflow",
+        {"override preset@workflow": "bash_reasoning"},
+        "_self_",
+    ]
     assert list(config_dir.glob("*/*.yaml")) == []
 
 
@@ -131,15 +153,45 @@ def test_tool_example_enables_only_python_code_compatibility() -> None:
     environment.close()
 
 
-def test_aime26_variants_share_the_same_workflow_topology_and_prompts() -> None:
-    configs = [_example(f"aime26_{name}.yaml") for name in ("vanilla", "tool", "cli")]
-    baseline = configs[0].workflow
+def test_aime26_variants_share_one_topology_and_differ_only_in_tool_prompts() -> None:
+    """One topology, three prompt sets: the arms differ by the tool text alone.
 
-    for config in configs[1:]:
-        assert config.workflow == baseline
+    The three used to share their prompts outright, which is what made the tool
+    arms measure the no-tool condition: a solver handed `bash` was never told.
+    Vanilla still resolves the packaged `roles.*`, so its numbers stay
+    comparable with every run recorded before the tool arms were told.
+    """
+
+    configs = {name: _example(f"aime26_{name}.yaml") for name in ("vanilla", "tool", "cli")}
+    baseline = configs["vanilla"].workflow
+
+    for name, config in configs.items():
+        workflow = config.workflow
+        assert workflow.steps == baseline.steps, name
+        assert workflow.transitions == baseline.transitions, name
+        assert workflow.entry_step == baseline.entry_step, name
+        assert [(role.id, role.target) for role in workflow.roles] == [
+            (role.id, role.target) for role in baseline.roles
+        ], name
+
+    prompts = {
+        name: {role.id: role.system_prompt for role in config.workflow.roles}
+        for name, config in configs.items()
+    }
+    solver_ids = [role.id for role in baseline.roles if role.target == "solver"]
+    assert solver_ids == ["problem_analyst", "proposer", "reviser", "finalizer"]
+    for role_id in solver_ids:
+        assert "`bash` tool" in prompts["cli"][role_id]
+        assert "<python_code>" in prompts["tool"][role_id]
+        assert prompts["vanilla"][role_id] not in (
+            prompts["cli"][role_id],
+            prompts["tool"][role_id],
+        )
+    # The verifier holds no grant on either arm, so all three share one prompt.
+    assert len({prompts[name]["verifier"] for name in prompts}) == 1
 
 
-def test_aime26_run_configs_differ_only_in_tool_settings_and_output_path() -> None:
+def test_aime26_run_configs_differ_only_in_tool_settings_prompts_and_output_path() -> None:
     raw_by_name = {
         name: compose_config_mapping(
             _ROOT / "examples" / "aime" / "configs" / f"aime26_{name}.yaml"
@@ -159,17 +211,31 @@ def test_aime26_run_configs_differ_only_in_tool_settings_and_output_path() -> No
         value["runtimes"]["solver"]["options"].pop("tools", None)
         value["runtimes"]["solver"]["options"]["sampling"].pop("tool_choice", None)
         value["environment"]["options"]["enable_python_code"] = False
+        # The composed preset is the arm's role prompts; that they differ by the
+        # tool text and nothing else is pinned above, not repeated here.
+        value.pop("workflow")
         normalized.append(value)
 
     assert normalized[1:] == normalized[:-1]
 
 
 def test_tool_launchers_use_the_canonical_workflow_entrypoint() -> None:
+    """Every launcher prepares the same build and runs the same entry point.
+
+    The prepared build, the repository root, and the local-endpoint proxy
+    handling live in one sourced prelude rather than in three copies, so this
+    asserts each launcher reaches them through it.
+    """
+
+    prelude = _ROOT / "examples" / "aime" / "_aime26_common.sh"
+    assert "python -m alphaapollo.data_preprocess.prepare_aime" in prelude.read_text(
+        encoding="utf-8"
+    )
     for name in (
         "run_aime26_vanilla.sh",
         "run_aime26_tool.sh",
         "run_aime26_cli.sh",
     ):
         script = (_ROOT / "examples" / "aime" / name).read_text(encoding="utf-8")
-        assert "python -m alphaapollo.data_preprocess.prepare_aime" in script
+        assert "_aime26_common.sh" in script
         assert "python -m alphaapollo.workflows.main" in script

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import importlib.resources
 import json
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 import alphaapollo.workflows.config as workflow_config
 from alphaapollo.workflows.config import (
     ConfigError,
+    DatasetConfig,
     EnsembleConfig,
     ResourceConfig,
     RoleConfig,
@@ -23,10 +26,12 @@ from alphaapollo.workflows.config import (
     parse_workflow_config,
 )
 from alphaapollo.workflows.records import Workflow, WorkflowInput
+from alphaapollo.workflows.resources import validate_composition_config
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESETS = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset"
 EXAMPLE_CONFIGS = REPOSITORY_ROOT / "examples" / "aime" / "configs"
+EXAMPLE_YAMLS = sorted(EXAMPLE_CONFIGS.glob("*.yaml"))
 
 
 def _linear_config() -> dict[str, object]:
@@ -71,12 +76,24 @@ def _verifier_route_config(
     }
 
 
-@pytest.mark.parametrize("name", ["vanilla_reasoning.yaml", "vanilla_ensemble.yaml"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "vanilla_reasoning.yaml",
+        "vanilla_ensemble.yaml",
+        "bash_reasoning.yaml",
+        "python_code_reasoning.yaml",
+    ],
+)
 def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
     config = load_workflow_config(PRESETS / name)
 
     assert config.version == 1
-    assert config.steps[-1].id == "final"
+    # The single-branch presets end on a terminal verifier so the recorded
+    # verdict is bound to the answer that gets scored; the ensemble preset
+    # cannot (see its own comment) and still ends on the finalizer.
+    expected_output_step = "final" if name == "vanilla_ensemble.yaml" else "certify"
+    assert config.steps[-1].id == expected_output_step
     assert config.steps[-1].output is True
     assert all(role.model is None for role in config.roles)
     text = (PRESETS / name).read_text(encoding="utf-8")
@@ -85,6 +102,129 @@ def test_shipped_presets_load_and_contain_only_topology(name: str) -> None:
     if name == "vanilla_ensemble.yaml":
         finalizer = next(role for role in config.roles if role.id == "finalizer")
         assert "Final answer: <answer>" in finalizer.system_prompt
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "vanilla_reasoning.yaml",
+        "vanilla_ensemble.yaml",
+        "bash_reasoning.yaml",
+        "python_code_reasoning.yaml",
+    ],
+)
+def test_every_verifier_role_asks_its_model_for_the_format_its_parser_reads(name: str) -> None:
+    """A prompt and a parser that disagree discard 100% of judgments.
+
+    `output_format` selects the parser; the prompt selects what the model
+    writes. Nothing else connects them -- the fake backend answers in whatever
+    the role declares, so every offline test would keep passing while a live
+    run threw away every verdict it was given.
+    """
+
+    config = load_workflow_config(PRESETS / name)
+    verifier_steps = {step.role for step in config.steps if step.kind == "verifier"}
+
+    assert verifier_steps
+    for role in (role for role in config.roles if role.id in verifier_steps):
+        prompt = role.system_prompt or ""
+        if role.output_format == "verdict-line":
+            assert "VERDICT:" in prompt
+            assert "FEEDBACK:" in prompt
+            assert "JSON" not in prompt
+        else:
+            assert role.output_format == "json"
+            assert "JSON" in prompt
+
+
+def test_only_the_ensemble_preset_still_scores_an_unjudged_final_answer() -> None:
+    """The topology is what makes a verdict bind, so pin which presets have it.
+
+    `scoring._final_output_verification` returns a judgment only when it is
+    bound to the selected output, and an agent finalizer rewrites the text the
+    verifier saw. A single-branch preset that ends on `final` therefore records
+    `inconclusive` no matter what its verifier said. `vanilla_ensemble` still
+    does, deliberately: see the comment in that file.
+    """
+
+    for name in ("vanilla_reasoning.yaml", "bash_reasoning.yaml", "python_code_reasoning.yaml"):
+        config = load_workflow_config(PRESETS / name)
+        output_step = next(step for step in config.steps if step.output)
+        assert output_step.kind == "verifier"
+        assert [t.target for t in config.transitions if t.source == "final"] == [output_step.id]
+
+    ensemble = load_workflow_config(PRESETS / "vanilla_ensemble.yaml")
+    assert next(step for step in ensemble.steps if step.output).kind == "agent"
+
+
+def test_the_packaged_dataset_group_declares_the_dataclass_defaults() -> None:
+    """One semantic unit, two places that state it. Pin that they agree.
+
+    `alphaapollo/configs/dataset/default.yaml` is the discoverable form an
+    operator copies; `DatasetConfig` is what actually applies when a recipe omits
+    a key. They agree today and nothing made them, so a future edit to either
+    would resolve by whichever path a caller took rather than failing.
+
+    `path` is deliberately absent from the comparison: the group marks it with
+    Hydra's mandatory-value token and the dataclass gives it no default, which is
+    the same statement in each dialect.
+    """
+
+    packaged = yaml.safe_load(
+        (REPOSITORY_ROOT / "alphaapollo" / "configs" / "dataset" / "default.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    fields = {field.name: field for field in dataclasses.fields(DatasetConfig)}
+
+    assert packaged["path"] == "???"
+    assert fields["path"].default is dataclasses.MISSING
+    assert set(packaged) == set(fields)
+    declared = DatasetConfig(path=Path("unused.jsonl"))
+    for name in sorted(set(packaged) - {"path"}):
+        value = packaged[name]
+        if isinstance(value, list):
+            value = tuple(value)
+        assert value == getattr(declared, name), name
+
+
+def test_the_example_config_sweep_is_not_silently_empty() -> None:
+    """Guard the parametrization below: a moved directory must fail, not vanish."""
+
+    assert len(EXAMPLE_YAMLS) >= 7
+
+
+@pytest.mark.parametrize("example", EXAMPLE_YAMLS, ids=lambda path: path.name)
+def test_every_shipped_example_composes_into_a_strict_run_config(example: Path) -> None:
+    """A packaged group could be renamed and only the one named example notice.
+
+    Two of the seven examples were reached by a test; the rest were composed by
+    nobody. Parametrizing over the directory means a new example is covered the
+    moment it lands rather than when someone remembers to name it here.
+    """
+
+    config = load_run_config(example)
+
+    assert config.version == 1
+    assert config.dataset.path.suffix in {".json", ".jsonl", ".parquet"}
+
+
+def test_ensemble_solver_roles_state_the_answer_block_contract() -> None:
+    # The ensemble preset votes on `declared_answer`, and the reducer reads the
+    # branches these three roles produce. If they do not ask for the same output
+    # contract the scorer reads, voting groups branches on text scoring excludes.
+    config = load_workflow_config(PRESETS / "vanilla_ensemble.yaml")
+    solver_roles = {role.id: role for role in config.roles if role.target == "solver"}
+
+    assert set(solver_roles) == {"problem_analyst", "proposer", "reviser", "finalizer"}
+    for role_id in ("proposer", "reviser", "finalizer"):
+        prompt = solver_roles[role_id].system_prompt
+        assert "give the final answer only inside <answer>...</answer>" in prompt
+        assert "formatted in LaTeX as \\boxed{...}" in prompt
+        assert "Do not put code, reasoning, or any other format inside <answer>." in prompt
+        # Kept alongside the block, not replaced: a branch truncated before it
+        # closes <answer> must still leave the reducer a marker to group on.
+        assert "Final answer: <answer>" in prompt
 
 
 def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
@@ -102,12 +242,49 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
         "execution",
         "scoring",
     }
-    assert config.workflow == load_workflow_config(PRESETS / "vanilla_reasoning.yaml")
+    assert config.workflow == load_workflow_config(PRESETS / "python_code_reasoning.yaml")
     assert config.environment.options["enable_python_code"] is True
     # The leaf's overrides survive composition, rather than the packaged
     # defaults (4096 tokens, the `served-model` placeholder) winning.
-    assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 12000
+    assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 6000
     assert config.runtimes["solver"].options["model"] == "qwen3.5-27b"
+
+
+def test_every_tool_granting_example_tells_its_solver_roles_about_the_tool() -> None:
+    """A granted tool no prompt mentions measures the condition without the tool.
+
+    Measured before this guard existed: `aime26_cli.yaml` offered `bash` on every
+    solver turn (`tools_offered: ['bash']`, `tool_choice: auto`, the schema
+    reaching the API) and a live 27B server made zero calls across three AIME 2026
+    problems, because not one packaged role prompt named a tool, a sandbox, or
+    running code. A runtime grant reaches every role on that runtime, so every one
+    of them has to be told, not just the one that answers.
+
+    External runtimes are excluded: their agent announces its own tools, bridged
+    or native, so the role prompt is not the only thing that could say so.
+    """
+
+    checked = 0
+    for example in EXAMPLE_YAMLS:
+        config = load_run_config(example)
+        solver = config.runtimes.get("solver")
+        if solver is None or solver.type == "external":
+            continue
+        granted = tuple(solver.options.get("tools", ()))
+        python_code = bool(config.environment.options.get("enable_python_code", False))
+        if not granted and not python_code:
+            continue
+        solver_roles = [role for role in config.workflow.roles if role.target == "solver"]
+        assert solver_roles, example.name
+        for role in solver_roles:
+            for tool_id in granted:
+                assert f"`{tool_id}` tool" in role.system_prompt, (example.name, role.id, tool_id)
+            if python_code:
+                assert "<python_code>" in role.system_prompt, (example.name, role.id)
+        checked += 1
+    # aime26_cli grants `bash`; aime26_tool enables `<python_code>`. A rename that
+    # left neither reachable would otherwise pass this test by checking nothing.
+    assert checked == 2
 
 
 def test_packaged_hydra_groups_are_installed_as_resources() -> None:
@@ -119,6 +296,8 @@ def test_packaged_hydra_groups_are_installed_as_resources() -> None:
     assert root.joinpath("runtime", "external.yaml").is_file()
     assert root.joinpath("preset", "vanilla_reasoning.yaml").is_file()
     assert root.joinpath("preset", "vanilla_ensemble.yaml").is_file()
+    assert root.joinpath("preset", "bash_reasoning.yaml").is_file()
+    assert root.joinpath("preset", "python_code_reasoning.yaml").is_file()
     assert root.joinpath("environment", "none.yaml").is_file()
 
 
@@ -226,13 +405,22 @@ def test_scored_run_accepts_an_environment_without_in_loop_grading(tmp_path: Pat
     assert "grader_id" not in config.environment.options
 
 
-def test_unscored_run_still_allows_in_loop_grading(tmp_path: Path) -> None:
-    """Without `scoring`, in-loop grading is the training affordance it was built as."""
+def test_an_unscored_run_is_refused_in_loop_grading_too(tmp_path: Path) -> None:
+    """No Workflow config composes in-loop grading, with or without `scoring`.
+
+    ``parse_run_config`` keeps the key because ``ResourceConfig.options`` is a
+    free-form JSON mapping; the Environment schema is where the accepted keys are
+    named, and it does not name this one. The parse-time refusal above exists only
+    to give a scored recipe an error that names the boundary it crossed, so both
+    halves are pinned here: the key survives parsing, and composition rejects it.
+    """
 
     config = load_run_config(_scored_primary(tmp_path, scoring=False, grader_id=True))
 
     assert config.scoring is None
     assert config.environment.options["grader_id"] == "integer_answer"
+    with pytest.raises(ConfigError, match="environment.options contains unknown keys"):
+        validate_composition_config(config)
 
 
 def test_hydra_composition_does_not_bypass_strict_run_config_keys(tmp_path: Path) -> None:
@@ -664,6 +852,28 @@ def test_config_rejects_unbounded_cycle() -> None:
     }
 
     with pytest.raises(ConfigError, match="cycle without an explicit"):
+        parse_workflow_config(raw)
+
+
+def test_config_refuses_a_topology_with_no_agent_step() -> None:
+    """A verifier-only topology is a ``ConfigError``, not a run that reports ``solver=none``.
+
+    Refusal rather than reporting, because such a run cannot state a result. Only
+    an agent step produces the candidate a verifier judges: ``WorkflowInput``
+    carries the problem and nothing else, so ``WorkflowExecutor`` falls back to
+    the problem statement as the candidate and the ledger records the problem as
+    the run's own ``final_answer``. Nothing shipped, documented, or exported
+    declares such a topology, and ``report.resource_summary`` has no solver
+    runtime to name for it. The information is complete the moment the graph is
+    parsed, so the error lands here rather than after the verifier is paid.
+    """
+
+    raw = _verifier_route_config([{"source": "judge", "target": None, "condition": "always"}])
+    raw["roles"] = [raw["roles"][0]]  # type: ignore[index]
+    raw["steps"] = [{"id": "judge", "kind": "verifier", "role": "judge", "output": True}]
+    raw["transitions"] = []
+
+    with pytest.raises(ConfigError, match="at least one agent step"):
         parse_workflow_config(raw)
 
 

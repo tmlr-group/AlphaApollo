@@ -4,14 +4,26 @@ A FAKE podman_cli runner records every argv and returns canned results, so these
 tests verify the backend WITHOUT Podman: it starts a container from the profile,
 maps podman exec output onto ToolCallRecord, releases idempotently, and enforces the
 security boundary (--network none, no -v).
+
+The fixture profile is PODMAN_DEFAULT. These tests previously ran the backend from
+LEAN_DEFAULT, a ``docker``-kind profile that was convenient because it carries an
+image — exactly the mismatch the backend now refuses. The fixture was corrected, not
+the rule; LEAN_DEFAULT survives here only as the refusal's negative case.
 """
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
-from alphaapollo.common.execution.backends.base import LEAN_DEFAULT, PYTHON_DEFAULT
-from alphaapollo.common.execution.backends.podman import (
+from alphaapollo.common.execution.sandbox.base import (
+    LEAN_DEFAULT,
+    PODMAN_DEFAULT,
+    PYTHON_DEFAULT,
+    SandboxProfileError,
+)
+from alphaapollo.common.execution.sandbox.podman import (
     PodmanBackend,
     PodmanBackendError,
     PodmanCliError,
@@ -44,22 +56,43 @@ class _ScriptedRunner:
         return [c for c in self.calls if len(c) > 1 and c[1] == sub]
 
 
+# --- profile kind must match the backend --------------------------------------
+def test_backend_refuses_a_profile_targeting_another_backend_family() -> None:
+    """A profile is honoured only by the backend family its ``kind`` names.
+
+    LEAN_DEFAULT is a ``docker`` profile with a real image, so nothing but ``kind``
+    distinguishes it here; before this check it started a Podman container from the
+    Lean image. PYTHON_DEFAULT is the reverse direction: a host-subprocess profile
+    must not be served by a container. Both messages name the declared kind and the
+    selected backend, and neither reaches the Podman CLI.
+    """
+    for profile in (LEAN_DEFAULT, PYTHON_DEFAULT):
+        runner = _ScriptedRunner()
+        with pytest.raises(SandboxProfileError) as excinfo:
+            PodmanBackend(profile=profile, runner=runner)
+        message = str(excinfo.value)
+        assert f"kind={profile.kind!r}" in message
+        assert "'podman' backend was selected" in message
+        assert runner.calls == []  # refused before any container start
+
+
 # --- container image required ------------------------------------------------
 def test_backend_requires_profile_with_image() -> None:
-    # PYTHON_DEFAULT has image=None (local subprocess kind) → rejected for podman.
+    """A podman-kind profile still needs an image; the kind check does not replace it."""
+    imageless = dataclasses.replace(PODMAN_DEFAULT, image=None)
     with pytest.raises(PodmanBackendError, match="image"):
-        PodmanBackend(profile=PYTHON_DEFAULT, runner=_ScriptedRunner())
+        PodmanBackend(profile=imageless, runner=_ScriptedRunner())
 
 
 # --- startup ------------------------------------------------------------------
 def test_backend_starts_container_from_profile_image_no_network_no_mount() -> None:
     r = _ScriptedRunner()
-    backend = PodmanBackend(profile=LEAN_DEFAULT, instance_id="abc", runner=r)
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, instance_id="abc", runner=r)
     run_argv = r.argvs_for("run")[0]
     assert backend.container_name == "apollo_pod_abc"
     assert "apollo_pod_abc" in run_argv
-    assert LEAN_DEFAULT.image in run_argv
-    # security: LEAN_DEFAULT.network is False → --network none, and never -v
+    assert PODMAN_DEFAULT.image in run_argv
+    # security: PODMAN_DEFAULT.network is False → --network none, and never -v
     assert "--network" in run_argv and run_argv[run_argv.index("--network") + 1] == "none"
     assert "-v" not in run_argv and "--volume" not in run_argv
 
@@ -67,13 +100,13 @@ def test_backend_starts_container_from_profile_image_no_network_no_mount() -> No
 def test_backend_raises_when_container_start_fails() -> None:
     r = _ScriptedRunner(run_exit=125)
     with pytest.raises(PodmanBackendError, match="failed to start"):
-        PodmanBackend(profile=LEAN_DEFAULT, runner=r)
+        PodmanBackend(profile=PODMAN_DEFAULT, runner=r)
 
 
 # --- exec mapping -------------------------------------------------------------
 def test_exec_maps_podman_result_to_toolcallrecord() -> None:
     r = _ScriptedRunner(exec_result=PodmanResult(stdout="391\n", stderr="", exit_code=0))
-    backend = PodmanBackend(profile=LEAN_DEFAULT, instance_id="abc", runner=r)
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, instance_id="abc", runner=r)
     record = backend.exec("python3 -c 'print(23*17)'")
     assert isinstance(record, ToolCallRecord)
     assert record.stdout == "391\n"
@@ -85,7 +118,7 @@ def test_exec_maps_podman_result_to_toolcallrecord() -> None:
 
 def test_exec_propagates_nonzero_exit() -> None:
     r = _ScriptedRunner(exec_result=PodmanResult(stdout="", stderr="err", exit_code=1))
-    backend = PodmanBackend(profile=LEAN_DEFAULT, runner=r)
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, runner=r)
     record = backend.exec("false")
     assert record.exit_code == 1
     assert record.stderr == "err"
@@ -95,7 +128,7 @@ def test_exec_with_timeout_overrides_profile_for_one_call() -> None:
     r = _ScriptedRunner(
         exec_result=PodmanResult(stdout="", stderr="", exit_code=124, timed_out=True)
     )
-    backend = PodmanBackend(profile=LEAN_DEFAULT, runner=r)
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, runner=r)
 
     record = backend.exec_with_timeout("sleep 2", timeout_seconds=1.5)
 
@@ -121,7 +154,7 @@ def test_exec_does_not_return_or_log_exception_details(
             return super().__call__(argv)
 
     with caplog.at_level("WARNING"):
-        record = PodmanBackend(profile=LEAN_DEFAULT, runner=_RaisingRunner()).exec("secret")
+        record = PodmanBackend(profile=PODMAN_DEFAULT, runner=_RaisingRunner()).exec("secret")
 
     assert record.exit_code == -1
     assert record.stderr == "podman exec failed"
@@ -131,7 +164,7 @@ def test_exec_does_not_return_or_log_exception_details(
 # --- release ------------------------------------------------------------------
 def test_release_removes_container_and_is_idempotent() -> None:
     r = _ScriptedRunner()
-    backend = PodmanBackend(profile=LEAN_DEFAULT, instance_id="abc", runner=r)
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, instance_id="abc", runner=r)
     backend.release()
     backend.release()  # second release is a no-op
     kill_calls = r.argvs_for("kill")
@@ -154,7 +187,7 @@ def test_release_failure_is_observable_and_retryable() -> None:
             return super().__call__(argv)
 
     r = _FailOnceRunner()
-    backend = PodmanBackend(profile=LEAN_DEFAULT, runner=r)
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, runner=r)
     with pytest.raises(PodmanBackendError, match="failed to remove"):
         backend.release()
     backend.release()
@@ -180,7 +213,7 @@ def test_timeout_record_poisoned_and_container_killed() -> None:
             return PodmanResult(stdout="", stderr="", exit_code=0)
 
     r = _TimeoutRunner()
-    backend = PodmanBackend(profile=LEAN_DEFAULT, runner=r)
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, runner=r)
     record = backend.exec("sleep 2")
     assert record.exit_code == 124
     assert any(call[1:2] == ["kill"] for call in r.calls)
@@ -206,7 +239,7 @@ def test_cancelled_record_uses_130_and_kills_the_container() -> None:
             return PodmanResult(stdout="", stderr="", exit_code=0)
 
     runner = _CancelledRunner()
-    backend = PodmanBackend(profile=LEAN_DEFAULT, runner=runner)
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, runner=runner)
 
     record = backend.exec("long-running")
 
@@ -216,7 +249,7 @@ def test_cancelled_record_uses_130_and_kills_the_container() -> None:
 
 
 def test_exec_after_release_raises() -> None:
-    backend = PodmanBackend(profile=LEAN_DEFAULT, runner=_ScriptedRunner())
+    backend = PodmanBackend(profile=PODMAN_DEFAULT, runner=_ScriptedRunner())
     backend.release()
     with pytest.raises(PodmanBackendError, match="released"):
         backend.exec("echo hi")
@@ -225,8 +258,8 @@ def test_exec_after_release_raises() -> None:
 # --- isolation ----------------------------------------------------------------
 def test_distinct_instances_get_distinct_container_names() -> None:
     r = _ScriptedRunner()
-    a = PodmanBackend(profile=LEAN_DEFAULT, runner=r)
-    b = PodmanBackend(profile=LEAN_DEFAULT, runner=r)
+    a = PodmanBackend(profile=PODMAN_DEFAULT, runner=r)
+    b = PodmanBackend(profile=PODMAN_DEFAULT, runner=r)
     assert a.container_name != b.container_name
 
 
@@ -237,10 +270,8 @@ if __name__ == "__main__":
 
 
 def test_backend_forwards_profile_cpu_and_nofile_caps_to_run() -> None:
-    import dataclasses
-
     r = _ScriptedRunner()
-    prof = dataclasses.replace(LEAN_DEFAULT, cpu_seconds=5, max_open_files=128, cpus=0.5)
+    prof = dataclasses.replace(PODMAN_DEFAULT, cpu_seconds=5, max_open_files=128, cpus=0.5)
     PodmanBackend(profile=prof, instance_id="caps", runner=r)
     run_argv = r.argvs_for("run")[0]
     assert "cpu=5" in run_argv  # RLIMIT_CPU wired (Yiming P1)

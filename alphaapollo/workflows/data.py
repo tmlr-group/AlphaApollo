@@ -12,7 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Prepared inputs, scoring-data alignment, trajectory projection, and persistence."""
+"""Prepared inputs, scoring-data alignment, trajectory projection, and persistence.
+
+This is both ends of the pipeline with execution in between, and they stay
+together because they are the two halves of one boundary: what the public
+projection is allowed to contain on the way in, and what a durable artifact is
+allowed to claim on the way out.  ``_PUBLIC_TASK_METADATA_KEYS`` and
+``ScoredTask.public_view`` are only legible next to the loader that produced the
+row they narrow.  Read it by section:
+
+1. public input loading   -- prepared dataset -> ``WorkflowInput``, field allowlist
+2. durable persistence    -- ``WorkflowResult`` -> ``workflow_results``/``trajectories``
+3. cells and private gold -- binding gold after execution is planned, cell expansion
+4. trajectory evidence    -- ``WorkflowResult`` -> the ``traj.jsonl`` metrics envelope
+"""
 
 from __future__ import annotations
 
@@ -60,6 +73,9 @@ _AGENT_TRAJECTORY_SCHEMA_VERSION = 1
 
 class InputDataError(ValueError):
     """A prepared dataset does not satisfy its explicit public-field mapping."""
+
+
+# ---- 1. Public input loading ----------------------------------------------
 
 
 def load_prepared_inputs(config: RunConfig) -> tuple[WorkflowInput, ...]:
@@ -201,26 +217,7 @@ def validate_inputs(inputs: Sequence[WorkflowInput]) -> tuple[WorkflowInput, ...
     return materialized
 
 
-def _wire_generation_tool_call(call: object) -> dict[str, Any]:
-    renderer = getattr(call, "to_openai_tool_call", None)
-    if callable(renderer):
-        rendered = renderer()
-        if not isinstance(rendered, Mapping):
-            raise TypeError("tool call renderer must return a mapping")
-        return dict(rendered)
-    if isinstance(call, Mapping):
-        return dict(call)
-    call_id = getattr(call, "id", None)
-    name = getattr(call, "name", None)
-    arguments = getattr(call, "arguments", None)
-    call_type = getattr(call, "type", "function")
-    if not all(isinstance(value, str) for value in (call_id, name, arguments, call_type)):
-        raise TypeError("Generation response tool call is malformed")
-    return {
-        "id": call_id,
-        "type": call_type,
-        "function": {"name": name, "arguments": arguments},
-    }
+# ---- 2. Durable WorkflowResult persistence --------------------------------
 
 
 def persist_results(config: RunConfig, results: Sequence[WorkflowResult]) -> None:
@@ -345,13 +342,27 @@ def _trajectory_results(results: Sequence[WorkflowResult]) -> list[AgentResult]:
 
 
 def _agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
-    """Project the complete Agent trajectory without reflecting runtime objects."""
+    """Project the complete Agent trajectory without reflecting runtime objects.
+
+    ``output_truncated`` is projected beside ``termination_reason`` for the same
+    reason that one is: this record is the complete mirror of one
+    ``AgentResult``, and the two are its two independent answers to "why did this
+    stop". The per-turn ``finish_reason`` it derives from is written verbatim by
+    ``_generation_response_record`` below, so a reader can always check the
+    derived value against its source in the same row.
+
+    Additive, so ``_AGENT_TRAJECTORY_SCHEMA_VERSION`` does not move: this file is
+    written and never read back by this repository, and nothing resumes a run
+    from it. ``RESULT_SCHEMA_VERSION`` is the constant that had to move, because
+    ``result.json`` *is* resumed.
+    """
 
     return {
         "agent_trajectory_schema_version": _AGENT_TRAJECTORY_SCHEMA_VERSION,
         "task_id": result.task_id,
         "final_text": result.final_text,
         "termination_reason": result.termination_reason,
+        "output_truncated": result.output_truncated,
         "metadata": _json_mapping(result.metadata, where="AgentResult.metadata"),
         "turns": [_agent_turn_record(turn) for turn in result.turns],
     }
@@ -411,6 +422,37 @@ def _generation_response_record(response: object) -> dict[str, Any]:
         "response_token_ids": _json_value(getattr(response, "response_token_ids", None)),
         "response_logprobs": _json_value(getattr(response, "response_logprobs", None)),
         "provenance": _generation_provenance_record(getattr(response, "provenance", None)),
+    }
+
+
+def _wire_generation_tool_call(call: object) -> dict[str, Any]:
+    """Render one Generation tool call in its OpenAI wire shape.
+
+    Two consumers need the same rendering and must not drift: this module writes
+    it into the durable ``trajectories.jsonl`` turn, and ``resources`` puts it in
+    the assistant message replayed back to the provider. A trajectory that
+    disagrees with what was actually sent is worse than either alone, so this is
+    the one owner and ``resources`` imports it.
+    """
+
+    renderer = getattr(call, "to_openai_tool_call", None)
+    if callable(renderer):
+        rendered = renderer()
+        if not isinstance(rendered, Mapping):
+            raise TypeError("tool call renderer must return a mapping")
+        return dict(rendered)
+    if isinstance(call, Mapping):
+        return dict(call)
+    call_id = getattr(call, "id", None)
+    name = getattr(call, "name", None)
+    arguments = getattr(call, "arguments", None)
+    call_type = getattr(call, "type", "function")
+    if not all(isinstance(value, str) for value in (call_id, name, arguments, call_type)):
+        raise TypeError("Generation response tool call is malformed")
+    return {
+        "id": call_id,
+        "type": call_type,
+        "function": {"name": name, "arguments": arguments},
     }
 
 
@@ -525,15 +567,41 @@ def _json_value(value: object) -> Any:
     raise TypeError(f"cannot encode non-JSON value of type {type(value).__name__}")
 
 
+# ---- 3. Cells and private-gold binding ------------------------------------
+
+
 @dataclass(frozen=True, slots=True)
 class Cell:
-    """One public/scored task bound to one runtime seed."""
+    """One public/scored task bound to one runtime seed.
+
+    ``public_input`` is the prepared public row this cell was expanded from. It
+    is absent only on the programmatic ``run.run_batch(problems=...)`` path; see
+    :attr:`injected` for what that absence is allowed to mean.
+    """
 
     problem: ScoredTask
     problem_index: int
     condition: str
     seed: int
     public_input: WorkflowInput | None = None
+
+    @property
+    def injected(self) -> bool:
+        """True when a caller supplied this cell's task programmatically.
+
+        Two unrelated decisions read this one fact, so it is named rather than
+        spelled ``public_input is None`` at each site:
+
+        * ``scoring.run_cell`` has to synthesize the model's ``WorkflowInput``
+          from the gold-bearing ``ScoredTask``'s public projection, because
+          there is no prepared public row to send instead.
+        * ``scoring.run_cell`` scores the cell even without a ``scoring:``
+          block, because an injected task's ``gold_answer`` came from the
+          caller rather than from a prepared private dataset that a
+          ``scoring:`` block would have had to name.
+        """
+
+        return self.public_input is None
 
 
 # ``PreparedExample.extra`` is a PRIVATE column (see
@@ -690,6 +758,9 @@ def expand_cells(
             cell for position, cell in enumerate(cells) if position % shard_count == shard_index
         ]
     return cells
+
+
+# ---- 4. Trajectory evidence projection ------------------------------------
 
 
 def write_trajectory_projection(

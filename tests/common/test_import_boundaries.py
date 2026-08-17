@@ -14,6 +14,13 @@ _REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
 _WORKFLOWS_ROOT = _PACKAGE_ROOT / "workflows"
 _PRODUCTS = ("reasoning", "learning", "evolving")
 _PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
+# The #186 layout contract, minus the four `environment/<task>/prompts.py`
+# modules. Prompt centralization (b53dee3c) moved every environment prompt into
+# `common/prompts/resources/environments/*.yaml`, reached through
+# `resolve_prompt`; the per-task modules were left behind holding only aliases
+# to the resolved templates, which nothing imported. Removing them keeps
+# `resolve_prompt` the single way to read a prompt, so no consumer can format a
+# raw template and bypass the resolver's variable validation.
 _ISSUE_186_REQUIRED_FILES = {
     "environment/__init__.py",
     "environment/base.py",
@@ -24,27 +31,25 @@ _ISSUE_186_REQUIRED_FILES = {
     "environment/alfworld/__init__.py",
     "environment/alfworld/environment.py",
     "environment/alfworld/projection.py",
-    "environment/alfworld/prompts.py",
     "environment/search/__init__.py",
     "environment/search/environment.py",
     "environment/search/projection.py",
-    "environment/search/prompts.py",
     "environment/sokoban/__init__.py",
     "environment/sokoban/environment.py",
     "environment/sokoban/projection.py",
-    "environment/sokoban/prompts.py",
     "environment/webshop/__init__.py",
     "environment/webshop/client.py",
     "environment/webshop/environment.py",
     "environment/webshop/projection.py",
-    "environment/webshop/prompts.py",
     "execution/__init__.py",
-    "execution/backends/__init__.py",
-    "execution/backends/base.py",
-    "execution/backends/docker.py",
-    "execution/backends/local.py",
-    "execution/backends/manager.py",
-    "execution/backends/podman.py",
+    # Sandbox execution now has a domain-specific canonical owner. Thin modules
+    # under `execution/backends/` preserve the established import paths.
+    "execution/sandbox/__init__.py",
+    "execution/sandbox/base.py",
+    "execution/sandbox/docker.py",
+    "execution/sandbox/local.py",
+    "execution/sandbox/manager.py",
+    "execution/sandbox/podman.py",
     "execution/session.py",
     "execution/workspace.py",
     "execution/tools/__init__.py",
@@ -140,7 +145,7 @@ def test_target_packages_are_real_and_importable() -> None:
         "alphaapollo.workflows",
         "alphaapollo.common.environment.default",
         "alphaapollo.common.artifacts",
-        "alphaapollo.common.execution.backends",
+        "alphaapollo.common.execution.sandbox",
         "alphaapollo.common.execution.tools",
         "alphaapollo.common.execution.tools.builtins",
         "alphaapollo.common.trajectory",
@@ -251,16 +256,28 @@ print('OK')
 
 
 def test_common_imports_without_gpu_or_provider_packages() -> None:
+    # Also blocks every package Common reaches only behind an extra
+    # (`environments`, `math`, `sokoban`, `data`): importing Common, listing the
+    # environment registry, and resolving a grader must all work on a base
+    # install. A task environment that needs one of them raises when its factory
+    # is resolved, not when the package is imported.
     script = """
 import sys
-for name in ('docker', 'openai', 'torch', 'ray', 'verl', 'vllm', 'sglang'):
+for name in (
+    'docker', 'openai', 'torch', 'ray', 'verl', 'vllm', 'sglang',
+    'requests', 'sympy', 'gym', 'gym_sokoban', 'pyarrow', 'datasets',
+):
     sys.modules[name] = None
 import alphaapollo.common
 import alphaapollo.common.artifacts
 import alphaapollo.common.environment
 import alphaapollo.common.execution
 import alphaapollo.common.generation
+import alphaapollo.common.grader
+import alphaapollo.common.prompts
 import alphaapollo.common.trajectory
+assert alphaapollo.common.environment.available_environments()
+assert alphaapollo.common.grader.available_graders()
 print('OK')
 """
     result = subprocess.run(

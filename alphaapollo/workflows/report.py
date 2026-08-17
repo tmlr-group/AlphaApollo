@@ -246,10 +246,33 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
     # error rather than a scored final answer.
     n_error_runs = sum(1 for r in records if r.termination_reason == "error")
     n_max_turns_runs = sum(1 for r in records if r.termination_reason == "max_turns")
-    n_revised_runs = sum(1 for r in records if r.rounds > 1)
+    # Counted apart from every column above, because it is the only one a reader
+    # fixes by raising a number. A run whose reply was cut off at ``max_tokens``
+    # is not a typed failure and not a turn-budget exhaustion -- those are read
+    # from ``termination_reason``, which the Environment decides without ever
+    # seeing the sampler's ``finish_reason``. It also does not imply an
+    # unscoreable row: a truncated reply that still stated its answer scores
+    # normally and is counted here as well, so this is "how many replies were
+    # clipped", not "how many runs were spoiled".
+    n_truncated_runs = sum(1 for r in records if r.output_truncated)
+    # A revised run is one where the Workflow looped, i.e. executed some step
+    # more than once. Read from the record rather than from ``rounds > 1``: the
+    # shipped solver presets end on a terminal certification verifier, so every
+    # run now reports at least two verifier rounds and that test would call
+    # every run revised.
+    n_revised_runs = sum(1 for r in records if r.repeated_steps > 0)
 
     # Verifier verdict distribution (#158: "Verifier and revision counts"). One
-    # verifier verdict is produced per round; total_rounds counts verifier invocations.
+    # verifier verdict is produced per round; total_rounds counts verifier
+    # invocations, which under the shipped solver presets is the bounded
+    # revision loop plus one terminal certification step per run.
+    #
+    # ``INCONCLUSIVE`` means the verifier deliberated and declined to decide.
+    # A reply that could not be read is recorded as ``inconclusive`` too, because
+    # that is the only verdict the contract allows, so it is counted separately
+    # here: one of the two is a model being careful and the other is this
+    # repository failing to read its own verifier, and a reader who sees one
+    # number cannot act on either.
     # Verifier certification accounting. ``certified`` is stronger than a passing
     # verdict: it claims the answer was proven. A certified row that scores wrong
     # is a verifier false positive, which is the failure this benchmark most needs
@@ -264,6 +287,10 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
     for r in records:
         verdict_counts[(r.verdict or "unknown").upper()] += 1
     total_rounds = sum(r.rounds for r in records)
+    n_unreadable_verifier_outputs = sum(r.unreadable_verifier_outputs for r in records)
+    n_runs_with_unreadable_verifier_output = sum(
+        1 for r in records if r.unreadable_verifier_outputs
+    )
 
     per_problem = {}
     n_pass_at_k = 0
@@ -323,10 +350,13 @@ def _condition_summary(records: Sequence[RunRecord]) -> dict[str, Any]:
         "n_false_positive_certifications": n_false_positive_certifications,
         "n_error_runs": n_error_runs,
         "n_max_turns_runs": n_max_turns_runs,
+        "n_truncated_runs": n_truncated_runs,
         "n_revised_runs": n_revised_runs,
         "verifier": {
             "verdict_counts": dict(verdict_counts),
             "total_verifier_rounds": total_rounds,
+            "n_unreadable_verifier_outputs": n_unreadable_verifier_outputs,
+            "n_runs_with_unreadable_verifier_output": n_runs_with_unreadable_verifier_output,
         },
         "tool": {
             "solver_calls": solver_calls,
@@ -482,6 +512,10 @@ def resource_summary(config) -> tuple[dict[str, Any], dict[str, Any], str]:
     agent_targets = [
         roles[step.role].target for step in config.workflow.steps if step.kind == "agent"
     ]
+    # Non-empty by construction: ``WorkflowConfig`` refuses a topology with no
+    # agent step, so the report never has to invent a solver for a run that had
+    # none. The first agent step is the solver whose sampling settings the
+    # decoding summary reports.
     solver_target = agent_targets[0]
     solver_options = dict(config.runtimes[solver_target].options)
 
@@ -580,9 +614,19 @@ def format_report_markdown(report: dict[str, Any]) -> str:
     lines += [
         "## Per condition",
         "",
-        "| condition | pass@1 | pass@32 | problems | correct | unscoreable | typed-fail (err) |"
-        " max-turns | revised | tokens (c) | token evidence | wall (s) |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        # The pass@k column is "solved by at least one of this problem's runs", so
+        # its k is the run's own sample count. It was a hardcoded 32 and read as a
+        # claim about how many samples were drawn whatever k actually was. The
+        # parameter is spelled out rather than substituted into the name, so a k=1
+        # report does not print two columns both headed `pass@1`.
+        # ``cut-off`` sits beside ``typed-fail`` and ``max-turns`` and is none of
+        # them: it is the count of runs whose scored reply hit the sampling
+        # ``max_tokens`` ceiling, which is the one column here that a reader
+        # answers by editing a number rather than by changing model or prompt.
+        f"| condition | pass@1 | pass@k (k={prov['k']}) | problems | correct | unscoreable |"
+        " typed-fail (err) | max-turns | cut-off | revised | tokens (c) | token evidence"
+        " | wall (s) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for name, summary in report["conditions"].items():
         token_evidence = summary["tokens"]
@@ -606,7 +650,7 @@ def format_report_markdown(report: dict[str, Any]) -> str:
             f"| {name} | {summary['pass_at_1']:.3f} | {summary['pass_at_k']:.3f} | "
             f"{summary['n_problems']} | {summary['n_correct']} | {summary['n_unscoreable']} | "
             f"{summary['n_error_runs']} | {summary['n_max_turns_runs']} | "
-            f"{summary['n_revised_runs']} | "
+            f"{summary['n_truncated_runs']} | {summary['n_revised_runs']} | "
             f"{summary['tokens']['completion']} | {evidence_label} | "
             f"{summary['wall_seconds']:.1f} |"
         )
@@ -615,14 +659,22 @@ def format_report_markdown(report: dict[str, Any]) -> str:
         "",
         "## Verifier verdicts and revisions (per condition)",
         "",
-        "| condition | verdict counts | total verifier rounds | revised runs |",
-        "|---|---|---|---|",
+        "| condition | verdict counts | unreadable verifier outputs "
+        "| total verifier rounds | revised runs |",
+        "|---|---|---|---|---|",
     ]
     for name, summary in report["conditions"].items():
         v = summary["verifier"]
         vc = ", ".join(f"{k}={n}" for k, n in sorted(v["verdict_counts"].items()))
+        # Beside the verdicts, never folded into them: an INCONCLUSIVE the model
+        # chose and one this repository could not read look identical in the
+        # verdict column, and only the second is ours to fix.
+        unreadable = (
+            f"{v['n_unreadable_verifier_outputs']} "
+            f"(in {v['n_runs_with_unreadable_verifier_output']} runs)"
+        )
         lines.append(
-            f"| {name} | {vc or 'n/a'} | {v['total_verifier_rounds']} | "
+            f"| {name} | {vc or 'n/a'} | {unreadable} | {v['total_verifier_rounds']} | "
             f"{summary['n_revised_runs']} |"
         )
 

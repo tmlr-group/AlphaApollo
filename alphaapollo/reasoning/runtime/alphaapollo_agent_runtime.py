@@ -14,11 +14,11 @@
 
 """Batched AlphaApollo model-to-Environment trajectory runtime.
 
-The Common Generation contract from #185 is not merged on this branch yet, so
-the small private request records below mirror that contract structurally.  The
-execution path is nevertheless the target path: exactly one
-``GenerationBackend.generate_batch`` call for the currently active slots,
-followed by one masked Environment batch step.
+One turn is exactly one ``GenerationBackend.generate_batch`` call for the
+currently active slots, followed by one masked Environment batch step.  The
+requests are Common's canonical :class:`GenerationRequest`/
+:class:`SamplingOptions` records, so a strict Common backend never receives a
+private duck type.
 
 Generation responses are deliberately opaque to action projection.  An
 Environment-owned :class:`EnvironmentProjector` converts a response to an
@@ -31,25 +31,34 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
-import importlib
-import inspect
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, is_dataclass
-from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
+from alphaapollo.common.generation.base import GenerationRequest, SamplingOptions
+from alphaapollo.reasoning._immutable import _freeze_json_mapping
 from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentResult,
     AgentRuntime,
     AgentTask,
     AgentTurn,
 )
+from alphaapollo.reasoning.runtime.environment_lifecycle import (
+    EnvironmentInitialization,
+    effective_task_seed,
+    initialize_environment,
+    normalize_environment_init,
+)
 from alphaapollo.reasoning.runtime.trajectory_slot import _TrajectorySlot
 
 __all__ = ["AlphaApolloAgentRuntime", "EnvironmentProjector"]
+
+# Preserve the existing private test/debugging name while shared lifecycle code
+# owns the implementation.
+_EnvironmentInit = EnvironmentInitialization
+_normalize_init = normalize_environment_init
 
 
 @runtime_checkable
@@ -96,72 +105,6 @@ class _EnvironmentProjectionSource(Protocol):
     """Optional batch hook for selecting a slot's Environment projector."""
 
     def projector(self, slot_index: int) -> EnvironmentProjector: ...
-
-
-@dataclass(frozen=True, slots=True)
-class _SamplingOptions:
-    """Structural mirror of #189 ``SamplingOptions`` (one Generation)."""
-
-    temperature: float
-    max_tokens: int
-    top_p: float = 1.0
-
-
-@dataclass(frozen=True, slots=True)
-class _GenerationRequest:
-    """Structural mirror of #189 ``GenerationRequest``.
-
-    Replace this private seam with the Common class when #185 lands.  In
-    particular, ``sample_id`` is an integer and there is no ``n``/candidate
-    nesting anywhere in this contract.
-    """
-
-    request_id: str
-    model: str
-    messages: tuple[Mapping[str, Any], ...]
-    sampling: _SamplingOptions
-    group_id: str = ""
-    sample_id: int = 0
-    tools: tuple[Mapping[str, Any], ...] = ()
-    tool_choice: str | None = None
-    provider_options: Mapping[str, Any] = field(default_factory=dict)
-    routing_key: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class _EnvironmentContext:
-    """Structural stand-in for the current Common ``EnvironmentContext``.
-
-    Keep this narrow mirror until Common supplies the Runtime-only ``sample_id``
-    and ``routing_key`` fields through a portable EnvironmentBatch contract.
-    """
-
-    session_id: str
-    actor: str
-    task_id: str
-    branch_id: str = "main"
-    round_index: int = 0
-    sample_id: int = 0
-    seed: int | None = None
-    routing_key: str = ""
-    system_prompt: str = ""
-    user_prompt: str = ""
-    task_payload: dict[str, Any] = field(default_factory=dict)
-    environment_config: dict[str, Any] = field(default_factory=dict)
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True, slots=True)
-class _EnvironmentInit:
-    observation: Any
-    metadata: Mapping[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "metadata",
-            _freeze_json_mapping(self.metadata, where="Environment init metadata"),
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,7 +200,7 @@ class _PerSlotEnvironmentBatch:
         for index, (task, environment) in enumerate(zip(tasks, self._environments, strict=True)):
             # A started init is owned even if it raises after acquiring resources.
             self._initialized[index] = True
-            results.append(_normalize_init(_init_environment(environment, task, seed=self._seed)))
+            results.append(initialize_environment(environment, task, seed=self._seed))
         return results
 
     def step(
@@ -382,8 +325,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         self._environment_batch_factory = environment_batch_factory
         self._environment_factory = environment_factory
         self._environment_projector = environment_projector
-        sampling_type, self._generation_request_type = _generation_record_types()
-        self._sampling = sampling_type(
+        self._sampling = SamplingOptions(
             temperature=float(temperature),
             max_tokens=max_tokens,
             top_p=float(top_p),
@@ -518,11 +460,11 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             copy.deepcopy(self._tool_schemas_by_name[name]) for name in slot.task.tools
         )
         provider_options = copy.deepcopy(self._provider_options)
-        effective_seed = _task_seed(slot.task, self._seed)
+        effective_seed = effective_task_seed(slot.task, self._seed)
         if effective_seed is not None:
             provider_options["seed"] = effective_seed
         messages = slot.message_snapshot()
-        return self._generation_request_type(
+        return GenerationRequest(
             request_id=f"{slot.task.task_id}:{turn_index}",
             model=task_model,
             messages=messages,
@@ -569,30 +511,6 @@ def _terminate_slots_once(
         environment_batch.terminate(termination_mask, reason)
 
 
-def _generation_record_types() -> tuple[type[Any], type[Any]]:
-    """Prefer #189's canonical records when that sibling package is present.
-
-    The current base branch still carries the pre-#189 ``common.generation``
-    package.  Looking for the fixed ``base.py`` path first avoids importing that
-    legacy aggregate (and its platform-specific transitive dependencies) merely
-    to discover that the new contract is absent.  Once #189 is merged, Runtime
-    constructs the real ``SamplingOptions`` and ``GenerationRequest`` records,
-    so strict Common backends do not need to accept private duck types.
-    """
-
-    module_path = Path(__file__).resolve().parents[2] / "common" / "generation" / "base.py"
-    if not module_path.is_file():
-        return _SamplingOptions, _GenerationRequest
-    module = importlib.import_module("alphaapollo.common.generation.base")
-    sampling_type = getattr(module, "SamplingOptions", None)
-    request_type = getattr(module, "GenerationRequest", None)
-    if not isinstance(sampling_type, type) or not isinstance(request_type, type):
-        raise ImportError(
-            "alphaapollo.common.generation.base must export SamplingOptions and GenerationRequest"
-        )
-    return sampling_type, request_type
-
-
 def _index_tool_schemas(
     schemas: Sequence[Mapping[str, Any]],
 ) -> dict[str, dict[str, Any]]:
@@ -635,65 +553,6 @@ def _validate_tasks(tasks: Sequence[AgentTask]) -> tuple[AgentTask, ...]:
     if len(set(task_ids)) != len(task_ids):
         raise ValueError("task_id values must be unique within one run_batch call")
     return result
-
-
-def _init_environment(environment: Any, task: AgentTask, *, seed: int | None) -> Any:
-    init = getattr(environment, "init", None)
-    if not callable(init):
-        raise TypeError("Environment must expose init()")
-    try:
-        signature = inspect.signature(init)
-        required = [
-            parameter
-            for parameter in signature.parameters.values()
-            if parameter.kind
-            in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            and parameter.default is inspect.Parameter.empty
-        ]
-    except (TypeError, ValueError):
-        required = []
-    if len(required) >= 2:
-        return init(task.system, task.prompt)
-    metadata = _thaw_json(task.metadata)
-    resolved_seed = _task_seed(task, seed)
-    return init(
-        _EnvironmentContext(
-            session_id=str(metadata.pop("session_id", task.task_id)),
-            actor=str(metadata.pop("actor", metadata.pop("role", "agent"))),
-            task_id=task.task_id,
-            branch_id=task.branch_id,
-            round_index=task.round_index,
-            sample_id=task.sample_id,
-            seed=resolved_seed,
-            routing_key=task.routing_key,
-            system_prompt=task.system,
-            user_prompt=task.prompt,
-            task_payload=copy.deepcopy(metadata.pop("task_payload", {})),
-            environment_config=copy.deepcopy(metadata.pop("environment_config", {})),
-            metadata=metadata,
-        )
-    )
-
-
-def _normalize_init(result: Any) -> _EnvironmentInit:
-    """Validate every supported init shape into one Runtime-owned record."""
-
-    if isinstance(result, tuple) and len(result) == 2:
-        observation, metadata = result
-    else:
-        if isinstance(result, type) or not is_dataclass(result):
-            raise TypeError(
-                "Environment init must return a typed init record or (observation, metadata) tuple"
-            )
-        missing = [name for name in ("observation", "metadata") if not hasattr(result, name)]
-        if missing:
-            raise TypeError("Environment init record is missing field(s): " + ", ".join(missing))
-        observation = result.observation
-        metadata = result.metadata
-    metadata = {} if metadata is None else metadata
-    if not isinstance(metadata, Mapping):
-        raise TypeError("Environment init metadata must be a mapping")
-    return _EnvironmentInit(observation, copy.deepcopy(dict(metadata)))
 
 
 def _normalize_transition(result: Any) -> _EnvironmentTransition:
@@ -784,14 +643,6 @@ def _transition_reward(value: Any) -> float:
     if not math.isfinite(reward):
         raise ValueError("Environment transition reward must be finite")
     return reward
-
-
-def _task_seed(task: AgentTask, runtime_seed: int | None) -> int | None:
-    if task.sampling_seed is not None:
-        return task.sampling_seed
-    if runtime_seed is None:
-        return None
-    return runtime_seed + task.sample_id
 
 
 def _generation_group_id(

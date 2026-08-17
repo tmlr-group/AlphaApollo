@@ -22,13 +22,17 @@ python -m alphaapollo.data_preprocess.prepare_aime \
 `--data-source` takes a Hub repo id or a local `.parquet`/`.jsonl`/`.json` path.
 For a Hub source, the current commit is resolved and written to the manifest, so
 a build always records exactly what it read without you having to look up a SHA.
-Pass `--revision` to pin an older commit.
+Pass `--revision` to pin an older commit. A local source is fingerprinted by its
+content and has no commit, so `--revision` is refused there rather than recorded
+as provenance the build does not have.
 
 Choose another output format when needed:
 
 ```bash
-python -m alphaapollo.data_preprocess.prepare_aime --format jsonl
-python -m alphaapollo.data_preprocess.prepare_aime --format json
+python -m alphaapollo.data_preprocess.prepare_aime \
+  --data-source MathArena/aime_2026 --dataset-name aime2026_30 --format jsonl
+python -m alphaapollo.data_preprocess.prepare_aime \
+  --data-source MathArena/aime_2026 --dataset-name aime2026_30 --format json
 ```
 
 Prepared data is written below `$ALPHAAPOLLO_DATA_DIR` when set, otherwise
@@ -45,7 +49,8 @@ aime2026_30/v1/
 
 Public files contain model-visible inputs only. Private files contain answers,
 grader configuration, and source provenance. `manifest.json` records the source
-revision, build fingerprint, row counts, and file digests.
+revision, build fingerprint, row counts, file digests, and the two schema
+versions the build was written under.
 
 Existing outputs are reused only when the manifest's build fingerprint matches.
 Use `--if-exists refresh` to rebuild or `--if-exists error` to fail whenever the
@@ -147,6 +152,7 @@ Required:
 | Flag | Meaning |
 | --- | --- |
 | `--data-source` | Hub repo id (`owner/name`), a local `.parquet`/`.jsonl`/`.json` file, or a directory holding one `<split>.<ext>` file per requested split. |
+| `--dataset-name` | Name the build is stored and referenced under; also the `source_id` hashed into `task_uid`. Stated for the same reason `prepare_aime` demands it: it selects the output directory, so a default would let two unrelated builds land on one path. |
 | `--question-key` | Column holding the problem statement. Published as `statement`. |
 | `--answer-key` | Column holding the gold answer. Kept private. |
 
@@ -157,9 +163,8 @@ Optional:
 | `--id-key` | row position | Column holding a stable per-row id, published as `source_record_id` and hashed into `task_uid`. Strongly recommended: without it, ids are row positions, so reordering the source changes every `task_uid`. |
 | `--metadata-keys` | none | Comma-separated columns copied verbatim into the private `extra` map. Values must be JSON-serializable. |
 | `--output-root` | `$ALPHAAPOLLO_DATA_DIR` or `~/.alphaapollo/data_preprocess` | Root the build is written under. |
-| `--dataset-name` | `custom_data` | Name the build is stored and referenced under; also the `source_id` hashed into `task_uid`. |
 | `--dataset-version` | `v1` | Version directory under the name. |
-| `--revision` | resolved | Pin a Hub commit. Ignored for local sources, which are fingerprinted by content. |
+| `--revision` | resolved | Pin a Hub commit. Refused for a local source, which is fingerprinted by content and has no commit to name. |
 | `--splits` | `train` | Comma-separated split names to build. |
 | `--format` | `parquet` | `parquet`, `jsonl`, or `json`. |
 | `--if-exists` | `reuse` | `reuse`, `refresh`, or `error`. |
@@ -186,6 +191,13 @@ because both of those are published in the public row:
 
 ```text
 ValueError: answer_key 'final_answer' is also used as ['id_key']; those columns are published in the public row and must not carry the answer
+```
+
+A `--revision` may not accompany a local `--data-source`. Both sides are named,
+before the source is read:
+
+```text
+ValueError: revision '0000...' was given for the local source './questions.jsonl'; a local file has no Hub commit and is fingerprinted by its content, so recording the revision would claim provenance the build does not have
 ```
 
 Finally, `--id-key` is required as soon as `--splits` names more than one split,
@@ -234,6 +246,38 @@ is manual and deliberate:
 Without the column, step 4 could only report that some answer somewhere now
 differs; with it, the changed source rows are identified directly. That is worth
 the 64 bytes per row, which is why the field stays.
+
+## Schema versions are recorded and enforced
+
+A prepared build states two versions in `manifest.json`, and both are checked on
+every read:
+
+| Field | Describes | Checked by |
+| --- | --- | --- |
+| `schema_version` | The manifest's own field set | `read_manifest()`, before the file is parsed against the model |
+| `row_schema_version` | The shape of the rows in `public/` and `private/` | `open_dataset()`, beside the file digests |
+
+`build_id` already folds the row schema in, so bumping it does produce a
+different fingerprint — but a reader holding a prepared directory learns that
+only by recomputing the fingerprint from a source it no longer has. Recording
+the version lets any open answer the question directly: do these rows match the
+code about to read them?
+
+A mismatch is refused, naming both versions:
+
+```text
+ValueError: prepared dataset /data/geometry_drills/v1 was written under row schema version 1, but this code reads row schema version 2; rebuild the dataset (prepare with if_exists='refresh')
+```
+
+Refusing is deliberate rather than adapting: there is no migration path, no
+in-repository consumer pins a row schema, and `read_prepared()` is the only
+reader. Rebuilding is cheap, and `--if-exists refresh` rebuilds over a stale
+directory without opening it, so the refusal never blocks the fix it asks for.
+
+A manifest written before `row_schema_version` existed is refused the same way,
+by its `schema_version`. Such a build cannot say which row shape its files hold,
+so nothing can establish that they match the current code; every dataset
+prepared before this field existed must be rebuilt.
 
 ## Reserved private fields
 

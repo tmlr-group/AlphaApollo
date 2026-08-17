@@ -198,7 +198,7 @@ Compatibility is currently based on AlphaApollo v2 commit
 `cb17ca2e2e0878ba3f968993ee3d31d44ef69b8d`. Its
 `DataProto.save_to_disk()` uses pickle, so it is not the durable source of
 truth. `InferenceCaptureRecord` can describe a backend-neutral manifest using
-JSON, safe NumPy, raw tensor bytes, explicit dtype/shape/device/byte order, and
+JSON, safe NumPy, raw tensor bytes, explicit dtype/shape/byte order, and
 content hashes. `DataProtoAdapter` reconstructs an installed verl `DataProto`
 with `from_dict`. The repository currently has this restore path and test
 fixtures, but no production capture writer; a future rollout integration must
@@ -251,7 +251,9 @@ component schemas in this foundation.
 
 Trajectory JSONL is an audit log, not merely an index and not a trainer batch.
 Every event has stable identity, session/branch, sequence, timestamp, payload,
-artifact references, provenance, schema version, and optional cost delta.
+artifact references, provenance, and schema version. Per-event cost lives on
+`ToolCallRecord.cost`, not on the event: event schema 1.1 removed the unread
+`cost_delta` field.
 
 The first loop should retain enough information to reproduce:
 

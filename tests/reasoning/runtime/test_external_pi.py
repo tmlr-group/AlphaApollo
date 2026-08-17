@@ -28,7 +28,11 @@ import pytest
 
 from alphaapollo.common.generation.base import SamplingOptions
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.agents.pi import PiSession, parse_mode_json
+from alphaapollo.reasoning.runtime.external.agents.pi import (
+    CodexViaPiSession,
+    PiSession,
+    parse_mode_json,
+)
 from alphaapollo.reasoning.runtime.external.cli import CliRun
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
@@ -102,6 +106,17 @@ class TestArgv:
         assert argv[argv.index("--model") + 1] == "claude-sonnet-5"
         assert argv[argv.index("--provider") + 1] == "anthropic"
         assert argv[argv.index("--thinking") + 1] == "high"
+
+    def test_codex_via_pi_pins_the_provider_and_uses_pi_tool_controls(self) -> None:
+        argv = CodexViaPiSession(model="gpt-5.4-mini", tool_mode="no_builtin").argv(_task())
+
+        assert argv[argv.index("--provider") + 1] == "openai-codex"
+        assert argv[argv.index("--model") + 1] == "gpt-5.4-mini"
+        assert "--no-builtin-tools" in argv
+
+    def test_codex_via_pi_rejects_a_different_provider(self) -> None:
+        with pytest.raises(ValueError, match="fixed to 'openai-codex'"):
+            CodexViaPiSession(provider="openai")
 
     @pytest.mark.parametrize(
         ("kwargs", "match"),
@@ -304,7 +319,10 @@ class TestProcessFailures:
         assert "provider unavailable" in outcome.provider_metadata["stderr"]
 
     def test_timeout_keeps_the_partial_stream(self, recorded_tool_stream: str) -> None:
-        partial = "\n".join(recorded_tool_stream.splitlines()[:7])
+        # A SIGKILL lands wherever the CLI's stdout buffer was, so the stream ends
+        # mid-record. The complete records must survive that fragment.
+        lines = recorded_tool_stream.splitlines()
+        partial = "\n".join(lines[:7]) + "\n" + lines[7][:40]
 
         def timing_out(argv: list[str], **kwargs: Any) -> CliRun:
             del argv, kwargs
@@ -313,6 +331,8 @@ class TestProcessFailures:
         outcome = PiSession(timeout_s=1.0, runner=timing_out).run(_task(), workspace=Path("/tmp"))
         assert outcome.termination_reason == "timeout"
         assert outcome.provider_metadata["partial_stream"] is True
+        assert outcome.provider_metadata["dropped_partial_record"] is True
+        assert any(event.kind == "reasoning" for event in outcome.events)
 
 
 def test_runtime_drives_a_recorded_session_end_to_end(
@@ -327,6 +347,18 @@ def test_runtime_drives_a_recorded_session_end_to_end(
     results = runtime.run_batch([_task()])
     assert results[0].final_text == "Final answer: 204"
     assert results[0].metadata["policy_source"] == "external_agent"
+
+
+def test_codex_via_pi_records_both_the_logical_agent_and_runner(
+    recorded_tool_stream: str,
+) -> None:
+    outcome = CodexViaPiSession(runner=_Recorder(stdout=recorded_tool_stream)).run(
+        _task(), workspace=Path("/tmp")
+    )
+
+    assert outcome.provider_metadata["agent"] == "codex_via_pi"
+    assert outcome.provider_metadata["runner"] == "pi"
+    assert outcome.provider_metadata["provider"] == "openai-codex"
 
 
 @pytest.mark.skipif(

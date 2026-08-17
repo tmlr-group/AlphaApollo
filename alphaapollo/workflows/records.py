@@ -292,7 +292,29 @@ class ScoredTask:
         return {"problem_id": self.id, **self.metadata}
 
 
-RESULT_SCHEMA_VERSION = 1
+# v2: ``final_answer`` is the grader-extracted answer only. A v1 ledger could
+# hold the entire model output there whenever extraction found nothing, and its
+# ``correct`` was graded from that text -- ``False`` under ``exact_match`` and
+# ``math_expression``, ``None`` under ``integer_answer``. Resuming such a row
+# would keep publishing "answered wrongly" for a run that answered nothing, so
+# the bump forces those cells to re-run rather than be read under the new rule.
+#
+# v3: the shipped solver presets end on a terminal certification verifier, so
+# ``rounds`` counts one more step than it did and ``verdict`` now describes the
+# answer the run reports rather than an intermediate proposal nothing scored.
+# ``unreadable_verifier_outputs`` and ``revisions`` are new and a v2 cell cannot
+# supply them -- defaulting them to 0 would publish "nothing was unreadable"
+# and "nothing was revised" for a run that measured neither. The bump makes
+# those cells re-run instead.
+#
+# v4: ``output_truncated`` is new and a v3 cell cannot supply it. Defaulting it
+# to ``false`` would publish "this reply was not cut off" for a run that never
+# looked, and the whole point of the field is to separate a model that stated no
+# answer from one the sampler cut off at ``max_tokens`` -- opposite diagnoses
+# that were previously the same ``correct: null`` row. The evidence is in the
+# cell's ``canonical/trajectories.jsonl``, but scoring reads the ledger, so the
+# bump makes those cells re-run rather than be read under the new rule.
+RESULT_SCHEMA_VERSION = 4
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
@@ -321,12 +343,39 @@ class RunRecord:
     problem_index: int
     condition: str
     seed: int
+    # Only what the dataset's grader could extract; ``None`` means the run stated
+    # no answer, never "the answer was empty prose". ``correct`` is then ``None``
+    # (unscoreable) under every shipped grader, and the transcript that explains
+    # the absence stays in this cell's sibling ``canonical/`` files.
     final_answer: str | None
     correct: bool | None
     verdict: str
     certified: bool = field(default=False, kw_only=True)
+    # Verifier steps on the selected branch. The shipped solver presets end on a
+    # terminal certification step, so a run that passed first try records 2.
     rounds: int
+    # Verifier steps whose reply could not be read. Their ``verdict`` is
+    # ``inconclusive`` -- the only value the contract allows -- so without this
+    # count a verifier that was never read is indistinguishable from one that
+    # deliberated and declined to decide.
+    unreadable_verifier_outputs: int = field(default=0, kw_only=True)
+    # Step executions after the first for the same step. Non-zero exactly when
+    # the Workflow looped, which is what the report's "revised runs" column
+    # asks. Recorded rather than inferred from ``rounds > 1``, because
+    # ``rounds`` now includes a certification step every run performs.
+    repeated_steps: int = field(default=0, kw_only=True)
     termination_reason: str
+    # Whether the reply that produced the scored answer was cut off at the
+    # sampler's ``max_tokens``. Read beside ``correct``, never instead of it:
+    # ``correct: None`` says the run is unscoreable and this says why it might
+    # be. "The model stated no answer" is a capability limit answered by a
+    # different model or prompt; "the model was cut off" is a configuration bug
+    # answered by raising a number, and the two used to be the same row.
+    #
+    # Scoring is deliberately unaffected. A truncated reply that still carries an
+    # extractable answer is graded exactly like an untruncated one -- the report
+    # counts it here instead of failing the cell.
+    output_truncated: bool = field(default=False, kw_only=True)
     solver_tool_calls: int
     verifier_tool_calls: int
     solver_tool_failures: int
@@ -343,6 +392,18 @@ class RunRecord:
     plan_mode: str | None = None
     n_branches: int | None = None
     vote: dict[str, Any] | None = None
+    # RESERVED, currently never written: the verifiers whose bounded retry edge
+    # was spent without ever passing. #160's DAG engine filled it from its
+    # ``plan_audit``; that engine was retired and the canonical WorkflowExecutor
+    # has not been given a producer, so ``report._plan_mode_summary``'s
+    # "retries exhausted" section cannot fire today and no result.json carries
+    # the key. The signal is still available -- ``WorkflowExecutor``
+    # ``_select_transition`` is exactly where a ``not_passed`` budget runs out
+    # and the terminal fallback is taken -- and is worth restoring, because
+    # without it an answer produced after four failed verifications and a
+    # first-time clean pass are the same row. Kept rather than deleted so the
+    # reader in ``report`` keeps its contract; see ``tests/workflows/
+    # test_report.py::test_the_retries_exhausted_section_has_a_reader_but_no_producer``.
     retries_exhausted: tuple[str, ...] | None = None
     metrics_evidence_status: str = field(default=METRICS_EVIDENCE_COMPLETE, kw_only=True)
     metrics_evidence_gaps: tuple[str, ...] = field(default=(), kw_only=True)
@@ -527,7 +588,10 @@ def _load_record(
             verdict=data["verdict"],
             certified=data.get("certified", False),
             rounds=data["rounds"],
+            unreadable_verifier_outputs=data["unreadable_verifier_outputs"],
+            repeated_steps=data["repeated_steps"],
             termination_reason=data["termination_reason"],
+            output_truncated=data["output_truncated"],
             solver_tool_calls=data["solver_tool_calls"],
             verifier_tool_calls=data["verifier_tool_calls"],
             solver_tool_failures=data["solver_tool_failures"],

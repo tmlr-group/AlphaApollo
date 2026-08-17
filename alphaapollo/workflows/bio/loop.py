@@ -222,13 +222,14 @@ def _first_json_object(text: str) -> dict:
 # can read files is not doing the task -- it is looking it up, and the run stops
 # measuring biology.
 #
-# Codex is absent deliberately: its native tools cannot be removed
+# Native Codex is absent deliberately: its native tools cannot be removed
 # (docs/reasoning/external-agent-tool-bridge.md, "Native tools removable"), so
 # there is no way to put it in front of this task honestly. Refusing it is the
 # only correct behaviour; running it and hoping would produce numbers that look
 # like the others and mean something else.
 TOOL_FREE_SESSIONS: dict[str, dict] = {
     "claude_code": {"tools": ()},
+    "codex_via_pi": {"tool_mode": "none", "tools": ()},
     "pi": {"tool_mode": "no_builtin", "tools": ()},
     "fake": {},
 }
@@ -260,7 +261,7 @@ def external_proposer(
             f"this loop can use {sorted(TOOL_FREE_SESSIONS)}"
         )
     options = {**TOOL_FREE_SESSIONS[agent], **(session or {})}
-    if agent == "claude_code":
+    if agent in {"claude_code", "codex_via_pi", "pi"}:
         options.setdefault("model", model)
     runtime = ExternalAgentRuntime(session_factory(agent, options), agent=agent, model=model)
     rounds = itertools.count()

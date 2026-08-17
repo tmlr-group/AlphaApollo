@@ -358,18 +358,5 @@ class TrajectoryStore:
             stamped["_redactions"] = sorted(redacted)
         return stamped
 
-    def audit_summary(self) -> dict[str, Any]:
-        """Small store-level summary; never substitutes for the event log."""
-
-        with self._mutex:
-            self._ensure_owner_process()
-            events = self._read_unfiltered()
-        return {
-            "trajectory": self.trajectory_ref().model_dump(mode="json"),
-            "event_count": len(events),
-            "event_types": sorted({event.type.value for event in events}),
-            "session_ids": sorted({event.session_id for event in events}),
-        }
-
 
 __all__ = ["TrajectoryStore", "TrajectoryStoreError"]

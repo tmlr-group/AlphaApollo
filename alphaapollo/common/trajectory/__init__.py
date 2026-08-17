@@ -35,6 +35,7 @@ _EXPORTS = {
     "TrajectorySink": "alphaapollo.common.trajectory.episode",
     "TrajectoryStore": "alphaapollo.common.trajectory.store",
     "TrajectoryStoreError": "alphaapollo.common.trajectory.store",
+    "build_capture_envelope": "alphaapollo.common.trajectory.recorder",
     "ensure_safe_environment_input": "alphaapollo.common.trajectory.recorder",
     "sanitize_capture_value": "alphaapollo.common.trajectory.recorder",
 }

@@ -59,6 +59,7 @@ def build_bio_external_agent_runtime(
 
     options = _external_session_options(
         agent=agent,
+        model=model,
         bridge=bridge,
         supplied=session_options,
     )
@@ -144,6 +145,7 @@ class ExternalAgentRankingProposer:
 def _external_session_options(
     *,
     agent: str,
+    model: str,
     bridge: Mapping[str, Any],
     supplied: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
@@ -154,6 +156,10 @@ def _external_session_options(
         raise ValueError("Apollo-Bio external sessions cannot add non-Bio MCP servers")
     if options.get("extra_args"):
         raise ValueError("Apollo-Bio external sessions cannot add unchecked CLI arguments")
+    session_model = options.get("model")
+    if session_model is not None and session_model != model:
+        raise ValueError("runtime model and external session model must match")
+    options["model"] = model
     options["mcp_servers"] = {BIO_BRIDGE_SERVER_NAME: dict(bridge)}
     if agent == "codex":
         raise ValueError(
@@ -168,13 +174,13 @@ def _external_session_options(
             raise ValueError("bridged Claude Code must disable all built-in tools")
         options["tools"] = ()
         options.setdefault("permission_mode", "bypassPermissions")
-    elif agent == "pi":
+    elif agent in {"pi", "codex_via_pi"}:
         mode = options.get("tool_mode", "no_builtin")
         if mode != "no_builtin":
-            raise ValueError("bridged pi requires tool_mode='no_builtin'")
+            raise ValueError(f"bridged {agent} requires tool_mode='no_builtin'")
         options["tool_mode"] = mode
     else:
-        raise ValueError("Apollo-Bio MCP execution supports claude_code or pi")
+        raise ValueError("Apollo-Bio MCP execution supports claude_code, pi, or codex_via_pi")
     return options
 
 

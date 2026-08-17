@@ -24,6 +24,7 @@ from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import (
     ConfigError,
+    RunConfig,
     compose_config_mapping,
     execution_label,
     parse_run_config,
@@ -36,7 +37,7 @@ from alphaapollo.workflows.records import (
     WorkflowInput,
     WorkflowResult,
 )
-from alphaapollo.workflows.report import _max_rounds, build_report
+from alphaapollo.workflows.report import _max_rounds, build_report, format_report_markdown
 from alphaapollo.workflows.run import run, run_batch
 from alphaapollo.workflows.selection import select_result
 
@@ -183,7 +184,7 @@ def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
     assert record.completion_tokens > 0
     result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
-    assert result["result_schema_version"] == 1
+    assert result["result_schema_version"] == 4
     assert result["trajectory_schema_version"] == TRAJECTORY_SCHEMA_VERSION
     assert result["metrics_reducer_version"] == METRICS_REDUCER_VERSION
     assert result["metrics_evidence_status"] == "complete"
@@ -374,6 +375,509 @@ def test_batch_propagates_only_verdict_bound_to_final_agent_output(tmp_path: Pat
     assert changed_candidate.verdict == "inconclusive"
     assert bound.final_answer == "42"
     assert bound.verdict == "pass"
+
+
+@pytest.mark.parametrize(
+    ("producer_reason", "expected"),
+    [("final", "verified"), ("max_turns", "max_turns")],
+)
+def test_a_terminal_verifier_does_not_relabel_how_the_solution_ended(
+    tmp_path: Path, producer_reason: str, expected: str
+) -> None:
+    """`verified` describes the verifier, and the report asks about the solver.
+
+    With a terminal verifier the last thing that runs is always a clean verifier
+    call, so reading its status alone would retire the report's `max_turns` and
+    `error` counters: a finalizer that exhausted its turn budget and one that
+    finished cleanly would both read as `verified`.
+    """
+
+    config = parse_run_config(_mapping(tmp_path))
+    finalizer = AgentResult(
+        task_id="final",
+        final_text="The final answer is 42",
+        termination_reason=producer_reason,
+    )
+    certification = VerificationResult(
+        request_id="certify",
+        verdict="pass",
+        candidate=finalizer.final_text,
+        candidate_ref=finalizer.task_id,
+    )
+
+    metrics = cell_module._metrics(
+        WorkflowResult(
+            input_id="p0000",
+            workflow_name="terminal-verifier",
+            steps=(
+                StepResult("p0000", "final", "finalizer", 1, 0, finalizer),
+                StepResult("p0000", "certify", "verifier", 1, 0, certification),
+            ),
+            output=certification,
+            selected_step_id="certify",
+            selected_branch_index=0,
+            status="completed",
+        ),
+        config,
+    )
+
+    assert metrics.verdict == "pass"
+    assert metrics.final_answer == "42"
+    assert metrics.termination_reason == expected
+
+
+# A chain of thought cut off by ``max_tokens``: no ``\boxed{}``, no "the answer
+# is", no trailing standalone integer. Captured shape of the live 8000-token run
+# that motivated the contract below; shortened here, since only the absence of an
+# answer matters, not the length.
+_NO_ANSWER_OUTPUT = (
+    "Let me work through this carefully. If n is even the parity argument gives a "
+    "contradiction, so n must be odd. Write n = 2k + 1 and substitute back into the "
+    "original relation; that yields a quadratic in k whose discriminant I still have "
+    "to evaluate, and before that I should redo the case analysis, because the second "
+    "branch may have been dropped prematurely. Let me redo the substitution"
+)
+
+
+def _clipped_turn(finish_reason: str) -> AgentTurn:
+    return AgentTurn(
+        index=0,
+        generation_request=object(),
+        generation_response=SimpleNamespace(finish_reason=finish_reason, usage={}),
+        environment_transition=SimpleNamespace(
+            observation="",
+            reward=0.0,
+            done=True,
+            termination_reason="model_output",
+            metadata={},
+        ),
+    )
+
+
+def test_a_terminal_verifier_does_not_hide_that_the_scored_answer_was_cut_off(
+    tmp_path: Path,
+) -> None:
+    """The fact belongs to the answer's producer, not to whatever ran last.
+
+    With a terminal verifier the last thing that runs is a short, clean verifier
+    reply, so reading truncation off the run's output would report ``False`` for
+    a run whose finalizer was clipped mid-sentence. That is the same resolution
+    ``termination_reason`` already needed, which is why both facts are read from
+    one ``_scored_agent_result``.
+    """
+
+    config = parse_run_config(_mapping(tmp_path))
+    clipped_finalizer = AgentResult(
+        task_id="final",
+        final_text="The final answer is 42, and the remaining case to check is",
+        turns=(_clipped_turn("length"),),
+    )
+    certification = VerificationResult(
+        request_id="certify",
+        verdict="pass",
+        candidate=clipped_finalizer.final_text,
+        candidate_ref=clipped_finalizer.task_id,
+        agent_result=AgentResult(
+            task_id="certify-agent",
+            final_text="VERDICT: PASS",
+            turns=(_clipped_turn("stop"),),
+        ),
+    )
+
+    metrics = cell_module._metrics(
+        WorkflowResult(
+            input_id="p0000",
+            workflow_name="terminal-verifier",
+            steps=(
+                StepResult("p0000", "final", "finalizer", 1, 0, clipped_finalizer),
+                StepResult("p0000", "certify", "verifier", 1, 0, certification),
+            ),
+            output=certification,
+            selected_step_id="certify",
+            selected_branch_index=0,
+            status="completed",
+        ),
+        config,
+    )
+
+    assert metrics.output_truncated is True
+    # The Environment's own verdict is untouched: it still describes a finalizer
+    # that ended cleanly as far as the Environment could tell.
+    assert metrics.termination_reason == "verified"
+    # And the answer stated before the cut is still the scored one.
+    assert metrics.final_answer == "42"
+
+
+def _shipped_preset_mapping(tmp_path: Path, preset: str, *, verdict: str) -> dict:
+    """Run a packaged solver preset end to end against the offline fake backend."""
+
+    raw = _mapping(tmp_path)
+    raw["workflow"] = str(
+        Path(cell_module.__file__).parents[1] / "configs" / "preset" / f"{preset}.yaml"
+    )
+    raw["runtimes"]["solver"]["options"]["backend"]["options"]["text"] = (
+        "Reasoning complete. Final answer: <answer>\\boxed{917}</answer>"
+    )
+    raw["runtimes"]["verifier_runtime"] = {
+        "type": "alphaapollo",
+        "options": {
+            "backend": {
+                "type": "fake",
+                "options": {"verdict": verdict, "feedback": "checked $\\sqrt{2} \\le 2$"},
+            },
+            "model": "offline-verifier",
+            "sampling": {"temperature": 0.0, "max_tokens": 64},
+            "max_turns": 1,
+        },
+    }
+    raw["verifiers"] = {"verifier": {"type": "agent", "options": {"runtime": "verifier_runtime"}}}
+    return raw
+
+
+@pytest.mark.parametrize("preset", ["vanilla_reasoning", "bash_reasoning", "python_code_reasoning"])
+@pytest.mark.parametrize("verdict", ["pass", "fail"])
+def test_the_recorded_verdict_is_the_one_the_verifier_gave(
+    tmp_path: Path, preset: str, verdict: str
+) -> None:
+    """Measured on `main`: 11 verifier judgments, 0 of them reached `result.json`.
+
+    Every shipped solver preset ended on an agent finalizer, and
+    `_final_output_verification` only returns a judgment bound to the selected
+    output -- so the finalizer's rewrite made the binding unreachable and every
+    row recorded `inconclusive`. The terminal certification step judges the
+    finalizer's own text, so the binding holds by construction.
+
+    `certified` stays `False` on purpose: `VerificationResult` only accepts a
+    certificate with `trust_level >= 2`, zero false-positive risk, and a
+    witness, and `AgentVerifier` supplies none of them. Passing is not
+    certifying, and that invariant is what keeps the difference.
+    """
+
+    raw = _shipped_preset_mapping(tmp_path, preset, verdict=verdict)
+
+    record = run_batch(
+        parse_run_config(raw),
+        workdir=tmp_path / "run",
+        problems=[_problem(gold="917")],
+    )[0]
+
+    assert record.verdict == verdict
+    assert record.certified is False
+    assert record.unreadable_verifier_outputs == 0
+    assert record.termination_reason == "verified"
+    # The judged text is still the scoreable one: scoring reads the bound
+    # candidate, not the verifier's own prose.
+    assert record.final_answer == "917"
+    assert record.correct is True
+    # `pass` goes straight to the finalizer; `fail` spends both revision edges,
+    # re-running `revise` once and `verify` twice.
+    assert record.repeated_steps == (0 if verdict == "pass" else 3)
+    assert record.rounds == (2 if verdict == "pass" else 4)
+
+
+def test_an_unreadable_verifier_reply_is_recorded_apart_from_an_unsure_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`inconclusive` must not mean both "unsure" and "we could not read it".
+
+    Six of the eleven measured judgments were discarded at parse. The record was
+    honest at the data layer -- `feedback` and `details.parse_error` said so --
+    but nothing a reader sees distinguished them from a model that deliberated
+    and declined to decide.
+    """
+
+    raw = _shipped_preset_mapping(tmp_path, "vanilla_reasoning", verdict="pass")
+    unreadable = "The verifier's considered opinion is that $\\sqrt{2} \\le 2$."
+    # Answer the verifier prompt with prose instead of the format it demanded.
+    original_generate_one = workflow_resources._FakeBackend._generate_one
+
+    def unparseable_verifier_reply(backend: object, request: object):  # noqa: ANN001, ANN202
+        response = original_generate_one(backend, request)
+        if "VERDICT:" not in response.content:
+            return response
+        return replace(response, content=unreadable)
+
+    monkeypatch.setattr(
+        workflow_resources._FakeBackend, "_generate_one", unparseable_verifier_reply
+    )
+    record = run_batch(
+        parse_run_config(raw),
+        workdir=tmp_path / "run",
+        problems=[_problem(gold="917")],
+    )[0]
+
+    assert record.verdict == "inconclusive"
+    assert record.unreadable_verifier_outputs == record.rounds > 0
+
+    report = build_report(
+        [record],
+        model="offline",
+        config_digest="digest",
+        seed_base=0,
+        k=1,
+    )
+    verifier_summary = report["conditions"][record.condition]["verifier"]
+
+    assert verifier_summary["verdict_counts"] == {"INCONCLUSIVE": 1}
+    assert verifier_summary["n_unreadable_verifier_outputs"] == record.rounds
+    assert verifier_summary["n_runs_with_unreadable_verifier_output"] == 1
+    assert "unreadable verifier outputs" in format_report_markdown(report)
+
+
+def _no_answer_config(tmp_path: Path) -> RunConfig:
+    raw = _mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"]["backend"]["options"]["text"] = _NO_ANSWER_OUTPUT
+    return parse_run_config(raw)
+
+
+@pytest.mark.parametrize(
+    ("grader_id", "gold"),
+    [
+        ("integer_answer", "204"),
+        ("math_expression", r"\frac{3}{4}"),
+        ("exact_match", "204"),
+    ],
+)
+def test_output_with_no_extractable_answer_is_unscoreable_under_every_grader(
+    tmp_path: Path,
+    grader_id: str,
+    gold: str,
+) -> None:
+    """ "No answer" must not be recorded as "wrong answer" under any grader.
+
+    ``final_answer`` used to fall back to the entire model output when extraction
+    found nothing, and the graders then split on it: ``exact_match`` and
+    ``math_expression`` returned ``False`` for a whole transcript while
+    ``integer_answer`` returned ``None``. One failure was therefore classified two
+    ways according to the dataset's ``grader_id``, which does not carry that
+    distinction. ``None`` reaches every shipped grader's unscoreable branch.
+    """
+
+    config = _no_answer_config(tmp_path)
+    task = ScoredTask(id="p", problem="Find n.", gold_answer=gold, grader_id=grader_id)
+
+    record = run_batch(config, workdir=tmp_path / "run", problems=[task])[0]
+    result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+
+    assert record.final_answer is None
+    assert record.correct is None
+    assert result["final_answer"] is None
+    assert result["correct"] is None
+    # The transcript is the evidence for why extraction found nothing, so removing
+    # it from the graded field must not remove it from the run. ``traj.jsonl`` is a
+    # token/tool ledger and has never carried the text; the canonical projection
+    # written beside ``result.json`` does, and stays the one place it lives.
+    assert _NO_ANSWER_OUTPUT not in Path(record.trajectory_location).read_text(encoding="utf-8")
+    canonical = result_path.parent / "canonical/workflow_results.jsonl"
+    assert _NO_ANSWER_OUTPUT in canonical.read_text(encoding="utf-8")
+
+
+def test_report_counts_an_unextractable_answer_as_unscoreable_not_incorrect(
+    tmp_path: Path,
+) -> None:
+    # ``exact_match`` is one of the two graders that used to score the transcript
+    # ``False``, so this cell landed in neither the unscoreable column nor the
+    # typed-failure column -- it silently depressed pass@1 as a wrong answer.
+    config = _no_answer_config(tmp_path)
+    task = ScoredTask(id="p", problem="Find n.", gold_answer="204", grader_id="exact_match")
+
+    records = run_batch(config, workdir=tmp_path / "run", problems=[task])
+    report = build_report(records, model="offline", config_digest="d", seed_base=0, k=1)
+    summary = report["conditions"]["no_tool"]
+
+    assert summary["n_runs"] == 1
+    assert summary["n_correct"] == 0
+    assert summary["n_unscoreable"] == 1
+    # Not a typed failure either: the cell ran to completion and produced output.
+    assert summary["n_error_runs"] == 0
+    # First ``| no_tool`` row is the per-condition table:
+    # condition | pass@1 | pass@k | problems | correct | unscoreable | ...
+    row = next(
+        line
+        for line in format_report_markdown(report).splitlines()
+        if line.startswith("| no_tool ")
+    ).split("|")
+    assert row[5].strip() == "0"
+    assert row[6].strip() == "1"
+
+
+def _clip_every_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the offline fake backend answer with ``finish_reason: length``.
+
+    The fake backend has no knob for this and must not grow one: a decoding
+    detail that only tests set would read as configuration while changing
+    nothing in any shipped run. Patching the one response it builds keeps the
+    rest of the run -- content, usage, identity checks -- exactly as it is.
+    """
+
+    generate_one = workflow_resources._FakeBackend._generate_one
+
+    def clipped(self: object, request: object) -> object:
+        return replace(generate_one(self, request), finish_reason="length")
+
+    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", clipped)
+
+
+def test_a_cut_off_reply_is_recorded_as_cut_off_without_changing_its_score(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Record the truncation; do not let it touch extraction, grading, or the verdict.
+
+    A model may state its answer and then ramble until the sampler clips it. That
+    answer is valid, so the clipped run must differ from the clean one in exactly
+    one field. ``termination_reason`` in particular keeps reporting what the
+    Environment decided, which never saw the ``finish_reason`` at all.
+    """
+
+    config = parse_run_config(_mapping(tmp_path))
+    task = ScoredTask(id="p", problem="1+1?", gold_answer="2")
+
+    clean = run_batch(config, workdir=tmp_path / "clean", problems=[task])[0]
+
+    _clip_every_reply(monkeypatch)
+    clipped = run_batch(config, workdir=tmp_path / "clipped", problems=[task])[0]
+    ledger = json.loads(
+        (tmp_path / "clipped/no_tool/p0000/sample-000/result.json").read_text(encoding="utf-8")
+    )
+
+    assert clean.output_truncated is False
+    assert clipped.output_truncated is True
+    assert ledger["output_truncated"] is True
+    assert (clipped.final_answer, clipped.correct) == (clean.final_answer, clean.correct)
+    assert (clipped.final_answer, clipped.correct) == ("2", True)
+    assert clipped.termination_reason == clean.termination_reason
+    assert clipped.verdict == clean.verdict
+
+
+def test_the_report_counts_a_cut_off_reply_apart_from_every_other_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clipped reply is the one column a reader fixes by raising a number."""
+
+    _clip_every_reply(monkeypatch)
+    config = parse_run_config(_mapping(tmp_path))
+    task = ScoredTask(id="p", problem="1+1?", gold_answer="2")
+
+    records = run_batch(config, workdir=tmp_path / "run", problems=[task])
+    report = build_report(records, model="offline", config_digest="d", seed_base=0, k=1)
+    summary = report["conditions"]["no_tool"]
+
+    assert summary["n_truncated_runs"] == 1
+    # No existing column absorbed it: this cell ran, answered, and scored right.
+    assert summary["n_error_runs"] == 0
+    assert summary["n_max_turns_runs"] == 0
+    assert summary["n_unscoreable"] == 0
+    assert summary["n_correct"] == 1
+    # condition | pass@1 | pass@k | problems | correct | unscoreable |
+    #   typed-fail (err) | max-turns | cut-off | revised | ...
+    row = next(
+        line
+        for line in format_report_markdown(report).splitlines()
+        if line.startswith("| no_tool ")
+    ).split("|")
+    assert row[9].strip() == "1"
+
+
+def test_an_output_that_states_an_answer_is_scored_from_that_answer(tmp_path: Path) -> None:
+    raw = _mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"]["backend"]["options"]["text"] = (
+        f"{_NO_ANSWER_OUTPUT}\nOn reflection, the final answer is 204."
+    )
+    task = ScoredTask(id="p", problem="Find n.", gold_answer="204")
+
+    record = run_batch(parse_run_config(raw), workdir=tmp_path / "run", problems=[task])[0]
+
+    assert record.final_answer == "204"
+    assert record.correct is True
+
+
+@pytest.mark.parametrize("stale_version", [1, 2, 3])
+def test_a_pre_bump_result_ledger_is_rerun_rather_than_resumed(
+    tmp_path: Path, stale_version: int
+) -> None:
+    """A pre-bump ledger states a claim the current shape forbids.
+
+    A v1 ``result.json`` could hold the whole model output in ``final_answer``
+    with a ``correct`` graded from it. Resuming one would keep publishing
+    "answered wrongly" for a run that answered nothing. A v2 ledger predates the
+    terminal certification step, so its ``rounds`` counts a different set of
+    steps and it carries neither ``unreadable_verifier_outputs`` nor
+    ``revisions``; reading it back would publish 0 for measurements it never took.
+    A v3 ledger carries no ``output_truncated``, and defaulting it would claim
+    "this reply was not cut off" about a run that never looked -- the one thing
+    that separates a model which stated no answer from one the sampler clipped.
+    """
+
+    config = _no_answer_config(tmp_path)
+    task = ScoredTask(id="p", problem="Find n.", gold_answer="204", grader_id="exact_match")
+    run_batch(config, workdir=tmp_path / "run", problems=[task])
+    result_path = tmp_path / "run/no_tool/p0000/sample-000/result.json"
+    stale = json.loads(result_path.read_text(encoding="utf-8"))
+    stale.update(result_schema_version=stale_version, final_answer=_NO_ANSWER_OUTPUT, correct=False)
+    if stale_version == 2:
+        stale.pop("unreadable_verifier_outputs", None)
+        stale.pop("revisions", None)
+    if stale_version == 3:
+        stale.pop("output_truncated", None)
+    result_path.write_text(json.dumps(stale), encoding="utf-8")
+
+    resumed = run_batch(config, workdir=tmp_path / "run", problems=[task])[0]
+
+    assert resumed.resumed is False
+    assert resumed.correct is None
+    assert json.loads(result_path.read_text(encoding="utf-8"))["correct"] is None
+
+
+def test_exact_text_vote_keeps_grouping_branches_with_no_extractable_answer() -> None:
+    """The vote audit mirrors ``selection._output_key``, not scoring's rule.
+
+    Under ``exact_text`` the stripped output text *is* the declared selection key,
+    so branches with no extractable answer still vote and still elect a winner.
+    Dropping the fallback here as ``_metrics`` does would file those branches under
+    ``abstained`` and make the report's ``n_no_winner`` claim every branch declined
+    -- describing a different election from the one that chose ``outcome.output``.
+    """
+
+    outputs = (
+        AgentResult(task_id="branch-0", final_text=_NO_ANSWER_OUTPUT),
+        AgentResult(task_id="branch-1", final_text=_NO_ANSWER_OUTPUT),
+        AgentResult(task_id="branch-2", final_text="  "),
+    )
+    selected = select_result(outputs, strategy="majority_vote", selection_key="exact_text")
+    outcome = WorkflowResult(
+        input_id="vote",
+        workflow_name="ensemble",
+        steps=tuple(
+            StepResult(
+                input_id="vote",
+                step_id="solve",
+                role="solver",
+                iteration=1,
+                branch_index=index,
+                output=output,
+            )
+            for index, output in enumerate(outputs)
+        ),
+        output=selected,
+        selected_step_id="solve",
+        selected_branch_index=outputs.index(selected),
+        status="completed",
+    )
+
+    vote = cell_module._ensemble_vote(
+        outcome,
+        selection_key="exact_text",
+        extract=get_grader("integer_answer").extract,
+    )
+
+    assert selected is outputs[0]
+    assert vote["winner"] == _NO_ANSWER_OUTPUT
+    assert vote["groups"] == [
+        {"answer": _NO_ANSWER_OUTPUT, "count": 2, "branches": [0, 1]},
+    ]
+    assert vote["abstained"] == [2]
 
 
 def test_eval_declared_answer_vote_groups_equivalent_answers_and_abstains_empty() -> None:

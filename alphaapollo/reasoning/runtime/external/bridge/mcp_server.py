@@ -207,6 +207,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help="tool-call budget for this session (default: unbounded)",
     )
+    parser.add_argument(
+        "--environment-socket",
+        default=None,
+        help="forward calls using this Runtime-owned Environment endpoint file",
+    )
     args = parser.parse_args(argv)
 
     tool_ids = tuple(part.strip() for part in args.tools.split(",") if part.strip())
@@ -214,9 +219,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         session_id=args.session_id or f"mcp-bridge-{uuid.uuid4().hex[:12]}",
         timeout_s=args.timeout_s,
     )
-    bridge = GatewayToolBridge(
-        ToolGateway(), max_tool_calls=args.max_tool_calls, allowed_tool_ids=tool_ids
-    )
+    if args.environment_socket is None:
+        bridge: ToolBridge = GatewayToolBridge(
+            ToolGateway(), max_tool_calls=args.max_tool_calls, allowed_tool_ids=tool_ids
+        )
+    else:
+        from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+            EnvironmentSocketToolBridge,
+        )
+
+        bridge = EnvironmentSocketToolBridge(args.environment_socket)
     server = build_server(bridge, context, tool_ids=tool_ids)
 
     async def serve() -> None:

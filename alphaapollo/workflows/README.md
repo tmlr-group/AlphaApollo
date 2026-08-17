@@ -19,11 +19,35 @@ alphaapollo/workflows/
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
 ├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
+├── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
 └── bio/              # STATE-backed gene/drug proposal evolution and isolated evaluation.
 ```
 
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the
 other Hydra config groups, rather than inside the execution package.
+
+`config.py`, `resources.py`, and `data.py` are the three large modules and stay
+that way deliberately. Each is one reason to change wearing several sections,
+not several reasons to change sharing a file: `config.py` is one recipe with one
+authority (two schemas once both claimed `evaluation:` and the two entry points
+scored against different gold); `resources.py` keeps validation beside the
+construction and shutdown it governs, so an accepted option cannot end up with
+nothing building it; `data.py` holds both ends of the public/private boundary,
+because the metadata allowlist is only legible next to the loader that produced
+the row it narrows. Each carries a numbered section map in its module docstring
+and matching `# ---- n. ----` markers; navigate by those rather than expecting a
+sibling module.
+
+### Reserved fields
+
+`RunRecord.retries_exhausted` is written by nothing today. The reader in
+`report.py` renders "answers produced without ever passing a verifier are not
+clean solves"; the producer was #160's DAG engine, which was retired, and the
+canonical `WorkflowExecutor` has not been given a replacement even though
+`_select_transition` is exactly where a `not_passed` budget runs out. It is kept
+rather than deleted so restoring the signal does not also have to restore the
+reader, and both halves are pinned by
+`tests/workflows/test_report.py::test_the_retries_exhausted_section_has_a_reader_but_no_producer`.
 
 The main dependency paths are:
 
@@ -32,6 +56,18 @@ The main dependency paths are:
   → `persist_results()`.
 - Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
   → `run_workflow()` → post-execution grading → `report.build_report()`.
+
+Render one or more completed or in-flight run directories as a self-contained
+HTML trajectory viewer with the workflow-owned module entry point:
+
+```bash
+python -m alphaapollo.workflows.visualize RUN_DIR [RUN_DIR ...] -o OUT.html
+```
+
+The viewer reads each cell's canonical trajectory, workflow-step results, and
+scored result when present. Missing or malformed cell artifacts are shown as
+visible notices so one bad or still-running cell does not hide the rest of the
+run.
 
 `executor.py` sees only public `WorkflowInput` values. Private gold is joined in
 the repeated-run data layer and consumed by `scoring.py` only after
@@ -51,8 +87,10 @@ python -m alphaapollo.workflows.main \
   --config examples/aime/configs/aime26_vanilla.yaml
 ```
 
-Two real-endpoint variants exercise the canonical tool-capable Environment
-while retaining the same vanilla solver-and-verifier preset and prompts:
+Two real-endpoint variants exercise the canonical tool-capable Environment. They
+keep the vanilla solver-and-verifier topology and select the preset whose solver
+prompts state the tool they grant, because a grant alone does not reach the
+model's instructions and a solver that is not told does not call:
 
 ```bash
 # Text-protocol <python_code> compatibility path.
@@ -68,8 +106,10 @@ bash examples/aime/run_aime26_cli.sh \
 
 The CLI endpoint must expose OpenAI-compatible tool calls and use the model's
 matching tool-call parser. The CLI variant grants `bash` through the solver
-Runtime options; the tool variant enables `<python_code>` in the Environment.
-Both retain tool exchanges in the Workflow trajectory.
+Runtime options and selects `preset/bash_reasoning.yaml`; the tool variant
+enables `<python_code>` in the Environment and selects
+`preset/python_code_reasoning.yaml`. Both retain tool exchanges in the Workflow
+trajectory.
 
 The packaged Hydra root `alphaapollo/configs/workflow.yaml` composes the generic
 dataset, runtime, verifier, Environment, and Workflow preset groups. Each runnable

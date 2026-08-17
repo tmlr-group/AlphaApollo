@@ -22,6 +22,7 @@ from typing import Any
 from alphaapollo.reasoning.runtime.external.agents import (
     ClaudeCodeSession,
     CodexSession,
+    CodexViaPiSession,
     FakeExternalSession,
     PiSession,
 )
@@ -34,6 +35,7 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentSe
 __all__ = [
     "ClaudeCodeSession",
     "CodexSession",
+    "CodexViaPiSession",
     "FakeExternalSession",
     "PiSession",
     "alphaapollo_bridge",
@@ -45,6 +47,7 @@ __all__ = [
 _AGENTS: dict[str, type[Any]] = {
     "claude_code": ClaudeCodeSession,
     "codex": CodexSession,
+    "codex_via_pi": CodexViaPiSession,
     "pi": PiSession,
     "fake": FakeExternalSession,
 }

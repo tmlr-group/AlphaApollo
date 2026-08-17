@@ -208,6 +208,20 @@ class GenerationRequest:
     ``tools`` carries OpenAI-compatible schemas only when the calling policy
     granted tool use; the generation layer neither selects tools nor infers permission.
     ``provider_options`` is an escape hatch that cannot override standard keys.
+    ``routing_key`` is a sticky-session hint for a *pool* of replicas: a shared key
+    asks that the requests carrying it land together, so they reuse one prefix cache.
+    It is deliberately NOT unique -- the workflow executor gives one key to every
+    branch of a step, precisely so the k samples of a prompt share a replica.
+
+    Only a backend that talks to a replica pool can act on it, and today that is
+    ``VerlLLMServerGenerationBackend`` alone, which passes it to its client as the
+    transport request id. ``OpenAICompatibleGenerationBackend`` does not carry it:
+    that transport offers no field with sticky-routing semantics, and the nearest
+    candidate (``X-Request-Id``) is a *unique request identifier*, so borrowing it
+    for a shared key would corrupt the recorded ``response_id`` while still not
+    routing anything. So this field is honoured by one backend and inert in the
+    other -- stated here rather than discovered, until the contract grows a
+    capability that says which backends can act on it.
     """
 
     request_id: str
@@ -242,6 +256,11 @@ class GenerationRequest:
             raise ValueError("sample_id must be a non-negative int")
         if isinstance(self.tools, (str, bytes)) or not isinstance(self.tools, Sequence):
             raise TypeError("tools must be a sequence of tool schemas")
+        # A backend forwards this verbatim as a transport id (an HTTP header for the
+        # OpenAI-compatible path), so a non-string would fail deep in a client
+        # library instead of naming the offending input here.
+        if not isinstance(self.routing_key, str):
+            raise TypeError("routing_key must be a string")
 
 
 @dataclass(frozen=True)
@@ -430,6 +449,34 @@ def verify_batch_identity(
             )
 
 
+def reject_standard_key_overrides(
+    *,
+    option_name: str,
+    options: Mapping[str, Any],
+    standard_keys: frozenset[str],
+) -> None:
+    """Refuse an escape hatch that would decide a key the caller already declared.
+
+    Backends take provider-specific extras (``provider_options``,
+    ``extra_sampling``) beside the keys they derive from the request itself. When
+    both name one key there is no honest winner: resolving it by merge order
+    publishes a run that reads as if the declared value was honoured. So the
+    combination is refused, naming the conflicting keys.
+
+    The rule is deliberately on key *presence*, not on differing values -- a caller
+    who repeats a value has still asked the escape hatch to own that key, and a
+    rule that depended on equality would pass or fail with the sampling values.
+
+    One authority so every backend states the same rule; two backends that each
+    read correctly on their own but teach a caller two different rules is the
+    defect this exists to prevent.
+    """
+    conflicts = standard_keys.intersection(options)
+    if conflicts:
+        names = ", ".join(sorted(conflicts))
+        raise GenerationError(f"{option_name} cannot override standard keys: {names}")
+
+
 def require_trainable(backend: GenerationBackend) -> BackendCapabilities:
     """Fail loudly unless ``backend`` can produce trainable token-native output."""
     caps = backend.capabilities
@@ -454,6 +501,7 @@ __all__ = [
     "SamplingOptions",
     "ToolCall",
     "fingerprint",
+    "reject_standard_key_overrides",
     "require_trainable",
     "verify_batch_identity",
 ]

@@ -66,7 +66,8 @@ PerturbHD ranking/metrics，以及无网络、只读、digest-pinned Podman eval
 泄漏审计、真实 GPU STATE inference、live external-agent scientific run、正式 evaluator image 和
 initial/final benchmark run 尚未落地。当前 M0–M4 为 partial，M5 未开始；D1 的 M6 已开始，M7 未开始。因此目前
 **没有正式 benchmark performance**，只有接口与隔离合同的测试结果。External Agent production path 当前
-使用能关闭 built-in tools 的 Claude Code 或 pi；最新 main 的 Codex MCP 模式不满足这一边界，故 fail closed。
+使用能关闭 built-in tools 的 Claude Code、pi 或最新 main 的 `codex_via_pi`；原生 `codex exec` MCP
+模式仍不能关闭 built-ins，故 fail closed。
 
 - 任务、进化边界与 measurement：[`design.md`](design.md)
 - 工作包与验收：[`plan.md`](plan.md)

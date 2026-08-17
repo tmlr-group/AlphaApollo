@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -11,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.data_preprocess.core import (
+    MANIFEST_SCHEMA_VERSION,
+    ROW_SCHEMA_VERSION,
     DatasetManifest,
     OutputFormat,
     PreparedDataset,
@@ -247,7 +250,7 @@ def source_fingerprint(
 
 
 def file_sha256(path: Path) -> str:
-    digest = __import__("hashlib").sha256()
+    digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
@@ -271,7 +274,37 @@ def write_manifest(manifest: DatasetManifest, path: Path) -> Path:
 
 
 def read_manifest(path: Path | str) -> DatasetManifest:
-    return DatasetManifest.model_validate_json(Path(path).read_text(encoding="utf-8"))
+    """Parse one manifest, refusing a shape this code did not write."""
+
+    source = Path(path)
+    # A missing file already raises ``FileNotFoundError`` naming the path. A
+    # truncated or schema-drifted one otherwise surfaces as a bare JSON or
+    # pydantic error the caller cannot trace back to a build directory.
+    try:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"malformed prepared dataset manifest {source}: {exc}") from exc
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"malformed prepared dataset manifest {source}: expected a JSON object")
+    # Read the declared version before validating against the model, so an
+    # earlier manifest is refused by version rather than by whichever field it
+    # happens to be missing. Every build predating `row_schema_version` is
+    # rejected outright and deliberately: such a manifest cannot state which row
+    # shape its files hold, so nothing can establish that they match this code.
+    # Prepared builds are rebuilt from a recorded source in seconds and no
+    # consumer outside this repository reads one, so refusing costs a rebuild
+    # while guessing would risk reading rows against the wrong shape.
+    recorded = payload.get("schema_version")
+    if recorded != MANIFEST_SCHEMA_VERSION:
+        raise ValueError(
+            f"prepared dataset manifest {source} states schema_version {recorded!r}, "
+            f"but this code writes schema_version {MANIFEST_SCHEMA_VERSION}; "
+            "rebuild the dataset (prepare with if_exists='refresh')"
+        )
+    try:
+        return DatasetManifest.model_validate(payload)
+    except ValueError as exc:
+        raise ValueError(f"malformed prepared dataset manifest {source}: {exc}") from exc
 
 
 def commit_directory(staged: Path, destination: Path, *, replace: bool) -> None:
@@ -301,6 +334,23 @@ def open_dataset(path: Path | str) -> PreparedDataset:
     path = Path(path).expanduser().resolve()
     manifest_path = path / "manifest.json"
     manifest = read_manifest(manifest_path)
+    # Same class of check as the file digests below: both answer "can this code
+    # read what is on disk?" before any row is handed back. The digests catch
+    # corrupted bytes; this catches intact rows written under a different shape
+    # than ``example_from_rows`` expects, which would otherwise surface as a
+    # per-row schema mismatch pointing at a field rather than at the build.
+    #
+    # A mismatch is refused, not adapted. No flow reads an older build on
+    # purpose: there is no migration path, no in-repository consumer pins a row
+    # schema, and `read_prepared` is the only reader. ``ExistingPolicy.REFRESH``
+    # rebuilds over a stale directory without opening it, so this refusal never
+    # blocks the rebuild it asks for.
+    if manifest.row_schema_version != ROW_SCHEMA_VERSION:
+        raise ValueError(
+            f"prepared dataset {path} was written under row schema version "
+            f"{manifest.row_schema_version}, but this code reads row schema version "
+            f"{ROW_SCHEMA_VERSION}; rebuild the dataset (prepare with if_exists='refresh')"
+        )
     public: dict[str, Path] = {}
     private: dict[str, Path] = {}
     for split, files in manifest.splits.items():
@@ -353,12 +403,28 @@ def read_prepared(
         private_by_uid = {row.get("task_uid"): row for row in private_rows}
         if len(private_by_uid) != len(private_rows):
             raise ValueError(f"duplicate private task_uid in split {split_name!r}")
-        for public in public_rows:
+        public_path = prepared.public_splits[split_name]
+        for position, public in enumerate(public_rows):
             uid = public.get("task_uid")
             private = private_by_uid.pop(uid, None)
             if private is None:
-                raise ValueError(f"missing private row for task_uid {uid!r}")
-            examples.append(example_from_rows(public, private))
+                raise ValueError(
+                    f"missing private row for task_uid {uid!r} "
+                    f"(split {split_name!r}, row {position} of {public_path})"
+                )
+            # A schema or content mismatch is reported by the row it came from.
+            # ``example_from_rows`` only sees two mappings, so on its own it can
+            # say what is wrong but not which of thousands of rows is wrong.
+            try:
+                examples.append(example_from_rows(public, private))
+            except ValueError as exc:
+                raise ValueError(
+                    f"malformed prepared row in split {split_name!r} at row {position} "
+                    f"(task_uid {uid!r}, {public_path}): {exc}"
+                ) from exc
         if private_by_uid:
-            raise ValueError(f"orphaned private task_uids: {sorted(private_by_uid)}")
+            raise ValueError(
+                f"orphaned private task_uids in split {split_name!r} "
+                f"({prepared.private_splits[split_name]}): {sorted(private_by_uid)}"
+            )
     return examples

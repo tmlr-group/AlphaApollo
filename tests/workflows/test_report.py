@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -17,7 +18,10 @@ from alphaapollo.common.trajectory.metrics import (
     trajectory_digest,
 )
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
+from alphaapollo.workflows import resources as workflow_resources
+from alphaapollo.workflows import scoring as scoring_module
 from alphaapollo.workflows.config import ConfigError
+from alphaapollo.workflows.main import main as run_cli
 from alphaapollo.workflows.records import RunRecord, ScoredTask
 from alphaapollo.workflows.report import (
     build_report,
@@ -300,6 +304,61 @@ def test_a_report_in_which_nothing_ran_says_so_before_its_rates() -> None:
     assert markdown.index("NO RESULT") < markdown.index("pass@1")
 
 
+def test_the_pass_at_k_column_names_the_run_s_own_k() -> None:
+    """The header must not claim a sample count the run did not draw.
+
+    ``pass_at_k`` is "solved by at least one of this problem's runs", so its k is
+    ``execution.samples``. The column was labelled ``pass@32`` unconditionally,
+    which read as a claim about the run rather than as a column name. k=1 is in
+    the sweep because that is where a naive substitution prints two columns both
+    headed ``pass@1``.
+    """
+
+    for k in (1, 2, 32):
+        report = build_report(
+            [_rec("1", "no_tool", seed, True) for seed in range(k)],
+            model="fake",
+            config_digest="d",
+            seed_base=0,
+            k=k,
+        )
+        header = format_report_markdown(report).split("\n")
+
+        assert f"| condition | pass@1 | pass@k (k={k}) |" in "\n".join(header)
+        columns = next(line for line in header if line.startswith("| condition |")).split("|")
+        assert len(columns) == len(set(column.strip() for column in columns)) + 1
+
+
+def test_the_retries_exhausted_section_has_a_reader_but_no_producer() -> None:
+    """``RunRecord.retries_exhausted`` is reserved, not live. Pin both halves.
+
+    #160's DAG engine wrote it from its ``plan_audit``; retiring that engine left
+    the reader in ``report`` without a producer, so no run can currently reach
+    this section. Keeping the reader honest means proving it still renders what
+    it promises, and proving that nothing on the canonical path fills the field --
+    otherwise the next sweep of unread fields deletes the reader and the signal
+    with it.
+    """
+
+    record = replace(
+        _rec("1", "no_tool", 0, True),
+        plan_mode="ensemble",
+        n_branches=2,
+        retries_exhausted=("checker",),
+    )
+
+    report = build_report([record], model="fake", config_digest="d", seed_base=0, k=1)
+    markdown = format_report_markdown(report)
+
+    assert report["plan_mode"]["retries_exhausted"]["n_runs"] == 1
+    assert report["plan_mode"]["retries_exhausted"]["runs"][0]["verifiers"] == ["checker"]
+    assert "retries exhausted: 1 run(s)" in markdown
+    assert "not clean solves" in markdown
+    # No canonical producer: `scoring.run_cell` builds every RunRecord field it
+    # knows about by name, and this one is not among them.
+    assert "retries_exhausted" not in inspect.getsource(scoring_module)
+
+
 def test_a_partly_failed_run_is_an_ordinary_result() -> None:
     """One failed cell among many is what the typed-fail column is for."""
 
@@ -382,6 +441,92 @@ def test_feedback_ablation_ignores_non_python_failures() -> None:
         assert tool["solver_failures"] == 1
         assert tool["solver_python_failures"] == 0
         assert tool["repair_opportunities"] == 0
+
+
+def _verifier_only(config: dict) -> dict:
+    """Strip ``_config``'s solver step, leaving a workflow that declares only a verifier."""
+
+    config["workflow"]["roles"] = [
+        {
+            "id": "judge",
+            "target": "judge",
+            "system_prompt": "Return a JSON verdict for this public candidate.",
+            "input_template": "Problem: {problem}\nCandidate: {candidate}",
+            "output_format": "json",
+        }
+    ]
+    config["workflow"]["steps"] = [
+        {"id": "verify", "kind": "verifier", "role": "judge", "output": True}
+    ]
+    config["workflow"]["entry_step"] = "verify"
+    config["runtimes"] = {"judge_runtime": config["runtimes"]["solver"]}
+    config["verifiers"] = {"judge": {"type": "agent", "options": {"runtime": "judge_runtime"}}}
+    return config
+
+
+def _write_run(tmp_path: Path, config: dict) -> Path:
+    dataset = tmp_path / "public.jsonl"
+    dataset.write_text(
+        json.dumps({"id": "a", "problem": "What is one plus one?"}) + "\n",
+        encoding="utf-8",
+    )
+    config["dataset"]["path"] = str(dataset)
+    config["output"]["directory"] = str(tmp_path / "out")
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    return path
+
+
+def test_verifier_only_run_is_refused_before_any_backend_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The defined outcome for an empty agent-target list is a refusal, not a report.
+
+    ``report.resource_summary`` reads ``agent_targets[0]`` for the solver runtime
+    it must name, and a verifier-only workflow leaves that list empty. Reporting
+    such a run honestly is not available: with no agent step nothing produces the
+    candidate, so the executor verifies the problem statement against itself and
+    the ledger records the problem text as the run's ``final_answer``. The
+    topology is therefore refused, and refused early enough that the operator
+    pays for nothing -- asserted here by a backend builder that fails if reached,
+    rather than by reading the message.
+    """
+
+    built: list[object] = []
+
+    def must_not_build(*args: object, **_kwargs: object) -> object:
+        # Recorded as well as raised: ``main`` reports a failed run without a
+        # traceback, so a bare raise here would only change the exit code.
+        built.append(args)
+        raise AssertionError("backend must not be built for a refused topology")
+
+    monkeypatch.setattr(workflow_resources, "_build_backend", must_not_build)
+    config_path = _write_run(tmp_path, _verifier_only(_config(k=2, limit=1)))
+
+    exit_code = run_cli(["--config", str(config_path), "--quiet"])
+
+    assert built == []
+    assert exit_code == 2
+    error = capsys.readouterr().err
+    assert "at least one agent step" in error
+    assert not list((tmp_path / "out").rglob("result.json"))
+    assert not (tmp_path / "out" / "report.md").exists()
+
+
+def test_solver_bearing_run_still_renders_its_report(tmp_path: Path) -> None:
+    """Regression: the refusal above leaves an ordinary solver workflow untouched."""
+
+    config_path = _write_run(tmp_path, _config(k=2, limit=1))
+
+    assert run_cli(["--config", str(config_path), "--quiet"]) == 0
+
+    report = json.loads((tmp_path / "out" / "report.json").read_text(encoding="utf-8"))
+    assert report["provenance"]["model"] == "solver=fake,verifier=none"
+    assert format_report_markdown(report) == (tmp_path / "out" / "report.md").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_mcnemar_exact_values() -> None:

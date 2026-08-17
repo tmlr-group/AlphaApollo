@@ -134,6 +134,7 @@ def test_runtime_builder_uses_registered_external_agent_session(
     assert result.final_text == "done"
     assert result.metadata["policy_source"] == "external_agent"
     assert captured["agent"] == "pi"
+    assert captured["options"]["model"] == "test-model"
     assert captured["options"]["tool_mode"] == "no_builtin"
     assert captured["options"]["mcp_servers"]["apollo_bio"]["command"] == "python"
 
@@ -145,6 +146,29 @@ def test_runtime_builder_rejects_external_agent_with_unremovable_builtins() -> N
             model="test-model",
             bridge={"command": "python", "args": ["-m", BIO_BRIDGE_MODULE]},
         )
+
+
+def test_runtime_builder_supports_codex_via_pi_with_exclusive_bio_tools(
+    monkeypatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def factory(agent: str, options: dict[str, Any]):
+        captured.update(agent=agent, options=options)
+        return lambda: FakeExternalSession(answer="done")
+
+    monkeypatch.setattr(agent_runtime, "registered_session_factory", factory)
+    runtime = build_bio_external_agent_runtime(
+        agent="codex_via_pi",
+        model="gpt-5.4-mini",
+        bridge={"command": "python", "args": ["-m", BIO_BRIDGE_MODULE]},
+    )
+
+    runtime.close()
+
+    assert captured["agent"] == "codex_via_pi"
+    assert captured["options"]["model"] == "gpt-5.4-mini"
+    assert captured["options"]["tool_mode"] == "no_builtin"
 
 
 def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Path) -> None:

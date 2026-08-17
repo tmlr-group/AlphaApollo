@@ -50,6 +50,10 @@ def test_codex_is_refused_because_its_tools_cannot_be_denied():
     assert "codex" not in TOOL_FREE_SESSIONS
 
 
+def test_codex_via_pi_is_tool_free():
+    assert TOOL_FREE_SESSIONS["codex_via_pi"]["tool_mode"] == "none"
+
+
 def test_the_claude_command_line_grants_no_tools_and_replaces_the_system_prompt():
     """Asserted on the argv the session would run, not on our intent to deny them."""
     session = ClaudeCodeSession(**{**TOOL_FREE_SESSIONS["claude_code"], "model": "sonnet"})

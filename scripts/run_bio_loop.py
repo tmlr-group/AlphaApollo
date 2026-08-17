@@ -51,8 +51,8 @@ def main() -> None:
     parser.add_argument(
         "--agent",
         default="claude_code",
-        help="external agent to drive; codex is not offered because its native "
-        "tools cannot be denied, and this task is void if the agent can read the data",
+        help="external agent to drive; native codex is rejected because its tools cannot "
+        "be denied, while codex_via_pi is supported through pi's exclusive tool mode",
     )
     parser.add_argument("--proposer-model", default="sonnet")
     parser.add_argument("--mode", choices=MODES, default="listed")

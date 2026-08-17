@@ -24,13 +24,20 @@ Completed ``WorkflowResult`` children are projected into the historical
 token/tool metrics. Partial failure evidence is deliberately not claimed: a
 Workflow exception is marked ``unavailable`` and forced to rerun rather than
 recorded as a zero-cost ledger.
+
+``final_answer`` records only what the dataset's grader could extract. A run
+that stated no answer records ``None`` and grades to ``None`` (unscoreable), not
+``False``. The evidence for *why* extraction found nothing is the transcript,
+which lives beside ``result.json`` in ``canonical/workflow_results.jsonl`` and
+``canonical/trajectories.jsonl``; ``traj.jsonl`` is a token/tool ledger and has
+never carried the text.
 """
 
 from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -54,6 +61,7 @@ from alphaapollo.workflows.config import (
 from alphaapollo.workflows.data import Cell, write_trajectory_projection
 from alphaapollo.workflows.records import (
     RunRecord,
+    StepResult,
     WorkflowInput,
     WorkflowResult,
     _failure_record,
@@ -187,7 +195,7 @@ def run_cell(
         return record
     wall = time.perf_counter() - start
 
-    scoring_enabled = normalized.scoring is not None or cell.public_input is None
+    scoring_enabled = normalized.scoring is not None or cell.injected
     metrics = _metrics(
         outcome,
         normalized,
@@ -251,7 +259,10 @@ def run_cell(
         verdict=metrics.verdict,
         certified=metrics.certified,
         rounds=metrics.rounds,
+        unreadable_verifier_outputs=metrics.unreadable_verifier_outputs,
+        repeated_steps=metrics.repeated_steps,
         termination_reason=metrics.termination_reason,
+        output_truncated=metrics.output_truncated,
         solver_tool_calls=metrics.solver_tool_calls,
         verifier_tool_calls=metrics.verifier_tool_calls,
         solver_tool_failures=metrics.solver_tool_failures,
@@ -289,9 +300,40 @@ class _Metrics:
     # Distinct from ``verdict``: a verifier can return a passing judgment without
     # certifying it. Only certification claims the answer was proven, so a
     # certified-but-wrong row is a verifier false positive worth counting.
+    #
+    # No packaged configuration can set this today, and the terminal
+    # certification step in the shipped presets does not change that.
+    # ``VerificationResult`` only accepts ``certified`` alongside
+    # ``trust_level >= 2``, zero false-positive risk, and a witness;
+    # ``AgentVerifier`` sets none of the three, and every packaged verifier
+    # resource selects ``AgentVerifier``. That invariant is what stops a chatty
+    # "looks good to me" from being recorded as a checked result, so it is left
+    # alone: this column reads ``false`` because nothing has proven anything,
+    # which is the honest value. Binding the *verdict* to the scored text is
+    # what the terminal step buys.
     certified: bool
     rounds: int
+    # Verifier steps whose reply could not be read at all. ``verdict`` for such a
+    # step is ``inconclusive`` because that is the only honest value the record
+    # can hold, but "the verifier was unsure" and "we could not read the
+    # verifier" are not the same claim, and only one of them is a defect in this
+    # repository. Counted here so the report can keep them apart.
+    unreadable_verifier_outputs: int
+    # Step executions after the first for the same step. Exactly what its name
+    # says and nothing more: one turn of a revision loop that re-runs both
+    # ``revise`` and ``verify`` contributes 2. Its consumer asks only whether it
+    # is non-zero, which is the question "did this run loop at all". Recorded
+    # rather than inferred from ``rounds > 1``, because ``rounds`` now also
+    # counts the terminal certification step that every run performs.
+    repeated_steps: int
     termination_reason: str
+    # Whether the reply that produced the scored answer was cut off at
+    # ``max_tokens``. Beside ``termination_reason``, never folded into it: the
+    # Environment's reason and the sampler's reason are different facts that can
+    # both be true, and ``termination_reason``'s values already have consumers
+    # (the report's ``max_turns`` and ``error`` counters) that a widened value
+    # domain would silently retire.
+    output_truncated: bool
     solver_tool_calls: int = 0
     verifier_tool_calls: int = 0
     solver_tool_failures: int = 0
@@ -316,25 +358,32 @@ def _metrics(
     selected_branch = outcome.selected_branch_index
     output_text = _output_text(outcome.output)
     extract = get_grader(grader_id).extract if grader_id is not None else extract_declared_answer
-    final_answer = extract(output_text) or (output_text.strip() or None)
+    # No fallback to the raw output: stating no answer is not the same claim as
+    # stating a wrong one. Handing the whole transcript to a grader made which
+    # claim got recorded depend on the dataset's ``grader_id`` -- a truncated
+    # chain of thought scored ``False`` under ``exact_match`` and
+    # ``math_expression`` but ``None`` under ``integer_answer``. ``None`` reaches
+    # every shipped grader's unscoreable branch instead. See the module docstring
+    # for where the transcript that explains the absence is kept.
+    final_answer = extract(output_text)
     selected_steps = [
         step
         for step in outcome.steps
         if selected_branch is None or step.branch_index == selected_branch
     ]
     final_verification = _final_output_verification(outcome)
-    verifier_rounds = sum(
-        1 for step in selected_steps if isinstance(step.output, VerificationResult)
-    )
-    termination_reason = (
-        outcome.output.termination_reason
-        if isinstance(outcome.output, AgentResult)
-        else "verified"
-        if isinstance(outcome.output, VerificationResult)
-        else outcome.status
-    )
+    verifications = [
+        step.output for step in selected_steps if isinstance(step.output, VerificationResult)
+    ]
+    # Counts every verifier step on the selected branch, which under the shipped
+    # presets is the bounded ``verify`` loop *plus* the terminal ``certify``
+    # step: a run that passed first try now reports 2, not 1. The report renders
+    # this as "total verifier rounds", so that column's baseline moved with the
+    # topology; ``repeated_steps`` below is what still isolates the loop.
+    verifier_rounds = len(verifications)
     ensemble = config.workflow.ensemble
     selection = _workflow_selection(config)
+    scored_producer = _scored_agent_result(outcome, selected_steps)
     return _Metrics(
         final_answer=final_answer,
         verdict=(
@@ -342,7 +391,18 @@ def _metrics(
         ),
         certified=final_verification is not None and bool(final_verification.certified),
         rounds=verifier_rounds,
-        termination_reason=termination_reason,
+        unreadable_verifier_outputs=sum(
+            1 for verification in verifications if _verifier_output_unreadable(verification)
+        ),
+        repeated_steps=sum(1 for step in selected_steps if step.iteration > 1),
+        termination_reason=_termination_reason(outcome, scored_producer),
+        # Deliberately does not touch ``final_answer`` or ``correct`` above. A
+        # model may state ``\boxed{79}`` and then ramble until it is cut off;
+        # that answer is valid and is graded exactly as an untruncated one. This
+        # records the fact so a reader can tell "the model stated no answer"
+        # (capability limit) from "the model was cut off" (configuration bug),
+        # which are the same unscoreable row without it.
+        output_truncated=scored_producer is not None and scored_producer.output_truncated,
         plan_mode=None if selection == "single" else selection,
         n_branches=ensemble.replicas if ensemble is not None else None,
         vote=(
@@ -353,12 +413,100 @@ def _metrics(
     )
 
 
+def _verifier_output_unreadable(verification: VerificationResult) -> bool:
+    """True when no judgment was read from this verifier step.
+
+    ``AgentVerifier`` records ``inconclusive`` both when the model said it was
+    unsure and when the model's reply could not be parsed or was never
+    evaluated, because ``inconclusive`` is the only verdict the record may hold.
+    The two are told apart by the audit keys the adapter writes beside the
+    verdict, which is why they are read here rather than re-derived: a reader
+    who cannot separate them cannot tell a cautious verifier from a broken one.
+    """
+
+    details = verification.details
+    return "parse_error" in details or bool(details.get("parse_skipped"))
+
+
+def _scored_agent_result(
+    outcome: WorkflowResult,
+    selected_steps: Sequence[StepResult],
+) -> AgentResult | None:
+    """The agent result whose text became the scored answer, if there is one.
+
+    With a terminal verifier as the output step, the run's output is a
+    ``VerificationResult`` whose ``candidate_ref`` names the agent result it
+    judged. Every per-run fact about *how the answer was produced* -- how the
+    episode ended, whether the reply was cut off -- has to be read from that one
+    record, so it is resolved once here rather than once per fact. Two resolvers
+    would eventually disagree about which step they were describing.
+
+    ``None`` when the run has no agent-produced output at all (a failed or
+    verifier-only outcome), which is not the same as an agent result that ended
+    cleanly and must not be reported as one.
+    """
+
+    output = outcome.output
+    if isinstance(output, AgentResult):
+        return output
+    if not isinstance(output, VerificationResult):
+        return None
+    return next(
+        (
+            step.output
+            for step in selected_steps
+            if isinstance(step.output, AgentResult) and step.output.task_id == output.candidate_ref
+        ),
+        None,
+    )
+
+
+def _termination_reason(outcome: WorkflowResult, producer: AgentResult | None) -> str:
+    """How the run ended, from the perspective of the answer that was scored.
+
+    With a terminal verifier as the output step the last thing that ran is
+    always a clean verifier call, so reporting its status alone would retire
+    the ``max_turns`` and ``error`` counters the report keeps: a finalizer that
+    exhausted its turn budget and one that finished cleanly would both read as
+    ``verified``. The producing agent result is named by ``candidate_ref``, so
+    its own termination reason is recoverable and outranks ``verified``
+    whenever it was not a clean finish.
+
+    This value domain is closed on purpose. A reply cut off at ``max_tokens`` is
+    reported by ``_Metrics.output_truncated`` instead of by a new reason here,
+    because the Environment's verdict and the sampler's are different facts that
+    can both be true, and the counters above match on exact values.
+    """
+
+    output = outcome.output
+    if isinstance(output, AgentResult):
+        return output.termination_reason
+    if not isinstance(output, VerificationResult):
+        return outcome.status
+    if producer is not None and producer.termination_reason != "final":
+        return producer.termination_reason
+    return "verified"
+
+
 def _ensemble_vote(
     outcome: WorkflowResult,
     *,
     selection_key: str,
     extract: Callable[[str | None], str | None],
 ) -> dict[str, Any]:
+    """Audit the election that ``selection.select_result`` already decided.
+
+    This must group branches exactly as :func:`selection._output_key` grouped
+    them, or the reported vote describes a different election than the one that
+    chose ``outcome.output``. That is why the ``exact_text`` branch below falls
+    back to the stripped output text where :func:`_metrics` no longer does: under
+    ``exact_text`` the raw text *is* the declared selection key, not a stand-in
+    for a missing answer. Dropping the fallback here would move every branch of
+    an ``exact_text`` ensemble into ``abstained``, which claims the branches
+    declined to vote when they in fact voted and elected a winner -- a new
+    dishonesty in place of the one :func:`_metrics` removes.
+    """
+
     final_by_branch: dict[int, AgentResult | VerificationResult] = {}
     for step in outcome.steps:
         if step.step_id == outcome.selected_step_id:
@@ -372,6 +520,9 @@ def _ensemble_vote(
         text = _output_text(output)
         stripped = text.strip()
         if selection_key == "exact_text":
+            # ``group_key`` is the selection key itself (see ``_output_key``);
+            # ``answer`` is only its label in the report, so it prefers the
+            # extracted answer and names the text when there is none.
             answer = extract(text) or (stripped or None)
             group_key = stripped or None
         elif selection_key == "declared_answer":
@@ -402,6 +553,10 @@ def _ensemble_vote(
     selected = (
         extract_declared_answer(selected_text)
         if selection_key == "declared_answer"
+        # Same reason as the group label above: the winner names the group that
+        # won, and under ``exact_text`` that group is identified by its text. A
+        # ``None`` winner beside non-empty groups would read in the report's
+        # ``n_no_winner`` count as "every branch abstained", which is false.
         else extract(selected_text) or (selected_text.strip() or None)
     )
     return {

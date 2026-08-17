@@ -69,7 +69,7 @@ Round 2
 | 能力 | 当前实现 | 已验证 | 剩余边界 |
 | --- | --- | --- | --- |
 | 冻结任务 | `TaskPackage` 固定 `(pert, pheno)` index、manifest digest 和 STATE compatibility report | 缺失、多余、重复候选 fail closed | 12 个正式 G1 task units、split 与 hashes 尚未物化 |
-| External Agent | `ExternalAgentRuntime` + `ExternalAgentRankingProposer`；每个 revision 使用独立 session/workspace | external outcome projection、严格 revision schema、完整候选覆盖 | 尚未运行 live Claude Code/pi scientific session；当前 Codex MCP 模式不能关闭 built-ins，故 fail closed |
+| External Agent | `ExternalAgentRuntime` + `ExternalAgentRankingProposer`；每个 revision 使用独立 session/workspace | external outcome projection、严格 revision schema、完整候选覆盖；支持 Claude Code、pi 与 `codex_via_pi` exclusive tool mode | 尚未运行 live scientific session；原生 `codex exec` MCP 模式不能关闭 built-ins，故 fail closed |
 | Scientific tools | `state_predict`、`response_analyze`、`effect_to_hit_rank`、`artifact_get`、`benchmark_validate` | schema、grant、budget、MCP round-trip、artifact lineage、红化失败 | 真实 STATE/validator factory config、retrieval/specialist tools 尚未部署 |
 | Evolution state | immutable parent、accepted head、aggregate comparator、reject rollback、resume/replay/lock | seed、accept、reject、failure、tie、lineage 测试 | 尚无正式 initial/final strategy bundle |
 | Validation | exact-index preflight、PerturbHD tie semantics、aggregate-only result | metrics golden tests 与 synthetic Podman smoke | 尚未对 pinned upstream evaluator/data 做 differential reproduction |
@@ -129,7 +129,8 @@ flowchart LR
 
 - 使用最新 main 的 `ExternalAgentRuntime`；external session 通过 Bio MCP stdio server 调用 runtime-local tools。
 - production session 必须关闭 Agent 自带的 shell/file tools，仅保留 task-granted scientific tools。当前使用
-  Claude Code 或 pi；最新 main 的 Codex MCP 模式无法关闭 native tools，因此明确拒绝该组合。
+  Claude Code、pi 或最新 main 的 `codex_via_pi`；原生 `codex exec` MCP 模式无法关闭 native tools，
+  因此明确拒绝该组合。
 - 将 `ExternalAgentRankingProposer` 接入 `StateEvolutionRunner`；coordinator 校验 hypothesis、parent、ranking-policy
   diff、evidence refs 和完整候选覆盖，Agent 不能自行改变 lineage。
 - 增加一条与 §1.1 同构的两轮 annotated teaching trace：至少包含一次 reject/rollback 和一次 accept；其中一轮

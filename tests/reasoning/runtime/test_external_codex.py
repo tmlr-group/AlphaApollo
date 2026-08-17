@@ -260,7 +260,10 @@ class TestProcessFailures:
         assert "unauthorized" in outcome.provider_metadata["stderr"]
 
     def test_timeout_keeps_the_partial_stream(self, recorded_stream: str) -> None:
-        partial = "\n".join(recorded_stream.splitlines()[:5])
+        # A SIGKILL lands wherever the CLI's stdout buffer was, so the stream ends
+        # mid-record. The complete records must survive that fragment.
+        lines = recorded_stream.splitlines()
+        partial = "\n".join(lines[:5]) + "\n" + lines[5][:40]
 
         def timing_out(argv: list[str], **kwargs: Any) -> CliRun:
             del argv, kwargs
@@ -271,6 +274,9 @@ class TestProcessFailures:
         )
         assert outcome.termination_reason == "timeout"
         assert outcome.provider_metadata["partial_stream"] is True
+        assert outcome.provider_metadata["dropped_partial_record"] is True
+        assert outcome.provider_metadata["thread_id"] == "019fffa2-a62c-72f2-9a1a-20d51bd18ece"
+        assert outcome.provider_metadata["startup_warnings"] == 2
 
 
 def test_runtime_drives_a_recorded_session_end_to_end(recorded_stream: str, tmp_path: Path) -> None:

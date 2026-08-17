@@ -12,7 +12,7 @@ import base64
 import shlex
 from dataclasses import dataclass, field
 
-from alphaapollo.common.execution.backends.base import CancellationToken, OutputSink, SandboxBackend
+from alphaapollo.common.execution.sandbox.base import CancellationToken, OutputSink, SandboxBackend
 from alphaapollo.common.execution.tools.base import INTERNAL_PYTHON_TOOL_ID, ToolRequest
 from alphaapollo.common.execution.tools.builtins._shell.bash import BashTool
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord

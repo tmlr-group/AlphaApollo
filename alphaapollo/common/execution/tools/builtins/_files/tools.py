@@ -15,14 +15,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from alphaapollo.common.execution.backends.base import CancellationToken, OutputSink, SandboxBackend
+from alphaapollo.common.execution.sandbox.base import CancellationToken, OutputSink, SandboxBackend
 from alphaapollo.common.execution.tools.base import ToolRequest
 from alphaapollo.common.execution.tools.builtins._files.command import (
     build_workspace_command,
     non_empty_string_problem,
     optional_integer_problem,
 )
-from alphaapollo.common.execution.tools.builtins.shell import BashTool
+from alphaapollo.common.execution.tools.builtins._shell.bash import BashTool
 from alphaapollo.common.execution.tools.schemas import CostProgressRecord, ToolCallRecord
 from alphaapollo.common.execution.workspace import ArtifactStore
 

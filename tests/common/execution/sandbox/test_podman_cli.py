@@ -14,9 +14,9 @@ import time
 
 import pytest
 
-from alphaapollo.common.execution.backends._podman import runner as podman_runner
-from alphaapollo.common.execution.backends.base import CancellationToken
-from alphaapollo.common.execution.backends.podman import (
+from alphaapollo.common.execution.sandbox._podman import runner as podman_runner
+from alphaapollo.common.execution.sandbox.base import CancellationToken
+from alphaapollo.common.execution.sandbox.podman import (
     WORKSPACE,
     PodmanCliError,
     PodmanResult,
@@ -157,6 +157,95 @@ def test_streaming_runner_emits_live_chunks_and_can_be_cancelled() -> None:
     result.stderr_capture_path.unlink()
 
 
+def _spawn_background_writer_script(marker) -> str:
+    """Source for a command that leaves a writer running and then idles."""
+    writer = (
+        "import sys, time\n"
+        "for _ in range(400):\n"
+        "    with open(sys.argv[1], 'a') as fh:\n"
+        "        fh.write('x\\n')\n"
+        "    time.sleep(0.25)\n"
+    )
+    return (
+        f"import subprocess, sys, time;"
+        f"subprocess.Popen([sys.executable, '-c', {writer!r}, {str(marker)!r}]);"
+        f"time.sleep(600)"
+    )
+
+
+def _assert_writer_stopped(marker, label: str) -> None:
+    at_stop = len(marker.read_text().splitlines()) if marker.exists() else 0
+    if at_stop == 0:
+        pytest.skip("the command could not fork on this host; nothing to orphan")
+    time.sleep(1.5)
+    assert len(marker.read_text().splitlines()) == at_stop, (
+        f"background writer survived the timeout in {label}: the process group was orphaned"
+    )
+
+
+def test_default_runner_timeout_kills_the_process_group(tmp_path) -> None:
+    """A timed-out podman CLI invocation must not leave host-side helpers behind.
+
+    ``default_runner`` is the production path for every bounded podman command
+    (``cli.py`` routes the wall-clock timeout here), and ``subprocess.run(timeout=)``
+    signals only the direct child. The argv is a plain interpreter here because the
+    runner is argv-generic; the orphan it reproduces is the same one a timed-out
+    ``podman run`` would leave.
+    """
+    marker = tmp_path / "writer.log"
+    script = _spawn_background_writer_script(marker)
+
+    started = time.monotonic()
+    result = podman_runner.default_runner([sys.executable, "-c", script], timeout_seconds=2)
+    elapsed = time.monotonic() - started
+
+    assert result.timed_out is True
+    assert result.exit_code == 124
+    assert "command timed out after 2s" in result.stderr
+    assert elapsed < 20
+    _assert_writer_stopped(marker, "default_runner")
+
+
+def test_default_runner_normal_command_is_unaffected() -> None:
+    """Regression: a clean invocation keeps its streams and exit code."""
+    result = podman_runner.default_runner(
+        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],
+        timeout_seconds=30,
+    )
+    assert result.exit_code == 0
+    assert result.timed_out is False
+    assert result.stdout.strip() == "out"
+    assert result.stderr.strip() == "err"
+
+
+def test_streaming_runner_timeout_kills_the_process_group(tmp_path) -> None:
+    """A timed-out command must stop the children it spawned, not just itself.
+
+    ``streaming_runner`` is the generic (non-container) path, so nothing else
+    cleans up after it: signalling the direct child alone leaves a background
+    writer running on the host and still appending to the file being drained.
+    The command is therefore spawned with ``start_new_session=True`` and the
+    group is signalled as a unit, before the drain.
+
+    A refactor back to ``process.terminate()``/``process.kill()`` reintroduces
+    the orphan silently; this test is what catches it.
+    """
+    marker = tmp_path / "writer.log"
+    script = _spawn_background_writer_script(marker)
+
+    started = time.monotonic()
+    result = streaming_runner([sys.executable, "-c", script], timeout_seconds=2)
+    elapsed = time.monotonic() - started
+
+    assert result.timed_out is True
+    assert result.exit_code == 124
+    assert elapsed < 20, "the drain waited on a writer the timeout had not stopped"
+    _assert_writer_stopped(marker, "streaming_runner")
+    for path in (result.stdout_capture_path, result.stderr_capture_path):
+        if path is not None:
+            path.unlink(missing_ok=True)
+
+
 def test_streaming_runner_bounds_drain_on_background_writer(monkeypatch) -> None:
     """A detached background writer keeps output flowing forever — drain must be bounded.
 
@@ -209,28 +298,31 @@ def test_streaming_podman_exec_drain_is_bounded_on_background_writer(monkeypatch
     """
     monkeypatch.setattr(podman_runner, "_OUTPUT_DRAIN_TIMEOUT", 0.2)
 
-    class FakeCompleted:
-        def __init__(self, stdout: bytes) -> None:
-            self.stdout = stdout
-
     class FakeProcess:
+        """Doubles both the exec client and the bounded output readers.
+
+        Both are ``Popen`` objects now that the readers are spawned into their own
+        session rather than run through ``subprocess.run``; the reader half is the
+        context-manager plus ``communicate`` protocol. Every chunk read reports
+        progress, which is what keeps the drain loop from ever finishing on its own.
+        """
+
+        def __enter__(self) -> FakeProcess:
+            return self
+
+        def __exit__(self, *exc_info: object) -> None:
+            return None
+
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+            return b"bg-line\n", b""
+
         def poll(self) -> int:
             return 0
 
         def wait(self, timeout: float | None = None) -> int:
             return 0
 
-        def terminate(self) -> None:
-            return None
-
-        def kill(self) -> None:
-            return None
-
-    def fake_run(argv, **kwargs) -> FakeCompleted:
-        return FakeCompleted(b"bg-line\n")
-
     monkeypatch.setattr(podman_runner.subprocess, "Popen", lambda *a, **k: FakeProcess())
-    monkeypatch.setattr(podman_runner.subprocess, "run", fake_run)
     monkeypatch.setattr(podman_runner, "default_runner", lambda *a, **k: None)
 
     started = time.monotonic()

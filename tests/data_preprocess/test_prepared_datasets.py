@@ -6,11 +6,14 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.data_preprocess import (
+    MANIFEST_SCHEMA_VERSION,
+    ROW_SCHEMA_VERSION,
     ExistingPolicy,
     OutputFormat,
     canonical_json,
     default_root,
     io,
+    open_dataset,
     raw_digest,
     read_manifest,
     read_prepared,
@@ -169,6 +172,7 @@ def test_custom_data_uses_explicit_column_mapping(tmp_path: Path) -> None:
     )
     prepare_custom_data(
         data_source=str(source),
+        dataset_name="custom_test",
         question_key="question",
         answer_key="gold",
         id_key="qid",
@@ -176,7 +180,7 @@ def test_custom_data_uses_explicit_column_mapping(tmp_path: Path) -> None:
         output_root=tmp_path / "prepared",
         output_format="jsonl",
     )
-    example = read_prepared("custom_data", "v1", tmp_path / "prepared")[0]
+    example = read_prepared("custom_test", "v1", tmp_path / "prepared")[0]
     assert example.statement == "Q?"
     assert example.answer == "A"
     assert example.extra == {"difficulty": "easy"}
@@ -187,6 +191,7 @@ def test_custom_metadata_cannot_include_answer_column(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="protected columns"):
         prepare_custom_data(
             data_source=str(source),
+            dataset_name="custom_test",
             question_key="q",
             answer_key="a",
             metadata_keys=("a",),
@@ -209,6 +214,7 @@ def test_custom_answer_column_cannot_feed_a_public_column(tmp_path: Path, role: 
     with pytest.raises(ValueError, match="published in the public row"):
         prepare_custom_data(
             data_source=str(source),
+            dataset_name="custom_test",
             answer_key="answer",
             output_root=tmp_path / "prepared",
             output_format="jsonl",
@@ -231,6 +237,7 @@ def test_custom_multi_split_build_requires_an_id_key(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="id_key is required"):
         prepare_custom_data(
             data_source=str(source_dir),
+            dataset_name="custom_test",
             question_key="q",
             answer_key="a",
             splits=("train", "test"),
@@ -240,6 +247,7 @@ def test_custom_multi_split_build_requires_an_id_key(tmp_path: Path) -> None:
 
     prepared = prepare_custom_data(
         data_source=str(source_dir),
+        dataset_name="custom_test",
         question_key="q",
         answer_key="a",
         id_key="q",
@@ -363,6 +371,105 @@ def test_a_local_source_needs_no_revision(tmp_path: Path) -> None:
     assert read_manifest(prepared.manifest_path).source_revision is None
 
 
+@pytest.mark.parametrize("preparer", ["aime", "custom"])
+def test_a_local_source_refuses_a_revision(tmp_path: Path, preparer: str) -> None:
+    """A revision on a local build names a commit the build never read.
+
+    It is not ignored: it reaches `manifest.source_revision`, every private row's
+    `source_revision`, and `build_id`. Accepting it would let a build claim
+    provenance for a commit whose bytes it may not contain.
+    """
+
+    source = _write_jsonl(tmp_path / "aime.jsonl", _aime_rows())
+    kwargs: dict[str, object] = {
+        "data_source": str(source),
+        "output_root": tmp_path / "prepared",
+        "revision": "0" * 40,
+        "splits": ("test",),
+        "output_format": OutputFormat.JSONL,
+    }
+    with pytest.raises(ValueError, match="a local file has no Hub commit"):
+        if preparer == "aime":
+            prepare_aime(dataset_name="aime_test", **kwargs)  # type: ignore[arg-type]
+        else:
+            prepare_custom_data(  # type: ignore[arg-type]
+                dataset_name="custom_test",
+                question_key="problem",
+                answer_key="answer",
+                **kwargs,
+            )
+
+    assert not (tmp_path / "prepared").exists()
+
+
+def test_an_existing_build_is_refused_before_the_source_is_read(tmp_path: Path) -> None:
+    """`if_exists='error'` is answerable from the destination alone.
+
+    Fingerprinting first would hash every split file for a build that was never
+    allowed to be published.
+    """
+
+    _prepare_aime_jsonl(tmp_path)
+    calls: list[str] = []
+    original = io.source_fingerprint
+
+    def _counting(*args: object, **kwargs: object) -> str:
+        calls.append("fingerprint")
+        return original(*args, **kwargs)  # type: ignore[arg-type]
+
+    io.source_fingerprint = _counting  # type: ignore[assignment]
+    try:
+        with pytest.raises(FileExistsError):
+            _prepare_aime_jsonl(tmp_path, policy=ExistingPolicy.ERROR)
+    finally:
+        io.source_fingerprint = original  # type: ignore[assignment]
+
+    assert calls == []
+
+
+def test_a_malformed_prepared_row_names_the_record_it_came_from(tmp_path: Path) -> None:
+    """A schema mismatch must be traceable to one row, not just to a field name."""
+
+    prepared = _prepare_aime_jsonl(tmp_path)
+    private_path = prepared.private_splits["test"]
+    rows = read_records(private_path)
+    rows[1]["answer_space"] = "integer"
+    _write_jsonl(private_path, rows)
+    manifest = read_manifest(prepared.manifest_path)
+    split = manifest.splits["test"]
+    io.write_manifest(
+        manifest.model_copy(
+            update={
+                "splits": {
+                    "test": split.model_copy(
+                        update={"private_sha256": io.file_sha256(private_path)}
+                    )
+                }
+            }
+        ),
+        prepared.manifest_path,
+    )
+
+    with pytest.raises(ValueError) as failure:
+        read_prepared("aime_test", "v1", tmp_path / "prepared")
+
+    message = str(failure.value)
+    assert "row 1" in message
+    assert "'test'" in message
+    assert rows[1]["task_uid"] in message
+    assert "answer_space" in message
+
+
+def test_a_malformed_manifest_names_the_file(tmp_path: Path) -> None:
+    prepared = _prepare_aime_jsonl(tmp_path)
+    prepared.manifest_path.write_text('{"dataset_name": ', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="malformed prepared dataset manifest") as failure:
+        read_prepared("aime_test", "v1", tmp_path / "prepared")
+
+    assert str(prepared.manifest_path) in str(failure.value)
+
+
 def test_the_dataset_identity_must_be_stated(tmp_path: Path) -> None:
     """`prepare_aime` knows how to normalize an AIME row, not which year to build.
 
@@ -386,6 +493,136 @@ def test_the_cli_refuses_to_guess_the_dataset() -> None:
         main([])
 
     assert exit_info.value.code == 2
+
+
+def test_custom_data_also_requires_the_dataset_identity(tmp_path: Path) -> None:
+    """`prepare_custom_data` must not default the name its sibling demands.
+
+    The name is the output directory and the `source_id` hashed into every
+    `task_uid`, so a default let two unrelated builds land on one prepared path
+    and claim each other's identity.
+    """
+
+    source = _write_jsonl(tmp_path / "custom.jsonl", [{"q": "Q", "a": "A"}])
+
+    with pytest.raises(TypeError, match="dataset_name"):
+        prepare_custom_data(  # type: ignore[call-arg]
+            data_source=str(source),
+            question_key="q",
+            answer_key="a",
+            output_root=tmp_path / "prepared",
+        )
+
+
+def test_the_custom_data_cli_refuses_to_guess_the_dataset(tmp_path: Path) -> None:
+    """The refusal lands in argument parsing, before any source is read."""
+
+    from alphaapollo.data_preprocess.prepare_custom_data import main
+
+    source = _write_jsonl(tmp_path / "custom.jsonl", [{"q": "Q", "a": "A"}])
+    argv = [
+        "--data-source",
+        str(source),
+        "--question-key",
+        "q",
+        "--answer-key",
+        "a",
+        "--output-root",
+        str(tmp_path / "prepared"),
+    ]
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+
+    assert exit_info.value.code == 2
+    assert not (tmp_path / "prepared").exists()
+
+    assert main([*argv, "--dataset-name", "custom_test", "--format", "jsonl"]) == 0
+    assert read_prepared("custom_test", "v1", tmp_path / "prepared")[0].answer == "A"
+
+
+@pytest.mark.parametrize("output_format", ["parquet", "jsonl"])
+def test_a_build_round_trips_through_open_dataset(tmp_path: Path, output_format: str) -> None:
+    """prepare -> open_dataset -> read rows, in the shipped default and in JSONL."""
+
+    if output_format == "parquet":
+        pytest.importorskip("pyarrow")
+    source = _write_jsonl(tmp_path / "aime.jsonl", _aime_rows())
+
+    prepared = prepare_aime(
+        data_source=str(source),
+        output_root=tmp_path / "prepared",
+        dataset_name="aime_round_trip",
+        revision=None,
+        splits=("test",),
+        output_format=output_format,
+    )
+
+    reopened = open_dataset(prepared.root)
+    assert reopened.build_id == prepared.build_id
+    manifest = read_manifest(reopened.manifest_path)
+    assert manifest.schema_version == MANIFEST_SCHEMA_VERSION
+    assert manifest.row_schema_version == ROW_SCHEMA_VERSION
+    assert len(read_records(reopened.public_splits["test"])) == 2
+
+    examples = read_prepared("aime_round_trip", "v1", tmp_path / "prepared", split="test")
+    assert [example.answer for example in examples] == ["42", "042"]
+
+
+def test_a_stale_row_schema_version_is_refused(tmp_path: Path) -> None:
+    """A build's rows must match the code about to read them, or it is refused.
+
+    `build_id` folds `ROW_SCHEMA_VERSION` in, but a reader holding a prepared
+    directory cannot recompute the fingerprint without the source it no longer
+    has. The recorded version is what makes the check answerable at open time,
+    in the same place the file digests are verified.
+    """
+
+    prepared = _prepare_aime_jsonl(tmp_path)
+    manifest = read_manifest(prepared.manifest_path)
+    stale = ROW_SCHEMA_VERSION - 1
+    io.write_manifest(
+        manifest.model_copy(update={"row_schema_version": stale}),
+        prepared.manifest_path,
+    )
+
+    with pytest.raises(ValueError) as failure:
+        read_prepared("aime_test", "v1", tmp_path / "prepared")
+
+    message = str(failure.value)
+    assert f"row schema version {stale}" in message
+    assert f"row schema version {ROW_SCHEMA_VERSION}" in message
+    assert "rebuild" in message
+
+    # The refusal never blocks the rebuild it asks for: `refresh` replaces the
+    # stale directory without opening it first.
+    refreshed = _prepare_aime_jsonl(tmp_path, policy=ExistingPolicy.REFRESH)
+    assert read_manifest(refreshed.manifest_path).row_schema_version == ROW_SCHEMA_VERSION
+
+
+def test_a_manifest_predating_the_row_schema_version_is_refused(tmp_path: Path) -> None:
+    """Every build prepared before the field existed must be rebuilt, deliberately.
+
+    Such a manifest cannot state which row shape its files hold, so nothing can
+    establish that they match the current code. Prepared builds are rebuilt from
+    a recorded source in seconds and nothing outside this repository consumes
+    one, so refusing by `schema_version` is preferred to guessing -- and it is a
+    stated refusal, not a missing-key crash from the model.
+    """
+
+    prepared = _prepare_aime_jsonl(tmp_path)
+    legacy = json.loads(prepared.manifest_path.read_text(encoding="utf-8"))
+    legacy.pop("row_schema_version")
+    legacy["schema_version"] = 1
+    prepared.manifest_path.write_text(json.dumps(legacy), encoding="utf-8")
+
+    with pytest.raises(ValueError) as failure:
+        read_prepared("aime_test", "v1", tmp_path / "prepared")
+
+    message = str(failure.value)
+    assert "schema_version 1" in message
+    assert f"schema_version {MANIFEST_SCHEMA_VERSION}" in message
+    assert str(prepared.manifest_path) in message
 
 
 def test_reader_api_accepts_plain_string_paths(tmp_path: Path) -> None:
