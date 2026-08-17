@@ -180,18 +180,20 @@ def _invoke(
 
 
 def test_specs_are_semantic_provider_neutral_and_catalog_compatible() -> None:
-    assert [spec.tool_id for spec in ROBOTICS_TOOL_SPECS] == [
+    expected = [
         "finish",
         "vla_act",
         "segment",
         "detect_objects",
+        "view_env_state",
+        "view_camera_meta",
+        "set_gripper",
+        "retreat",
+        "move_to",
+        "rotate_wrist",
     ]
-    assert [spec.tool_id for spec in ToolCatalog(ROBOTICS_TOOL_SPECS).list_specs()] == [
-        "finish",
-        "vla_act",
-        "segment",
-        "detect_objects",
-    ]
+    assert [spec.tool_id for spec in ROBOTICS_TOOL_SPECS] == expected
+    assert [spec.tool_id for spec in ToolCatalog(ROBOTICS_TOOL_SPECS).list_specs()] == expected
     assert "advisory" in FINISH_SPEC.description
     assert all("pi0" not in spec.tool_id.lower() for spec in ROBOTICS_TOOL_SPECS)
 
@@ -561,6 +563,12 @@ def test_executable_specs_exclude_environment_owned_finish() -> None:
         "vla_act",
         "segment",
         "detect_objects",
+        "view_env_state",
+        "view_camera_meta",
+        "set_gripper",
+        "retreat",
+        "move_to",
+        "rotate_wrist",
     ]
 
 
@@ -618,3 +626,217 @@ def test_perception_converts_provider_failure_into_recoverable_response() -> Non
     assert response.exit_code == 1
     assert "segmentation service timed out" in response.stderr
     assert backend.calls == []
+
+
+@dataclass
+class _ServoBackend:
+    """Pure-python 7-dim OSC fake: positions/yaw integrate normalized commands."""
+
+    pos: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.8])
+    yaw: float = 0.0
+    gripper_closed: bool = False
+    calls: list[list[float]] = field(default_factory=list)
+
+    terminated = False
+    truncated = False
+    success = None
+    termination_reason = None
+
+    @property
+    def steps_used(self) -> int:
+        return len(self.calls)
+
+    def reset(self, task: RobotTask) -> RobotResetResult:
+        return RobotResetResult(observation=self.observe())
+
+    def observe(self) -> RobotObservation:
+        import math as _math
+
+        half = self.yaw / 2.0
+        return RobotObservation(
+            state={
+                "proprio": {
+                    "robot0_eef_pos": list(self.pos),
+                    "robot0_eef_quat": [0.0, 0.0, _math.sin(half), _math.cos(half)],
+                    "robot0_gripper_qpos": [0.0, 0.0] if self.gripper_closed else [0.04, -0.04],
+                }
+            },
+            backend_metadata={
+                "environment": {
+                    "cameras": {
+                        "fixed_camera": {
+                            "name": "agentview",
+                            "height": 4,
+                            "width": 4,
+                            "intrinsics": [[1, 0, 2], [0, 1, 2], [0, 0, 1]],
+                            "extrinsics": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+                        }
+                    }
+                }
+            },
+        )
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        values = [float(v) for v in action.arguments["values"]]
+        assert len(values) == 7
+        self.calls.append(values)
+        for axis in range(3):
+            self.pos[axis] += 0.05 * values[axis]
+        self.yaw += 0.5 * values[5]
+        self.gripper_closed = values[6] > 0
+        return RobotTransition(
+            observation=self.observe(),
+            steps_used=1,
+            terminated=False,
+            truncated=False,
+            success=None,
+        )
+
+    def close(self) -> None:
+        return None
+
+
+def _servo_handlers() -> tuple[Mapping[str, ToolExecutor], _ServoBackend]:
+    backend = _ServoBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        backend=backend,
+    )
+    return handlers, backend
+
+
+def test_view_env_state_reports_proprio_and_episode_accounting() -> None:
+    handlers, backend = _servo_handlers()
+    response = _invoke(
+        handlers,
+        ToolRequest(call_id="state-1", tool_id="view_env_state", arguments={}),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    payload = json.loads(response.stdout)
+
+    assert response.exit_code == 0
+    assert payload["proprio"]["robot0_eef_pos"] == [0.0, 0.0, 0.8]
+    assert payload["steps_used"] == 0
+    assert payload["terminated"] is False
+
+
+def test_view_camera_meta_selects_and_rejects_cameras() -> None:
+    handlers, _ = _servo_handlers()
+    ok = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="cam-1", tool_id="view_camera_meta", arguments={"camera": "fixed_camera"}
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    payload = json.loads(ok.stdout)
+    assert payload["cameras"]["fixed_camera"]["name"] == "agentview"
+
+    unknown = _invoke(
+        handlers,
+        ToolRequest(call_id="cam-2", tool_id="view_camera_meta", arguments={"camera": "nope"}),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    assert unknown.exit_code == 1
+    assert "available" in unknown.stderr
+
+    no_meta_handlers, _, _, _ = _handlers()
+    missing = _invoke(
+        no_meta_handlers,
+        ToolRequest(call_id="cam-3", tool_id="view_camera_meta", arguments={}),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    assert missing.exit_code == 1
+    assert "camera metadata" in missing.stderr
+
+
+def test_set_gripper_holds_the_command_and_reports_state() -> None:
+    handlers, backend = _servo_handlers()
+    response = _invoke(
+        handlers,
+        ToolRequest(call_id="grip-1", tool_id="set_gripper", arguments={"open": False}),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    payload = json.loads(response.stdout)
+
+    assert payload["gripper"] == "closed"
+    assert payload["steps_used"] == 8
+    assert backend.gripper_closed is True
+    assert all(values[6] == 1.0 for values in backend.calls)
+
+
+def test_move_to_servos_to_the_target_within_tolerance() -> None:
+    handlers, backend = _servo_handlers()
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="move-1",
+            tool_id="move_to",
+            arguments={"x": 0.12, "y": -0.08, "z": 0.9},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    payload = json.loads(response.stdout)
+
+    assert payload["reached"] is True
+    assert payload["error"] <= 0.01
+    assert abs(backend.pos[0] - 0.12) < 0.01
+    assert abs(backend.pos[2] - 0.9) < 0.01
+    assert payload["steps_used"] == len(backend.calls)
+
+
+def test_move_to_respects_the_step_budget() -> None:
+    handlers, _ = _servo_handlers()
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="move-2",
+            tool_id="move_to",
+            arguments={"x": 2.0, "y": 0.0, "z": 0.8, "max_steps": 3},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    payload = json.loads(response.stdout)
+
+    assert payload["reached"] is False
+    assert payload["steps_used"] == 3
+
+
+def test_retreat_lifts_straight_up() -> None:
+    handlers, backend = _servo_handlers()
+    response = _invoke(
+        handlers,
+        ToolRequest(call_id="ret-1", tool_id="retreat", arguments={"distance_m": 0.15}),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    payload = json.loads(response.stdout)
+
+    assert payload["reached"] is True
+    assert abs(backend.pos[2] - 0.95) < 0.011
+    assert abs(backend.pos[0]) < 1e-9 and abs(backend.pos[1]) < 1e-9
+
+
+def test_rotate_wrist_converges_on_relative_yaw() -> None:
+    handlers, backend = _servo_handlers()
+    response = _invoke(
+        handlers,
+        ToolRequest(call_id="rot-1", tool_id="rotate_wrist", arguments={"delta_yaw_rad": 0.6}),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    payload = json.loads(response.stdout)
+
+    assert payload["reached"] is True
+    assert abs(backend.yaw - 0.6) <= 0.02
+
+
+def test_primitives_fail_recoverably_without_proprioception() -> None:
+    handlers, _, _, _ = _handlers()
+    response = _invoke(
+        handlers,
+        ToolRequest(call_id="move-3", tool_id="move_to", arguments={"x": 0.1, "y": 0.0, "z": 0.8}),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+
+    assert response.exit_code == 1
+    assert "robot0_eef_pos" in response.stderr

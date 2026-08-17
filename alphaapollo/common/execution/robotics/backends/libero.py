@@ -134,6 +134,46 @@ def _default_env_factory(
     )
 
 
+def _camera_metadata(
+    env: Any,
+    *,
+    names: Sequence[tuple[str, str]],
+    height: int,
+    width: int,
+) -> dict[str, Any]:
+    """Best-effort intrinsics/extrinsics per camera role for geometric tools.
+
+    Absent metadata is not an error: simulators without a reachable ``sim``
+    handle (or older robosuite APIs) simply omit it, and inspection tools
+    report it as unavailable.
+    """
+
+    try:
+        from robosuite.utils import camera_utils
+    except ImportError:
+        return {}
+    sim = getattr(env, "sim", None)
+    if sim is None:
+        sim = getattr(getattr(env, "env", None), "sim", None)
+    if sim is None:
+        return {}
+    cameras: dict[str, Any] = {}
+    for camera_name, role in names:
+        try:
+            intrinsics = camera_utils.get_camera_intrinsic_matrix(sim, camera_name, height, width)
+            extrinsics = camera_utils.get_camera_extrinsic_matrix(sim, camera_name)
+        except Exception:  # noqa: BLE001 - a missing camera only skips its metadata
+            continue
+        cameras[role] = {
+            "name": camera_name,
+            "height": height,
+            "width": width,
+            "intrinsics": [[float(v) for v in row] for row in intrinsics],
+            "extrinsics": [[float(v) for v in row] for row in extrinsics],
+        }
+    return cameras
+
+
 def _to_json(value: Any, *, path: str) -> Any:
     if hasattr(value, "tolist") and callable(value.tolist):
         value = value.tolist()
@@ -325,6 +365,12 @@ class LiberoBackend:
             self._safe_close(env)
             raise
 
+        cameras = _camera_metadata(
+            env,
+            names=(("agentview", "fixed_camera"), ("robot0_eye_in_hand", "wrist_camera")),
+            height=self._camera_height,
+            width=self._camera_width,
+        )
         environment_metadata = {
             "backend": "libero",
             "suite": spec["suite"],
@@ -337,6 +383,8 @@ class LiberoBackend:
             "environment_version": task.environment_version,
             "camera": {"height": self._camera_height, "width": self._camera_width},
         }
+        if cameras:
+            environment_metadata["cameras"] = cameras
         self._env = env
         self._task = task
         self._environment_metadata = environment_metadata
