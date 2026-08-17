@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import Any
 
 from alphaapollo.common.environment.base import (
@@ -32,12 +33,6 @@ from alphaapollo.common.environment.base import (
 )
 from alphaapollo.common.environment.default.bridge import ToolBridge, ToolBridgeResult
 from alphaapollo.common.environment.default.projection import FEEDBACK_MODES, FeedbackMode
-from alphaapollo.common.environment.robotics._contracts import (
-    RobotBackend,
-    RobotObservation,
-    RobotResetResult,
-    RobotTask,
-)
 from alphaapollo.common.environment.robotics.projection import (
     format_observation,
     observation_payload,
@@ -46,6 +41,17 @@ from alphaapollo.common.environment.robotics.projection import (
     tool_call_payload,
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
+from alphaapollo.common.execution.robotics import (
+    RobotBackend,
+    RobotObservation,
+    RobotResetResult,
+    RobotTask,
+)
+from alphaapollo.common.execution.tools import ToolCatalog
+from alphaapollo.common.execution.tools.robotics import (
+    FINISH_SPEC,
+    ROBOTICS_EXECUTABLE_SPECS,
+)
 from alphaapollo.common.trajectory.recorder import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
@@ -72,6 +78,15 @@ def _positive_int_or_none(value: object, *, name: str) -> int | None:
     return value
 
 
+def _default_robotics_catalog(finish_tool_id: str) -> ToolCatalog:
+    finish_spec = (
+        FINISH_SPEC
+        if finish_tool_id == FINISH_SPEC.tool_id
+        else replace(FINISH_SPEC, tool_id=finish_tool_id)
+    )
+    return ToolCatalog((finish_spec, *ROBOTICS_EXECUTABLE_SPECS))
+
+
 class RobotEnvironment(BaseEnvironment[str, Any]):
     """One backend-owned episode between an agent runtime and robotics tools.
 
@@ -92,6 +107,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         feedback_mode: FeedbackMode = "differentiated",
         finish_tool_id: str = "finish",
         load_artifact: ArtifactLoader | None = None,
+        catalog: ToolCatalog | None = None,
         on_close: Callable[[], None] | None = None,
     ) -> None:
         if not isinstance(backend, RobotBackend):
@@ -115,8 +131,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             raise TypeError("load_artifact must be callable when provided")
         if on_close is not None and not callable(on_close):
             raise TypeError("on_close must be callable when provided")
+        if catalog is not None and not isinstance(catalog, ToolCatalog):
+            raise TypeError("catalog must be a ToolCatalog when provided")
         self._backend = backend
         self._tool_bridge = tool_bridge
+        self._catalog = catalog or _default_robotics_catalog(finish_tool_id)
         self._events = event_sink or NullEnvironmentEventSink()
         self._max_turns = _positive_int_or_none(max_turns, name="max_turns")
         self._max_episode_steps = _positive_int_or_none(
@@ -223,32 +242,20 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             return self._terminal(
                 budget_stop,
                 success=False,
-                payload=_base_payload(self._turns, self._steps),
+                payload=_terminal_payload(self._turns, self._steps),
             )
         self._turns += 1
 
         if isinstance(projected, ToolError):
-            self._last_result = projected
-            self._last_call_id = projected.call_id
-            self._emit(
-                EnvironmentEventKind.PREFLIGHT_FAILED,
-                {
-                    "call_id": projected.call_id,
-                    "tool_id": projected.tool_id,
-                    "stage": projected.stage,
-                    "code": projected.code,
-                    "attempted": False,
-                },
-                capture=EnvironmentCapture(
-                    kind=EnvironmentCaptureKind.TOOL_ERROR,
-                    content=_tool_error_capture(projected),
-                ),
-            )
-            return self._after_action(projected, request=None)
+            return self._preflight_failure(projected, request=None)
 
         request = projected
         self._last_request = request
         self._last_call_id = request.call_id
+
+        resolved = self._catalog.resolve(request)
+        if isinstance(resolved, ToolError):
+            return self._preflight_failure(resolved, request=request)
 
         if request.tool_id == self._finish_tool_id:
             # Advisory only: record the claim and defer to the backend oracle.
@@ -337,15 +344,18 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             "role": "assistant",
             "content": getattr(response, "content", "") or "",
         }
-        tool_calls = getattr(response, "tool_calls", ())
-        if tool_calls:
-            assistant["tool_calls"] = [tool_call_payload(call) for call in tool_calls]
+        raw_calls = getattr(response, "tool_calls", ())
+        tool_calls = [tool_call_payload(call) for call in raw_calls] if raw_calls else []
+        matching_calls = [call for call in tool_calls if call.get("id") == self._last_call_id]
+        call_id = self._last_call_id if len(matching_calls) == 1 else None
+        if call_id is not None:
+            assistant["tool_calls"] = matching_calls
         return robot_continuation_messages(
             assistant_message=assistant,
             observation_text=self._last_observation_str,
             observation=self._last_observation,
             load_artifact=self._load_artifact,
-            call_id=self._last_call_id,
+            call_id=call_id,
         )
 
     # ------------------------------------------------------------------
@@ -367,8 +377,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if not isinstance(backend_metadata, Mapping):
             backend_metadata = {"value": backend_metadata}
         instruction = str(task_payload.get("instruction") or context.user_prompt or "")
-        benchmark = str(task_payload.get("benchmark") or "unknown")
-        environment_version = str(task_payload.get("environment_version") or "")
+        benchmark = str(task_payload.get("benchmark") or "").strip()
+        if not benchmark:
+            raise ValueError("robotics task payload requires a non-empty benchmark")
+        environment_version = str(task_payload.get("environment_version") or "").strip()
+        if not environment_version:
+            raise ValueError("robotics task payload requires a non-empty environment_version")
         return RobotTask(
             task_id=str(context.task_id or context.session_id),
             benchmark=benchmark,
@@ -386,14 +400,17 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         return observation
 
     def _planner_text(self, action: Any) -> EnvironmentTransition:
-        observation = self._refresh_oracle()
+        try:
+            observation = self._refresh_oracle()
+        except Exception as exc:  # noqa: BLE001 - observation faults end only this episode
+            return self._internal_failure(exc)
         done = bool(self._backend.terminated) or bool(self._backend.truncated)
         payload = observation_payload(
             None,
             request=None,
             observation=observation,
-            environment_terminated=bool(self._backend.terminated),
-            environment_success=bool(self._backend.success),
+            environment_terminated=done,
+            environment_success=self._backend.success,
             next_action_required=not done,
             feedback_mode=self._feedback_mode,
         )
@@ -409,7 +426,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         *,
         request: ToolRequest | None,
     ) -> EnvironmentTransition:
-        observation = self._refresh_oracle()
+        try:
+            observation = self._refresh_oracle()
+        except Exception as exc:  # noqa: BLE001 - observation faults end only this episode
+            return self._internal_failure(exc)
         terminated = bool(self._backend.terminated)
         truncated = bool(self._backend.truncated)
         success = self._backend.success
@@ -418,8 +438,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             outcome,
             request=request,
             observation=observation,
-            environment_terminated=terminated,
-            environment_success=bool(success),
+            environment_terminated=done,
+            environment_success=success,
             next_action_required=not done,
             feedback_mode=self._feedback_mode,
         )
@@ -458,10 +478,19 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         success: bool,
         payload: dict[str, Any],
     ) -> EnvironmentTransition:
+        payload = dict(payload)
+        payload.update(
+            {
+                "environment_terminated": True,
+                "environment_success": bool(success),
+                "next_action_required": False,
+            }
+        )
         session = self._session
         if session is not None and session.state is EnvironmentState.ACTIVE:
             session.terminate(reason)
         observation = format_observation(payload)
+        self._last_observation_str = observation
         self._emit(
             EnvironmentEventKind.TERMINATED,
             {"reason": reason, "success": success},
@@ -484,7 +513,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     def _internal_failure(self, exc: Exception) -> EnvironmentTransition:
         session = self._require_session()
         session.fail(_TERMINATION_INTERNAL)
-        payload = _base_payload(self._turns, self._steps)
+        payload = _terminal_payload(self._turns, self._steps)
         payload["error"] = {
             "stage": "internal",
             "code": "environment_internal_error",
@@ -505,6 +534,30 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             termination_reason=_TERMINATION_INTERNAL,
             metadata=metadata,
         )
+
+    def _preflight_failure(
+        self,
+        error: ToolError,
+        *,
+        request: ToolRequest | None,
+    ) -> EnvironmentTransition:
+        self._last_result = error
+        self._last_call_id = error.call_id
+        self._emit(
+            EnvironmentEventKind.PREFLIGHT_FAILED,
+            {
+                "call_id": error.call_id,
+                "tool_id": error.tool_id,
+                "stage": error.stage,
+                "code": error.code,
+                "attempted": False,
+            },
+            capture=EnvironmentCapture(
+                kind=EnvironmentCaptureKind.TOOL_ERROR,
+                content=_tool_error_capture(error),
+            ),
+        )
+        return self._after_action(error, request=request)
 
     def _budget_termination(self) -> str | None:
         # Pre-dispatch check: refuse to consume another primitive call.
@@ -629,9 +682,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             pass
 
 
-def _base_payload(turns_used: int, steps_used: int) -> dict[str, Any]:
+def _terminal_payload(turns_used: int, steps_used: int) -> dict[str, Any]:
     return {
-        "environment_terminated": False,
+        "environment_terminated": True,
         "environment_success": False,
         "next_action_required": False,
         "turns_used": turns_used,

@@ -25,8 +25,8 @@ from alphaapollo.common.environment.default.projection import (
     normalize,
     tool_response_payload,
 )
-from alphaapollo.common.environment.robotics._contracts import RobotObservation
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
+from alphaapollo.common.execution.robotics import RobotObservation
 
 __all__ = [
     "format_observation",
@@ -46,12 +46,7 @@ def project_model_action(action: Any) -> ToolRequest | ToolError | None:
 def observation_to_payload(observation: RobotObservation) -> dict[str, Any]:
     """Serialize one observation to a JSON-safe, transport-independent record."""
 
-    return {
-        "state": _json_value(observation.state),
-        "artifact_refs": [ref.model_dump(mode="json") for ref in observation.artifact_refs],
-        "timestamp": observation.timestamp,
-        "backend_metadata": _json_value(observation.backend_metadata),
-    }
+    return observation.to_dict()
 
 
 def observation_payload(
@@ -60,7 +55,7 @@ def observation_payload(
     request: ToolRequest | None = None,
     observation: RobotObservation | None = None,
     environment_terminated: bool,
-    environment_success: bool,
+    environment_success: bool | None,
     next_action_required: bool,
     feedback_mode: FeedbackMode = "differentiated",
 ) -> dict[str, Any]:
@@ -73,7 +68,7 @@ def observation_payload(
 
     payload: dict[str, Any] = {
         "environment_terminated": bool(environment_terminated),
-        "environment_success": bool(environment_success),
+        "environment_success": (None if environment_success is None else bool(environment_success)),
         "next_action_required": bool(next_action_required),
     }
     if result is not None:
@@ -153,21 +148,6 @@ def _image_blocks(
             }
         )
     return blocks
-
-
-def _json_value(value: Any) -> Any:
-    """Convert one observation value to a JSON-safe representation."""
-
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, Mapping):
-        return {str(key): _json_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_value(item) for item in value]
-    tolist = getattr(value, "tolist", None)
-    if callable(tolist):
-        return _json_value(tolist())
-    raise TypeError(f"observation value is not JSON-safe: {type(value).__name__}")
 
 
 def tool_call_payload(call: object) -> dict[str, Any]:

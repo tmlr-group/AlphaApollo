@@ -5,14 +5,6 @@
 
 """Robot environment: the agent-facing boundary for one manipulation episode."""
 
-from alphaapollo.common.environment.robotics._contracts import (
-    RobotAction,
-    RobotBackend,
-    RobotObservation,
-    RobotResetResult,
-    RobotTask,
-    RobotTransition,
-)
 from alphaapollo.common.environment.robotics.environment import RobotEnvironment
 from alphaapollo.common.environment.robotics.projection import (
     format_observation,
@@ -21,6 +13,14 @@ from alphaapollo.common.environment.robotics.projection import (
     project_model_action,
     robot_continuation_messages,
     tool_call_payload,
+)
+from alphaapollo.common.execution.robotics import (
+    RobotAction,
+    RobotBackend,
+    RobotObservation,
+    RobotResetResult,
+    RobotTask,
+    RobotTransition,
 )
 
 __all__ = [
