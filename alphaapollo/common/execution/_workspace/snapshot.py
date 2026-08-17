@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import logging
+import os
 import pathlib
 import subprocess
 import tarfile
@@ -81,9 +83,7 @@ class WorkspaceSnapshotter:
                 child.unlink()
 
         with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tar:
-            # filter="data" (PEP 706) rejects path-escaping members on 3.12+; our
-            # tar is self-produced and canonical, so this is purely defensive.
-            tar.extractall(root, filter="data")  # noqa: S202
+            self._extract_data_tar(tar, root)
         logger.debug("Restored %s from %s", root, ref)
 
     # ------------------------------------------------------------------
@@ -133,6 +133,60 @@ class WorkspaceSnapshotter:
     # ------------------------------------------------------------------
     # internal helpers
     # ------------------------------------------------------------------
+    @staticmethod
+    def _extract_data_tar(tar: tarfile.TarFile, root: pathlib.Path) -> None:
+        """Apply PEP 706 data-filter semantics, including on Python 3.10."""
+
+        try:
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(root, filter="data")  # noqa: S202
+                return
+
+            destination = os.path.realpath(root)
+            for original in tar:
+                member = copy.copy(original)
+                WorkspaceSnapshotter._validate_legacy_tar_member(member, destination)
+                # Python 3.10 has no extraction filter argument. Every member and
+                # link target has been checked against the real destination above.
+                tar.extract(member, root, set_attrs=True, numeric_owner=False)  # noqa: S202
+        except SnapshotError:
+            raise
+        except (OSError, tarfile.TarError, ValueError) as exc:
+            raise SnapshotError(f"unsafe or invalid workspace snapshot: {exc}") from exc
+
+    @staticmethod
+    def _validate_legacy_tar_member(member: tarfile.TarInfo, destination: str) -> None:
+        """Validate and restrict one member before Python 3.10 extracts it."""
+
+        if not member.name or os.path.isabs(member.name):
+            raise SnapshotError(f"unsafe absolute snapshot member {member.name!r}")
+        target = os.path.realpath(os.path.join(destination, member.name))
+        if os.path.commonpath((target, destination)) != destination:
+            raise SnapshotError(f"snapshot member {member.name!r} escapes the workspace")
+
+        if not (member.isreg() or member.isdir() or member.issym() or member.islnk()):
+            raise SnapshotError(f"snapshot member {member.name!r} is a special file")
+
+        member.mode &= 0o755
+        if member.isreg() or member.islnk():
+            if not member.mode & 0o100:
+                member.mode &= ~0o111
+            member.mode |= 0o600
+        member.uid = 0
+        member.gid = 0
+        member.uname = ""
+        member.gname = ""
+
+        if not (member.issym() or member.islnk()):
+            return
+        if os.path.isabs(member.linkname):
+            raise SnapshotError(f"snapshot link {member.name!r} has an absolute target")
+        member.linkname = os.path.normpath(member.linkname)
+        link_base = os.path.dirname(target) if member.issym() else destination
+        link_target = os.path.realpath(os.path.join(link_base, member.linkname))
+        if os.path.commonpath((link_target, destination)) != destination:
+            raise SnapshotError(f"snapshot link {member.name!r} escapes the workspace")
+
     @staticmethod
     def _make_canonical_tar(root: pathlib.Path) -> bytes:
         """Build a deterministic, timestamp-free tar of ``root``'s contents.

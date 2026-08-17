@@ -116,11 +116,23 @@ def test_catalog_rejects_duplicate_ids_and_unknown_lookup() -> None:
     [
         {"type": "object", "properties": []},
         {"type": "object", "properties": {}, "required": "path"},
-        {"type": "object", "properties": {}, "required": [1]},
     ],
 )
-def test_malformed_custom_object_schemas_fail_closed(parameters: Mapping[str, object]) -> None:
+def test_malformed_custom_object_schemas_are_rejected_at_registration(
+    parameters: Mapping[str, object],
+) -> None:
     spec = ToolSpec(tool_id="custom", description="custom", parameters=parameters)
+
+    with pytest.raises(ValueError, match="must be a"):
+        ToolCatalog((spec,))
+
+
+def test_malformed_required_field_name_fails_closed_at_resolve() -> None:
+    spec = ToolSpec(
+        tool_id="custom",
+        description="custom",
+        parameters={"type": "object", "properties": {}, "required": [1]},
+    )
 
     error = _assert_catalog_error(
         ToolCatalog((spec,)).resolve(_request("custom", {})),

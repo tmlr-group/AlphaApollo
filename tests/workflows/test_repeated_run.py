@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -194,8 +195,13 @@ def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
     canonical = (result_path.parent / "canonical/workflow_results.jsonl").read_text(
         encoding="utf-8"
     )
-    assert "917" not in trajectory
-    assert "917" not in canonical
+    # The gold answer must not leak into recorded text — but only as a value
+    # standing on its own: timestamps, durations, token counts, and hex
+    # digests routinely contain the digits as a substring, which made a plain
+    # substring check flaky across runs.
+    gold_leak = re.compile(r"(?<![0-9a-fA-F.])917(?![0-9a-fA-F])")
+    assert not gold_leak.search(trajectory)
+    assert not gold_leak.search(canonical)
     assert result["gold_answer"] == "917"
 
     resumed = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])

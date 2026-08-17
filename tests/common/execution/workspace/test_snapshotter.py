@@ -11,9 +11,11 @@ No Docker/Ray imports at module top level (acceptance criterion).
 
 from __future__ import annotations
 
+import io
 import os
 import pathlib
 import subprocess
+import tarfile
 
 import pytest
 
@@ -126,6 +128,109 @@ def test_persisted_store_round_trip(tmp_path: pathlib.Path) -> None:
     # A brand-new snapshotter (empty memory) must restore from the on-disk store.
     WorkspaceSnapshotter(store_root=store).restore(ws, ref)
     assert _read_tree(ws) == before
+
+
+def test_python310_fallback_restores_snapshot(monkeypatch, tmp_path: pathlib.Path) -> None:
+    """The validated fallback preserves restore support without PEP 706 APIs."""
+
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "file.txt").write_text("original")
+    snapshotter = WorkspaceSnapshotter()
+    ref = snapshotter.snapshot(ws)
+    (ws / "file.txt").write_text("mutated")
+
+    snapshotter.restore(ws, ref)
+
+    assert (ws / "file.txt").read_text() == "original"
+
+
+def test_python310_fallback_rejects_path_traversal(
+    monkeypatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    """The compatibility path must not weaken PEP 706 traversal protection."""
+
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    buffer = io.BytesIO()
+    payload = b"escaped"
+    with tarfile.open(fileobj=buffer, mode="w:") as tar:
+        member = tarfile.TarInfo("../escaped.txt")
+        member.size = len(payload)
+        tar.addfile(member, io.BytesIO(payload))
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    snapshotter = WorkspaceSnapshotter()
+    snapshotter._mem_store["malicious"] = buffer.getvalue()
+
+    with pytest.raises(SnapshotError, match="escapes the workspace"):
+        snapshotter.restore(ws, "malicious")
+
+    assert not (tmp_path / "escaped.txt").exists()
+
+
+def _link_tar(name: str, link_type: bytes, linkname: str) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:") as tar:
+        member = tarfile.TarInfo(name)
+        member.type = link_type
+        member.linkname = linkname
+        tar.addfile(member)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("link_type", "linkname", "problem"),
+    [
+        pytest.param(tarfile.SYMTYPE, "/etc/passwd", "absolute target", id="symlink-absolute"),
+        pytest.param(tarfile.SYMTYPE, "../../outside", "escapes the workspace", id="symlink-up"),
+        pytest.param(tarfile.LNKTYPE, "../outside.txt", "escapes the workspace", id="hardlink-out"),
+    ],
+)
+def test_python310_fallback_rejects_escaping_links(
+    monkeypatch,
+    tmp_path: pathlib.Path,
+    link_type: bytes,
+    linkname: str,
+    problem: str,
+) -> None:
+    """PEP 706's raison d'être is the link members, not just plain-file traversal."""
+
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    snapshotter = WorkspaceSnapshotter()
+    snapshotter._mem_store["malicious"] = _link_tar("nested/link", link_type, linkname)
+
+    with pytest.raises(SnapshotError, match=problem):
+        snapshotter.restore(ws, "malicious")
+
+    assert not (ws / "nested" / "link").exists()
+    assert not (tmp_path / "outside.txt").exists()
+
+
+def test_python310_fallback_restores_safe_symlinks(
+    monkeypatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    """An in-tree relative symlink survives the fallback round trip."""
+
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    ws = tmp_path / "ws"
+    (ws / "sub").mkdir(parents=True)
+    (ws / "sub" / "real.txt").write_text("linked content")
+    (ws / "alias.txt").symlink_to(os.path.join("sub", "real.txt"))
+    snapshotter = WorkspaceSnapshotter()
+    ref = snapshotter.snapshot(ws)
+    (ws / "alias.txt").unlink()
+    (ws / "sub" / "real.txt").write_text("mutated")
+
+    snapshotter.restore(ws, ref)
+
+    assert (ws / "alias.txt").is_symlink()
+    assert (ws / "alias.txt").read_text() == "linked content"
 
 
 # ---------------------------------------------------------------------------
