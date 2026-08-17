@@ -36,24 +36,42 @@ prompts unchanged so it stays the baseline the tool arms are measured against.
 runtimes (Claude Code, Codex, and a fake stand-in). They reuse one AIME problem
 from `data/aime2024_smoke1/` as their fixture, which is why they live here.
 
-## `_unowned/`
+## Environment tasks
 
-Material with no owner in this repository right now. It is kept because
-documentation still points at it, not because it is maintained: nothing here is
-covered by a test, and none of it has been run against the current code.
+Environment examples follow the same task-owned layout as `aime/`: configuration,
+data preparation, launchers, and task-specific support code stay together under
+the task that runs them. The environment YAML files are fragments to merge into
+an on-policy training configuration; they are not complete standalone Workflow
+configs.
 
-Treat a file here as a starting point that needs verification, not as a working
-example. If you own one of these areas, move it back out under a real name and
-add a test that runs it.
+### `alfworld/`
 
-| Path | Referenced by | Likely owner |
-| --- | --- | --- |
-| `configs/environments/alfworld_textworld.yaml` | `docs/environments/alfworld.md`, and `tests/research/test_alfworld_webshop_registration.py` for its data root only | AlfWorld environment |
-| `configs/environments/sokoban.yaml` | `docs/environments/sokoban.md` | Sokoban environment |
-| `configs/environments/webshop_local.yaml` | `docs/environments/webshop.md` | WebShop environment |
-| `configs/environments/search.yaml` | `docs/environments/search.md` | Search environment |
-| `data_preprocess/preprocess_search_r1_dataset.py` | `docs/environments/search.md` | Search environment |
-| `search/retriever/` | `docs/environments/search.md` | Search environment |
+`configs/alfworld_textworld.yaml` configures the underlying `AlfredTWEnv` and
+uses `$ALFWORLD_DATA` for portable dataset and logic paths. See
+`docs/environments/alfworld.md` for installation and a one-step smoke test.
 
-`data_preprocess/` here is unrelated to the `alphaapollo.data_preprocess`
-package: it is one Search-R1 specific script that predates it.
+### `search/`
+
+The Search-R1 task keeps its complete external-service recipe together:
+
+- `configs/search.yaml` is the AlphaApollo environment fragment;
+- `prepare_search_r1_dataset.py` writes the train/test parquet files and their
+  `env_kwargs` records;
+- `retriever/download_search_r1.py` prepares the E5 index and Wikipedia corpus;
+- `retriever/retrieval_server.py` serves `POST /retrieve`;
+- `run_retrieval_server.sh` launches that service from any directory.
+
+The retriever uses optional dependencies from `.[search-retriever]` and large
+external data, so its live download/GPU path is not part of the default test
+suite. See `docs/environments/search.md` for the complete procedure.
+
+### `sokoban/`
+
+`configs/sokoban.yaml` is the compact 6x6 text-grid environment fragment. See
+`docs/environments/sokoban.md` for the optional dependency and rollout setup.
+
+### `webshop/`
+
+`configs/webshop_local.yaml` selects the vendored local WebShop backend and its
+small validated dataset mode. See `docs/environments/webshop.md` for asset and
+index preparation.
