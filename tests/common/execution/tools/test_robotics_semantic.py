@@ -25,6 +25,7 @@ from alphaapollo.common.execution.tools import (
     ToolExecutor,
     ToolRequest,
     ToolResponse,
+    ToolSpec,
 )
 from alphaapollo.common.execution.tools.robotics import (
     FINISH_SPEC,
@@ -222,6 +223,21 @@ def test_catalog_enforces_semantic_tool_schema_constraints() -> None:
             tool_id="vla_act",
             arguments={"instruction": "move", "provider": "pi0"},
         ),
+        ToolRequest(
+            call_id="retreat-negative",
+            tool_id="retreat",
+            arguments={"distance_m": -0.5},
+        ),
+        ToolRequest(
+            call_id="move-negative-tolerance",
+            tool_id="move_to",
+            arguments={"x": 0.0, "y": 0.0, "z": 0.5, "tolerance_m": -5},
+        ),
+        ToolRequest(
+            call_id="vla-unbounded",
+            tool_id="vla_act",
+            arguments={"instruction": "move", "max_actions": 1_000_000},
+        ),
     )
 
     errors = tuple(catalog.resolve(request) for request in invalid_requests)
@@ -231,6 +247,27 @@ def test_catalog_enforces_semantic_tool_schema_constraints() -> None:
     assert "at most 2" in errors[1].message
     assert "less than or equal to 1.0" in errors[2].message
     assert "provider is not allowed" in errors[3].message
+    # exclusiveMinimum is enforced, not silently skipped: a negative retreat
+    # would drive the gripper into the table and report success.
+    assert "must be greater than 0" in errors[4].message
+    assert "must be greater than 0" in errors[5].message
+    assert "less than or equal to 200" in errors[6].message
+
+
+def test_catalog_rejects_schema_keywords_validation_cannot_enforce() -> None:
+    spec = ToolSpec(
+        tool_id="bad_tool",
+        description="tool with an unenforceable constraint",
+        parameters={
+            "type": "object",
+            "properties": {"name": {"type": "string", "pattern": "^[a-z]+$"}},
+            "additionalProperties": False,
+        },
+        source="test",
+    )
+
+    with pytest.raises(ValueError, match="pattern"):
+        ToolCatalog((spec,))
 
 
 def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> None:
@@ -249,7 +286,10 @@ def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> No
 
     assert response.exit_code == 0
     assert provider.requests[0].observation.state["camera"]["artifact_id"] == "sha256:frame-1"
-    assert provider.requests[0].timeout_s == 12
+    # The call-level timeout is one budget shared across re-predictions, so
+    # each request sees the remaining allowance, never a fresh 12s.
+    assert 0 < provider.requests[0].timeout_s <= 12
+    assert provider.requests[1].timeout_s <= provider.requests[0].timeout_s
     # The budget of 4 spans two predict/execute chunks of two actions each,
     # each chunk conditioned on the fresh observation.
     assert len(provider.requests) == 2
@@ -267,6 +307,76 @@ def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> No
     assert payload["environment_terminated"] is False
     assert payload["environment_success"] is False
     assert payload["next_action_required"] is True
+
+
+def test_vla_act_timeout_budget_spans_re_predictions(monkeypatch) -> None:
+    from alphaapollo.common.execution.tools.robotics import vla as vla_module
+
+    ticks = iter((0.0, 1.0, 11.0))
+    monkeypatch.setattr(vla_module, "_monotonic", lambda: next(ticks))
+    handlers, provider, _, backend = _handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-budget",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup", "max_actions": 10},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=10),
+    )
+    payload = json.loads(response.stdout)
+
+    # One chunk ran inside the budget; the second re-prediction found the
+    # deadline spent and returned the partial result instead of paying for
+    # another provider round trip.
+    assert response.exit_code == 0
+    assert len(provider.requests) == 1
+    assert payload["actions_executed"] == len(backend.calls)
+    assert payload["actions_executed"] < 10
+
+
+def test_vla_act_fails_recoverably_when_budget_expires_before_any_action(
+    monkeypatch,
+) -> None:
+    from alphaapollo.common.execution.tools.robotics import vla as vla_module
+
+    ticks = iter((0.0, 11.0))
+    monkeypatch.setattr(vla_module, "_monotonic", lambda: next(ticks))
+    handlers, provider, _, _ = _handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-expired",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup"},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=10),
+    )
+
+    assert response.exit_code == 1
+    assert "timeout budget exhausted" in response.stderr
+    assert provider.requests == []
+
+
+def test_vla_act_refuses_terminal_episode_without_provider_round_trip() -> None:
+    handlers, provider, _, backend = _handlers()
+    backend.terminate_after = 0
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-after-end",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup"},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=10),
+    )
+
+    assert response.exit_code == 1
+    assert "already terminal" in response.stderr
+    assert provider.requests == []
 
 
 def test_vla_act_stops_chunk_on_backend_terminal_success() -> None:

@@ -152,6 +152,7 @@ def test_robocasa_backend_rejects_wrong_or_incomplete_prepared_scene() -> None:
                 task_id="bad",
                 benchmark="robocasa",
                 instruction="do it",
+                environment_version="robocasa-921c9a5",
                 backend_metadata={"task_name": "CoffeeSetup"},
             )
         )
@@ -161,6 +162,7 @@ def test_robocasa_backend_rejects_wrong_or_incomplete_prepared_scene() -> None:
                 task_id="bad",
                 benchmark="libero",
                 instruction="do it",
+                environment_version="robocasa-921c9a5",
                 backend_metadata={
                     "task_name": "CoffeeSetup",
                     "layout_id": 2,

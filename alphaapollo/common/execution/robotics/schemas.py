@@ -33,7 +33,9 @@ def _json_mapping(value: Mapping[str, Any], *, path: str) -> dict[str, Any]:
 def _freeze_json(value: Any) -> Any:
     if isinstance(value, Mapping):
         return MappingProxyType({key: _freeze_json(item) for key, item in value.items()})
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
+        # Tuples must recurse too: a tuple of dicts would otherwise keep
+        # mutable members inside a "frozen" record.
         return tuple(_freeze_json(item) for item in value)
     return value
 
@@ -82,14 +84,15 @@ class RobotTask:
     task_id: str
     benchmark: str
     instruction: str
-    environment_version: str = ""
+    # Required and non-empty like the other identity fields: #260 makes the
+    # environment version a build-time input every backend validates against,
+    # so an empty value only defers the failure to reset time.
+    environment_version: str
     backend_metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        for name in ("task_id", "benchmark", "instruction"):
+        for name in ("task_id", "benchmark", "instruction", "environment_version"):
             object.__setattr__(self, name, _non_empty(getattr(self, name), path=f"$.{name}"))
-        if not isinstance(self.environment_version, str):
-            raise TypeError("$.environment_version must be a string")
         object.__setattr__(
             self,
             "backend_metadata",

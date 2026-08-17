@@ -218,14 +218,15 @@ def test_libero_backend_validates_the_prepared_payload(tmp_path: Path) -> None:
         backend.reset(_task(suite="libero_11"))
     with pytest.raises(ValueError, match="out of range"):
         backend.reset(_task(initial_state_index=9))
+    # An empty environment_version no longer reaches the backend at all: the
+    # RobotTask record refuses it as a required identity field.
     with pytest.raises(ValueError, match="environment_version"):
-        backend.reset(
-            RobotTask(
-                task_id="t",
-                benchmark="libero",
-                instruction=_INSTRUCTION,
-                backend_metadata=dict(_task().backend_metadata),
-            )
+        RobotTask(
+            task_id="t",
+            benchmark="libero",
+            instruction=_INSTRUCTION,
+            environment_version="  ",
+            backend_metadata=dict(_task().backend_metadata),
         )
 
 
