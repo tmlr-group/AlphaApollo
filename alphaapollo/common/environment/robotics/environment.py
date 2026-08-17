@@ -385,7 +385,14 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if not isinstance(backend_metadata, Mapping):
             backend_metadata = {"value": backend_metadata}
         instruction = str(task_payload.get("instruction") or context.user_prompt or "")
-        benchmark = str(task_payload.get("benchmark") or "unknown")
+        # No fallback identity: a payload that does not state its benchmark
+        # must surface, not run as "unknown" (#254 review, all layers agree).
+        benchmark = str(task_payload.get("benchmark") or "").strip()
+        if not benchmark:
+            raise ValueError(
+                "robotics task payload requires a non-empty benchmark; "
+                "the prepared dataset or config must supply it"
+            )
         environment_version = str(task_payload.get("environment_version") or "").strip()
         if not environment_version:
             # RobotTask would refuse the empty string anyway; fail with the

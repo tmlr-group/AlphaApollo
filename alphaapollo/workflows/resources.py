@@ -1011,12 +1011,17 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
             f"environment.options.artifact_root is required for a {resource.type} backend"
         )
     if resource.type == "robocasa":
-        _closed_options(
+        options = _closed_options(
             resource.options,
-            allowed=set(),
+            allowed={"environment_version"},
             required=set(),
             where="environment.options.backend.options",
         )
+        if "environment_version" in options:
+            _non_empty_string(
+                options["environment_version"],
+                "environment.options.backend.options.environment_version",
+            )
         return
     if resource.type == "libero":
         _validate_libero_backend_options(resource.options)
@@ -1269,13 +1274,16 @@ def _robocasa_robot_backend(
     resource = _nested_resource(value, where="environment.options.backend")
     if resource.type != "robocasa":
         raise ConfigError("environment.options.backend.type must be 'robocasa'")
-    _closed_options(
+    options = _closed_options(
         resource.options,
-        allowed=set(),
+        allowed={"environment_version"},
         required=set(),
         where="environment.options.backend.options",
     )
-    return RoboCasaBackend(artifact_store=artifact_store)
+    return RoboCasaBackend(
+        artifact_store=artifact_store,
+        environment_version=options.get("environment_version"),
+    )
 
 
 def _fake_vla_provider(value: object) -> _ScriptedVLAProvider:

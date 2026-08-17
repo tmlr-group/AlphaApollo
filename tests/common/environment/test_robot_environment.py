@@ -31,7 +31,11 @@ def _observation() -> RobotObservation:
 def _context(*, task_payload: dict[str, Any] | None = None) -> EnvironmentContext:
     # RobotTask requires a non-empty environment_version, so every episode
     # payload carries one; tests overriding task_payload provide their own.
-    payload = {"environment_version": "test-v1"} if task_payload is None else task_payload
+    payload = (
+        {"benchmark": "fake", "environment_version": "test-v1"}
+        if task_payload is None
+        else task_payload
+    )
     return EnvironmentContext(
         session_id="s1",
         actor="solver",
