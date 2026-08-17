@@ -399,7 +399,7 @@ def test_libero_accepts_an_evaluation_row_without_demonstrations(tmp_path: Path)
     row.pop("demonstration_id")
     _write_jsonl(source, [row])
 
-    prepared = prepare(
+    prepare(
         data_source=str(source),
         suite="libero_spatial",
         environment_version=_ENVIRONMENT_VERSION,
