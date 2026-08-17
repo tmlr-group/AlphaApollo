@@ -46,7 +46,9 @@ VIEW_ENV_STATE_SPEC = ToolSpec(
     tool_id="view_env_state",
     description=(
         "Read the robot's current proprioceptive state (end-effector pose, "
-        "gripper opening, joints) and the episode's step accounting. Read-only."
+        "gripper opening, joints) plus the episode's step accounting and "
+        "termination flags. Read-only. Primitives already return the updated "
+        "observation — use this only when re-checking state without acting."
     ),
     parameters=_object_schema({}),
     source=INSPECTION_TOOL_SOURCE,
@@ -56,7 +58,8 @@ VIEW_CAMERA_META_SPEC = ToolSpec(
     tool_id="view_camera_meta",
     description=(
         "Read the calibrated camera metadata (intrinsics, extrinsics, "
-        "resolution) for the current scene's cameras. Read-only."
+        "resolution) per camera role. Read-only; use it for pixel-to-geometry "
+        "reasoning alongside segment results."
     ),
     parameters=_object_schema(
         {

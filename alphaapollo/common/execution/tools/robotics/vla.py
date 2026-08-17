@@ -65,8 +65,13 @@ def _object_schema(
 VLA_ACT_SPEC = ToolSpec(
     tool_id="vla_act",
     description=(
-        "Ask the configured vision-language-action provider for an action chunk, "
-        "execute it, and return the updated environment observation."
+        "Ask the configured vision-language-action provider for a short "
+        "closed-loop action chunk and execute it on the robot, returning the "
+        "updated observation. Best for contact-rich skill segments such as "
+        "grasping or placing: delegate the skill, then verify the outcome from "
+        "the returned observation before continuing. Phrase the instruction as "
+        "the immediate objective in plain visual language. Prefer repeated "
+        "small calls over one long run so you can react between chunks."
     ),
     parameters=_object_schema(
         {
