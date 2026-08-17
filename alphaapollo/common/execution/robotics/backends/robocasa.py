@@ -51,6 +51,46 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _camera_metadata(environment: Any, raw: Any) -> dict[str, Any]:
+    """Best-effort intrinsics/extrinsics per observed camera for geometric tools.
+
+    Camera names and render sizes are derived from the observation's image
+    keys, so this tracks whatever camera set the RoboCasa scene exposes.
+    Absent metadata is not an error: inspection tools report it as unavailable.
+    """
+
+    try:
+        from robosuite.utils import camera_utils
+    except ImportError:
+        return {}
+    sim = getattr(environment, "sim", None)
+    if sim is None or not isinstance(raw, Mapping):
+        return {}
+    cameras: dict[str, Any] = {}
+    for key, value in raw.items():
+        name = str(key)
+        if not (name.endswith("_image") or name.endswith("_rgb")):
+            continue
+        shape = getattr(value, "shape", None)
+        if not shape or len(shape) < 2:
+            continue
+        camera_name = name.rsplit("_", 1)[0]
+        height, width = int(shape[0]), int(shape[1])
+        try:
+            intrinsics = camera_utils.get_camera_intrinsic_matrix(sim, camera_name, height, width)
+            extrinsics = camera_utils.get_camera_extrinsic_matrix(sim, camera_name)
+        except Exception:  # noqa: BLE001 - a missing camera only skips its metadata
+            continue
+        cameras[name] = {
+            "name": camera_name,
+            "height": height,
+            "width": width,
+            "intrinsics": [[float(v) for v in row] for row in intrinsics],
+            "extrinsics": [[float(v) for v in row] for row in extrinsics],
+        }
+    return cameras
+
+
 def _action_array(values: Sequence[float]) -> Any:
     """Hand robosuite a mutable array; composite controllers slice and copy it.
 
@@ -181,6 +221,7 @@ class RoboCasaBackend:
         self._environment: RoboCasaEnvironment | None = None
         self._task: RobotTask | None = None
         self._observation: RobotObservation | None = None
+        self._cameras: dict[str, Any] = {}
         self._terminated = False
         self._truncated = False
         self._success: bool | None = None
@@ -218,6 +259,7 @@ class RoboCasaBackend:
         environment = self._environment_factory(task)
         try:
             raw_observation = environment.reset()
+            self._cameras = _camera_metadata(environment, raw_observation)
             self._validate_reset(environment, task, scene)
             observation = self._convert_observation(raw_observation, task=task)
         except Exception:
@@ -350,6 +392,8 @@ class RoboCasaBackend:
             "backend": "robocasa",
             "artifact_roles": artifact_roles,
         }
+        if self._cameras:
+            metadata["cameras"] = self._cameras
         if task is not None:
             metadata["task_id"] = task.task_id
         return RobotObservation(
