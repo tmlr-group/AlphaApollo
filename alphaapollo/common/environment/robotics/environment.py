@@ -337,15 +337,33 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             "role": "assistant",
             "content": getattr(response, "content", "") or "",
         }
-        tool_calls = getattr(response, "tool_calls", ())
-        if tool_calls:
-            assistant["tool_calls"] = [tool_call_payload(call) for call in tool_calls]
+        raw_calls = getattr(response, "tool_calls", ())
+        tool_calls = [tool_call_payload(call) for call in raw_calls] if raw_calls else []
+        call_ids = [call.get("id") for call in tool_calls]
+        answered_id = self._last_call_id
+        rejected_ids: tuple[str, ...] = ()
+        if tool_calls and answered_id and answered_id in call_ids:
+            # Every echoed tool_call id must receive a role:"tool" answer, or
+            # OpenAI-compatible providers 400 the next request; extra parallel
+            # calls get an explicit structured refusal.
+            assistant["tool_calls"] = tool_calls
+            rejected_ids = tuple(
+                call_id
+                for call_id in call_ids
+                if isinstance(call_id, str) and call_id and call_id != answered_id
+            )
+        else:
+            # No answerable call id (parallel-call rejection, missing id):
+            # echoing the calls would poison the transcript, so keep content
+            # only and deliver the result as a user message.
+            answered_id = None
         return robot_continuation_messages(
             assistant_message=assistant,
             observation_text=self._last_observation_str,
             observation=self._last_observation,
             load_artifact=self._load_artifact,
-            call_id=self._last_call_id,
+            call_id=answered_id,
+            rejected_call_ids=rejected_ids,
         )
 
     # ------------------------------------------------------------------
@@ -368,7 +386,14 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             backend_metadata = {"value": backend_metadata}
         instruction = str(task_payload.get("instruction") or context.user_prompt or "")
         benchmark = str(task_payload.get("benchmark") or "unknown")
-        environment_version = str(task_payload.get("environment_version") or "")
+        environment_version = str(task_payload.get("environment_version") or "").strip()
+        if not environment_version:
+            # RobotTask would refuse the empty string anyway; fail with the
+            # actionable cause instead of a bare record-validation error.
+            raise ValueError(
+                "robotics task payload requires a non-empty environment_version "
+                "(#260 contract); the prepared dataset or config must supply it"
+            )
         return RobotTask(
             task_id=str(context.task_id or context.session_id),
             benchmark=benchmark,
@@ -386,14 +411,17 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         return observation
 
     def _planner_text(self, action: Any) -> EnvironmentTransition:
-        observation = self._refresh_oracle()
+        try:
+            observation = self._refresh_oracle()
+        except Exception as exc:  # noqa: BLE001 - an observe fault ends this episode only
+            return self._internal_failure(exc)
         done = bool(self._backend.terminated) or bool(self._backend.truncated)
         payload = observation_payload(
             None,
             request=None,
             observation=observation,
             environment_terminated=bool(self._backend.terminated),
-            environment_success=bool(self._backend.success),
+            environment_success=self._backend.success,
             next_action_required=not done,
             feedback_mode=self._feedback_mode,
         )
@@ -409,7 +437,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         *,
         request: ToolRequest | None,
     ) -> EnvironmentTransition:
-        observation = self._refresh_oracle()
+        try:
+            observation = self._refresh_oracle()
+        except Exception as exc:  # noqa: BLE001 - an observe fault ends this episode only
+            return self._internal_failure(exc)
         terminated = bool(self._backend.terminated)
         truncated = bool(self._backend.truncated)
         success = self._backend.success
@@ -419,7 +450,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             request=request,
             observation=observation,
             environment_terminated=terminated,
-            environment_success=bool(success),
+            # Three-valued: null means the environment has not decided yet.
+            environment_success=success,
             next_action_required=not done,
             feedback_mode=self._feedback_mode,
         )

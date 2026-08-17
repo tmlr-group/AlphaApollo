@@ -224,10 +224,13 @@ def _records_to_inputs(
                         "'benchmark' in its env_payload"
                     )
                 environment_version = payload.pop("environment_version", "")
-                if not isinstance(environment_version, str):
+                # Required non-empty like benchmark: RobotTask refuses an empty
+                # version, so tolerating one here only defers the failure from
+                # load time to episode init, where it aborts the whole batch.
+                if not isinstance(environment_version, str) or not environment_version.strip():
                     raise InputDataError(
-                        f"prepared robotics record {index} env_payload "
-                        "'environment_version' must be a string"
+                        f"prepared robotics record {index} needs a non-empty "
+                        "'environment_version' in its env_payload"
                     )
                 task_payload = {
                     "instruction": problem,

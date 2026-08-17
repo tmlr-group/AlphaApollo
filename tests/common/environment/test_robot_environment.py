@@ -134,7 +134,8 @@ def test_planner_text_does_not_terminate() -> None:
     assert transition.success is None
     payload = _payload(transition)
     assert payload["environment_terminated"] is False
-    assert payload["environment_success"] is False
+    # Three-valued: null means the oracle has not decided, not failure.
+    assert payload["environment_success"] is None
     assert payload["next_action_required"] is True
     assert payload["planner_text"] == "task completed"
 
@@ -148,7 +149,8 @@ def test_finish_cannot_fabricate_success() -> None:
     assert transition.done is False
     assert transition.success is None
     payload = _payload(transition)
-    assert payload["environment_success"] is False
+    # The finish claim cannot flip the oracle's undecided (null) state.
+    assert payload["environment_success"] is None
     assert payload["environment_terminated"] is False
     assert payload["next_action_required"] is True
     assert payload["tool"]["advisory"] is True
@@ -335,3 +337,79 @@ def test_observation_payload_serializes_nested_frozen_backend_metadata() -> None
     encoded = json.loads(json.dumps(payload, sort_keys=True))
     assert encoded["backend_metadata"]["environment"]["camera"]["height"] == 256
     assert encoded["state"]["proprio"]["robot0_eef_pos"] == [0.0, 0.1, 1.0]
+
+
+def test_continuation_answers_every_echoed_tool_call() -> None:
+    from types import SimpleNamespace
+
+    env = RobotEnvironment(
+        backend=FakeRobotBackend(),
+        tool_bridge=ScriptedBridge([_ok_result(call_id="c1", tool_id="vla_act")]),
+    )
+    env.init(_context())
+    transition = env.step(_tool_call("vla_act"))
+
+    response = SimpleNamespace(
+        content="",
+        tool_calls=(
+            SimpleNamespace(
+                id="c1",
+                type="function",
+                function=SimpleNamespace(name="vla_act", arguments="{}"),
+            ),
+            SimpleNamespace(
+                id="c2",
+                type="function",
+                function=SimpleNamespace(name="vla_act", arguments="{}"),
+            ),
+        ),
+    )
+    messages = env.continuation_messages(response, transition)
+
+    assistant = messages[0]
+    tool_messages = [m for m in messages if m.get("role") == "tool"]
+    echoed_ids = [call["id"] for call in assistant["tool_calls"]]
+    answered_ids = [m["tool_call_id"] for m in tool_messages]
+    # OpenAI-compatible providers 400 the next request unless every echoed
+    # tool_call id has a matching role:"tool" answer.
+    assert sorted(echoed_ids) == sorted(answered_ids) == ["c1", "c2"]
+    rejected = next(m for m in tool_messages if m["tool_call_id"] == "c2")
+    assert "not executed" in rejected["content"]
+
+
+def test_continuation_strips_unanswerable_tool_calls() -> None:
+    from types import SimpleNamespace
+
+    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+    env.init(_context())
+    # Two parallel calls are rejected by normalize with no call_id, so the
+    # assistant echo must not claim tool_calls it cannot answer.
+    two_calls = {
+        "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "vla_act", "arguments": "{}"}},
+            {"id": "c2", "type": "function", "function": {"name": "vla_act", "arguments": "{}"}},
+        ]
+    }
+    transition = env.step(two_calls)
+    assert transition.done is False
+
+    response = SimpleNamespace(
+        content="",
+        tool_calls=(
+            SimpleNamespace(
+                id="c1",
+                type="function",
+                function=SimpleNamespace(name="vla_act", arguments="{}"),
+            ),
+            SimpleNamespace(
+                id="c2",
+                type="function",
+                function=SimpleNamespace(name="vla_act", arguments="{}"),
+            ),
+        ),
+    )
+    messages = env.continuation_messages(response, transition)
+
+    assistant = messages[0]
+    assert "tool_calls" not in assistant
+    assert messages[1]["role"] == "user"

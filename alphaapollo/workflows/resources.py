@@ -1007,7 +1007,9 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
             f"got {resource.type!r}"
         )
     if artifact_root is None:
-        raise ConfigError("environment.options.artifact_root is required for a LIBERO backend")
+        raise ConfigError(
+            f"environment.options.artifact_root is required for a {resource.type} backend"
+        )
     if resource.type == "robocasa":
         _closed_options(
             resource.options,

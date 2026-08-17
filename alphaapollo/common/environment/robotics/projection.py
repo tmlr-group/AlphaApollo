@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -60,7 +61,7 @@ def observation_payload(
     request: ToolRequest | None = None,
     observation: RobotObservation | None = None,
     environment_terminated: bool,
-    environment_success: bool,
+    environment_success: bool | None,
     next_action_required: bool,
     feedback_mode: FeedbackMode = "differentiated",
 ) -> dict[str, Any]:
@@ -73,7 +74,9 @@ def observation_payload(
 
     payload: dict[str, Any] = {
         "environment_terminated": bool(environment_terminated),
-        "environment_success": bool(environment_success),
+        # Three-valued: null means the environment has not decided yet, which
+        # the planner must not read as failure.
+        "environment_success": None if environment_success is None else bool(environment_success),
         "next_action_required": bool(next_action_required),
     }
     if result is not None:
@@ -103,6 +106,15 @@ def format_observation(payload: Mapping[str, Any]) -> str:
     return json.dumps(dict(payload), sort_keys=True)
 
 
+_REJECTED_CALL_TEXT = json.dumps(
+    {
+        "ok": False,
+        "error": "single-turn execution accepts exactly one tool call; this call was not executed",
+    },
+    sort_keys=True,
+)
+
+
 def robot_continuation_messages(
     *,
     assistant_message: Mapping[str, Any],
@@ -110,12 +122,18 @@ def robot_continuation_messages(
     observation: RobotObservation | None = None,
     load_artifact: Callable[[Any], bytes] | None = None,
     call_id: str | None = None,
+    rejected_call_ids: Sequence[str] = (),
 ) -> tuple[Mapping[str, Any], ...]:
     """Return the assistant turn plus the tool result and the scene images.
 
     Camera frames live in an artifact store; they are resolved to base64 blocks
     only here, at the generation boundary, so stored observations keep references
     rather than image bytes.
+
+    OpenAI-compatible providers reject any assistant ``tool_calls`` entry that
+    is not followed by a matching ``role:"tool"`` message, so every id the
+    assistant message echoes must be answered: ``rejected_call_ids`` receive a
+    short structured refusal.
     """
 
     if not isinstance(observation_text, str):
@@ -126,6 +144,10 @@ def robot_continuation_messages(
         else {"role": "user", "content": observation_text}
     )
     messages: list[Mapping[str, Any]] = [dict(assistant_message), tool_message]
+    for rejected_id in rejected_call_ids:
+        messages.append(
+            {"role": "tool", "tool_call_id": rejected_id, "content": _REJECTED_CALL_TEXT}
+        )
     if observation is not None and load_artifact is not None:
         image_blocks = _image_blocks(observation.artifact_refs, load_artifact)
         if image_blocks:
@@ -158,6 +180,10 @@ def _image_blocks(
 def _json_value(value: Any) -> Any:
     """Convert one observation value to a JSON-safe representation."""
 
+    if isinstance(value, float) and not math.isfinite(value):
+        # NaN/Infinity are not RFC-JSON; a MuJoCo instability must not make
+        # the persisted transcript unparseable. null is the honest stand-in.
+        return None
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, Mapping):
