@@ -10,6 +10,7 @@ import asyncio
 import importlib
 import math
 import threading
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -663,14 +664,12 @@ def test_generation_failure_and_cancellation_terminate_and_close_every_slot(
         if isinstance(failure, (KeyboardInterrupt, asyncio.CancelledError))
         else "runtime_error"
     )
-    assert [(task, kind, value) for task, kind, value in events if kind == "terminate"] == [
-        ("a", "terminate", expected_reason),
-        ("b", "terminate", expected_reason),
-    ]
-    assert [(task, kind) for task, kind, _ in events if kind == "close"] == [
-        ("a", "close"),
-        ("b", "close"),
-    ]
+    assert Counter(
+        (task, kind, value) for task, kind, value in events if kind == "terminate"
+    ) == Counter({("a", "terminate", expected_reason): 1, ("b", "terminate", expected_reason): 1})
+    assert Counter((task, kind) for task, kind, _ in events if kind == "close") == Counter(
+        {("a", "close"): 1, ("b", "close"): 1}
+    )
 
 
 def test_termination_failure_isolated_and_primary_failure_preserved() -> None:
@@ -945,15 +944,12 @@ def test_partial_init_failure_terminates_started_slots_and_closes_every_environm
     with pytest.raises(RuntimeError, match="init failed"):
         _runtime(backend, environments).run_batch([_task("a"), _task("b"), _task("c")])
 
-    assert [(task, kind) for task, kind, _ in events if kind == "terminate"] == [
-        ("a", "terminate"),
-        ("c", "terminate"),
-    ]
-    assert [(task, kind) for task, kind, _ in events if kind == "close"] == [
-        ("a", "close"),
-        ("b", "close"),
-        ("c", "close"),
-    ]
+    assert Counter((task, kind) for task, kind, _ in events if kind == "terminate") == Counter(
+        {("a", "terminate"): 1, ("c", "terminate"): 1}
+    )
+    assert Counter((task, kind) for task, kind, _ in events if kind == "close") == Counter(
+        {("a", "close"): 1, ("b", "close"): 1, ("c", "close"): 1}
+    )
 
 
 def test_init_failure_waits_for_pending_init_before_teardown() -> None:

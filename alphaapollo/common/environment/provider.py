@@ -33,6 +33,7 @@ from alphaapollo.common.environment.search import SearchEnvironment, build_searc
 from alphaapollo.common.environment.sokoban import (
     SokobanEnvironment,
     build_sokoban_envs,
+    sokoban_action_text,
 )
 from alphaapollo.common.environment.webshop import (
     WebShopEnvironment,
@@ -207,9 +208,7 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
         previous = self._observation
         transition = self._inner.step(action)
         executed_action = transition.executed_action
-        if not isinstance(executed_action, str):
-            raise TypeError("task Environment must report its executed_action")
-        self._history.append((previous, executed_action))
+        self._history.append((previous, self._history_action(executed_action)))
         self._observation = str(transition.observation)
         if self._name == "webshop":
             self._observation = _strip_webshop_task(self._observation, self._task)
@@ -226,6 +225,17 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
             raw_observation=self._observation,
             executed_action=executed_action,
         )
+
+    def _history_action(self, executed_action: Any) -> str:
+        """Render an executed action without changing its canonical type."""
+
+        if self._name == "sokoban":
+            if isinstance(executed_action, bool) or not isinstance(executed_action, int):
+                raise TypeError("Sokoban Environment must report an integer executed_action")
+            return sokoban_action_text(executed_action)
+        if not isinstance(executed_action, str):
+            raise TypeError("task Environment must report a string executed_action")
+        return executed_action
 
     def project_response(self, response: Any) -> str:
         content = getattr(response, "content", None)

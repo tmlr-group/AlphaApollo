@@ -11,6 +11,7 @@ import alphaapollo.common.environment.provider as provider_module
 from alphaapollo.common.environment import EnvironmentContext
 from alphaapollo.common.environment.provider import EnvironmentProvider
 from alphaapollo.common.environment.search import SearchEnvironment
+from alphaapollo.common.environment.sokoban import SokobanEnvironment
 
 
 class _Pool:
@@ -190,6 +191,45 @@ def test_presented_environment_preserves_raw_observations_and_executed_action(
     assert f"Action: {executed_action}\n" in transition.observation
     if raw_action != executed_action:
         assert raw_action not in transition.observation
+
+
+def test_presented_sokoban_keeps_integer_action_and_renders_direction_history() -> None:
+    class Worker:
+        def __init__(self) -> None:
+            self.actions = []
+
+        def reset(self, seed):
+            assert seed == 7
+            return "initial board", {"data_source": "sokoban", "won": False}
+
+        def step(self, action):
+            self.actions.append(action)
+            return "next board", 0.0, False, {"data_source": "sokoban", "won": False}
+
+        def close(self):
+            pass
+
+    worker = Worker()
+    environment = provider_module._PresentedEnvironment(
+        SokobanEnvironment(worker),
+        name="sokoban",
+        config=OmegaConf.create({"env": {"history_length": 1}}),
+    )
+    environment.init(
+        EnvironmentContext(
+            session_id="episode",
+            actor="policy",
+            seed=7,
+            user_prompt="Solve the puzzle",
+        )
+    )
+    raw_action = "<think>move toward the box</think><action>up</action>"
+    transition = environment.step(raw_action)
+
+    assert worker.actions == [1]
+    assert transition.executed_action == 1
+    assert "Action: Up\n" in transition.observation
+    assert raw_action not in transition.observation
 
 
 def _provider_config(name: str):

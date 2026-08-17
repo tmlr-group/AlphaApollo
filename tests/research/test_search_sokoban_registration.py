@@ -86,9 +86,7 @@ def test_search_session_calls_retriever_and_scores_exact_answer():
             return None
 
         def json(self):
-            return {
-                "result": [[{"document": {"contents": "China's capital is Beijing."}}]]
-            }
+            return {"result": [[{"document": {"contents": "China's capital is Beijing."}}]]}
 
     class Session:
         def post(self, url, **kwargs):

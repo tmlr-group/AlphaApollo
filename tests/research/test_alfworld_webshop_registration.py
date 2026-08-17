@@ -181,9 +181,7 @@ def test_webshop_client_retains_session_when_close_fails_for_retry():
 
 
 def test_webshop_http_transport_accepts_empty_delete_response(monkeypatch):
-    client_module = importlib.import_module(
-        "alphaapollo.common.environment.webshop.client"
-    )
+    client_module = importlib.import_module("alphaapollo.common.environment.webshop.client")
 
     class EmptyResponse:
         def __enter__(self):
@@ -195,9 +193,7 @@ def test_webshop_http_transport_accepts_empty_delete_response(monkeypatch):
         def read(self):
             return b""
 
-    monkeypatch.setattr(
-        client_module, "urlopen", lambda request, timeout: EmptyResponse()
-    )
+    monkeypatch.setattr(client_module, "urlopen", lambda request, timeout: EmptyResponse())
     client = WebShopClient("http://webshop.test")
     assert client._http_request("DELETE", "/sessions/1", None) == {}
 
@@ -461,9 +457,7 @@ def test_webshop_vector_env_groups_goals_and_masks_completed_sessions():
 
 
 def test_webshop_builder_preserves_defaults_and_explicit_zero_settings(monkeypatch):
-    local_module = importlib.import_module(
-        "alphaapollo.common.environment.webshop.environment"
-    )
+    local_module = importlib.import_module("alphaapollo.common.environment.webshop.environment")
     calls = []
     sentinel = object()
 
@@ -528,12 +522,8 @@ def test_webshop_builder_preserves_defaults_and_explicit_zero_settings(monkeypat
     ],
 )
 def test_webshop_local_builder_rejects_invalid_falsy_config(monkeypatch, key, value):
-    local_module = importlib.import_module(
-        "alphaapollo.common.environment.webshop.environment"
-    )
-    monkeypatch.setattr(
-        local_module, "build_local_webshop_envs", lambda **kwargs: object()
-    )
+    local_module = importlib.import_module("alphaapollo.common.environment.webshop.environment")
+    monkeypatch.setattr(local_module, "build_local_webshop_envs", lambda **kwargs: object())
     env_config = _config("webshop").env
     OmegaConf.update(env_config.webshop, key, value)
 
@@ -548,12 +538,8 @@ def test_webshop_local_builder_rejects_invalid_falsy_config(monkeypatch, key, va
 
 
 def test_webshop_local_builder_rejects_validation_overlap(monkeypatch):
-    local_module = importlib.import_module(
-        "alphaapollo.common.environment.webshop.environment"
-    )
-    monkeypatch.setattr(
-        local_module, "build_local_webshop_envs", lambda **kwargs: object()
-    )
+    local_module = importlib.import_module("alphaapollo.common.environment.webshop.environment")
+    monkeypatch.setattr(local_module, "build_local_webshop_envs", lambda **kwargs: object())
     env_config = _config("webshop").env
     env_config.webshop.eval_split = "validation"
     env_config.webshop.train_start = 500
