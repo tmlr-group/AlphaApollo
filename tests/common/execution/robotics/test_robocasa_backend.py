@@ -108,7 +108,8 @@ def test_robocasa_backend_rebuilds_exact_scene_and_uses_native_success(
         "style_id": 5,
         "scene_seed": 42,
     }
-    assert reset.observation.state["robot0_proprio-state"] == (0.0, 0.0)
+    # Robot state nests under state.proprio, matching the LIBERO backend.
+    assert reset.observation.state["proprio"]["robot0_proprio-state"] == (0.0, 0.0)
     assert reset.observation.artifact_refs[0].type == "image/png"
     assert first.done is False
     assert first.success is None
@@ -224,3 +225,33 @@ def test_official_factory_receives_pr256_scene_triplet(
             "render_onscreen": False,
         }
     ]
+
+
+def test_robocasa_backend_rejects_an_environment_version_mismatch() -> None:
+    calls = 0
+
+    def factory(task: RobotTask) -> Any:
+        nonlocal calls
+        calls += 1
+        return _Environment()
+
+    backend = RoboCasaBackend(
+        environment_factory=factory,
+        environment_version="robocasa-921c9a5",
+    )
+    with pytest.raises(ValueError, match="environment_version mismatch"):
+        backend.reset(
+            RobotTask(
+                task_id="t",
+                benchmark="robocasa",
+                instruction="set up the coffee machine on the counter",
+                environment_version="robocasa-deadbeef",
+                backend_metadata={
+                    "task_name": "CoffeeSetup",
+                    "layout_id": 2,
+                    "style_id": 5,
+                    "scene_seed": 42,
+                },
+            )
+        )
+    assert calls == 0

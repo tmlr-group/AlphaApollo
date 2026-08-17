@@ -296,9 +296,18 @@ def test_libero_backend_records_a_dense_episode_trace_and_video(tmp_path: Path) 
 
     videos: list[tuple[Path, list[Any], int]] = []
 
-    def _video_writer(path: Path, frames: Any, fps: int) -> None:
-        videos.append((path, list(frames), fps))
-        path.write_bytes(b"mp4")
+    class _Sink:
+        def __init__(self, path: Path, fps: int) -> None:
+            self.path = path
+            self.fps = fps
+            self.frames: list[Any] = []
+
+        def append(self, frame: Any) -> None:
+            self.frames.append(frame)
+
+        def close(self) -> None:
+            self.path.write_bytes(b"mp4")
+            videos.append((self.path, self.frames, self.fps))
 
     env = _Env()
     backend = _backend(
@@ -306,7 +315,7 @@ def test_libero_backend_records_a_dense_episode_trace_and_video(tmp_path: Path) 
         tmp_path / "artifacts",
         record_dir=tmp_path / "rollout",
         record_fps=10,
-        video_writer=_video_writer,
+        video_sink_factory=_Sink,
     )
     backend.reset(_task())
     backend.execute(_action())
@@ -343,16 +352,23 @@ def test_libero_backend_records_a_dense_episode_trace_and_video(tmp_path: Path) 
 def test_libero_backend_recorder_closes_open_episodes(tmp_path: Path) -> None:
     videos: list[Path] = []
 
-    def _video_writer(path: Path, frames: Any, fps: int) -> None:
-        videos.append(path)
-        path.write_bytes(b"mp4")
+    class _Sink:
+        def __init__(self, path: Path, fps: int) -> None:
+            self.path = path
+
+        def append(self, frame: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            self.path.write_bytes(b"mp4")
+            videos.append(self.path)
 
     env = _Env(succeeds_after=None)
     backend = _backend(
         env,
         tmp_path / "artifacts",
         record_dir=tmp_path / "rollout",
-        video_writer=_video_writer,
+        video_sink_factory=_Sink,
     )
     backend.reset(_task(max_episode_steps=99))
     backend.execute(_action())
@@ -373,15 +389,22 @@ def test_libero_backend_recorder_closes_open_episodes(tmp_path: Path) -> None:
 def test_libero_backend_video_failure_still_closes_the_simulator(tmp_path: Path) -> None:
     import json
 
-    def _broken_writer(path: Path, frames: Any, fps: int) -> None:
-        raise RuntimeError("no ffmpeg plugin")
+    class _BrokenSink:
+        def __init__(self, path: Path, fps: int) -> None:
+            pass
+
+        def append(self, frame: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            raise RuntimeError("no ffmpeg plugin")
 
     env = _Env(succeeds_after=None)
     backend = _backend(
         env,
         tmp_path / "artifacts",
         record_dir=tmp_path / "rollout",
-        video_writer=_broken_writer,
+        video_sink_factory=_BrokenSink,
     )
     backend.reset(_task(max_episode_steps=99))
     backend.execute(_action())
@@ -435,7 +458,18 @@ def test_episode_recorder_numbering_survives_directory_collisions(tmp_path: Path
     root = tmp_path / "rollout"
     (root / "episode-000").mkdir(parents=True)
     (root / "episode-002").mkdir()
-    recorder = EpisodeRecorder(root, video_writer=lambda path, frames, fps: None)
+
+    class _NullSink:
+        def __init__(self, path: Path, fps: int) -> None:
+            pass
+
+        def append(self, frame: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    recorder = EpisodeRecorder(root, video_sink_factory=_NullSink)
 
     # Two existing dirs -> index 2 collides with the pre-created episode-002;
     # mkdir itself must be the collision test, retrying to 003.
@@ -443,3 +477,62 @@ def test_episode_recorder_numbering_survives_directory_collisions(tmp_path: Path
 
     assert episode_dir.name == "episode-003"
     recorder.finish(reason="test")
+
+
+def test_libero_backend_refuses_an_env_without_a_success_oracle(tmp_path: Path) -> None:
+    class _NoOracleEnv(_Env):
+        check_success = None  # type: ignore[assignment]
+
+    backend = _backend(_NoOracleEnv(), tmp_path / "artifacts")
+
+    # robosuite's done is also True on horizon timeout, so success falling
+    # back to done would fabricate positives; the backend must fail closed.
+    with pytest.raises(RuntimeError, match="check_success oracle"):
+        backend.reset(_task())
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
+
+
+def test_libero_backend_finds_the_oracle_one_wrapper_down(tmp_path: Path) -> None:
+    inner = _Env()
+
+    class _Wrapper:
+        def __init__(self) -> None:
+            self.env = inner
+
+        def reset(self) -> dict[str, Any]:
+            return inner.reset()
+
+        def set_init_state(self, state: Any) -> dict[str, Any]:
+            return inner.set_init_state(state)
+
+        def step(self, action: list[float]) -> Any:
+            return inner.step(action)
+
+        def close(self) -> None:
+            inner.close()
+
+    backend = _backend(_Wrapper(), tmp_path / "artifacts")  # type: ignore[arg-type]
+    backend.reset(_task())
+    backend.execute(_action())
+    transition = backend.execute(_action())
+
+    assert transition.terminated is True and transition.success is True
+
+
+def test_libero_backend_refuses_a_suite_task_missing_spec_attributes(
+    tmp_path: Path,
+) -> None:
+    class _BareTask:
+        name = _TASK_NAME
+        language = _INSTRUCTION
+        problem_folder = "libero_spatial"
+        bddl_file = f"{_TASK_NAME}.bddl"
+        init_states_file = None  # absent attribute must fail closed
+
+    suite = _Suite()
+    suite.task = _BareTask()  # type: ignore[assignment]
+    backend = _backend(_Env(), tmp_path / "artifacts", suite=suite)
+
+    with pytest.raises(ValueError, match="cannot verify the prepared init_states_file"):
+        backend.reset(_task())

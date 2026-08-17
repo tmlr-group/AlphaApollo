@@ -203,6 +203,7 @@ class RoboCasaBackend:
         *,
         environment_factory: EnvironmentFactory = create_robocasa_environment,
         artifact_store: ArtifactStore | None = None,
+        environment_version: str | None = None,
         image_encoder: ImageEncoder = _encode_png,
         clock: Clock = _utc_now,
     ) -> None:
@@ -210,12 +211,17 @@ class RoboCasaBackend:
             raise TypeError("environment_factory must be callable")
         if artifact_store is not None and not isinstance(artifact_store, ArtifactStore):
             raise TypeError("artifact_store must be an ArtifactStore")
+        if environment_version is not None:
+            if not isinstance(environment_version, str) or not environment_version.strip():
+                raise ValueError("environment_version must be a non-empty string when provided")
+            environment_version = environment_version.strip()
         if not callable(image_encoder):
             raise TypeError("image_encoder must be callable")
         if not callable(clock):
             raise TypeError("clock must be callable")
         self._environment_factory = environment_factory
         self._artifact_store = artifact_store
+        self._environment_version = environment_version
         self._image_encoder = image_encoder
         self._clock = clock
         self._environment: RoboCasaEnvironment | None = None
@@ -255,6 +261,18 @@ class RoboCasaBackend:
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")
         scene = _scene_metadata(task)
+        if (
+            self._environment_version is not None
+            and task.environment_version.strip() != self._environment_version
+        ):
+            # The sampled instructions depend on the robocasa/robosuite
+            # checkout; running a task prepared on another one fails closed
+            # here just like the LIBERO backend.
+            raise ValueError(
+                "RoboCasa environment_version mismatch: the prepared task requires "
+                f"{task.environment_version!r}, this backend serves "
+                f"{self._environment_version!r}"
+            )
         self._close_environment()
         environment = self._environment_factory(task)
         try:
@@ -394,6 +412,10 @@ class RoboCasaBackend:
             "backend": "robocasa",
             "artifact_roles": artifact_roles,
         }
+        # Pin the contract shape both in-process backends publish: robot state
+        # nests under state.proprio (matching LIBERO), so consumers never need
+        # to guess between nested and flat layouts.
+        state = {"proprio": state}
         if self._cameras:
             metadata["cameras"] = self._cameras
         if task is not None:

@@ -145,14 +145,18 @@ class HttpRobotRpcTransport:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
+        status: int | None = None
         try:
             with urllib.request.urlopen(request, timeout=float(timeout)) as response:
                 raw = response.read()
         except urllib.error.HTTPError as exc:
+            status = exc.code
             try:
                 raw = exc.read()
             except (OSError, http.client.HTTPException) as read_exc:
-                raise RobotRpcError(method, f"HTTP error body unreadable: {read_exc}") from read_exc
+                raise RobotRpcError(
+                    method, f"HTTP {exc.code} error body unreadable: {read_exc}"
+                ) from read_exc
         # BadStatusLine/IncompleteRead subclass HTTPException, not OSError;
         # unwrapped they would bypass every RobotRpcError handler.
         except (OSError, http.client.HTTPException) as exc:
@@ -160,7 +164,9 @@ class HttpRobotRpcTransport:
         try:
             envelope = _decode_rpc_json(json.loads(raw))
         except (json.JSONDecodeError, ValueError, TypeError) as exc:
-            raise RobotRpcError(method, f"invalid JSON response: {exc}") from exc
+            # A 404 with an HTML body must say "404", not just "invalid JSON".
+            prefix = f"HTTP {status} with " if status is not None else ""
+            raise RobotRpcError(method, f"{prefix}invalid JSON response: {exc}") from exc
         if not isinstance(envelope, Mapping):
             raise RobotRpcError(method, f"bad response type: {type(envelope).__name__}")
         if not envelope.get("ok"):
@@ -320,6 +326,13 @@ class RemoteBackend:
 
     def observe(self) -> RobotObservation:
         self._require_active("observe")
+        # Same cost model as the in-process backends: reset/execute already
+        # returned the current observation, so observe() serves the cache
+        # instead of paying an RPC round trip per call (the #254 primitives
+        # observe 2-3x per simulator step).
+        cached = self._observation
+        if cached is not None:
+            return cached
         observation = _observation(
             self._transport.call("robot.observe", timeout_s=self._timeout_s),
             operation="robot.observe",

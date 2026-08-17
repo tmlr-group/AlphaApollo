@@ -24,8 +24,8 @@ from typing import Any
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.robotics.backends.recording import (
     EpisodeRecorder,
-    VideoWriter,
-    write_mp4,
+    VideoSinkFactory,
+    open_mp4_sink,
 )
 from alphaapollo.common.execution.robotics.schemas import (
     RobotAction,
@@ -136,6 +136,27 @@ def _default_env_factory(
         bddl_file_name=bddl_path,
         camera_heights=camera_height,
         camera_widths=camera_width,
+    )
+
+
+def _resolve_success_oracle(env: Any) -> Callable[[], Any]:
+    """Find the env's ``check_success`` oracle, walking one wrapper level.
+
+    Fails closed: robosuite's ``done`` is also True on horizon timeout, so an
+    env without the oracle cannot distinguish success from running out of
+    time — falling back to ``done`` would fabricate positives into the
+    reward signal.
+    """
+
+    for candidate in (env, getattr(env, "env", None)):
+        if candidate is None:
+            continue
+        check = getattr(candidate, "check_success", None)
+        if callable(check):
+            return check
+    raise RuntimeError(
+        "LIBERO env exposes no check_success oracle (checked env and env.env); "
+        "refusing to run with a fail-open success signal"
     )
 
 
@@ -273,7 +294,7 @@ class LiberoBackend:
         suite_loader: SuiteLoader = _default_suite_loader,
         env_factory: EnvFactory = _default_env_factory,
         image_encoder: ImageEncoder = _encode_png,
-        video_writer: VideoWriter = write_mp4,
+        video_sink_factory: VideoSinkFactory = open_mp4_sink,
         clock: Clock = _utc_now,
     ) -> None:
         if artifact_store is not None and not isinstance(artifact_store, ArtifactStore):
@@ -307,13 +328,16 @@ class LiberoBackend:
         self._recorder = (
             None
             if record_dir is None
-            else EpisodeRecorder(record_dir, fps=record_fps, video_writer=video_writer, clock=clock)
+            else EpisodeRecorder(
+                record_dir, fps=record_fps, video_sink_factory=video_sink_factory, clock=clock
+            )
         )
         self._suite_loader = suite_loader
         self._env_factory = env_factory
         self._image_encoder = image_encoder
         self._clock = clock
         self._env: Any = None
+        self._success_oracle: Callable[[], Any] | None = None
         self._task: RobotTask | None = None
         self._observation: RobotObservation | None = None
         self._environment_metadata: dict[str, Any] | None = None
@@ -375,36 +399,46 @@ class LiberoBackend:
             camera_height=self._camera_height,
             camera_width=self._camera_width,
         )
+        # Build everything fallible before committing any state, so a failure
+        # closes the env and leaves the backend cleanly inactive.
         try:
             env.reset()
             raw = env.set_init_state(init_states[spec["initial_state_index"]])
             for _ in range(self._settle_steps):
                 raw, _, _, _ = env.step(list(_SETTLE_ACTION))
+            success_oracle = _resolve_success_oracle(env)
+            cameras = _camera_metadata(
+                env,
+                names=(("agentview", "fixed_camera"), ("robot0_eye_in_hand", "wrist_camera")),
+                height=self._camera_height,
+                width=self._camera_width,
+            )
+            environment_metadata = {
+                "backend": "libero",
+                "suite": spec["suite"],
+                "task_order_index": spec["task_order_index"],
+                "task_index": spec["task_index"],
+                "task_name": spec["task_name"],
+                "problem_folder": spec["problem_folder"],
+                "bddl_file": spec["bddl_file"],
+                "initial_state_index": spec["initial_state_index"],
+                "environment_version": task.environment_version,
+                "camera": {"height": self._camera_height, "width": self._camera_width},
+            }
+            if cameras:
+                environment_metadata["cameras"] = cameras
+            observation = self._convert_observation(
+                raw,
+                task=task,
+                environment_metadata=environment_metadata,
+                steps_used=0,
+            )
         except BaseException:
             self._safe_close(env)
             raise
 
-        cameras = _camera_metadata(
-            env,
-            names=(("agentview", "fixed_camera"), ("robot0_eye_in_hand", "wrist_camera")),
-            height=self._camera_height,
-            width=self._camera_width,
-        )
-        environment_metadata = {
-            "backend": "libero",
-            "suite": spec["suite"],
-            "task_order_index": spec["task_order_index"],
-            "task_index": spec["task_index"],
-            "task_name": spec["task_name"],
-            "problem_folder": spec["problem_folder"],
-            "bddl_file": spec["bddl_file"],
-            "initial_state_index": spec["initial_state_index"],
-            "environment_version": task.environment_version,
-            "camera": {"height": self._camera_height, "width": self._camera_width},
-        }
-        if cameras:
-            environment_metadata["cameras"] = cameras
         self._env = env
+        self._success_oracle = success_oracle
         self._task = task
         self._environment_metadata = environment_metadata
         self._terminated = False
@@ -413,16 +447,25 @@ class LiberoBackend:
         self._termination_reason = None
         self._steps_used = 0
         self._max_episode_steps = spec.get("max_episode_steps", self._default_max_episode_steps)
-        self._observation = self._convert_observation(raw, task=task)
+        self._observation = observation
         if self._recorder is not None:
-            self._recorder.start(
-                {
-                    "task_id": task.task_id,
-                    "instruction": task.instruction,
-                    "environment": environment_metadata,
-                }
-            )
-            self._record_step(raw, action=None, reward=None)
+            try:
+                self._recorder.start(
+                    {
+                        "task_id": task.task_id,
+                        "instruction": task.instruction,
+                        "environment": environment_metadata,
+                    }
+                )
+                self._record_step(raw, action=None, reward=None)
+            except BaseException:
+                # Recording is fail-loud, but a recorder fault must not leave
+                # a half-active backend behind the raised error.
+                self._task = None
+                self._observation = None
+                self._environment_metadata = None
+                self._close_env()
+                raise
         return RobotResetResult(
             observation=self._observation,
             info={
@@ -433,8 +476,10 @@ class LiberoBackend:
 
     def observe(self) -> RobotObservation:
         self._require_active("observe")
-        assert self._observation is not None
-        return self._observation
+        observation = self._observation
+        if observation is None:
+            raise RuntimeError("reset must be called before observe")
+        return observation
 
     def execute(self, action: RobotAction) -> RobotTransition:
         self._require_active("execute")
@@ -443,18 +488,24 @@ class LiberoBackend:
         if self._terminated or self._truncated:
             raise RuntimeError("cannot execute an action after the LIBERO episode is terminal")
         rows = self._action_rows(action)
-        assert self._task is not None
-        assert self._env is not None
+        env = self._env
+        task = self._task
+        if env is None or task is None:
+            # Ordinary error path, not an invariant: assert would vanish
+            # under python -O.
+            raise RuntimeError("reset must be called before execute")
 
         executed = 0
         last_reward: float | None = None
         raw = None
         for row in rows:
-            raw, reward, done, _ = self._env.step(list(row))
+            raw, reward, done, _ = env.step(list(row))
             executed += 1
             self._steps_used += 1
             last_reward = None if reward is None else float(reward)
-            succeeded = self._check_success(done)
+            # The oracle was resolved fail-closed at reset; env-signaled done
+            # without oracle success is truncation, never task_success.
+            succeeded = bool(self._success_oracle())
             if succeeded:
                 self._terminated = True
                 self._success = True
@@ -472,7 +523,13 @@ class LiberoBackend:
         assert raw is not None
         if self._recorder is not None and (self._terminated or self._truncated):
             self._recorder.finish(reason=self._termination_reason or "terminal")
-        self._observation = self._convert_observation(raw, task=self._task)
+        assert self._environment_metadata is not None
+        self._observation = self._convert_observation(
+            raw,
+            task=task,
+            environment_metadata=self._environment_metadata,
+            steps_used=self._steps_used,
+        )
         return RobotTransition(
             observation=self._observation,
             steps_used=executed,
@@ -526,12 +583,6 @@ class LiberoBackend:
             frame=frame,
         )
 
-    def _check_success(self, done: Any) -> bool:
-        check = getattr(self._env, "check_success", None)
-        if callable(check):
-            return bool(check())
-        return bool(done)
-
     def _validate_environment_version(self, task: RobotTask) -> None:
         if (
             self._environment_version is not None
@@ -545,6 +596,8 @@ class LiberoBackend:
 
     @staticmethod
     def _validate_suite_task(spec: Mapping[str, Any], suite_task: Any, *, instruction: str) -> None:
+        # Fail closed on absent attributes too: a suite task that cannot be
+        # cross-checked is a task that cannot be verified as the prepared one.
         for field, attribute in (
             ("task_name", "name"),
             ("problem_folder", "problem_folder"),
@@ -552,20 +605,37 @@ class LiberoBackend:
             ("init_states_file", "init_states_file"),
         ):
             actual = getattr(suite_task, attribute, None)
-            if actual is not None and actual != spec[field]:
+            if actual is None:
+                raise ValueError(
+                    f"LIBERO suite task does not expose {attribute!r}; "
+                    f"cannot verify the prepared {field} — refusing to run"
+                )
+            if actual != spec[field]:
                 raise ValueError(
                     "LIBERO task spec mismatch: prepared "
                     f"{field}={spec[field]!r}, suite has {actual!r}; "
                     "refusing to run a different task"
                 )
         language = getattr(suite_task, "language", None)
-        if isinstance(language, str) and language.strip() != instruction.strip():
+        if not isinstance(language, str) or not language.strip():
+            raise ValueError(
+                "LIBERO suite task does not expose its language; "
+                "cannot verify the prepared instruction — refusing to run"
+            )
+        if language.strip() != instruction.strip():
             raise ValueError(
                 "LIBERO task language does not match the prepared instruction; "
                 "refusing to run a different task"
             )
 
-    def _convert_observation(self, raw: Any, *, task: RobotTask) -> RobotObservation:
+    def _convert_observation(
+        self,
+        raw: Any,
+        *,
+        task: RobotTask,
+        environment_metadata: Mapping[str, Any],
+        steps_used: int,
+    ) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise TypeError("LIBERO observation must be a mapping")
         artifact_refs: list[ArtifactRef] = []
@@ -594,13 +664,12 @@ class LiberoBackend:
         proprio = {
             key: _to_json(raw[key], path=f"$.state.{key}") for key in _PROPRIO_KEYS if key in raw
         }
-        assert self._environment_metadata is not None
         metadata = {
             "backend": "libero",
             "task_id": task.task_id,
-            "environment": dict(self._environment_metadata),
+            "environment": dict(environment_metadata),
             "artifact_roles": artifact_roles,
-            "steps_used": self._steps_used,
+            "steps_used": steps_used,
         }
         return RobotObservation(
             state={"proprio": proprio},
@@ -657,6 +726,7 @@ class LiberoBackend:
         return tuple(converted)
 
     def _close_env(self) -> None:
+        self._success_oracle = None
         env, self._env = self._env, None
         if env is not None:
             self._safe_close(env)
@@ -673,7 +743,7 @@ class LiberoBackend:
 
     def _require_active(self, operation: str) -> None:
         self._require_open()
-        if self._task is None:
+        if self._task is None or self._env is None:
             raise RuntimeError(f"reset must be called before {operation}")
 
 
