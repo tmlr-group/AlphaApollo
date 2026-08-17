@@ -37,8 +37,12 @@ def _write_snapshot(path: Path) -> Path:
     return path
 
 
+ENV_VERSION = "robocasa-921c9a5+robosuite-5ce6643"
+
+
 def _prepare(tmp_path: Path, *, dataset_name: str = "robocasa_test"):
     return prepare(
+        environment_version=ENV_VERSION,
         dataset_name=dataset_name,
         data_source=str(_write_snapshot(tmp_path / "snapshot.jsonl")),
         output_root=tmp_path / "prepared",
@@ -66,24 +70,32 @@ def test_env_payload_carries_the_scene_triplet(tmp_path: Path) -> None:
     example = read_prepared("robocasa_test", "v1", tmp_path / "prepared", split="train")[0]
     assert example.grader_id == "environment_success"
     assert example.env_payload == {
+        "benchmark": "robocasa",
+        "environment_version": ENV_VERSION,
         "task_name": "CoffeeSetup",
         "layout_id": 2,
         "style_id": 5,
         "scene_seed": 42,
     }
-    # Unmapped raw fields stay private.
-    assert example.extra == {"horizon": 120}
+    # The envelope is mirrored into extra; unmapped raw fields stay private.
+    assert example.extra == {
+        "benchmark": "robocasa",
+        "environment_version": ENV_VERSION,
+        "horizon": 120,
+    }
 
 
 def test_build_is_deterministic(tmp_path: Path) -> None:
     snapshot = _write_snapshot(tmp_path / "snapshot.jsonl")
     first = prepare(
+        environment_version=ENV_VERSION,
         dataset_name="robocasa_det",
         data_source=str(snapshot),
         output_root=tmp_path / "a",
         output_format=OutputFormat.JSONL,
     )
     second = prepare(
+        environment_version=ENV_VERSION,
         dataset_name="robocasa_det",
         data_source=str(snapshot),
         output_root=tmp_path / "b",
@@ -135,6 +147,7 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
         source.write_text(json.dumps(row) + "\n", encoding="utf-8")
         with pytest.raises(ValueError):
             prepare(
+                environment_version=ENV_VERSION,
                 dataset_name="robocasa_bad",
                 data_source=str(source),
                 output_root=tmp_path / "prepared",
@@ -147,20 +160,50 @@ def test_empty_snapshot_is_rejected(tmp_path: Path) -> None:
     source.write_text("\n", encoding="utf-8")
     with pytest.raises(ValueError, match="empty"):
         prepare(
+            environment_version=ENV_VERSION,
             dataset_name="robocasa_empty",
             data_source=str(source),
             output_root=tmp_path / "prepared",
         )
 
 
+def test_environment_version_is_required() -> None:
+    with pytest.raises(TypeError, match="environment_version"):
+        prepare(output_root=Path("/tmp/never"))
+
+
+def test_blank_environment_version_is_refused(tmp_path: Path) -> None:
+    source = _write_snapshot(tmp_path / "snapshot.jsonl")
+    with pytest.raises(ValueError, match="non-empty"):
+        prepare(
+            environment_version="   ",
+            data_source=str(source),
+            output_root=tmp_path / "prepared",
+        )
+
+
 def test_vendored_snapshot_builds(tmp_path: Path) -> None:
-    prepared = prepare(output_root=tmp_path / "prepared", output_format=OutputFormat.JSONL)
+    prepared = prepare(
+        environment_version=ENV_VERSION,
+        output_root=tmp_path / "prepared",
+        output_format=OutputFormat.JSONL,
+    )
 
     manifest = read_manifest(prepared.manifest_path)
     assert manifest.splits["train"].rows == 370
     examples = read_prepared("robocasa365_tasks", "v1", tmp_path / "prepared", split="train")
     assert all(example.grader_id == "environment_success" for example in examples)
     assert all(
-        set(example.env_payload) == {"task_name", "layout_id", "style_id", "scene_seed"}
+        set(example.env_payload)
+        == {
+            "benchmark",
+            "environment_version",
+            "task_name",
+            "layout_id",
+            "style_id",
+            "scene_seed",
+        }
         for example in examples
     )
+    assert all(example.env_payload["benchmark"] == "robocasa" for example in examples)
+    assert all(example.env_payload["environment_version"] == ENV_VERSION for example in examples)

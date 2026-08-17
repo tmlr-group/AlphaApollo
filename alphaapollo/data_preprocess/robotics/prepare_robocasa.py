@@ -9,7 +9,14 @@ reserved private channel for in-loop environment reward. ``grader_id`` is
 ``environment_success``: the environment, not a text scorer, decides the
 outcome.
 
-This is the first preparer that writes ``env_payload``.
+The private payload follows the robotics envelope contract frozen in #260:
+``benchmark`` and ``environment_version`` are explicit named fields (they
+feed ``RobotTask.benchmark`` / ``RobotTask.environment_version`` in the
+integration layer), and the triplet is backend task metadata. The
+environment version is a REQUIRED build-time input, not provenance: it
+names the robocasa/robosuite checkout that sampled the scenes, which is
+exactly what decides the instructions' wording — a dataset prepared
+against one checkout will not validate on another (#256 review).
 
 The snapshot is regenerated deterministically from the installed
 RoboCasa365 runtime (``generate_robocasa_snapshot``), following the ENPIRE
@@ -63,6 +70,7 @@ def _snapshot_rows(data_source: str | None) -> list[dict[str, Any]]:
 
 def prepare(
     *,
+    environment_version: str,
     dataset_name: str = "robocasa365_tasks",
     data_source: str | None = None,
     output_root: Path | None = None,
@@ -73,10 +81,19 @@ def prepare(
 ) -> PreparedDataset:
     """Prepare RoboCasa task-suite rows with the scene triplet in ``env_payload``.
 
+    ``environment_version`` is required and names the robocasa+robosuite
+    checkout that generated the rows (e.g.
+    ``robocasa-921c9a5+robosuite-5ce6643``); the backend refuses a scene
+    whose sampled instruction differs from the prepared one, so a wrong
+    version here fails closed at integration time.
+
     ``data_source`` overrides the vendored snapshot with a local jsonl path
     (regenerated via ``generate_robocasa_snapshot``); a local file has no Hub
     commit, so its content fingerprint is the provenance.
     """
+    environment_version = environment_version.strip()
+    if not environment_version:
+        raise ValueError("environment_version must be a non-empty string")
 
     # Fail fast on a missing/empty snapshot before the build machinery runs.
     _snapshot_rows(data_source)
@@ -105,7 +122,11 @@ def prepare(
         task_name = str(raw["task_name"]).strip()
         if not task_name:
             raise ValueError(f"robocasa row {record_id!r} has an empty task_name")
-        env_payload: dict[str, Any] = {"task_name": task_name}
+        env_payload: dict[str, Any] = {
+            "benchmark": "robocasa",
+            "environment_version": environment_version,
+            "task_name": task_name,
+        }
         for field in ("layout_id", "style_id", "scene_seed"):
             if field not in raw:
                 raise ValueError(f"robocasa row {record_id!r} is missing {field}")
@@ -126,7 +147,11 @@ def prepare(
                     f"robocasa ids are >= {minimum}"
                 )
             env_payload[field] = number
-        extra = {key: value for key, value in raw.items() if key not in _MAPPED_FIELDS}
+        extra = {
+            "benchmark": "robocasa",
+            "environment_version": environment_version,
+            **{key: value for key, value in raw.items() if key not in _MAPPED_FIELDS},
+        }
         return PreparedExample(
             task_uid=task_uid(context.source_id, record_id),
             source_id=context.source_id,
@@ -163,6 +188,12 @@ def _parser() -> argparse.ArgumentParser:
         "--data-source",
         help=f"Local jsonl snapshot path. Omitted, the vendored {_SNAPSHOT_PATH.name} is used.",
     )
+    parser.add_argument(
+        "--environment-version",
+        required=True,
+        help="The robocasa+robosuite checkout that generated the rows, e.g. "
+        "robocasa-921c9a5+robosuite-5ce6643; recorded in every private row.",
+    )
     parser.add_argument("--output-root", type=Path, default=default_root())
     parser.add_argument("--dataset-name", default="robocasa365_tasks")
     parser.add_argument("--dataset-version", default="v1")
@@ -179,6 +210,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     prepared = prepare(
+        environment_version=args.environment_version,
         dataset_name=args.dataset_name,
         data_source=args.data_source,
         output_root=args.output_root,

@@ -94,13 +94,24 @@ scene_seed)` scene triplet that a training-side loader needs to rebuild the
 exact scene (see [Reserved private fields](#reserved-private-fields)).
 
 ```bash
-# build from the committed snapshot (370 tasks)
-python -m alphaapollo.data_preprocess.robotics.prepare_robocasa
+# build from the committed snapshot (370 tasks); the environment version is
+# required and names the robocasa+robosuite checkout that sampled the scenes
+python -m alphaapollo.data_preprocess.robotics.prepare_robocasa \
+  --environment-version robocasa-921c9a5+robosuite-5ce6643
 
 # or from a locally regenerated snapshot (requires the robocasa runtime)
 python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot --output my.jsonl
-python -m alphaapollo.data_preprocess.robotics.prepare_robocasa --data-source my.jsonl
+python -m alphaapollo.data_preprocess.robotics.prepare_robocasa \
+  --environment-version <robocasa-commit>+robosuite-<commit> --data-source my.jsonl
 ```
+
+The private payload follows the robotics envelope contract (see the LIBERO
+section above): `benchmark="robocasa"` and the required
+`environment_version` are named envelope fields feeding `RobotTask`, with
+the `(task_name, layout_id, style_id, scene_seed)` triplet as backend task
+metadata. The backend refuses a scene whose sampled instruction differs
+from the prepared one, so the version must be the checkout that generated
+the rows — it is task identity, not provenance.
 
 The snapshot rows are generated deterministically (generator seed 42, matching
 the ENPIRE arXiv 2606.19980 matched-evaluation protocol) and instructions are
