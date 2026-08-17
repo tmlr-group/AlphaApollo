@@ -14,9 +14,9 @@ OpenAI-compatible model on port `8001`:
 
 ```bash
 python -m pip install -e ".[mcp]"
-./examples/robotics/serve_local.sh
+./examples/robotics/services/serve_local.sh
 python examples/robotics/run_libero_demo.py
-./examples/robotics/stop_local.sh
+./examples/robotics/services/stop_local.sh
 ```
 
 The two bundled MCP services are deterministic protocol fixtures. Replace the
