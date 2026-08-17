@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import math
 import urllib.error
@@ -59,10 +60,13 @@ def _decode_rpc_json(value: Any) -> Any:
                     "decoding RPent ndarray responses requires the optional robotics dependencies"
                 ) from exc
             raw = base64.b64decode(value["__ndarray__"], validate=True)
+            # Return plain nested lists: every decoded value feeds records
+            # whose validation rejects ndarray, so an array here would only
+            # guarantee a downstream ValueError.
             return (
                 np.frombuffer(raw, dtype=value.get("dtype"))
                 .reshape(value.get("shape", (-1,)))
-                .copy()
+                .tolist()
             )
         return {key: _decode_rpc_json(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -145,8 +149,13 @@ class HttpRobotRpcTransport:
             with urllib.request.urlopen(request, timeout=float(timeout)) as response:
                 raw = response.read()
         except urllib.error.HTTPError as exc:
-            raw = exc.read()
-        except OSError as exc:
+            try:
+                raw = exc.read()
+            except (OSError, http.client.HTTPException) as read_exc:
+                raise RobotRpcError(method, f"HTTP error body unreadable: {read_exc}") from read_exc
+        # BadStatusLine/IncompleteRead subclass HTTPException, not OSError;
+        # unwrapped they would bypass every RobotRpcError handler.
+        except (OSError, http.client.HTTPException) as exc:
             raise RobotRpcError(method, f"HTTP request failed: {exc}") from exc
         try:
             envelope = _decode_rpc_json(json.loads(raw))

@@ -348,7 +348,9 @@ class RoboCasaBackend:
         if not isinstance(metadata, Mapping):
             raise TypeError("RoboCasa get_ep_meta must return a mapping")
         instruction = str(metadata.get("lang", "")).strip()
-        if instruction != task.instruction:
+        # Strip both sides: a prepared instruction with stray whitespace must
+        # not spuriously fail the correct scene (LIBERO compares the same way).
+        if instruction != task.instruction.strip():
             raise ValueError(
                 "RoboCasa reset instruction does not match the prepared task; "
                 "refusing to run a different sampled scene"
