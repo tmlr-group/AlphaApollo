@@ -7,7 +7,6 @@ from pathlib import Path
 
 import yaml
 
-
 _ROOT = Path(__file__).resolve().parents[2]
 _EXAMPLES = _ROOT / "examples"
 
@@ -45,9 +44,7 @@ def test_environment_fragments_name_their_task() -> None:
         assert config["env"]["env_name"] == env_name
 
     alfworld = yaml.safe_load(
-        (_EXAMPLES / "alfworld/configs/alfworld_textworld.yaml").read_text(
-            encoding="utf-8"
-        )
+        (_EXAMPLES / "alfworld/configs/alfworld_textworld.yaml").read_text(encoding="utf-8")
     )
     assert alfworld["env"]["type"] == "AlfredTWEnv"
 
@@ -58,9 +55,7 @@ def test_task_owned_python_examples_parse() -> None:
 
 
 def test_search_launcher_targets_task_local_server() -> None:
-    launcher = (_EXAMPLES / "search/run_retrieval_server.sh").read_text(
-        encoding="utf-8"
-    )
+    launcher = (_EXAMPLES / "search/run_retrieval_server.sh").read_text(encoding="utf-8")
     assert "${search_script_dir}/retriever/retrieval_server.py" in launcher
 
 
