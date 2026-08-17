@@ -14,8 +14,12 @@ from alphaapollo.common.prompts import (
 _CONSUMER_VARIABLES = (
     ("roles.model_default", "user_template", "render_user", {"problem"}),
     ("roles.problem_analyst", "user_template", "render_user", {"problem"}),
+    ("roles.bash_problem_analyst", "user_template", "render_user", {"problem"}),
+    ("roles.python_code_problem_analyst", "user_template", "render_user", {"problem"}),
     ("roles.proposer", "user_template", "render_user", {"problem", "candidate"}),
     ("roles.ensemble_proposer", "user_template", "render_user", {"problem", "candidate"}),
+    ("roles.bash_proposer", "user_template", "render_user", {"problem", "candidate"}),
+    ("roles.python_code_proposer", "user_template", "render_user", {"problem", "candidate"}),
     ("roles.verifier", "user_template", "render_user", {"request_id", "problem", "candidate"}),
     ("roles.reviser", "user_template", "render_user", {"problem", "candidate", "feedback"}),
     (
@@ -24,9 +28,23 @@ _CONSUMER_VARIABLES = (
         "render_user",
         {"problem", "candidate", "feedback"},
     ),
+    ("roles.bash_reviser", "user_template", "render_user", {"problem", "candidate", "feedback"}),
+    (
+        "roles.python_code_reviser",
+        "user_template",
+        "render_user",
+        {"problem", "candidate", "feedback"},
+    ),
     ("roles.finalizer", "user_template", "render_user", {"problem", "candidate", "feedback"}),
     (
         "roles.ensemble_finalizer",
+        "user_template",
+        "render_user",
+        {"problem", "candidate", "feedback"},
+    ),
+    ("roles.bash_finalizer", "user_template", "render_user", {"problem", "candidate", "feedback"}),
+    (
+        "roles.python_code_finalizer",
         "user_template",
         "render_user",
         {"problem", "candidate", "feedback"},
@@ -143,6 +161,50 @@ def test_builtin_prompt_variants_match_their_consumer_variables(
 
     assert prompt.variables[template] == variables
     assert isinstance(getattr(prompt, renderer)(**dict.fromkeys(variables, "value")), str)
+
+
+# The answer-format contract is what extraction reads. Adding tool text to a
+# role must not reword it: an unextractable answer scores as unscoreable, not
+# wrong, so a drifted sentence silently removes the run from the numerator.
+_ANSWER_CONTRACT = (
+    "Put the reasoning first, then give the final answer only inside "
+    "<answer>...</answer>, formatted in LaTeX as \\boxed{...}. Do not put code, "
+    "reasoning, or any other format inside <answer>."
+)
+
+_TOOL_VARIANTS = (
+    ("problem_analyst", False),
+    ("proposer", True),
+    ("reviser", True),
+    ("finalizer", True),
+)
+
+
+@pytest.mark.parametrize(("role", "answers"), _TOOL_VARIANTS)
+@pytest.mark.parametrize("prefix", ["bash", "python_code"])
+def test_tool_role_variants_add_tool_text_without_touching_the_contract(
+    prefix: str, role: str, answers: bool
+) -> None:
+    """The variant differs from its vanilla twin by tool text and nothing else.
+
+    `aime26_cli.yaml` and `aime26_tool.yaml` granted a tool that no role prompt
+    mentioned, so both measured what `aime26_vanilla.yaml` measures. These
+    variants say so; the vanilla resources they mirror stay untouched, which is
+    what keeps the two arms comparable.
+    """
+
+    vanilla = resolve_prompt(f"roles.{role}")
+    variant = resolve_prompt(f"roles.{prefix}_{role}")
+
+    assert variant.user_template == vanilla.user_template
+    assert (_ANSWER_CONTRACT in vanilla.system) is answers
+    assert (_ANSWER_CONTRACT in variant.system) is answers
+    if answers:
+        # Last, so it is the final instruction the model reads before answering.
+        assert variant.system.endswith(_ANSWER_CONTRACT)
+    marker = "`bash` tool" if prefix == "bash" else "<python_code>...</python_code>"
+    assert marker in variant.system
+    assert marker not in vanilla.system
 
 
 def test_every_packaged_prompt_has_a_consumer_variable_contract() -> None:

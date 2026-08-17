@@ -30,8 +30,8 @@ api = ["openai>=1.0"]
 mcp = ["mcp>=1.27,<2"]
 test = [
     "pytest>=7.0",
-    "pyarrow>=15",
-    "sympy>=1.12",
+    "pyarrow>=15,<26",
+    "sympy>=1.12,<2",
     "pyyaml>=6.0",
     "hydra-core>=1.3",
     "omegaconf>=2.3",
@@ -41,8 +41,8 @@ test = [
 dev = [
     "openai>=1.0",
     "pytest>=7.0",
-    "pyarrow>=15",
-    "sympy>=1.12",
+    "pyarrow>=15,<26",
+    "sympy>=1.12,<2",
     "ruff==0.15.6",
     "pyyaml>=6.0",
     "hydra-core>=1.3",
@@ -53,7 +53,7 @@ dev = [
 learning = [
     "torch>=2.1",
     "tensordict>=0.10,<=0.10.0",
-    "datasets>=2.16",
+    "datasets>=2.16,<6",
     "hydra-core>=1.3",
     "omegaconf>=2.3",
     "ray>=2.10",
@@ -68,11 +68,20 @@ learning = [
 ]
 environments = ["omegaconf>=2.3", "requests>=2.31"]
 # Dataset preparation is optional for runtime-only installations.
-data = ["datasets>=2.16", "pyarrow>=15"]
+#
+# Both upper bounds are the next major after the one the suite is run against,
+# measured in this workspace: datasets 5.0.1 and pyarrow 25.0.1. An open range
+# would promise every future major, and neither project keeps a stable API
+# across one -- ``datasets`` 3.0 changed script-dataset loading and ``pyarrow``
+# bumps its major yearly. Raise a bound only after running ``pytest -q`` against
+# the new major and updating the version recorded here.
+data = ["datasets>=2.16,<6", "pyarrow>=15,<26"]
 # Symbolic answer grading; integer-answer benchmarks never need it.
-math = ["sympy>=1.12"]
+# Run against sympy 1.14.0; sympy 2 is unreleased and unmeasured.
+math = ["sympy>=1.12,<2"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
-data-parquet = ["pyarrow>=15"]
+# Bound must stay identical to the ``data`` extra: one version everywhere.
+data-parquet = ["pyarrow>=15,<26"]
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 
@@ -91,7 +100,6 @@ include-package-data = true
 "alphaapollo.common.prompts.resources.roles" = ["*.yaml"]
 "alphaapollo.common.prompts.resources.environments" = ["*.yaml"]
 "alphaapollo.learning.adapters" = ["json/*.json"]
-"alphaapollo.workflows" = ["presets/*.yaml"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.runtime.external.bridge" = ["*.ts"]
 "alphaapollo.learning.on_policy" = [

@@ -1,4 +1,9 @@
-version: 1
+defaults:
+  - workflow
+  - override runtime@runtimes.solver: external
+  - override runtime@runtimes.verifier_runtime: external
+  - override environment: none
+  - _self_
 
 # LIVE recipe: the vanilla topology driven by the real Codex CLI.
 #
@@ -7,7 +12,7 @@ version: 1
 # offline counterpart is `external_fake_vanilla.yaml`.
 #
 #   python -m alphaapollo.workflows.main \
-#     --config examples/reasoning/configs/external_codex_smoke.yaml
+#     --config examples/aime/configs/external_codex_smoke.yaml
 #
 # Differences from the Claude Code recipe, both forced by the CLI:
 #   * Codex has no --system-prompt, so the role's system text is prepended to
@@ -22,8 +27,6 @@ version: 1
 #     - model_provider=vllm
 #     - 'model_providers.vllm.base_url="http://127.0.0.1:8000/v1"'
 #     - 'model_providers.vllm.wire_api="responses"'
-workflow: ../../../alphaapollo/workflows/presets/vanilla_reasoning.yaml
-
 dataset:
   path: ../data/aime2024_smoke1/public.jsonl
   format: jsonl
@@ -34,7 +37,6 @@ dataset:
 
 runtimes:
   solver:
-    type: external
     options:
       agent: codex
       model: default
@@ -44,7 +46,6 @@ runtimes:
         timeout_s: 300
 
   verifier_runtime:
-    type: external
     options:
       agent: codex
       model: default
@@ -52,16 +53,6 @@ runtimes:
         # A verifier that only judges text needs no write access.
         sandbox: read-only
         timeout_s: 300
-
-verifiers:
-  verifier:
-    type: agent
-    options:
-      runtime: verifier_runtime
-
-environment:
-  type: none
-  options: {}
 
 output:
   directory: ../../../runs/external_codex_smoke

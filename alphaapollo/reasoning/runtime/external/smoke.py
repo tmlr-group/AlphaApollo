@@ -25,10 +25,10 @@ the trajectory contract can be checked against agents that behave differently.
 
 ``--bridged`` swaps each agent's native shell for AlphaApollo's own tools, which
 additionally needs rootless podman and the ``mcp`` extra. The ``via`` column
-then shows which tools were really called, and the three differ: Claude Code can
-be left with nothing but the bridge, Codex keeps its own shell and often prefers
-it, and pi -- reached through a bundled extension rather than a built-in MCP
-client -- calls the tools under their plain AlphaApollo names.
+then shows which tools were really called. Claude Code can be left with nothing
+but the bridge; native Codex keeps its own execution tools; and pi-hosted runs,
+including ``codex_via_pi``, reach the bridge through a bundled extension and see
+the tools under their plain AlphaApollo names.
 
 Requires the selected CLIs on PATH and working credentials for each. Every agent
 runs in its own temporary workspace; nothing is written to the repository.
@@ -84,6 +84,14 @@ AGENTS: dict[str, dict[str, Any]] = {
         "binary": "codex",
         "session": {"sandbox": "workspace-write"},
     },
+    "codex_via_pi": {
+        "binary": "pi",
+        "session": {
+            "provider": "openai-codex",
+            "tool_mode": "allowlist",
+            "tools": ["bash"],
+        },
+    },
     "pi": {
         "binary": "pi",
         "session": {"tool_mode": "allowlist", "tools": ["bash"]},
@@ -97,6 +105,7 @@ AGENTS: dict[str, dict[str, Any]] = {
 BRIDGED_SESSIONS: dict[str, dict[str, Any]] = {
     "claude_code": {"tools": [], "safe_mode": False, "permission_mode": "bypassPermissions"},
     "codex": {"sandbox": None},
+    "codex_via_pi": {"provider": "openai-codex", "tool_mode": "no_builtin", "tools": []},
     "pi": {"tool_mode": "no_builtin", "tools": []},
 }
 

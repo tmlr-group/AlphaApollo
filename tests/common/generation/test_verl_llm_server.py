@@ -234,6 +234,54 @@ def test_provider_options_reach_verl_without_overriding_standard_keys() -> None:
         _backend(_FakeClient()).generate(conflicting)
 
 
+def test_extra_sampling_cannot_override_declared_sampling() -> None:
+    """A key in both ``sampling`` and ``extra_sampling`` is refused, naming the key.
+
+    Rule: ``extra_sampling`` adds provider knobs beside the keys the request
+    declares; it never decides one of them. Refused at construction, before any
+    generation is paid for, and refused on key presence rather than on a differing
+    value -- the escape hatch claiming the key is the conflict.
+    """
+    with pytest.raises(GenerationError, match="extra_sampling cannot override standard keys"):
+        VerlLLMServerGenerationBackend(
+            _FakeClient(),
+            _FakeTokenizer(),
+            model_name="qwen3-0.6b",
+            tokenizer_id="qwen-tok",
+            extra_sampling={"temperature": 1.5},
+        )
+
+
+def test_extra_sampling_conflict_names_every_conflicting_key() -> None:
+    with pytest.raises(GenerationError, match=r"standard keys: max_tokens, temperature$"):
+        VerlLLMServerGenerationBackend(
+            _FakeClient(),
+            _FakeTokenizer(),
+            model_name="qwen3-0.6b",
+            tokenizer_id="qwen-tok",
+            extra_sampling={"temperature": 1.5, "max_tokens": 99, "repetition_penalty": 1.05},
+        )
+
+
+def test_non_conflicting_extra_sampling_still_reaches_the_engine() -> None:
+    """The escape hatch keeps working: a key the request does not declare passes through."""
+    client = _FakeClient()
+    backend = VerlLLMServerGenerationBackend(
+        client,
+        _FakeTokenizer(),
+        model_name="qwen3-0.6b",
+        tokenizer_id="qwen-tok",
+        extra_sampling={"repetition_penalty": 1.05, "top_k": 20},
+    )
+    backend.generate(_req("r1"))
+    sampling = client.calls[0]["sampling"]
+    assert sampling["repetition_penalty"] == 1.05
+    assert sampling["top_k"] == 20
+    # ...and the declared sampling is what the engine was told to use.
+    assert sampling["temperature"] == 0.6
+    assert sampling["max_tokens"] == 16
+
+
 def test_backend_refuses_tools() -> None:
     tools = [{"type": "function", "function": {"name": "c", "parameters": {}}}]
     with pytest.raises(GenerationError, match="does not parse tool"):

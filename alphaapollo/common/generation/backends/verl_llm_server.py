@@ -50,8 +50,17 @@ from alphaapollo.common.generation.base import (
     GenerationResponse,
     Provenance,
     _verify_request_identities,
+    reject_standard_key_overrides,
     verify_batch_identity,
 )
+
+# The sampling keys this backend derives from ``request.sampling`` on every call.
+# ``extra_sampling`` may add provider-specific knobs beside them but may not claim
+# one of them, because then two inputs would define one behaviour. Mirrors
+# ``_STANDARD_REQUEST_KEYS`` in the OpenAI-compatible backend: the forced
+# ``logprobs`` flag is the backend's own trainability invariant, not a caller
+# declaration, so it is not in this set (same treatment as over there).
+_STANDARD_SAMPLING_KEYS = frozenset({"temperature", "top_p", "max_tokens"})
 
 _VERL_CAPABILITIES = BackendCapabilities(
     token_native=True,
@@ -186,6 +195,14 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
             raise ValueError(
                 f"prompt_truncation must be one of {sorted(_PROMPT_TRUNCATION_POLICIES)}"
             )
+        # Refuse here, not at first generate: ``extra_sampling`` is fixed at
+        # construction and the keys it may not claim are static, so the conflict is
+        # knowable before any inference is paid for.
+        reject_standard_key_overrides(
+            option_name="extra_sampling",
+            options=extra_sampling or {},
+            standard_keys=_STANDARD_SAMPLING_KEYS,
+        )
         self._client = client
         self._tokenizer = tokenizer
         self._model_name = model_name
@@ -254,6 +271,9 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
             "top_p": request.sampling.top_p,
             "max_tokens": request.sampling.max_tokens,
         }
+        # Disjoint by construction: __init__ refused any extra_sampling key that
+        # this request's declared sampling already owns, so this adds knobs rather
+        # than overriding what the caller declared.
         sampling_params.update(self._extra_sampling)
         reserved = {"temperature", "top_p", "max_tokens", "logprobs", "n"}
         collisions = sorted(reserved.intersection(request.provider_options))
@@ -265,10 +285,13 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
         sampling_params.update(request.provider_options)
         sampling_params["logprobs"] = True
 
-        # The outer request_id is verl's sticky-session / load-balancer key: keeping
-        # it stable across a trajectory's turns keeps them on the same replica and
-        # preserves the server's prefix cache. Honour an explicit routing_key, else
-        # fall back to the request's own id (never a fresh per-call UUID).
+        # The outer request_id is verl's sticky-session / load-balancer key: requests
+        # sharing it land on one replica and reuse its prefix cache. Honour an explicit
+        # routing_key, else fall back to the request's own id (never a fresh per-call
+        # UUID). Note the key's real scope is a step batch, not one trajectory: the
+        # workflow executor gives every branch of a step the same key, so the k samples
+        # of a prompt share a replica -- which is the point, since they share a prefix.
+        # It is therefore NOT a unique per-generation id and must not be used as one.
         transport_id = request.routing_key or request.request_id
         output = await self._client.generate(
             request_id=transport_id,

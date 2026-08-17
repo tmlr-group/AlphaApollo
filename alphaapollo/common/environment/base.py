@@ -34,6 +34,8 @@ class EnvironmentContext:
     task_payload: dict[str, Any] = field(default_factory=dict)
     environment_config: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    sample_id: int = 0
+    routing_key: str = ""
 
     def __post_init__(self) -> None:
         for name in ("session_id", "actor", "branch_id"):
@@ -48,6 +50,12 @@ class EnvironmentContext:
             or self.round_index < 0
         ):
             raise ValueError("round_index must be a non-negative integer")
+        if (
+            isinstance(self.sample_id, bool)
+            or not isinstance(self.sample_id, int)
+            or self.sample_id < 0
+        ):
+            raise ValueError("sample_id must be a non-negative integer")
         if self.seed is not None and (
             isinstance(self.seed, bool) or not isinstance(self.seed, int)
         ):
@@ -55,6 +63,8 @@ class EnvironmentContext:
         for name in ("system_prompt", "user_prompt"):
             if not isinstance(getattr(self, name), str):
                 raise TypeError(f"{name} must be a string")
+        if not isinstance(self.routing_key, str):
+            raise TypeError("routing_key must be a string")
         for name in ("task_payload", "environment_config", "metadata"):
             value = getattr(self, name)
             if not isinstance(value, dict):

@@ -48,6 +48,7 @@ Component schema changes must include regenerated adjacent JSON Schema artifacts
 
 - Follow the forms under `.github/ISSUE_TEMPLATE/` and `.github/PULL_REQUEST_TEMPLATE.md`.
 - Repository skills are under `.agents/skills/`, where Codex discovers project-scoped skills.
+- Use `$write-clear-code` when implementing or refactoring code to keep ownership, reuse, file boundaries, and control flow simple and navigable.
 - Use `$prepare-contribution` to search for related work and draft, check, create, or update an issue or PR.
 - Use `$review-pr` for an evidence-first PR review against the actual base branch.
 - Review the diff and relevant code paths yourself; do not rely on the PR summary, checkboxes, CI, or another AI review as evidence.

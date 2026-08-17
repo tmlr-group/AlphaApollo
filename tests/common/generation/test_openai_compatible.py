@@ -181,6 +181,49 @@ def test_batch_preserves_identity_and_order() -> None:
     assert [r.sample_id for r in out] == [0, 1, 2]
 
 
+def test_routing_key_is_not_sent_and_never_as_the_request_id_header() -> None:
+    """Rule: this backend does not carry ``routing_key`` -- deliberately, not by oversight.
+
+    A routing key is a sticky hint for a replica pool and is deliberately shared
+    (the workflow executor gives one key to all k branches of a step). An
+    OpenAI-compatible endpoint offers no field with that meaning. ``X-Request-Id``
+    is the nearest candidate and vLLM does adopt it, but it adopts it as the
+    *unique request id*: sending a shared key there makes k independent generations
+    report one ``response_id`` -- a value that is persisted into trajectory and
+    learning capture records -- while routing nothing, since a single endpoint has
+    no replicas. So the key stays behind rather than being relabelled into an
+    identifier. This fails if a future edit sends it anyway.
+    """
+    backend, client = _backend(_response(content="hi"))
+    req = GenerationRequest(
+        request_id="r0",
+        model="qwen3-0.6b",
+        messages=[{"role": "user", "content": "hi"}],
+        sampling=SamplingOptions(temperature=0.7, max_tokens=8),
+        routing_key="input-3:solve:iteration-2",
+    )
+    resp = backend.generate(req)
+    sent = client.chat.completions.kwargs
+    assert "extra_headers" not in sent
+    assert not any("input-3" in str(value) for value in sent.values())
+    # The server's own id is what identifies the generation, not the routing key.
+    assert resp.backend_metadata["response_id"] == "chatcmpl-1"
+
+
+def test_routing_key_does_not_disturb_caller_headers() -> None:
+    backend, client = _backend(_response(content="hi"))
+    req = GenerationRequest(
+        request_id="r0",
+        model="qwen3-0.6b",
+        messages=[{"role": "user", "content": "hi"}],
+        sampling=SamplingOptions(temperature=0.7, max_tokens=8),
+        provider_options={"extra_headers": {"X-Tenant": "team-a"}},
+        routing_key="sticky",
+    )
+    backend.generate(req)
+    assert client.chat.completions.kwargs["extra_headers"] == {"X-Tenant": "team-a"}
+
+
 def test_provider_options_cannot_override_standard_keys() -> None:
     backend, _ = _backend(_response(content="hi"))
     req = GenerationRequest(

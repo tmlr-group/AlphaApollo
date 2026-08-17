@@ -23,6 +23,12 @@ a fifth agent means adding one file here and one registry entry.
 from alphaapollo.reasoning.runtime.external.agents.claude_code import ClaudeCodeSession
 from alphaapollo.reasoning.runtime.external.agents.codex import CodexSession
 from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
-from alphaapollo.reasoning.runtime.external.agents.pi import PiSession
+from alphaapollo.reasoning.runtime.external.agents.pi import CodexViaPiSession, PiSession
 
-__all__ = ["ClaudeCodeSession", "CodexSession", "FakeExternalSession", "PiSession"]
+__all__ = [
+    "ClaudeCodeSession",
+    "CodexSession",
+    "CodexViaPiSession",
+    "FakeExternalSession",
+    "PiSession",
+]

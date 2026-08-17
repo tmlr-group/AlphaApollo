@@ -7,12 +7,12 @@ from typing import Any
 
 _EXPORTS = {
     "ArtifactStore": "alphaapollo.common.execution.workspace",
-    "CancellationToken": "alphaapollo.common.execution.backends.base",
+    "CancellationToken": "alphaapollo.common.execution.sandbox.base",
     "ExecutionContext": "alphaapollo.common.execution.tools.base",
     "ExecutionRuntime": "alphaapollo.common.execution.session",
     "ExecutionRuntimeSession": "alphaapollo.common.execution.session",
-    "OutputChunk": "alphaapollo.common.execution.backends.base",
-    "OutputSink": "alphaapollo.common.execution.backends.base",
+    "OutputChunk": "alphaapollo.common.execution.sandbox.base",
+    "OutputSink": "alphaapollo.common.execution.sandbox.base",
     "SandboxSession": "alphaapollo.common.execution.session",
     "SandboxSessionError": "alphaapollo.common.execution.session",
     "ToolError": "alphaapollo.common.execution.tools.base",

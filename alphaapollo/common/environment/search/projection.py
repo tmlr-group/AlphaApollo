@@ -9,6 +9,11 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+# Deliberately not ``grader.text.answer_block``: that returns the *last*
+# complete block, which is what a grader must read. Projection takes the
+# *first* block and counts bare tags, because a response carrying two blocks is
+# a format violation here rather than a later answer superseding an earlier one.
+# Sharing one scan would change which responses are marked invalid.
 _SEARCH_BLOCK = re.compile(r"<search>(.*?)</search>", re.IGNORECASE | re.DOTALL)
 _ANSWER_BLOCK = re.compile(r"<answer>(.*?)</answer>", re.IGNORECASE | re.DOTALL)
 _SEARCH_TAG = re.compile(r"<search>", re.IGNORECASE)

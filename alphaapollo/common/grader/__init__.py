@@ -24,6 +24,7 @@ from alphaapollo.common.grader.declared import (
     declared_answers_equivalent,
     extract_declared_answer,
 )
+from alphaapollo.common.grader.exact import check_exact_match
 from alphaapollo.common.grader.math.equivalence import answers_equivalent, normalize_final_answer
 from alphaapollo.common.grader.math.extract import extract_boxed_answer, extract_final_answer
 from alphaapollo.common.grader.math.integer import (
@@ -44,6 +45,7 @@ __all__ = [
     "answers_equivalent",
     "available_graders",
     "check_integer_answer",
+    "check_exact_match",
     "declared_answer_key",
     "declared_answers_equivalent",
     "extract_boxed_answer",

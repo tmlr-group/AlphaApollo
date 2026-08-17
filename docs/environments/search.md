@@ -35,7 +35,7 @@ normalized exact match equals one of the dataset targets, otherwise `0`.
 The AlphaApollo training process does not load FAISS or the corpus. The
 retrieval service is a separate process, matching `verl-agent`; it can run in a
 dedicated Python environment and on different GPUs or hosts. AlphaApollo ships
-the reference E5/FAISS service under `examples/_unowned/search/retriever/`, so a separate
+the reference E5/FAISS service under `examples/search/retriever/`, so a separate
 `verl-agent` checkout is not required.
 
 ## Install the AlphaApollo side
@@ -66,7 +66,7 @@ dataset used by `verl-agent` and writes `env_kwargs` containing `question`,
 `ground_truth`, and `data_source`:
 
 ```bash
-python examples/_unowned/data_preprocess/preprocess_search_r1_dataset.py \
+python examples/search/prepare_search_r1_dataset.py \
   --local-dir ~/data/searchR1_processed_direct
 ```
 
@@ -86,7 +86,7 @@ Use them as `data.train_files` and `data.val_files` in the training config.
 script. Allow roughly 160 GB while retaining the downloaded parts and archive:
 
 ```bash
-python examples/_unowned/search/retriever/download_search_r1.py \
+python examples/search/retriever/download_search_r1.py \
   --local-dir /path/to/searchR1
 ```
 
@@ -109,7 +109,7 @@ the device selected by `SEARCH_R1_DEVICE`:
 ```bash
 SEARCH_R1_DATA_DIR=/path/to/searchR1 \
 SEARCH_R1_DEVICE=cuda \
-bash examples/_unowned/search/retriever/retrieval_launch.sh
+bash examples/search/run_retrieval_server.sh
 ```
 
 The first launch converts the JSONL corpus to Hugging Face Datasets' Arrow
@@ -126,7 +126,7 @@ curl -s http://127.0.0.1:8000/retrieve \
 
 ## Configuration
 
-Start from [the Search environment fragment](../../examples/_unowned/configs/environments/search.yaml):
+Start from [the Search environment fragment](../../examples/search/configs/search.yaml):
 
 ```yaml
 data:

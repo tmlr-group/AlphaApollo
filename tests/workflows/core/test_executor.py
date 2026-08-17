@@ -22,7 +22,7 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutionError, WorkflowExecutor
-from alphaapollo.workflows.workflow import Workflow, WorkflowInput
+from alphaapollo.workflows.records import Workflow, WorkflowInput
 
 
 class FakeRuntime(AgentRuntime):
@@ -405,6 +405,49 @@ def test_ensemble_selection_is_stable_and_preserves_branch_steps() -> None:
     assert [step.branch_index for step in result.steps] == [0, 1, 2]
     assert len(runtime.batches) == 1
     assert len(runtime.batches[0]) == 3
+
+
+def test_diverged_branches_keep_their_own_outputs_and_their_own_step_groups() -> None:
+    """Once branches route differently, each output must return to its own branch.
+
+    A scheduling round matches a group's outputs back to its slots by
+    ``(input_index, branch_index)``. This is the case where that matters: branch 0
+    is at ``accepted`` while branch 1 is at ``repaired``, so two groups run in the
+    same round and a mismatched key would splice one branch's answer into the
+    other's history rather than failing.
+
+    It also pins the current batching contract: two slots of the same input, at
+    different steps, on the same runtime, are two separate ``run_batch`` calls.
+    """
+
+    raw = {**_branching_config(), "ensemble": {"replicas": 2, "strategy": "first"}}
+    runtime = FakeRuntime(lambda task: f"{task.system}:{task.metadata['branch_index']}")
+    verifier = FakeVerifier(
+        lambda request: "pass" if request.metadata["branch_index"] == 0 else "fail"
+    )
+
+    result = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": runtime},
+        verifiers={"judge": verifier},
+    ).run(WorkflowInput(input_id="diverging", problem="P"))
+
+    by_branch: dict[int, list[str]] = {0: [], 1: []}
+    for step in result.steps:
+        by_branch[step.branch_index].append(step.step_id)
+    assert by_branch[0] == ["propose", "verify", "accepted"]
+    assert by_branch[1] == ["propose", "verify", "repaired", "accepted"]
+    assert all(
+        step.output.final_text.endswith(f":{step.branch_index}")
+        for step in result.steps
+        if isinstance(step.output, AgentResult)
+    )
+    # Round 3 splits: `accepted` for branch 0 and `repaired` for branch 1 reach the
+    # same runtime as two calls, because the group key includes the step id.
+    branch_groups = [
+        sorted(task.metadata["branch_index"] for task in batch) for batch in runtime.batches
+    ]
+    assert branch_groups == [[0, 1], [0], [1], [1]]
 
 
 def test_agent_ensemble_votes_on_declared_answer_and_empty_answers_abstain() -> None:

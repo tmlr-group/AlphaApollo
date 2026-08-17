@@ -44,6 +44,17 @@ __all__ = [
 ]
 
 
+# The one ``GenerationResponse.finish_reason`` that means "the sampler stopped
+# this reply at ``max_tokens``" rather than "the model chose to stop".  Both
+# shipped Generation backends normalize onto it: the OpenAI-compatible backend
+# passes the provider's value through, and the verl server maps its
+# ``stop_reason``.  ``ExternalAgentRuntime`` synthesizes a ``finish_reason``
+# from its own episode-termination vocabulary instead and so never matches --
+# correctly, because that runtime does not own the sampler and cannot observe a
+# token ceiling it never set.
+_TRUNCATED_FINISH_REASON = "length"
+
+
 def _require_non_negative_int(value: int, *, name: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a non-negative integer")
@@ -180,6 +191,31 @@ class AgentResult:
     termination_reason: str = "final"
     metadata: Mapping[str, Any] = field(default_factory=dict)
     initial_observation: Any = None
+    # Whether the reply that produced ``final_text`` was cut off at the
+    # sampler's ``max_tokens``, rather than the model choosing to stop.
+    #
+    # This is a second fact beside ``termination_reason``, never a replacement
+    # for it. ``termination_reason`` is the Environment's answer to "is this
+    # episode over"; the Environment is handed the model's text as an action and
+    # never sees a ``GenerationResponse``, so a reply cut mid-sentence that still
+    # looks answer-shaped ends the episode ``completed``/``final``. Both can be
+    # true at once -- an episode stopped at ``max_steps`` whose last generation
+    # was also truncated -- so collapsing them into one value would lose one.
+    #
+    # Derived, never supplied. ``init=False`` leaves exactly one authority for
+    # the fact: the turns this result already carries. No producer can record a
+    # truncation flag that its own trajectory contradicts, and no Runtime has to
+    # remember to set it.
+    #
+    # It reflects the LAST turn. That is the turn whose text became
+    # ``final_text``, and ``final_text`` is what every consumer downstream reads:
+    # answer extraction, verdict parsing, and scoring see no other turn. A turn
+    # cut off earlier in the loop is real evidence that ``max_tokens`` is too
+    # low, but it did not damage what was recorded, and it stays visible
+    # per-turn in the trajectory projection, which persists each turn's
+    # ``finish_reason`` verbatim. Widening this to "some turn was cut off" would
+    # make it unable to answer the question its consumers actually ask.
+    output_truncated: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.task_id, str) or not self.task_id.strip():
@@ -194,6 +230,13 @@ class AgentResult:
         if not isinstance(self.metadata, Mapping):
             raise TypeError("metadata must be a mapping")
         object.__setattr__(self, "turns", turns)
+        object.__setattr__(
+            self,
+            "output_truncated",
+            bool(turns)
+            and getattr(turns[-1].generation_response, "finish_reason", None)
+            == _TRUNCATED_FINISH_REASON,
+        )
         object.__setattr__(
             self,
             "metadata",

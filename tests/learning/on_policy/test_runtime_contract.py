@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import yaml
 
 torch = pytest.importorskip("torch")
 DataProto = pytest.importorskip("verl").DataProto
@@ -128,6 +129,60 @@ def test_sokoban_config_resolves_against_pinned_verl() -> None:
     combined = result.stdout + result.stderr
     assert result.returncode == 0, combined[:4000]
     assert "env_name: sokoban" in combined
+
+
+@pytest.mark.parametrize(
+    ("task", "train_batch_size", "val_batch_size", "rollout_n"),
+    [
+        ("alfworld", 8, 8, 4),
+        ("search", 32, 64, 5),
+        ("sokoban", 8, 8, 8),
+        ("webshop", 4, 4, 4),
+    ],
+)
+def test_environment_training_recipe_resolves_against_pinned_verl(
+    task: str,
+    train_batch_size: int,
+    val_batch_size: int,
+    rollout_n: int,
+) -> None:
+    repository = Path(__file__).parents[3]
+    env = {
+        **os.environ,
+        "AA_MODEL_PATH": "Qwen/Qwen2.5-0.5B-Instruct",
+        "AA_TRAIN_FILES": "/tmp/train.parquet",
+        "AA_VAL_FILES": "/tmp/val.parquet",
+    }
+    verl_path = str(repository / "third_party" / "verl")
+    env["PYTHONPATH"] = os.pathsep.join(
+        value for value in (verl_path, env.get("PYTHONPATH")) if value
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "alphaapollo.learning.on_policy.main_on_policy",
+            "--config-dir",
+            str(repository / "examples" / task / "configs"),
+            "--config-name",
+            "train",
+            "--cfg",
+            "job",
+        ],
+        cwd=repository,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0, combined[:4000]
+    config = yaml.safe_load(result.stdout)
+    assert config["env"]["env_name"] == task
+    assert config["env"]["rollout"]["n"] == rollout_n
+    assert config["data"]["train_batch_size"] == train_batch_size
+    assert config["data"]["val_batch_size"] == val_batch_size
 
 
 def _rollout_row(traj_uid: str, *, active: bool = True, response_id: int = 3) -> dict:

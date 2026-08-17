@@ -12,7 +12,6 @@ import math
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -337,6 +336,86 @@ def test_agent_result_rejects_turns_after_a_terminal_transition() -> None:
 
     with pytest.raises(ValueError, match="final turn"):
         AgentResult(task_id="task", final_text="done", turns=turns)
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "truncated"),
+    [("length", True), ("stop", False), ("tool_calls", False), (None, False)],
+)
+def test_a_result_records_whether_its_answer_bearing_reply_was_cut_off(
+    finish_reason: str | None, truncated: bool
+) -> None:
+    """Two different "why did it stop", and both reach the record.
+
+    The Environment is handed the model's text as an action and never sees a
+    ``GenerationResponse``, so a reply the sampler clipped mid-sentence that
+    still looks answer-shaped ends the episode ``final`` exactly like a complete
+    one. ``termination_reason`` keeps saying what the Environment decided;
+    ``output_truncated`` says what the sampler did.
+    """
+
+    result = AgentResult(
+        task_id="task",
+        final_text="Let the distance be $d$ miles. Then the",
+        turns=(
+            AgentTurn(
+                0,
+                object(),
+                _Response(
+                    "r", "Let the distance be $d$ miles. Then the", finish_reason=finish_reason
+                ),
+                _final(),
+            ),
+        ),
+    )
+
+    assert result.output_truncated is truncated
+    assert result.termination_reason == "final"
+
+
+def test_truncation_is_read_from_the_answer_bearing_turn_not_from_any_turn() -> None:
+    """The last turn is the one whose text became ``final_text``.
+
+    A turn clipped earlier in the loop is real evidence that ``max_tokens`` is
+    low, but the model was fed the truncated text back and went on to answer, so
+    nothing downstream reads it: extraction, verdict parsing, and scoring see
+    ``final_text`` and no other turn. That earlier turn stays visible as its own
+    ``finish_reason`` in the trajectory projection.
+    """
+
+    call_id = "mid-loop-call"
+    recovered = AgentResult(
+        task_id="task",
+        final_text="answer 42",
+        turns=(
+            AgentTurn(
+                0,
+                object(),
+                _Response("r0", "", tool_calls=(_Call(call_id),), finish_reason="length"),
+                _tool(call_id),
+            ),
+            AgentTurn(1, object(), _Response("r1", "answer 42"), _final()),
+        ),
+    )
+
+    assert recovered.output_truncated is False
+    assert recovered.turns[0].generation_response.finish_reason == "length"
+
+
+def test_a_result_with_no_turns_is_not_reported_as_truncated() -> None:
+    assert AgentResult(task_id="task", final_text="done").output_truncated is False
+
+
+def test_a_producer_cannot_declare_a_truncation_its_own_turns_deny() -> None:
+    """One authority for the fact: the turns the result already carries.
+
+    The field is derived at construction rather than passed in, so no Runtime can
+    record a truncation flag that contradicts its own trajectory, and none has to
+    remember to set one.
+    """
+
+    with pytest.raises(TypeError, match="output_truncated"):
+        AgentResult(task_id="task", final_text="done", output_truncated=True)  # type: ignore[call-arg]
 
 
 def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps() -> None:
@@ -797,63 +876,9 @@ def test_only_generate_batch_is_the_supported_generation_entrypoint() -> None:
         _runtime(SingleOnlyBackend(), environments)
 
 
-def test_runtime_uses_canonical_generation_records_when_available(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    events: list[tuple[str, str, Any]] = []
+def test_runtime_builds_the_canonical_common_generation_records() -> None:
+    """A strict Common backend must never be handed a private duck type."""
 
-    @dataclass(frozen=True)
-    class CanonicalSampling:
-        temperature: float
-        max_tokens: int
-        top_p: float
-
-    @dataclass(frozen=True)
-    class CanonicalRequest:
-        request_id: str
-        model: str
-        messages: Sequence[Mapping[str, Any]]
-        sampling: CanonicalSampling
-        group_id: str = ""
-        sample_id: int = 0
-        tools: Sequence[Mapping[str, Any]] = ()
-        tool_choice: str | None = None
-        provider_options: Mapping[str, Any] = field(default_factory=dict)
-        routing_key: str = ""
-
-    response: _Response | None = None
-
-    class StrictBackend:
-        def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
-            nonlocal response
-            assert len(requests) == 1
-            request = requests[0]
-            assert isinstance(request, CanonicalRequest)
-            assert isinstance(request.sampling, CanonicalSampling)
-            response = _echo(request, content="canonical")
-            return [response]
-
-    monkeypatch.setattr(
-        runtime_module,
-        "_generation_record_types",
-        lambda: (CanonicalSampling, CanonicalRequest),
-    )
-    environments = {"a": _Environment("a", [_final()], events)}
-
-    result = _runtime(StrictBackend(), environments).run(_task("a"))
-
-    assert result.final_text == "canonical"
-    assert result.turns[0].generation_response is response
-
-
-def test_runtime_stacks_with_pr189_concrete_generation_contract() -> None:
-    """Exercise the real sibling contract when PR #189 is present in the tree."""
-
-    base_path = (
-        Path(runtime_module.__file__).resolve().parents[2] / "common" / "generation" / "base.py"
-    )
-    if not base_path.is_file():
-        pytest.skip("PR #189 common.generation.base is not present on this base branch")
     generation = importlib.import_module("alphaapollo.common.generation.base")
 
     events: list[tuple[str, str, Any]] = []

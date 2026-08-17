@@ -24,8 +24,7 @@ from alphaapollo.common.environment.webshop import (
 
 def test_alfworld_example_config_uses_portable_data_root():
     config_path = (
-        Path(__file__).resolve().parents[2]
-        / "examples/_unowned/configs/environments/alfworld_textworld.yaml"
+        Path(__file__).resolve().parents[2] / "examples/alfworld/configs/alfworld_textworld.yaml"
     )
     config_text = config_path.read_text(encoding="utf-8")
 

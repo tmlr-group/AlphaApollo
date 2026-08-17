@@ -9,6 +9,7 @@ Learning, and Evolving.
 - `generation/`: one model generation and backend adapters (Issue #185).
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
+- `grader/`: policy-free answer normalization and deterministic grading.
 - `prompts/`: canonical prompt resources and policy-free rendering shared by
   Learning and Reasoning.
 - `trajectory/`: complete episode capture, read-back, and persistence.
@@ -18,16 +19,47 @@ Learning, and Evolving.
 Some established modules intentionally expose more than one closely related
 primitive. Their filenames are kept stable for import compatibility:
 
-- `environment/default/environment.py` contains the generic tool-capable
-  Environment together with the bridges that connect it to tool execution.
-- `execution/backends/docker.py` contains local and Docker backends plus the
-  backend manager; rootless Podman mechanics remain in `backends/podman.py`.
-- `execution/session.py` owns execution lifecycles and the Environment-facing
-  tool gateway. `execution/tools/gateway.py` owns pre-execution authorization.
-- `execution/workspace.py` owns local artifact storage, workspace leases,
-  snapshots, exports, and disposable verifier staging.
-- `trajectory/recorder.py` owns episode assembly, Environment capture,
-  sanitization, persistence adapters, and capture read-back.
+- `environment/default/environment.py` is the stable default Environment facade.
+  Tool bridges, the single-episode lifecycle, and outcome projection live in
+  focused sibling modules under `environment/default/`.
+- `execution/sandbox/docker.py` owns the Docker CLI environment and backend.
+  `sandbox/local.py` owns host-local subprocess execution,
+  `sandbox/manager.py` selects a backend, and
+  `execution/sandbox/podman.py` owns the stable rootless Podman facade.
+  Podman subprocess runners, CLI lifecycle,
+  and backend adaptation live under `sandbox/_podman/`. The former imports
+  from `docker.py` and all established `execution/backends/` paths remain
+  available as compatibility aliases.
+- `execution/session.py` is the stable session import facade. Backend borrowing,
+  runtime sessions, the Environment-facing tool gateway, and the legacy session
+  live in focused `execution/_session/` modules. `execution/tools/gateway.py`
+  owns pre-execution authorization.
+- `execution/workspace.py` is the stable workspace import facade. Its internal
+  implementations are separated under `execution/_workspace/` into artifact
+  storage, leases, snapshots, host exports, and disposable verifier staging.
+- `execution/output.py` owns backend-neutral bounded output capture and rendering.
+  Podman runners and shell tools depend on this lower-level primitive instead
+  of sandbox backends importing tool builtins.
+- `execution/sandbox/local.py` bounds wall clock, CPU time and open files, and
+  bounds address space where the platform enforces `RLIMIT_AS` (macOS does not,
+  and says so). It does **not** bound process count at any setting: `RLIMIT_NPROC`
+  is enforced per real uid rather than per sandbox, so the OS's per-user limit is
+  the only backstop and `max_processes` is refused rather than applied as
+  something else. A per-sandbox process cap means the Podman backend, whose
+  `--pids-limit` is a per-container cgroup limit.
+- `execution/process_group.py` owns group-wide signalling of sandboxed children,
+  so a timeout stops the whole subtree instead of orphaning what the command
+  spawned. Every backend that spawns one starts it with `start_new_session=True`
+  and stops it through this primitive; the two halves are one contract.
+- `execution/tools/builtins/shell.py` is the stable shell-tool facade. Bash
+  adaptation and compatibility Python execution live under
+  `execution/tools/builtins/_shell/`.
+- `execution/tools/builtins/files.py` is the stable workspace-tool facade.
+  Worker source, command construction, and host-side adapters live separately
+  under `execution/tools/builtins/_files/`.
+- `trajectory/recorder.py` is the stable recording facade. Episode assembly,
+  capture contracts, sinks, bounded sanitization, and typed replay live in
+  focused `trajectory/_recorder/` modules.
 
 Within these modules, section comments make contract and lifecycle boundaries
 explicit, while private helpers stay close to the code they support. Canonical

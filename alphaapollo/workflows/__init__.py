@@ -10,10 +10,12 @@ from alphaapollo.workflows.config import (
     ConfigError,
     DatasetConfig,
     EnsembleConfig,
+    ExecutionConfig,
     OutputConfig,
     ResourceConfig,
     RoleConfig,
     RunConfig,
+    ScoringConfig,
     StepConfig,
     TransitionConfig,
     WorkflowConfig,
@@ -21,17 +23,20 @@ from alphaapollo.workflows.config import (
     load_workflow_config,
 )
 from alphaapollo.workflows.executor import WorkflowExecutionError, WorkflowExecutor
-from alphaapollo.workflows.workflow import StepResult, Workflow, WorkflowInput, WorkflowResult
+from alphaapollo.workflows.records import StepResult, Workflow, WorkflowInput, WorkflowResult
+from alphaapollo.workflows.run import run_workflow
 
 __all__ = [
     "CONFIG_VERSION",
     "ConfigError",
     "DatasetConfig",
+    "ExecutionConfig",
     "EnsembleConfig",
     "OutputConfig",
     "ResourceConfig",
     "RoleConfig",
     "RunConfig",
+    "ScoringConfig",
     "StepConfig",
     "StepResult",
     "TransitionConfig",
@@ -43,4 +48,5 @@ __all__ = [
     "WorkflowResult",
     "load_run_config",
     "load_workflow_config",
+    "run_workflow",
 ]

@@ -29,6 +29,9 @@ Speaks ``chat.completions`` over HTTP. Two modes:
 The OpenAI package is imported lazily. When ``return_token_ids`` is requested but
 the endpoint does not return ids/logprobs, generation fails loudly rather than
 silently degrading a training rollout to text.
+
+``routing_key`` is NOT carried by this backend, and the omission is deliberate --
+see :meth:`OpenAICompatibleGenerationBackend._one`.
 """
 
 from __future__ import annotations
@@ -46,6 +49,7 @@ from alphaapollo.common.generation.base import (
     GenerationResponse,
     Provenance,
     ToolCall,
+    reject_standard_key_overrides,
 )
 
 _STANDARD_REQUEST_KEYS = frozenset(
@@ -121,10 +125,11 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         return [self._one(request) for request in requests]
 
     def _one(self, request: GenerationRequest) -> GenerationResponse:
-        conflicts = _STANDARD_REQUEST_KEYS.intersection(request.provider_options)
-        if conflicts:
-            names = ", ".join(sorted(conflicts))
-            raise GenerationError(f"provider_options cannot override standard keys: {names}")
+        reject_standard_key_overrides(
+            option_name="provider_options",
+            options=request.provider_options,
+            standard_keys=_STANDARD_REQUEST_KEYS,
+        )
 
         kwargs: dict[str, Any] = {
             "model": request.model,
@@ -138,6 +143,21 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             if request.tool_choice is not None:
                 kwargs["tool_choice"] = request.tool_choice
         kwargs.update(request.provider_options)
+        # ``request.routing_key`` is deliberately NOT sent, and specifically not as
+        # the ``X-Request-Id`` header. Measured against vLLM 0.19.1 (qwen3.5-27b,
+        # 2026-08-16): the server does adopt that header -- the completion returns as
+        # ``chatcmpl-<header>`` -- but adopting it as the *request id* is the problem,
+        # not the feature. A routing key is deliberately shared (the workflow executor
+        # gives one key to all k branches of a step), while a request id must identify
+        # one generation; sending the first as the second made a k=4 batch record one
+        # ``response_id`` for four independent generations, and that field is persisted
+        # into trajectory records and learning capture records. Nor would it buy what
+        # the key is for: a single endpoint has no replicas to be sticky about, and
+        # ``X-Request-Id`` is not consulted for replica affinity, so the header is a
+        # relabelling rather than routing. The same probe showed the alternatives are
+        # not carriers either -- an extra body field and the standard ``user`` field
+        # were both accepted and ignored. This transport therefore has no faithful
+        # carrier for a sticky-session key; see ``GenerationRequest.routing_key``.
         if self._return_token_ids:
             # Force these AFTER provider_options so a caller cannot silently
             # disable the trainable-mode requirements the backend advertises.

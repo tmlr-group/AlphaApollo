@@ -373,8 +373,9 @@ class WebShopLocalVectorEnv:
             pass
 
 
-# Names used by verl-agent's original wrapper remain available for callers.
-WebshopWorker = WebShopWorker
+# The vector environment keeps verl-agent's original wrapper name because
+# `webshop/__init__.py` exports it; the worker class is constructed only through
+# `WebShopLocalVectorEnv`, so it needs no second name.
 WebshopMultiProcessEnv = WebShopLocalVectorEnv
 
 

@@ -315,12 +315,12 @@ def test_default_sandbox_manager_uses_canonical_common_backend(
     class CanonicalManager:
         pass
 
-    backends = types.ModuleType("alphaapollo.common.execution.backends")
+    backends = types.ModuleType("alphaapollo.common.execution.sandbox")
     backends.__path__ = []  # type: ignore[attr-defined]
-    docker = types.ModuleType("alphaapollo.common.execution.backends.docker")
-    docker.SandboxManager = CanonicalManager  # type: ignore[attr-defined]
+    manager_module = types.ModuleType("alphaapollo.common.execution.sandbox.manager")
+    manager_module.SandboxManager = CanonicalManager  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, backends.__name__, backends)
-    monkeypatch.setitem(sys.modules, docker.__name__, docker)
+    monkeypatch.setitem(sys.modules, manager_module.__name__, manager_module)
     manager = lean4_module._default_sandbox_manager()
 
     assert isinstance(manager, CanonicalManager)

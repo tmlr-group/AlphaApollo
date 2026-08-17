@@ -31,8 +31,7 @@ def _array_artifact(
     if tensor and hasattr(value, "detach"):
         import torch
 
-        original = value
-        cpu = original.detach().cpu().contiguous()
+        cpu = value.detach().cpu().contiguous()
         content = cpu.view(dtype=torch.uint8).numpy().tobytes()
         artifact = store.put(
             content,
@@ -44,7 +43,6 @@ def _array_artifact(
             encoding="torch-raw",
             dtype=str(cpu.dtype).removeprefix("torch."),
             shape=list(cpu.shape),
-            device=str(original.device),
             byte_order=sys.byteorder,
         )
 

@@ -13,10 +13,19 @@ from alphaapollo.common.artifacts.schemas import (
     Ref,
     require_json_value,
 )
-from alphaapollo.common.execution.tools.schemas import CostProgressRecord
 
-TRAJECTORY_EVENT_SCHEMA_VERSION = "1.0"
+# 1.1 dropped the unread ``TrajectoryEvent.cost_delta`` field. A minor bump is
+# enough because the event version is validated by major only
+# (``require_supported_trajectory_event_schema``) and ``TrajectoryEvent`` allows
+# extras, so a 1.0 event still validates and keeps its ``cost_delta`` in
+# ``model_extra``. Raise the major instead whenever a change would stop an
+# earlier event from loading.
+TRAJECTORY_EVENT_SCHEMA_VERSION = "1.1"
 SUPPORTED_TRAJECTORY_EVENT_SCHEMA_MAJOR = 1
+
+# Validated for exact equality by ``store.py`` and ``metrics.py``, so every bump
+# refuses every trajectory file already on disk. Removing an event field does not
+# change how a trajectory file is framed and must not bump this.
 TRAJECTORY_SCHEMA_VERSION = 1
 
 
@@ -70,7 +79,6 @@ class TrajectoryEvent(BaseModel):
     branch_id: str | None = None
     timestamp: AwareDatetime
     payload: dict[str, Any] = Field(default_factory=dict)
-    cost_delta: CostProgressRecord = Field(default_factory=CostProgressRecord)
     provenance: ProvenanceRef | None = None
     schema_version: str = TRAJECTORY_EVENT_SCHEMA_VERSION
     trajectory_schema_version: int | None = Field(default=None, ge=1)

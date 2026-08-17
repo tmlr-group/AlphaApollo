@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-python -m alphaapollo.data_preprocess.prepare_aime \
-  --output-root data
+# shellcheck source=examples/aime/_aime26_common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/_aime26_common.sh"
 
 python -m alphaapollo.workflows.main \
   --config examples/aime/configs/aime26_vanilla.yaml \

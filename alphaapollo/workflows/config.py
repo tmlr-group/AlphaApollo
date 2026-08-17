@@ -25,14 +25,29 @@ Both loaders reject unknown keys.  Configuration is data only: transitions use
 a closed condition vocabulary and prompt templates use simple named
 placeholders.  Python expressions, imports, attribute traversal, and ``eval``
 are never accepted.
+
+The records, their parsers, and the graph checks stay in one module on purpose.
+Two config schemas once both claimed the ``evaluation:`` key and the two entry
+points scored against different gold; the fix was one recipe with one authority,
+and splitting the record from the parser that is the only thing allowed to build
+it would reopen the seam this package exists to close.  Read it by section:
+
+1. records          -- the immutable ``*Config`` dataclasses and their invariants
+2. loading          -- reading a mapping and resolving a Hydra defaults list
+3. parsers          -- mapping -> record, rejecting unknown keys
+4. graph validation -- routing, reachability, and bounded-cycle checks
+5. primitives       -- frozen JSON values and the small ``_require_*`` guards
+6. repeated-run     -- digest, per-cell binding, and the condition label
 """
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from string import Formatter
 from types import MappingProxyType
@@ -44,16 +59,19 @@ __all__ = [
     "CONFIG_VERSION",
     "ConfigError",
     "DatasetConfig",
-    "EvaluationConfig",
+    "ExecutionConfig",
     "EnsembleConfig",
     "OutputConfig",
     "ResourceConfig",
     "RoleConfig",
     "RunConfig",
+    "ScoringConfig",
     "StepConfig",
     "TransitionConfig",
     "WorkflowConfig",
     "compose_config_mapping",
+    "config_digest",
+    "execution_label",
     "load_run_config",
     "load_workflow_config",
     "parse_run_config",
@@ -88,6 +106,9 @@ _TEMPLATE_FIELDS = frozenset(
         "tools",
     }
 )
+
+
+# ---- 1. Configuration records ---------------------------------------------
 
 
 class ConfigError(ValueError):
@@ -278,6 +299,19 @@ class WorkflowConfig:
             raise ConfigError("workflow.roles must be non-empty")
         if not self.steps:
             raise ConfigError("workflow.steps must be non-empty")
+        # A verifier judges a candidate, and the only producer of one is an agent
+        # step: ``WorkflowInput`` carries the problem and nothing else, so with no
+        # agent step ``_verification_request`` falls back to the problem statement
+        # as the candidate and the run reports the problem back as its own answer.
+        # Nothing downstream can read such a run either -- ``resource_summary``
+        # names the solver runtime that a verifier-only topology never references.
+        # Refuse the topology here, where the graph is first known, rather than
+        # after the verifier calls have been paid for.
+        if not any(step.kind == "agent" for step in self.steps):
+            raise ConfigError(
+                "workflow must declare at least one agent step; a verifier-only "
+                "topology has no step that produces the candidate its verifiers judge"
+            )
 
         roles = _unique_by_id(self.roles, "role")
         steps = _unique_by_id(self.steps, "step")
@@ -449,22 +483,44 @@ class OutputConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class EvaluationConfig:
+class ExecutionConfig:
+    """Application policy for repeated, resumable Workflow execution."""
+
+    samples: int = 1
+    seed: int = 0
+    limit: int | None = None
+    concurrency: int = 1
+    resume: bool = True
+
+    def __post_init__(self) -> None:
+        _require_positive_int(self.samples, "execution.samples")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int):
+            raise ConfigError("execution.seed must be an int")
+        if self.limit is not None:
+            if isinstance(self.limit, bool) or not isinstance(self.limit, int) or self.limit < 0:
+                raise ConfigError("execution.limit must be a non-negative int")
+        _require_positive_int(self.concurrency, "execution.concurrency")
+        if not isinstance(self.resume, bool):
+            raise ConfigError("execution.resume must be a bool")
+
+
+@dataclass(frozen=True, slots=True)
+class ScoringConfig:
     """Optional out-of-loop scoring against a private prepared-data projection."""
 
     dataset_root: Path
     source_id: str
     version: str = "v1"
-    report_name: str = "evaluation.json"
+    report_name: str = "report.json"
 
     def __post_init__(self) -> None:
         if not isinstance(self.dataset_root, Path):
-            raise ConfigError("evaluation.dataset_root must resolve to a pathlib.Path")
-        _require_identifier(self.source_id, "evaluation.source_id")
-        _require_non_empty_string(self.version, "evaluation.version")
-        _require_non_empty_string(self.report_name, "evaluation.report_name")
+            raise ConfigError("scoring.dataset_root must resolve to a pathlib.Path")
+        _require_identifier(self.source_id, "scoring.source_id")
+        _require_non_empty_string(self.version, "scoring.version")
+        _require_non_empty_string(self.report_name, "scoring.report_name")
         if Path(self.report_name).name != self.report_name:
-            raise ConfigError("evaluation.report_name must be a filename, not a path")
+            raise ConfigError("scoring.report_name must be a filename, not a path")
 
 
 @dataclass(frozen=True, slots=True)
@@ -478,7 +534,8 @@ class RunConfig:
     verifiers: Mapping[str, ResourceConfig]
     environment: ResourceConfig
     output: OutputConfig
-    evaluation: EvaluationConfig | None = None
+    execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+    scoring: ScoringConfig | None = None
 
     def __post_init__(self) -> None:
         if self.version != CONFIG_VERSION:
@@ -493,8 +550,10 @@ class RunConfig:
             raise ConfigError("run.environment must be a ResourceConfig")
         if not isinstance(self.output, OutputConfig):
             raise ConfigError("run.output must be an OutputConfig")
-        if self.evaluation is not None and not isinstance(self.evaluation, EvaluationConfig):
-            raise ConfigError("run.evaluation must be an EvaluationConfig")
+        if not isinstance(self.execution, ExecutionConfig):
+            raise ConfigError("run.execution must be an ExecutionConfig")
+        if self.scoring is not None and not isinstance(self.scoring, ScoringConfig):
+            raise ConfigError("run.scoring must be a ScoringConfig")
         runtimes = _resource_mapping(self.runtimes, "runtimes")
         verifiers = _resource_mapping(self.verifiers, "verifiers")
         object.__setattr__(self, "runtimes", runtimes)
@@ -510,6 +569,9 @@ class RunConfig:
                     f"step {step.id!r} role {role.id!r} targets unknown {resource_kind} "
                     f"{role.target!r}"
                 )
+
+
+# ---- 2. Loading and Hydra composition -------------------------------------
 
 
 def read_config_mapping(path: str | Path) -> dict[str, Any]:
@@ -654,7 +716,8 @@ def parse_run_config(
             "verifiers",
             "environment",
             "output",
-            "evaluation",
+            "execution",
+            "scoring",
         },
         "run config",
     )
@@ -675,6 +738,10 @@ def parse_run_config(
     else:
         raise ConfigError("run.workflow must be a preset path or an inline mapping")
 
+    scoring_raw = top.get("scoring")
+    if scoring_raw is not None:
+        _reject_in_loop_grading(top.get("environment"))
+
     return RunConfig(
         version=_raw_int(top["version"], "run.version"),
         workflow=workflow,
@@ -683,11 +750,8 @@ def parse_run_config(
         verifiers=_parse_resources(top["verifiers"], "run.verifiers"),
         environment=_parse_resource(top["environment"], "run.environment"),
         output=_parse_output(top["output"], root),
-        evaluation=(
-            _parse_evaluation(top["evaluation"], root)
-            if top.get("evaluation") is not None
-            else None
-        ),
+        execution=_parse_execution(top.get("execution")),
+        scoring=_parse_scoring(scoring_raw, root) if scoring_raw is not None else None,
     )
 
 
@@ -696,6 +760,9 @@ def load_run_config(path: str | Path) -> RunConfig:
 
     source = Path(path).resolve()
     return parse_run_config(compose_config_mapping(source), base_dir=source.parent)
+
+
+# ---- 3. Mapping-to-record parsers -----------------------------------------
 
 
 def _parse_role(value: Any, index: int) -> RoleConfig:
@@ -842,17 +909,63 @@ def _parse_output(value: Any, base_dir: Path) -> OutputConfig:
     )
 
 
-def _parse_evaluation(value: Any, base_dir: Path) -> EvaluationConfig:
-    where = "run.evaluation"
+def _parse_execution(value: Any) -> ExecutionConfig:
+    where = "run.execution"
+    if value is None:
+        return ExecutionConfig()
+    raw = _mapping(value, where)
+    _reject_unknown(raw, {"samples", "seed", "limit", "concurrency", "resume"}, where)
+    return ExecutionConfig(
+        samples=_raw_int(raw.get("samples", 1), f"{where}.samples"),
+        seed=_raw_int(raw.get("seed", 0), f"{where}.seed"),
+        limit=(_raw_int(raw["limit"], f"{where}.limit") if raw.get("limit") is not None else None),
+        concurrency=_raw_int(raw.get("concurrency", 1), f"{where}.concurrency"),
+        resume=raw.get("resume", True),
+    )
+
+
+def _parse_scoring(value: Any, base_dir: Path) -> ScoringConfig:
+    where = "run.scoring"
     raw = _mapping(value, where)
     _reject_unknown(raw, {"dataset_root", "source_id", "version", "report_name"}, where)
     _require_keys(raw, {"dataset_root", "source_id"}, where)
-    return EvaluationConfig(
+    return ScoringConfig(
         dataset_root=_resolve_path(raw["dataset_root"], base_dir, f"{where}.dataset_root"),
         source_id=_raw_string(raw["source_id"], f"{where}.source_id"),
         version=_raw_string(raw.get("version", "v1"), f"{where}.version"),
-        report_name=_raw_string(raw.get("report_name", "evaluation.json"), f"{where}.report_name"),
+        report_name=_raw_string(raw.get("report_name", "report.json"), f"{where}.report_name"),
     )
+
+
+# ---- 4. Template and graph validation -------------------------------------
+
+
+def _reject_in_loop_grading(environment: Any) -> None:
+    """Refuse an Environment that grades inside the episode of a scored run.
+
+    ``environment.options.grader_id`` makes the Environment produce reward from
+    the gold answer, which means gold must be handed to the process running the
+    model. That is correct for RL training and fatal next to ``scoring``: an
+    evaluated run's whole guarantee is that the public projection reaches the
+    model and the private one reaches only the scorer.
+
+    ``resources._validate_environment_resource`` refuses the key for *every*
+    Workflow config, scored or not, because this package composes only the
+    out-of-loop path. This check exists so a scored recipe fails at parse time
+    naming the boundary it crossed, rather than later with a generic unknown-key
+    message; it is a better error, not the only one.
+    """
+
+    if not isinstance(environment, Mapping):
+        return
+    options = environment.get("options")
+    if isinstance(options, Mapping) and options.get("grader_id") is not None:
+        raise ConfigError(
+            "environment.options.grader_id grades inside the episode, which would put "
+            "gold answers in the model's process; a config with scoring grades out of "
+            "loop from the private projection, so remove the option -- Workflow configs "
+            "do not compose in-loop grading at all"
+        )
 
 
 def _validate_template(template: str, *, where: str) -> None:
@@ -1114,6 +1227,9 @@ def _validate_candidate_availability(
             )
 
 
+# ---- 5. Frozen JSON values and primitive guards ---------------------------
+
+
 def _resource_mapping(value: Any, where: str) -> Mapping[str, ResourceConfig]:
     if not isinstance(value, Mapping):
         raise ConfigError(f"{where} must be a mapping")
@@ -1297,6 +1413,11 @@ def _require_identifier(value: Any, where: str) -> None:
         raise ConfigError(f"{where} must contain only letters, numbers, '_' or '-', got {value!r}")
 
 
+def _require_positive_int(value: Any, where: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(f"{where} must be a positive int")
+
+
 def _require_int(
     value: Any,
     where: str,
@@ -1308,3 +1429,103 @@ def _require_int(
         raise ConfigError(f"{where} must be an integer")
     if not minimum <= value <= maximum:
         raise ConfigError(f"{where} must be between {minimum} and {maximum}")
+
+
+# ---- 6. Repeated-run helpers ----------------------------------------------
+
+
+def coerce_config(value: object, *, base_dir: str | Path | None = None) -> RunConfig:
+    """Coerce a RunConfig or a canonical mapping at a programmatic boundary."""
+
+    if isinstance(value, RunConfig):
+        return value
+    if isinstance(value, Mapping):
+        return parse_run_config(value, base_dir=base_dir)
+    raise TypeError("config must be a RunConfig or canonical mapping")
+
+
+def config_digest(config: RunConfig | object) -> str:
+    """Return a stable run identity without credentials or machine-local paths."""
+
+    payload = _jsonable(coerce_config(config))
+    payload.pop("output", None)
+    payload.get("dataset", {}).pop("path", None)
+    scoring = payload.get("scoring")
+    if isinstance(scoring, dict):
+        scoring.pop("dataset_root", None)
+    execution = payload.get("execution")
+    if isinstance(execution, dict):
+        for key in ("concurrency", "limit", "resume"):
+            execution.pop(key, None)
+    for resource in payload.get("runtimes", {}).values():
+        backend_options = resource.get("options", {}).get("backend", {}).get("options", {})
+        backend_options.pop("api_key", None)
+        backend_options.pop("base_url", None)
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+
+
+def run_config_for_cell(
+    config: RunConfig,
+    *,
+    run_dir: Path,
+    condition: str,
+    seed: int,
+) -> RunConfig:
+    """Bind one repeated cell to an isolated output directory and sampling seed."""
+
+    expected_condition = execution_label(config)
+    if condition != expected_condition:
+        raise ConfigError(
+            f"run condition {condition!r} does not match configured resources "
+            f"({expected_condition!r})"
+        )
+    runtimes: dict[str, ResourceConfig] = {}
+    for name, resource in config.runtimes.items():
+        options = _thaw_json(resource.options)
+        if resource.type == "alphaapollo":
+            sampling = dict(options.get("sampling", {}))
+            sampling["seed"] = seed
+            options["sampling"] = sampling
+        runtimes[name] = ResourceConfig(type=resource.type, options=options)
+    return replace(
+        config,
+        runtimes=MappingProxyType(runtimes),
+        output=OutputConfig(directory=run_dir / "canonical", format="jsonl"),
+        execution=ExecutionConfig(),
+        scoring=None,
+    )
+
+
+def execution_label(run: RunConfig) -> str:
+    """Return a report label derived from the actually configured tool surface."""
+
+    python_enabled = bool(run.environment.options.get("enable_python_code", False))
+    tool_ids = {str(tool_id) for role in run.workflow.roles for tool_id in role.tools}
+    for resource in run.runtimes.values():
+        configured = resource.options.get("tools", ())
+        if isinstance(configured, (tuple, list)):
+            tool_ids.update(str(tool_id) for tool_id in configured)
+    if python_enabled and tool_ids:
+        return "python_code_and_" + "_".join(sorted(tool_ids))
+    if python_enabled:
+        return "python_code"
+    if tool_ids:
+        return "_".join(sorted(tool_ids))
+    return "no_tool"
+
+
+def _jsonable(value: object) -> Any:
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {
+            field.name: _jsonable(getattr(value, field.name)) for field in dataclasses.fields(value)
+        }
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((_jsonable(item) for item in value), key=repr)
+    if isinstance(value, Path):
+        return str(value)
+    return value

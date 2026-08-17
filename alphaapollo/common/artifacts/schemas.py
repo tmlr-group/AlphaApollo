@@ -79,7 +79,6 @@ class ArrayArtifact(BaseModel):
     encoding: Literal["numpy-npy", "torch-raw", "json-array"]
     dtype: str
     shape: list[int]
-    device: str | None = None
     byte_order: Literal["little", "big"] = "little"
 
 

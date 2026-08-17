@@ -82,6 +82,8 @@ class CliRun:
     stderr: str
     returncode: int
     timed_out: bool
+    #: A timed-out stream ended mid-record and that fragment was discarded.
+    dropped_partial_record: bool = False
 
 
 def run_cli(
@@ -98,13 +100,39 @@ def run_cli(
     """
 
     spawn = settings.runner if settings.runner is not None else _spawn
-    return spawn(
+    run = spawn(
         list(argv),
         prompt=prompt,
         workspace=workspace,
         timeout_s=settings.timeout_s,
         env=settings.env,
     )
+    if not run.timed_out:
+        return run
+    # SIGKILL lands wherever the CLI's stdout buffer happened to be, so the last
+    # line of a killed stream is routinely half a JSON record. Every parser here
+    # rejects a malformed line, and the Runtime is fail-fast, so keeping that
+    # fragment turns one slow task into a whole batch aborting on a defect the
+    # kill created. Only the complete records are an account of what the agent
+    # did; the fragment is reported, not parsed. A malformed line in a stream
+    # that ran to completion is still an error.
+    stdout, dropped = _complete_records(run.stdout)
+    return CliRun(
+        stdout,
+        run.stderr,
+        run.returncode,
+        timed_out=True,
+        dropped_partial_record=dropped,
+    )
+
+
+def _complete_records(stdout: str) -> tuple[str, bool]:
+    """Split a killed stream into its whole lines and whether a fragment followed."""
+
+    end = stdout.rfind("\n")
+    if end == -1:
+        return "", bool(stdout.strip())
+    return stdout[: end + 1], bool(stdout[end + 1 :].strip())
 
 
 def _spawn(
@@ -171,6 +199,12 @@ def finalize_outcome(
     if run.timed_out:
         termination_reason = "timeout"
         metadata.update(timeout_s=timeout_s, partial_stream=True)
+        if run.dropped_partial_record:
+            metadata["dropped_partial_record"] = True
+        if run.stderr.strip():
+            # Carries the drain diagnostic when the tree outlived its own kill,
+            # which nothing else in the outcome would show.
+            metadata["stderr"] = run.stderr[-_STDERR_LIMIT:]
     elif run.returncode != 0:
         termination_reason = "external_error"
         metadata.update(returncode=run.returncode, stderr=run.stderr[-_STDERR_LIMIT:])

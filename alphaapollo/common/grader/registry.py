@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from alphaapollo.common.grader.base import Grader, Verdict
+from alphaapollo.common.grader.exact import ExactMatchGrader
 from alphaapollo.common.grader.math.integer import IntegerAnswerGrader
 
 __all__ = ["available_graders", "get_grader", "grade", "register_grader"]
@@ -25,6 +26,7 @@ def _math_expression_grader() -> Grader:
 
 
 _FACTORIES: dict[str, Callable[[], Grader]] = {
+    ExactMatchGrader.grader_id: ExactMatchGrader,
     IntegerAnswerGrader.grader_id: IntegerAnswerGrader,
     "math_expression": _math_expression_grader,
 }
