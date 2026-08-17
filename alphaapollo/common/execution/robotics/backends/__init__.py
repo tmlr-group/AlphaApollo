@@ -2,6 +2,7 @@
 
 from alphaapollo.common.execution.robotics.backends.fake import FakeBackend
 from alphaapollo.common.execution.robotics.backends.libero import LiberoBackend
+from alphaapollo.common.execution.robotics.backends.recording import EpisodeRecorder
 from alphaapollo.common.execution.robotics.backends.remote import (
     HttpRobotRpcTransport,
     RemoteBackend,
@@ -14,6 +15,7 @@ from alphaapollo.common.execution.robotics.backends.robocasa import (
 )
 
 __all__ = [
+    "EpisodeRecorder",
     "FakeBackend",
     "HttpRobotRpcTransport",
     "LiberoBackend",
