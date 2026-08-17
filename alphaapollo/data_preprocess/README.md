@@ -55,6 +55,8 @@ revision, build fingerprint, row counts, file digests, and the two schema
 versions the build was written under.
 
 Existing outputs are reused only when the manifest's build fingerprint matches.
+The fingerprint covers the source and generic build request; benchmark preparers
+also pass result-affecting build options such as suite and environment version.
 Use `--if-exists refresh` to rebuild or `--if-exists error` to fail whenever the
 target directory exists.
 
@@ -77,11 +79,12 @@ only: how a raw row becomes a `PreparedExample`.
   as metadata (`--metadata-keys`), and how answers should be graded
   (`--grader-id`). Everything is a string answer with `answer_type="string"`,
   and only the columns you name are carried over.
-- `robotics/prepare_libero.py` accepts one metadata row per LIBERO task. It
-  validates the selected official suite, keeps the language instruction and
-  stable identity public, and stores BDDL, initial-state, and demonstration
-  references in the private environment payload. It never imports LIBERO,
-  reads demonstration trajectories, or starts a simulator.
+- `robotics/prepare_libero.py` accepts one metadata row per LIBERO task,
+  demonstration, and initial-state selection. It validates the selected
+  official suite, keeps the language instruction and stable identity public,
+  and stores BDDL, initial-state, and demonstration references in the private
+  environment payload. It never imports LIBERO, reads demonstration
+  trajectories, or starts a simulator.
 
 Rule of thumb: reach for `prepare_aime` for an AIME-shaped, integer-answer math
 dataset from a known layout. Reach for `prepare_custom_data` for anything else,
@@ -100,6 +103,7 @@ BDDL file, initial-state file, demonstration path, and explicit
 python -m alphaapollo.data_preprocess.robotics.prepare_libero \
   --data-source ./libero_spatial.jsonl \
   --suite libero_spatial \
+  --environment-version libero-<commit-or-release> \
   --output-root ./data
 ```
 
@@ -119,11 +123,38 @@ two named envelope fields for `RobotTask.benchmark` and
 `RobotTask.environment_version`, and passes the task-spec fields as
 `RobotTask.backend_metadata`.
 
+`--environment-version` is a required build input and one authority for the
+whole prepared dataset. A row may repeat the same value for compatibility with
+an exported schema, but a different row value is rejected; one build can never
+mix tasks from different simulator checkouts. Suite, environment version, and
+the explicit provenance claims are included in the build fingerprint so
+`--if-exists reuse` cannot return an artifact built under different options.
+
+When a source row has no explicit record id, the derived identity includes the
+suite/task fields, `demonstration_id`, and `initial_state_index`. Multiple demos
+or initial states for one LIBERO task therefore remain distinct prepared rows.
+
 `source_id` and `source_revision` remain provenance for the metadata dataset.
 They are not aliases for the robot benchmark or simulator version. In
 particular, a local metadata file may have `source_revision="local"` while its
 required `environment_version` identifies the official LIBERO checkout used to
-execute the task.
+execute the task. A row-level `source_revision` is retained under
+`extra.source_metadata` as an upstream claim but cannot override the resolved Hub
+revision or the local marker.
+
+License defaults are deliberately `unverified`. LIBERO's code license,
+task/demonstration data license, and the license of a metadata export are
+different claims, and upstream surfaces do not state them consistently. Use
+`--dataset-license`, `--original-content-owner`, and
+`--original-content-license` only when the selected source supports those
+claims; see `robotics/UPSTREAM.md` for the evidence boundary.
+
+LIBERO rows declare `grader_id="environment_success"`, which is an
+environment-outcome scoring contract rather than a text grader. It must be
+resolved from the terminal `EnvironmentTransition.success` by the robotics
+integration path; registering a candidate/gold text grader under that name
+would let model prose impersonate simulator truth. The shared integration PR
+#259 owns that outcome-scoring connection.
 
 ## Prepare custom data
 
@@ -213,7 +244,7 @@ Optional:
 | `--format` | `parquet` | `parquet`, `jsonl`, or `json`. |
 | `--if-exists` | `reuse` | `reuse`, `refresh`, or `error`. |
 | `--domain` | `custom` | Public `domain` tag on every row, e.g. `math` or `code`. |
-| `--grader-id` | `exact_match` | Private `grader_id` recorded on every row, naming the grader an evaluation run should score these answers with. Currently registered: `exact_match`, `integer_answer`, `math_expression`. Nothing validates the id at build time, so a typo surfaces only when a run tries to grade. |
+| `--grader-id` | `exact_match` | Private `grader_id` recorded on every row, naming the text grader an evaluation run should use. Registered text graders: `exact_match`, `integer_answer`, `math_expression`. `environment_success` is reserved for environment-outcome scoring and is not a candidate/gold text grader. Nothing validates arbitrary ids at build time, so a typo surfaces only when a run tries to grade. |
 | `--dataset-license` | `unverified` | License recorded in the private provenance columns. |
 
 ### Refused combinations

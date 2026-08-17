@@ -1,10 +1,10 @@
 """Prepare LIBERO task metadata with AlphaApollo's shared dataset contracts.
 
 The input is a metadata-only JSON, JSONL, Parquet, or Hugging Face dataset. One
-row describes one LIBERO task and names its demonstration asset; this preparer
-does not read HDF5 trajectories, import LIBERO, or start a simulator. ``core.py``
-and ``io.py`` remain the owners of identity, validation, public/private
-separation, manifests, integrity checks, and atomic writes.
+row identifies a LIBERO task, demonstration, and initial-state selection; this
+preparer does not read HDF5 trajectories, import LIBERO, or start a simulator.
+``core.py`` and ``io.py`` remain the owners of identity, validation,
+public/private separation, manifests, integrity checks, and atomic writes.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ __all__ = ["LIBERO_SUITES", "prepare"]
 
 
 BUILDER_NAME = "libero"
-BUILDER_VERSION = "2"
+BUILDER_VERSION = "3"
 LIBERO_SUITES = (
     "libero_spatial",
     "libero_object",
@@ -65,15 +65,6 @@ _TASK_NAME_KEYS = ("task_name", "name")
 _PROBLEM_FOLDER_KEYS = ("problem_folder",)
 _BDDL_KEYS = ("bddl_file", "bddl_file_name")
 _INIT_STATES_KEYS = ("init_states_file", "initial_states_file")
-_PROVENANCE_KEYS = frozenset(
-    {
-        "source_uri",
-        "source_revision",
-        "dataset_license",
-        "original_content_owner",
-        "original_content_license",
-    }
-)
 
 
 def _first_present(
@@ -145,6 +136,8 @@ def _source_record_id(
     task_order_index: int,
     task_index: int,
     task_name: str,
+    demonstration_id: str,
+    initial_state_index: int,
 ) -> tuple[str, str]:
     source_key, value = _optional_present(raw, _ID_KEYS)
     if source_key is not None:
@@ -158,29 +151,42 @@ def _source_record_id(
         if not record_id:
             raise ValueError("LIBERO task id must be non-empty")
         return record_id, source_key
-    return f"{suite}:{task_order_index}:{task_index}:{task_name}", "derived"
+    return (
+        f"{suite}:{task_order_index}:{task_index}:{task_name}:"
+        f"{demonstration_id}:{initial_state_index}",
+        "derived",
+    )
 
 
-def _row_provenance(
+def _row_source_uri(
     raw: Mapping[str, Any],
     *,
     default_uri: str,
-    default_revision: str,
-) -> tuple[str, str]:
+) -> str:
     raw_uri = raw.get("source_uri")
-    raw_revision = raw.get("source_revision")
-    source_uri = default_uri if raw_uri is None else _nonempty_string(raw_uri, field="source_uri")
-    source_revision = (
-        default_revision
-        if raw_revision is None
-        else _nonempty_string(raw_revision, field="source_revision")
-    )
-    return source_uri, source_revision
+    return default_uri if raw_uri is None else _nonempty_string(raw_uri, field="source_uri")
+
+
+def _validate_row_environment_version(
+    raw: Mapping[str, Any],
+    *,
+    environment_version: str,
+) -> None:
+    raw_version = raw.get("environment_version")
+    if raw_version is None:
+        return
+    row_version = _nonempty_string(raw_version, field="environment_version")
+    if row_version != environment_version:
+        raise ValueError(
+            f"LIBERO row environment_version {row_version!r} does not match "
+            f"configured environment_version {environment_version!r}"
+        )
 
 
 def _normalizer(
     *,
     suite: str,
+    environment_version: str,
     source_uri: str,
     source_revision: str,
     dataset_license: str,
@@ -210,10 +216,7 @@ def _normalizer(
         problem_folder = _nonempty_string(problem_folder_value, field="problem folder")
         bddl_file = _nonempty_string(bddl_value, field="BDDL file")
         init_states_file = _nonempty_string(init_states_value, field="initial-states file")
-        environment_version = _nonempty_string(
-            raw.get("environment_version"),
-            field="environment_version",
-        )
+        _validate_row_environment_version(raw, environment_version=environment_version)
         task_order_index = _nonnegative_integer(
             raw.get("task_order_index", 0), field="task_order_index"
         )
@@ -221,23 +224,24 @@ def _normalizer(
         initial_state_index = _nonnegative_integer(
             raw.get("initial_state_index", 0), field="initial_state_index"
         )
-        record_id, id_key = _source_record_id(
-            raw,
-            suite=row_suite,
-            task_order_index=task_order_index,
-            task_index=task_index,
-            task_name=task_name,
-        )
         demo_id_key, demo_id_value = _optional_present(raw, _DEMONSTRATION_ID_KEYS)
         demonstration_id = (
             demonstration_path
             if demo_id_key is None
             else _nonempty_string(demo_id_value, field="demonstration id")
         )
-        row_source_uri, row_source_revision = _row_provenance(
+        record_id, id_key = _source_record_id(
+            raw,
+            suite=row_suite,
+            task_order_index=task_order_index,
+            task_index=task_index,
+            task_name=task_name,
+            demonstration_id=demonstration_id,
+            initial_state_index=initial_state_index,
+        )
+        row_source_uri = _row_source_uri(
             raw,
             default_uri=source_uri,
-            default_revision=source_revision,
         )
 
         consumed_keys = {
@@ -251,7 +255,7 @@ def _normalizer(
             "task_index",
             "initial_state_index",
             "environment_version",
-            *_PROVENANCE_KEYS,
+            "source_uri",
         }
         if suite_key is not None:
             consumed_keys.add(suite_key)
@@ -302,7 +306,7 @@ def _normalizer(
             },
             grader_id="environment_success",
             source_uri=row_source_uri,
-            source_revision=row_source_revision,
+            source_revision=source_revision,
             dataset_license=dataset_license,
             original_content_owner=original_content_owner,
             original_content_license=original_content_license,
@@ -317,6 +321,7 @@ def prepare(
     *,
     data_source: str,
     suite: str,
+    environment_version: str,
     dataset_name: str | None = None,
     output_root: Path | None = None,
     dataset_version: str = "v1",
@@ -324,13 +329,26 @@ def prepare(
     splits: Sequence[str] | None = None,
     output_format: OutputFormat | str = OutputFormat.PARQUET,
     if_exists: ExistingPolicy | str = ExistingPolicy.REUSE,
-    dataset_license: str = "CC-BY-4.0",
-    original_content_owner: str = "Lifelong Robot Learning",
-    original_content_license: str = "CC-BY-4.0",
+    dataset_license: str = "unverified",
+    original_content_owner: str = "unverified",
+    original_content_license: str = "unverified",
 ) -> PreparedDataset:
     """Prepare one LIBERO suite without importing or mutating the simulator."""
 
     normalized_suite = _suite_name(suite)
+    environment_version = _nonempty_string(
+        environment_version,
+        field="environment_version",
+    )
+    dataset_license = _nonempty_string(dataset_license, field="dataset_license")
+    original_content_owner = _nonempty_string(
+        original_content_owner,
+        field="original_content_owner",
+    )
+    original_content_license = _nonempty_string(
+        original_content_license,
+        field="original_content_license",
+    )
     split_names = tuple(splits) if splits is not None else (_DEFAULT_SPLIT[normalized_suite],)
     local_source = Path(data_source).expanduser().exists()
     if revision is not None and local_source:
@@ -362,6 +380,7 @@ def prepare(
         request,
         _normalizer(
             suite=normalized_suite,
+            environment_version=environment_version,
             source_uri=source_uri,
             source_revision=revision or "local",
             dataset_license=dataset_license,
@@ -370,6 +389,13 @@ def prepare(
         ),
         builder_name=BUILDER_NAME,
         builder_version=BUILDER_VERSION,
+        build_options={
+            "suite": normalized_suite,
+            "environment_version": environment_version,
+            "dataset_license": dataset_license,
+            "original_content_owner": original_content_owner,
+            "original_content_license": original_content_license,
+        },
     )
 
 
@@ -381,6 +407,11 @@ def _parser() -> argparse.ArgumentParser:
         help="Hub repo id or local metadata-only .parquet/.jsonl/.json source.",
     )
     parser.add_argument("--suite", required=True, choices=LIBERO_SUITES)
+    parser.add_argument(
+        "--environment-version",
+        required=True,
+        help="Official LIBERO checkout or release identity used to execute these tasks.",
+    )
     parser.add_argument(
         "--dataset-name",
         help="Prepared dataset name; defaults to the selected LIBERO suite.",
@@ -398,7 +429,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--if-exists", choices=[item.value for item in ExistingPolicy], default="reuse"
     )
-    parser.add_argument("--dataset-license", default="CC-BY-4.0")
+    parser.add_argument("--dataset-license", default="unverified")
+    parser.add_argument("--original-content-owner", default="unverified")
+    parser.add_argument("--original-content-license", default="unverified")
     return parser
 
 
@@ -412,6 +445,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     prepared = prepare(
         data_source=args.data_source,
         suite=args.suite,
+        environment_version=args.environment_version,
         dataset_name=args.dataset_name,
         dataset_version=args.dataset_version,
         revision=args.revision,
@@ -420,6 +454,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_format=args.format,
         if_exists=args.if_exists,
         dataset_license=args.dataset_license,
+        original_content_owner=args.original_content_owner,
+        original_content_license=args.original_content_license,
     )
     print(prepared.root)
     return 0
