@@ -29,6 +29,7 @@ from alphaapollo.common.execution.tools.robotics._shared import (
     object_schema,
     proprio_view,
     runtime_failure,
+    thaw_json,
 )
 
 INSPECTION_TOOL_SOURCE = "AlphaApollo robotics inspection tools"
@@ -93,7 +94,9 @@ class InspectionTools:
             observation = self.backend.observe()
             if request.tool_id == VIEW_ENV_STATE_SPEC.tool_id:
                 payload: dict[str, Any] = {
-                    "proprio": proprio_view(observation),
+                    # Observation state is recursively frozen; thaw nested
+                    # mappings before json.dumps.
+                    "proprio": thaw_json(proprio_view(observation)),
                     "steps_used": self.backend.steps_used,
                     "terminated": self.backend.terminated,
                     "truncated": self.backend.truncated,
@@ -114,12 +117,13 @@ class InspectionTools:
                         )
                     cameras = {selected: cameras[selected]}
                 payload = {"cameras": dict(cameras)}
+            stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - inspection faults are episode data
             return runtime_failure(request, exc)
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,
-            stdout=json.dumps(payload, sort_keys=True),
+            stdout=stdout,
         )
 
     def close(self) -> None:

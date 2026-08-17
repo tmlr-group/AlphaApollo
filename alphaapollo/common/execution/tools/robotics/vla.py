@@ -11,7 +11,6 @@ import json
 import math
 import time
 from collections.abc import Mapping
-from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -30,6 +29,7 @@ from alphaapollo.common.execution.tools.robotics._shared import (
     json_mapping,
     object_schema,
     runtime_failure,
+    thaw_json,
 )
 
 VLA_TOOL_SOURCE = "AlphaApollo robotics semantic VLA tool"
@@ -165,6 +165,9 @@ class VLAActTool:
         instruction = request.arguments["instruction"]
         max_actions = request.arguments.get("max_actions", self.default_max_actions)
         try:
+            # The catalog accepts integral floats for integer parameters.
+            if isinstance(max_actions, float) and max_actions.is_integer():
+                max_actions = int(max_actions)
             max_actions = _positive_int(max_actions, name="max_actions")
             if max_actions > MAX_ACTIONS_LIMIT:
                 raise ValueError(f"max_actions must be <= {MAX_ACTIONS_LIMIT}")
@@ -207,6 +210,10 @@ class VLAActTool:
                         f"VLA provider returned {len(prediction.actions)} actions; "
                         f"limit is {max_actions - actions_executed}"
                     )
+                if not prediction.actions:
+                    # A duck-typed provider can return an empty sequence on any
+                    # iteration; without progress the loop would spin forever.
+                    raise RuntimeError("VLA provider returned no executable actions")
                 actions_requested += len(prediction.actions)
                 for action in prediction.actions:
                     transition = self.backend.execute(action)
@@ -214,34 +221,36 @@ class VLAActTool:
                     steps_used += transition.steps_used
                     if transition.done:
                         break
-                if transition is None:
-                    raise RuntimeError("VLA provider returned no executable actions")
+                assert transition is not None
                 if transition.done:
                     break
+            assert transition is not None and prediction is not None
+            payload = {
+                "actions_requested": actions_requested,
+                "actions_executed": actions_executed,
+                "steps_used": steps_used,
+                "provider": prediction.provider,
+                "model": prediction.model,
+                "provider_metadata": thaw_json(prediction.metadata),
+                # transition.info is recursively frozen; thaw before json.dumps.
+                "backend_info": thaw_json(transition.info),
+                "observation": transition.observation.to_dict(),
+                "environment_terminated": transition.done,
+                # Three-valued on purpose: null means the environment has not
+                # decided yet, which the planner must not read as failure.
+                "environment_success": transition.success,
+                "next_action_required": not transition.done,
+                "terminated": transition.terminated,
+                "truncated": transition.truncated,
+                "termination_reason": transition.termination_reason,
+            }
+            stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
             return runtime_failure(request, exc)
-        payload = {
-            "actions_requested": actions_requested,
-            "actions_executed": actions_executed,
-            "steps_used": steps_used,
-            "provider": prediction.provider,
-            "model": prediction.model,
-            "provider_metadata": deepcopy(dict(prediction.metadata)),
-            "backend_info": deepcopy(dict(transition.info)),
-            "observation": transition.observation.to_dict(),
-            "environment_terminated": transition.done,
-            # Three-valued on purpose: null means the environment has not
-            # decided yet, which the planner must not read as failure.
-            "environment_success": transition.success,
-            "next_action_required": not transition.done,
-            "terminated": transition.terminated,
-            "truncated": transition.truncated,
-            "termination_reason": transition.termination_reason,
-        }
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,
-            stdout=json.dumps(payload, sort_keys=True),
+            stdout=stdout,
         )
 
     def close(self) -> None:

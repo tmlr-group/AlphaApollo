@@ -210,7 +210,10 @@ class RobotTransition:
                 raise TypeError(f"{name} must be a bool")
         if self.success is not None and not isinstance(self.success, bool):
             raise TypeError("success must be a bool or None")
-        if self.success is True and not self.done:
+        if self.success is not None and not self.done:
+            # success is three-valued: unknown (None) until the environment
+            # decides. A definitive False mid-episode would make consumers
+            # misreport a still-running run as failed.
             raise ValueError("success requires a terminal transition")
         if self.done and self.termination_reason is None:
             raise ValueError("a terminal transition requires termination_reason")
