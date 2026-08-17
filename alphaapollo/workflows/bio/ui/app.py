@@ -43,17 +43,22 @@ def _header(view: dict) -> str:
         f'<span class="pill plain">{components.esc(text)}</span>'
         for text in (view["task"], view["mode"], f"vc={view['vc']}", view["proposer"], *counts)
     )
+    is_demo = view.get("kind") == "state_gene_discovery_demo"
+    kicker = "SELF-EVOLVING SCIENCE RUN" if is_demo else "PERTURBATION RUN"
+    title = "Gene discovery · live evidence trail" if is_demo else view["run_id"]
     return (
-        f"<h1 class=mono>{components.esc(view['run_id'])}</h1>"
-        f"<p class=sub>{components.esc(view['system'])}</p>"
-        f'<div class=pills style="margin-top:12px">{pills}</div>'
+        f"<div class=hero-kicker><span class=live-dot></span>{kicker}</div>"
+        f"<h1 class=hero-title>{components.esc(title)}</h1>"
+        f'<p class="sub hero-sub">{components.esc(view["system"])}</p>'
+        f'<div class=pills style="margin-top:18px">{pills}</div>'
     )
 
 
 def _empty(runs_dir: Path) -> str:
     return (
         f"<h1>{TITLE}</h1>"
-        f"<p class=sub>Nothing to show: no <code>summary.json</code> under "
+        f"<p class=sub>Nothing to show: no <code>summary.json</code> or "
+        f"<code>demo_run.json</code> under "
         f"<code>{components.esc(runs_dir)}</code>.</p>"
         "<p class=sub>Runs land there from <code>scripts/run_bio_loop.py --out</code>.</p>"
     )
@@ -72,16 +77,32 @@ def render(runs_dir: Path, query: str = "") -> str:
         for block in (
             f"<h1>{TITLE}</h1><p class=sub>{components.esc(runs_dir)}</p>",
             components.run_list(runs, selection.run),
-            components.task_panel(view),
+            (
+                components.demo_task_panel(view)
+                if view.get("kind") == "state_gene_discovery_demo"
+                else components.task_panel(view)
+            ),
         )
     )
     right = "".join(
         f"<div class=panel>{block}</div>"
         for block in (
             _header(view),
-            components.overview(view),
-            components.stream(view),
-            components.provenance(view),
+            (
+                components.demo_overview(view)
+                if view.get("kind") == "state_gene_discovery_demo"
+                else components.overview(view)
+            ),
+            (
+                components.demo_stream(view)
+                if view.get("kind") == "state_gene_discovery_demo"
+                else components.stream(view)
+            ),
+            (
+                components.demo_provenance(view)
+                if view.get("kind") == "state_gene_discovery_demo"
+                else components.provenance(view)
+            ),
         )
         if block
     )

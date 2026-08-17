@@ -119,6 +119,7 @@ class ProposalContext(BaseModel):
     model_config = _FROZEN
 
     accepted_head: RankingStrategy
+    attempt_index: int = Field(default=1, ge=1)
     gold_free_artifact_refs: tuple[str, ...] = ()
     aggregate_history: tuple[AggregateObservation, ...] = ()
 
@@ -317,6 +318,7 @@ class StateEvolutionRunner:
         )
         context = ProposalContext(
             accepted_head=head,
+            attempt_index=self._state.attempted_revisions + 1,
             gold_free_artifact_refs=proposer_refs,
             aggregate_history=self._state.aggregate_history,
         )

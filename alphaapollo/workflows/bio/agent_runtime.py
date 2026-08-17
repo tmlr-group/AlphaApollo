@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,28 @@ class _AgentProposal(BaseModel):
         if any(not item.strip() for item in value):
             raise ValueError("ranking candidates must be non-empty")
         return value
+
+
+@dataclass(frozen=True, slots=True)
+class AgentToolEvidence:
+    """One model-issued scientific-tool call and its redacted observation."""
+
+    call_id: str
+    tool_id: str
+    arguments: Mapping[str, Any]
+    observation: str
+    artifact_refs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class AgentProposalTrace:
+    """The evidence trail behind one immutable ranking proposal."""
+
+    task_id: str
+    strategy_id: str
+    rationale: str
+    tool_evidence: tuple[AgentToolEvidence, ...]
+    termination_reason: str
 
 
 def build_bio_external_agent_runtime(
@@ -83,6 +106,9 @@ class ExternalAgentRankingProposer:
         candidates: Sequence[str],
         tool_ids: Sequence[str] = BIO_TOOL_IDS,
         task_prefix: str = "apollo-bio-evolve",
+        task_context: Mapping[str, Any] | None = None,
+        trace_sink: Callable[[AgentProposalTrace], None] | None = None,
+        proposal_top_k: int | None = None,
     ) -> None:
         if not isinstance(runtime, ExternalAgentRuntime):
             raise TypeError("runtime must be an ExternalAgentRuntime")
@@ -102,10 +128,22 @@ class ExternalAgentRankingProposer:
             raise ValueError("tool_ids must be unique Apollo-Bio tools")
         if not task_prefix.strip():
             raise ValueError("task_prefix must be non-empty")
+        if proposal_top_k is not None and (
+            isinstance(proposal_top_k, bool)
+            or not isinstance(proposal_top_k, int)
+            or not 1 <= proposal_top_k <= len(canonical)
+        ):
+            raise ValueError("proposal_top_k must be between one and the candidate count")
         self._runtime = runtime
         self._candidates = canonical
         self._tools = selected
         self._task_prefix = task_prefix
+        try:
+            self._task_context = json.loads(json.dumps(dict(task_context or {}), allow_nan=False))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("task_context must contain plain finite JSON values") from exc
+        self._trace_sink = trace_sink
+        self._proposal_top_k = proposal_top_k
 
     def __call__(self, context: ProposalContext) -> RankingStrategy:
         if not isinstance(context, ProposalContext):
@@ -116,7 +154,12 @@ class ExternalAgentRankingProposer:
             AgentTask(
                 task_id=task_id,
                 system=_SYSTEM_PROMPT,
-                prompt=_proposal_prompt(context, self._candidates),
+                prompt=_proposal_prompt(
+                    context,
+                    self._candidates,
+                    self._task_context,
+                    self._proposal_top_k,
+                ),
                 tools=self._tools,
                 metadata={
                     "actor": "solver",
@@ -128,18 +171,53 @@ class ExternalAgentRankingProposer:
         if result.termination_reason != "final":
             raise RuntimeError("external agent did not complete a proposal")
         proposal = _parse_proposal(result.final_text)
-        if len(proposal.ranking) != len(self._candidates) or set(proposal.ranking) != set(
-            self._candidates
-        ):
-            raise ValueError("external agent ranking must cover every frozen candidate once")
-        return RankingStrategy(
-            strategy_id=f"{context.accepted_head.strategy_id}-r{revision}",
-            ranking=proposal.ranking,
+        if self._proposal_top_k is None:
+            if len(proposal.ranking) != len(self._candidates) or set(proposal.ranking) != set(
+                self._candidates
+            ):
+                raise ValueError("external agent ranking must cover every frozen candidate once")
+            complete_ranking = proposal.ranking
+        else:
+            if len(proposal.ranking) != self._proposal_top_k or not set(proposal.ranking).issubset(
+                self._candidates
+            ):
+                raise ValueError("external agent top-k proposal has invalid candidates or length")
+            prioritized = set(proposal.ranking)
+            complete_ranking = (
+                *proposal.ranking,
+                *(gene for gene in context.accepted_head.ranking if gene not in prioritized),
+            )
+        evidence = _tool_evidence(result)
+        if not evidence or not any(item.tool_id in self._tools for item in evidence):
+            raise RuntimeError("external agent proposal did not use a granted scientific tool")
+        evidence_refs = tuple(
+            dict.fromkeys(
+                (
+                    *context.gold_free_artifact_refs,
+                    *(ref for item in evidence for ref in item.artifact_refs),
+                )
+            )
+        )
+        attempt_suffix = "" if context.attempt_index == 1 else f"-a{context.attempt_index}"
+        strategy = RankingStrategy(
+            strategy_id=f"{context.accepted_head.strategy_id}-r{revision}{attempt_suffix}",
+            ranking=complete_ranking,
             parent_id=context.accepted_head.strategy_id,
             revision=revision,
             rationale=proposal.rationale,
-            state_evidence_refs=context.gold_free_artifact_refs,
+            state_evidence_refs=evidence_refs,
         )
+        if self._trace_sink is not None:
+            self._trace_sink(
+                AgentProposalTrace(
+                    task_id=task_id,
+                    strategy_id=strategy.strategy_id,
+                    rationale=strategy.rationale,
+                    tool_evidence=evidence,
+                    termination_reason=result.termination_reason,
+                )
+            )
+        return strategy
 
 
 def _external_session_options(
@@ -184,19 +262,87 @@ def _external_session_options(
     return options
 
 
-def _proposal_prompt(context: ProposalContext, candidates: tuple[str, ...]) -> str:
+def _proposal_prompt(
+    context: ProposalContext,
+    candidates: tuple[str, ...],
+    task_context: Mapping[str, Any],
+    proposal_top_k: int | None,
+) -> str:
     payload = {
         "accepted_head": context.accepted_head.model_dump(mode="json"),
+        "attempt_index": context.attempt_index,
         "aggregate_history": [item.model_dump(mode="json") for item in context.aggregate_history],
         "gold_free_artifact_refs": list(context.gold_free_artifact_refs),
         "frozen_candidates": list(candidates),
+        "task_context": dict(task_context),
     }
+    output_contract = (
+        f"Return exactly {proposal_top_k} unique priority genes in ranking; the trusted "
+        "coordinator will preserve the accepted order for all remaining candidates."
+        if proposal_top_k is not None
+        else "Return the complete frozen ranking exactly once."
+    )
     return (
         "Use the granted scientific tools to inspect STATE evidence and improve the accepted "
         "gene ranking. Analyze tool results before changing the proposal. Never infer hidden "
-        "labels. Return exactly one JSON object with keys ranking and rationale.\n\n"
-        + json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        f"labels. {output_contract} Return exactly one JSON object with keys ranking and "
+        "rationale.\n\n" + json.dumps(payload, sort_keys=True, separators=(",", ":"))
     )
+
+
+def _tool_evidence(result: Any) -> tuple[AgentToolEvidence, ...]:
+    observations: dict[str, str] = {}
+    calls: list[Any] = []
+    for turn in result.turns:
+        calls.extend(turn.generation_response.tool_calls)
+        observation = turn.environment_transition.observation
+        call_id = getattr(observation, "call_id", None)
+        content = getattr(observation, "content", "")
+        if isinstance(call_id, str) and isinstance(content, str):
+            observations[call_id] = content
+    evidence: list[AgentToolEvidence] = []
+    for call in calls:
+        arguments = call.arguments
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError:
+                arguments = {}
+        if not isinstance(arguments, Mapping):
+            arguments = {}
+        observation = observations.get(call.id, "")
+        evidence.append(
+            AgentToolEvidence(
+                call_id=call.id,
+                tool_id=call.name.rsplit("__", 1)[-1].rsplit(".", 1)[-1],
+                arguments=dict(arguments),
+                observation=observation[:16_384],
+                artifact_refs=_artifact_ids(observation),
+            )
+        )
+    return tuple(evidence)
+
+
+def _artifact_ids(content: str) -> tuple[str, ...]:
+    try:
+        value = json.loads(content)
+    except (TypeError, json.JSONDecodeError):
+        return ()
+    found: list[str] = []
+
+    def visit(item: Any) -> None:
+        if isinstance(item, Mapping):
+            artifact = item.get("artifact")
+            if isinstance(artifact, Mapping) and isinstance(artifact.get("id"), str):
+                found.append(artifact["id"])
+            for child in item.values():
+                visit(child)
+        elif isinstance(item, list):
+            for child in item:
+                visit(child)
+
+    visit(value)
+    return tuple(dict.fromkeys(found))
 
 
 def _parse_proposal(text: str) -> _AgentProposal:
@@ -218,13 +364,15 @@ def _parse_proposal(text: str) -> _AgentProposal:
 
 
 _SYSTEM_PROMPT = """You are an Apollo-Bio discovery agent.
-Your job is to improve a complete ranking over the frozen gene candidates.
+Your job is to improve a ranking over the frozen gene candidates.
 Call the granted STATE and scientific tools, inspect their returned artifacts and aggregate
 validation feedback, and revise the proposal. Hidden labels and final-test tools are unavailable.
 Do not change the task, candidate set, split, evaluator, or metric."""
 
 
 __all__ = [
+    "AgentProposalTrace",
+    "AgentToolEvidence",
     "ExternalAgentRankingProposer",
     "build_bio_external_agent_runtime",
 ]

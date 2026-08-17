@@ -3,8 +3,9 @@
     python scripts/run_bio_ui.py --runs runs/bio
 
 It shows the runs already on disk; it does not start one. Point it at whatever
-directory ``run_bio_loop.py --out`` wrote to, including a scratch tree of several
-runs -- every ``summary.json`` underneath is found.
+directory ``run_bio_loop.py --out`` or ``run_bio_gene_demo.py --out`` wrote to,
+including a scratch tree of several runs -- every ``summary.json`` or
+``demo_run.json`` underneath is found.
 """
 
 from __future__ import annotations

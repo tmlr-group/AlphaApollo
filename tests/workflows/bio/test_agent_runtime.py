@@ -218,3 +218,34 @@ def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Pa
     assert proposal.ranking == ("G2", "G1")
     assert proposal.state_evidence_refs == ("state-artifact",)
     assert sessions[0].calls and sessions[0].closed is True
+
+
+def test_external_agent_top_k_is_completed_from_the_accepted_head(tmp_path: Path) -> None:
+    answer = json.dumps({"ranking": ["G3"], "rationale": "STATE prioritizes G3"})
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(
+            answer=answer,
+            tool_id="state_predict",
+            tool_result=json.dumps({"artifact": {"id": "state-ref"}}),
+        ),
+        agent="fake-scientist",
+        model="fake-model",
+        workspace_root=tmp_path,
+    )
+    proposer = ExternalAgentRankingProposer(
+        runtime,
+        candidates=("G1", "G2", "G3"),
+        proposal_top_k=1,
+    )
+    context = ProposalContext(
+        accepted_head=RankingStrategy(
+            strategy_id="seed",
+            ranking=("G2", "G1", "G3"),
+            revision=0,
+        )
+    )
+
+    proposal = proposer(context)
+
+    assert proposal.ranking == ("G3", "G2", "G1")
+    assert proposal.state_evidence_refs == ("state-ref",)

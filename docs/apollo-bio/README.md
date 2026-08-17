@@ -1,74 +1,118 @@
 # Apollo-Bio
 
-Apollo-Bio 的当前目标是 **self-evolving, tool-using perturbation hit discovery**：Agent 调用 STATE、
-检索、数据分析和其他专业模型工具，分析返回的 artifacts，持续优化 gene/drug proposal，并最终在隔离的
-外部 benchmark 上验证是否用更少实验预算发现了更多真实 hits。
+Apollo-Bio is a **self-evolving, tool-using perturbation hit-discovery workflow**. An Agent calls
+STATE, retrieval, data-analysis, and task-declared specialist tools; analyzes the returned artifacts;
+revises a gene or drug ranking; and is evaluated against an isolated external benchmark.
 
-被持续优化的是 Agent 的科学假设、工具调用计划、proposal 和 ranking strategy，而不是 STATE weights：
+The evolving object is the Agent's scientific hypothesis, tool plan, evidence synthesis, proposal,
+and ranking strategy—not the STATE model weights:
 
 ```text
-reasoning model → choose/call tools → STATE + retrieval/analysis/other-model artifacts
-                → analyze evidence → optimize gene/drug proposal
-                → fixed validation → persistent memory → next hypothesis
+reasoning model → choose and call tools → STATE + retrieval/analysis/model artifacts
+                → analyze evidence → revise the gene/drug ranking
+                → fixed validation → persistent evolution state → next hypothesis
 ```
 
-Agent 不是一次性填写 proposal JSON，而是在统一 `ToolSpec`/`ToolBridge` 接口上持续选择并调用工具。STATE
-是必需的 response-prediction tool；检索、AnnData/通路分析和 task-declared specialist models 提供辅助
-证据。所有输出先落为可追溯 artifact，再返回 Agent 用于下一轮 proposal。
+The Agent does not fill in a one-shot proposal form. It repeatedly calls task-granted tools through
+the shared `ToolSpec` and `ToolBridge` contracts. STATE is the required cellular-response predictor;
+other tools provide supporting evidence. Every result is first stored as a typed, traceable artifact
+and then returned to the Agent.
 
-科学任务不由 Apollo-Bio 自定义：
+## Scientific tasks
 
-- **G1 Gene hit discovery**：采用 [PerturbHD](https://github.com/snap-stanford/perturb-hd) 的公开
-  CRISPRi hit 定义、split 和 Recall@Budget/Recall@FDR measurement；Agent 必须调用公开 Replogle STATE
-  checkpoint，并可调用授权的检索、分析和辅助专业模型工具。
-- **D1 Drug hit discovery**：任务形式固定为 query-conditioned compound ranking；候选、binary hit、split、
-  evaluator 和 early-retrieval metric 必须来自同一个公开 benchmark。当前按 [`design.md` §5.2](design.md#52-d1drug-hit-discovery)
-  的两级 gate 筛选：Ruiqiu 负责复现 benchmark 合同，Apollo-Bio 团队负责 STATE compatibility audit。
+Apollo-Bio does not invent its own scientific task, split, label, or metric.
 
-对工程实现，G1 和 D1 都是固定候选池上的 ranking：gene 或 compound 是 candidate，实验场景是 query，STATE
-response 是 feature，实验 hit 是 hidden positive label。D1 当前优先审计 CARA Virtual Screening；Lo-Hi 是
-外部 ranking 对照，Rhaister sensitivity R² 属于 regression reject case。候选只是检索起点，不代表已通过
-STATE compatibility gate。
+- **G1 — Gene hit discovery.** Uses the public [PerturbHD](https://github.com/snap-stanford/perturb-hd)
+  CRISPRi hit definition, splits, and Recall@Budget/Recall@FDR measurements. The Agent must use an
+  eligible public Replogle STATE checkpoint and may use other explicitly granted scientific tools.
+- **D1 — Drug hit discovery.** A query-conditioned compound-ranking task. The candidate set, binary
+  hits, split, evaluator, and early-retrieval metric must all come from one public benchmark. The
+  benchmark first passes the external-task gate in [`design.md` §5.2](design.md#52-d1-drug-hit-discovery),
+  then passes a separate STATE-compatibility audit.
 
-### Benchmark alignment 状态
+For an ML engineer, both tasks are retrieval/ranking problems over a frozen gallery:
 
-- **G1：design-aligned、implementation-partial。** 已实现 label-free task contract、严格 ranking preflight、
-  PerturbHD 指标语义、Podman validation/test-once 边界、五个 Bio scientific tools、
-  `ExternalAgentRuntime` + Bio MCP model/tool loop 和
-  可回滚 STATE evolution kernel。最终仍必须向 PerturbHD 提交覆盖冻结 evaluation index 的
-  完整 `(pert, pheno, hit_score)`
-  ranking，复现其四数据集、三 splits、top-2% hit labels、Recall@Budget 和 Recall@FDR；Agent 的工具循环只是
-  生成 ranking 的方法，不能读取 test labels；还必须证明 STATE checkpoint 没见过所选 test responses/labels。
-- **D1：benchmark selection in progress。** M6 正在按统一验收单复现外部 benchmark；M7 在选定 task 并通过
-  STATE compatibility audit 后，复用同一个 external Agent、tool-use、evolution 和 test-once pipeline。
+| Scientific term | ML term |
+| --- | --- |
+| gene or compound-dose | candidate / gallery item |
+| cell context and phenotype | query |
+| STATE-predicted response | feature/evidence |
+| experimental hit | hidden positive |
+| proposal revision | new full-gallery scoring/ranking policy |
 
-若 G1 在严格隔离的 test 上优于 baselines，只能说明该 workflow 在这些已测 CRISPRi screens 和 Hallmark
-phenotypes 上更善于优先排序已知候选基因。它不等于发现了未经实验验证的新基因、证明了临床因果性，或
-证明 STATE/Agent 能泛化到任意基因、细胞和疾病。要证明 Agent tool use 本身有贡献，还必须优于
-STATE-only、retrieval-only、no-evolution 和 random/mean 等 ablations。
+D1 currently treats CARA Virtual Screening as a benchmark candidate, Lo-Hi as an external ranking
+reference, and Rhaister sensitivity R² as a regression-task reject case. A candidate benchmark is
+not selected until both the external-task and STATE-compatibility gates pass.
 
-当前模型边界同样不自行扩张。只使用 Arc Institute
-[公开 STATE collection](https://huggingface.co/collections/arcinstitute/state) 已发布的扰动 mapping：
+## Current alignment and implementation status
 
-- Replogle checkpoints：单基因 genetic perturbation；只有 training split 与所选 test 隔离的兼容版本才可用于 G1；
-- Tahoe checkpoints：数据集中已有的 compound-dose condition，用于 D1 benchmark 的 STATE compatibility audit；
-- Parse checkpoints：cytokine stimulation，属于公开能力，但不属于当前要求的 gene/drug task。
+- **G1: design-aligned, implementation-partial.** The repository contains a label-free task contract,
+  strict ranking preflight, PerturbHD metric semantics, Podman validation/test-once boundaries, Bio
+  scientific tools, an `ExternalAgentRuntime` + MCP model/tool loop, and a rollback-capable STATE
+  evolution kernel. Formal evaluation still requires the complete frozen PerturbHD index, four
+  datasets, three seeds, top-2% hit construction, pinned upstream reproduction, public baselines, and
+  proof that the selected STATE checkpoint did not see the target test responses or labels.
+- **D1: benchmark selection in progress.** The external benchmark must be reproduced before Apollo-Bio
+  audits whether Tahoe supports its exact compound-dose and cell-context vocabulary.
 
-Agent 输出 gene 或 compound-dose 的结构化候选，resolver 检查其是否属于对应 checkpoint mapping。自然语言
-只用于假设与理由；任意新 SMILES、组合扰动、连续 dose/time、sequence variant 等不属于当前公开模型
-能力，统一列为 [`design.md`](design.md) 中的 Further Work。
+A strong hidden-test result would mean that this workflow ranks known candidates effectively for the
+measured screens and phenotypes. It would not prove a novel wet-lab discovery, clinical causality, or
+universal generalization. To attribute gains to Agent tool use, the formal report must compare against
+STATE-only, retrieval-only, no-evolution, random, and mean baselines.
 
-当前代码包含 `TaskPackage`/STATE compatibility、`state_predict → response_analyze → proposal ranking →
-benchmark_validate` artifact 链、External Agent MCP tool execution、accepted-head evolution/replay、严格
-PerturbHD ranking/metrics，以及无网络、只读、digest-pinned Podman evaluator 和原子 test-once bundle。
+## STATE boundary
 
-这仍不是正式 benchmark 完成：真实 PerturbHD data/splits/labels、公开 baseline、G1 STATE checkpoint 与数据
-泄漏审计、真实 GPU STATE inference、live external-agent scientific run、正式 evaluator image 和
-initial/final benchmark run 尚未落地。当前 M0–M4 为 partial，M5 未开始；D1 的 M6 已开始，M7 未开始。因此目前
-**没有正式 benchmark performance**，只有接口与隔离合同的测试结果。External Agent production path 当前
-使用能关闭 built-in tools 的 Claude Code、pi 或最新 main 的 `codex_via_pi`；原生 `codex exec` MCP
-模式仍不能关闭 built-ins，故 fail closed。
+Only perturbations already supported by a public Arc Institute
+[STATE collection](https://huggingface.co/collections/arcinstitute/state) are in current scope:
 
-- 任务、进化边界与 measurement：[`design.md`](design.md)
-- 工作包与验收：[`plan.md`](plan.md)
-- 旧文档：[`archive/README.md`](archive/README.md)
+- Replogle checkpoints: mapped single-gene perturbations, subject to split/leakage auditing for G1;
+- Tahoe checkpoints: mapped compound-dose conditions, subject to D1 compatibility auditing;
+- Parse checkpoints: cytokine stimulation, supported by STATE but outside the current gene/drug tasks.
+
+Natural language is used for hypotheses and rationale. Arbitrary new SMILES, combination
+perturbations, continuous dose/time optimization, sequence variants, custom checkpoints, and STATE
+fine-tuning are further work.
+
+## What runs today
+
+The branch has run one real but non-formal demo:
+
+```text
+codex-via-pi / gpt-5.4
+→ real Replogle STATE GPU inference
+→ seed + five ranking revisions
+→ aggregate-only Podman validation
+→ accept/rollback evolution
+→ evidence UI
+```
+
+The demo uses a 76-candidate, STATE-compatible K562 validation slice derived from PerturbHD. Because
+the official evaluation index was compatibility-filtered, its metrics are not leaderboard results.
+Checkpoint leakage auditing, all 12 formal G1 task units, public baselines, the production evaluator
+image, and the locked initial/final hidden-test bundle remain incomplete.
+
+The production external-Agent path supports Claude Code, pi, and the latest-main `codex_via_pi` mode
+when built-in tools can be disabled. Native `codex exec` with MCP currently cannot disable its native
+tools and therefore fails closed.
+
+The original single-candidate response-scoring prototype is quarantined under
+`alphaapollo/workflows/bio/legacy/`. Its historical import paths remain thin compatibility facades,
+but current task, evolution, evaluation, demo, and UI code do not extend that loop. The authoritative
+package map is [`alphaapollo/workflows/bio/README.md`](../../alphaapollo/workflows/bio/README.md).
+
+## Two-week demo sprint
+
+- **2026-08-19:** Xuan delivers the reproducible five-round minimum demo.
+- **2026-08-26:** independently accepted benchmark, UI, and model extensions form the integration
+  candidate.
+- **2026-08-28:** regression, documentation, and release freeze.
+
+All personal branches start from `origin/apollo-bio`; every sprint PR targets `apollo-bio`, not
+`main`. The authoritative assignment and dependency list is [`ownership.md`](ownership.md).
+
+## Documents
+
+- Task, architecture, benchmark contracts, and measurements: [`design.md`](design.md)
+- Milestones, gates, and current implementation status: [`plan.md`](plan.md)
+- PR ownership, dates, handoffs, and acceptance: [`ownership.md`](ownership.md)
+- Superseded historical documents: [`archive/README.md`](archive/README.md)

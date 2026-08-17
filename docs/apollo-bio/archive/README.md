@@ -1,9 +1,13 @@
-# Apollo-Bio 历史文档归档
+# Apollo-Bio Historical Documentation Archive
 
-这里保存 2026-08-15 前的 prototype 设计、实施记录和实验分析，仅用于追溯，不是当前任务合同：
+This directory contains superseded Apollo-Bio proposals, prototype notes, and experiment records.
+They are retained for provenance only and are not current task, architecture, metric, milestone, or
+ownership contracts.
 
-- [`README-legacy.md`](README-legacy.md)：旧入口与 prototype 使用说明。
-- [`design-legacy.md`](design-legacy.md)：旧设计、scope 和演进记录。
-- [`plan-legacy.md`](plan-legacy.md)：旧计划、实验结果、失败分析和实现笔记。
-
-当前文档：[`../README.md`](../README.md)、[`../design.md`](../design.md)、[`../plan.md`](../plan.md)。
+- Current overview: [`../README.md`](../README.md)
+- Current design: [`../design.md`](../design.md)
+- Current implementation plan: [`../plan.md`](../plan.md)
+- Current ownership and PR plan: [`../ownership.md`](../ownership.md)
+- Historical overview snapshot: [`README-legacy.md`](README-legacy.md)
+- Historical design snapshot: [`design-legacy.md`](design-legacy.md)
+- Historical plan and experiment record: [`plan-legacy.md`](plan-legacy.md)
