@@ -25,7 +25,9 @@ from transformers import AutoModel, AutoTokenizer
 class Encoder:
     def __init__(self, model_path: str, device: str, use_fp16: bool):
         self.device = torch.device(device)
-        self.model = AutoModel.from_pretrained(model_path, trust_remote_code=True).to(self.device)
+        self.model = AutoModel.from_pretrained(model_path, trust_remote_code=True).to(
+            self.device
+        )
         self.model.eval()
         if use_fp16 and self.device.type == "cuda":
             self.model.half()
@@ -67,7 +69,9 @@ class DenseRetriever:
         self.index = faiss.read_index(str(index_path))
         if faiss_gpu:
             if not hasattr(faiss, "index_cpu_to_all_gpus"):
-                raise RuntimeError("--faiss_gpu requires a GPU-enabled FAISS installation")
+                raise RuntimeError(
+                    "--faiss_gpu requires a GPU-enabled FAISS installation"
+                )
             clone_options = faiss.GpuMultipleClonerOptions()
             clone_options.useFloat16 = True
             clone_options.shard = True
@@ -92,7 +96,9 @@ class DenseRetriever:
         with self._lock:
             embedding = self.encoder.encode(query)
             scores, indices = self.index.search(embedding, k=topk)
-        documents = [dict(self.corpus[int(index)]) for index in indices[0] if index >= 0]
+        documents = [
+            dict(self.corpus[int(index)]) for index in indices[0] if index >= 0
+        ]
         return documents, [float(score) for score in scores[0][: len(documents)]]
 
 
@@ -138,11 +144,15 @@ def _existing_regular_file(value: str, label: str) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Launch the local Search-R1 E5/FAISS retriever")
+    parser = argparse.ArgumentParser(
+        description="Launch the local Search-R1 E5/FAISS retriever"
+    )
     parser.add_argument("--index_path", "--index-path", required=True)
     parser.add_argument("--corpus_path", "--corpus-path", required=True)
     parser.add_argument("--topk", type=int, default=3)
-    parser.add_argument("--retriever_model", "--retriever-model", default="intfloat/e5-base-v2")
+    parser.add_argument(
+        "--retriever_model", "--retriever-model", default="intfloat/e5-base-v2"
+    )
     parser.add_argument("--device", default="cuda")
     parser.add_argument(
         "--use_fp16", "--use-fp16", action=argparse.BooleanOptionalAction, default=True

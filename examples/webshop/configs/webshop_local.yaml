@@ -4,6 +4,8 @@ env:
   seed: 1
   max_steps: 15
   history_length: 2
+  rollout:
+    n: 4
   resources_per_worker:
     num_cpus: 1
   webshop:
