@@ -564,13 +564,16 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
         )
     options = _closed_options(
         resource.options,
-        allowed={"backend", "model", "sampling", "max_turns", "tools"},
+        allowed={"backend", "model", "sampling", "max_turns", "tools", "image_history_turns"},
         required={"backend", "model"},
         where=f"{where}.options",
     )
     _non_empty_string(options["model"], f"{where}.options.model")
     max_turns = options.get("max_turns", 6)
     _positive_int(max_turns, f"{where}.options.max_turns")
+    image_history_turns = options.get("image_history_turns")
+    if image_history_turns is not None:
+        _positive_int(image_history_turns, f"{where}.options.image_history_turns")
     _configured_runtime_tools(resource, where=where)
     sampling = _closed_options(
         options.get("sampling", {}),
@@ -1148,6 +1151,7 @@ def _build_runtime(
             tools=tools,
             tool_choice=sampling.get("tool_choice"),
             provider_options=sampling.get("provider_options", {}),
+            image_history_turns=options.get("image_history_turns"),
         )
     except BaseException:
         _shutdown_resources((backend,))
