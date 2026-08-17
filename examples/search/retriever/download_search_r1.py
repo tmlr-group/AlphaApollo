@@ -58,7 +58,10 @@ def main() -> None:
     archive_path = data_dir / "wiki-18.jsonl.tar"
     if not archive_path.exists():
         temporary = archive_path.with_suffix(".tar.partial")
-        with gzip.open(compressed_path, "rb") as input_file, temporary.open("wb") as output:
+        with (
+            gzip.open(compressed_path, "rb") as input_file,
+            temporary.open("wb") as output,
+        ):
             shutil.copyfileobj(input_file, output, length=16 * 1024 * 1024)
         os.replace(temporary, archive_path)
 
@@ -70,7 +73,9 @@ def main() -> None:
             member = archive.getmember(CORPUS_MEMBER)
             source = archive.extractfile(member)
             if source is None:
-                raise RuntimeError(f"Could not read {CORPUS_MEMBER} from {archive_path}")
+                raise RuntimeError(
+                    f"Could not read {CORPUS_MEMBER} from {archive_path}"
+                )
             with source, temporary.open("wb") as output:
                 shutil.copyfileobj(source, output, length=16 * 1024 * 1024)
         os.replace(temporary, corpus_path)
