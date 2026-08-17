@@ -1555,3 +1555,93 @@ def test_robocasa_demo_example_loads_robot_task_payload() -> None:
     assert inputs[0].task_payload["environment_version"].startswith("robocasa-")
     assert inputs[0].task_payload["backend_metadata"]["task_name"] == "AddIceCubes"
     assert inputs[0].task_payload["backend_metadata"]["scene_seed"] == 856949794
+
+
+def test_robotics_episode_recovers_from_a_provider_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mid-episode provider fault is episode data, not an episode-ending error."""
+
+    raw = _run_mapping(tmp_path)
+    raw["workflow"]["roles"][0]["tools"] = ["vla_act", "finish"]
+    raw["runtimes"]["solver"]["options"]["max_turns"] = 3
+    raw["environment"] = {"type": "robotics", "options": _robotics_options()}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    original_generate = workflow_resources._FakeBackend._generate_one
+    counter = {"calls": 0}
+
+    def vla_call(backend: object, request: object) -> object:
+        response = original_generate(backend, request)  # type: ignore[arg-type]
+        counter["calls"] += 1
+        return replace(
+            response,
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=(
+                SimpleNamespace(
+                    id=f"vla-call-{counter['calls']}",
+                    name="vla_act",
+                    arguments=json.dumps({"instruction": "pick up the cup"}),
+                ),
+            ),
+        )
+
+    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", vla_call)
+
+    class _FlakyVLAProvider:
+        def __init__(self, inner: object) -> None:
+            self._inner = inner
+            self._calls = 0
+
+        def predict(self, request: object) -> object:
+            self._calls += 1
+            if self._calls == 1:
+                raise RuntimeError("VLA service unreachable")
+            return self._inner.predict(request)  # type: ignore[attr-defined]
+
+        def close(self) -> None:
+            close = getattr(self._inner, "close", None)
+            if callable(close):
+                close()
+
+    original_provider = workflow_resources._fake_vla_provider
+    monkeypatch.setattr(
+        workflow_resources,
+        "_fake_vla_provider",
+        lambda value: _FlakyVLAProvider(original_provider(value)),
+    )
+
+    results = workflow_main.run_workflow(
+        config,
+        inputs=(
+            WorkflowInput(
+                input_id="libero-recovery",
+                problem="pick up the cup",
+                task_payload={
+                    "instruction": "pick up the cup",
+                    "benchmark": "libero",
+                    "backend_metadata": {"suite": "libero_spatial", "task": 3, "seed": 7},
+                },
+            ),
+        ),
+    )
+
+    turns = results[0].output.turns
+    assert len(turns) == 2
+
+    failed = json.loads(turns[0].environment_transition.observation)
+    assert failed["tool"]["ok"] is False
+    assert "VLA service unreachable" in json.dumps(failed["tool"])
+    assert turns[0].environment_transition.done is False
+    assert failed["environment_terminated"] is False
+    assert failed["next_action_required"] is True
+
+    recovered = turns[1].environment_transition
+    assert recovered.done is True
+    assert recovered.success is True
+    assert recovered.termination_reason == "task_success"
+    recovered_payload = json.loads(recovered.observation)
+    assert recovered_payload["tool"]["ok"] is True
+    assert recovered_payload["environment_success"] is True
