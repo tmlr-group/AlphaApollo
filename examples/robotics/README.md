@@ -23,6 +23,17 @@ The two bundled MCP services are deterministic protocol fixtures. Replace the
 body of `vla_act` and the perception tools with the deployed VLA/SAM3 calls for
 an actual model run; the structured response contracts stay unchanged.
 
+`configs/robocasa_demo.yaml` is the RoboCasa counterpart. The in-process
+backend rebuilds the exact prepared scene from the task's
+`(task_name, layout_id, style_id, scene_seed)` triplet and takes no backend
+options; install RoboCasa (robosuite master + `robocasa` source + downloaded
+kitchen assets) in the workflow environment. The bundled demo row was
+re-derived on `robocasa-921c9a5+robosuite-5ce6643` — prepared instructions are
+version-specific because the environment refuses a scene whose sampled
+instruction differs from the prepared one. The demo ships offline `fake`
+providers (PandaOmron actions are 12-dim); swap in MCP providers once a
+RoboCasa-capable policy service exists.
+
 Backend options in `configs/libero_demo.yaml` control the simulator directly:
 `camera_height`/`camera_width` size the offscreen render, `max_episode_steps`
 bounds an episode when the prepared task does not carry its own limit,

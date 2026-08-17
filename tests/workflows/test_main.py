@@ -1539,3 +1539,19 @@ def test_runtime_validation_accepts_and_bounds_image_history_turns(tmp_path: Pat
         workflow_resources._validate_runtime_resource(
             "solver", ResourceConfig(type="alphaapollo", options=options)
         )
+
+
+def test_robocasa_demo_example_loads_robot_task_payload() -> None:
+    repository_root = Path(__file__).parents[2]
+    config = parse_run_config(
+        yaml.safe_load(
+            (repository_root / "examples/robotics/configs/robocasa_demo.yaml").read_text()
+        ),
+        base_dir=repository_root / "examples/robotics/configs",
+    )
+    inputs = workflow_data.load_prepared_inputs(config)
+
+    assert inputs[0].task_payload["benchmark"] == "robocasa"
+    assert inputs[0].task_payload["environment_version"].startswith("robocasa-")
+    assert inputs[0].task_payload["backend_metadata"]["task_name"] == "AddIceCubes"
+    assert inputs[0].task_payload["backend_metadata"]["scene_seed"] == 856949794
