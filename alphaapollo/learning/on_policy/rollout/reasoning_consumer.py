@@ -40,7 +40,10 @@ class LearningTurn:
     prompt_token_ids: tuple[int, ...]
     response_token_ids: tuple[int, ...]
     rollout_logprobs: tuple[float, ...]
-    observation: Any
+    executed_action: Any
+    pre_action_observation: Any
+    raw_observation: Any
+    next_prompt: Any
     raw_env_reward: float | None
     done: bool
     terminal_success: bool | None
@@ -193,9 +196,7 @@ class ReasoningRolloutConsumer:
                 if provenance_identity is None:
                     provenance_identity = current_identity
                 elif current_identity != provenance_identity:
-                    raise ValueError(
-                        "rollout batch mixes incompatible Generation provenance"
-                    )
+                    raise ValueError("rollout batch mixes incompatible Generation provenance")
                 learning_turns.append(
                     LearningTurn(
                         original_step_index=turn.index,
@@ -203,7 +204,10 @@ class ReasoningRolloutConsumer:
                         prompt_token_ids=tuple(response.prompt_token_ids),
                         response_token_ids=tuple(response.response_token_ids),
                         rollout_logprobs=tuple(response.response_logprobs),
-                        observation=transition.observation,
+                        executed_action=transition.executed_action,
+                        pre_action_observation=transition.previous_observation,
+                        raw_observation=transition.raw_observation,
+                        next_prompt=transition.observation,
                         raw_env_reward=float(transition.reward),
                         done=transition.done,
                         terminal_success=transition.success,
@@ -214,7 +218,6 @@ class ReasoningRolloutConsumer:
                         provenance=response.provenance,
                     )
                 )
-            init_metadata = result.metadata.get("environment_init", {})
             trajectories.append(
                 LearningTrajectory(
                     task_id=result.task_id,
@@ -226,16 +229,14 @@ class ReasoningRolloutConsumer:
                         else sample_id
                     ),
                     data_source=data_source,
-                    initial_observation=init_metadata.get("initial_observation"),
+                    initial_observation=result.initial_observation,
                     turns=tuple(learning_turns),
                     termination_reason=result.termination_reason,
                 )
             )
         return LearningTrajectoryBatch(tuple(trajectories))
 
-    def to_step_rows(
-        self, trajectories: LearningTrajectoryBatch
-    ) -> list[list[dict[str, Any]]]:
+    def to_step_rows(self, trajectories: LearningTrajectoryBatch) -> list[list[dict[str, Any]]]:
         rc = self.config.actor_rollout_ref.rollout
         all_rows: list[list[dict[str, Any]]] = []
         for trajectory in trajectories.trajectories:
@@ -275,7 +276,10 @@ class ReasoningRolloutConsumer:
                     sample_id=trajectory.sample_id,
                     original_step_index=turn.original_step_index,
                     generated_action=turn.generated_text,
-                    observation=turn.observation,
+                    executed_action=turn.executed_action,
+                    observation=turn.pre_action_observation,
+                    raw_next_observation=turn.raw_observation,
+                    next_prompt=turn.next_prompt,
                     rewards=turn.raw_env_reward,
                     raw_env_reward=turn.raw_env_reward,
                     done=turn.done,
@@ -284,9 +288,8 @@ class ReasoningRolloutConsumer:
                     termination_reason=turn.termination_reason,
                     is_response_format_valid=turn.response_format_valid,
                     is_env_action_valid=turn.env_action_valid,
-                    is_action_valid=turn.response_format_valid
-                    and turn.env_action_valid,
-                    anchor_obs=metadata.get("anchor_obs"),
+                    is_action_valid=turn.response_format_valid and turn.env_action_valid,
+                    anchor_obs=turn.pre_action_observation,
                     tool_callings=float(metadata.get("tool_calling", False)),
                     environment_metadata=metadata,
                     provenance=turn.provenance,
@@ -342,9 +345,7 @@ def _validate_provenance(value: Any, *, expected_model: str) -> None:
         "actor",
     )
     if value is None or any(not hasattr(value, field) for field in required):
-        raise ValueError(
-            "trainable trajectory requires complete Generation provenance fields"
-        )
+        raise ValueError("trainable trajectory requires complete Generation provenance fields")
     if value.policy_model != expected_model:
         raise ValueError(
             f"rollout policy model {value.policy_model!r} does not match {expected_model!r}"

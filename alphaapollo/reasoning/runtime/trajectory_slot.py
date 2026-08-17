@@ -117,12 +117,18 @@ class _TrajectorySlot:
         if self.active or self.termination_reason is None:
             raise RuntimeError("cannot produce a result for an active trajectory slot")
         metadata = _thaw_json(self.task.metadata)
+        initial_observation = None
         if self.environment_init is not None and self.environment_init.metadata:
             metadata["environment_init"] = _thaw_json(self.environment_init.metadata)
+        if self.environment_init is not None:
+            initial_observation = self.environment_init.raw_observation
+            if initial_observation is None:
+                initial_observation = self.environment_init.observation
         return AgentResult(
             task_id=self.task.task_id,
             final_text=self.final_text,
             turns=tuple(self.turns),
             termination_reason=self.termination_reason,
             metadata=metadata,
+            initial_observation=copy.deepcopy(initial_observation),
         )

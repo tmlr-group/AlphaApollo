@@ -29,66 +29,14 @@ def _object_array(*values):
     return array
 
 
-def _rollout_output() -> DataProto:
-    return DataProto.from_single_dict(
-        {
-            "prompts": torch.tensor([[0, 11]], dtype=torch.long),
-            "responses": torch.tensor([[12, 0]], dtype=torch.long),
-            "input_ids": torch.tensor([[0, 11, 12, 0]], dtype=torch.long),
-            "attention_mask": torch.tensor([[0, 1, 1, 0]], dtype=torch.long),
-            "position_ids": torch.tensor([[0, 0, 1, 0]], dtype=torch.long),
-            "rollout_log_probs": torch.tensor([[-0.25, 0.0]]),
-            "rm_scores": torch.zeros(1, 2),
-            "uid": _object_array("group-1"),
-            "traj_uid": _object_array("trajectory-1"),
-            "data_source": _object_array("test"),
-        }
-    )
+def test_collector_requires_reasoning_backend_after_legacy_producer_removal() -> None:
+    collector = TrajectoryCollector(config={}, tokenizer=None)
 
-
-def test_assemble_step_dataproto_preserves_padding_contract() -> None:
-    token = SimpleNamespace(token_ids=[12, 13], log_probs=[-0.25, -0.5])
-    result = collector_module.assemble_step_dataproto(
-        [[10, 11]],
-        [token],
-        uids=["group-1"],
-        traj_uids=["trajectory-1"],
-        data_sources=["test"],
-        pad_id=0,
-        max_prompt_len=3,
-        max_resp_len=3,
-    )
-
-    assert result.batch["prompts"].tolist() == [[0, 10, 11]]
-    assert result.batch["responses"].tolist() == [[12, 13, 0]]
-    assert result.batch["attention_mask"].tolist() == [[0, 1, 1, 1, 1, 0]]
-    assert result.batch["rollout_log_probs"].tolist() == [[-0.25, -0.5, 0.0]]
-
-
-def test_rollout_without_recorder_returns_generated_batch() -> None:
-    config = SimpleNamespace(
-        actor_rollout_ref=SimpleNamespace(model=SimpleNamespace(path="test/model"))
-    )
-
-    class StubCollector(TrajectoryCollector):
-        def _generate_step_uncaptured(self, batch, *, validate):
-            assert validate is True
-            return _rollout_output()
-
-    collector = StubCollector(config, tokenizer=None)
-    input_batch = DataProto.from_single_dict(
-        {
-            "dummy_tensor": torch.zeros(1, 1),
-            "raw_prompt_ids": _object_array([10, 11]),
-            "uid": _object_array("group-1"),
-        }
-    )
-
-    output = collector.generate_step(input_batch, validate=True)
-
-    assert output.batch["responses"].tolist() == [[12, 0]]
-    assert "inference_capture_manifest" not in output.meta_info
-    assert "inference_capture_manifest" not in output.non_tensor_batch
+    with pytest.raises(RuntimeError, match="legacy rollout producer has been removed"):
+        collector.vanilla_multi_turn_loop(
+            gen_batch=SimpleNamespace(),
+            envs=SimpleNamespace(),
+        )
 
 
 def test_episode_reward_and_invalid_action_penalty_handle_empty_response() -> None:
@@ -180,38 +128,6 @@ def test_sokoban_config_resolves_against_pinned_verl() -> None:
     combined = result.stdout + result.stderr
     assert result.returncode == 0, combined[:4000]
     assert "env_name: sokoban" in combined
-
-
-def test_split_validity_signals_survive_rollout_collection() -> None:
-    batch = SimpleNamespace(non_tensor_batch={})
-    infos = [
-        {
-            "is_action_valid": 0,
-            "is_response_format_valid": 0,
-            "is_env_action_valid": 1,
-        },
-        {
-            "is_action_valid": 0,
-            "is_response_format_valid": 1,
-            "is_env_action_valid": 0,
-        },
-    ]
-
-    collector_module._attach_action_validity_signals(batch, infos, batch_size=2)
-
-    np.testing.assert_array_equal(batch.non_tensor_batch["is_action_valid"], [0, 0])
-    np.testing.assert_array_equal(batch.non_tensor_batch["is_response_format_valid"], [0, 1])
-    np.testing.assert_array_equal(batch.non_tensor_batch["is_env_action_valid"], [1, 0])
-
-
-def test_legacy_environment_keeps_combined_validity_default() -> None:
-    batch = SimpleNamespace(non_tensor_batch={})
-
-    collector_module._attach_action_validity_signals(batch, [{}, {}], batch_size=2)
-
-    np.testing.assert_array_equal(batch.non_tensor_batch["is_action_valid"], [1, 1])
-    assert "is_response_format_valid" not in batch.non_tensor_batch
-    assert "is_env_action_valid" not in batch.non_tensor_batch
 
 
 def _rollout_row(traj_uid: str, *, active: bool = True, response_id: int = 3) -> dict:

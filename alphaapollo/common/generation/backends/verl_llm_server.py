@@ -59,6 +59,7 @@ _VERL_CAPABILITIES = BackendCapabilities(
     tool_calls=False,
     policy_source=POLICY_SOURCE_REMOTE_ENGINE,
 )
+_PROMPT_TRUNCATION_POLICIES = frozenset({"left", "right", "middle", "error"})
 
 
 @runtime_checkable
@@ -126,6 +127,31 @@ def _float_tuple(values: Any, request_id: str) -> tuple[float, ...]:
     return tuple(out)
 
 
+def _limit_prompt(
+    prompt_ids: tuple[int, ...],
+    *,
+    request_id: str,
+    max_tokens: int | None,
+    truncation: str,
+) -> tuple[int, ...]:
+    """Apply the configured limit before the prompt reaches the verl server."""
+
+    if max_tokens is None or len(prompt_ids) <= max_tokens:
+        return prompt_ids
+    if truncation == "left":
+        return prompt_ids[-max_tokens:]
+    if truncation == "right":
+        return prompt_ids[:max_tokens]
+    if truncation == "middle":
+        left = max_tokens // 2
+        right = max_tokens - left
+        return prompt_ids[:left] + prompt_ids[-right:]
+    raise GenerationError(
+        f"request {request_id!r}: prompt has {len(prompt_ids)} tokens, "
+        f"exceeding the configured limit of {max_tokens}"
+    )
+
+
 class VerlLLMServerGenerationBackend(GenerationBackend):
     """Trainable generation backend over an injected verl ``LLMServerClient``."""
 
@@ -141,6 +167,8 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
         chat_template_fingerprint: str = "",
         actor: str = "",
         extra_sampling: Mapping[str, Any] | None = None,
+        max_prompt_tokens: int | None = None,
+        prompt_truncation: str = "error",
     ) -> None:
         if not isinstance(client, VerlTokenClient):
             raise TypeError("client must implement the VerlTokenClient protocol")
@@ -148,6 +176,16 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
             raise TypeError("tokenizer must implement the PromptTokenizer protocol")
         if not model_name.strip() or not tokenizer_id.strip():
             raise ValueError("model_name and tokenizer_id must be non-empty")
+        if max_prompt_tokens is not None and (
+            isinstance(max_prompt_tokens, bool)
+            or not isinstance(max_prompt_tokens, int)
+            or max_prompt_tokens < 1
+        ):
+            raise ValueError("max_prompt_tokens must be a positive integer when provided")
+        if prompt_truncation not in _PROMPT_TRUNCATION_POLICIES:
+            raise ValueError(
+                f"prompt_truncation must be one of {sorted(_PROMPT_TRUNCATION_POLICIES)}"
+            )
         self._client = client
         self._tokenizer = tokenizer
         self._model_name = model_name
@@ -157,6 +195,8 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
         self._chat_template_fingerprint = chat_template_fingerprint
         self._actor = actor
         self._extra_sampling = dict(extra_sampling or {})
+        self._max_prompt_tokens = max_prompt_tokens
+        self._prompt_truncation = prompt_truncation
 
     @property
     def capabilities(self) -> BackendCapabilities:
@@ -203,7 +243,12 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
                 f"{self._model_name!r}, not {request.model!r}; routing selects the "
                 "backend, so set request.model to the served model name"
             )
-        prompt_ids = self._encode_prompt(request)
+        prompt_ids = _limit_prompt(
+            self._encode_prompt(request),
+            request_id=request.request_id,
+            max_tokens=self._max_prompt_tokens,
+            truncation=self._prompt_truncation,
+        )
         sampling_params: dict[str, Any] = {
             "temperature": request.sampling.temperature,
             "top_p": request.sampling.top_p,

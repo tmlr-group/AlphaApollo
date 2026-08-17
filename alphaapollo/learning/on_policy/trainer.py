@@ -112,6 +112,8 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
             model_name=model_name,
             tokenizer_id=str(getattr(self.tokenizer, "name_or_path", model_name)),
             actor="policy",
+            max_prompt_tokens=int(self.config.data.max_prompt_length),
+            prompt_truncation=str(self.config.data.get("truncation", "error")),
         )
         self.traj_collector.set_generation_backend(backend)
         self.traj_collector.set_trajectory_postprocessor(self._postprocess_trajectories)

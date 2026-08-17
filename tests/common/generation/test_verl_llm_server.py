@@ -48,14 +48,20 @@ class _FakeTokenizer:
         return "text:" + ",".join(str(t) for t in token_ids)
 
 
-def _backend(client: _FakeClient) -> VerlLLMServerGenerationBackend:
+def _backend(
+    client: _FakeClient,
+    *,
+    tokenizer=None,
+    **options: Any,
+) -> VerlLLMServerGenerationBackend:
     return VerlLLMServerGenerationBackend(
         client,
-        _FakeTokenizer(),
+        tokenizer or _FakeTokenizer(),
         model_name="qwen3-0.6b",
         tokenizer_id="qwen-tok",
         weights_version="step-7",
         actor="solver",
+        **options,
     )
 
 
@@ -95,6 +101,80 @@ def test_backend_forces_logprobs_and_stamps_provenance() -> None:
     assert resp.provenance == Provenance(
         policy_model="qwen3-0.6b", tokenizer_id="qwen-tok", weights_version="step-7", actor="solver"
     )
+
+
+@pytest.mark.parametrize(
+    ("policy", "expected"),
+    [
+        ("left", [2, 3, 4, 5]),
+        ("right", [1, 2, 3, 4]),
+        ("middle", [1, 2, 4, 5]),
+    ],
+)
+def test_prompt_limit_is_applied_before_generation(policy, expected) -> None:
+    class _LongTokenizer(_FakeTokenizer):
+        def apply_chat_template(self, conversation, *, add_generation_prompt, tokenize):
+            return [1, 2, 3, 4, 5]
+
+    client = _FakeClient()
+    response = _backend(
+        client,
+        tokenizer=_LongTokenizer(),
+        max_prompt_tokens=4,
+        prompt_truncation=policy,
+    ).generate(_req("long"))
+
+    assert client.calls[0]["prompt_ids"] == expected
+    assert response.prompt_token_ids == tuple(expected)
+
+
+def test_prompt_error_policy_fails_before_generation() -> None:
+    class _LongTokenizer(_FakeTokenizer):
+        def apply_chat_template(self, conversation, *, add_generation_prompt, tokenize):
+            return [1, 2, 3, 4, 5]
+
+    client = _FakeClient()
+    backend = _backend(
+        client,
+        tokenizer=_LongTokenizer(),
+        max_prompt_tokens=4,
+        prompt_truncation="error",
+    )
+
+    with pytest.raises(GenerationError, match="exceeding the configured limit"):
+        backend.generate(_req("long"))
+    assert client.calls == []
+
+
+def test_prompt_limit_covers_accumulated_multi_turn_history() -> None:
+    class _HistoryTokenizer(_FakeTokenizer):
+        def apply_chat_template(self, conversation, *, add_generation_prompt, tokenize):
+            assert len(conversation) == 3
+            return [1, 2, 3, 4, 5, 6]
+
+    request = GenerationRequest(
+        request_id="multi-turn",
+        model="qwen3-0.6b",
+        messages=[
+            {"role": "user", "content": "first observation"},
+            {"role": "assistant", "content": "first action"},
+            {"role": "user", "content": "second observation"},
+        ],
+        sampling=SamplingOptions(temperature=0.6, max_tokens=16),
+        group_id="g",
+        sample_id=0,
+    )
+    client = _FakeClient()
+
+    response = _backend(
+        client,
+        tokenizer=_HistoryTokenizer(),
+        max_prompt_tokens=4,
+        prompt_truncation="left",
+    ).generate(request)
+
+    assert client.calls[0]["prompt_ids"] == [3, 4, 5, 6]
+    assert response.prompt_token_ids == (3, 4, 5, 6)
 
 
 def test_batch_fans_out_one_call_per_request_in_order() -> None:

@@ -97,12 +97,8 @@ class AlphaApolloTaskRunner(TaskRunner):
         group_size = config.get("env", {}).get("rollout", {}).get("n", 1)
         validation_config = config
         if group_size != 1:
-            validation_config = OmegaConf.create(
-                OmegaConf.to_container(config, resolve=True)
-            )
-            validation_config.data.train_batch_size = (
-                config.data.train_batch_size * group_size
-            )
+            validation_config = OmegaConf.create(OmegaConf.to_container(config, resolve=True))
+            validation_config.data.train_batch_size = config.data.train_batch_size * group_size
 
         validate_config(
             config=validation_config,
@@ -122,15 +118,14 @@ class AlphaApolloTaskRunner(TaskRunner):
         processor = hf_processor(local_path, trust_remote_code=trust, use_fast=True)
 
         # --- AlphaApollo injection: Common per-episode Environment providers ---
+        from alphaapollo.common.environment.provider import make_environment_providers
         from alphaapollo.learning.on_policy.registry import trainer_class_for
         from alphaapollo.learning.on_policy.rollout import TrajectoryCollector
-        from alphaapollo.common.environment.provider import make_environment_providers
 
         envs, val_envs = make_environment_providers(config)
         traj_collector = TrajectoryCollector(
             config=config,
             tokenizer=tokenizer,
-            processor=processor,
         )
 
         # GRPO grouping is via env.rollout.n; verl rollout.n MUST be 1

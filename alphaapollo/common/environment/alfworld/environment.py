@@ -141,26 +141,19 @@ class AlfWorldVectorEnv:
 
     def reset(self, kwargs: Sequence[dict[str, Any]] | None = None):
         if kwargs is not None and len(kwargs) > self.batch_size:
-            raise ValueError(
-                f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}"
-            )
+            raise ValueError(f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}")
         self._active_size = len(kwargs) if kwargs is not None else self.batch_size
         seeds = [None] * self._active_size
         if kwargs is not None:
             seeds = [item.get("task_seed", item.get("seed")) for item in kwargs]
         results = self._ray.get(
-            [
-                self.workers[index].reset.remote(item_seed)
-                for index, item_seed in enumerate(seeds)
-            ]
+            [self.workers[index].reset.remote(item_seed) for index, item_seed in enumerate(seeds)]
         )
         observations, infos = map(list, zip(*results, strict=False))
         for index, info in enumerate(infos):
             info.setdefault("won", False)
             info.setdefault("data_source", "alfworld")
-            self._admissible_commands[index] = list(
-                info.get("admissible_commands") or []
-            )
+            self._admissible_commands[index] = list(info.get("admissible_commands") or [])
         self._done[:] = False
         self._step_counts[:] = 0
         self._last_obs[: self._active_size] = observations
@@ -169,16 +162,10 @@ class AlfWorldVectorEnv:
 
     def step(self, actions: Sequence[str]):
         if len(actions) != self._active_size:
-            raise ValueError(
-                f"Expected {self._active_size} actions, got {len(actions)}"
-            )
+            raise ValueError(f"Expected {self._active_size} actions, got {len(actions)}")
 
-        active_indices = [
-            index for index in range(self._active_size) if not self._done[index]
-        ]
-        futures = [
-            self.workers[index].step.remote(actions[index]) for index in active_indices
-        ]
+        active_indices = [index for index in range(self._active_size) if not self._done[index]]
+        futures = [self.workers[index].step.remote(actions[index]) for index in active_indices]
         active_results = self._ray.get(futures)
         result_by_index = dict(zip(active_indices, active_results, strict=False))
 
@@ -204,9 +191,7 @@ class AlfWorldVectorEnv:
             won = bool(info.get("won", False))
             info.setdefault("data_source", "alfworld")
             info["won"] = won
-            self._admissible_commands[index] = list(
-                info.get("admissible_commands") or []
-            )
+            self._admissible_commands[index] = list(info.get("admissible_commands") or [])
             reward = self.reward_scale * float(won)
             self._done[index] = done
             self._last_obs[index] = observation
@@ -274,9 +259,7 @@ class AlfWorldEnvironment(BaseEnvironment[str, str]):
 
     def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
         if self._active or self._closed:
-            raise RuntimeError(
-                "ALFWorld environment cannot be initialized in its current state"
-            )
+            raise RuntimeError("ALFWorld environment cannot be initialized in its current state")
         observation, info = self._worker.reset(context.seed)
         metadata = dict(info or {})
         self._admissible_commands = list(metadata.get("admissible_commands") or [])
@@ -316,6 +299,7 @@ class AlfWorldEnvironment(BaseEnvironment[str, str]):
             env_action_valid=bool(env_valid[0]),
             termination_reason=reason,
             metadata=metadata,
+            executed_action=projected[0],
         )
 
     def terminate(self, reason: str = "runtime_requested") -> None:
@@ -332,7 +316,4 @@ class AlfWorldEnvironment(BaseEnvironment[str, str]):
 
 
 def _termination_reason(metadata: dict[str, Any], success: bool | None) -> str:
-    return str(
-        metadata.get("termination_reason")
-        or ("success" if success else "task_terminated")
-    )
+    return str(metadata.get("termination_reason") or ("success" if success else "task_terminated"))

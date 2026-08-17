@@ -7,9 +7,10 @@ from types import SimpleNamespace
 import pytest
 from omegaconf import OmegaConf
 
-from alphaapollo.common.environment import EnvironmentContext
 import alphaapollo.common.environment.provider as provider_module
+from alphaapollo.common.environment import EnvironmentContext
 from alphaapollo.common.environment.provider import EnvironmentProvider
+from alphaapollo.common.environment.search import SearchEnvironment
 
 
 class _Pool:
@@ -50,9 +51,7 @@ def test_provider_owns_pool_lifecycle() -> None:
 
     assert pool.closed is True
     with pytest.raises(RuntimeError, match="closed provider"):
-        provider.environment_factory(
-            SimpleNamespace(environment_slot=0, environment_payload={})
-        )
+        provider.environment_factory(SimpleNamespace(environment_slot=0, environment_payload={}))
 
 
 @pytest.mark.parametrize("slot", [-1, 2])
@@ -60,9 +59,7 @@ def test_provider_rejects_slots_outside_the_pool(slot: int) -> None:
     provider = EnvironmentProvider(_Pool(), lambda index, payload: object())
 
     with pytest.raises(ValueError, match="environment_slot"):
-        provider.environment_factory(
-            SimpleNamespace(environment_slot=slot, environment_payload={})
-        )
+        provider.environment_factory(SimpleNamespace(environment_slot=slot, environment_payload={}))
 
 
 def test_search_provider_vends_single_episode_environment(monkeypatch) -> None:
@@ -133,3 +130,111 @@ def test_search_provider_vends_single_episode_environment(monkeypatch) -> None:
     train.close()
     validation.close()
     assert all(pool.closed for pool in pools)
+
+
+@pytest.mark.parametrize(
+    ("raw_action", "executed_action"),
+    [
+        ("<think>find it</think><search>place</search>", "<search>place</search>"),
+        ("<search>first</search><search>second</search>", "<search>first</search>"),
+        ("this is not a search action", ""),
+    ],
+)
+def test_presented_environment_preserves_raw_observations_and_executed_action(
+    raw_action: str,
+    executed_action: str,
+) -> None:
+    class Session:
+        def __init__(self) -> None:
+            self.actions = []
+
+        def reset(self, payload):
+            return payload["question"], {"data_source": "search", "won": False}
+
+        def step(self, action):
+            self.actions.append(action)
+            return (
+                "retrieved evidence",
+                0.0,
+                False,
+                {
+                    "data_source": "search",
+                    "won": False,
+                },
+            )
+
+        def close(self):
+            pass
+
+    session = Session()
+    environment = provider_module._PresentedEnvironment(
+        SearchEnvironment(session),
+        name="search",
+        config=OmegaConf.create({"env": {"history_length": 1}}),
+    )
+    initial = environment.init(
+        EnvironmentContext(
+            session_id="episode",
+            actor="policy",
+            user_prompt="Find the place",
+            task_payload={"question": "Find the place"},
+        )
+    )
+    transition = environment.step(raw_action)
+
+    assert initial.raw_observation == "Find the place"
+    assert session.actions == [executed_action]
+    assert transition.executed_action == executed_action
+    assert transition.previous_observation == "Find the place"
+    assert transition.raw_observation == "retrieved evidence"
+    assert f"Action: {executed_action}\n" in transition.observation
+    if raw_action != executed_action:
+        assert raw_action not in transition.observation
+
+
+def _provider_config(name: str):
+    return OmegaConf.create(
+        {
+            "data": {"train_batch_size": 1, "val_batch_size": 1},
+            "env": {
+                "env_name": name,
+                "seed": 0,
+                "max_steps": 3,
+                "history_length": 1,
+                "rollout": {"n": 1},
+                "resources_per_worker": {"num_cpus": 0.1},
+                "sokoban": {"dim_room": [6, 6]},
+                "alfworld": {
+                    "backend": "textworld",
+                    "config_path": "/tmp/alfworld.yaml",
+                },
+            },
+        }
+    )
+
+
+@pytest.mark.parametrize("dimensions", ["66", [6], [6, 6, 6]])
+def test_sokoban_provider_rejects_invalid_room_shape(dimensions) -> None:
+    config = _provider_config("sokoban")
+    config.env.sokoban.dim_room = dimensions
+
+    with pytest.raises(ValueError, match="dim_room"):
+        provider_module._make_provider(
+            config,
+            is_train=True,
+            env_num=1,
+            group_n=1,
+        )
+
+
+def test_alfworld_provider_rejects_invalid_backend() -> None:
+    config = _provider_config("alfworld")
+    config.env.alfworld.backend = ""
+
+    with pytest.raises(ValueError, match="backend"):
+        provider_module._make_provider(
+            config,
+            is_train=True,
+            env_num=1,
+            group_n=1,
+        )

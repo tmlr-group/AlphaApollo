@@ -156,6 +156,7 @@ class _EnvironmentContext:
 class _EnvironmentInit:
     observation: Any
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    raw_observation: Any | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -177,6 +178,9 @@ class _EnvironmentTransition:
     env_action_valid: bool = True
     termination_reason: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    previous_observation: Any | None = None
+    raw_observation: Any | None = None
+    executed_action: Any | None = None
 
     @property
     def action_valid(self) -> bool:
@@ -187,24 +191,15 @@ class _EnvironmentTransition:
             raise TypeError("Environment transition done must be a bool")
         reward = _transition_reward(self.reward)
         if self.success is not None and not isinstance(self.success, bool):
-            raise TypeError(
-                "Environment transition success must be a bool when provided"
-            )
+            raise TypeError("Environment transition success must be a bool when provided")
         if not self.done and self.success is not None:
-            raise ValueError(
-                "success is defined only for terminal Environment transitions"
-            )
+            raise ValueError("success is defined only for terminal Environment transitions")
         for name in ("response_format_valid", "env_action_valid"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"Environment transition {name} must be a bool")
         if self.done:
-            if (
-                not isinstance(self.termination_reason, str)
-                or not self.termination_reason.strip()
-            ):
-                raise ValueError(
-                    "terminal Environment transitions require a termination reason"
-                )
+            if not isinstance(self.termination_reason, str) or not self.termination_reason.strip():
+                raise ValueError("terminal Environment transitions require a termination reason")
         elif self.termination_reason is not None:
             raise ValueError(
                 "non-terminal Environment transitions cannot have a termination reason"
@@ -215,9 +210,7 @@ class _EnvironmentTransition:
         object.__setattr__(
             self,
             "metadata",
-            _freeze_json_mapping(
-                self.metadata, where="Environment transition metadata"
-            ),
+            _freeze_json_mapping(self.metadata, where="Environment transition metadata"),
         )
 
 
@@ -259,13 +252,9 @@ class _PerSlotEnvironmentBatch:
         if any(environment is None for environment in self._environments):
             _close_best_effort(self)
             raise TypeError("environment_factory must return an Environment")
-        if len({id(environment) for environment in self._environments}) != len(
-            self._environments
-        ):
+        if len({id(environment) for environment in self._environments}) != len(self._environments):
             _close_best_effort(self)
-            raise TypeError(
-                "environment_factory must return a distinct Environment for each task"
-            )
+            raise TypeError("environment_factory must return a distinct Environment for each task")
         if len({type(environment) for environment in self._environments}) > 1:
             _close_best_effort(self)
             raise TypeError("run_batch requires a homogeneous Environment batch")
@@ -273,22 +262,31 @@ class _PerSlotEnvironmentBatch:
     def init(self, tasks: Sequence[AgentTask]) -> list[Any]:
         if tuple(tasks) != self._tasks:
             raise RuntimeError("Environment batch initialized with different tasks")
-        # A submitted init is owned even if it raises after acquiring resources.
-        self._initialized[:] = [True] * len(tasks)
         futures = [
             self._executor.submit(_init_environment, environment, task, seed=self._seed)
             for task, environment in zip(tasks, self._environments, strict=True)
         ]
-        return [_normalize_init(future.result()) for future in futures]
+        results: list[Any | None] = [None] * len(futures)
+        first_error: BaseException | None = None
+        for index, future in enumerate(futures):
+            try:
+                raw_result = future.result()
+                self._initialized[index] = True
+                results[index] = _normalize_init(raw_result)
+            except BaseException as exc:
+                first_error = first_error or exc
+        if first_error is not None:
+            raise first_error
+        if any(result is None for result in results):
+            raise RuntimeError("Environment init completed without a result")
+        return [result for result in results if result is not None]
 
     def step(
         self,
         actions: Sequence[Any | None],
         active_mask: Sequence[bool],
     ) -> list[Any | None]:
-        if len(actions) != len(self._environments) or len(active_mask) != len(
-            self._environments
-        ):
+        if len(actions) != len(self._environments) or len(active_mask) != len(self._environments):
             raise RuntimeError("Environment batch step cardinality mismatch")
         transitions: list[Any | None] = [None] * len(self._environments)
         futures: dict[int, concurrent.futures.Future[Any]] = {}
@@ -377,17 +375,9 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             raise ValueError("temperature must be non-negative")
         if not 0.0 < float(top_p) <= 1.0:
             raise ValueError("top_p must be in (0, 1]")
-        if (
-            isinstance(max_turns, bool)
-            or not isinstance(max_turns, int)
-            or max_turns < 1
-        ):
+        if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
             raise ValueError("max_turns must be at least one")
-        if (
-            isinstance(max_tokens, bool)
-            or not isinstance(max_tokens, int)
-            or max_tokens < 1
-        ):
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
             raise ValueError("max_tokens must be positive")
         if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
             raise TypeError("seed must be an integer when provided")
@@ -437,10 +427,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         if not tasks:
             return []
         self._validate_task_tool_grants(tasks)
-        slots = [
-            _TrajectorySlot(task=task, position=index)
-            for index, task in enumerate(tasks)
-        ]
+        slots = [_TrajectorySlot(task=task, position=index) for index, task in enumerate(tasks)]
         environment_batch = self._make_environment_batch(tasks)
         primary_error: BaseException | None = None
         init_completed = False
@@ -481,19 +468,12 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 transitions = _align_transitions(
                     list(environment_batch.step(actions, active_mask)), active_mask
                 )
-                for slot, request, response in zip(
-                    active_slots, requests, responses, strict=True
-                ):
+                for slot, request, response in zip(active_slots, requests, responses, strict=True):
                     transition = _normalize_transition(transitions[slot.position])
                     continuation = ()
-                    if (
-                        not transition.done
-                        and slot.next_turn_index + 1 < self._max_turns
-                    ):
+                    if not transition.done and slot.next_turn_index + 1 < self._max_turns:
                         continuation = _normalize_messages(
-                            projectors[slot.position].continuation_messages(
-                                response, transition
-                            )
+                            projectors[slot.position].continuation_messages(response, transition)
                         )
                     slot.record(
                         AgentTurn(
@@ -510,20 +490,14 @@ class AlphaApolloAgentRuntime(AgentRuntime):
 
             remaining_mask = [slot.active for slot in slots]
             if any(remaining_mask):
-                _terminate_slots_once(
-                    environment_batch, slots, remaining_mask, "max_turns"
-                )
+                _terminate_slots_once(environment_batch, slots, remaining_mask, "max_turns")
                 for slot in slots:
                     if slot.active:
                         slot.finish("max_turns")
             return [slot.result() for slot in slots]
         except BaseException as exc:
             primary_error = exc
-            active_mask = (
-                [slot.active for slot in slots]
-                if init_completed
-                else [True] * len(slots)
-            )
+            active_mask = [slot.active for slot in slots] if init_completed else [True] * len(slots)
             reason = "cancelled" if _is_cancellation(exc) else "runtime_error"
             try:
                 if any(active_mask):
@@ -548,9 +522,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 )
             return batch
         assert self._environment_factory is not None
-        return _PerSlotEnvironmentBatch(
-            tasks, self._environment_factory, seed=self._seed
-        )
+        return _PerSlotEnvironmentBatch(tasks, self._environment_factory, seed=self._seed)
 
     def _projector_for(
         self, environment_batch: _EnvironmentBatch, slot_index: int
@@ -633,9 +605,7 @@ def _generation_record_types() -> tuple[type[Any], type[Any]]:
     so strict Common backends do not need to accept private duck types.
     """
 
-    module_path = (
-        Path(__file__).resolve().parents[2] / "common" / "generation" / "base.py"
-    )
+    module_path = Path(__file__).resolve().parents[2] / "common" / "generation" / "base.py"
     if not module_path.is_file():
         return _SamplingOptions, _GenerationRequest
     module = importlib.import_module("alphaapollo.common.generation.base")
@@ -657,9 +627,7 @@ def _index_tool_schemas(
     for index, schema in enumerate(schemas):
         function = schema.get("function")
         if schema.get("type") != "function" or not isinstance(function, Mapping):
-            raise ValueError(
-                f"tools[{index}] must be an OpenAI-compatible function tool schema"
-            )
+            raise ValueError(f"tools[{index}] must be an OpenAI-compatible function tool schema")
         name = function.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"tools[{index}].function.name must be a non-empty string")
@@ -678,11 +646,7 @@ def _require_projector(value: Any) -> EnvironmentProjector:
 
 
 def _require_finite_number(value: Any, *, name: str) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-    ):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{name} must be finite")
 
 
@@ -720,9 +684,7 @@ def _init_environment(environment: Any, task: AgentTask, *, seed: int | None) ->
         return init(task.system, task.prompt)
     metadata = _thaw_json(task.metadata)
     resolved_seed = (
-        _task_seed(task, seed)
-        if task.environment_seed is None
-        else task.environment_seed
+        _task_seed(task, seed) if task.environment_seed is None else task.environment_seed
     )
     return init(
         _EnvironmentContext(
@@ -748,24 +710,26 @@ def _normalize_init(result: Any) -> _EnvironmentInit:
 
     if isinstance(result, tuple) and len(result) == 2:
         observation, metadata = result
+        raw_observation = None
     else:
         if isinstance(result, type) or not is_dataclass(result):
             raise TypeError(
                 "Environment init must return a typed init record or (observation, metadata) tuple"
             )
-        missing = [
-            name for name in ("observation", "metadata") if not hasattr(result, name)
-        ]
+        missing = [name for name in ("observation", "metadata") if not hasattr(result, name)]
         if missing:
-            raise TypeError(
-                "Environment init record is missing field(s): " + ", ".join(missing)
-            )
+            raise TypeError("Environment init record is missing field(s): " + ", ".join(missing))
         observation = result.observation
         metadata = result.metadata
+        raw_observation = getattr(result, "raw_observation", None)
     metadata = {} if metadata is None else metadata
     if not isinstance(metadata, Mapping):
         raise TypeError("Environment init metadata must be a mapping")
-    return _EnvironmentInit(observation, copy.deepcopy(dict(metadata)))
+    return _EnvironmentInit(
+        observation,
+        copy.deepcopy(dict(metadata)),
+        copy.deepcopy(raw_observation),
+    )
 
 
 def _normalize_transition(result: Any) -> _EnvironmentTransition:
@@ -782,6 +746,8 @@ def _normalize_transition(result: Any) -> _EnvironmentTransition:
         raise RuntimeError("active Environment slot returned no transition")
     if isinstance(result, _EnvironmentTransition):
         return result
+    if is_dataclass(result) and not isinstance(result, type):
+        return _adapt_transition_record(result)
     if isinstance(result, Mapping):
         return _adapt_legacy_transition(result)
     return _adapt_transition_record(result)
@@ -813,6 +779,9 @@ def _adapt_legacy_transition(result: Mapping[str, Any]) -> _EnvironmentTransitio
         env_action_valid=metadata.get("env_action_valid", True),
         termination_reason=termination_reason,
         metadata=metadata,
+        previous_observation=metadata.get("previous_observation"),
+        raw_observation=metadata.get("raw_observation"),
+        executed_action=metadata.get("executed_action"),
     )
 
 
@@ -820,9 +789,7 @@ def _adapt_transition_record(result: Any) -> _EnvironmentTransition:
     """Strictly adapt the current object record without retaining a duck type."""
 
     if isinstance(result, type) or not is_dataclass(result):
-        raise TypeError(
-            "Environment step must return a typed transition record or legacy mapping"
-        )
+        raise TypeError("Environment step must return a typed transition record or legacy mapping")
     required = (
         "observation",
         "reward",
@@ -835,9 +802,7 @@ def _adapt_transition_record(result: Any) -> _EnvironmentTransition:
     )
     missing = [name for name in required if not hasattr(result, name)]
     if missing:
-        raise TypeError(
-            "Environment transition record is missing field(s): " + ", ".join(missing)
-        )
+        raise TypeError("Environment transition record is missing field(s): " + ", ".join(missing))
     return _EnvironmentTransition(
         observation=copy.deepcopy(result.observation),
         reward=result.reward,
@@ -847,6 +812,9 @@ def _adapt_transition_record(result: Any) -> _EnvironmentTransition:
         env_action_valid=result.env_action_valid,
         termination_reason=result.termination_reason,
         metadata=result.metadata,
+        previous_observation=copy.deepcopy(getattr(result, "previous_observation", None)),
+        raw_observation=copy.deepcopy(getattr(result, "raw_observation", None)),
+        executed_action=copy.deepcopy(getattr(result, "executed_action", None)),
     )
 
 
@@ -856,9 +824,7 @@ def _transition_reward(value: Any) -> float:
     try:
         reward = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise TypeError(
-            "Environment transition reward must be a finite number"
-        ) from exc
+        raise TypeError("Environment transition reward must be a finite number") from exc
     if not math.isfinite(reward):
         raise ValueError("Environment transition reward must be finite")
     return reward
@@ -913,9 +879,7 @@ def _identity_json_value(value: Any) -> Any:
         return {key: _identity_json_value(item) for key, item in value.items()}
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         return [_identity_json_value(item) for item in value]
-    raise TypeError(
-        f"generation identity cannot encode a value of type {type(value).__name__}"
-    )
+    raise TypeError(f"generation identity cannot encode a value of type {type(value).__name__}")
 
 
 def _align_transitions(
@@ -935,14 +899,10 @@ def _align_transitions(
 
 def _generation_identity(record: Any, *, label: str) -> tuple[str, str, int]:
     missing = [
-        name
-        for name in ("request_id", "group_id", "sample_id")
-        if not hasattr(record, name)
+        name for name in ("request_id", "group_id", "sample_id") if not hasattr(record, name)
     ]
     if missing:
-        raise RuntimeError(
-            f"{label} is missing Generation identity field(s): {', '.join(missing)}"
-        )
+        raise RuntimeError(f"{label} is missing Generation identity field(s): {', '.join(missing)}")
     request_id = record.request_id
     group_id = record.group_id
     sample_id = record.sample_id
@@ -965,9 +925,7 @@ def _validate_generation_requests(requests: Sequence[Any]) -> None:
             request, label=f"Generation request {index}"
         )
         if request_id in seen_request_ids:
-            raise RuntimeError(
-                f"duplicate Generation request_id {request_id!r} in batch"
-            )
+            raise RuntimeError(f"duplicate Generation request_id {request_id!r} in batch")
         seen_request_ids.add(request_id)
         if group_id:
             sample_key = (group_id, sample_id)
@@ -978,9 +936,7 @@ def _validate_generation_requests(requests: Sequence[Any]) -> None:
             seen_samples.add(sample_key)
 
 
-def _validate_generation_responses(
-    requests: Sequence[Any], responses: Sequence[Any]
-) -> None:
+def _validate_generation_responses(requests: Sequence[Any], responses: Sequence[Any]) -> None:
     if len(responses) != len(requests):
         raise RuntimeError(
             f"generate_batch returned {len(responses)} responses for {len(requests)} requests"
@@ -995,9 +951,7 @@ def _validate_generation_responses(
     ]
     response_request_ids = [identity[0] for identity in response_identities]
     if len(set(response_request_ids)) != len(response_request_ids):
-        raise RuntimeError(
-            "generate_batch returned duplicate response request_id values"
-        )
+        raise RuntimeError("generate_batch returned duplicate response request_id values")
     if len(set(response_identities)) != len(response_identities):
         raise RuntimeError("generate_batch returned duplicate response identities")
     for index, (expected, actual) in enumerate(
@@ -1013,9 +967,7 @@ def _validate_generation_responses(
 
 def _content_of(response: Any) -> str:
     if not hasattr(response, "content"):
-        raise TypeError(
-            "Generation response must expose content directly (no candidates)"
-        )
+        raise TypeError("Generation response must expose content directly (no candidates)")
     content = response.content
     if not isinstance(content, str):
         raise TypeError("Generation response content must be a string")
@@ -1024,9 +976,7 @@ def _content_of(response: Any) -> str:
 
 def _normalize_messages(messages: Any) -> tuple[Mapping[str, Any], ...]:
     if isinstance(messages, (str, bytes)) or not isinstance(messages, Sequence):
-        raise TypeError(
-            "Environment continuation_messages must return a sequence of mappings"
-        )
+        raise TypeError("Environment continuation_messages must return a sequence of mappings")
     result: list[Mapping[str, Any]] = []
     for message in messages:
         if not isinstance(message, Mapping):

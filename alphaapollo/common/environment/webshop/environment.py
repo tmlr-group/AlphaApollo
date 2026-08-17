@@ -100,15 +100,9 @@ def validate_local_webshop_assets(env_kwargs: Mapping[str, Any]) -> None:
         # Upstream load_products opens this file even when human_goals is false.
         "human-goal attributes": Path(str(env_kwargs["_human_attr_path"])).expanduser(),
     }
-    missing = [
-        f"{label}: {path}"
-        for label, path in required_files.items()
-        if not path.is_file()
-    ]
+    missing = [f"{label}: {path}" for label, path in required_files.items() if not path.is_file()]
     index_dir = (
-        VENDORED_WEBSHOP_ROOT
-        / "search_engine"
-        / _index_name(env_kwargs.get("num_products"))
+        VENDORED_WEBSHOP_ROOT / "search_engine" / _index_name(env_kwargs.get("num_products"))
     )
     if not index_dir.is_dir():
         missing.append(f"Lucene index: {index_dir}")
@@ -280,29 +274,21 @@ class WebShopLocalVectorEnv:
 
     def reset(self, kwargs: Sequence[Mapping[str, Any]] | None = None):
         if kwargs is not None and len(kwargs) > self.batch_size:
-            raise ValueError(
-                f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}"
-            )
+            raise ValueError(f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}")
         self._active_size = len(kwargs) if kwargs is not None else self.batch_size
         if self._active_size == 0:
             return [], []
         reset_kwargs = (
-            list(kwargs)
-            if kwargs is not None
-            else [{} for _ in range(self._active_size)]
+            list(kwargs) if kwargs is not None else [{} for _ in range(self._active_size)]
         )
         sampled_goals = self._sample_group_goals(self._active_size)
         goal_indices = [
-            int(item["goal_idx"])
-            if item.get("goal_idx") is not None
-            else sampled_goals[index]
+            int(item["goal_idx"]) if item.get("goal_idx") is not None else sampled_goals[index]
             for index, item in enumerate(reset_kwargs)
         ]
         invalid = [goal for goal in goal_indices if not 0 <= goal < self.goal_count]
         if invalid:
-            raise ValueError(
-                f"WebShop goal_idx out of range [0, {self.goal_count}): {invalid}"
-            )
+            raise ValueError(f"WebShop goal_idx out of range [0, {self.goal_count}): {invalid}")
 
         results = self._ray.get(
             [
@@ -319,18 +305,11 @@ class WebShopLocalVectorEnv:
 
     def step(self, actions: Sequence[str]):
         if len(actions) != self._active_size:
-            raise ValueError(
-                f"Expected {self._active_size} actions, got {len(actions)}"
-            )
+            raise ValueError(f"Expected {self._active_size} actions, got {len(actions)}")
 
-        active_indices = [
-            index for index in range(self._active_size) if not self._done[index]
-        ]
+        active_indices = [index for index in range(self._active_size) if not self._done[index]]
         active_results = self._ray.get(
-            [
-                self.workers[index].step.remote(actions[index])
-                for index in active_indices
-            ]
+            [self.workers[index].step.remote(actions[index]) for index in active_indices]
         )
         result_by_index = dict(zip(active_indices, active_results, strict=False))
 
@@ -503,13 +482,10 @@ class WebShopVectorEnv:
             choices={"test", "validation", "val", "eval"},
         )
         normalized_endpoints = [
-            nonempty_string(endpoint, name="env.webshop.endpoint")
-            for endpoint in endpoints
+            nonempty_string(endpoint, name="env.webshop.endpoint") for endpoint in endpoints
         ]
         self.clients = [
-            client_factory(
-                normalized_endpoints[index % len(normalized_endpoints)], timeout=timeout
-            )
+            client_factory(normalized_endpoints[index % len(normalized_endpoints)], timeout=timeout)
             for index in range(self.batch_size)
         ]
         self._executor = concurrent.futures.ThreadPoolExecutor(
@@ -551,20 +527,14 @@ class WebShopVectorEnv:
 
     def reset(self, kwargs: Sequence[Mapping[str, Any]] | None = None):
         if kwargs is not None and len(kwargs) > self.batch_size:
-            raise ValueError(
-                f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}"
-            )
+            raise ValueError(f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}")
         self._active_size = len(kwargs) if kwargs is not None else self.batch_size
         reset_kwargs = (
-            list(kwargs)
-            if kwargs is not None
-            else [{} for _ in range(self._active_size)]
+            list(kwargs) if kwargs is not None else [{} for _ in range(self._active_size)]
         )
         sampled_goals = self._sample_group_goals(self._active_size)
         goal_indices = [
-            int(item["goal_idx"])
-            if item.get("goal_idx") is not None
-            else sampled_goals[index]
+            int(item["goal_idx"]) if item.get("goal_idx") is not None else sampled_goals[index]
             for index, item in enumerate(reset_kwargs)
         ]
         seeds = [
@@ -605,12 +575,8 @@ class WebShopVectorEnv:
 
     def step(self, actions: Sequence[str]):
         if len(actions) != self._active_size:
-            raise ValueError(
-                f"Expected {self._active_size} actions, got {len(actions)}"
-            )
-        active_indices = [
-            index for index in range(self._active_size) if not self._done[index]
-        ]
+            raise ValueError(f"Expected {self._active_size} actions, got {len(actions)}")
+        active_indices = [index for index in range(self._active_size) if not self._done[index]]
         futures = {
             index: self._executor.submit(self.clients[index].step, actions[index])
             for index in active_indices
@@ -714,9 +680,7 @@ def build_webshop_envs(
     num_products = (
         None
         if configured_num_products is None
-        else integer(
-            configured_num_products, name="env.webshop.num_products", minimum=1
-        )
+        else integer(configured_num_products, name="env.webshop.num_products", minimum=1)
     )
     if num_products not in {None, 100, 1000}:
         raise ValueError(
@@ -740,9 +704,7 @@ def build_webshop_envs(
         name="env.webshop.limit_goals",
     )
     if limit_goals != -1 and limit_goals < 1:
-        raise ValueError(
-            f"env.webshop.limit_goals must be -1 or at least 1; got {limit_goals!r}"
-        )
+        raise ValueError(f"env.webshop.limit_goals must be -1 or at least 1; got {limit_goals!r}")
     reward_scale = finite_float(
         value_or_default(OmegaConf.select(webshop_config, "reward_scale"), 1.0),
         name="env.webshop.reward_scale",
@@ -767,9 +729,7 @@ def build_webshop_envs(
         "observation_mode": observation_mode,
         "file_path": configured_path("file_path", default_file),
         "attr_path": configured_path("attr_path", default_attr),
-        "_human_attr_path": configured_path(
-            "human_attr_path", data_dir / "items_human_ins.json"
-        ),
+        "_human_attr_path": configured_path("human_attr_path", data_dir / "items_human_ins.json"),
         "num_products": num_products,
         "human_goals": boolean(
             value_or_default(OmegaConf.select(webshop_config, "human_goals"), False),
@@ -786,9 +746,7 @@ def build_webshop_envs(
         env_num=env_num,
         group_n=group_n,
         resources_per_worker=dict(
-            resources_per_worker
-            if resources_per_worker is not None
-            else {"num_cpus": 1}
+            resources_per_worker if resources_per_worker is not None else {"num_cpus": 1}
         ),
         is_train=is_train,
         env_kwargs=env_kwargs,
@@ -813,9 +771,7 @@ class WebShopEnvironment(BaseEnvironment[str, str]):
 
     def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
         if self._active or self._closed:
-            raise RuntimeError(
-                "WebShop environment cannot be initialized in its current state"
-            )
+            raise RuntimeError("WebShop environment cannot be initialized in its current state")
         payload = context.task_payload
         observation, info = self._client.reset(
             goal_idx=payload.get("goal_idx"),
@@ -840,9 +796,7 @@ class WebShopEnvironment(BaseEnvironment[str, str]):
         metadata = dict(info or {})
         self._available_actions = metadata.get("available_actions")
         success = bool(metadata.get("won", False)) if done else None
-        reason = metadata.get("termination_reason") or (
-            "success" if success else "task_terminated"
-        )
+        reason = metadata.get("termination_reason") or ("success" if success else "task_terminated")
         if done:
             self._active = False
         return EnvironmentTransition(
@@ -854,6 +808,7 @@ class WebShopEnvironment(BaseEnvironment[str, str]):
             env_action_valid=bool(env_valid[0]),
             termination_reason=str(reason) if done else None,
             metadata=metadata,
+            executed_action=projected[0],
         )
 
     def terminate(self, reason: str = "runtime_requested") -> None:

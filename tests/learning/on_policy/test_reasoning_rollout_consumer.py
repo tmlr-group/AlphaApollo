@@ -12,14 +12,14 @@ import pytest
 
 pytest.importorskip("torch")
 
+from alphaapollo.common.environment import EnvironmentInitResult, EnvironmentTransition
+from alphaapollo.common.environment.provider import EnvironmentProvider
 from alphaapollo.common.generation import (
     BackendCapabilities,
     GenerationBackend,
     GenerationResponse,
     Provenance,
 )
-from alphaapollo.common.environment import EnvironmentInitResult, EnvironmentTransition
-from alphaapollo.common.environment.provider import EnvironmentProvider
 from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
     ReasoningRolloutConsumer,
 )
@@ -74,10 +74,15 @@ class _Environment:
         self.slot = slot
         self.payload = payload
         self.steps = 0
+        self.raw_observation = f"raw-task-{slot}"
 
     def init(self, context):
         assert self.payload == {"case": self.slot + 1}
-        return EnvironmentInitResult(f"task {self.slot}", {"source": "test"})
+        return EnvironmentInitResult(
+            f"task {self.slot}",
+            {"source": "test"},
+            raw_observation=self.raw_observation,
+        )
 
     def project_response(self, response):
         return response.content
@@ -90,10 +95,12 @@ class _Environment:
 
     def step(self, action):
         assert action
+        previous = self.raw_observation
         self.steps += 1
         done = self.steps >= self.slot + 1
+        self.raw_observation = f"raw-obs-{self.slot}-{self.steps}"
         return EnvironmentTransition(
-            observation=f"obs-{self.slot}-{self.steps}",
+            observation=f"next-prompt-{self.slot}-{self.steps}",
             reward=float(done),
             done=done,
             success=done if done else None,
@@ -101,6 +108,9 @@ class _Environment:
             env_action_valid=self.slot == 0,
             termination_reason="success" if done else None,
             metadata={"won": done},
+            previous_observation=previous,
+            raw_observation=self.raw_observation,
+            executed_action=f"executed:{action}",
         )
 
     def terminate(self, reason):
@@ -161,13 +171,18 @@ def test_reasoning_consumer_batches_active_trajectories_and_preserves_signals():
 
     assert backend.batch_sizes == [2, 1]
     assert [len(item) for item in rows] == [1, 2]
-    assert (
-        trajectories.trajectories[0].group_id == trajectories.trajectories[1].group_id
-    )
+    assert trajectories.trajectories[0].group_id == trajectories.trajectories[1].group_id
     assert rows[0][0]["raw_env_reward"] == 1.0
     assert rows[1][0]["is_env_action_valid"] is False
     assert rows[1][1]["done"] is True
     assert rows[0][0]["provenance"].weights_version == "step-3"
     assert rows[0][0]["response_mask"].tolist() == [1, 1, 0]
     assert rows[1][1]["original_step_index"] == 1
+    assert trajectories.trajectories[0].initial_observation == "raw-task-0"
+    assert rows[0][0]["generated_action"].startswith("action-")
+    assert rows[0][0]["executed_action"].startswith("executed:action-")
+    assert rows[0][0]["observation"] == "raw-task-0"
+    assert rows[0][0]["anchor_obs"] == "raw-task-0"
+    assert rows[0][0]["raw_next_observation"] == "raw-obs-0-1"
+    assert rows[0][0]["next_prompt"] == "next-prompt-0-1"
     assert "rm_scores" not in rows[0][0]

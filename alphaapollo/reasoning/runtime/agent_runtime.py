@@ -23,6 +23,7 @@ it.  Durable persistence is deliberately outside this in-process contract.
 
 from __future__ import annotations
 
+import copy
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
@@ -53,9 +54,7 @@ def _validate_transition_shape(value: Any) -> None:
 
     required = ("observation", "reward", "done", "termination_reason", "metadata")
     if any(not hasattr(value, name) for name in required):
-        raise TypeError(
-            "environment_transition must satisfy the EnvironmentTransition shape"
-        )
+        raise TypeError("environment_transition must satisfy the EnvironmentTransition shape")
     if not isinstance(value.done, bool):
         raise TypeError("environment_transition.done must be a bool")
     reward = value.reward
@@ -64,21 +63,15 @@ def _validate_transition_shape(value: Any) -> None:
     try:
         normalized_reward = float(reward)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise TypeError(
-            "environment_transition.reward must be a finite number"
-        ) from exc
+        raise TypeError("environment_transition.reward must be a finite number") from exc
     if not math.isfinite(normalized_reward):
         raise ValueError("environment_transition.reward must be finite")
     reason = value.termination_reason
     if value.done:
         if not isinstance(reason, str) or not reason.strip():
-            raise ValueError(
-                "terminal environment transitions require a termination reason"
-            )
+            raise ValueError("terminal environment transitions require a termination reason")
     elif reason is not None:
-        raise ValueError(
-            "non-terminal environment transitions cannot have a termination reason"
-        )
+        raise ValueError("non-terminal environment transitions cannot have a termination reason")
     if not isinstance(value.metadata, Mapping):
         raise TypeError("environment_transition.metadata must be a mapping")
 
@@ -117,9 +110,7 @@ class AgentTask:
         for name in ("system", "prompt"):
             if not isinstance(getattr(self, name), str):
                 raise TypeError(f"{name} must be a string")
-        if self.model is not None and (
-            not isinstance(self.model, str) or not self.model.strip()
-        ):
+        if self.model is not None and (not isinstance(self.model, str) or not self.model.strip()):
             raise ValueError("model must be a non-empty string when provided")
         if not isinstance(self.routing_key, str):
             raise TypeError("routing_key must be a string")
@@ -128,14 +119,12 @@ class AgentTask:
         _require_non_negative_int(self.round_index, name="round_index")
         _require_non_negative_int(self.sample_id, name="sample_id")
         if self.sampling_seed is not None and (
-            isinstance(self.sampling_seed, bool)
-            or not isinstance(self.sampling_seed, int)
+            isinstance(self.sampling_seed, bool) or not isinstance(self.sampling_seed, int)
         ):
             raise TypeError("sampling_seed must be an integer when provided")
         _require_non_negative_int(self.environment_slot, name="environment_slot")
         if self.environment_seed is not None and (
-            isinstance(self.environment_seed, bool)
-            or not isinstance(self.environment_seed, int)
+            isinstance(self.environment_seed, bool) or not isinstance(self.environment_seed, int)
         ):
             raise TypeError("environment_seed must be an integer when provided")
         if isinstance(self.tools, (str, bytes)) or not isinstance(self.tools, Sequence):
@@ -190,6 +179,7 @@ class AgentResult:
     turns: tuple[AgentTurn, ...] = ()
     termination_reason: str = "final"
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    initial_observation: Any = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.task_id, str) or not self.task_id.strip():
@@ -199,10 +189,7 @@ class AgentResult:
         turns = validate_ordered_episode_turns(self.turns)
         if any(not isinstance(turn, AgentTurn) for turn in turns):
             raise TypeError("turns must contain AgentTurn records")
-        if (
-            not isinstance(self.termination_reason, str)
-            or not self.termination_reason.strip()
-        ):
+        if not isinstance(self.termination_reason, str) or not self.termination_reason.strip():
             raise ValueError("termination_reason must be a non-empty string")
         if not isinstance(self.metadata, Mapping):
             raise TypeError("metadata must be a mapping")
@@ -212,6 +199,7 @@ class AgentResult:
             "metadata",
             _freeze_json_mapping(self.metadata, where="metadata"),
         )
+        object.__setattr__(self, "initial_observation", copy.deepcopy(self.initial_observation))
 
 
 class AgentRuntime(ABC):

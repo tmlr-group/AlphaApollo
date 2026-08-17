@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import math
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,9 +28,7 @@ from alphaapollo.reasoning.runtime import (
 )
 from alphaapollo.reasoning.verification import AgentVerifier
 
-runtime_module = importlib.import_module(
-    "alphaapollo.reasoning.runtime.alphaapollo_agent_runtime"
-)
+runtime_module = importlib.import_module("alphaapollo.reasoning.runtime.alphaapollo_agent_runtime")
 
 
 def test_reasoning_public_surface_is_canonical_and_excludes_legacy_exports() -> None:
@@ -68,6 +67,7 @@ class _Response:
 class _Init:
     observation: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    raw_observation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -80,6 +80,9 @@ class _Transition:
     success: bool | None = None
     response_format_valid: bool = True
     env_action_valid: bool = True
+    previous_observation: Any | None = None
+    raw_observation: Any | None = None
+    executed_action: Any | None = None
 
 
 def _echo(request: Any, *, content: str = "done", **changes: Any) -> _Response:
@@ -94,9 +97,7 @@ def _echo(request: Any, *, content: str = "done", **changes: Any) -> _Response:
 
 
 class _Backend:
-    def __init__(
-        self, scripts: Mapping[str, Sequence[_Response | BaseException]]
-    ) -> None:
+    def __init__(self, scripts: Mapping[str, Sequence[_Response | BaseException]]) -> None:
         self.scripts = {key: list(value) for key, value in scripts.items()}
         self.batches: list[list[Any]] = []
         self.response_batches: list[list[_Response]] = []
@@ -150,7 +151,9 @@ class _Environment:
         if self.init_failure is not None:
             raise self.init_failure
         return _Init(
-            observation=context.user_prompt, metadata={"task_id": self.task_id}
+            observation=context.user_prompt,
+            metadata={"task_id": self.task_id},
+            raw_observation=context.user_prompt,
         )
 
     def project_response(self, response: _Response) -> Any:
@@ -311,9 +314,7 @@ def test_empty_system_uses_the_model_default_without_an_empty_message() -> None:
 
     _runtime(backend, {"default": environment}).run(_task("default", system=""))
 
-    assert backend.batches[0][0].messages == (
-        {"role": "user", "content": "problem default"},
-    )
+    assert backend.batches[0][0].messages == ({"role": "user", "content": "problem default"},)
 
 
 @pytest.mark.parametrize(
@@ -338,9 +339,7 @@ def test_agent_result_rejects_turns_after_a_terminal_transition() -> None:
         AgentResult(task_id="task", final_text="done", turns=turns)
 
 
-def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps() -> (
-    None
-):
+def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps() -> None:
     events: list[tuple[str, str, Any]] = []
     call_id = "provider-call-7"
     backend = _Backend(
@@ -461,9 +460,9 @@ def test_terminal_transition_does_not_request_continuation_messages() -> None:
 
     environment = TerminalEnvironment("a", [_final("answer")], events)
 
-    result = _runtime(
-        _Backend({"a": [_Response("unused", "answer")]}), {"a": environment}
-    ).run(_task("a"))
+    result = _runtime(_Backend({"a": [_Response("unused", "answer")]}), {"a": environment}).run(
+        _task("a")
+    )
 
     assert result.final_text == "answer"
     assert result.termination_reason == "final"
@@ -526,9 +525,9 @@ def test_invalid_transition_record_values_fail_loudly(
     environment = _Environment("a", [invalid], events)
 
     with pytest.raises(TypeError, match=message):
-        _runtime(
-            _Backend({"a": [_Response("unused", "answer")]}), {"a": environment}
-        ).run(_task("a"))
+        _runtime(_Backend({"a": [_Response("unused", "answer")]}), {"a": environment}).run(
+            _task("a")
+        )
 
     assert [(kind, reason) for _, kind, reason in events if kind == "terminate"] == [
         ("terminate", "runtime_error")
@@ -561,9 +560,7 @@ def test_common_model_output_termination_normalizes_to_final() -> None:
     backend = _Backend({"a": [_Response("unused", "answer")]})
     transition = _Transition("answer", 1.0, True, "model_output")
 
-    result = _runtime(backend, {"a": _Environment("a", [transition], events)}).run(
-        _task("a")
-    )
+    result = _runtime(backend, {"a": _Environment("a", [transition], events)}).run(_task("a"))
 
     assert result.termination_reason == "final"
 
@@ -577,9 +574,7 @@ def test_generation_failure_and_cancellation_terminate_and_close_every_slot(
 ) -> None:
     events: list[tuple[str, str, Any]] = []
     backend = _Backend({"a": [failure], "b": [_Response("unused", "never")]})
-    environments = {
-        task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")
-    }
+    environments = {task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")}
 
     with pytest.raises(type(failure)):
         _runtime(backend, environments).run_batch([_task("a"), _task("b")])
@@ -589,9 +584,7 @@ def test_generation_failure_and_cancellation_terminate_and_close_every_slot(
         if isinstance(failure, (KeyboardInterrupt, asyncio.CancelledError))
         else "runtime_error"
     )
-    assert [
-        (task, kind, value) for task, kind, value in events if kind == "terminate"
-    ] == [
+    assert [(task, kind, value) for task, kind, value in events if kind == "terminate"] == [
         ("a", "terminate", expected_reason),
         ("b", "terminate", expected_reason),
     ]
@@ -621,9 +614,7 @@ def test_termination_failure_isolated_and_primary_failure_preserved() -> None:
 
 def test_environment_failure_cleans_up_all_slots_and_preserves_exception() -> None:
     events: list[tuple[str, str, Any]] = []
-    backend = _Backend(
-        {"a": [_Response("unused", "x")], "b": [_Response("unused", "y")]}
-    )
+    backend = _Backend({"a": [_Response("unused", "x")], "b": [_Response("unused", "y")]})
     environments = {
         "a": _Environment("a", [ValueError("environment failed")], events),
         "b": _Environment("b", [_final()], events),
@@ -695,8 +686,7 @@ def test_environment_failure_cleans_up_all_slots_and_preserves_exception() -> No
                 (),
                 {
                     "generate_batch": lambda self, requests: [
-                        _echo(request, sample_id=request.sample_id + 10)
-                        for request in requests
+                        _echo(request, sample_id=request.sample_id + 10) for request in requests
                     ]
                 },
             )(),
@@ -708,9 +698,7 @@ def test_generation_response_identity_is_mandatory_unique_and_ordered(
     backend_factory: Any, message: str
 ) -> None:
     events: list[tuple[str, str, Any]] = []
-    environments = {
-        task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")
-    }
+    environments = {task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")}
 
     with pytest.raises(RuntimeError, match=message):
         _runtime(backend_factory(), environments).run_batch([_task("a"), _task("b")])
@@ -727,9 +715,7 @@ def test_generation_response_cardinality_mismatch_is_rejected_before_step() -> N
         def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
             return [_echo(requests[0])]
 
-    environments = {
-        task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")
-    }
+    environments = {task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")}
     with pytest.raises(RuntimeError, match="1 responses for 2 requests"):
         _runtime(ShortBackend(), environments).run_batch([_task("a"), _task("b")])
 
@@ -738,16 +724,10 @@ def test_generation_response_cardinality_mismatch_is_rejected_before_step() -> N
 
 def test_duplicate_generation_sample_identity_is_rejected_before_backend_call() -> None:
     events: list[tuple[str, str, Any]] = []
-    backend = _Backend(
-        {task_id: [_Response("unused", "never")] for task_id in ("a", "b")}
-    )
-    environments = {
-        task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")
-    }
+    backend = _Backend({task_id: [_Response("unused", "never")] for task_id in ("a", "b")})
+    environments = {task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")}
 
-    with pytest.raises(
-        RuntimeError, match=r"duplicate Generation \(group_id, sample_id\)"
-    ):
+    with pytest.raises(RuntimeError, match=r"duplicate Generation \(group_id, sample_id\)"):
         _runtime(backend, environments).run_batch(
             [
                 _task("a", prompt="same", routing_key="shared", sample_id=0),
@@ -769,9 +749,7 @@ def test_distinct_generation_sample_ids_share_one_group() -> None:
             "b": [_Response("unused", "sample one")],
         }
     )
-    environments = {
-        task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")
-    }
+    environments = {task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")}
 
     results = _runtime(backend, environments).run_batch(
         [
@@ -803,9 +781,7 @@ def test_only_generate_batch_is_the_supported_generation_entrypoint() -> None:
             raise AssertionError(request)
 
     backend = TargetBackend()
-    environments = {
-        task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")
-    }
+    environments = {task_id: _Environment(task_id, [_final()], events) for task_id in ("a", "b")}
 
     results = _runtime(backend, environments).run_batch([_task("a"), _task("b")])
 
@@ -874,10 +850,7 @@ def test_runtime_stacks_with_pr189_concrete_generation_contract() -> None:
     """Exercise the real sibling contract when PR #189 is present in the tree."""
 
     base_path = (
-        Path(runtime_module.__file__).resolve().parents[2]
-        / "common"
-        / "generation"
-        / "base.py"
+        Path(runtime_module.__file__).resolve().parents[2] / "common" / "generation" / "base.py"
     )
     if not base_path.is_file():
         pytest.skip("PR #189 common.generation.base is not present on this base branch")
@@ -935,18 +908,12 @@ def test_runtime_stacks_with_pr189_concrete_generation_contract() -> None:
     assert turn.generation_response.response_token_ids == (21, 22)
 
 
-def test_partial_init_failure_terminates_started_slots_and_closes_every_environment() -> (
-    None
-):
+def test_partial_init_failure_terminates_started_slots_and_closes_every_environment() -> None:
     events: list[tuple[str, str, Any]] = []
-    backend = _Backend(
-        {task_id: [_Response("unused", "x")] for task_id in ("a", "b", "c")}
-    )
+    backend = _Backend({task_id: [_Response("unused", "x")] for task_id in ("a", "b", "c")})
     environments = {
         "a": _Environment("a", [_final()], events),
-        "b": _Environment(
-            "b", [_final()], events, init_failure=RuntimeError("init failed")
-        ),
+        "b": _Environment("b", [_final()], events, init_failure=RuntimeError("init failed")),
         "c": _Environment("c", [_final()], events),
     }
 
@@ -955,7 +922,6 @@ def test_partial_init_failure_terminates_started_slots_and_closes_every_environm
 
     assert [(task, kind) for task, kind, _ in events if kind == "terminate"] == [
         ("a", "terminate"),
-        ("b", "terminate"),
         ("c", "terminate"),
     ]
     assert [(task, kind) for task, kind, _ in events if kind == "close"] == [
@@ -963,6 +929,70 @@ def test_partial_init_failure_terminates_started_slots_and_closes_every_environm
         ("b", "close"),
         ("c", "close"),
     ]
+
+
+def test_init_failure_waits_for_pending_init_before_teardown() -> None:
+    events: list[tuple[str, str, Any]] = []
+    slow_started = threading.Event()
+    release_slow = threading.Event()
+    slow_finished = threading.Event()
+    teardown_before_finish = threading.Event()
+
+    class CoordinatedEnvironment(_Environment):
+        def __init__(self, *args: Any, fail: bool, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.fail = fail
+
+        def init(self, context: Any) -> _Init:
+            if self.fail:
+                assert slow_started.wait(timeout=1.0)
+                events.append((self.task_id, "init", None))
+                raise RuntimeError("init failed")
+            events.append((self.task_id, "init_started", None))
+            slow_started.set()
+            assert release_slow.wait(timeout=2.0)
+            slow_finished.set()
+            events.append((self.task_id, "init_finished", None))
+            return _Init(context.user_prompt, {"task_id": self.task_id})
+
+        def terminate(self, reason: str) -> None:
+            if not self.fail and not slow_finished.is_set():
+                teardown_before_finish.set()
+            super().terminate(reason)
+
+        def close(self) -> None:
+            if not self.fail and not slow_finished.is_set():
+                teardown_before_finish.set()
+            super().close()
+
+    environments = {
+        "fail": CoordinatedEnvironment("fail", [_final()], events, fail=True),
+        "slow": CoordinatedEnvironment("slow", [_final()], events, fail=False),
+    }
+    runtime = _runtime(
+        _Backend({task_id: [_Response("unused", "x")] for task_id in environments}),
+        environments,
+    )
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            runtime.run_batch([_task("fail"), _task("slow")])
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert slow_started.wait(timeout=1.0)
+    assert not teardown_before_finish.wait(timeout=0.1)
+    release_slow.set()
+    thread.join(timeout=2.0)
+
+    assert not thread.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], RuntimeError)
+    assert str(errors[0]) == "init failed"
+    assert not teardown_before_finish.is_set()
 
 
 @pytest.mark.parametrize(
@@ -1178,9 +1208,7 @@ def test_invalid_environment_batch_factory_result_is_closed_before_rejection() -
 def test_environment_factory_must_return_distinct_instances_per_task() -> None:
     events: list[tuple[str, str, Any]] = []
     shared = _Environment("shared", [_final()], events)
-    backend = _Backend(
-        {task_id: [_Response("unused", "never")] for task_id in ("a", "b")}
-    )
+    backend = _Backend({task_id: [_Response("unused", "never")] for task_id in ("a", "b")})
     runtime = AlphaApolloAgentRuntime(
         backend,
         model="fake",
@@ -1208,9 +1236,7 @@ def test_generation_request_surface_matches_pr_189_contract() -> None:
             assert request.sampling.top_p == 0.9
             assert not hasattr(request.sampling, "n")
             assert isinstance(request.sample_id, int) and request.sample_id == 0
-            assert request.tools == (
-                {"type": "function", "function": {"name": "python"}},
-            )
+            assert request.tools == ({"type": "function", "function": {"name": "python"}},)
             assert request.tool_choice == "auto"
             assert request.provider_options == {"seed": 17}
             assert request.routing_key == "local"
@@ -1230,16 +1256,12 @@ def test_generation_request_surface_matches_pr_189_contract() -> None:
         tool_choice="auto",
     )
 
-    result = runtime.run(
-        _task("a", model="role-model", routing_key="local", tools=["python"])
-    )
+    result = runtime.run(_task("a", model="role-model", routing_key="local", tools=["python"]))
 
     assert result.final_text == "compatible"
 
 
-def test_generation_and_environment_identity_is_typed_stable_and_sample_specific() -> (
-    None
-):
+def test_generation_and_environment_identity_is_typed_stable_and_sample_specific() -> None:
     captured_batches: list[list[Any]] = []
     contexts: dict[str, Any] = {}
 
@@ -1256,8 +1278,7 @@ def test_generation_and_environment_identity_is_typed_stable_and_sample_specific
     def run(tasks: Sequence[AgentTask]) -> None:
         events: list[tuple[str, str, Any]] = []
         environments = {
-            task.task_id: IdentityEnvironment(task.task_id, [_final()], events)
-            for task in tasks
+            task.task_id: IdentityEnvironment(task.task_id, [_final()], events) for task in tasks
         }
         AlphaApolloAgentRuntime(
             EchoBackend(),
@@ -1304,10 +1325,7 @@ def test_generation_and_environment_identity_is_typed_stable_and_sample_specific
         batch_request.group_id,
         batch_request.sample_id,
     )
-    assert (
-        single_request.provider_options["seed"]
-        == batch_request.provider_options["seed"]
-    )
+    assert single_request.provider_options["seed"] == batch_request.provider_options["seed"]
 
     different_prompt = AgentTask(
         task_id="c",
@@ -1399,8 +1417,7 @@ def test_task_tool_grants_filter_runtime_schemas_and_empty_grants_none() -> None
             return [_echo(request) for request in requests]
 
     environments = {
-        task_id: _Environment(task_id, [_final()], events)
-        for task_id in ("none", "python")
+        task_id: _Environment(task_id, [_final()], events) for task_id in ("none", "python")
     }
     runtime = AlphaApolloAgentRuntime(
         GrantBackend(),
@@ -1417,9 +1434,7 @@ def test_task_tool_grants_filter_runtime_schemas_and_empty_grants_none() -> None
 
     assert captured[0][0].tools == ()
     assert captured[0][0].tool_choice is None
-    assert captured[0][1].tools == (
-        {"type": "function", "function": {"name": "python"}},
-    )
+    assert captured[0][1].tools == ({"type": "function", "function": {"name": "python"}},)
     assert captured[0][1].tool_choice == "auto"
 
 
@@ -1454,8 +1469,7 @@ def test_missing_or_none_task_model_uses_runtime_model() -> None:
             return [_echo(request) for request in requests]
 
     environments = {
-        task_id: _Environment(task_id, [_final()], events)
-        for task_id in ("missing", "empty")
+        task_id: _Environment(task_id, [_final()], events) for task_id in ("missing", "empty")
     }
     runtime = AlphaApolloAgentRuntime(
         ModelBackend(),
