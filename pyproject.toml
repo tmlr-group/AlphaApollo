@@ -97,6 +97,12 @@ math = ["sympy>=1.12,<2"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
+# No `robocasa` extra: the snapshot generator's one new third-party import
+# is `robocasa` itself, which is a source install (see
+# alphaapollo/data_preprocess/robotics/UPSTREAM.md) that brings its own
+# robosuite/mujoco/numpy pins. An extra naming those transitive packages
+# would read as "this installs the generator's runtime" while installing
+# something that still cannot run it. Preparation needs none of it.
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 
@@ -114,6 +120,7 @@ include-package-data = true
 "alphaapollo.common.prompts" = ["README.md"]
 "alphaapollo.common.prompts.resources.roles" = ["*.yaml"]
 "alphaapollo.common.prompts.resources.environments" = ["*.yaml"]
+"alphaapollo.data_preprocess.snapshots" = ["*.jsonl", "*.json"]
 "alphaapollo.learning.adapters" = ["json/*.json"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.runtime.external.bridge" = ["*.ts"]

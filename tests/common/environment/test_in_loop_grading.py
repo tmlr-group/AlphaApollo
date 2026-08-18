@@ -60,6 +60,13 @@ def test_an_unknown_grader_fails_at_construction() -> None:
         _environment("no_such_grader")
 
 
+def test_an_environment_graded_id_fails_at_construction() -> None:
+    # It resolves, so only the offline-scoreable gate can catch it; without
+    # that check the refusal moved to the first terminal step (#256 review).
+    with pytest.raises(ValueError, match="execution backend's success"):
+        _environment("environment_success")
+
+
 def test_a_non_string_gold_is_rejected() -> None:
     environment = _environment("integer_answer")
     with pytest.raises(ValueError, match="task_payload"):

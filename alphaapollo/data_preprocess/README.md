@@ -6,6 +6,8 @@ sources by benchmark:
 - `prepare_aime.py` owns AIME-specific row normalization.
 - `prepare_custom_data.py` maps user-selected columns from local or Hub data.
 - `robotics/prepare_libero.py` normalizes metadata-only LIBERO task records.
+- `robotics/prepare_robocasa.py` builds the vendored RoboCasa365 task-suite
+  snapshot into a prepared dataset with the scene triplet in `env_payload`.
 - `core.py` owns stable identity, validation, public/private separation, and builds.
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
 
@@ -92,6 +94,8 @@ dataset from a known layout. Reach for `prepare_custom_data` for anything else,
 including AIME-like data whose answers are not integers in `[0, 999]` or whose
 columns you want to select explicitly. Reach for `robotics.prepare_libero` for
 metadata exported from one of the five official LIBERO suites.
+`prepare_robocasa` is not a choice you make -- it builds the one vendored
+RoboCasa task suite.
 
 ## Prepare LIBERO task metadata
 
@@ -234,6 +238,70 @@ integration path; registering a candidate/gold text grader under that name
 would let model prose impersonate simulator truth. The shared integration PR
 #256 owns that outcome-scoring connection.
 
+## Prepare RoboCasa
+
+RoboCasa tasks have no text answer: the simulator's success predicate decides
+the outcome. `prepare_robocasa` therefore records a placeholder `answer`,
+declares `grader_id="environment_success"`, and fills the reserved
+`env_payload` column — the `(task_name, layout_id, style_id, scene_seed)`
+scene triplet plus the task's official `max_episode_steps` budget that a
+training-side loader needs to rebuild and bound the exact scene (see
+[Private extension fields](#private-extension-fields)).
+
+```bash
+# build from the committed snapshot (370 tasks); the environment version is
+# required and names the robocasa+robosuite checkout that sampled the scenes
+python -m alphaapollo.data_preprocess.robotics.prepare_robocasa \
+  --environment-version robocasa-921c9a5+robosuite-5ce6643
+
+# or from a locally regenerated snapshot (requires the robocasa runtime)
+python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot --output my.jsonl
+python -m alphaapollo.data_preprocess.robotics.prepare_robocasa \
+  --environment-version <robocasa-commit>+robosuite-<commit> --data-source my.jsonl
+
+# verify the committed snapshot against the runtime (rebuilds every scene
+# through the backend's exact factory call and refuses on any mismatch)
+python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot --check
+```
+
+The private payload follows the robotics envelope contract:
+`benchmark="robocasa"` and the required `environment_version` are named
+envelope fields feeding `RobotTask.benchmark` and
+`RobotTask.environment_version`, and everything else in the payload — the
+`(task_name, layout_id, style_id, scene_seed)` triplet and
+`max_episode_steps` — is backend task metadata. The backend refuses a scene whose sampled instruction differs
+from the prepared one, so the version must be the checkout that generated
+the rows — it is task identity, not provenance.
+
+The snapshot rows are generated deterministically (generator seed 42, matching
+the ENPIRE arXiv 2606.19980 matched-evaluation protocol) and instructions are
+recorded from each built scene, so they embed the sampled object name. The
+snapshot is an AlphaApollo-derived task-suite manifest, not the official
+RoboCasa demonstration datasets (LeRobot trajectory data for VLA training,
+out of scope for this slice). Per-task horizons come from the official
+`dataset_registry` of the pinned checkout where the task has an entry; the
+env constructor's default applies to the tasks without one, named together
+with the protocol, seed, and upstream pins in
+`snapshots/robocasa365_tasks.meta.json`. The prepared `env_payload` carries
+each task's horizon as `max_episode_steps`, so episodes terminate on the
+task's own budget instead of the env-wide constructor default. Three
+instruction texts repeat across task pairs (CoffeeServeMug/PickPlaceCoffee,
+ManipulateSinkFaucet/TurnOnSinkFaucet, MicrowavePressButton/TurnOnMicrowave):
+upstream `ep_meta` wording collides while the success predicates differ, so the
+`statement` alone does not distinguish those six rows — disambiguate by
+`task_uid`/`env_payload`.
+
+Regenerating the snapshot requires the robocasa runtime — a source install of
+RoboCasa365 v1.0.1 with robosuite **master** (the 1.5.2 wheel lacks kwargs
+robocasa calls) plus the ~10 GB kitchen assets; the exact pins, the
+network-restricted install routes, and the asset mirror procedure are in
+`robotics/UPSTREAM.md`. There is deliberately no pip extra for it: the
+source install carries its own robosuite/mujoco/numpy pins, and an extra
+naming those would install something that still cannot run the generator.
+Preparation itself never starts a simulator, and `--limit` or a non-default
+`--seed` must name its own `--output` rather than replace the committed
+suite.
+
 ## Prepare custom data
 
 Take an input file `questions.jsonl`:
@@ -322,7 +390,7 @@ Optional:
 | `--format` | `parquet` | `parquet`, `jsonl`, or `json`. |
 | `--if-exists` | `reuse` | `reuse`, `refresh`, or `error`. |
 | `--domain` | `custom` | Public `domain` tag on every row, e.g. `math` or `code`. |
-| `--grader-id` | `exact_match` | Private `grader_id` recorded on every row, naming the text grader an evaluation run should use. Registered text graders: `exact_match`, `integer_answer`, `math_expression`. `environment_success` is reserved for environment-outcome scoring and is not a candidate/gold text grader. Nothing validates arbitrary ids at build time, so a typo surfaces only when a run tries to grade. |
+| `--grader-id` | `exact_match` | Private `grader_id` recorded on every row, naming the grader an evaluation run should score these answers with. Registered text graders: `exact_match`, `integer_answer`, `math_expression`. `environment_success` is registered too, but it is not a text grader: the execution backend's success predicate grades those rows at rollout, and the offline scorer refuses them with that explanation. Nothing validates arbitrary ids at build time, so a typo surfaces only when a run tries to grade. |
 | `--dataset-license` | `unverified` | License recorded in the private provenance columns. |
 
 ### Refused combinations

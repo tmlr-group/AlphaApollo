@@ -36,6 +36,7 @@ from alphaapollo.common.grader.registry import (
     get_grader,
     grade,
     register_grader,
+    require_offline_grader,
 )
 from alphaapollo.common.grader.text import scan_boxed, strip_presentation
 
@@ -56,6 +57,7 @@ __all__ = [
     "normalize_final_answer",
     "normalize_integer_answer",
     "register_grader",
+    "require_offline_grader",
     "scan_boxed",
     "strip_presentation",
 ]
