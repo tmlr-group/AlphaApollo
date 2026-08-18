@@ -504,6 +504,70 @@ class TestRunBatchContract:
         )
         assert result.metadata["environment_init"] == {"source": "environment"}
 
+    def test_rich_initial_observation_uses_the_session_attachment_boundary(self) -> None:
+        image = "iVBORw0KGgo="
+        observation = [
+            {
+                "type": "text",
+                # Free-form model input may legitimately mention a UI label
+                # that resembles a protected structural key.
+                "text": "Inspect the panel labelled answer_key: before acting",
+            },
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/png;base64,{image}"},
+            },
+        ]
+        prepared: list[tuple[object, str, Path]] = []
+        seen_prompts: list[str] = []
+
+        class InitialEnvironment(_RecordingEnvironment):
+            def init(self, _context: object) -> EnvironmentInitResult:
+                self.initialized = True
+                return EnvironmentInitResult(observation=observation)
+
+        class MultimodalSession(FakeExternalSession):
+            def prepare_initial_observation(
+                self, value: object, *, prompt: str, workspace: Path
+            ) -> str:
+                prepared.append((value, prompt, workspace))
+                return "Initial environment observation is attached."
+
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                seen_prompts.append(task.prompt)
+                return super().run(task, workspace=workspace)
+
+        runtime = ExternalAgentRuntime(
+            MultimodalSession,
+            agent="fake",
+            model="m",
+            environment_factory=lambda _task: InitialEnvironment(),
+        )
+
+        runtime.run(_task("multimodal-init"))
+
+        assert len(prepared) == 1
+        assert prepared[0][0] == observation
+        assert prepared[0][1] == "public problem"
+        assert prepared[0][2].name == "0000-multimodal-init"
+        assert seen_prompts == ["Initial environment observation is attached."]
+
+    def test_rich_initial_observation_fails_before_a_text_only_session_runs(self) -> None:
+        class InitialEnvironment(_RecordingEnvironment):
+            def init(self, _context: object) -> EnvironmentInitResult:
+                self.initialized = True
+                return EnvironmentInitResult(observation=[{"type": "text", "text": "rich"}])
+
+        runtime = ExternalAgentRuntime(
+            FakeExternalSession,
+            agent="fake",
+            model="m",
+            environment_factory=lambda _task: InitialEnvironment(),
+        )
+
+        with pytest.raises(TypeError, match="does not support a non-text"):
+            runtime.run(_task("unsupported-rich-init"))
+
     def test_private_payload_reaches_only_the_environment_boundary(self) -> None:
         factory_tasks: list[AgentTask] = []
         contexts: list[object] = []

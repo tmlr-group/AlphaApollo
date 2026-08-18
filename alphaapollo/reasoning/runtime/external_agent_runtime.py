@@ -168,6 +168,40 @@ class ExternalAgentSession(Protocol):
     def close(self) -> None: ...
 
 
+def _external_initial_prompt(
+    session: ExternalAgentSession,
+    observation: Any,
+    *,
+    prompt: str,
+    workspace: Path,
+) -> str:
+    """Project one Environment-owned initial observation for an external CLI.
+
+    Text remains the universal session contract. A session that can carry richer
+    model content may expose ``prepare_initial_observation``; it owns the
+    transport-specific attachment mechanism and returns the text submitted to
+    its CLI. Unsupported rich content fails before the external process starts
+    instead of silently dropping images.
+    """
+
+    # Match the Environment contract: this value has already been selected as
+    # model input, so ordinary free-form phrases inside it are not structural
+    # evidence of evaluator-only data.  Wrapping it also keeps this second gate
+    # aligned with DefaultEnvironment and RobotEnvironment.
+    ensure_safe_environment_input({"model_input": {"role": "environment", "content": observation}})
+    if isinstance(observation, str):
+        return observation
+    prepare = getattr(session, "prepare_initial_observation", None)
+    if not callable(prepare):
+        raise TypeError(
+            f"{type(session).__name__} does not support a non-text Environment initial observation"
+        )
+    prepared = prepare(observation, prompt=prompt, workspace=workspace)
+    if not isinstance(prepared, str):
+        raise TypeError("prepare_initial_observation must return a string prompt")
+    return prepared
+
+
 @dataclass(slots=True)
 class _TurnDraft:
     """The generation half of one turn plus the observations that closed it."""
@@ -679,14 +713,14 @@ class ExternalAgentRuntime(AgentRuntime):
                         environment_init = initialize_environment(environment, task, seed=None)
                         initial_observation = environment_init.observation
                         if initial_observation not in (None, ""):
-                            if not isinstance(initial_observation, str):
-                                raise TypeError(
-                                    "External Environment init observation must be a string"
-                                )
-                            ensure_safe_environment_input(initial_observation)
                             session_task = replace(
                                 session_task,
-                                prompt=initial_observation,
+                                prompt=_external_initial_prompt(
+                                    session,
+                                    initial_observation,
+                                    prompt=session_task.prompt,
+                                    workspace=workspaces[index],
+                                ),
                             )
                         from alphaapollo.reasoning.runtime.external.bridge import (
                             environment_socket as socket_bridge,

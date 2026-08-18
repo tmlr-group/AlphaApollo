@@ -19,11 +19,16 @@ import os
 import secrets
 import socket
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.environment.base import EnvironmentTransition
+from alphaapollo.common.generation.base import GenerationResponse, ToolCall
+from alphaapollo.reasoning.runtime.external.bridge.content import (
+    mcp_content_block,
+    mcp_content_blocks,
+)
 
 __all__ = [
     "ENVIRONMENT_SOCKET_NAME",
@@ -35,6 +40,10 @@ __all__ = [
 ENVIRONMENT_SOCKET_NAME = ".alphaapollo-environment.json"
 _MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 _CLOSE_TIMEOUT_S = 2.0
+
+
+class _MessageTooLargeError(ValueError):
+    """One framed bridge message exceeded the bounded wire contract."""
 
 
 class RuntimeEnvironmentSocket:
@@ -146,6 +155,7 @@ class RuntimeEnvironmentSocket:
                 ),
             )
             return
+        action_attempted = False
         try:
             action = request.get("action")
             if not isinstance(action, Mapping):
@@ -164,29 +174,88 @@ class RuntimeEnvironmentSocket:
                     ),
                 )
                 return
+            # A backend may move the robot before step() or its projection
+            # raises. From this point onward, any failure makes the physical
+            # state uncertain and must close the action boundary.
+            action_attempted = True
             transition = normalize_environment_transition(self._environment.step(action))
             with self._state_lock:
                 self._transitions.append(transition)
                 if transition.done:
                     self._terminal_reason = transition.termination_reason
-            response = {"payload": _tool_payload(transition)}
+            payload = _tool_payload(transition)
+            response = {
+                "payload": payload,
+                "content_blocks": _tool_content_blocks(
+                    self._environment,
+                    action,
+                    transition,
+                    payload,
+                ),
+            }
         except BaseException as exc:  # noqa: BLE001 - surfaced by the owning Runtime
-            with self._state_lock:
-                self._errors.append(exc)
+            if action_attempted:
+                self._record_action_failure(exc, reason="environment_bridge_failed")
+            else:
+                with self._state_lock:
+                    self._errors.append(exc)
             response = _error_response(
                 "environment_bridge_failed",
                 "Runtime-owned Environment failed to step the tool call",
             )
-        self._send_response(connection, response)
+        self._send_response(connection, response, after_action=action_attempted)
 
-    def _send_response(self, connection: socket.socket, response: Mapping[str, Any]) -> None:
+    def _send_response(
+        self,
+        connection: socket.socket,
+        response: Mapping[str, Any],
+        *,
+        after_action: bool = False,
+    ) -> None:
         try:
             _send_json(connection, response)
-        except OSError:
+        except _MessageTooLargeError as exc:
+            # Do not partially write an oversized frame. The Environment step
+            # remains recorded, so retrying could repeat a physical action from
+            # an unknown state. Seal the action boundary and make the owning
+            # Runtime fail after giving the child one small, explicit result.
+            failure = RuntimeError(
+                "Environment bridge response exceeded the size limit after an action"
+            )
+            failure.__cause__ = exc
+            self._record_action_failure(
+                failure,
+                reason="environment_bridge_response_too_large",
+            )
+            try:
+                _send_json(
+                    connection,
+                    _error_response(
+                        "environment_bridge_response_too_large",
+                        "Environment bridge response exceeds the size limit",
+                        max_message_bytes=_MAX_MESSAGE_BYTES,
+                    ),
+                )
+            except BaseException:  # noqa: BLE001 - the fatal action state is already recorded
+                return
+        except OSError as exc:
+            if after_action:
+                self._record_action_failure(exc, reason="environment_bridge_delivery_failed")
             return
         except BaseException as exc:  # noqa: BLE001 - the owning Runtime must see truncation
-            with self._state_lock:
-                self._errors.append(exc)
+            if after_action:
+                self._record_action_failure(exc, reason="environment_bridge_delivery_failed")
+            else:
+                with self._state_lock:
+                    self._errors.append(exc)
+
+    def _record_action_failure(self, exc: BaseException, *, reason: str) -> None:
+        """Fail closed once a tool call may have changed Environment state."""
+
+        with self._state_lock:
+            self._errors.append(exc)
+            if self._terminal_reason is None:
+                self._terminal_reason = reason
 
 
 class EnvironmentSocketToolBridge:
@@ -222,18 +291,36 @@ class EnvironmentSocketToolBridge:
         payload = response.get("payload")
         if not isinstance(payload, Mapping):
             raise RuntimeError("Environment bridge returned no observation payload")
-        return _RemoteToolResult(dict(payload))
+        content_blocks = response.get("content_blocks")
+        if content_blocks is None:
+            return _RemoteToolResult(dict(payload))
+        return _RemoteToolResult(dict(payload), mcp_content_blocks(content_blocks))
 
     def close(self) -> None:
         return None
 
 
 class _RemoteToolResult:
-    def __init__(self, payload: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        payload: dict[str, Any],
+        content_blocks: Sequence[Mapping[str, Any]] | None = None,
+    ) -> None:
         self._payload = payload
+        self._content_blocks = tuple(
+            dict(block)
+            for block in (
+                content_blocks if content_blocks is not None else (_text_content_block(payload),)
+            )
+        )
 
     def observation_payload(self) -> dict[str, Any]:
         return dict(self._payload)
+
+    def content_blocks(self) -> tuple[dict[str, Any], ...]:
+        """Return MCP-shaped text/image blocks without importing optional MCP."""
+
+        return tuple(dict(block) for block in self._content_blocks)
 
 
 def _error_response(code: str, message: str, **details: Any) -> dict[str, Any]:
@@ -262,6 +349,81 @@ def _tool_payload(transition: EnvironmentTransition) -> dict[str, Any]:
     if error_code is not None:
         payload["error"] = {"code": error_code}
     return payload
+
+
+def _tool_content_blocks(
+    environment: Any,
+    action: Mapping[str, Any],
+    transition: EnvironmentTransition,
+    payload: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Project one canonical Environment continuation into MCP-shaped blocks.
+
+    The Environment remains the sole owner of which media belongs to a tool
+    result. This transport only converts its already-loaded, model-visible
+    continuation blocks. Terminal transitions deliberately carry no media: the
+    owning Runtime will not ask the model for another action after termination.
+    """
+
+    blocks = [_text_content_block(payload)]
+    if transition.done:
+        return blocks
+    continuation = getattr(environment, "continuation_messages", None)
+    if not callable(continuation):
+        return blocks
+    messages = continuation(_generation_response(action), transition)
+    if isinstance(messages, (str, bytes)) or not isinstance(messages, Sequence):
+        raise TypeError("Environment continuation_messages must return a sequence")
+    for message in messages:
+        if not isinstance(message, Mapping):
+            raise TypeError("Environment continuation messages must be mappings")
+        if message.get("role") == "assistant":
+            continue
+        content = message.get("content")
+        # The scalar observation is already represented by the first text block,
+        # preserving the existing text == structuredContent contract. List-valued
+        # content carries additional model-visible blocks such as scene images.
+        if isinstance(content, (str, bytes)) or not isinstance(content, Sequence):
+            continue
+        for block in content:
+            blocks.append(mcp_content_block(block))
+    return blocks
+
+
+def _generation_response(action: Mapping[str, Any]) -> GenerationResponse:
+    """Rebuild the structural generation response required by Environment projection."""
+
+    raw_call_id = action.get("id")
+    function = action.get("function")
+    calls: tuple[ToolCall, ...] = ()
+    if (
+        isinstance(raw_call_id, str)
+        and raw_call_id.strip()
+        and isinstance(function, Mapping)
+        and isinstance(function.get("name"), str)
+        and str(function["name"]).strip()
+    ):
+        arguments = function.get("arguments", {})
+        raw_arguments = (
+            arguments
+            if isinstance(arguments, str)
+            else json.dumps(arguments, sort_keys=True, separators=(",", ":"))
+        )
+        calls = (
+            ToolCall(
+                id=raw_call_id,
+                name=str(function["name"]),
+                arguments=raw_arguments,
+            ),
+        )
+    request_id = (
+        raw_call_id if isinstance(raw_call_id, str) and raw_call_id.strip() else "tool-call"
+    )
+    return GenerationResponse(request_id=request_id, content="", tool_calls=calls)
+
+
+def _text_content_block(payload: Mapping[str, Any]) -> dict[str, Any]:
+    return {"type": "text", "text": json.dumps(dict(payload), sort_keys=True)}
 
 
 def normalize_environment_transition(value: Any) -> EnvironmentTransition:
@@ -311,9 +473,14 @@ def normalize_environment_transition(value: Any) -> EnvironmentTransition:
 
 
 def _send_json(connection: socket.socket, value: Any) -> None:
-    payload = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
-    if len(payload) > _MAX_MESSAGE_BYTES:
-        raise ValueError("Environment bridge message exceeds the size limit")
+    payload = bytearray()
+    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"))
+    for chunk in encoder.iterencode(value):
+        encoded = chunk.encode("utf-8")
+        if len(payload) + len(encoded) + 1 > _MAX_MESSAGE_BYTES:
+            raise _MessageTooLargeError("Environment bridge message exceeds the size limit")
+        payload.extend(encoded)
+    payload.append(ord("\n"))
     connection.sendall(payload)
 
 

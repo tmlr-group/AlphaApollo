@@ -22,9 +22,9 @@ agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ 
 | 2 | The session renders it into its CLI's dialect and adds the flags that pin the run to it. | `external/agents/{claude_code,codex,pi}.py` |
 | 3 | The CLI spawns the server: `python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server --tools bash`. For pi the client doing the spawning is ours. | `external/bridge/{mcp_server.py,pi_extension.ts}` |
 | 4 | `tools/list` is answered from the canonical `ToolCatalog`. | `common/execution/tools/registry.py` |
-| 5 | A `tools/call` becomes the same function-call action a model would emit. With `environment.type: none` it goes directly to a `ToolBridge`; with a configured Environment it crosses an authenticated per-task loopback socket back to the Runtime process and calls `Environment.step`. | `external/bridge/{mcp_server.py,environment_socket.py}` |
+| 5 | A `tools/call` becomes the same function-call action a model would emit. With `environment.type: none` it goes directly to a `ToolBridge`; with a configured Environment it crosses an authenticated per-task loopback socket back to the Runtime process and calls `Environment.step`. The Runtime also projects any Environment-owned continuation images while it still has access to their artifact bytes. | `external/bridge/{content.py,mcp_server.py,environment_socket.py}` |
 | 6 | The selected owner applies allowlists, budgets, timeouts, and sandbox policy. Environment-backed runs retain every returned transition field and mark it as a real Environment step. | `common/environment/default/environment.py`, `external_agent_runtime.py` |
-| 7 | The result becomes the canonical observation payload and returns as an MCP result. | `common/environment/default/projection.py` |
+| 7 | The result becomes the canonical structured observation plus MCP `TextContent` / `ImageContent`. | `common/environment/default/projection.py`, `external/bridge/mcp_server.py` |
 | 8 | The agent's stream reports the call, which the runtime projects into `AgentTurn` records as for any tool call. | `external_agent_runtime.py` |
 
 Step 5 is the design. **The bridge adds no tool semantics** — catalog, policy,
@@ -32,6 +32,31 @@ sandbox, allowlist, budget, and observation payload are one implementation, not
 two kept in agreement. MCP's own input validation is switched off for the same
 reason: a second validator could accept or reject differently and quietly turn
 "the same tools" into "similar tools".
+
+### Multimodal observations
+
+The Environment remains the authority for which images belong to a turn. The
+Runtime-owned socket calls its existing `continuation_messages()` projection,
+converts inline `image_url` blocks into protocol-neutral text/image blocks, and
+keeps the JSON payload as `structuredContent`. The MCP child maps those blocks
+to SDK `TextContent` / `ImageContent`; the bundled pi extension preserves both
+kinds in its tool result. The socket frame is capped at 8 MiB and returns an
+explicit error instead of truncating an oversized base64 image. Because the
+physical action may already have happened, any post-step projection or delivery
+failure also seals the action boundary, rejects retries, and fails the owning
+Runtime.
+
+Pi's print-mode CLI accepts its initial prompt only as text, while robotics can
+return images from `Environment.init()`. `PiSession` therefore stages the rich
+tail in a random per-task sidecar and submits the leading text normally. The
+extension validates and consumes that versioned sidecar in Pi's `input` hook,
+which can stop the run before model or tool execution. Its `before_agent_start`
+hook then injects the cached blocks as a hidden multimodal user-equivalent
+message before the first model call. The sidecar must be a single-link regular
+file directly inside the task workspace; content is bounded and validated, and
+a missing acknowledgement or matching extension error fails the run rather
+than silently continuing without images. `CodexViaPiSession` inherits the same
+path.
 
 Two consequences of the shared sandbox:
 
@@ -211,8 +236,11 @@ policy fields the native path uses.
 
 `tests/reasoning/runtime/test_external_bridge.py` covers both halves:
 protocol round trips over the SDK's in-memory transport, catalog and budget
-refusals, call serialization, the real subprocess entrypoint, and the per-agent
-wiring. It runs offline against a fake sandbox backend.
+refusals, call serialization, image blocks, size bounds, the real subprocess
+entrypoint, and the per-agent wiring. `test_external_content.py` pins strict
+content conversion, while `test_pi_extension.py` drives the TypeScript extension
+through Node and verifies tool-result and initial-image preservation. They run
+offline against fake backends.
 
 The live tests are skipped unless their variable is set:
 
@@ -221,6 +249,5 @@ ALPHAAPOLLO_LIVE_BRIDGED_CLAUDE=1 ALPHAAPOLLO_LIVE_BRIDGED_PI=1 \
   python -m pytest tests/reasoning/runtime/test_external_bridge.py -k live
 ```
 
-`pi_extension.ts` has no unit tests — the repository has no TypeScript test
-setup. The live pi test is its coverage, and it asserts the property the
-extension exists for: the tool the model called was named `bash`.
+The gated live pi test additionally asserts the property the extension exists
+for: the tool the model called was named `bash`.

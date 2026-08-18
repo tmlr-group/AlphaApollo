@@ -33,7 +33,14 @@ from alphaapollo.common.execution.tools.base import get_tool_spec
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.agents.claude_code import ClaudeCodeSession
 from alphaapollo.reasoning.runtime.external.agents.codex import CodexSession
-from alphaapollo.reasoning.runtime.external.agents.pi import EXTENSION_PATH, SERVERS_ENV, PiSession
+from alphaapollo.reasoning.runtime.external.agents.pi import (
+    EXTENSION_PATH,
+    SERVERS_ENV,
+    PiSession,
+)
+from alphaapollo.reasoning.runtime.external.bridge import (
+    environment_socket as environment_socket_module,
+)
 from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
     ENVIRONMENT_SOCKET_NAME,
     EnvironmentSocketToolBridge,
@@ -285,6 +292,206 @@ def test_mcp_call_steps_the_runtime_owned_environment(tmp_path: Path) -> None:
     assert action["function"] == {"name": "bash", "arguments": {"command": "echo hi"}}
 
 
+def test_environment_socket_transports_canonical_image_blocks(tmp_path: Path) -> None:
+    image_data = "iVBORw0KGgo="
+
+    class _Environment:
+        def __init__(self) -> None:
+            self.response: object | None = None
+
+        def step(self, _action: object) -> EnvironmentTransition:
+            return EnvironmentTransition(
+                observation='<tool_response>\n{"ok": true, "content": "look"}\n</tool_response>',
+                reward=0.0,
+                done=False,
+                metadata={"tool_request": {"tool_id": "view_env_state"}},
+            )
+
+        def continuation_messages(
+            self, response: object, _transition: object
+        ) -> tuple[Mapping[str, Any], ...]:
+            self.response = response
+            call = response.tool_calls[0]  # type: ignore[attr-defined]
+            return (
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": call.id,
+                            "function": {"name": call.name, "arguments": call.arguments},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": call.id, "content": "canonical text"},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "FIXED_CAMERA"},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/png;base64,{image_data}",
+                            },
+                        },
+                    ],
+                },
+            )
+
+    environment = _Environment()
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(environment, endpoint)
+    bridge = EnvironmentSocketToolBridge(endpoint)
+    try:
+        result = bridge.dispatch(
+            {
+                "id": "call-view",
+                "function": {
+                    "name": "view_env_state",
+                    "arguments": {"step": 0},
+                },
+            },
+            None,
+        )
+        direct_response = environment.response
+        mcp_result = _call(
+            bridge,
+            "bash",
+            {"command": "observe"},
+            tool_ids=("bash",),
+        )
+    finally:
+        owner.close()
+
+    payload = {"ok": True, "content": "look"}
+    assert result.observation_payload() == payload
+    assert result.content_blocks() == (
+        {"type": "text", "text": json.dumps(payload, sort_keys=True)},
+        {"type": "text", "text": "FIXED_CAMERA"},
+        {"type": "image", "data": image_data, "mimeType": "image/png"},
+    )
+    response = direct_response
+    assert response is not None
+    assert response.request_id == "call-view"  # type: ignore[attr-defined]
+    call = response.tool_calls[0]  # type: ignore[attr-defined]
+    assert (call.id, call.name, json.loads(call.arguments)) == (
+        "call-view",
+        "view_env_state",
+        {"step": 0},
+    )
+    assert mcp_result.structuredContent == payload
+    assert [block.type for block in mcp_result.content] == ["text", "text", "image"]
+    assert json.loads(mcp_result.content[0].text) == payload
+    assert mcp_result.content[1].text == "FIXED_CAMERA"
+    assert mcp_result.content[2].data == image_data
+    assert mcp_result.content[2].mimeType == "image/png"
+    assert len(owner.transitions) == 2
+    assert owner.errors == ()
+
+
+def test_oversized_image_response_is_an_explicit_bounded_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(environment_socket_module, "_MAX_MESSAGE_BYTES", 512)
+
+    class _Environment:
+        def step(self, _action: object) -> EnvironmentTransition:
+            return EnvironmentTransition(observation="look", reward=0.0, done=False)
+
+        def continuation_messages(
+            self, _response: object, _transition: object
+        ) -> tuple[Mapping[str, Any], ...]:
+            return (
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": "data:image/png;base64," + ("YWFh" * 200),
+                            },
+                        }
+                    ],
+                },
+            )
+
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(_Environment(), endpoint)
+    try:
+        bridge = EnvironmentSocketToolBridge(endpoint)
+        result = bridge.dispatch(
+            {"id": "large", "function": {"name": "view_env_state", "arguments": {}}},
+            None,
+        )
+        retry = bridge.dispatch(
+            {"id": "retry", "function": {"name": "view_env_state", "arguments": {}}},
+            None,
+        )
+    finally:
+        owner.close()
+
+    payload = result.observation_payload()
+    assert payload["ok"] is False
+    assert payload["error"] == {
+        "code": "environment_bridge_response_too_large",
+        "message": "Environment bridge response exceeds the size limit",
+        "max_message_bytes": 512,
+    }
+    assert result.content_blocks() == (
+        {"type": "text", "text": json.dumps(payload, sort_keys=True)},
+    )
+    assert retry.observation_payload()["error"] == {
+        "code": "environment_terminated",
+        "message": "Runtime-owned Environment has already terminated",
+        "termination_reason": "environment_bridge_response_too_large",
+    }
+    assert len(owner.transitions) == 1
+    assert owner.rejected_post_termination_calls == 1
+    assert len(owner.errors) == 1
+    assert "exceeded the size limit after an action" in str(owner.errors[0])
+
+
+def test_post_step_projection_failure_seals_the_action_boundary(tmp_path: Path) -> None:
+    class _Environment:
+        def __init__(self) -> None:
+            self.steps = 0
+
+        def step(self, _action: object) -> EnvironmentTransition:
+            self.steps += 1
+            return EnvironmentTransition(observation="moved", reward=0.0, done=False)
+
+        def continuation_messages(self, _response: object, _transition: object) -> object:
+            raise ValueError("camera projection failed")
+
+    environment = _Environment()
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(environment, endpoint)
+    bridge = EnvironmentSocketToolBridge(endpoint)
+    try:
+        failed = bridge.dispatch(
+            {"id": "move", "function": {"name": "move_to", "arguments": {}}},
+            None,
+        )
+        retry = bridge.dispatch(
+            {"id": "retry", "function": {"name": "move_to", "arguments": {}}},
+            None,
+        )
+    finally:
+        owner.close()
+
+    assert failed.observation_payload()["error"]["code"] == "environment_bridge_failed"
+    assert retry.observation_payload()["error"] == {
+        "code": "environment_terminated",
+        "message": "Runtime-owned Environment has already terminated",
+        "termination_reason": "environment_bridge_failed",
+    }
+    assert environment.steps == 1
+    assert len(owner.transitions) == 1
+    assert owner.rejected_post_termination_calls == 1
+    assert len(owner.errors) == 1
+    assert "camera projection failed" in str(owner.errors[0])
+
+
 def test_terminal_environment_rejects_later_calls_without_stepping(tmp_path: Path) -> None:
     class _Environment:
         def __init__(self) -> None:
@@ -301,20 +508,25 @@ def test_terminal_environment_rejects_later_calls_without_stepping(tmp_path: Pat
                 metadata={"tool_request": {"tool_id": "bash"}},
             )
 
+        def continuation_messages(self, _response: object, _transition: object) -> object:
+            raise AssertionError("terminal transitions must not project continuation media")
+
     environment = _Environment()
     endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
     owner = RuntimeEnvironmentSocket(environment, endpoint)
     bridge = EnvironmentSocketToolBridge(endpoint)
     try:
-        first = bridge.dispatch(
+        first_result = bridge.dispatch(
             {"id": "first", "function": {"name": "bash", "arguments": {}}}, None
-        ).observation_payload()
-        second = bridge.dispatch(
+        )
+        second_result = bridge.dispatch(
             {"id": "second", "function": {"name": "bash", "arguments": {}}}, None
-        ).observation_payload()
+        )
     finally:
         owner.close()
 
+    first = first_result.observation_payload()
+    second = second_result.observation_payload()
     assert first["ok"] is True
     assert second["error"]["code"] == "environment_terminated"
     assert second["error"]["termination_reason"] == "max_tool_calls"
@@ -322,6 +534,9 @@ def test_terminal_environment_rejects_later_calls_without_stepping(tmp_path: Pat
     assert len(owner.transitions) == 1
     assert owner.rejected_post_termination_calls == 1
     assert owner.errors == ()
+    assert first_result.content_blocks() == (
+        {"type": "text", "text": json.dumps(first, sort_keys=True)},
+    )
 
 
 def test_rejected_local_peers_do_not_poison_the_owned_session(tmp_path: Path) -> None:

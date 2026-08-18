@@ -40,12 +40,15 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Mapping, Sequence
+import secrets
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.bridge.content import mcp_content_blocks
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import normalize_mcp_servers
 from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
@@ -57,6 +60,7 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import (
 
 __all__ = [
     "EXTENSION_PATH",
+    "INITIAL_CONTENT_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
     "PiSession",
@@ -74,6 +78,12 @@ EXTENSION_PATH = Path(__file__).parent.parent / "bridge" / "pi_extension.ts"
 #: How the extension learns which servers to speak to. pi has no way to pass
 #: arguments to an extension, so the declaration travels in the environment.
 SERVERS_ENV = "ALPHAAPOLLO_MCP_SERVERS"
+
+#: Per-task sidecar consumed by the bundled extension before Pi's first model call.
+INITIAL_CONTENT_ENV = "ALPHAAPOLLO_INITIAL_CONTENT_PATH"
+
+_INITIAL_CONTENT_VERSION = 1
+_MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024
 
 
 class PiSession:
@@ -105,6 +115,11 @@ class PiSession:
         if tool_mode == "allowlist" and not tool_names:
             raise ValueError("tool_mode 'allowlist' requires at least one tool name")
         servers = normalize_mcp_servers(mcp_servers)
+        scoped_env = dict(env) if env is not None else None
+        if scoped_env is not None:
+            scoped_env.pop(SERVERS_ENV, None)
+            scoped_env.pop(INITIAL_CONTENT_ENV, None)
+        server_declaration: str | None = None
         if servers:
             remote = sorted(name for name, spec in servers.items() if "url" in spec)
             if remote:
@@ -114,22 +129,28 @@ class PiSession:
                     f"tool_mode {tool_mode!r} would disable or shadow the bridged tools; "
                     f"a bridged run must use one of {list(_BRIDGED_TOOL_MODES)}"
                 )
-            # A partial environment would strip pi's own credentials, so the
-            # declaration is added to one rather than replacing it.
-            env = {
-                **(dict(env) if env is not None else dict(os.environ)),
-                SERVERS_ENV: json.dumps(servers, sort_keys=True),
-            }
+            if scoped_env is None:
+                scoped_env = dict(os.environ)
+                scoped_env.pop(SERVERS_ENV, None)
+                scoped_env.pop(INITIAL_CONTENT_ENV, None)
+            server_declaration = json.dumps(servers, sort_keys=True)
+            scoped_env[SERVERS_ENV] = server_declaration
         self._settings = CliSettings(
-            cli=cli, timeout_s=timeout_s, env=env, extra_args=extra_args, runner=runner
+            cli=cli,
+            timeout_s=timeout_s,
+            env=scoped_env,
+            extra_args=extra_args,
+            runner=runner,
         )
         self._bridged = bool(servers)
+        self._server_declaration = server_declaration
         self._model = model
         self._provider = provider
         self._thinking = thinking
         self._tool_mode = tool_mode
         self._tools = tool_names
         self._closed = False
+        self._initial_content_path: Path | None = None
 
     def argv(self, task: AgentTask) -> list[str]:
         """Build the exact command line, exposed so tests can assert isolation."""
@@ -149,8 +170,10 @@ class PiSession:
             argv.append("--no-builtin-tools")
         elif self._tool_mode == "allowlist":
             argv.extend(("--tools", ",".join(self._tools)))
-        if self._bridged:
-            argv.extend(("-e", str(EXTENSION_PATH)))
+        if self._bridged or self._initial_content_path is not None:
+            # Keep robot runs deterministic: explicit extensions still load
+            # with this flag, while user/project auto-discovery is disabled.
+            argv.extend(("--no-extensions", "-e", str(EXTENSION_PATH)))
         argv.extend(self._settings.extra_args)
         return argv
 
@@ -159,14 +182,91 @@ class PiSession:
             raise RuntimeError("PiSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
-        run = run_cli(
-            self.argv(task), prompt=task.prompt, workspace=workspace, settings=self._settings
-        )
-        return finalize_outcome(
-            parse_mode_json(run.stdout), run, timeout_s=self._settings.timeout_s
-        )
+        settings = self._settings
+        initial_content_path = self._initial_content_path
+        if initial_content_path is not None:
+            if initial_content_path.parent.resolve() != workspace.resolve():
+                raise RuntimeError("initial observation sidecar does not belong to this workspace")
+            run_env = dict(settings.env) if settings.env is not None else dict(os.environ)
+            run_env.pop(SERVERS_ENV, None)
+            run_env.pop(INITIAL_CONTENT_ENV, None)
+            if self._server_declaration is not None:
+                run_env[SERVERS_ENV] = self._server_declaration
+            run_env[INITIAL_CONTENT_ENV] = str(initial_content_path)
+            settings = replace(settings, env=run_env)
+        try:
+            run = run_cli(
+                self.argv(task), prompt=task.prompt, workspace=workspace, settings=settings
+            )
+        except BaseException:
+            if initial_content_path is not None:
+                initial_content_path.unlink(missing_ok=True)
+                self._initial_content_path = None
+            raise
+        if initial_content_path is not None:
+            consumed = not os.path.lexists(initial_content_path)
+            initial_content_path.unlink(missing_ok=True)
+            self._initial_content_path = None
+            if not consumed:
+                raise RuntimeError(
+                    "pi extension did not consume the initial multimodal observation"
+                )
+        outcome = parse_mode_json(run.stdout)
+        # Parsed tool events have already replaced inline pixels with bounded
+        # placeholders. Do not retain the original JSONL-sized image copies
+        # through outcome finalization.
+        run = replace(run, stdout="")
+        if initial_content_path is not None and _initial_observation_extension_failed(
+            outcome.provider_metadata
+        ):
+            raise RuntimeError(
+                "pi extension failed while attaching the initial multimodal observation"
+            )
+        return finalize_outcome(outcome, run, timeout_s=self._settings.timeout_s)
+
+    def prepare_initial_observation(
+        self,
+        observation: Any,
+        *,
+        prompt: str,
+        workspace: Path,
+    ) -> str:
+        """Stage rich Environment input for the extension's first-turn hook."""
+
+        if self._closed:
+            raise RuntimeError("PiSession is closed")
+        if self._initial_content_path is not None:
+            raise RuntimeError("PiSession already has a pending initial observation")
+        if not isinstance(prompt, str):
+            raise TypeError("prompt must be a string")
+        if not isinstance(workspace, Path):
+            raise TypeError("workspace must be a Path")
+
+        blocks = list(mcp_content_blocks(observation))
+        initial_prompt = prompt
+        if blocks[0]["type"] == "text" and blocks[0]["text"].strip():
+            initial_prompt = blocks.pop(0)["text"]
+        if not blocks:
+            return initial_prompt
+
+        document = _initial_content_document(blocks)
+        resolved_workspace = workspace.resolve()
+        resolved_workspace.mkdir(parents=True, exist_ok=True)
+        path = resolved_workspace / f".alphaapollo-initial-content-{secrets.token_hex(12)}.json"
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb") as sidecar:
+                sidecar.write(document)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        self._initial_content_path = path
+        return initial_prompt
 
     def close(self) -> None:
+        if self._initial_content_path is not None:
+            self._initial_content_path.unlink(missing_ok=True)
+            self._initial_content_path = None
         self._closed = True
 
 
@@ -217,13 +317,14 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
 
     events: list[ExternalEvent] = []
     metadata: dict[str, Any] = {"agent": "pi"}
+    extension_errors: list[dict[str, Any]] = []
     unhandled: list[str] = []
     usage: dict[str, Any] = {}
     seen_call_ids: set[str] = set()
     final_text = ""
     settled = False
 
-    for number, line in enumerate(stdout.splitlines(), start=1):
+    for number, line in _numbered_json_lines(stdout):
         stripped = line.strip()
         if not stripped:
             continue
@@ -275,6 +376,7 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             settled = True
         elif record_type == "extension_error":
             metadata["extension_error"] = str(record.get("message") or record.get("error") or "")
+            extension_errors.append(dict(record))
         else:
             unhandled.append(str(record_type))
 
@@ -283,6 +385,8 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         metadata["missing_agent_settled"] = True
     if unhandled:
         metadata["unhandled_event_types"] = sorted(set(unhandled))
+    if extension_errors:
+        metadata["extension_errors"] = extension_errors
     if not has_content:
         # pi exits zero on provider rejection with an empty assistant message;
         # reporting that as a successful empty answer would hide the failure.
@@ -301,6 +405,58 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         usage=usage,
         provider_metadata=metadata,
     )
+
+
+def _numbered_json_lines(value: str) -> Iterator[tuple[int, str]]:
+    """Yield one line at a time without materializing a second full-size list."""
+
+    start = 0
+    number = 1
+    while start < len(value):
+        end = value.find("\n", start)
+        if end < 0:
+            line = value[start:]
+            start = len(value)
+        else:
+            line = value[start:end]
+            start = end + 1
+        yield number, line.removesuffix("\r")
+        number += 1
+
+
+def _initial_observation_extension_failed(metadata: Mapping[str, Any]) -> bool:
+    records = metadata.get("extension_errors")
+    if not isinstance(records, Sequence) or isinstance(records, (str, bytes, bytearray)):
+        return False
+
+    expected_path = os.path.normcase(str(EXTENSION_PATH.resolve()))
+    for record in records:
+        if not isinstance(record, Mapping) or record.get("event") != "before_agent_start":
+            continue
+        extension_path = record.get("extensionPath")
+        if not isinstance(extension_path, str) or not extension_path:
+            continue
+        try:
+            actual_path = os.path.normcase(str(Path(extension_path).resolve()))
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if actual_path == expected_path:
+            return True
+    return False
+
+
+def _initial_content_document(blocks: Sequence[Mapping[str, Any]]) -> bytes:
+    """Encode one bounded sidecar without first duplicating the whole JSON string."""
+
+    document = bytearray()
+    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"))
+    envelope = {"version": _INITIAL_CONTENT_VERSION, "content": blocks}
+    for chunk in encoder.iterencode(envelope):
+        encoded = chunk.encode("utf-8")
+        if len(document) + len(encoded) > _MAX_INITIAL_CONTENT_BYTES:
+            raise ValueError("initial multimodal observation exceeds the size limit")
+        document.extend(encoded)
+    return bytes(document)
 
 
 def _usage(message: Mapping[str, Any]) -> dict[str, Any]:
@@ -366,13 +522,47 @@ def _tool_call_event(record: Mapping[str, Any]) -> ExternalEvent:
 def _tool_result_event(record: Mapping[str, Any]) -> ExternalEvent:
     result = record.get("result")
     content = result.get("content") if isinstance(result, Mapping) else result
+    recorded_content = _without_inline_image_data(content)
+    recorded_raw = dict(record)
+    if isinstance(result, Mapping) and "content" in result:
+        recorded_raw["result"] = {**dict(result), "content": recorded_content}
+    elif not isinstance(result, Mapping) and "result" in record:
+        recorded_raw["result"] = recorded_content
     call_id = record.get("toolCallId")
     tool_id = record.get("toolName")
     return ExternalEvent(
         kind="tool_result",
-        content=flatten_content_blocks(content),
+        content=flatten_content_blocks(recorded_content),
         call_id=str(call_id) if call_id else None,
         tool_id=str(tool_id) if tool_id else None,
         failed=bool(record.get("isError")),
-        raw=record,
+        raw=recorded_raw,
     )
+
+
+def _without_inline_image_data(content: Any) -> Any:
+    """Keep Pi event diagnostics without copying base64 pixels into trajectories."""
+
+    if isinstance(content, Mapping) and content.get("type") == "image":
+        return _image_event_placeholder(content)
+    if isinstance(content, Sequence) and not isinstance(content, (str, bytes, bytearray)):
+        return [
+            (
+                _image_event_placeholder(block)
+                if isinstance(block, Mapping) and block.get("type") == "image"
+                else block
+            )
+            for block in content
+        ]
+    return content
+
+
+def _image_event_placeholder(block: Mapping[str, Any]) -> dict[str, Any]:
+    summary: dict[str, Any] = {"type": "image", "dataOmitted": True}
+    mime_type = block.get("mimeType")
+    if isinstance(mime_type, str):
+        summary["mimeType"] = mime_type
+    data = block.get("data")
+    if isinstance(data, str):
+        summary["base64Chars"] = len(data)
+    return summary

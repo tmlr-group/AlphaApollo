@@ -53,6 +53,7 @@ from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     get_tool_spec,
 )
+from alphaapollo.reasoning.runtime.external.bridge.content import mcp_content_blocks
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
 )
@@ -118,12 +119,38 @@ def build_server(
             result = await anyio.to_thread.run_sync(bridge.dispatch, action, context)
         payload = result.observation_payload()
         return types.CallToolResult(
-            content=[types.TextContent(type="text", text=json.dumps(payload, sort_keys=True))],
+            content=_result_content(result, payload),
             structuredContent=payload,
             isError=not payload["ok"],
         )
 
     return server
+
+
+def _result_content(
+    result: Any, payload: Mapping[str, Any]
+) -> list[types.TextContent | types.ImageContent]:
+    """Map protocol-neutral bridge blocks onto the MCP SDK's content records."""
+
+    content_blocks = getattr(result, "content_blocks", None)
+    raw_blocks = (
+        content_blocks()
+        if callable(content_blocks)
+        else ({"type": "text", "text": json.dumps(dict(payload), sort_keys=True)},)
+    )
+    projected: list[types.TextContent | types.ImageContent] = []
+    for block in mcp_content_blocks(raw_blocks):
+        if block["type"] == "text":
+            projected.append(types.TextContent(type="text", text=block["text"]))
+        else:
+            projected.append(
+                types.ImageContent(
+                    type="image",
+                    data=block["data"],
+                    mimeType=block["mimeType"],
+                )
+            )
+    return projected
 
 
 def _thaw(value: Any) -> Any:

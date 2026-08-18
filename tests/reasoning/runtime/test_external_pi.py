@@ -28,7 +28,11 @@ import pytest
 
 from alphaapollo.common.generation.base import SamplingOptions
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.agents import pi as pi_module
 from alphaapollo.reasoning.runtime.external.agents.pi import (
+    EXTENSION_PATH,
+    INITIAL_CONTENT_ENV,
+    SERVERS_ENV,
     CodexViaPiSession,
     PiSession,
     parse_mode_json,
@@ -88,6 +92,39 @@ class TestArgv:
         assert "compute 9/3*60 + 24" not in recorder.argv
         assert recorder.kwargs["prompt"] == "compute 9/3*60 + 24"
 
+    def test_reserved_bridge_environment_is_rebuilt_for_each_session(self, tmp_path: Path) -> None:
+        stale = {
+            SERVERS_ENV: '{"stale":{"command":"do-not-run"}}',
+            INITIAL_CONTENT_ENV: "stale-sidecar.json",
+            "KEEP_ME": "yes",
+        }
+        plain_recorder = _Recorder()
+        PiSession(env=stale, runner=plain_recorder).run(_task(), workspace=tmp_path)
+
+        assert plain_recorder.kwargs["env"] == {"KEEP_ME": "yes"}
+
+        bridge_recorder = _Recorder()
+        servers = {"current": {"command": "python", "args": ["-m", "current"]}}
+        PiSession(
+            env=stale,
+            mcp_servers=servers,
+            tool_mode="no_builtin",
+            runner=bridge_recorder,
+        ).run(_task(), workspace=tmp_path)
+
+        assert json.loads(bridge_recorder.kwargs["env"][SERVERS_ENV]) == servers
+        assert INITIAL_CONTENT_ENV not in bridge_recorder.kwargs["env"]
+        assert bridge_recorder.kwargs["env"]["KEEP_ME"] == "yes"
+
+    def test_explicit_bridge_disables_auto_discovered_extensions(self) -> None:
+        argv = PiSession(
+            mcp_servers={"current": {"command": "python"}},
+            tool_mode="no_builtin",
+        ).argv(_task())
+
+        assert "--no-extensions" in argv
+        assert argv[argv.index("-e") + 1].endswith("pi_extension.ts")
+
     @pytest.mark.parametrize(
         ("tool_mode", "expected"),
         [("none", "--no-tools"), ("no_builtin", "--no-builtin-tools")],
@@ -130,6 +167,325 @@ class TestArgv:
     def test_rejects_invalid_settings(self, kwargs: dict[str, Any], match: str) -> None:
         with pytest.raises((ValueError, TypeError), match=match):
             PiSession(**kwargs)
+
+
+class TestInitialMultimodalObservation:
+    def test_sidecar_encoding_stops_at_the_aggregate_byte_limit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(pi_module, "_MAX_INITIAL_CONTENT_BYTES", 128)
+        session = PiSession(runner=_Recorder())
+
+        with pytest.raises(ValueError, match="size limit"):
+            session.prepare_initial_observation(
+                [
+                    {"type": "text", "text": "inspect"},
+                    {"type": "text", "text": "x" * 256},
+                ],
+                prompt="fallback",
+                workspace=tmp_path,
+            )
+
+        assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
+
+    def test_relative_workspace_stages_an_absolute_sidecar(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        workspace = Path("relative-workspace")
+
+        class ConsumingRecorder(_Recorder):
+            def __init__(self) -> None:
+                super().__init__()
+                self.path: Path | None = None
+
+            def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
+                self.path = Path(kwargs["env"][INITIAL_CONTENT_ENV])
+                self.path.unlink()
+                return super().__call__(argv, **kwargs)
+
+        recorder = ConsumingRecorder()
+        session = PiSession(runner=recorder)
+        prompt = session.prepare_initial_observation(
+            [
+                {"type": "text", "text": "inspect"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+                },
+            ],
+            prompt="fallback",
+            workspace=workspace,
+        )
+
+        session.run(AgentTask(task_id="relative", system="", prompt=prompt), workspace=workspace)
+
+        assert recorder.path is not None
+        assert recorder.path.is_absolute()
+        assert recorder.path.parent == (tmp_path / workspace).resolve()
+
+    def test_extension_receives_ordered_image_blocks_before_the_first_turn(
+        self, tmp_path: Path
+    ) -> None:
+        image = "iVBORw0KGgo="
+
+        class ConsumingRecorder(_Recorder):
+            def __init__(self) -> None:
+                super().__init__()
+                self.document: dict[str, Any] | None = None
+
+            def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
+                path = Path(kwargs["env"][INITIAL_CONTENT_ENV])
+                self.document = json.loads(path.read_text(encoding="utf-8"))
+                path.unlink()
+                return super().__call__(argv, **kwargs)
+
+        recorder = ConsumingRecorder()
+        session = PiSession(runner=recorder)
+        prompt = session.prepare_initial_observation(
+            [
+                {"type": "text", "text": "pick the red cube"},
+                {"type": "text", "text": '{"step":0}'},
+                {"type": "text", "text": "FIXED_CAMERA"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{image}"},
+                },
+            ],
+            prompt="fallback prompt",
+            workspace=tmp_path,
+        )
+
+        task = AgentTask(task_id="rich", system="system", prompt=prompt)
+        session.run(task, workspace=tmp_path)
+
+        assert prompt == "pick the red cube"
+        assert recorder.document == {
+            "version": 1,
+            "content": [
+                {"type": "text", "text": '{"step":0}'},
+                {"type": "text", "text": "FIXED_CAMERA"},
+                {"type": "image", "data": image, "mimeType": "image/png"},
+            ],
+        }
+        assert recorder.kwargs["prompt"] == "pick the red cube"
+        assert recorder.kwargs["env"][INITIAL_CONTENT_ENV]
+        assert "--no-extensions" in recorder.argv
+        assert recorder.argv[recorder.argv.index("-e") + 1].endswith("pi_extension.ts")
+        assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
+
+    def test_unconsumed_sidecar_fails_instead_of_running_text_only(self, tmp_path: Path) -> None:
+        session = PiSession(runner=_Recorder())
+        prompt = session.prepare_initial_observation(
+            [
+                {"type": "text", "text": "inspect"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+                },
+            ],
+            prompt="fallback",
+            workspace=tmp_path,
+        )
+
+        with pytest.raises(RuntimeError, match="did not consume"):
+            session.run(AgentTask(task_id="rich", system="", prompt=prompt), workspace=tmp_path)
+
+        assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
+
+    def test_extension_error_after_consumption_still_fails_loudly(self, tmp_path: Path) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "extension_error",
+                        "extensionPath": str(EXTENSION_PATH),
+                        "event": "before_agent_start",
+                        "message": "attachment failed",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "blind answer"}],
+                        },
+                    }
+                ),
+                '{"type":"agent_settled"}',
+            ]
+        )
+
+        class FailingExtensionRecorder(_Recorder):
+            def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
+                Path(kwargs["env"][INITIAL_CONTENT_ENV]).unlink()
+                return super().__call__(argv, **kwargs)
+
+        recorder = FailingExtensionRecorder(stdout=stream)
+        session = PiSession(runner=recorder)
+        prompt = session.prepare_initial_observation(
+            [
+                {"type": "text", "text": "inspect"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+                },
+            ],
+            prompt="fallback",
+            workspace=tmp_path,
+        )
+
+        with pytest.raises(RuntimeError, match="failed while attaching"):
+            session.run(AgentTask(task_id="rich", system="", prompt=prompt), workspace=tmp_path)
+
+        assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
+
+    def test_dangling_sidecar_is_not_mistaken_for_consumption(self, tmp_path: Path) -> None:
+        class DanglingSidecarRecorder(_Recorder):
+            def __init__(self) -> None:
+                super().__init__()
+                self.path: Path | None = None
+
+            def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
+                path = Path(kwargs["env"][INITIAL_CONTENT_ENV])
+                self.path = path
+                path.unlink()
+                try:
+                    path.symlink_to(path.with_name("missing-sidecar-target.json"))
+                except OSError as exc:
+                    pytest.skip(f"file symlinks are unavailable: {exc}")
+                return super().__call__(argv, **kwargs)
+
+        recorder = DanglingSidecarRecorder()
+        session = PiSession(runner=recorder)
+        prompt = session.prepare_initial_observation(
+            [
+                {"type": "text", "text": "inspect"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+                },
+            ],
+            prompt="fallback",
+            workspace=tmp_path,
+        )
+
+        with pytest.raises(RuntimeError, match="did not consume"):
+            session.run(AgentTask(task_id="rich", system="", prompt=prompt), workspace=tmp_path)
+
+        assert recorder.path is not None
+        assert not os.path.lexists(recorder.path)
+
+    def test_unrelated_extension_error_does_not_masquerade_as_attachment_failure(
+        self, tmp_path: Path
+    ) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "extension_error",
+                        "extensionPath": str(tmp_path / "unrelated.ts"),
+                        "event": "before_agent_start",
+                        "message": "unrelated failure",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "saw the image"}],
+                        },
+                    }
+                ),
+                '{"type":"agent_settled"}',
+            ]
+        )
+
+        class ConsumingRecorder(_Recorder):
+            def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
+                Path(kwargs["env"][INITIAL_CONTENT_ENV]).unlink()
+                return super().__call__(argv, **kwargs)
+
+        recorder = ConsumingRecorder(stdout=stream)
+        session = PiSession(runner=recorder)
+        prompt = session.prepare_initial_observation(
+            [
+                {"type": "text", "text": "inspect"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+                },
+            ],
+            prompt="fallback",
+            workspace=tmp_path,
+        )
+
+        outcome = session.run(
+            AgentTask(task_id="rich", system="", prompt=prompt), workspace=tmp_path
+        )
+
+        assert outcome.final_text == "saw the image"
+        assert outcome.provider_metadata["extension_error"] == "unrelated failure"
+
+    def test_runner_failure_removes_the_sidecar(self, tmp_path: Path) -> None:
+        def fail(_argv: list[str], **_kwargs: Any) -> CliRun:
+            raise RuntimeError("spawn failed")
+
+        session = PiSession(runner=fail)
+        prompt = session.prepare_initial_observation(
+            [
+                {"type": "text", "text": "inspect"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+                },
+            ],
+            prompt="fallback",
+            workspace=tmp_path,
+        )
+
+        with pytest.raises(RuntimeError, match="spawn failed"):
+            session.run(AgentTask(task_id="rich", system="", prompt=prompt), workspace=tmp_path)
+
+        assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
+
+    def test_remote_or_malformed_images_are_rejected_before_pi_starts(self, tmp_path: Path) -> None:
+        session = PiSession(runner=_Recorder())
+
+        with pytest.raises(ValueError, match="inline data URL"):
+            session.prepare_initial_observation(
+                [
+                    {"type": "text", "text": "inspect"},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "https://example.invalid/frame.png"},
+                    },
+                ],
+                prompt="fallback",
+                workspace=tmp_path,
+            )
+
+        assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
+
+    def test_close_removes_a_staged_sidecar(self, tmp_path: Path) -> None:
+        session = PiSession(runner=_Recorder())
+        session.prepare_initial_observation(
+            [
+                {"type": "text", "text": "inspect"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+                },
+            ],
+            prompt="fallback",
+            workspace=tmp_path,
+        )
+
+        session.close()
+
+        assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
 
 
 class TestRecordedProviderRejection:
@@ -225,6 +581,57 @@ class TestParseEdgeCases:
         )
         result = parse_mode_json(stream).events[0]
         assert (result.failed, result.content) == (True, "boom")
+
+    def test_tool_result_images_are_omitted_from_recorded_events(self) -> None:
+        image_data = "aW1hZ2UtcGl4ZWxz"
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call_image",
+                        "toolName": "observe",
+                        "result": {
+                            "content": [
+                                {"type": "text", "text": "before"},
+                                {
+                                    "type": "image",
+                                    "data": image_data,
+                                    "mimeType": "image/png",
+                                },
+                                {"type": "text", "text": "after"},
+                            ]
+                        },
+                        "isError": False,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "done"}],
+                        },
+                    }
+                ),
+                '{"type":"agent_settled"}',
+            ]
+        )
+
+        event = parse_mode_json(stream).events[0]
+        recorded_image = event.raw["result"]["content"][1]
+
+        assert "before" in event.content
+        assert "after" in event.content
+        assert "image/png" in event.content
+        assert image_data not in event.content
+        assert recorded_image == {
+            "type": "image",
+            "dataOmitted": True,
+            "mimeType": "image/png",
+            "base64Chars": len(image_data),
+        }
+        assert image_data not in json.dumps(event.raw)
 
     def test_missing_agent_settled_is_reported(self) -> None:
         stream = json.dumps(
