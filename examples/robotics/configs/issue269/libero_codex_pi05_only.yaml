@@ -1,0 +1,90 @@
+defaults:
+  - _self_
+
+version: 1
+
+workflow:
+  version: 1
+  name: issue269_libero_codex_pi05_only
+  roles:
+    - id: solver
+      target: solver
+      system_prompt: >-
+        You are the high-level controller for one LIBERO-Pro robot episode.
+        The backend's environment_success field is the only success authority.
+        You have exactly one robot capability: vla_act. Decompose the full task
+        into short visually grounded subtasks, call vla_act repeatedly, inspect
+        the returned observation, and continue until the backend terminates.
+        Never claim success from your own judgement. Do not ask for unavailable
+        perception, motion, shell, Python, filesystem, or finish tools.
+      tools: [vla_act]
+  steps:
+    - id: solve
+      kind: agent
+      role: solver
+      output: true
+  entry_step: solve
+  transitions: []
+
+dataset:
+  path: ${oc.env:ISSUE269_DATASET_ROOT}/public.jsonl
+  format: jsonl
+  split: ${oc.env:ISSUE269_CASE_ID}
+  input_key: problem
+  id_key: task_id
+  metadata_keys: [source_id]
+  task_payload_path: ${oc.env:ISSUE269_DATASET_ROOT}/robot_task_payloads.jsonl
+  task_payload_key: env_payload
+  task_payload_envelope: robot_task
+
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex_via_pi
+      model: gpt-5.5
+      concurrency: 1
+      tools: [vla_act]
+      session:
+        thinking: low
+        timeout_s: 1200
+
+verifiers: {}
+
+environment:
+  type: robotics
+  options:
+    artifact_root: ${oc.env:ISSUE269_CONDITION_ROOT}/camera_artifacts
+    backend:
+      type: libero
+      options:
+        camera_height: 256
+        camera_width: 256
+        max_episode_steps: 520
+        environment_version: rpent-liberopro==0.1.1
+        image_orientation: upright
+        settle_steps: 0
+        record_dir: ${oc.env:ISSUE269_CONDITION_ROOT}/artifacts/${oc.env:ISSUE269_CASE_ID}
+        record_fps: 20
+    providers:
+      vla:
+        type: mcp
+        options:
+          endpoint: ${oc.env:ISSUE269_VLA_ENDPOINT}
+          provider: pi05-vla
+          model: RLinf-Pi05-LIBERO-130-fullshot-SFT
+          tool_name: vla_act
+          timeout_s: 1200
+      perception:
+        type: fake
+        options:
+          items: []
+          provider: unavailable
+    max_turns: 50
+    max_episode_steps: 520
+    tool_timeout_s: 1200
+    feedback_mode: differentiated
+
+output:
+  directory: ${oc.env:ISSUE269_WORKFLOW_OUTPUT}
+  format: jsonl
