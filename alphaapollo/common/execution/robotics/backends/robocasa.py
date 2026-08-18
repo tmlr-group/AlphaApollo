@@ -312,6 +312,14 @@ class RoboCasaBackend:
             action_dim = _resolve_action_dim(environment)
             cameras = _camera_metadata(environment, raw_observation)
             self._validate_reset(environment, task, scene)
+            # The oracle decides the episode, so a scene already satisfying it
+            # would score a success no policy earned.  LIBERO refuses the same
+            # initial state; a mis-prepared scene is a preparation bug.
+            if _scalar_bool(environment._check_success(), name="_check_success"):
+                raise RuntimeError(
+                    "RoboCasa scene is already successful at reset; refusing to score a "
+                    "task the policy did not solve"
+                )
             observation = self._convert_observation(
                 raw_observation,
                 task=task,

@@ -253,6 +253,10 @@ def test_robocasa_noncanonical_step_data_is_degraded_without_losing_success(
 def test_robocasa_post_step_contract_failure_invalidates_the_episode(tmp_path: Path) -> None:
     class _BrokenOracleEnvironment(_Environment):
         def _check_success(self) -> bool:
+            # Answers at reset (where the backend refuses an already-solved
+            # scene) and only breaks once the simulator has stepped.
+            if self.steps == 0:
+                return False
             raise RuntimeError("success oracle disconnected")
 
     environment = _BrokenOracleEnvironment()
@@ -492,3 +496,21 @@ def test_robocasa_backend_rejects_an_environment_version_mismatch() -> None:
             )
         )
     assert calls == 0
+
+
+def test_robocasa_rejects_a_scene_already_successful_at_reset(tmp_path: Path) -> None:
+    # The native oracle decides the episode, so a scene that already satisfies
+    # it would score a success no policy earned. LIBERO refuses the same state.
+    environment = _Environment(succeeds_after=0)
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+
+    with pytest.raises(RuntimeError, match="already successful at reset"):
+        backend.reset(_task())
+
+    assert environment.closed is True
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
