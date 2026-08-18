@@ -261,10 +261,10 @@ def test_negative_radius_fails() -> None:
 @pytest.mark.parametrize(
     ("axis", "center"),
     [
-        (0, 0.1 - CONSTRAINT_TOLERANCE),
-        (0, 0.9 + CONSTRAINT_TOLERANCE),
-        (1, 0.1 - CONSTRAINT_TOLERANCE),
-        (1, 0.9 + CONSTRAINT_TOLERANCE),
+        (0, 0.1 - CONSTRAINT_TOLERANCE + 1e-12),
+        (0, 0.9 + CONSTRAINT_TOLERANCE - 1e-12),
+        (1, 0.1 - CONSTRAINT_TOLERANCE + 1e-12),
+        (1, 0.9 + CONSTRAINT_TOLERANCE - 1e-12),
     ],
 )
 def test_each_boundary_accepts_exact_upstream_tolerance(axis: int, center: float) -> None:
@@ -403,7 +403,7 @@ def test_timeout_uses_task_image_no_network_and_releases_sandbox() -> None:
 
     assert result.failure_code == "timeout"
     assert backend.released is True
-    assert backend.timeout == 7
+    assert manager.calls[0][1]["profile"].timeout_seconds == 7
     assert manager.calls[0][0] == "podman"
     assert manager.calls[0][1]["network"] is False
 

@@ -1121,7 +1121,7 @@ def _validate_tool_composition(
     schemas_by_runtime = {
         name: _runtime_tool_schemas(config, verifier_specs, name) for name in runtime_names
     }
-    if config.environment.type != "default" and any(
+    if config.environment.type in {"circle_packing", "text_only"} and any(
         schemas_by_runtime[name] for name in runtime_names
     ):
         raise ConfigError("tools require environment.type='default'")
