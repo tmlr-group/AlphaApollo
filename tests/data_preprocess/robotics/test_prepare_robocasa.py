@@ -227,10 +227,11 @@ def test_blank_environment_version_is_refused(tmp_path: Path) -> None:
 def test_reuse_refuses_a_build_from_another_environment_version(tmp_path: Path) -> None:
     """Two checkouts must not silently share one build directory.
 
-    ``environment_version`` reaches the rows through the normalizer, so the
-    shared ``build_id`` is identical for both calls; without the row-level
-    guard the second call returned the first checkout's rows and reported
-    success (#256 review).
+    ``environment_version`` rides in ``build_options`` (#256 follow-up), so
+    the shared ``build_id`` separates the two datasets and core's own reuse
+    check refuses the mismatch. A ``refresh`` rebuild under the new version
+    gets its own id instead of overwriting the first dataset's identity —
+    the residue the interim row-reading guard could not cover.
     """
 
     snapshot = str(_write_snapshot(tmp_path / "snapshot.jsonl"))
@@ -262,6 +263,22 @@ def test_reuse_refuses_a_build_from_another_environment_version(tmp_path: Path) 
     assert again.build_id == first.build_id
     stored = read_prepared("robocasa_reuse", "v1", tmp_path / "prepared", split="train")
     assert {example.env_payload["environment_version"] for example in stored} == {ENV_VERSION}
+
+    # Refresh under the other version rebuilds under its own build id, so
+    # downstream artifacts can tell the two datasets apart.
+    refreshed = prepare(
+        environment_version="robocasa-deadbee+robosuite-f00d123",
+        dataset_name="robocasa_reuse",
+        data_source=snapshot,
+        output_root=tmp_path / "prepared",
+        output_format=OutputFormat.JSONL,
+        if_exists="refresh",
+    )
+    assert refreshed.build_id != first.build_id
+    rebuilt = read_prepared("robocasa_reuse", "v1", tmp_path / "prepared", split="train")
+    assert {example.env_payload["environment_version"] for example in rebuilt} == {
+        "robocasa-deadbee+robosuite-f00d123"
+    }
 
 
 def test_refresh_rewrites_the_rows_for_the_new_environment_version(tmp_path: Path) -> None:
