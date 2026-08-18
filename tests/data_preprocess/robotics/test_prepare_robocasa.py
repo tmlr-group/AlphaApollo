@@ -224,6 +224,72 @@ def test_blank_environment_version_is_refused(tmp_path: Path) -> None:
         )
 
 
+def test_reuse_refuses_a_build_from_another_environment_version(tmp_path: Path) -> None:
+    """Two checkouts must not silently share one build directory.
+
+    ``environment_version`` reaches the rows through the normalizer, so the
+    shared ``build_id`` is identical for both calls; without the row-level
+    guard the second call returned the first checkout's rows and reported
+    success (#256 review).
+    """
+
+    snapshot = str(_write_snapshot(tmp_path / "snapshot.jsonl"))
+    first = prepare(
+        environment_version=ENV_VERSION,
+        dataset_name="robocasa_reuse",
+        data_source=snapshot,
+        output_root=tmp_path / "prepared",
+        output_format=OutputFormat.JSONL,
+    )
+
+    with pytest.raises(ValueError, match="different spec"):
+        prepare(
+            environment_version="robocasa-deadbee+robosuite-f00d123",
+            dataset_name="robocasa_reuse",
+            data_source=snapshot,
+            output_root=tmp_path / "prepared",
+            output_format=OutputFormat.JSONL,
+        )
+
+    # The stored rows are untouched, and the same version still reuses.
+    again = prepare(
+        environment_version=ENV_VERSION,
+        dataset_name="robocasa_reuse",
+        data_source=snapshot,
+        output_root=tmp_path / "prepared",
+        output_format=OutputFormat.JSONL,
+    )
+    assert again.build_id == first.build_id
+    stored = read_prepared("robocasa_reuse", "v1", tmp_path / "prepared", split="train")
+    assert {example.env_payload["environment_version"] for example in stored} == {ENV_VERSION}
+
+
+def test_refresh_rewrites_the_rows_for_the_new_environment_version(tmp_path: Path) -> None:
+    """``refresh`` is the caller stating the intent the guard refuses to guess."""
+
+    snapshot = str(_write_snapshot(tmp_path / "snapshot.jsonl"))
+    prepare(
+        environment_version=ENV_VERSION,
+        dataset_name="robocasa_refresh",
+        data_source=snapshot,
+        output_root=tmp_path / "prepared",
+        output_format=OutputFormat.JSONL,
+    )
+    prepare(
+        environment_version="robocasa-deadbee+robosuite-f00d123",
+        dataset_name="robocasa_refresh",
+        data_source=snapshot,
+        output_root=tmp_path / "prepared",
+        output_format=OutputFormat.JSONL,
+        if_exists="refresh",
+    )
+
+    stored = read_prepared("robocasa_refresh", "v1", tmp_path / "prepared", split="train")
+    assert {example.env_payload["environment_version"] for example in stored} == {
+        "robocasa-deadbee+robosuite-f00d123"
+    }
+
+
 def test_vendored_snapshot_builds(tmp_path: Path) -> None:
     prepared = prepare(
         environment_version=ENV_VERSION,

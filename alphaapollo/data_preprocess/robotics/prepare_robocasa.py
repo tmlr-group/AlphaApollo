@@ -53,7 +53,7 @@ from alphaapollo.data_preprocess.core import (
     raw_digest,
     task_uid,
 )
-from alphaapollo.data_preprocess.io import default_root
+from alphaapollo.data_preprocess.io import dataset_dir, default_root, read_prepared
 
 __all__ = ["SNAPSHOT_PATH", "prepare"]
 
@@ -99,6 +99,38 @@ def _snapshot_rows(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _refuse_reused_build_from_another_checkout(
+    request: BuildRequest, environment_version: str
+) -> None:
+    """Refuse a reuse that would hand back rows sampled on another checkout.
+
+    ``environment_version`` decides the wording the backend will validate
+    against, but it reaches the rows through the normalizer rather than
+    through ``BuildRequest`` -- so ``core``'s ``build_id`` cannot see it, and
+    the default ``reuse`` policy would return the earlier build and print
+    success. Only the stored rows know which checkout they were prepared
+    for, so read them and refuse with the same instruction ``core`` gives
+    for a spec it can see. ``if_exists='refresh'`` still rebuilds: that is
+    the caller saying so.
+    """
+
+    stored = {
+        example.env_payload.get("environment_version")
+        for example in read_prepared(
+            request.dataset_name, request.dataset_version, request.output_root
+        )
+    }
+    if stored != {environment_version}:
+        destination = dataset_dir(
+            request.dataset_name, request.dataset_version, root=request.output_root
+        )
+        raise ValueError(
+            f"existing dataset at {destination} was built from a different spec: "
+            f"its rows carry environment_version {sorted(map(str, stored))}, not "
+            f"{environment_version!r}; use a new dataset_version or if_exists='refresh'"
+        )
+
+
 def prepare(
     *,
     environment_version: str,
@@ -121,6 +153,11 @@ def prepare(
     ``data_source`` overrides the vendored snapshot with a local jsonl path
     (regenerated via ``generate_robocasa_snapshot``); a local file has no Hub
     commit, so its content fingerprint is the provenance.
+
+    Under the default ``if_exists="reuse"`` an existing build prepared for a
+    different ``environment_version`` is refused rather than returned: the
+    version is normalizer input, so the shared ``build_id`` cannot separate
+    the two datasets on its own.
     """
     environment_version = environment_version.strip()
     if not environment_version:
@@ -138,6 +175,10 @@ def prepare(
         output_root=output_root or default_root(),
         output_format=OutputFormat(output_format),
         if_exists=ExistingPolicy(if_exists),
+    )
+    reusing_an_existing_build = (
+        request.if_exists is ExistingPolicy.REUSE
+        and dataset_dir(dataset_name, dataset_version, root=request.output_root).exists()
     )
 
     def normalize(raw: Mapping[str, Any], context: NormalizeContext) -> PreparedExample:
@@ -193,12 +234,17 @@ def prepare(
             builder_version=context.builder_version,
         )
 
-    return prepare_dataset(
+    prepared = prepare_dataset(
         request,
         normalize,
         builder_name=BUILDER_NAME,
         builder_version=BUILDER_VERSION,
     )
+    if reusing_an_existing_build:
+        # ``prepare_dataset`` returned the stored build untouched, so the rows
+        # above were never written; check the ones that were.
+        _refuse_reused_build_from_another_checkout(request, environment_version)
+    return prepared
 
 
 def _parser() -> argparse.ArgumentParser:
