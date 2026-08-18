@@ -137,7 +137,7 @@ class SandboxedCandidateRunner:
 
 def _candidate_harness(program: str) -> str:
     encoded = base64.b64encode(program.encode("utf-8")).decode("ascii")
-    return f'''\
+    return f"""\
 import base64 as __aa_base64
 import json as __aa_json
 import sys as __aa_sys
@@ -166,7 +166,7 @@ except BaseException as __aa_exc:
         "candidate_error": f"{{type(__aa_exc).__name__}}: {{__aa_exc}}",
     }}
 __aa_sys.__stdout__.write({_RESULT_MARKER!r} + __aa_json.dumps(__aa_payload) + "\\n")
-'''
+"""
 
 
 def _result_payload(stdout: str) -> dict[str, Any] | None:

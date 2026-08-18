@@ -1281,9 +1281,7 @@ def _environment_factory(resource: ResourceConfig) -> Any:
             from alphaapollo.common.environment.circle_packing import CirclePackingEnvironment
 
             environment = CirclePackingEnvironment(
-                sandbox_image=options.get(
-                    "sandbox_image", "alphaapollo-circle-packing:py311"
-                ),
+                sandbox_image=options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
                 timeout_s=options.get("timeout_s", 600.0),
             )
         elif resource.type == "robotics":

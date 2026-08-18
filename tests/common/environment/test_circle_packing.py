@@ -88,9 +88,7 @@ def test_init_describes_complete_upstream_contract_and_context_instruction() -> 
 def test_valid_program_is_one_terminal_success_with_trusted_score() -> None:
     payload = _valid_payload()
     payload["reported_sum"] = 999.0
-    runner = _FakeRunner(
-        CandidateRun(payload=payload, metadata={"sandbox": {"network": False}})
-    )
+    runner = _FakeRunner(CandidateRun(payload=payload, metadata={"sandbox": {"network": False}}))
     environment = CirclePackingEnvironment(runner=runner)
     environment.init(_context())
 
