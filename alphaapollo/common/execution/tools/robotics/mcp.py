@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import json
 import math
 import threading
@@ -81,6 +82,15 @@ def _positive_timeout(value: float | None, *, name: str) -> float | None:
     return float(value)
 
 
+# How long the constructor waits for the transport and the MCP handshake before
+# it gives up and retires the loop thread.
+_STARTUP_TIMEOUT_S = 30.0
+# One episode's teardown budget. Every wait on the loop thread is bounded by
+# it, because the alternative to a bounded wait here is a parked thread and an
+# open HTTP session that outlive the episode that opened them.
+_SHUTDOWN_TIMEOUT_S = 10.0
+
+
 class StreamableHTTPMCPClient:
     """Synchronous ``MCPToolClient`` facade with one owned async session.
 
@@ -115,7 +125,7 @@ class StreamableHTTPMCPClient:
         )
         self._thread = thread
         thread.start()
-        if not self._ready.wait(timeout=30.0):
+        if not self._ready.wait(timeout=_STARTUP_TIMEOUT_S):
             try:
                 self.close()
             except BaseException:  # noqa: BLE001 - the timeout is the real error
@@ -127,7 +137,7 @@ class StreamableHTTPMCPClient:
                 self._closed = True
                 thread = self._thread
             if thread is not None and thread is not threading.current_thread():
-                thread.join(timeout=30.0)
+                thread.join(timeout=_SHUTDOWN_TIMEOUT_S)
             if isinstance(error, MCPClientError):
                 raise error
             raise MCPClientError(
@@ -191,12 +201,17 @@ class StreamableHTTPMCPClient:
         )
         error: BaseException | None = None
         try:
-            future.result(timeout=30.0)
+            future.result(timeout=_SHUTDOWN_TIMEOUT_S)
+        except concurrent.futures.TimeoutError:
+            # Only a session parked on the stop signal can answer it. One wedged
+            # in connect or in a stalled read has to be cancelled, or this
+            # thread and its transport outlive the episode that created them.
+            loop.call_soon_threadsafe(session_task.cancel)
         except BaseException as exc:  # noqa: BLE001 - preserve cleanup failure
             error = exc
         finally:
             loop.call_soon_threadsafe(loop.stop)
-            thread.join(timeout=30.0)
+            thread.join(timeout=_SHUTDOWN_TIMEOUT_S)
         if error is not None:
             raise error
 
@@ -212,22 +227,44 @@ class StreamableHTTPMCPClient:
             loop.run_until_complete(self._wait_for_startup(session_task))
         except BaseException as exc:  # noqa: BLE001 - report startup to constructor
             self._startup_error = self._startup_error or exc
+            self._retire_loop(loop, session_task)
             self._ready.set()
-            if not session_task.done():
-                self._stop_event.set()
-                loop.run_until_complete(session_task)
-            loop.close()
             return
         self._ready.set()
         try:
             loop.run_forever()
         finally:
-            if not session_task.done():
-                self._stop_event.set()
-                loop.run_until_complete(session_task)
-            else:
-                session_task.exception()
-            loop.close()
+            self._retire_loop(loop, session_task)
+
+    def _retire_loop(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        session_task: asyncio.Task[Any],
+    ) -> None:
+        """Close the loop once its session task is finished, whatever it did.
+
+        Both exits from ``_thread_main`` end here and neither may raise: this
+        frame owns ``loop.close()``, so an escaping exception leaks the loop,
+        its selector, and the open transport for the process lifetime. A
+        cancelled task is the case that used to escape, because
+        ``Task.exception()`` re-raises ``CancelledError`` instead of returning
+        it. The session's own failure is already recorded in ``_startup_error``,
+        so nothing is lost by suppressing it here.
+        """
+
+        if not session_task.done():
+            assert self._stop_event is not None
+            self._stop_event.set()
+            with contextlib.suppress(BaseException):
+                # Bounded, because the stop signal only reaches a session parked
+                # on it; ``wait_for`` cancels a wedged one instead of waiting out
+                # a transport that will never answer.
+                loop.run_until_complete(asyncio.wait_for(session_task, _SHUTDOWN_TIMEOUT_S))
+        if not session_task.cancelled():
+            # Retrieve the outcome so a failed session is not reported again as
+            # an unretrieved task exception at interpreter exit.
+            session_task.exception()
+        loop.close()
 
     async def _session_main(self) -> None:
         ClientSession, streamable_http_client = _load_mcp_sdk()
@@ -241,15 +278,17 @@ class StreamableHTTPMCPClient:
                     self._session = session
                     await session.initialize()
                     assert self._startup_event is not None
+                    # ``_ready`` belongs to ``_thread_main``: signalling it here
+                    # would release the constructor while this thread is still
+                    # inside ``run_until_complete``, where a concurrent close
+                    # stops a loop that has not reached ``run_forever`` yet.
                     self._startup_event.set()
-                    self._ready.set()
                     assert self._stop_event is not None
                     await self._stop_event.wait()
         except BaseException as exc:  # noqa: BLE001 - report startup/serve failure
             self._startup_error = exc
             if self._startup_event is not None:
                 self._startup_event.set()
-            self._ready.set()
             raise
         finally:
             self._session = None
@@ -275,6 +314,12 @@ class StreamableHTTPMCPClient:
     ) -> object:
         session = self._session
         if session is None:
+            # The session is cleared when ``_session_main`` unwinds, which also
+            # records why. Reporting only "not initialized" would hide a session
+            # that started fine and then died.
+            cause = self._startup_error
+            if cause is not None:
+                raise MCPClientError(f"MCP session for {self.endpoint!r} ended: {cause}") from cause
             raise MCPClientError("MCP client session is not initialized")
         return await asyncio.wait_for(
             session.call_tool(
