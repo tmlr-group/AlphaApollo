@@ -389,10 +389,11 @@ def _suite_instance(benchmarks: Mapping[str, Any], suite: str, task_order_index:
 
 def _task_count(suite_instance: Any, suite: str) -> int:
     getter = getattr(suite_instance, "get_num_tasks", None)
-    if callable(getter):
-        count = getter()
-    else:
-        count = getattr(suite_instance, "n_tasks", None)
+    if not callable(getter):
+        raise RuntimeError(
+            f"LIBERO-Pro suite {suite!r} does not expose the required get_num_tasks API"
+        )
+    count = getter()
     if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
         raise RuntimeError(f"LIBERO-Pro suite {suite!r} exposes no positive task count")
     return count
