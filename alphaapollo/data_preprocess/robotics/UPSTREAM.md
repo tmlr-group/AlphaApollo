@@ -62,6 +62,35 @@ initial-state, and asset directories are not Python packages and ship no
 this preparer reads. Clone the official repository and pass `checkout_path`
 (`--checkout-path`) instead.
 
+## LIBERO-Pro distribution boundary
+
+`prepare_liberopro.py` targets the RLinf distribution `rpent-liberopro==0.1.1`
+and records `https://github.com/RLinf/LIBERO-PRO` as the canonical source URI.
+The supported surface is intentionally narrower than the package registry: only
+the 16 static perturbation suites formed by `spatial`/`object`/`goal`/`10`
+crossed with `swap`/`task`/`lan`/`object` are accepted. Base LIBERO suites,
+historical trigger/OOD suites, and dynamic `*_temp` suites are different
+contracts and are refused.
+
+The distribution metadata labels the package MIT and declares the simulator
+stack as dependencies. That package license does not by itself establish the
+license of every BDDL task, initial-state file, generated metadata export, or
+downstream prepared dataset. The preparer therefore leaves dataset and original
+content provenance as `unverified` unless the caller has separate evidence.
+
+The canonical package mode reads task records and initial-state counts through
+`liberopro.liberopro.benchmark.get_benchmark_dict()`. It does not start an
+environment, copy packaged assets, or hash selected state tensors. Metadata mode
+cross-checks caller-supplied task identity against the same pinned API. Both
+modes keep package version and environment version explicit so a row prepared
+for another distribution cannot be accepted as executable LIBERO-Pro data.
+
+The published `0.1.1` wheel was measured on August 18, 2026. Four registered
+tasks deserialize to zero initial states: `libero_spatial_task` indexes 3 and 7,
+`libero_10_task` index 2, and `libero_10_object` index 4. The preparer records
+that defect beside its suite allowlist and refuses those rows. It does not skip
+them or publish a canonical suite with a silently smaller task set.
+
 ## RoboCasa upstream and provenance boundary
 
 This file records what generated
