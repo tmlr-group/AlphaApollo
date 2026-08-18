@@ -1,4 +1,4 @@
-"""The packaged robotics demo configs load real prepared task payloads."""
+"""The packaged robotics demo configs compose and load real prepared payloads."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import yaml
 
 from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows.config import parse_run_config
+from alphaapollo.workflows.resources import validate_composition_config
 
 
 def test_libero_demo_example_loads_robot_task_payload() -> None:
@@ -18,6 +19,10 @@ def test_libero_demo_example_loads_robot_task_payload() -> None:
         ),
         base_dir=repository_root / "examples/robotics/configs",
     )
+    # parse_run_config only checks the shape of each resource; the runtime
+    # option names are validated here, so a renamed option must be asserted
+    # after this call or the test passes against a config the runner rejects.
+    validate_composition_config(config)
     inputs = workflow_data.load_prepared_inputs(config)
 
     assert inputs[0].task_payload["benchmark"] == "libero"
@@ -34,6 +39,8 @@ def test_robocasa_demo_example_loads_robot_task_payload() -> None:
         ),
         base_dir=repository_root / "examples/robotics/configs",
     )
+    validate_composition_config(config)
+
     runtime_options = config.runtimes["solver"].options
     assert runtime_options["image_history_messages"] == 4
     assert "image_history_turns" not in runtime_options
