@@ -20,3 +20,6 @@ options:
     tool_choice: null
     provider_options: {}
   max_turns: 6
+  # Optional request-only window over image-bearing messages. null keeps all
+  # historical images without changing the stored trajectory.
+  image_history_messages: null
