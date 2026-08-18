@@ -182,7 +182,14 @@ def test_runtime_adapter_preserves_task_owned_termination() -> None:
 
 
 def test_builtin_registry_is_task_agnostic_and_complete() -> None:
-    assert available_environments() == ("alfworld", "default", "search", "sokoban", "webshop")
+    assert available_environments() == (
+        "alfworld",
+        "default",
+        "robotics",
+        "search",
+        "sokoban",
+        "webshop",
+    )
 
 
 class _Executor:
