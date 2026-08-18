@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from alphaapollo.workflows.bio.ui.app import serve  # noqa: E402
+from examples.bio.ui.app import serve  # noqa: E402
 
 
 def main() -> None:

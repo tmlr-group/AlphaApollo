@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution import ArtifactStore
+from alphaapollo.common.execution.bio import run_state_inference
 from alphaapollo.common.execution.bio.evaluation.bundle import evaluate_validation
 from alphaapollo.common.execution.bio.evaluation.ledger import ValidationBudget
 from alphaapollo.common.execution.bio.evaluation.models import (
@@ -32,7 +33,13 @@ from alphaapollo.common.execution.bio.evaluation.sandbox import (
     AggregateRunner,
     PodmanEvaluationSandbox,
 )
+from alphaapollo.common.execution.bio.evolution import (
+    RankingStrategy,
+    RevisionEvaluation,
+    StateEvolutionRunner,
+)
 from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
+from alphaapollo.common.execution.tools.bio.mcp import bio_external_bridge
 from alphaapollo.data_preprocess.bio import (
     CONTROL,
     DATASET_ID,
@@ -40,13 +47,12 @@ from alphaapollo.data_preprocess.bio import (
     PHENOTYPE,
     GeneDiscoveryInputs,
     PreparedGeneDiscovery,
-    prepare_gene_discovery,
+    load_gene_discovery_evidence,
+    prepare_gene_discovery_inputs,
 )
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 
 from .agent import AgentProposalTrace, ExternalAgentRankingProposer
-from .evolution import RankingStrategy, RevisionEvaluation, StateEvolutionRunner
-from .tool_bridge import bio_external_bridge
 
 DEFAULT_BUDGET = 0.05
 DEFAULT_FDR = 0.20
@@ -234,10 +240,22 @@ def run_gene_discovery(
 
     if rounds < 5:
         raise ValueError("the gene-discovery demo requires at least five evolution rounds")
-    prepared = prepare_gene_discovery(paths)
+    prepared_inputs = prepare_gene_discovery_inputs(paths)
+    if not prepared_inputs.state_output.is_file():
+        run_state_inference(
+            state_cli=paths.state_cli,
+            model_dir=paths.state_model_dir,
+            checkpoint=prepared_inputs.checkpoint,
+            basal_path=prepared_inputs.basal_path,
+            candidate_tsv=prepared_inputs.candidate_tsv,
+            output=prepared_inputs.state_output,
+            gpu=paths.gpu,
+            control_perturbation=CONTROL,
+        )
+    prepared = load_gene_discovery_evidence(prepared_inputs)
     bridge_config, basal_id = write_state_bridge_config(prepared, paths.run_dir)
     bridge = bio_external_bridge(
-        factory="alphaapollo.workflows.bio.gene_discovery:create_state_only_executor",
+        factory="examples.bio.gene_discovery:create_state_only_executor",
         config=bridge_config,
         tool_ids=("state_predict",),
         max_tool_calls=8,
@@ -346,6 +364,11 @@ def _run_prepared_demo(
     for _ in range(rounds):
         results.append(evolution.evolve())
         _write_demo_view(run_dir, prepared, evolution, results, traces, model)
+    if not any(result.candidate is not None for result in results[1:]):
+        raise RuntimeError(
+            "all ranking proposals failed before scientific evaluation; "
+            "inspect the external-Agent and MCP configuration"
+        )
     evolution.lock()
     return _write_demo_view(run_dir, prepared, evolution, results, traces, model)
 
@@ -512,7 +535,7 @@ def _pi_network_environment() -> dict[str, str]:
 
     env = dict(os.environ)
     env.setdefault("NODE_USE_ENV_PROXY", "1")
-    repository = str(Path(__file__).resolve().parents[3])
+    repository = str(Path(__file__).resolve().parents[2])
     existing_pythonpath = env.get("PYTHONPATH")
     env["PYTHONPATH"] = (
         f"{repository}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else repository

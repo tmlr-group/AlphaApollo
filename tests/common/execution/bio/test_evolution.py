@@ -1,3 +1,5 @@
+"""Bio evolution execution contract tests."""
+
 from __future__ import annotations
 
 import json
@@ -7,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.workflows.bio.evolution import (
+from alphaapollo.common.execution.bio.evolution import (
     RankingStrategy,
     RevisionEvaluation,
     StateEvolutionRunner,

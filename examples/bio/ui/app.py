@@ -7,9 +7,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from alphaapollo.workflows.bio.ui import components
-from alphaapollo.workflows.bio.ui.run_view import build_view, find_runs
-from alphaapollo.workflows.bio.ui.state import Selection
+from examples.bio.ui import components
+from examples.bio.ui.run_view import build_view, find_runs
+from examples.bio.ui.state import Selection
 
 TITLE = "Apollo-Bio Workbench"
 

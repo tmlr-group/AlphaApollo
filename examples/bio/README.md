@@ -34,6 +34,21 @@ STATE evidence, emit a complete ranking, and revise that ranking from aggregate
 validation feedback. Hidden measured responses are owned by the isolated
 evaluator and never enter the Agent context.
 
+The example is the composition root: every proposal runs through the shared
+`WorkflowExecutor`, while reusable evolution, STATE execution, evaluation, and
+MCP contracts remain under `alphaapollo/common/`. A run where every external
+proposal fails raises an error instead of publishing a locked seed as a result.
+
+```text
+run_gene_discovery.py
+→ prepare_gene_discovery_inputs
+→ run_state_inference
+→ load_gene_discovery_evidence
+→ WorkflowExecutor / ExternalAgentRuntime / Bio MCP
+→ protected validation / evolution
+→ demo_run.json
+```
+
 ## Interpretation
 
 The current 76-candidate compatibility-filtered run proves that the real model,

@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from alphaapollo.data_preprocess.bio import GeneDiscoveryInputs
-from alphaapollo.workflows.bio.gene_discovery import run_gene_discovery
+from examples.bio.gene_discovery import run_gene_discovery
 
 
 def main() -> None:

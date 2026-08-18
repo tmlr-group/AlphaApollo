@@ -219,11 +219,12 @@ flowchart TD
   PKG -->|"isolated test labels"| T
 ```
 
-The current entry uses latest-main `ExternalAgentRuntime`. Claude Code, pi, or `codex_via_pi`
-sessions with disabled built-ins call runtime-local scientific tools through a Bio MCP stdio server.
-The core loop is `reason → call tool → receive artifact → analyze → revise full ranking`.
+The current entry executes each proposal with the shared `WorkflowExecutor`, which targets the
+latest-main `ExternalAgentRuntime`. Claude Code, pi, or `codex_via_pi` sessions with disabled
+built-ins call runtime-local scientific tools through a Bio MCP stdio adapter owned beside the
+tools. The core loop is `reason → call tool → receive artifact → analyze → revise full ranking`.
 
-### 4.1 Target package tree and code ownership
+### 4.1 Current and planned package tree
 
 The tree distinguishes current code from planned sprint files:
 
@@ -237,7 +238,7 @@ alphaapollo/
 │   └── bio/
 │       ├── __init__.py                                 [current]
 │       ├── task_package.py                             [current]  # frozen public task contract
-│       ├── prepare_gene_discovery.py                    [current]  # Replogle/PerturbHD preparation
+│       ├── prepare_gene_discovery.py                    [current]  # Replogle/PerturbHD normalization
 │       └── prepare_drug_discovery.py                    [BIO-PR-10] # D1 task and benchmark preparation
 ├── common/
 │   ├── environment/
@@ -247,7 +248,10 @@ alphaapollo/
 │   └── execution/
 │       ├── bio/
 │       │   ├── __init__.py                             [current]
+│       │   ├── evolution.py                            [current]  # revision/head/rollback/replay
 │       │   ├── schemas.py                              [current]  # shared public row identity
+│       │   ├── state.py                                [current]  # frozen STATE process execution
+│       │   ├── strategy_evaluation.py                  [current]  # strategy → scientific tools
 │       │   └── evaluation/                             [current]  # protected evaluation owner
 │       │       ├── __init__.py                         # supported evaluator imports
 │       │       ├── models.py                           # exact-index submission
@@ -257,8 +261,10 @@ alphaapollo/
 │       │       ├── ledger.py                           # budgets and test-once claim
 │       │       └── bundle.py                           # initial/final/control bundle
 │       └── tools/
+│           ├── mcp.py                                  [shared]   # generic MCP server builder
 │           └── bio/
 │               ├── __init__.py                         [current]
+│               ├── mcp.py                              [current]  # optional stdio transport adapter
 │               ├── scientific.py                       [current]  # one catalog/dispatch authority
 │               ├── sandbox.py                          [BIO-PR-11] # isolated tool execution contract
 │               ├── evidence.py                         [BIO-PR-11] # shared evidence rows/envelope
@@ -268,34 +274,35 @@ alphaapollo/
 │               ├── specialist.py                       [BIO-PR-23] # task-granted model adapter
 │               └── tahoe.py                            [BIO-PR-30] # compound-dose STATE adapter
 ├── reasoning/
-│   └── runtime/                                        [shared]   # generic AgentRuntime implementations
-└── workflows/
-    └── bio/
-        ├── __init__.py                                 [current]
-        ├── agent.py                                    [current]  # external-Agent composition
-        ├── tool_bridge.py                              [current]  # Bio MCP stdio composition
-        ├── evolution.py                                [current]  # revision/head/rollback/replay
-        ├── strategy_evaluation.py                      [current]  # strategy → scientific tools
-        ├── gene_discovery.py                           [current]  # five-round G1 composition
-        ├── drug_discovery.py                           [BIO-PR-50] # D1 + Tahoe composition
-        └── ui/
-            ├── __init__.py                             [current]
-            ├── run_view.py                             [current]  # demo_run.json projection
-            ├── discovery_view.py                       [current]  # evolution view model
-            ├── components.py                           [current]  # HTML components
-            ├── app.py                                  [current]  # UI server
-            ├── state.py                                [current]  # safe run selection
-            └── evolution_view.py                       [BIO-PR-20] # evidence/ranking/cost deltas
+│   └── runtime/
+│       └── external/                                   [shared]   # generic AgentRuntime implementations
+│           └── bridge/mcp_server.py                               # protocol entry; delegates builder
+└── workflows/                                          [shared]   # generic WorkflowExecutor/results/reporting
 examples/bio/
+├── __init__.py                                         [current]
 ├── README.md                                           [current]
+├── agent.py                                            [current]  # WorkflowExecutor proposal composition
+├── gene_discovery.py                                   [current]  # five-round G1 composition
 ├── run_gene_discovery.py                               [current]
 ├── run_ui.py                                           [current]
-└── run_drug_discovery.py                               [BIO-PR-50]
+├── run_drug_discovery.py                               [BIO-PR-50]
+└── ui/
+    ├── __init__.py                                     [current]
+    ├── run_view.py                                     [current]  # demo_run.json projection
+    ├── discovery_view.py                               [current]  # evolution view model
+    ├── components.py                                   [current]  # HTML components
+    ├── app.py                                          [current]  # UI server
+    ├── state.py                                        [current]  # safe run selection
+    └── evolution_view.py                               [BIO-PR-20]
 tests/
 ├── data_preprocess/bio/
 │   ├── test_task_package.py                            [current]
 │   └── test_prepare_drug_discovery.py                  [BIO-PR-10]
-├── common/execution/bio/evaluation/                    [current]
+├── common/execution/bio/
+│   ├── evaluation/                                     [current]
+│   ├── test_evolution.py                               [current]
+│   ├── test_state.py                                   [current]
+│   └── test_strategy_evaluation.py                     [current]
 ├── common/execution/tools/bio/
 │   ├── test_scientific.py                              [current]
 │   ├── test_sandbox.py                                 [BIO-PR-11]
@@ -304,10 +311,8 @@ tests/
 │   ├── test_retrieval.py                               [BIO-PR-22]
 │   ├── test_specialist.py                              [BIO-PR-23]
 │   └── test_tahoe.py                                   [BIO-PR-30]
-└── workflows/bio/
+└── examples/bio/
     ├── test_agent.py                                   [current]
-    ├── test_evolution.py                               [current]
-    ├── test_strategy_evaluation.py                     [current]
     ├── test_gene_discovery.py                          [current]
     ├── test_layout.py                                  [current]
     ├── test_evolution_view.py                          [BIO-PR-20]
@@ -331,12 +336,19 @@ Boundaries:
    public scientific-tool isolation and cannot import or reuse protected evaluator state.
    `common/environment/bio/` owns tool grants and environment binding. Neither package imports
    workflows.
-4. `workflows/bio/` owns only Agent/evolution/task composition and presentation. Generic
-   `ExternalAgentRuntime` and MCP transport stay in `reasoning/runtime/`.
+4. There is no domain-specific `workflows/bio/` engine. Each Agent proposal runs through the shared
+   `WorkflowExecutor`; generic `ExternalAgentRuntime` remains in `reasoning/runtime/`, while the
+   optional Bio MCP transport adapter is owned beside its tools.
 5. D1 task preparation, Tahoe adapter, and D1 composition remain separate because they respectively
    define what is evaluated, how evidence is generated, and how existing components are wired.
-6. `examples/bio/` owns executable entrypoints only. Reusable preparation or execution logic cannot
-   be implemented there.
+6. `examples/bio/` owns runnable Agent/task/UI composition. Reusable preparation, execution,
+   evolution, tool, or evaluation contracts cannot be implemented there.
+
+This is structurally aligned with
+[Robotics issue #252](https://github.com/tmlr-group/AlphaApollo/issues/252): it reuses
+`WorkflowExecutor` and `AgentRuntime`, keeps domain execution/tools below the composition root, and
+keeps the runnable workflow in `examples`. Generic trajectory storage is not yet integrated;
+`demo_run.json` remains the explicit compatibility output.
 
 Planned files, owners, dependencies, and dates are authoritative in [`ownership.md`](ownership.md).
 

@@ -27,7 +27,7 @@ from alphaapollo.common.execution.tools.bio import (
     BioScientificToolExecutor,
 )
 
-BIO_BRIDGE_MODULE = "alphaapollo.workflows.bio.tool_bridge"
+BIO_BRIDGE_MODULE = "alphaapollo.common.execution.tools.bio.mcp"
 BIO_BRIDGE_SERVER_NAME = "apollo_bio"
 
 
@@ -83,7 +83,7 @@ def build_bio_mcp_server(
 
     if not isinstance(executor, BioScientificToolExecutor):
         raise TypeError("executor must be a BioScientificToolExecutor")
-    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import build_server
+    from alphaapollo.common.execution.tools.mcp import build_mcp_server
 
     selected = _tool_ids(
         tuple(tool_id for tool_id in BIO_TOOL_IDS if tool_id in executor.allowed_tool_ids)
@@ -101,7 +101,7 @@ def build_bio_mcp_server(
         max_tool_calls=max_tool_calls,
         allowed_tool_ids=selected,
     )
-    server = build_server(
+    server = build_mcp_server(
         bridge,
         context,
         tool_ids=selected,

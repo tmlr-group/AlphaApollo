@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import os
-import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,19 +42,31 @@ class PreparedGeneDiscovery:
     state_output: Path
 
 
-def prepare_gene_discovery(
+@dataclass(frozen=True, slots=True)
+class PreparedGeneDiscoveryInputs:
+    """Frozen task files ready for execution by a STATE provider."""
+
+    candidates: tuple[str, ...]
+    labels: Mapping[str, bool]
+    checkpoint: Path
+    checkpoint_sha256: str
+    released_prediction: Path
+    perturbhd_parquet: Path
+    basal_path: Path
+    candidate_tsv: Path
+    state_output: Path
+
+
+def prepare_gene_discovery_inputs(
     paths: GeneDiscoveryInputs,
     *,
     reuse_state_output: bool = True,
-) -> PreparedGeneDiscovery:
-    """Run STATE on basal cells and calibrate outputs on public train labels."""
+) -> PreparedGeneDiscoveryInputs:
+    """Normalize benchmark/model inputs without starting STATE inference."""
 
     import anndata as ad
     import numpy as np
     import pandas as pd
-    from sklearn.linear_model import RidgeCV
-    from sklearn.pipeline import make_pipeline
-    from sklearn.preprocessing import StandardScaler
 
     model_dir = paths.state_model_dir.resolve()
     checkpoint = model_dir / "checkpoints" / "best.ckpt"
@@ -107,7 +117,38 @@ def prepare_gene_discovery(
                 "num_cells": [paths.cells_per_perturbation] * len(candidates),
             }
         ).to_csv(candidate_tsv, sep="\t", index=False)
-        _run_state(paths, checkpoint, basal_path, candidate_tsv, state_output)
+    return PreparedGeneDiscoveryInputs(
+        candidates=candidates,
+        labels=labels,
+        checkpoint=checkpoint,
+        checkpoint_sha256=_sha256(checkpoint),
+        released_prediction=released_prediction,
+        perturbhd_parquet=paths.perturbhd_parquet,
+        basal_path=basal_path,
+        candidate_tsv=candidate_tsv,
+        state_output=state_output,
+    )
+
+
+def load_gene_discovery_evidence(
+    prepared: PreparedGeneDiscoveryInputs,
+) -> PreparedGeneDiscovery:
+    """Calibrate one completed STATE output against the public training split."""
+
+    import anndata as ad
+    import numpy as np
+    import pandas as pd
+    from sklearn.linear_model import RidgeCV
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    if not prepared.state_output.is_file():
+        raise FileNotFoundError(f"STATE output is missing: {prepared.state_output}")
+    benchmark = pd.read_parquet(prepared.perturbhd_parquet)
+    task_rows = benchmark[benchmark["pheno"] == PHENOTYPE].copy()
+    released = ad.read_h5ad(prepared.released_prediction, backed="r")
+    released_labels = released.obs["gene"].astype(str).to_numpy()
+    candidates = prepared.candidates
 
     released_means = _mean_by_label(released, released_labels)
     released_control = released_means[CONTROL]
@@ -122,7 +163,7 @@ def prepare_gene_discovery(
         train_x, train_y
     )
 
-    live = ad.read_h5ad(state_output, backed="r")
+    live = ad.read_h5ad(prepared.state_output, backed="r")
     live_labels = live.obs["gene"].astype(str).to_numpy()
     live_means = _mean_by_label(live, live_labels)
     live_control = live_means[CONTROL]
@@ -132,52 +173,12 @@ def prepare_gene_discovery(
     return PreparedGeneDiscovery(
         candidates=candidates,
         effects=effects,
-        labels=labels,
-        checkpoint_sha256=_sha256(checkpoint),
+        labels=prepared.labels,
+        checkpoint_sha256=prepared.checkpoint_sha256,
         train_count=len(train),
         calibration_r2=float(calibration.score(train_x, train_y)),
-        state_output=state_output,
+        state_output=prepared.state_output,
     )
-
-
-def _run_state(
-    paths: GeneDiscoveryInputs,
-    checkpoint: Path,
-    basal_path: Path,
-    candidate_tsv: Path,
-    output: Path,
-) -> None:
-    env = dict(os.environ)
-    env.update(CUDA_VISIBLE_DEVICES=paths.gpu, WANDB_MODE="disabled")
-    command = [
-        str(paths.state_cli),
-        "tx",
-        "infer",
-        "--model-dir",
-        str(paths.state_model_dir),
-        "--checkpoint",
-        str(checkpoint),
-        "--adata",
-        str(basal_path),
-        "--pert-col",
-        "gene",
-        "--celltype-col",
-        "cell_line",
-        "--batch-col",
-        "gem_group",
-        "--control-pert",
-        CONTROL,
-        "--tsv",
-        str(candidate_tsv),
-        "--output",
-        str(output),
-        "--seed",
-        "42",
-        "--quiet",
-    ]
-    completed = subprocess.run(command, capture_output=True, text=True, env=env, timeout=1800)
-    if completed.returncode != 0 or not output.is_file():
-        raise RuntimeError("STATE inference failed")
 
 
 def _mean_by_label(adata: Any, labels: Any) -> dict[str, Any]:
@@ -204,5 +205,7 @@ __all__ = [
     "PERTURBHD_REVISION",
     "PHENOTYPE",
     "PreparedGeneDiscovery",
-    "prepare_gene_discovery",
+    "PreparedGeneDiscoveryInputs",
+    "load_gene_discovery_evidence",
+    "prepare_gene_discovery_inputs",
 ]

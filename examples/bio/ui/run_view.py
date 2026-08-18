@@ -21,7 +21,7 @@ def build_view(run_dir: Path) -> dict:
     """Project one ``demo_run.json`` manifest."""
 
     if (run_dir / "demo_run.json").is_file():
-        from alphaapollo.workflows.bio.ui.discovery_view import build_discovery_view
+        from examples.bio.ui.discovery_view import build_discovery_view
 
         return build_discovery_view(run_dir)
     raise FileNotFoundError(f"no supported Apollo-Bio manifest under {run_dir}")

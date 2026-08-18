@@ -1,3 +1,5 @@
+"""Runnable Bio Agent composition tests."""
+
 from __future__ import annotations
 
 import json
@@ -8,23 +10,24 @@ import anyio
 import pytest
 
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
-from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
-from alphaapollo.workflows.bio import agent as agent_runtime
-from alphaapollo.workflows.bio.agent import (
-    ExternalAgentRankingProposer,
-    build_bio_external_agent_runtime,
-)
-from alphaapollo.workflows.bio.evolution import (
+from alphaapollo.common.execution.bio.evolution import (
     AggregateObservation,
     ProposalContext,
     RankingStrategy,
 )
-from alphaapollo.workflows.bio.tool_bridge import (
+from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
+from alphaapollo.common.execution.tools.bio.mcp import (
     BIO_BRIDGE_MODULE,
     bio_external_bridge,
     build_bio_mcp_server,
+)
+from alphaapollo.reasoning.runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
+from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+from examples.bio import agent as agent_runtime
+from examples.bio.agent import (
+    ExternalAgentRankingProposer,
+    build_bio_external_agent_runtime,
 )
 
 
@@ -123,7 +126,7 @@ def test_runtime_builder_uses_registered_external_agent_session(
         workspace_root=tmp_path,
     )
     result = runtime.run(
-        agent_runtime.AgentTask(
+        AgentTask(
             task_id="external-bio",
             system="use tools",
             prompt="rank genes",
@@ -217,6 +220,7 @@ def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Pa
     assert proposal.parent_id == "seed"
     assert proposal.ranking == ("G2", "G1")
     assert proposal.state_evidence_refs == ("state-artifact",)
+    assert ":propose-ranking:iteration-1" in sessions[0].calls[0]
     assert sessions[0].calls and sessions[0].closed is True
 
 

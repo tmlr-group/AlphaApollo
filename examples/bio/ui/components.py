@@ -5,8 +5,8 @@ from __future__ import annotations
 import html
 from pathlib import Path
 
-from alphaapollo.workflows.bio.ui.run_view import METRICS
-from alphaapollo.workflows.bio.ui.state import href
+from examples.bio.ui.run_view import METRICS
+from examples.bio.ui.state import href
 
 STYLE = """
 :root {

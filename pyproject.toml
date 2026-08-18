@@ -67,9 +67,9 @@ learning = [
     "skillopt @ git+https://github.com/microsoft/SkillOpt.git@e4ea6a6771e797ef820cdd8bfea64c57e0481065",
 ]
 environments = ["omegaconf>=2.3", "requests>=2.31"]
-# Apollo-Bio (alphaapollo/workflows/bio). anndata carries the .h5ad expression
-# matrices the loop reads and the Virtual Cell writes, so the bio tests import it
-# directly; scanpy joins at S2 for the mini-subset preparation scripts.
+# Apollo-Bio preparation and runnable examples. anndata carries the .h5ad
+# expression matrices that preparation/calibration read and STATE writes;
+# scanpy joins at S2 for the mini-subset preparation scripts.
 bio = ["anndata>=0.10", "scanpy>=1.10"]
 # Dataset preparation is optional for runtime-only installations.
 #

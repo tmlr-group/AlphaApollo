@@ -1,3 +1,5 @@
+"""Runnable Bio gene-discovery and UI integration tests."""
+
 from __future__ import annotations
 
 import hashlib
@@ -6,16 +8,18 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from alphaapollo.data_preprocess.bio import PHENOTYPE, PreparedGeneDiscovery
 from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
-from alphaapollo.workflows.bio.gene_discovery import (
+from examples.bio.gene_discovery import (
     _pi_network_environment,
     _run_prepared_demo,
     create_state_only_executor,
 )
-from alphaapollo.workflows.bio.ui.app import render
-from alphaapollo.workflows.bio.ui.run_view import build_view, find_runs
+from examples.bio.ui.app import render
+from examples.bio.ui.run_view import build_view, find_runs
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -165,3 +169,30 @@ def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Pat
     assert "codex-via-pi" in page
     assert "state_predict" in page
     assert PHENOTYPE in page
+
+
+def test_demo_fails_loudly_when_every_external_proposal_fails(tmp_path: Path) -> None:
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(answer="", termination_reason="external_error"),
+        agent="codex_via_pi",
+        model="broken-model",
+        workspace_root=tmp_path / "workspaces",
+    )
+    run_dir = tmp_path / "runs" / "failed-demo"
+    try:
+        with pytest.raises(RuntimeError, match="all ranking proposals failed"):
+            _run_prepared_demo(
+                _prepared(tmp_path),
+                run_dir=run_dir,
+                runtime=runtime,
+                evaluator=_HitFirstEvaluator(),
+                basal_id="basal-id",
+                rounds=5,
+                model="broken-model",
+            )
+    finally:
+        runtime.close()
+
+    payload = json.loads((run_dir / "demo_run.json").read_text())
+    assert payload["runtime"]["locked"] is False
+    assert all(round_["metrics"] == {} for round_ in payload["rounds"][1:])

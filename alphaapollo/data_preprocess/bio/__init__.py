@@ -7,7 +7,9 @@ from .prepare_gene_discovery import (
     PHENOTYPE,
     GeneDiscoveryInputs,
     PreparedGeneDiscovery,
-    prepare_gene_discovery,
+    PreparedGeneDiscoveryInputs,
+    load_gene_discovery_evidence,
+    prepare_gene_discovery_inputs,
 )
 from .task_package import (
     CandidateKey,
@@ -24,8 +26,10 @@ __all__ = [
     "PERTURBHD_REVISION",
     "PHENOTYPE",
     "PreparedGeneDiscovery",
+    "PreparedGeneDiscoveryInputs",
     "StateCompatibilityReport",
     "TaskPackage",
     "check_state_compatibility",
-    "prepare_gene_discovery",
+    "load_gene_discovery_evidence",
+    "prepare_gene_discovery_inputs",
 ]

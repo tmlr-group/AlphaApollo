@@ -75,29 +75,46 @@ fine-tuning are further work.
 
 ## What runs today
 
-The branch has run one real but non-formal demo:
+The branch has run the architecture-aligned path from
+[Robotics issue #252](https://github.com/tmlr-group/AlphaApollo/issues/252) end to end with
+`codex-via-pi / gpt-5.6-sol`:
 
 ```text
-codex-via-pi / gpt-5.4
-→ real Replogle STATE GPU inference
-→ seed + five ranking revisions
-→ aggregate-only Podman validation
-→ accept/rollback evolution
-→ evidence UI
+CLI
+→ normalize Replogle/PerturbHD inputs
+→ run real Replogle STATE GPU inference
+→ load calibrated evidence
+→ WorkflowExecutor → ExternalAgentRuntime → Bio MCP tools
+→ aggregate-only Podman validation → accept/rollback
+→ demo_run.json → read-only evidence UI
 ```
 
-The demo uses a 76-candidate, STATE-compatible K562 validation slice derived from PerturbHD. Because
-the official evaluation index was compatibility-filtered, its metrics are not leaderboard results.
-Checkpoint leakage auditing, all 12 formal G1 task units, public baselines, the production evaluator
-image, and the locked initial/final hidden-test bundle remain incomplete.
+The verified run used a 76-candidate, STATE-compatible K562 validation slice, five Agent rounds, five
+STATE calls, and five evidence artifacts. It locked after one accepted revision and four rollbacks;
+Recall@Budget and Recall@FDR were both `0.3333`. These are demo-slice measurements, not PerturbHD
+leaderboard results. Checkpoint leakage auditing, all 12 formal G1 task units, public baselines, the
+production evaluator image, and the locked initial/final hidden-test bundle remain incomplete.
 
 The production external-Agent path supports Claude Code, pi, and the latest-main `codex_via_pi` mode
 when built-in tools can be disabled. Native `codex exec` with MCP currently cannot disable its native
 tools and therefore fails closed.
 
-The remote package contains only the current discovery workflow. The superseded single-candidate
-prototype and its compatibility surfaces have been removed; the authoritative package map is
-[`alphaapollo/workflows/bio/README.md`](../../alphaapollo/workflows/bio/README.md).
+The current discovery composition is kept under `examples/bio`; reusable STATE execution,
+evolution, evaluation, and MCP contracts live under `common`. The superseded single-candidate
+prototype and the domain-specific `workflows/bio` package have been removed. The runnable package
+map is [`examples/bio/README.md`](../../examples/bio/README.md).
+
+```text
+alphaapollo/data_preprocess/bio/      # task/input preparation and evidence calibration
+alphaapollo/common/execution/bio/     # STATE, evolution, and protected evaluation
+alphaapollo/common/execution/tools/   # generic MCP builder and Bio tool adapter/catalog
+alphaapollo/reasoning/runtime/        # shared AgentRuntime implementations
+alphaapollo/workflows/                # shared WorkflowExecutor and result contracts
+examples/bio/                         # runnable gene-demo and UI composition
+```
+
+This aligns execution and ownership with issue #252. One gap remains: Bio still writes the
+compatibility `demo_run.json` manifest instead of the generic trajectory store.
 
 ## Two-week demo sprint
 

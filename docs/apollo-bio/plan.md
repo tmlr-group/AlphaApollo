@@ -64,29 +64,29 @@ The control plane exists, while formal G1 scientific assets remain incomplete:
 3. The evaluator validates exact index coverage, PerturbHD metrics, validation budgets, and a test-once
    bundle behind an isolated boundary; a synthetic rootless-Podman smoke has passed.
 
-These pieces have run together on a real but non-formal demo. `codex-via-pi / gpt-5.4` received only
-STATE, a real Replogle checkpoint generated evidence for 76 compatible candidates, the Agent produced
-a seed plus five revisions, Podman returned aggregate metrics, and the UI rendered accumulation and
-rollback. The compatibility-filtered PerturbHD-derived K562 validation slice is not the official
-evaluation index and has not completed checkpoint-leakage auditing. It proves executable control flow,
-not benchmark performance.
+These pieces have run together on a real but non-formal demo. `codex-via-pi / gpt-5.6-sol` received
+only `state_predict`; a real Replogle checkpoint generated evidence for 76 compatible candidates;
+five proposals ran through `WorkflowExecutor`; Podman returned aggregate metrics; and the UI rendered
+the locked result. One revision was accepted and four were rolled back. The compatibility-filtered
+K562 slice is not the official evaluation index and has not completed checkpoint-leakage auditing. It
+proves executable control flow, not benchmark performance.
 
 The remote package now has one current discovery path and one run manifest, `demo_run.json`.
 Ownership follows the repository's domain pattern: preparation is under `data_preprocess/bio`, Bio
-execution and tools are under `common`, reusable Agent/evolution composition is under
-`workflows/bio`, and runnable commands are under `examples/bio`. Superseded task, predictor, scoring,
-loop, scripts, tests, and UI projection have been removed. Migration to generic WorkflowExecutor and
-generic TrajectoryStore remains a separately scoped architecture step.
+execution, evolution, and tools are under `common`, and runnable Agent/UI composition is under
+`examples/bio`. Each ranking proposal executes through the generic `WorkflowExecutor`; there is no
+domain-specific `workflows/bio` package. Migration from the compatibility manifest to the generic
+TrajectoryStore remains separately scoped.
 
 | Capability | Current implementation | Verified | Remaining boundary |
 | --- | --- | --- | --- |
 | Frozen task | `TaskPackage` freezes `(pert, pheno)` index, manifest digest, compatibility report | missing/extra/duplicate candidates fail closed | materialize 12 formal units, splits, and hashes |
-| External Agent | `ExternalAgentRuntime` + `ExternalAgentRankingProposer`; isolated session/workspace per revision | real five-round `codex-via-pi / gpt-5.4`; strict schema and candidate coverage | observation-driven multi-tool teaching trace; native `codex exec` MCP remains disallowed because built-ins cannot be disabled |
+| External Agent | `WorkflowExecutor` → `ExternalAgentRuntime` + strict ranking parser; isolated session/workspace per revision | real five-round `codex-via-pi / gpt-5.6-sol`; strict schema and candidate coverage | observation-driven multi-tool teaching trace; native `codex exec` MCP remains disallowed because built-ins cannot be disabled |
 | Scientific tools | `state_predict`, `response_analyze`, `effect_to_hit_rank`, `artifact_get`, `benchmark_validate` | schema, grant, budget, MCP round trip, artifact lineage, real Replogle GPU inference | Ruiqiu's sandboxed `response_matrix_inspect`, formal factory, leakage audit, and Yiming's analysis/retrieval/specialist tools |
 | Evolution | immutable parent/head, aggregate comparator, rollback, resume/replay/lock | real seed + five rounds, one acceptance, four tie rollbacks | locked initial/final strategy bundle; stronger per-round optimization signal |
 | Validation | exact-index preflight and PerturbHD tie semantics | metric golden tests and synthetic Podman smoke | differential reproduction against pinned upstream evaluator/data |
 | Test isolation | digest-pinned Podman, validation budget, test-once ledger, atomic bundle | timeout, redaction, concurrency, crash, bundle tests | production image, ACL, leakage audit, label canary |
-| Package ownership | current discovery modules, protected evaluation, and one UI projection have explicit owners | current-manifest discovery and missing-manifest failure tests | generic WorkflowExecutor/TrajectoryStore integration remains future work |
+| Package ownership | execution/MCP/evolution live under `common`; runnable Agent/UI composition lives under `examples` | layout guard rejects `workflows/bio`; proposals run through `WorkflowExecutor` | generic TrajectoryStore integration remains future work |
 
 ### 1.3 Two-week demo split
 
@@ -241,12 +241,16 @@ For candidate revision `c` and accepted head `h`:
 
 ## 7. Current verification record
 
-- `tests/workflows/bio` covers task packages, scientific tools, external-Agent revisions, MCP round trips,
+- `tests/common/execution/bio`, `tests/common/execution/tools/bio`, `tests/data_preprocess/bio`, and
+  `tests/examples/bio` cover task packages, scientific tools, external-Agent revisions, MCP round trips,
   evolution state, PerturbHD metrics, sandbox policy, and test-once failure paths.
 - Synthetic Podman smoke covers seed → STATE-informed revision → aggregate validation → acceptance →
   persistence. Synthetic recall is not a benchmark result.
-- The real demo covers `codex-via-pi / gpt-5.4`, one `state_predict` grant, Replogle GPU inference,
-  five rounds, rollback, and UI evidence. Its compatibility-filtered 76-candidate slice is not formal.
+- The real aligned demo covers `codex-via-pi / gpt-5.6-sol`, one `state_predict` grant, Replogle GPU
+  inference, five rounds/calls/artifacts, one accepted revision, four rollbacks, and UI evidence. Its
+  compatibility-filtered 76-candidate slice is not formal; both reported recall metrics were `0.3333`.
+- The cross-boundary Bio regression passed with **120 passed, 3 skipped**. The broader repository
+  suite excluding the known on-policy collection test passed with **1688 passed, 17 skipped**.
 - Full-repository `python -m pytest -q` currently stops during existing on-policy collection because
   the environment's `verl` lacks `verl.utils.ray_utils.get_event_loop`. Do not record this as either a
   Bio failure or a full-repository pass.
@@ -254,7 +258,8 @@ For candidate revision `c` and accepted head `h`:
 Run after code changes:
 
 ```bash
-python -m pytest -q tests/workflows/bio
+python -m pytest -q tests/examples/bio tests/common/execution/bio \
+  tests/common/execution/tools/bio tests/data_preprocess/bio
 ruff check alphaapollo tests
 ruff format --check alphaapollo tests
 python -m alphaapollo._schema_export

@@ -29,7 +29,7 @@ gallery.
 
 The final demo must establish:
 
-1. **Real tool loop:** `codex-via-pi / gpt-5.4` actually calls STATE; observations are not prewritten.
+1. **Real tool loop:** `codex-via-pi / gpt-5.6-sol` actually calls STATE; observations are not prewritten.
 2. **Real evolution:** at least five rounds; later proposals cite tool evidence and prior aggregate
    feedback; rejected proposals roll back correctly.
 3. **Verifiability:** an external benchmark fixes candidates, splits, labels, and metrics; evaluation
@@ -45,22 +45,23 @@ conclusions.
 
 ## 2. What already exists
 
-The following baseline was rechecked in this workspace on 2026-08-17.
+The following baseline was rechecked in this workspace on 2026-08-18.
 
 | Layer | Existing implementation and evidence | Current limitation |
 | --- | --- | --- |
 | Task contract | `TaskPackage` freezes candidate index, manifest digest, and STATE compatibility; missing, extra, and duplicate candidates fail closed | Formal PerturbHD task units and checkpoint-leakage audit are not materialized |
-| External Agent | `ExternalAgentRuntime`, Bio MCP bridge, strict ranking parser; real `codex-via-pi / gpt-5.4` run with only `state_predict` granted | The real run reuses the same STATE evidence each round and does not yet demonstrate observation-driven tool-choice changes |
+| External Agent | shared `WorkflowExecutor` → `ExternalAgentRuntime`, Bio MCP bridge, strict ranking parser; real `codex-via-pi / gpt-5.6-sol` run with only `state_predict` granted | The real run reuses the same STATE evidence each round and does not yet demonstrate observation-driven tool-choice changes |
 | Scientific tools | STATE prediction, response analysis, ranking, artifact, and validation contracts; real Replogle GPU inference | Formal G1 factory, Tahoe adapter, retrieval, and specialist evidence remain incomplete |
 | Evolution | immutable parent, accepted head, aggregate comparator, rejection rollback, replay, and lock | Real run accepted round 1 and rejected four ties; rollback works but optimization signal is weak |
 | Evaluation | exact-index preflight, PerturbHD metrics, rootless Podman, aggregate-only validation, test-once ledger | Current run is a compatibility-filtered validation slice, not a leaderboard task; protected image and label canary remain incomplete |
 | UI | reads the real manifest/trajectory and shows workflow, STATE Virtual Cell, revision graph, and accept/rollback | evidence delta, ranking diff, tool cost, and unavailable states need improvement |
-| Tests | `python -m pytest -q tests/workflows/bio`: **138 passed**, 3 known NumPy warnings, 6.58s | This focused regression does not mean the full repository, GPU path, external Agent, or formal evaluator was rerun |
+| Tests | Bio cross-boundary regression: **120 passed, 3 skipped**; repository suite excluding the known VERL collection test: **1688 passed, 17 skipped** | Full collection still stops at the existing `verl.utils.ray_utils.get_event_loop` import error; formal benchmark assets remain unverified |
 
-The real baseline is recorded at
-[`runs/apollo-bio-gene-demo-real-5/demo_run.json`](../../runs/apollo-bio-gene-demo-real-5/demo_run.json):
-76 STATE-compatible genes, seed + five revisions, one acceptance, and four rejection rollbacks. It is
-explicitly a PerturbHD-derived validation slice and is not formal benchmark performance.
+The latest aligned local run is
+`runs/apollo-bio-gene-demo-gpt56-issue252-aligned/demo_run.json`: 76 STATE-compatible genes, seed plus
+five revisions, five STATE calls/artifacts, one acceptance, and four rejection rollbacks. It is a
+gitignored local artifact, explicitly a PerturbHD-derived validation slice, and not formal benchmark
+performance.
 
 ## 3. What remains
 
@@ -158,8 +159,8 @@ from the latest `origin/apollo-bio`, and every sprint PR targets `apollo-bio`, n
 | `BIO-PR-11` | Ruiqiu | 08-20 | `ruiqiu/bio-tool-sandbox` | `apollo-bio` | isolated Bio tool sandbox, shared request/receipt/evidence schemas, and `response_matrix_inspect` | protected evaluator, biological analysis, retrieval, specialist models, arbitrary code execution | `BIO-PR-01` | pending |
 | `BIO-PR-20` | Yiming | ~08-21 | `yiming/bio-evolution-ui` | `apollo-bio` | evidence/revision/cost UI on the minimum demo | trajectory writer, STATE, metric | `BIO-PR-01` | pending |
 | `BIO-PR-21` | Yiming | 08-22 | `yiming/bio-analysis-tools` | `apollo-bio` | sandboxed AnnData QC, DE, and pathway-enrichment tools | sandbox launcher/policy, retrieval, specialist models, UI, ranking policy | `BIO-PR-11` | pending |
-| `BIO-PR-22` | Yiming | 08-24 | `yiming/bio-retrieval-tool` | `apollo-bio` | cited public literature/gene/drug/pathway retrieval with captured replay | analysis algorithms, specialist models, evaluator, ranking policy | `BIO-PR-21` | pending |
-| `BIO-PR-23` | Yiming | 08-25 | `yiming/bio-specialist-tool` | `apollo-bio` | task-granted specialist-model interface plus one concrete adapter and replay/live evidence | model training, arbitrary models/prompts, benchmark or candidate changes | `BIO-PR-21` | pending |
+| `BIO-PR-22` | Yiming | 08-24 | `yiming/bio-retrieval-tool` | `apollo-bio` | cited public literature/gene/drug/pathway retrieval with captured replay | analysis algorithms, specialist models, evaluator, ranking policy | `BIO-PR-11` | pending |
+| `BIO-PR-23` | Yiming | 08-25 | `yiming/bio-specialist-tool` | `apollo-bio` | task-granted specialist-model interface plus one concrete adapter and replay/live evidence | model training, arbitrary models/prompts, benchmark or candidate changes | `BIO-PR-11` | pending |
 | `BIO-PR-30` | Xieyi | ~08-24 | `xieyi/bio-tahoe-adapter` | `apollo-bio` | Tahoe compound-dose adapter on the shared tool contract | benchmark selection, full D1, UI, runtime refactor | `BIO-PR-01` | pending |
 | `BIO-PR-50` | Ruiqiu | **08-26** | `ruiqiu/bio-d1-compose` | `apollo-bio` | compose accepted D1 TaskPackage and Tahoe evidence into the minimum pipeline | rewriting Agent/evolution or filling in adapter/UI work | `BIO-PR-10`, `BIO-PR-30` | pending |
 | `BIO-PR-60` | Xuan | **08-28** | `xuan/bio-demo-release` | `apollo-bio` | integration acceptance and two-week demo freeze | implementing contributor-side features | `BIO-PR-11`, `BIO-PR-20/21/22/23`, `BIO-PR-50` | pending |
@@ -213,7 +214,7 @@ flowchart TD
   R["BIO-PR-10 · Ruiqiu<br/>D1 benchmark + TaskPackage<br/>~08-21"]
   B["BIO-PR-11 · Ruiqiu<br/>Bio tool sandbox + matrix inspect<br/>08-20"]
   U["BIO-PR-20 · Yiming<br/>Evolution UI<br/>~08-21"]
-  A["BIO-PR-21 · Yiming<br/>analysis + evidence schemas<br/>08-22"]
+  A["BIO-PR-21 · Yiming<br/>sandboxed analysis tools<br/>08-22"]
   R2["BIO-PR-22 · Yiming<br/>Bio retrieval<br/>08-24"]
   M["BIO-PR-23 · Yiming<br/>specialist model<br/>08-25"]
   S["BIO-PR-30 · Xieyi<br/>Tahoe adapter<br/>~08-24"]
@@ -224,8 +225,9 @@ flowchart TD
   C --> D
   D --> R --> I
   D --> U --> K
-  D --> B --> A --> R2 --> K
-  A --> M --> K
+  D --> B --> A --> K
+  B --> R2 --> K
+  B --> M --> K
   D --> S --> I --> K
   K --> F
 
@@ -236,10 +238,10 @@ flowchart TD
 ```
 
 `BIO-PR-01` is the shared runnable baseline. `BIO-PR-10/11/20/30` begin only after it merges.
-`BIO-PR-21` consumes the sandbox request/receipt and evidence envelope frozen by `BIO-PR-11`;
-`BIO-PR-22/23` then consume the accepted analysis/evidence contract. DDL-2 requires independent
-acceptance of `BIO-PR-10/11/20/21/22/23/30/50`; Xuan does not copy or take over delayed extensions
-to manufacture apparent completion.
+`BIO-PR-21/22/23` independently consume the sandbox request/receipt and evidence envelope frozen by
+`BIO-PR-11`, so Yiming can implement the three tool families in parallel without copying the
+launcher. DDL-2 requires independent acceptance of `BIO-PR-10/11/20/21/22/23/30/50`; Xuan does not
+copy or take over delayed extensions to manufacture apparent completion.
 
 ### 6.3 Handoff contracts and code ownership
 

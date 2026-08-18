@@ -1,4 +1,4 @@
-"""Gold-free, STATE-backed ranking evolution.
+"""Gold-free, STATE-backed ranking evolution owned by Bio execution.
 
 The proposer never receives candidate labels.  A separately injected scientific
 tool client evaluates complete rankings in a sandbox and returns aggregates plus

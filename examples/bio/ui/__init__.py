@@ -5,7 +5,7 @@ is what keeps it honest: anything it can show, the run already recorded, so a
 screenshot cannot claim more than the artifacts do. Nothing here starts a run,
 and there is no state to lose -- close it and the runs are unchanged.
 
-    from alphaapollo.workflows.bio.ui.app import render, serve
+    from examples.bio.ui.app import render, serve
 
 ``render`` returns the page for one directory; ``serve`` puts it on a port.
 ``run_view.build_view`` is where the run format is read, and it is the only

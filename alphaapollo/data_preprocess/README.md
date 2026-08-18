@@ -8,8 +8,10 @@ The preprocessing package follows a flat, v2-style layout:
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
 - `bio/task_package.py` owns the frozen public discovery index and STATE
   compatibility report.
-- `bio/prepare_gene_discovery.py` owns real Replogle/PerturbHD preparation for
-  the Apollo-Bio demo; it does not run the Agent workflow or render results.
+- `bio/prepare_gene_discovery.py` owns Replogle/PerturbHD normalization and
+  post-inference calibration; it does not start STATE, run an Agent workflow,
+  or render results. Frozen STATE process execution lives in
+  `common/execution/bio/state.py`.
 
 ## Prepare AIME
 

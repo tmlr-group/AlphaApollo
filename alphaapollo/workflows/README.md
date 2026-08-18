@@ -20,7 +20,6 @@ alphaapollo/workflows/
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
 ├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
 ├── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
-└── bio/              # STATE-backed ranking evolution; see bio/README.md for ownership.
 ```
 
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the
@@ -132,11 +131,3 @@ remain supported for compatibility, but a role cannot combine them with
 `roles.model_default` to send no system message; it does not guarantee that the
 provider supplies a semantic default instruction. Native tool descriptions
 remain separate structured schemas under `alphaapollo.common.execution.tools`.
-
-## Apollo-Bio
-
-`bio/` owns the STATE-backed discovery path: frozen task packages, scientific
-tool schemas and MCP exposure, external-Agent ranking proposals, append-only
-strategy evolution, label-isolated PerturbHD evaluation, and the read-only
-`demo_run.json` evidence UI. The self-evolving contracts and completion gates are documented in
-`docs/apollo-bio/README.md` and `docs/apollo-bio/plan.md`.

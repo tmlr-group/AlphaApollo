@@ -1,4 +1,4 @@
-"""Project a STATE ranking-evolution manifest into the Workbench view model."""
+"""Project a STATE ranking-evolution manifest for the example Workbench."""
 
 from __future__ import annotations
 

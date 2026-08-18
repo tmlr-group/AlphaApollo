@@ -2,7 +2,7 @@
 
 The latest main runtime gives an external agent ownership of its multi-turn
 reasoning loop.  Scientific tools are supplied through the MCP declaration
-created by :mod:`alphaapollo.workflows.bio.tool_bridge`; the final answer is
+created by :mod:`alphaapollo.common.execution.tools.bio.mcp`; the final answer is
 parsed into a coordinator-owned immutable strategy revision.
 """
 
@@ -17,15 +17,17 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
+from alphaapollo.common.execution.bio.evolution import ProposalContext, RankingStrategy
 from alphaapollo.common.execution.tools.bio import BIO_TOOL_IDS
-from alphaapollo.reasoning.runtime import AgentTask
+from alphaapollo.common.execution.tools.bio.mcp import BIO_BRIDGE_SERVER_NAME
+from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.runtime.external import session_factory as registered_session_factory
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
 )
-
-from .evolution import ProposalContext, RankingStrategy
-from .tool_bridge import BIO_BRIDGE_SERVER_NAME
+from alphaapollo.workflows.config import RoleConfig, StepConfig, WorkflowConfig
+from alphaapollo.workflows.executor import WorkflowExecutor
+from alphaapollo.workflows.records import Workflow, WorkflowInput
 
 _STRICT = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -134,7 +136,6 @@ class ExternalAgentRankingProposer:
             or not 1 <= proposal_top_k <= len(canonical)
         ):
             raise ValueError("proposal_top_k must be between one and the candidate count")
-        self._runtime = runtime
         self._candidates = canonical
         self._tools = selected
         self._task_prefix = task_prefix
@@ -144,30 +145,59 @@ class ExternalAgentRankingProposer:
             raise ValueError("task_context must contain plain finite JSON values") from exc
         self._trace_sink = trace_sink
         self._proposal_top_k = proposal_top_k
+        self._workflow = Workflow.from_config(
+            WorkflowConfig(
+                version=1,
+                name="apollo-bio-ranking-proposal",
+                roles=(
+                    RoleConfig(
+                        id="scientist",
+                        target="solver",
+                        system_prompt=_SYSTEM_PROMPT,
+                        tools=selected,
+                        input_template="{problem}",
+                    ),
+                ),
+                steps=(
+                    StepConfig(
+                        id="propose-ranking",
+                        kind="agent",
+                        role="scientist",
+                        output=True,
+                    ),
+                ),
+                entry_step="propose-ranking",
+            )
+        )
+        self._executor = WorkflowExecutor(
+            self._workflow,
+            runtimes={"solver": runtime},
+            verifiers={},
+        )
 
     def __call__(self, context: ProposalContext) -> RankingStrategy:
         if not isinstance(context, ProposalContext):
             context = ProposalContext.model_validate(context, strict=True)
         revision = context.accepted_head.revision + 1
         task_id = f"{self._task_prefix}-{revision}-{uuid.uuid4().hex[:8]}"
-        result = self._runtime.run(
-            AgentTask(
-                task_id=task_id,
-                system=_SYSTEM_PROMPT,
-                prompt=_proposal_prompt(
+        workflow_result = self._executor.run(
+            WorkflowInput(
+                input_id=task_id,
+                problem=_proposal_prompt(
                     context,
                     self._candidates,
                     self._task_context,
                     self._proposal_top_k,
                 ),
-                tools=self._tools,
                 metadata={
-                    "actor": "solver",
                     "bio_task": "gene_hit_ranking",
                     "strategy_revision": revision,
                 },
             )
         )
+        result = workflow_result.output
+        if not isinstance(result, AgentResult):
+            raise RuntimeError("generic workflow did not produce an Agent result")
         if result.termination_reason != "final":
             raise RuntimeError("external agent did not complete a proposal")
         proposal = _parse_proposal(result.final_text)
@@ -210,7 +240,7 @@ class ExternalAgentRankingProposer:
         if self._trace_sink is not None:
             self._trace_sink(
                 AgentProposalTrace(
-                    task_id=task_id,
+                    task_id=result.task_id,
                     strategy_id=strategy.strategy_id,
                     rationale=strategy.rationale,
                     tool_evidence=evidence,

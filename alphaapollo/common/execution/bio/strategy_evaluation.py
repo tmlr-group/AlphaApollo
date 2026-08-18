@@ -10,8 +10,8 @@ from typing import Any
 
 from alphaapollo.common.artifacts.schemas import ProvenanceRef
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
+from alphaapollo.common.execution.bio.evolution import RankingStrategy, RevisionEvaluation
 from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
-from alphaapollo.workflows.bio.evolution import RankingStrategy, RevisionEvaluation
 
 _RANKING_TYPE = "application/vnd.alphaapollo.bio+json"
 _REQUIRED_TOOLS = frozenset({"state_predict", "response_analyze", "benchmark_validate"})
