@@ -70,12 +70,11 @@ def test_circle_packing_environment_is_validated_and_composed() -> None:
 
 @pytest.mark.parametrize("timeout", [True, 0, -1, float("inf"), "600"])
 def test_circle_packing_environment_refuses_invalid_timeout(timeout: object) -> None:
-    resource = ResourceConfig(type="circle_packing", options={"timeout_s": timeout})
-
     with pytest.raises(
         ConfigError,
         match="must not contain NaN or infinity|timeout_s must be finite and positive",
     ):
+        resource = ResourceConfig(type="circle_packing", options={"timeout_s": timeout})
         workflow_resources._validate_environment_resource(resource)
 
 
