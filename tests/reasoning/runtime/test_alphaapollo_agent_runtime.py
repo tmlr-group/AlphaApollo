@@ -24,6 +24,7 @@ from alphaapollo.reasoning.runtime import (
     AgentTurn,
     AlphaApolloAgentRuntime,
 )
+from alphaapollo.reasoning.runtime.environment_lifecycle import initialize_environment
 from alphaapollo.reasoning.verification import AgentVerifier
 
 runtime_module = importlib.import_module("alphaapollo.reasoning.runtime.alphaapollo_agent_runtime")
@@ -214,6 +215,7 @@ def _task(task_id: str, **metadata: Any) -> AgentTask:
     round_index = metadata.pop("round_index", 0)
     sample_id = metadata.pop("sample_id", 0)
     sampling_seed = metadata.pop("sampling_seed", None)
+    task_payload = metadata.pop("task_payload", {})
     return AgentTask(
         task_id=task_id,
         system=system,
@@ -226,6 +228,7 @@ def _task(task_id: str, **metadata: Any) -> AgentTask:
         round_index=round_index,
         sample_id=sample_id,
         sampling_seed=sampling_seed,
+        task_payload=task_payload,
     )
 
 
@@ -983,22 +986,50 @@ def test_environment_context_receives_mutable_thawed_task_payload() -> None:
     environment = MutatingEnvironment("a", [_final()], events)
     task = _task(
         "a",
-        task_payload={"items": ["caller"]},
+        task_payload={
+            "items": ["caller"],
+            "answer": "PRIVATE-ANSWER-CANARY",
+        },
         environment_config={"limits": {"turns": 1}},
         labels=["caller"],
     )
 
-    _runtime(backend, {"a": environment}).run(task)
+    result = _runtime(backend, {"a": environment}).run(task)
 
     context = captured[0]
-    assert context.task_payload == {"items": ["caller", "environment"]}
+    assert context.task_payload == {
+        "items": ["caller", "environment"],
+        "answer": "PRIVATE-ANSWER-CANARY",
+    }
     assert context.environment_config == {"limits": {"turns": 2}}
     assert context.metadata == {"labels": ["caller", "environment"]}
+    assert task.task_payload == {
+        "items": ("caller",),
+        "answer": "PRIVATE-ANSWER-CANARY",
+    }
     assert task.metadata == {
-        "task_payload": {"items": ("caller",)},
         "environment_config": {"limits": {"turns": 1}},
         "labels": ("caller",),
     }
+    assert "task_payload" not in result.metadata
+    assert "PRIVATE-ANSWER-CANARY" not in repr(result)
+
+
+def test_private_payload_rejects_legacy_two_argument_environment_init() -> None:
+    class LegacyEnvironment:
+        called = False
+
+        def init(self, system: str, prompt: str) -> tuple[str, dict[str, Any]]:
+            self.called = True
+            return f"{system}: {prompt}", {}
+
+    environment = LegacyEnvironment()
+    task = _task("legacy", task_payload={"answer": "PRIVATE-LEGACY-INIT"})
+
+    with pytest.raises(TypeError, match=r"legacy init\(system, prompt\).+cannot receive"):
+        initialize_environment(environment, task, seed=None)
+
+    assert environment.called is False
 
 
 def test_native_environment_batch_receives_complete_mixed_active_masks() -> None:
@@ -1017,10 +1048,12 @@ def test_native_environment_batch_receives_complete_mixed_active_masks() -> None
         def __init__(self) -> None:
             super().__init__("batch", [], [])
             self.masks: list[list[bool]] = []
+            self.payloads: list[dict[str, Any]] = []
             self.round = 0
             self.closed = False
 
         def init(self, tasks: Sequence[AgentTask]) -> list[_Init]:
+            self.payloads = [dict(task.task_payload) for task in tasks]
             return [_Init(task.prompt) for task in tasks]
 
         def projector(self, slot_index: int) -> Batch:
@@ -1054,11 +1087,21 @@ def test_native_environment_batch_receives_complete_mixed_active_masks() -> None
         environment_batch_factory=lambda _tasks: batch,
     )
 
-    results = runtime.run_batch([_task("a"), _task("b")])
+    results = runtime.run_batch(
+        [
+            _task("a", task_payload={"answer": "PRIVATE-BATCH-A"}),
+            _task("b", task_payload={"answer": "PRIVATE-BATCH-B"}),
+        ]
+    )
 
     assert batch.masks == [[True, True], [True, False]]
+    assert batch.payloads == [
+        {"answer": "PRIVATE-BATCH-A"},
+        {"answer": "PRIVATE-BATCH-B"},
+    ]
     assert batch.closed is True
     assert [result.final_text for result in results] == ["a-final", "b-final"]
+    assert "PRIVATE-BATCH" not in repr(results)
 
 
 def test_missing_environment_projector_fails_loudly_and_cleans_up() -> None:

@@ -9,9 +9,13 @@ from alphaapollo.common.environment import (
     DefaultEnvironment,
     EnvironmentCapture,
     EnvironmentCaptureKind,
+    EnvironmentContext,
     EnvironmentTrajectoryReader,
+    RecordingEnvironmentEventSink,
     SensitiveEnvironmentInputError,
+    TextOnlyToolBridge,
     TrajectoryEnvironmentEventSink,
+    ensure_safe_environment_input,
     sanitize_capture_value,
 )
 from alphaapollo.common.execution import (
@@ -159,6 +163,67 @@ def test_sensitive_initial_input_fails_before_model_loop(tmp_path: Path) -> None
 
     assert store.read_events() == []
     store.close()
+
+
+@pytest.mark.parametrize("key", ["answer", "gold_answer", "solution", "task_payload"])
+def test_evaluator_shaped_environment_input_keys_fail_closed(key: str) -> None:
+    with pytest.raises(SensitiveEnvironmentInputError, match=key):
+        ensure_safe_environment_input(
+            {
+                "model_input": {
+                    "content": "safe question",
+                    "episode_context": {key: "PRIVATE-EVALUATOR-VALUE"},
+                }
+            }
+        )
+
+
+def test_evaluator_input_key_guard_does_not_redact_model_output_fields() -> None:
+    generated = {
+        "answer": "model answer",
+        "gold_answer": "model discussion",
+        "solution": "model solution",
+    }
+
+    sanitized, flags, redactions = sanitize_capture_value(generated)
+
+    assert sanitized == generated
+    assert flags == ()
+    assert redactions == ()
+
+
+def test_default_environment_accepts_private_payload_without_capturing_it() -> None:
+    canaries = {
+        "answer": "PRIVATE-ANSWER-CANARY",
+        "solution": "PRIVATE-SOLUTION-CANARY",
+        "token": "PRIVATE-TOKEN-CANARY",
+    }
+    events = RecordingEnvironmentEventSink()
+    env = DefaultEnvironment(
+        tool_bridge=TextOnlyToolBridge(),
+        event_sink=events,
+    )
+
+    env.init(
+        EnvironmentContext(
+            session_id="private-payload",
+            actor="solver",
+            task_id="private-payload",
+            system_prompt="public system",
+            user_prompt="public question",
+            task_payload=canaries,
+            metadata={"source": "public"},
+        )
+    )
+    env.close()
+
+    initial_capture = next(event.capture for event in events.events if event.capture is not None)
+    assert initial_capture is not None
+    episode_context = initial_capture["content"]["episode_context"]
+    assert episode_context["source"] == "public"
+    assert "task_payload" not in episode_context
+    durable = json.dumps([event.capture for event in events.events])
+    assert all(canary not in durable for canary in canaries.values())
 
 
 def test_heuristic_terms_in_problem_text_are_redacted_not_rejected(

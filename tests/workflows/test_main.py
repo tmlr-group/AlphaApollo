@@ -561,6 +561,31 @@ def test_nested_metadata_and_provider_options_cross_runtime_boundary(tmp_path: P
     assert persisted["output"]["metadata"]["source"] == {"name": "prepared"}
 
 
+def test_environment_task_payload_is_absent_from_persisted_results(tmp_path: Path) -> None:
+    canary = "PRIVATE-PERSISTENCE-CANARY"
+
+    results = workflow_main.run_workflow(
+        _config(tmp_path),
+        inputs=(
+            WorkflowInput(
+                "private-one",
+                "public problem",
+                {"source": "public"},
+                task_payload={"answer": canary, "token": canary},
+            ),
+        ),
+    )
+
+    assert isinstance(results[0].output, AgentResult)
+    assert canary not in repr(results[0])
+    output = tmp_path / "output"
+    durable = (output / "workflow_results.jsonl").read_text(encoding="utf-8") + (
+        output / "trajectories.jsonl"
+    ).read_text(encoding="utf-8")
+    assert canary not in durable
+    assert "task_payload" not in durable
+
+
 def test_generation_persistence_projection_does_not_reflect_unknown_attributes() -> None:
     response = SimpleNamespace(
         request_id="request-1",
@@ -981,6 +1006,53 @@ def test_json_top_level_split_does_not_require_redundant_record_labels(
     assert inputs == (WorkflowInput("one", "public problem", {"source": "safe"}),)
 
 
+def test_task_payload_sidecar_uses_its_own_format_and_is_already_split_scoped(
+    tmp_path: Path,
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["dataset"].update(  # type: ignore[union-attr]
+        {
+            "path": "public.json",
+            "format": "json",
+            "split": "test",
+            "task_payload_path": "private.jsonl",
+            "task_payload_format": "jsonl",
+        }
+    )
+    (tmp_path / "public.json").write_text(
+        json.dumps(
+            {
+                "train": [],
+                "test": [
+                    {
+                        "task_id": "one",
+                        "question": "pick up the cup",
+                        "source": "libero",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Prepared private split rows have no public ``split`` field.  The concrete
+    # sidecar path selects the split, independently of the public JSON layout.
+    (tmp_path / "private.jsonl").write_text(
+        json.dumps(
+            {
+                "task_id": "one",
+                "env_payload": json.dumps({"scene_seed": 7}),
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    inputs = workflow_data.load_prepared_inputs(config)
+
+    assert inputs[0].task_payload == {"scene_seed": 7}
+
+
 def test_fake_backend_enforces_batch_identity() -> None:
     request_type = type(
         "Request",
@@ -1164,3 +1236,64 @@ def test_runtime_validation_accepts_and_bounds_image_history_messages(tmp_path: 
         workflow_resources._validate_runtime_resource(
             "solver", ResourceConfig(type="alphaapollo", options=options)
         )
+
+
+def test_loader_joins_environment_task_payload_without_exposing_it_as_metadata(
+    tmp_path: Path,
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["dataset"].update(  # type: ignore[union-attr]
+        {
+            "path": "public.jsonl",
+            "format": "jsonl",
+            "task_payload_path": "private.jsonl",
+            "task_payload_key": "env_payload",
+        }
+    )
+    (tmp_path / "public.jsonl").write_text(
+        json.dumps(
+            {
+                "task_id": "one",
+                "question": "pick up the cup",
+                "source": "libero",
+                "source_id": "libero",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "private.jsonl").write_text(
+        json.dumps(
+            {
+                "task_id": "one",
+                "env_payload": json.dumps(
+                    {
+                        "benchmark": "libero",
+                        "environment_version": "libero-v1.0.1",
+                        "suite": "libero_spatial",
+                        "task_index": 3,
+                        "initial_state_index": 1,
+                        "answer": "PRIVATE-LOADER-CANARY",
+                    }
+                ),
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    inputs = workflow_data.load_prepared_inputs(config)
+
+    assert inputs[0].metadata == {"source": "libero"}
+    # The direct envelope passes the private payload through verbatim; only
+    # the whitelisted metadata keys are ever renderable into prompts.
+    assert inputs[0].task_payload == {
+        "benchmark": "libero",
+        "environment_version": "libero-v1.0.1",
+        "suite": "libero_spatial",
+        "task_index": 3,
+        "initial_state_index": 1,
+        "answer": "PRIVATE-LOADER-CANARY",
+    }
+    assert "PRIVATE-LOADER-CANARY" not in repr(inputs[0])

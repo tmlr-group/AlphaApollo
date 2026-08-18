@@ -30,6 +30,15 @@ def _context(**payload: Any) -> EnvironmentContext:
     )
 
 
+def test_environment_context_repr_excludes_task_payload() -> None:
+    canary = "PRIVATE-ENVIRONMENT-CONTEXT-CANARY"
+
+    context = _context(answer=canary)
+
+    assert context.task_payload == {"answer": canary}
+    assert canary not in repr(context)
+
+
 class _AlfWorldWorker:
     def reset(self, seed: int | None):
         assert seed == 7
