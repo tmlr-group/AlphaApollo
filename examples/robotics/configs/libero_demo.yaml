@@ -78,7 +78,11 @@ runtimes:
       sampling:
         temperature: 0.0
         max_tokens: 2048
-      max_turns: 8
+      # One model turn per environment turn, plus headroom for the prose turns
+      # that make no tool call and therefore spend no environment turn. Keep
+      # this above environment.options.max_turns (80) or the runtime stops the
+      # episode before the environment's own budget is reached.
+      max_turns: 100
 
 verifiers: {}
 
@@ -109,7 +113,18 @@ environment:
           segment_tool_name: segment
           detect_tool_name: detect_objects
           timeout_s: 60
-    max_turns: 8
+    # Every tool call spends one turn, and one vla_act call with max_actions 5
+    # spends 5 simulator steps, so 60 acting calls already exhaust
+    # max_episode_steps. 80 leaves ~20 turns for the inspection and finish
+    # calls that spend a turn but no step, which keeps the step budget the
+    # binding limit instead of cutting the episode off mid-skill -- the prompt
+    # above tells the planner a full skill takes dozens of vla_act calls.
+    #
+    # Not measured here: the validated A800 run reached task_success after 84
+    # simulator steps (~17 acting calls), but its turn budget was set in an
+    # untracked launch config. Re-measure and record the number if that run is
+    # reproduced.
+    max_turns: 80
     max_episode_steps: 300
     tool_timeout_s: 60
 
