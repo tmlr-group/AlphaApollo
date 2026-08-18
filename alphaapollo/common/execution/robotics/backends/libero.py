@@ -371,6 +371,10 @@ class LiberoBackend:
 
     def reset(self, task: RobotTask) -> RobotResetResult:
         self._require_open()
+        # A failed re-reset must never leave the previous episode usable.
+        # Invalidate before task-spec/version/suite validation because all of
+        # those checks are fallible too.
+        self._invalidate_episode()
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")
         spec = _task_spec(task)
@@ -386,13 +390,6 @@ class LiberoBackend:
                 f"range for {len(init_states)} prepared initial states"
             )
 
-        # Invalidate the previous episode before any fallible step: a failed
-        # re-reset must leave the backend inactive, not serving the stale
-        # episode's observation as if it belonged to the new task.
-        self._task = None
-        self._observation = None
-        self._environment_metadata = None
-        self._close_env()
         env = self._env_factory(
             spec["problem_folder"],
             spec["bddl_file"],
@@ -461,10 +458,7 @@ class LiberoBackend:
             except BaseException:
                 # Recording is fail-loud, but a recorder fault must not leave
                 # a half-active backend behind the raised error.
-                self._task = None
-                self._observation = None
-                self._environment_metadata = None
-                self._close_env()
+                self._invalidate_episode()
                 raise
         return RobotResetResult(
             observation=self._observation,
@@ -730,6 +724,20 @@ class LiberoBackend:
         env, self._env = self._env, None
         if env is not None:
             self._safe_close(env)
+
+    def _invalidate_episode(self) -> None:
+        """Clear all local episode state and close the current environment."""
+
+        self._task = None
+        self._observation = None
+        self._environment_metadata = None
+        self._terminated = False
+        self._truncated = False
+        self._success = None
+        self._termination_reason = None
+        self._steps_used = 0
+        self._max_episode_steps = None
+        self._close_env()
 
     @staticmethod
     def _safe_close(env: Any) -> None:

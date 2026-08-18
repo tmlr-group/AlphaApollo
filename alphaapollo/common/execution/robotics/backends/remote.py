@@ -306,6 +306,9 @@ class RemoteBackend:
 
     def reset(self, task: RobotTask) -> RobotResetResult:
         self._require_open()
+        # Clear the cached episode before issuing or parsing reset.  A
+        # timeout or schema error must not make the old episode runnable.
+        self._invalidate_episode()
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")
         result = _reset_result(
@@ -381,6 +384,17 @@ class RemoteBackend:
     def _require_open(self) -> None:
         if self._closed:
             raise RuntimeError("remote backend is closed")
+
+    def _invalidate_episode(self) -> None:
+        """Clear all locally cached episode state before a new reset."""
+
+        self._task = None
+        self._observation = None
+        self._terminated = False
+        self._truncated = False
+        self._success = None
+        self._termination_reason = None
+        self._steps_used = 0
 
     def _require_active(self, operation: str) -> None:
         self._require_open()

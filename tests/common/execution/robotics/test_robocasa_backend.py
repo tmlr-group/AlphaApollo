@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -173,6 +174,28 @@ def test_robocasa_backend_rejects_wrong_or_incomplete_prepared_scene() -> None:
             )
         )
     assert calls == 0
+
+
+def test_robocasa_failed_rereset_invalidates_the_previous_episode(tmp_path: Path) -> None:
+    environment = _Environment()
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        environment_version="robocasa365-1.0.1",
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+    backend.reset(_task())
+
+    with pytest.raises(ValueError, match="environment_version mismatch"):
+        backend.reset(replace(_task(), environment_version="different-version"))
+
+    assert environment.closed is True
+    assert backend.success is None
+    assert backend.steps_used == 0
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.execute(_action())
 
 
 def test_robocasa_backend_rejects_reset_scene_mismatch_and_closes_it() -> None:

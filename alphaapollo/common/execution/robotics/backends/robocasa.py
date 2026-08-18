@@ -258,6 +258,9 @@ class RoboCasaBackend:
 
     def reset(self, task: RobotTask) -> RobotResetResult:
         self._require_open()
+        # Invalidate before scene/version validation: a failed re-reset must
+        # leave no stale environment or task available to observe/execute.
+        self._invalidate_episode()
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")
         scene = _scene_metadata(task)
@@ -273,7 +276,6 @@ class RoboCasaBackend:
                 f"{task.environment_version!r}, this backend serves "
                 f"{self._environment_version!r}"
             )
-        self._close_environment()
         environment = self._environment_factory(task)
         try:
             raw_observation = environment.reset()
@@ -350,7 +352,7 @@ class RoboCasaBackend:
         if self._closed:
             return
         self._closed = True
-        self._close_environment()
+        self._invalidate_episode()
 
     def _validate_reset(
         self,
@@ -457,6 +459,20 @@ class RoboCasaBackend:
         self._environment = None
         if environment is not None:
             environment.close()
+
+    def _invalidate_episode(self) -> None:
+        """Clear all local episode state and close the current environment."""
+
+        self._task = None
+        self._observation = None
+        self._cameras = {}
+        self._terminated = False
+        self._truncated = False
+        self._success = None
+        self._termination_reason = None
+        self._steps_used = 0
+        self._max_episode_steps = None
+        self._close_environment()
 
     def _require_open(self) -> None:
         if self._closed:

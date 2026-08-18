@@ -60,6 +60,7 @@ class _Transport:
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[Any, ...], Mapping[str, Any] | None, float | None]] = []
         self.closed = False
+        self.fail_reset = False
         self.transitions = [_transition(1, terminal=False), _transition(2, terminal=True)]
 
     def call(
@@ -72,6 +73,8 @@ class _Transport:
     ) -> Any:
         self.calls.append((method, args, kwargs, timeout_s))
         if method == "robot.reset":
+            if self.fail_reset:
+                raise TimeoutError("remote reset timed out")
             return {"observation": _observation(0).to_dict(), "info": {"worker": "a"}}
         if method == "robot.observe":
             return _observation(0).to_dict()
@@ -123,6 +126,25 @@ def test_remote_backend_rejects_response_schema_drift_before_publishing_state() 
         backend.reset(_task())
     with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()
+
+
+def test_remote_failed_rereset_invalidates_the_previous_episode() -> None:
+    transport = _Transport()
+    backend = RemoteBackend(transport)
+    backend.reset(_task())
+    transport.fail_reset = True
+
+    with pytest.raises(TimeoutError, match="timed out"):
+        backend.reset(_task())
+
+    assert backend.terminated is False
+    assert backend.truncated is False
+    assert backend.success is None
+    assert backend.steps_used == 0
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.execute(RobotAction(kind="continuous", arguments={"values": [0.1]}))
 
 
 def test_remote_backend_closes_transport_even_when_remote_cleanup_fails() -> None:

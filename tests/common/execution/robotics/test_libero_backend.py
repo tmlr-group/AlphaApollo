@@ -192,6 +192,23 @@ def test_libero_backend_rejects_a_different_suite_task(tmp_path: Path) -> None:
         backend.observe()
 
 
+def test_libero_failed_rereset_invalidates_the_previous_episode(tmp_path: Path) -> None:
+    env = _Env()
+    backend = _backend(env, tmp_path / "artifacts")
+    backend.reset(_task())
+
+    with pytest.raises(ValueError, match="out of range"):
+        backend.reset(_task(initial_state_index=99))
+
+    assert env.closed is True
+    assert backend.success is None
+    assert backend.steps_used == 0
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.execute(_action())
+
+
 def test_libero_backend_rejects_different_task_language(tmp_path: Path) -> None:
     suite = _Suite()
     suite.task.language = "a different task"
