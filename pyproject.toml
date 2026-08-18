@@ -108,6 +108,19 @@ data-parquet = ["pyarrow>=15,<26"]
 # would read as "this installs the generator's runtime" while installing
 # something that still cannot run it. Preparation needs none of it.
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
+# The real-model robotics MCP services in examples/robotics/services/. Nothing
+# in the library imports them; the deterministic fixture services need only
+# the "mcp" extra. RLinf is not published on PyPI, so ``pi05_vla_server.py``
+# additionally needs a local ``rlinf`` checkout on PYTHONPATH, and
+# ``sam3_hf_server.py`` needs a transformers release that ships SAM3.
+robotics-services = [
+    "mcp>=1.27,<2",
+    "torch>=2.1",
+    "transformers>=5.0,<6",
+    "imageio>=2.31",
+    "omegaconf>=2.3",
+    "numpy>=1.24",
+]
 sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 
 [project.urls]
