@@ -14,9 +14,21 @@ from __future__ import annotations
 
 import argparse
 import io
+import re
 import time
 from pathlib import Path
 from typing import Any
+
+# Artifact ids arrive in an unauthenticated request body and are joined onto
+# the artifact root, so only the store's own identifier shape is accepted: a
+# lowercase 64-character sha256 digest (see ArtifactStore._validate_sha256_digest).
+_ARTIFACT_ID = re.compile(r"[0-9a-f]{64}")
+
+
+def _artifact_path(artifact_root: Path, artifact_id: str) -> Path:
+    if not isinstance(artifact_id, str) or not _ARTIFACT_ID.fullmatch(artifact_id):
+        raise ValueError(f"artifact id {artifact_id!r} is not a sha256 hex digest")
+    return artifact_root / artifact_id[:2] / artifact_id
 
 
 def _load_model(model_path: str, device: str):
@@ -50,7 +62,7 @@ def build_server(
     model_name = Path(model_path).name or "sam3"
 
     def _load_frame(artifact_id: str):
-        path = artifact_root / artifact_id[:2] / artifact_id
+        path = _artifact_path(artifact_root, artifact_id)
         if not path.is_file():
             raise ValueError(f"artifact {artifact_id!r} not found under {artifact_root}")
         image = np.asarray(iio.imread(io.BytesIO(path.read_bytes())))
