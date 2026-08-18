@@ -19,7 +19,6 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.environment.default.projection import (
     FeedbackMode,
     normalize,
@@ -40,9 +39,11 @@ __all__ = [
 
 
 def project_model_action(action: Any) -> ToolRequest | ToolError | None:
-    """Return the requested tool call, a typed rejection, or ``None`` for plain text."""
+    """Return one structured robotics call without interpreting prose as code."""
 
-    return normalize(action)
+    if isinstance(action, str):
+        return None
+    return normalize(_without_text_tool_syntax(action))
 
 
 def observation_to_payload(observation: RobotObservation) -> dict[str, Any]:
@@ -115,7 +116,7 @@ def load_observation_image_blocks(
         raise TypeError("observation must be a RobotObservation")
     if not callable(load_artifact):
         raise TypeError("load_artifact must be callable")
-    return tuple(_image_blocks(observation.artifact_refs, load_artifact))
+    return tuple(_image_blocks(observation, load_artifact))
 
 
 def robot_continuation_messages(
@@ -141,17 +142,32 @@ def robot_continuation_messages(
 
 
 def _image_blocks(
-    refs: Sequence[ArtifactRef],
+    observation: RobotObservation,
     load_artifact: Callable[[Any], bytes],
 ) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
-    for ref in refs:
+    roles = observation.backend_metadata.get("artifact_roles", {})
+    role_by_id = (
+        {
+            artifact_id: role
+            for role, artifact_id in roles.items()
+            if isinstance(role, str) and isinstance(artifact_id, str)
+        }
+        if isinstance(roles, Mapping)
+        else {}
+    )
+    for ref in observation.artifact_refs:
         media_type = ref.type or ""
         if not media_type.startswith("image/"):
             continue
         data = load_artifact(ref)
-        if not isinstance(data, bytes) or not data:
-            continue
+        if not isinstance(data, bytes):
+            raise TypeError(f"image artifact {ref.id!r} loader must return bytes")
+        if not data:
+            raise ValueError(f"image artifact {ref.id!r} is empty")
+        role = role_by_id.get(ref.id)
+        if role is not None:
+            blocks.append({"type": "text", "text": role.upper()})
         encoded = base64.b64encode(data).decode("ascii")
         blocks.append(
             {
@@ -160,6 +176,43 @@ def _image_blocks(
             }
         )
     return blocks
+
+
+def _without_text_tool_syntax(action: Any) -> Any:
+    """Keep structured calls while preventing coding-only tags from becoming tools."""
+
+    raw: Any = action
+    if not isinstance(raw, Mapping):
+        model_dump = getattr(action, "model_dump", None)
+        if not callable(model_dump):
+            return action
+        try:
+            raw = model_dump()
+        except (TypeError, ValueError):
+            return action
+    if not isinstance(raw, Mapping):
+        return action
+
+    payload = dict(raw)
+    choices = payload.get("choices")
+    if (
+        isinstance(choices, Sequence)
+        and not isinstance(choices, (str, bytes, bytearray))
+        and len(choices) == 1
+        and isinstance(choices[0], Mapping)
+    ):
+        choice = dict(choices[0])
+        message = choice.get("message")
+        if isinstance(message, Mapping):
+            choice["message"] = {**dict(message), "content": ""}
+            payload["choices"] = [choice]
+        return payload
+    message = payload.get("message")
+    if isinstance(message, Mapping):
+        payload["message"] = {**dict(message), "content": ""}
+    else:
+        payload["content"] = ""
+    return payload
 
 
 def tool_call_payload(call: object) -> dict[str, Any]:

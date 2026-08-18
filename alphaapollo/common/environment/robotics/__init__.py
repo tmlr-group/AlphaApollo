@@ -16,7 +16,6 @@ from alphaapollo.common.environment.robotics.projection import (
 from alphaapollo.common.execution.robotics import (
     RobotBackend,
     RobotObservation,
-    RobotResetResult,
     RobotTask,
 )
 
@@ -24,7 +23,6 @@ __all__ = [
     "RobotBackend",
     "RobotEnvironment",
     "RobotObservation",
-    "RobotResetResult",
     "RobotTask",
     "format_observation",
     "observation_payload",

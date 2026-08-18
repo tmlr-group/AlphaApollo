@@ -14,12 +14,15 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
-from alphaapollo.common.environment.base import EnvironmentContext, EnvironmentState
+from alphaapollo.common.environment.base import (
+    EnvironmentContext,
+    EnvironmentLifecycleError,
+    EnvironmentState,
+)
 from alphaapollo.common.environment.default.bridge import ToolBridgeResult
 from alphaapollo.common.environment.robotics import (
     RobotEnvironment,
     RobotObservation,
-    RobotResetResult,
     RobotTask,
     project_model_action,
 )
@@ -27,13 +30,19 @@ from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.common.execution.robotics import (
     RobotObservation as CanonicalRobotObservation,
 )
-from alphaapollo.common.execution.robotics import RobotTask as CanonicalRobotTask
-from alphaapollo.common.execution.robotics import RobotTransition
+from alphaapollo.common.execution.robotics import (
+    RobotResetResult,
+    RobotTransition,
+)
+from alphaapollo.common.execution.robotics import (
+    RobotTask as CanonicalRobotTask,
+)
 from alphaapollo.common.execution.robotics.backends.fake import FakeBackend
 from alphaapollo.common.execution.tools import ToolCatalog
 from alphaapollo.common.execution.tools.robotics import VLA_ACT_SPEC
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.generation import ToolCall
+from alphaapollo.common.trajectory.recorder import EnvironmentEventKind
 
 
 def _observation() -> RobotObservation:
@@ -89,12 +98,18 @@ class FakeRobotBackend:
 
     def __init__(self) -> None:
         self.reset_calls: list[RobotTask] = []
+        self.reset_error: Exception | None = None
+        self.reset_info: dict[str, Any] = {}
         self.close_count = 0
         self.closed = False
-        self.terminated = False
-        self.truncated = False
-        self.success: bool | None = None
-        self.termination_reason: str | None = None
+        self._terminated = False
+        self._truncated = False
+        self._success: bool | None = None
+        self._termination_reason: str | None = None
+        self.terminated_error: Exception | None = None
+        self.truncated_error: Exception | None = None
+        self.success_error: Exception | None = None
+        self.termination_reason_error: Exception | None = None
         self.steps_used = 0
         self._observation = _observation()
         self.observe_error: Exception | None = None
@@ -102,7 +117,49 @@ class FakeRobotBackend:
 
     def reset(self, task: RobotTask) -> RobotResetResult:
         self.reset_calls.append(task)
-        return RobotResetResult(observation=self._observation)
+        if self.reset_error is not None:
+            raise self.reset_error
+        return RobotResetResult(observation=self._observation, info=self.reset_info)
+
+    @property
+    def terminated(self) -> bool:
+        if self.terminated_error is not None:
+            raise self.terminated_error
+        return self._terminated
+
+    @terminated.setter
+    def terminated(self, value: bool) -> None:
+        self._terminated = value
+
+    @property
+    def truncated(self) -> bool:
+        if self.truncated_error is not None:
+            raise self.truncated_error
+        return self._truncated
+
+    @truncated.setter
+    def truncated(self, value: bool) -> None:
+        self._truncated = value
+
+    @property
+    def success(self) -> bool | None:
+        if self.success_error is not None:
+            raise self.success_error
+        return self._success
+
+    @success.setter
+    def success(self, value: bool | None) -> None:
+        self._success = value
+
+    @property
+    def termination_reason(self) -> str | None:
+        if self.termination_reason_error is not None:
+            raise self.termination_reason_error
+        return self._termination_reason
+
+    @termination_reason.setter
+    def termination_reason(self, value: str | None) -> None:
+        self._termination_reason = value
 
     def observe(self) -> RobotObservation:
         if self.observe_error is not None:
@@ -134,16 +191,37 @@ class ScriptedBridge:
         self._results = list(results)
         self.dispatched: list[Any] = []
         self.closed = False
+        self.dispatch_error: Exception | None = None
         self.close_error: Exception | None = None
 
     def dispatch(self, action: Any, context: Any) -> ToolBridgeResult:
         self.dispatched.append((action, context))
+        if self.dispatch_error is not None:
+            raise self.dispatch_error
         return self._results.pop(0)
 
     def close(self) -> None:
         if self.close_error is not None:
             raise self.close_error
         self.closed = True
+
+
+class SelectiveFailingSink:
+    def __init__(self, *failed_kinds: EnvironmentEventKind) -> None:
+        self.failed_kinds = set(failed_kinds)
+        self.payloads: dict[EnvironmentEventKind, dict[str, Any]] = {}
+
+    def emit(
+        self,
+        kind: EnvironmentEventKind,
+        session: Any,
+        payload: dict[str, Any] | None = None,
+        capture: Any = None,
+    ) -> None:
+        del session, capture
+        if kind in self.failed_kinds:
+            raise RuntimeError("trajectory store unavailable")
+        self.payloads[kind] = dict(payload or {})
 
 
 def _ok_result(call_id: str = "c1", tool_id: str = "vla_act") -> ToolBridgeResult:
@@ -156,6 +234,18 @@ def _ok_result(call_id: str = "c1", tool_id: str = "vla_act") -> ToolBridgeResul
 
 def _payload(transition: Any) -> dict[str, Any]:
     value = json.loads(transition.observation)
+    assert isinstance(value, dict)
+    return value
+
+
+def _initial_payload(result: Any) -> dict[str, Any]:
+    content = result.observation
+    if isinstance(content, str):
+        _, encoded = content.split("\n\n", 1)
+    else:
+        assert isinstance(content, list)
+        encoded = content[1]["text"]
+    value = json.loads(encoded)
     assert isinstance(value, dict)
     return value
 
@@ -173,6 +263,22 @@ def test_planner_text_does_not_terminate() -> None:
     assert payload["environment_success"] is None
     assert payload["next_action_required"] is True
     assert payload["planner_text"] == "task completed"
+    assert payload["turns_used"] == 0
+    assert payload["episode_steps_used"] == 0
+
+
+def test_init_fails_closed_when_image_artifacts_have_no_loader() -> None:
+    backend = FakeRobotBackend()
+    backend._observation = RobotObservation(
+        state=[],
+        artifact_refs=(ArtifactRef(id="4" * 64, type="image/png", created_by="test"),),
+    )
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+
+    with pytest.raises(RuntimeError, match="no artifact loader"):
+        env.init(_context())
+
+    assert env.state is EnvironmentState.FAILED
 
 
 def test_finish_cannot_fabricate_success() -> None:
@@ -239,6 +345,9 @@ def test_every_tool_result_exposes_episode_status() -> None:
     transition = env.step(_tool_call("vla_act"))
 
     assert transition.done is False
+    assert transition.response_format_valid is True
+    assert transition.env_action_valid is True
+    assert transition.action_valid is True
     payload = _payload(transition)
     for field in ("environment_terminated", "environment_success", "next_action_required"):
         assert field in payload
@@ -332,6 +441,24 @@ def test_max_episode_steps_budget_exhausted() -> None:
     assert payload["next_action_required"] is False
 
 
+def test_reset_consumed_step_budget_stops_before_any_planner_action() -> None:
+    backend = FakeRobotBackend()
+    backend.steps_used = 5
+    bridge = ScriptedBridge([])
+    env = RobotEnvironment(
+        backend=backend,
+        tool_bridge=bridge,
+        max_episode_steps=5,
+    )
+    env.init(_context())
+
+    transition = env.step("inspect before acting")
+
+    assert transition.done is True
+    assert transition.termination_reason == "max_episode_steps_exhausted"
+    assert bridge.dispatched == []
+
+
 def test_projection_error_is_nonterminal() -> None:
     env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
     env.init(_context())
@@ -343,6 +470,9 @@ def test_projection_error_is_nonterminal() -> None:
     transition = env.step(action)
 
     assert transition.done is False
+    assert transition.response_format_valid is False
+    assert transition.env_action_valid is False
+    assert transition.action_valid is False
     payload = _payload(transition)
     assert payload["tool"]["status"] == "rejected"
 
@@ -364,8 +494,44 @@ def test_bridge_error_is_nonterminal() -> None:
     transition = env.step(_tool_call("vla_act"))
 
     assert transition.done is False
+    assert transition.response_format_valid is True
+    assert transition.env_action_valid is False
+    assert transition.action_valid is False
     payload = _payload(transition)
     assert payload["tool"]["error"]["code"] == "unknown_tool"
+
+
+def test_bridge_refusal_marks_the_action_unavailable() -> None:
+    refused = ToolBridgeResult(
+        refusal_code="tool_not_granted",
+        refusal_message="tool is not granted",
+    )
+    env = RobotEnvironment(
+        backend=FakeRobotBackend(),
+        tool_bridge=ScriptedBridge([refused]),
+    )
+    env.init(_context())
+
+    transition = env.step(_tool_call("vla_act"))
+
+    assert transition.done is False
+    assert transition.response_format_valid is True
+    assert transition.env_action_valid is False
+    assert _payload(transition)["tool"]["error"]["code"] == "tool_not_granted"
+
+
+def test_bridge_exception_is_an_episode_local_failure() -> None:
+    bridge = ScriptedBridge([])
+    bridge.dispatch_error = RuntimeError("executor unavailable")
+    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=bridge)
+    env.init(_context())
+
+    transition = env.step(_tool_call("vla_act"))
+
+    assert transition.done is True
+    assert transition.termination_reason == "internal_error"
+    assert transition.action_valid is True
+    assert _payload(transition)["error"]["message"] == "executor unavailable"
 
 
 def test_close_is_idempotent() -> None:
@@ -400,6 +566,50 @@ def test_close_records_all_cleanup_failures() -> None:
     assert env.state is EnvironmentState.CLOSED
 
 
+def test_event_sink_failures_are_recorded_and_reported_on_close() -> None:
+    sink = SelectiveFailingSink(EnvironmentEventKind.INITIALIZED)
+    env = RobotEnvironment(
+        backend=FakeRobotBackend(),
+        tool_bridge=ScriptedBridge([]),
+        event_sink=sink,
+    )
+
+    result = env.init(_context())
+    env.close()
+
+    expected = "environment_initialized: RuntimeError: event recording failed"
+    assert result.metadata["session"]["event_errors"] == [expected]
+    assert env.session is not None
+    assert env.session.event_errors == [expected]
+    assert sink.payloads[EnvironmentEventKind.CLOSED]["event_errors"] == [expected]
+
+
+def test_close_before_init_logs_cleanup_failures(caplog: pytest.LogCaptureFixture) -> None:
+    backend = FakeRobotBackend()
+    backend.close_error = RuntimeError("backend unavailable")
+    bridge = ScriptedBridge([])
+    bridge.close_error = RuntimeError("bridge unavailable")
+    env = RobotEnvironment(backend=backend, tool_bridge=bridge)
+
+    with caplog.at_level("ERROR"):
+        env.close()
+
+    assert "tool bridge cleanup failed before environment close" in caplog.text
+    assert "backend cleanup failed before environment close" in caplog.text
+    assert env.state is EnvironmentState.CLOSED
+
+
+def test_runtime_terminate_closes_the_active_episode() -> None:
+    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+    env.init(_context())
+
+    env.terminate("runtime_cancelled")
+
+    assert env.state is EnvironmentState.TERMINATED
+    assert env.session is not None
+    assert env.session.termination_reason == "runtime_cancelled"
+
+
 def test_init_builds_robot_task() -> None:
     backend = FakeRobotBackend()
     env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
@@ -421,7 +631,55 @@ def test_init_builds_robot_task() -> None:
             environment_version="v1",
         )
     ]
-    assert result.observation == "pick the red cube"
+    assert isinstance(result.observation, str)
+    assert result.observation.startswith("pick the red cube\n\n")
+    assert _initial_payload(result)["observation"]["state"] == [0.0, 0.0, 0.0]
+
+
+def test_init_projects_reset_observation_images_and_info_to_the_first_turn() -> None:
+    fixed_id = "1" * 64
+    wrist_id = "2" * 64
+    backend = FakeRobotBackend()
+    backend.reset_info = {"environment": {"suite": "libero_spatial"}}
+    backend._observation = RobotObservation(
+        state={"proprio": {"eef": [0.0, 0.1, 0.2]}},
+        artifact_refs=(
+            ArtifactRef(id=fixed_id, type="image/png", created_by="test"),
+            ArtifactRef(id=wrist_id, type="image/png", created_by="test"),
+        ),
+        backend_metadata={
+            "artifact_roles": {
+                "fixed_camera": fixed_id,
+                "wrist_camera": wrist_id,
+            }
+        },
+    )
+    loaded: list[str] = []
+
+    def load_artifact(ref: ArtifactRef) -> bytes:
+        loaded.append(ref.id)
+        return f"frame-{ref.id}".encode()
+
+    env = RobotEnvironment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([]),
+        load_artifact=load_artifact,
+    )
+
+    result = env.init(_context(user_prompt="open the top drawer"))
+
+    assert loaded == [fixed_id, wrist_id]
+    assert result.metadata["reset_info"] == {"environment": {"suite": "libero_spatial"}}
+    assert isinstance(result.observation, list)
+    assert result.observation[0] == {"type": "text", "text": "open the top drawer"}
+    assert result.observation[2] == {"type": "text", "text": "FIXED_CAMERA"}
+    assert result.observation[3]["type"] == "image_url"
+    assert result.observation[4] == {"type": "text", "text": "WRIST_CAMERA"}
+    assert result.observation[5]["type"] == "image_url"
+    payload = _initial_payload(result)
+    assert payload["observation"]["state"]["proprio"]["eef"] == [0.0, 0.1, 0.2]
+    assert payload["turns_used"] == 0
+    assert payload["episode_steps_used"] == 0
 
 
 def test_init_adapts_libero_prepared_env_payload() -> None:
@@ -635,6 +893,27 @@ def test_init_requires_the_public_user_prompt_even_with_a_private_instruction() 
         )
 
 
+def test_failed_reset_is_not_retried_and_cleanup_remains_observable() -> None:
+    backend = FakeRobotBackend()
+    backend.reset_error = RuntimeError("simulator reset failed")
+    backend.close_error = RuntimeError("simulator cleanup failed")
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+
+    with pytest.raises(RuntimeError, match="simulator reset failed"):
+        env.init(_context())
+
+    assert env.state is EnvironmentState.FAILED
+    with pytest.raises(EnvironmentLifecycleError, match="init requires created state"):
+        env.init(_context())
+    assert len(backend.reset_calls) == 1
+
+    env.close()
+
+    assert env.session is not None
+    assert env.session.cleanup_errors == ["RuntimeError: backend cleanup failed"]
+    assert env.state is EnvironmentState.CLOSED
+
+
 def test_catalog_rejects_invalid_arguments_without_dispatching() -> None:
     bridge = ScriptedBridge([])
     env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=bridge)
@@ -643,6 +922,8 @@ def test_catalog_rejects_invalid_arguments_without_dispatching() -> None:
     transition = env.step(_tool_call("vla_act", "{}"))
 
     assert transition.done is False
+    assert transition.response_format_valid is True
+    assert transition.env_action_valid is False
     payload = _payload(transition)
     assert payload["tool"]["error"]["code"] == "invalid_arguments"
     assert bridge.dispatched == []
@@ -667,6 +948,44 @@ def test_observation_fault_is_an_episode_local_failure(action: Any) -> None:
     assert payload["next_action_required"] is False
 
 
+@pytest.mark.parametrize(
+    ("action", "field"),
+    [
+        ("planner prose", "success_error"),
+        (_tool_call("vla_act"), "termination_reason_error"),
+    ],
+)
+def test_backend_status_fault_is_an_episode_local_failure(action: Any, field: str) -> None:
+    backend = FakeRobotBackend()
+    bridge = ScriptedBridge([] if isinstance(action, str) else [_ok_result()])
+    env = RobotEnvironment(backend=backend, tool_bridge=bridge)
+    env.init(_context())
+    if field == "termination_reason_error":
+        backend.terminated = True
+    setattr(backend, field, RuntimeError("simulator handle is gone"))
+
+    transition = env.step(action)
+
+    assert transition.done is True
+    assert transition.termination_reason == "internal_error"
+    assert _payload(transition)["error"]["message"] == "simulator handle is gone"
+
+
+def test_planner_text_uses_the_snapshotted_backend_terminal_state() -> None:
+    backend = FakeRobotBackend()
+    backend.terminated = True
+    backend.success = True
+    backend.termination_reason = "task_success"
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+    env.init(_context())
+
+    transition = env.step("task appears complete")
+
+    assert transition.done is True
+    assert transition.success is True
+    assert transition.termination_reason == "task_success"
+
+
 def test_single_tool_call_continuation_keeps_the_matching_call() -> None:
     env = RobotEnvironment(
         backend=FakeRobotBackend(),
@@ -688,9 +1007,40 @@ def test_single_tool_call_continuation_keeps_the_matching_call() -> None:
     assert messages[1]["tool_call_id"] == "c1"
 
 
+def test_terminal_transition_does_not_emit_continuation_messages() -> None:
+    backend = FakeRobotBackend()
+    backend.terminated = True
+    backend.success = True
+    backend.termination_reason = "task_success"
+    env = RobotEnvironment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([_ok_result()]),
+    )
+    env.init(_context())
+    transition = env.step(_tool_call("vla_act"))
+
+    messages = env.continuation_messages(
+        SimpleNamespace(content="", reasoning_content=None, tool_calls=()),
+        transition,
+    )
+
+    assert messages == ()
+
+
 def test_artifact_load_fault_is_an_episode_local_failure() -> None:
     digest = "0" * 64
     backend = FakeRobotBackend()
+
+    def missing_artifact(ref: Any) -> bytes:
+        del ref
+        raise ValueError("artifact content is missing")
+
+    env = RobotEnvironment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([]),
+        load_artifact=missing_artifact,
+    )
+    env.init(_context())
     backend._observation = RobotObservation(
         state=[],
         artifact_refs=(
@@ -704,17 +1054,6 @@ def test_artifact_load_fault_is_an_episode_local_failure() -> None:
         ),
     )
 
-    def missing_artifact(ref: Any) -> bytes:
-        del ref
-        raise ValueError("artifact content is missing")
-
-    env = RobotEnvironment(
-        backend=backend,
-        tool_bridge=ScriptedBridge([]),
-        load_artifact=missing_artifact,
-    )
-    env.init(_context())
-
     transition = env.step("inspect the scene")
 
     assert transition.done is True
@@ -723,21 +1062,40 @@ def test_artifact_load_fault_is_an_episode_local_failure() -> None:
     assert _payload(transition)["error"]["message"] == "artifact content is missing"
 
 
+@pytest.mark.parametrize(
+    ("loaded", "message"),
+    [
+        (b"", "is empty"),
+        ("not-bytes", "loader must return bytes"),
+    ],
+)
+def test_invalid_image_artifact_is_an_episode_local_failure(
+    loaded: object,
+    message: str,
+) -> None:
+    digest = "3" * 64
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([]),
+        load_artifact=lambda ref: loaded,  # type: ignore[return-value]
+    )
+    env.init(_context())
+    backend._observation = RobotObservation(
+        state=[],
+        artifact_refs=(ArtifactRef(id=digest, type="image/png", created_by="test"),),
+    )
+
+    transition = env.step("inspect the scene")
+
+    assert transition.done is True
+    assert transition.termination_reason == "internal_error"
+    assert message in _payload(transition)["error"]["message"]
+
+
 def test_continuation_uses_images_preloaded_during_the_environment_step() -> None:
     digest = "1" * 64
     backend = FakeRobotBackend()
-    backend._observation = RobotObservation(
-        state=[],
-        artifact_refs=(
-            ArtifactRef(
-                id=digest,
-                location=f"11/{digest}",
-                hash=digest,
-                type="image/png",
-                created_by="test",
-            ),
-        ),
-    )
     loaded: list[Any] = []
 
     def load_artifact(ref: Any) -> bytes:
@@ -750,6 +1108,18 @@ def test_continuation_uses_images_preloaded_during_the_environment_step() -> Non
         load_artifact=load_artifact,
     )
     env.init(_context())
+    backend._observation = RobotObservation(
+        state=[],
+        artifact_refs=(
+            ArtifactRef(
+                id=digest,
+                location=f"11/{digest}",
+                hash=digest,
+                type="image/png",
+                created_by="test",
+            ),
+        ),
+    )
     transition = env.step("inspect the scene")
 
     messages = env.continuation_messages(
@@ -799,8 +1169,54 @@ def test_project_model_action_text_is_none() -> None:
     assert project_model_action("some planner prose") is None
 
 
+def test_project_model_action_does_not_treat_python_tags_as_robot_tools() -> None:
+    assert project_model_action("<python_code>print('inspect')</python_code>") is None
+    assert project_model_action({"content": "<python_code>print('inspect')</python_code>"}) is None
+
+
 def test_project_model_action_tool_call() -> None:
     projected = project_model_action(_tool_call("vla_act"))
+    assert isinstance(projected, ToolRequest)
+    assert projected.tool_id == "vla_act"
+
+
+def test_project_response_preserves_tool_call_content_and_reasoning() -> None:
+    bridge = ScriptedBridge([_ok_result()])
+    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=bridge)
+    env.init(_context())
+    response = SimpleNamespace(
+        content="move carefully",
+        reasoning_content="the cube is near the gripper",
+        tool_calls=(
+            ToolCall(
+                id="c1",
+                name="vla_act",
+                arguments=json.dumps({"instruction": "pick the red cube"}),
+            ),
+        ),
+    )
+
+    projected = env.project_response(response)
+    transition = env.step(projected)
+
+    assert projected["content"] == "move carefully"
+    assert projected["reasoning_content"] == "the cube is near the gripper"
+    assert transition.done is False
+    dispatched = bridge.dispatched[0][0]
+    assert "content" not in dispatched
+    assert "reasoning_content" not in dispatched
+    assert dispatched["tool_calls"][0]["function"]["name"] == "vla_act"
+    assert env.project_response(SimpleNamespace(content="inspect", tool_calls=())) == "inspect"
+
+
+def test_structured_robot_call_ignores_python_tags_in_assistant_content() -> None:
+    action = {
+        "content": "<python_code>print('reasoning only')</python_code>",
+        **_tool_call("vla_act"),
+    }
+
+    projected = project_model_action(action)
+
     assert isinstance(projected, ToolRequest)
     assert projected.tool_id == "vla_act"
 
