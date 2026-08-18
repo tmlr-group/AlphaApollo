@@ -1622,7 +1622,7 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
     if resource.type == "robocasa":
         options = _closed_options(
             resource.options,
-            allowed={"environment_version"},
+            allowed={"environment_version", "enable_depth"},
             required=set(),
             where="environment.options.backend.options",
         )
@@ -1631,6 +1631,7 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
                 options["environment_version"],
                 "environment.options.backend.options.environment_version",
             )
+        _validate_enable_depth(options)
         return
     if resource.type == "libero":
         _validate_libero_backend_options(resource.options)
@@ -1654,6 +1655,20 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
         )
 
 
+def _validate_enable_depth(options: Mapping[str, Any]) -> None:
+    """Reject a non-bool ``enable_depth`` before a backend renders anything.
+
+    The option gates live metric depth, which the geometry tools need. Accepting
+    a truthy non-bool here would let a config read as enabling depth while the
+    backend received something it never promised to honour.
+    """
+
+    if "enable_depth" not in options:
+        return
+    if not isinstance(options["enable_depth"], bool):
+        raise ConfigError("environment.options.backend.options.enable_depth must be a boolean")
+
+
 def _validate_libero_backend_options(value: object) -> None:
     """Validate the in-process LIBERO simulator options without importing LIBERO."""
 
@@ -1668,10 +1683,12 @@ def _validate_libero_backend_options(value: object) -> None:
             "settle_steps",
             "record_dir",
             "record_fps",
+            "enable_depth",
         },
         required=set(),
         where="environment.options.backend.options",
     )
+    _validate_enable_depth(options)
     for name in ("camera_height", "camera_width", "max_episode_steps", "record_fps"):
         if name in options:
             candidate = options[name]
@@ -1829,6 +1846,7 @@ def _libero_robot_backend(
         settle_steps=options.get("settle_steps", 0),
         record_dir=options.get("record_dir"),
         record_fps=options.get("record_fps", 20),
+        enable_depth=options.get("enable_depth", False),
     )
 
 
@@ -1885,13 +1903,15 @@ def _robocasa_robot_backend(
         raise ConfigError("environment.options.backend.type must be 'robocasa'")
     options = _closed_options(
         resource.options,
-        allowed={"environment_version"},
+        allowed={"environment_version", "enable_depth"},
         required=set(),
         where="environment.options.backend.options",
     )
+    _validate_enable_depth(options)
     return RoboCasaBackend(
         artifact_store=artifact_store,
         environment_version=options.get("environment_version"),
+        enable_depth=options.get("enable_depth", False),
     )
 
 

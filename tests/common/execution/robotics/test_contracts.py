@@ -6,11 +6,13 @@ import pytest
 
 from alphaapollo.common.execution.robotics import (
     RobotAction,
+    RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
     RobotTask,
     RobotTransition,
 )
+from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
 
 
 def _observation() -> RobotObservation:
@@ -54,6 +56,64 @@ def test_observation_is_json_only_and_copied_at_the_boundary() -> None:
             state={"camera": b"raw image bytes"},
             timestamp="2026-08-16T00:00:00Z",
         )
+
+
+def test_grounded_point_is_validated_and_json_auditable() -> None:
+    point = RobotGroundedPoint(
+        camera="fixed_camera",
+        pixel_x=1,
+        pixel_y=2,
+        image_width=4,
+        image_height=5,
+        depth_m=0.75,
+        world_xyz=(0.1, -0.2, 0.75),
+        steps_used=3,
+        observation_timestamp="2026-08-18T00:00:00Z",
+    )
+
+    assert point.to_dict() == {
+        "camera": "fixed_camera",
+        "pixel": {"x": 1, "y": 2},
+        "image_size": {"width": 4, "height": 5},
+        "depth_m": 0.75,
+        "world_xyz": [0.1, -0.2, 0.75],
+        "frame": "world",
+        "steps_used": 3,
+        "observation_timestamp": "2026-08-18T00:00:00Z",
+    }
+    with pytest.raises(ValueError, match="inside"):
+        RobotGroundedPoint(
+            camera="fixed_camera",
+            pixel_x=4,
+            pixel_y=0,
+            image_width=4,
+            image_height=5,
+            depth_m=0.75,
+            world_xyz=(0.1, -0.2, 0.75),
+            steps_used=0,
+        )
+
+
+def test_metric_depth_back_projection_uses_intrinsics_and_camera_pose() -> None:
+    point = ground_metric_depth(
+        camera="fixed_camera",
+        pixel_x=3,
+        pixel_y=2,
+        image_width=8,
+        image_height=6,
+        depth_m=2.0,
+        intrinsics=((2.0, 0.0, 1.0), (0.0, 2.0, 1.0), (0.0, 0.0, 1.0)),
+        camera_to_world=(
+            (1.0, 0.0, 0.0, 0.5),
+            (0.0, 1.0, 0.0, -0.5),
+            (0.0, 0.0, 1.0, 1.0),
+            (0.0, 0.0, 0.0, 1.0),
+        ),
+        steps_used=0,
+        observation_timestamp="now",
+    )
+
+    assert point.world_xyz == pytest.approx((2.5, 0.5, 3.0))
 
 
 def test_action_is_typed_and_preserves_provenance() -> None:
