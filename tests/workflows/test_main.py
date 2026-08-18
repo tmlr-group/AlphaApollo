@@ -1224,6 +1224,20 @@ def test_conflicting_roles_cannot_share_agent_verifier_target(tmp_path: Path) ->
         workflow_main.run_workflow(config, inputs=())
 
 
+def test_runtime_validation_accepts_and_bounds_image_history_messages(tmp_path: Path) -> None:
+    options = _run_mapping(tmp_path)["runtimes"]["solver"]["options"]
+    options["image_history_messages"] = 4
+    workflow_resources._validate_runtime_resource(
+        "solver", ResourceConfig(type="alphaapollo", options=options)
+    )
+
+    options["image_history_messages"] = 0
+    with pytest.raises(ConfigError, match="image_history_messages"):
+        workflow_resources._validate_runtime_resource(
+            "solver", ResourceConfig(type="alphaapollo", options=options)
+        )
+
+
 def test_loader_joins_environment_task_payload_without_exposing_it_as_metadata(
     tmp_path: Path,
 ) -> None:

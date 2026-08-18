@@ -1466,3 +1466,114 @@ def test_tools_must_be_a_sequence_of_mappings(tools: Any) -> None:
             environment_factory=lambda _task: object(),
             tools=tools,
         )
+
+
+def test_window_image_history_keeps_only_the_newest_n_image_messages() -> None:
+    window = runtime_module._window_image_history
+
+    def image_message(turn: int) -> dict[str, Any]:
+        return {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": f"turn {turn}"},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{turn}"}},
+            ],
+        }
+
+    messages = [
+        {"role": "system", "content": "drive the robot"},
+        image_message(0),
+        {"role": "assistant", "content": "acting"},
+        image_message(1),
+        image_message(2),
+    ]
+
+    windowed = window(tuple(messages), 2)
+
+    assert [m["role"] for m in windowed] == [m["role"] for m in messages]
+    old_blocks = windowed[1]["content"]
+    assert all(block.get("type") != "image_url" for block in old_blocks)
+    assert old_blocks[0] == {"type": "text", "text": "turn 0"}
+    assert old_blocks[-1] == {
+        "type": "text",
+        "text": runtime_module._OMITTED_IMAGES_TEXT,
+    }
+    assert any(block.get("type") == "image_url" for block in windowed[3]["content"])
+    assert any(block.get("type") == "image_url" for block in windowed[4]["content"])
+    # The slot's own history must stay complete; only the request copy changes.
+    assert any(block.get("type") == "image_url" for block in messages[1]["content"])
+
+
+def test_window_image_history_none_preserves_every_image() -> None:
+    window = runtime_module._window_image_history
+    messages = (
+        {
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}}],
+        },
+    )
+
+    assert window(messages, None) == messages
+
+
+def test_window_image_history_counts_adjacent_image_messages_independently() -> None:
+    window = runtime_module._window_image_history
+
+    def image_message(label: str) -> dict[str, Any]:
+        return {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": label},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{label}"}},
+            ],
+        }
+
+    # A single Environment continuation may return multiple adjacent messages;
+    # the option deliberately counts messages, not implicit Environment turns.
+    messages = (image_message("view-a"), image_message("view-b"))
+
+    windowed = window(messages, 1)
+
+    assert all(block["type"] != "image_url" for block in windowed[0]["content"])
+    assert any(block["type"] == "image_url" for block in windowed[1]["content"])
+
+
+def test_window_image_history_preserves_responses_content_dialect() -> None:
+    window = runtime_module._window_image_history
+    messages = (
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "old scene"},
+                {"type": "input_image", "image_url": "data:image/png;base64,old"},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "new scene"},
+                {"type": "input_image", "image_url": "data:image/png;base64,new"},
+            ],
+        },
+    )
+
+    windowed = window(messages, 1)
+
+    assert windowed[0]["content"] == [
+        {"type": "input_text", "text": "old scene"},
+        {"type": "input_text", "text": runtime_module._OMITTED_IMAGES_TEXT},
+    ]
+    assert windowed[1] == messages[1]
+    # Request assembly must not mutate the stored trajectory snapshot.
+    assert messages[0]["content"][1]["type"] == "input_image"
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5])
+def test_image_history_messages_must_be_a_positive_integer(value: Any) -> None:
+    with pytest.raises(ValueError, match="image_history_messages"):
+        AlphaApolloAgentRuntime(
+            _Backend({}),
+            model="fake",
+            environment_factory=lambda _task: object(),
+            image_history_messages=value,
+        )
