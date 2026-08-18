@@ -76,12 +76,33 @@ environments = ["omegaconf>=2.3", "requests>=2.31"]
 # bumps its major yearly. Raise a bound only after running ``pytest -q`` against
 # the new major and updating the version recorded here.
 data = ["datasets>=2.16,<6", "pyarrow>=15,<26"]
+# LIBERO is deliberately NOT an extra, and `prepare_libero` therefore never
+# requires one to be installed: it imports the benchmark API only when a row is
+# normalized, and accepts a `checkout_path` instead. Measured against upstream
+# rather than assumed:
+#   * https://github.com/Lifelong-Robot-Learning/LIBERO declares
+#     `install_requires=[]` while `libero/libero/benchmark/__init__.py` imports
+#     `torch`, so a pip install of it produces a package that cannot import.
+#   * That `setup.py` uses `find_packages()` with no `MANIFEST.in`, and
+#     `bddl_files/`, `init_files/`, and `assets/` hold no `__init__.py`, so the
+#     BDDL and initial-state files this preparer reads ship only in a checkout.
+#   * The `libero` project on PyPI (0.1.1) is a separate repackaging by
+#     huggingface/lerobot-libero, not the upstream `robotics/UPSTREAM.md`
+#     documents, and pins `robosuite==1.4.0` and `robomimic==0.2.0`.
+# Clone the official repository and pass `--checkout-path`; see
+# `alphaapollo/data_preprocess/robotics/UPSTREAM.md`.
 # Symbolic answer grading; integer-answer benchmarks never need it.
 # Run against sympy 1.14.0; sympy 2 is unreleased and unmeasured.
 math = ["sympy>=1.12,<2"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
+# No `robocasa` extra: the snapshot generator's one new third-party import
+# is `robocasa` itself, which is a source install (see
+# alphaapollo/data_preprocess/robotics/UPSTREAM.md) that brings its own
+# robosuite/mujoco/numpy pins. An extra naming those transitive packages
+# would read as "this installs the generator's runtime" while installing
+# something that still cannot run it. Preparation needs none of it.
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 
@@ -99,6 +120,7 @@ include-package-data = true
 "alphaapollo.common.prompts" = ["README.md"]
 "alphaapollo.common.prompts.resources.roles" = ["*.yaml"]
 "alphaapollo.common.prompts.resources.environments" = ["*.yaml"]
+"alphaapollo.data_preprocess.snapshots" = ["*.jsonl", "*.json"]
 "alphaapollo.learning.adapters" = ["json/*.json"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.runtime.external.bridge" = ["*.ts"]

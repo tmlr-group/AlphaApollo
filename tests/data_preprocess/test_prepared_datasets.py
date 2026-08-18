@@ -20,6 +20,12 @@ from alphaapollo.data_preprocess import (
     read_records,
     task_uid,
 )
+from alphaapollo.data_preprocess.core import (
+    BuildRequest,
+    NormalizeContext,
+    PreparedExample,
+    prepare_dataset,
+)
 from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
 from alphaapollo.data_preprocess.prepare_custom_data import prepare as prepare_custom_data
 
@@ -261,9 +267,9 @@ def test_custom_multi_split_build_requires_an_id_key(tmp_path: Path) -> None:
 def test_reserved_private_fields_are_written_and_left_empty(tmp_path: Path) -> None:
     """`env_payload` and `reference_solution` are reserved, not forgotten.
 
-    No preparer fills them and no reader consumes them yet, but they are part of
-    the persisted private row so the training and SFT paths have a place to plug
-    in. Removing them as dead fields would be a schema break.
+    No shipped preparer fills them, but they are part of the persisted private
+    row so the Workflow Environment channel and a future SFT path have a place
+    to plug in. Removing them as dead fields would be a schema break.
     """
 
     prepared = _prepare_aime_jsonl(tmp_path)
@@ -633,3 +639,68 @@ def test_reader_api_accepts_plain_string_paths(tmp_path: Path) -> None:
     assert read_records(str(prepared.public_splits["test"]))
     assert read_manifest(str(prepared.manifest_path)).build_id
     assert read_prepared("aime_test", "v1", str(tmp_path / "prepared"))
+
+
+def _generated_example(raw: dict, context: NormalizeContext) -> PreparedExample:
+    record_id = str(raw["id"])
+    return PreparedExample(
+        task_uid=task_uid(context.source_id, record_id),
+        source_id=context.source_id,
+        source_record_id=record_id,
+        source_order=context.source_order,
+        split=context.split,
+        statement=str(raw["statement"]),
+        answer="42",
+        grader_id="exact_match",
+        source_uri="fixture://generated",
+        source_revision="fixture-revision",
+        dataset_license="unverified",
+        raw_digest=raw_digest(raw),
+        builder_version="1",
+    )
+
+
+def _prepare_generated(tmp_path: Path, *, data_source: str, build_options: dict | None = None):
+    request = BuildRequest(
+        dataset_name="generated",
+        dataset_version="v1",
+        data_source=data_source,
+        revision=None,
+        splits=("test",),
+        output_root=tmp_path / "prepared",
+        output_format=OutputFormat.JSONL,
+        if_exists=ExistingPolicy.REUSE,
+    )
+    return prepare_dataset(
+        request,
+        _generated_example,
+        builder_name="fixture",
+        builder_version="1",
+        build_options=build_options,
+        source_rows={"test": [{"id": "one", "statement": "What is 40 + 2?"}]},
+    )
+
+
+def test_generated_rows_refuse_a_data_source_the_build_never_read(tmp_path: Path) -> None:
+    """`source_rows` skips both io helpers, so `data_source` must name the generator.
+
+    Neither `io.source_fingerprint` nor `io.load_source` runs on this path. A
+    file path would therefore be recorded in the manifest as the source of bytes
+    nothing opened, and a bare Hub repo id would reach the manifest without the
+    exact-revision guard both helpers enforce.
+    """
+
+    unread = _write_jsonl(tmp_path / "unread.jsonl", _aime_rows())
+
+    with pytest.raises(ValueError) as local_failure:
+        _prepare_generated(tmp_path, data_source=str(unread))
+    assert str(unread) in str(local_failure.value)
+    assert "never read" in str(local_failure.value)
+
+    with pytest.raises(ValueError) as hub_failure:
+        _prepare_generated(tmp_path, data_source="an-org/a-dataset")
+    assert "an-org/a-dataset" in str(hub_failure.value)
+    assert "scheme-qualified pseudo-URI" in str(hub_failure.value)
+
+    prepared = _prepare_generated(tmp_path, data_source="fixture://generated/one")
+    assert read_manifest(prepared.manifest_path).data_source == "fixture://generated/one"

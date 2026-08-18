@@ -504,6 +504,58 @@ class TestRunBatchContract:
         )
         assert result.metadata["environment_init"] == {"source": "environment"}
 
+    def test_private_payload_reaches_only_the_environment_boundary(self) -> None:
+        factory_tasks: list[AgentTask] = []
+        contexts: list[object] = []
+        session_tasks: list[AgentTask] = []
+
+        class PayloadEnvironment(_RecordingEnvironment):
+            def init(self, context: object) -> EnvironmentInitResult:
+                contexts.append(context)
+                return super().init(context)
+
+        class CapturingSession(FakeExternalSession):
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                session_tasks.append(task)
+                return super().run(task, workspace=workspace)
+
+        def environment_factory(task: AgentTask) -> PayloadEnvironment:
+            factory_tasks.append(task)
+            return PayloadEnvironment()
+
+        runtime = ExternalAgentRuntime(
+            CapturingSession,
+            agent="fake",
+            model="m",
+            environment_factory=environment_factory,
+        )
+        task = _task(
+            "private",
+            metadata={"source": "public"},
+            task_payload={
+                "answer": "PRIVATE-ANSWER-CANARY",
+                "token": "PRIVATE-TOKEN-CANARY",
+            },
+        )
+
+        result = runtime.run(task)
+
+        assert factory_tasks == [task]
+        assert factory_tasks[0].task_payload == {
+            "answer": "PRIVATE-ANSWER-CANARY",
+            "token": "PRIVATE-TOKEN-CANARY",
+        }
+        context = contexts[0]
+        assert context.task_payload == {  # type: ignore[attr-defined]
+            "answer": "PRIVATE-ANSWER-CANARY",
+            "token": "PRIVATE-TOKEN-CANARY",
+        }
+        assert session_tasks[0].task_payload == {}
+        assert session_tasks[0].metadata == {"source": "public"}
+        assert result.metadata["source"] == "public"
+        assert "PRIVATE-ANSWER-CANARY" not in repr(result)
+        assert "PRIVATE-TOKEN-CANARY" not in repr(result)
+
     def test_unbridged_tool_activity_cannot_masquerade_as_environment_steps(self) -> None:
         runtime = ExternalAgentRuntime(
             session_factory(
@@ -796,6 +848,21 @@ def test_sessions_are_created_per_task_not_shared(tmp_path: Path) -> None:
 
 
 class TestSafeInput:
+    def test_private_payload_without_an_environment_fails_before_session_creation(self) -> None:
+        sessions_created = 0
+
+        def create_session() -> FakeExternalSession:
+            nonlocal sessions_created
+            sessions_created += 1
+            return FakeExternalSession(answer="should not run")
+
+        runtime = ExternalAgentRuntime(create_session, agent="fake", model="scripted")
+
+        with pytest.raises(ValueError, match="task_payload requires environment_factory"):
+            runtime.run(_task(task_payload={"answer": "PRIVATE-ANSWER-CANARY"}))
+
+        assert sessions_created == 0
+
     def test_evaluator_only_material_never_reaches_an_external_process(self) -> None:
         # The same gate DefaultEnvironment applies, so a grading key smuggled
         # through metadata fails before a subprocess is ever spawned.
