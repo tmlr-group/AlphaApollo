@@ -424,6 +424,125 @@ def test_init_builds_robot_task() -> None:
     assert result.observation == "pick the red cube"
 
 
+def test_init_adapts_libero_prepared_env_payload() -> None:
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+
+    env.init(
+        _context(
+            user_prompt="open the top drawer",
+            task_payload={
+                "benchmark": "libero",
+                "environment_version": "libero-v1.0.1",
+                "suite": "libero_spatial",
+                "task_order_index": 0,
+                "task_index": 3,
+                "task_name": "open_drawer",
+                "problem_folder": "libero_spatial",
+                "bddl_file": "open_drawer.bddl",
+                "init_states_file": "open_drawer.pruned_init",
+                "demonstration_id": "open_drawer_demo",
+                "demonstration_path": "libero_spatial/open_drawer_demo.hdf5",
+                "initial_state_index": 0,
+            },
+        )
+    )
+
+    assert backend.reset_calls == [
+        RobotTask(
+            task_id="t1",
+            benchmark="libero",
+            instruction="open the top drawer",
+            environment_version="libero-v1.0.1",
+            backend_metadata={
+                "suite": "libero_spatial",
+                "task_order_index": 0,
+                "task_index": 3,
+                "task_name": "open_drawer",
+                "problem_folder": "libero_spatial",
+                "bddl_file": "open_drawer.bddl",
+                "init_states_file": "open_drawer.pruned_init",
+                "demonstration_id": "open_drawer_demo",
+                "demonstration_path": "libero_spatial/open_drawer_demo.hdf5",
+                "initial_state_index": 0,
+            },
+        )
+    ]
+
+
+def test_init_adapts_robocasa_prepared_env_payload() -> None:
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+
+    env.init(
+        _context(
+            user_prompt="set up the coffee station",
+            task_payload={
+                "benchmark": "robocasa",
+                "environment_version": "robocasa-921c9a5+robosuite-5ce6643",
+                "task_name": "CoffeeSetup",
+                "layout_id": 2,
+                "style_id": 5,
+                "scene_seed": 42,
+            },
+        )
+    )
+
+    assert backend.reset_calls == [
+        RobotTask(
+            task_id="t1",
+            benchmark="robocasa",
+            instruction="set up the coffee station",
+            environment_version="robocasa-921c9a5+robosuite-5ce6643",
+            backend_metadata={
+                "task_name": "CoffeeSetup",
+                "layout_id": 2,
+                "style_id": 5,
+                "scene_seed": 42,
+            },
+        )
+    ]
+
+
+def test_init_keeps_nested_backend_metadata_compatibility() -> None:
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+
+    env.init(
+        _context(
+            task_payload={
+                "benchmark": "libero",
+                "environment_version": "libero-v1.0.1",
+                "backend_metadata": {"suite": "libero_spatial", "task_index": 3},
+            }
+        )
+    )
+
+    assert backend.reset_calls[0].backend_metadata == {
+        "suite": "libero_spatial",
+        "task_index": 3,
+    }
+
+
+def test_init_rejects_duplicate_flat_and_nested_backend_metadata() -> None:
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+
+    with pytest.raises(ValueError, match="must not appear both flat"):
+        env.init(
+            _context(
+                task_payload={
+                    "benchmark": "libero",
+                    "environment_version": "libero-v1.0.1",
+                    "suite": "libero_spatial",
+                    "backend_metadata": {"suite": "libero_object"},
+                }
+            )
+        )
+
+    assert backend.reset_calls == []
+
+
 def test_environment_reexports_canonical_robot_contracts() -> None:
     assert RobotTask is CanonicalRobotTask
     assert RobotObservation is CanonicalRobotObservation

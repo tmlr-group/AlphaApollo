@@ -72,6 +72,10 @@ _TERMINATION_TURNS = "max_turns_exhausted"
 _TERMINATION_STEPS = "max_episode_steps_exhausted"
 _TERMINATION_INTERNAL = "internal_error"
 
+_ROBOT_TASK_ENVELOPE_FIELDS = frozenset(
+    {"instruction", "benchmark", "environment_version", "backend_metadata"}
+)
+
 
 def _positive_int_or_none(value: object, *, name: str) -> int | None:
     if value is None:
@@ -89,6 +93,26 @@ def _require_non_empty_string(value: object, *, name: str) -> str:
     if not value.strip():
         raise ValueError(f"{name} must be non-empty")
     return value
+
+
+def _backend_metadata_from_payload(task_payload: Mapping[str, Any]) -> dict[str, Any]:
+    nested = task_payload.get("backend_metadata", {})
+    if nested is None:
+        nested = {}
+    if not isinstance(nested, Mapping):
+        raise TypeError("robotics task payload backend_metadata must be a mapping")
+
+    flat = {
+        key: value for key, value in task_payload.items() if key not in _ROBOT_TASK_ENVELOPE_FIELDS
+    }
+    duplicate_fields = sorted(set(nested).intersection(flat), key=repr)
+    if duplicate_fields:
+        joined = ", ".join(repr(field) for field in duplicate_fields)
+        raise ValueError(
+            "robotics task payload metadata fields must not appear both flat and "
+            f"inside backend_metadata: {joined}"
+        )
+    return {**dict(nested), **flat}
 
 
 class RobotEnvironment(BaseEnvironment[str, Any]):
@@ -379,11 +403,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 
     def _build_task(self, context: EnvironmentContext) -> RobotTask:
         task_payload = context.task_payload or {}
-        backend_metadata = task_payload.get("backend_metadata", {})
-        if backend_metadata is None:
-            backend_metadata = {}
-        if not isinstance(backend_metadata, Mapping):
-            raise TypeError("robotics task payload backend_metadata must be a mapping")
+        backend_metadata = _backend_metadata_from_payload(task_payload)
 
         instruction = _require_non_empty_string(
             context.user_prompt,
