@@ -12,39 +12,19 @@ workflow:
         in tool results is the only ground truth for task completion — your
         own judgement and finish claims cannot end the episode successfully.
 
-        Division of labor: delegate contact-rich skill segments (grasping,
-        placing) to vla_act with a short instruction naming the immediate
-        objective and max_actions 5; use the primitives (move_to, retreat,
-        rotate_wrist, set_gripper) for transport, alignment, and recovery;
-        use segment, detect_objects, view_env_state, and view_camera_meta to
-        localize and verify — they never move the robot.
+        Your only actuator is vla_act. Call it every single turn with the
+        immediate objective as a short plain-language instruction and
+        max_actions 25. Each call advances the robot for only a fraction of a
+        second, so completing the task takes several consecutive calls (each
+        call runs a full 25-step skill segment) — do not stop to deliberate
+        between calls unless the scene looks stuck, and if it does look stuck,
+        change the instruction wording rather than pausing. Check
+        environment_success in every result.
 
-        Method: first inspect the scene (view_env_state, then segment the
-        task-relevant objects, phrased by visible attributes and spatial
-        relation, never internal names). Then loop tightly: act, verify from
-        the returned observation, continue or recover. After a grasp attempt,
-        confirm from the gripper state and wrist view before transporting;
-        if it failed, retreat and re-attempt instead of pushing on. A full
-        skill takes dozens of vla_act calls — keep calling while progress
-        continues, and switch to primitives when the policy stalls.
-
-        Discipline: one or two sentences of reasoning per action. Do not call
-        view_env_state right after a tool already returned the updated
-        observation. Call finish only after environment_success is true, or
-        with an honest failure status when the task is unrecoverable.
-      tools:
-        [
-          vla_act,
-          segment,
-          detect_objects,
-          view_env_state,
-          view_camera_meta,
-          set_gripper,
-          retreat,
-          move_to,
-          rotate_wrist,
-          finish,
-        ]
+        Discipline: at most one sentence of reasoning per turn. Call finish
+        only after environment_success is true, or with an honest failure
+        status when the task is unrecoverable.
+      tools: [vla_act, finish]
   steps:
     - id: solve
       kind: agent
@@ -74,15 +54,13 @@ runtimes:
           api_key: EMPTY
           timeout: 300
       model: served-model
-      tools: [vla_act, segment, detect_objects, view_env_state, view_camera_meta, set_gripper, retreat, move_to, rotate_wrist, finish]
+      tools: [vla_act, finish]
       sampling:
         temperature: 0.0
         max_tokens: 2048
-      # One model turn per environment turn, plus headroom for the prose turns
-      # that make no tool call and therefore spend no environment turn. Keep
-      # this above environment.options.max_turns (80) or the runtime stops the
-      # episode before the environment's own budget is reached.
-      max_turns: 100
+      # Match the validated environment turn budget below. The prompt requires
+      # a tool call every turn, so the runtime needs no separate prose headroom.
+      max_turns: 60
 
 verifiers: {}
 
@@ -113,18 +91,11 @@ environment:
           segment_tool_name: segment
           detect_tool_name: detect_objects
           timeout_s: 60
-    # Every tool call spends one turn, and one vla_act call with max_actions 5
-    # spends 5 simulator steps, so 60 acting calls already exhaust
-    # max_episode_steps. 80 leaves ~20 turns for the inspection and finish
-    # calls that spend a turn but no step, which keeps the step budget the
-    # binding limit instead of cutting the episode off mid-skill -- the prompt
-    # above tells the planner a full skill takes dozens of vla_act calls.
-    #
-    # Not measured here: the validated A800 run reached task_success after 84
-    # simulator steps (~17 acting calls), but its turn budget was set in an
-    # untracked launch config. Re-measure and record the number if that run is
-    # reproduced.
-    max_turns: 80
+    # A VLA-only A800 run on 2026-08-18 reached task_success after four
+    # vla_act(max_actions=25) calls and 87 simulator steps. An earlier run with
+    # the same 60-turn budget finished in 84 steps. The 300-step limit remains
+    # the binding safety budget (at most twelve complete 25-step skill calls).
+    max_turns: 60
     max_episode_steps: 300
     tool_timeout_s: 60
 

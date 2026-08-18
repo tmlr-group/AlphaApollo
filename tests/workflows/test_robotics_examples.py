@@ -13,10 +13,11 @@ from alphaapollo.workflows.resources import validate_composition_config
 
 def test_libero_demo_example_loads_robot_task_payload() -> None:
     repository_root = Path(__file__).parents[2]
+    raw_config = yaml.safe_load(
+        (repository_root / "examples/robotics/configs/libero_demo.yaml").read_text()
+    )
     config = parse_run_config(
-        yaml.safe_load(
-            (repository_root / "examples/robotics/configs/libero_demo.yaml").read_text()
-        ),
+        raw_config,
         base_dir=repository_root / "examples/robotics/configs",
     )
     # parse_run_config only checks the shape of each resource; the runtime
@@ -25,6 +26,14 @@ def test_libero_demo_example_loads_robot_task_payload() -> None:
     validate_composition_config(config)
     inputs = workflow_data.load_prepared_inputs(config)
 
+    assert raw_config["workflow"]["roles"][0]["tools"] == ["vla_act", "finish"]
+    assert raw_config["runtimes"]["solver"]["options"]["tools"] == [
+        "vla_act",
+        "finish",
+    ]
+    assert raw_config["runtimes"]["solver"]["options"]["max_turns"] == 60
+    assert "max_actions 25" in raw_config["workflow"]["roles"][0]["system_prompt"]
+    assert raw_config["environment"]["options"]["max_turns"] == 60
     assert inputs[0].task_payload["benchmark"] == "libero"
     assert inputs[0].task_payload["environment_version"] == "libero-v1.0.1"
     assert inputs[0].task_payload["backend_metadata"]["suite"] == "libero_spatial"

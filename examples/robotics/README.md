@@ -3,8 +3,10 @@
 Two runnable Workflow recipes for the robotics environment, kept together with
 the data and services they need:
 
-- `configs/libero_demo.yaml` — in-process LIBERO simulator plus two Streamable
-  HTTP MCP providers (VLA and perception);
+- `configs/libero_demo.yaml` — validated VLA-only LIBERO recipe; it declares
+  Streamable HTTP MCP providers for VLA and perception because the robotics
+  environment requires both provider slots, but grants only `vla_act` and
+  `finish` to the planner;
 - `configs/robocasa_demo.yaml` — in-process RoboCasa simulator with offline
   `fake` providers;
 - `data/` — one prepared row per demo (`*_public.jsonl` holds the instruction,
@@ -40,9 +42,11 @@ the config.
 
 What this tier does and does not exercise:
 
-- **Does**: the MCP transport, the `vla_act` / `segment` / `detect_objects`
-  request and response contracts, the environment's turn and step accounting,
-  the artifact and trajectory plumbing, and the planner's tool-calling loop.
+- **Does**: the MCP transport and `vla_act` request/response contract, the
+  environment's turn and step accounting, the artifact and trajectory
+  plumbing, and the planner's tool-calling loop. The perception fixture is
+  started to satisfy the environment's required provider slot, but the
+  VLA-only recipe does not grant its tools to the planner.
 - **Does not**: any perception or control. The VLA returns `max_actions` zero
   actions and the perception service returns an empty `items` list, so the arm
   never moves, nothing is ever detected, and no episode can reach
@@ -59,11 +63,13 @@ python examples/robotics/run_libero_demo.py --config examples/robotics/configs/r
 python -m alphaapollo.workflows.main --config examples/robotics/configs/libero_demo.yaml
 ```
 
-## Real-model tier: Pi0.5 and SAM3
+## Real-model tier: Pi0.5 and optional SAM3
 
 `services/pi05_vla_server.py` and `services/sam3_hf_server.py` serve the same
 wire contracts from real checkpoints. They are not started by `serve_local.sh`:
-each takes required flags and loads weights, so launch them by hand.
+each takes required flags and loads weights, so launch them by hand. The shipped
+LIBERO recipe is VLA-only and needs Pi0.5; SAM3 is available for custom hybrid
+recipes, but that path is not the validated default.
 
 ```bash
 python -m pip install -e ".[mcp,robotics-services]"
