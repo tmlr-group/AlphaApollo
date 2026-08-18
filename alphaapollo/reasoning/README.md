@@ -39,6 +39,21 @@ and its stream parser; `bridge/` serves AlphaApollo's own tools to an agent
 that would otherwise use its own, and only `bridge/mcp_server.py` needs the
 optional `mcp` extra.
 
+## Multimodal request history
+
+Native runtimes may set
+`runtimes.<name>.options.image_history_messages` to a positive integer. Before
+each Generation request, AlphaApollo keeps image blocks only in the newest N
+image-bearing messages; older messages retain their text and receive a neutral
+omission placeholder. The complete trajectory remains unchanged. `null` keeps
+the historical unbounded behavior.
+
+The unit is deliberately a message, not an Environment turn: multiple image
+blocks inside one message count once, while multiple image-bearing messages
+returned by one continuation count separately. Chat-style `image_url` blocks,
+Responses-style `input_image` blocks, and generic `image` blocks are recognized;
+the replacement text block preserves the Chat or Responses content dialect.
+
 ## The invariant that matters
 
 Passing is not certifying. `VerificationResult.certified` requires a `pass`

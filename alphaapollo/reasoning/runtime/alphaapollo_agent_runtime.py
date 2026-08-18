@@ -61,9 +61,7 @@ _EnvironmentInit = EnvironmentInitialization
 _normalize_init = normalize_environment_init
 
 _IMAGE_BLOCK_TYPES = frozenset({"image_url", "input_image", "image"})
-_OMITTED_IMAGES_TEXT = (
-    "[camera frames from this earlier turn were omitted by the image history window]"
-)
+_OMITTED_IMAGES_TEXT = "[earlier image content omitted]"
 
 
 def _message_has_images(message: Mapping[str, Any]) -> bool:
@@ -78,12 +76,20 @@ def _message_has_images(message: Mapping[str, Any]) -> bool:
 def _strip_image_blocks(message: dict[str, Any]) -> dict[str, Any]:
     content = message.get("content")
     assert isinstance(content, Sequence) and not isinstance(content, (str, bytes))
+    # Responses pairs input_image with input_text; Chat-style messages use text.
+    placeholder_type = (
+        "input_text"
+        if any(
+            isinstance(block, Mapping) and block.get("type") == "input_image" for block in content
+        )
+        else "text"
+    )
     kept = [
         block
         for block in content
         if not (isinstance(block, Mapping) and block.get("type") in _IMAGE_BLOCK_TYPES)
     ]
-    kept.append({"type": "text", "text": _OMITTED_IMAGES_TEXT})
+    kept.append({"type": placeholder_type, "text": _OMITTED_IMAGES_TEXT})
     message["content"] = kept
     return message
 
@@ -94,9 +100,9 @@ def _window_image_history(
 ) -> tuple[Mapping[str, Any], ...]:
     """Keep image blocks only in the newest ``keep`` image-bearing messages.
 
-    Long multimodal episodes accumulate one image set per turn, and providers
-    bound the images accepted in a single request. Older turns keep their text
-    (tool results, observations) and get a placeholder where the frames were;
+    Long multimodal episodes accumulate image-bearing messages, and providers
+    bound the images accepted in a single request. Older messages keep their
+    text (tool results, observations) and get a neutral omission placeholder;
     the stored trajectory is unaffected because this runs on the per-request
     snapshot only. ``keep=None`` preserves the historical unbounded behavior.
     """
@@ -339,7 +345,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         tools: Sequence[Mapping[str, Any]] = (),
         tool_choice: str | None = None,
         provider_options: Mapping[str, Any] | None = None,
-        image_history_turns: int | None = None,
+        image_history_messages: int | None = None,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be non-empty")
@@ -353,12 +359,12 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             raise ValueError("max_turns must be at least one")
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
             raise ValueError("max_tokens must be positive")
-        if image_history_turns is not None and (
-            isinstance(image_history_turns, bool)
-            or not isinstance(image_history_turns, int)
-            or image_history_turns < 1
+        if image_history_messages is not None and (
+            isinstance(image_history_messages, bool)
+            or not isinstance(image_history_messages, int)
+            or image_history_messages < 1
         ):
-            raise ValueError("image_history_turns must be a positive integer when provided")
+            raise ValueError("image_history_messages must be a positive integer when provided")
         if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
             raise TypeError("seed must be an integer when provided")
         if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
@@ -393,7 +399,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             top_p=float(top_p),
         )
         self._max_turns = max_turns
-        self._image_history_turns = image_history_turns
+        self._image_history_messages = image_history_messages
         self._seed = seed
         tool_schemas = tuple(copy.deepcopy(dict(tool)) for tool in tools)
         self._tool_schemas_by_name = _index_tool_schemas(tool_schemas)
@@ -526,7 +532,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         effective_seed = effective_task_seed(slot.task, self._seed)
         if effective_seed is not None:
             provider_options["seed"] = effective_seed
-        messages = _window_image_history(slot.message_snapshot(), self._image_history_turns)
+        messages = _window_image_history(slot.message_snapshot(), self._image_history_messages)
         return GenerationRequest(
             request_id=f"{slot.task.task_id}:{turn_index}",
             model=task_model,
