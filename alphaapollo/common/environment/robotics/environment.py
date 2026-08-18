@@ -188,22 +188,37 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             raise TypeError("load_artifact must be callable when provided")
         if catalog is not None and not isinstance(catalog, ToolCatalog):
             raise TypeError("catalog must be a ToolCatalog when provided")
-        executable_catalog = catalog or ToolCatalog(ROBOTICS_EXECUTABLE_SPECS)
-        executable_ids = {
-            spec.tool_id for spec in executable_catalog.list_specs(include_internal=True)
-        }
-        if finish_tool_id in executable_ids:
-            # The advisory claim shadows the executable tool: every call would be
-            # validated against the finish schema and never dispatched. Refuse the
-            # combination here rather than silently disabling the tool at runtime.
-            raise ValueError(
-                f"finish_tool_id {finish_tool_id!r} collides with an executable "
-                "robotics tool; choose an id outside the catalog"
-            )
         finish_spec = (
             FINISH_SPEC
             if finish_tool_id == FINISH_SPEC.tool_id
             else replace(FINISH_SPEC, tool_id=finish_tool_id)
+        )
+        # A caller-supplied catalog may legitimately declare the finish tool so
+        # the model sees its schema -- `ROBOTICS_TOOL_SPECS` is exactly that,
+        # `FINISH_SPEC` bundled with the executable specs, and
+        # `build_robotics_tool_executors` registers no executor for it. That
+        # declaration is not a collision. A *different* spec under the same id
+        # is: the advisory claim would shadow it, so every call would validate
+        # against the finish schema and never dispatch, silently disabling the
+        # tool. Refuse that here rather than at runtime.
+        supplied = catalog or ToolCatalog(ROBOTICS_EXECUTABLE_SPECS)
+        supplied_specs = supplied.list_specs(include_internal=True)
+        shadowed = next(
+            (spec for spec in supplied_specs if spec.tool_id == finish_tool_id),
+            None,
+        )
+        if shadowed is not None and shadowed != finish_spec:
+            raise ValueError(
+                f"finish_tool_id {finish_tool_id!r} collides with an executable "
+                "robotics tool; choose an id outside the catalog"
+            )
+        # Dispatch never reaches a finish-id entry -- `step` routes that id to
+        # `_finish_catalog` -- so drop it here instead of holding an
+        # unreachable duplicate whose owner is ambiguous.
+        executable_catalog = (
+            ToolCatalog(tuple(spec for spec in supplied_specs if spec.tool_id != finish_tool_id))
+            if shadowed is not None
+            else supplied
         )
         self._backend = backend
         self._tool_bridge = tool_bridge
