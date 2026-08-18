@@ -84,6 +84,8 @@ class ExecutionRuntime:
             raise ValueError("execution runtime sandbox profile must disable network access")
         if self.sandbox_profile.allow_host_mounts:
             raise ValueError("execution runtime sandbox profile must disable host mounts")
+        if self.sandbox_profile.timeout_seconds is None:
+            raise ValueError("execution runtime sandbox profile must enforce a finite timeout")
         adapters: tuple[_ToolAdapter, ...] = (
             self.read_tool,
             self.bash_tool,
@@ -198,7 +200,14 @@ class ExecutionRuntime:
                 cleanup_error = exc
 
         elapsed = time.perf_counter() - started_at
-        result = _canonical_record(record, request, context, applied_timeout, elapsed)
+        result = _canonical_record(
+            record,
+            request,
+            context,
+            profile,
+            applied_timeout,
+            elapsed,
+        )
         if cleanup_error is not None:
             result = _with_cleanup_failure(result)
         return result
@@ -288,6 +297,7 @@ def _canonical_record(
     record: ToolCallRecord,
     request: ToolRequest,
     context: ExecutionContext,
+    profile: SandboxProfile,
     effective_timeout: float | None,
     elapsed: float,
 ) -> ToolCallRecord:
@@ -297,6 +307,8 @@ def _canonical_record(
             "kind": _ISOLATED_SANDBOX_KIND,
             "workspace_root": _WORKSPACE_ROOT,
             "network": False,
+            "profile": profile.name,
+            "image": profile.image,
             "effective_timeout_s": effective_timeout,
             "session_id": context.session_id,
             "branch_id": context.branch_id,

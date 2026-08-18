@@ -86,6 +86,8 @@ def test_real_rootless_podman_effect_sample() -> None:
         "kind": "podman",
         "workspace_root": "/workspace",
         "network": False,
+        "profile": "podman_default",
+        "image": "python:3.11-slim",
         "effective_timeout_s": 30,
         "session_id": "m2-effect-sample",
         "branch_id": "main",

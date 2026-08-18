@@ -21,5 +21,9 @@ AlphaApollo intentionally replaces OpenEvolve's temporary-file, raw-subprocess,
 and pickle transport with its rootless-Podman execution boundary. Candidate code
 has no network or host mounts, results cross the boundary as JSON, and validation
 runs in the trusted host process. The 600-second evaluator timeout is retained.
+Execution records name the resolved sandbox profile and image tag. The tag is
+provenance for what the runtime requested, not a content-digest verification;
+deployments that require immutable image identity should configure a digest-pinned
+image reference.
 The OpenEvolve search loop, model configuration, best program, checkpoints, and
 visualization artifacts are not vendored.

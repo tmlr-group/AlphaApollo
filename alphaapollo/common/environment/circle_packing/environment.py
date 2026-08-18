@@ -66,9 +66,13 @@ class CirclePackingEnvironment(BaseEnvironment[str, str]):
             or timeout_s <= 0
         ):
             raise ValueError("timeout_s must be a finite positive number")
-        self._runner = runner or SandboxedCandidateRunner(
-            image=sandbox_image,
-            timeout_s=timeout_s,
+        self._runner = (
+            runner
+            if runner is not None
+            else SandboxedCandidateRunner(
+                image=sandbox_image,
+                timeout_s=timeout_s,
+            )
         )
         self._timeout_s = float(timeout_s)
         self._context: EnvironmentContext | None = None

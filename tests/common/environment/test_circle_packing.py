@@ -59,6 +59,11 @@ class _FakeRunner:
         return self.result
 
 
+class _FalsyRunner(_FakeRunner):
+    def __bool__(self) -> bool:
+        return False
+
+
 def test_registry_discovers_and_constructs_circle_packing_lazily() -> None:
     assert "circle_packing" in available_environments()
     runner = _FakeRunner(CandidateRun(payload=_valid_payload()))
@@ -66,6 +71,17 @@ def test_registry_discovers_and_constructs_circle_packing_lazily() -> None:
     environment = create_environment("circle_packing", runner=runner)
 
     assert isinstance(environment, CirclePackingEnvironment)
+
+
+def test_constructor_preserves_a_falsy_injected_runner() -> None:
+    runner = _FalsyRunner(CandidateRun(payload=_valid_payload()))
+    environment = CirclePackingEnvironment(runner=runner)
+    environment.init(_context())
+
+    transition = environment.step("<program>def run_packing(): return [], [], 0</program>")
+
+    assert transition.success is True
+    assert len(runner.calls) == 1
 
 
 def test_init_describes_complete_upstream_contract_and_context_instruction() -> None:
@@ -211,6 +227,8 @@ def test_upstream_compatible_reference_payload_has_metric_parity() -> None:
         ("radii", [0.0], "invalid_shape"),
         ("centers", "not numeric", "non_numeric_result"),
         ("radii", ["bad"] * 26, "non_numeric_result"),
+        ("centers", [[False, 0.0]] * 26, "non_numeric_result"),
+        ("radii", [False] * 26, "non_numeric_result"),
         ("reported_sum", "2.5", "non_numeric_result"),
         ("reported_sum", True, "non_numeric_result"),
     ],

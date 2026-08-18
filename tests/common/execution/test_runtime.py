@@ -118,6 +118,8 @@ def test_runtime_runs_bash_in_rootless_podman_and_canonicalizes_record() -> None
         "kind": "podman",
         "workspace_root": "/workspace",
         "network": False,
+        "profile": "podman_default",
+        "image": "python:3.11-slim",
         "effective_timeout_s": 30,
         "session_id": "session",
         "branch_id": "main",
@@ -151,6 +153,9 @@ def test_runtime_honours_an_injected_no_network_podman_profile() -> None:
     assert applied.image == "scientific-task:test"
     assert applied.timeout_seconds == 45
     assert manager.calls[0][1]["network"] is False
+    assert result.sandbox is not None
+    assert result.sandbox["profile"] == "scientific_task"
+    assert result.sandbox["image"] == "scientific-task:test"
 
 
 @pytest.mark.parametrize(
@@ -158,10 +163,11 @@ def test_runtime_honours_an_injected_no_network_podman_profile() -> None:
     [
         PODMAN_DEFAULT.with_overrides(name="networked", network=True),
         PODMAN_DEFAULT.with_overrides(name="mounted", allow_host_mounts=True),
+        PODMAN_DEFAULT.with_overrides(name="unbounded", timeout_seconds=None),
     ],
 )
 def test_runtime_refuses_profiles_that_weaken_isolation(profile: object) -> None:
-    with pytest.raises(ValueError, match="must disable"):
+    with pytest.raises(ValueError, match="must disable|must enforce a finite timeout"):
         ExecutionRuntime(sandbox_profile=profile)  # type: ignore[arg-type]
 
 

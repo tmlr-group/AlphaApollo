@@ -60,6 +60,8 @@ def evaluate_packing(payload: Any) -> PackingEvaluation:
             f"candidate result is missing fields: {', '.join(sorted(missing))}",
         )
 
+    if _contains_boolean(payload["centers"]) or _contains_boolean(payload["radii"]):
+        return _invalid("non_numeric_result", "centers and radii must not contain booleans")
     try:
         centers = np.asarray(payload["centers"], dtype=float)
         radii = np.asarray(payload["radii"], dtype=float)
@@ -153,3 +155,17 @@ def _invalid(
         failure_code=code,
         failure_message=message,
     )
+
+
+def _contains_boolean(value: Any) -> bool:
+    if isinstance(value, (bool, np.bool_)):
+        return True
+    if isinstance(value, np.ndarray):
+        if np.issubdtype(value.dtype, np.bool_):
+            return True
+        if value.dtype == object:
+            return any(isinstance(item, (bool, np.bool_)) for item in value.flat)
+        return False
+    if isinstance(value, (list, tuple)):
+        return any(_contains_boolean(item) for item in value)
+    return False
