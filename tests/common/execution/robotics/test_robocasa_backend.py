@@ -47,6 +47,7 @@ class _Environment:
     layout_id = 2
     style_id = 5
     horizon = 10
+    action_dim = 2
 
     def __init__(self, *, succeeds_after: int | None = 2) -> None:
         self.succeeds_after = succeeds_after
@@ -72,10 +73,10 @@ class _Environment:
         self.closed = True
 
 
-def _action() -> RobotAction:
+def _action(values: list[float] | None = None) -> RobotAction:
     return RobotAction(
         kind="continuous",
-        arguments={"values": [0.1, -0.2]},
+        arguments={"values": values if values is not None else [0.1, -0.2]},
         provenance={"provider": "fake-vla"},
     )
 
@@ -137,6 +138,39 @@ def test_robocasa_backend_truncates_at_prepared_episode_limit(tmp_path: Path) ->
     assert transition.success is False
     assert transition.termination_reason == "time_limit"
     assert backend.success is False
+
+
+@pytest.mark.parametrize("values", ([0.1], [0.1, -0.2, 0.3]))
+def test_robocasa_backend_rejects_wrong_action_dimensions(
+    tmp_path: Path, values: list[float]
+) -> None:
+    environment = _Environment()
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+    backend.reset(_task())
+
+    with pytest.raises(ValueError, match="wrong dimension: expected 2"):
+        backend.execute(_action(values))
+    assert environment.steps == 0
+
+
+def test_robocasa_backend_requires_a_native_action_dimension(tmp_path: Path) -> None:
+    class _NoActionDim(_Environment):
+        action_dim = None
+
+    environment = _NoActionDim()
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+
+    with pytest.raises(RuntimeError, match="no usable action_dim"):
+        backend.reset(_task())
+    assert environment.closed is True
 
 
 def test_robocasa_backend_rejects_wrong_or_incomplete_prepared_scene() -> None:

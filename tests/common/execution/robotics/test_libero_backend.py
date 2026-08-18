@@ -537,6 +537,20 @@ def test_libero_backend_finds_the_oracle_one_wrapper_down(tmp_path: Path) -> Non
     assert transition.terminated is True and transition.success is True
 
 
+def test_libero_settle_success_is_reported_before_agent_actions(tmp_path: Path) -> None:
+    env = _Env(succeeds_after=1)
+    backend = _backend(env, tmp_path / "artifacts", settle_steps=2)
+
+    reset = backend.reset(_task())
+
+    assert env.steps == 1
+    assert reset.info["initial_success"] is True
+    assert backend.terminated is True
+    assert backend.success is True
+    with pytest.raises(RuntimeError, match="terminal"):
+        backend.execute(_action())
+
+
 def test_libero_backend_refuses_a_suite_task_missing_spec_attributes(
     tmp_path: Path,
 ) -> None:

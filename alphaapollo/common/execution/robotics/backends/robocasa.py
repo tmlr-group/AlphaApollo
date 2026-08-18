@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
+from numbers import Integral
 from typing import Any, Protocol
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
@@ -35,6 +36,7 @@ class RoboCasaEnvironment(Protocol):
     layout_id: int
     style_id: int
     horizon: int
+    action_dim: int
 
     def reset(self) -> Mapping[str, Any]: ...
 
@@ -151,6 +153,33 @@ def _scalar_bool(value: Any, *, name: str) -> bool:
     return bool(value)
 
 
+def _resolve_action_dim(environment: Any) -> int:
+    """Resolve the native controller width and fail closed when unavailable."""
+
+    raw = getattr(environment, "action_dim", None)
+    if raw is not None:
+        if isinstance(raw, bool) or not isinstance(raw, Integral) or raw < 1:
+            raise ValueError("RoboCasa environment action_dim must be a positive integer")
+        return int(raw)
+
+    action_spec = getattr(environment, "action_spec", None)
+    shape = getattr(action_spec, "shape", None)
+    if (
+        shape is not None
+        and not isinstance(shape, (str, bytes))
+        and isinstance(shape, Sequence)
+        and len(shape) == 1
+        and isinstance(shape[0], Integral)
+        and not isinstance(shape[0], bool)
+        and shape[0] >= 1
+    ):
+        return int(shape[0])
+    raise RuntimeError(
+        "RoboCasa environment exposes no usable action_dim or one-dimensional action_spec; "
+        "refusing to send an unchecked action vector"
+    )
+
+
 def _scene_metadata(task: RobotTask) -> dict[str, Any]:
     if task.benchmark.lower() not in {"robocasa", "robocasa365"}:
         raise ValueError(f"RoboCasaBackend cannot reset benchmark {task.benchmark!r}")
@@ -234,6 +263,7 @@ class RoboCasaBackend:
         self._termination_reason: str | None = None
         self._steps_used = 0
         self._max_episode_steps: int | None = None
+        self._action_dim: int | None = None
         self._closed = False
 
     @property
@@ -279,6 +309,7 @@ class RoboCasaBackend:
         environment = self._environment_factory(task)
         try:
             raw_observation = environment.reset()
+            action_dim = _resolve_action_dim(environment)
             self._cameras = _camera_metadata(environment, raw_observation)
             self._validate_reset(environment, task, scene)
             observation = self._convert_observation(raw_observation, task=task)
@@ -294,11 +325,15 @@ class RoboCasaBackend:
         self._success = None
         self._termination_reason = None
         self._steps_used = 0
+        self._action_dim = action_dim
         configured_limit = dict(task.backend_metadata).get("max_episode_steps")
         if configured_limit is None:
             configured_limit = getattr(environment, "horizon", None)
         self._max_episode_steps = self._positive_limit(configured_limit)
-        return RobotResetResult(observation=observation, info={"scene": scene})
+        return RobotResetResult(
+            observation=observation,
+            info={"scene": scene, "action_dim": action_dim},
+        )
 
     def observe(self) -> RobotObservation:
         self._require_active("observe")
@@ -429,8 +464,7 @@ class RoboCasaBackend:
             backend_metadata=metadata,
         )
 
-    @staticmethod
-    def _action_values(action: RobotAction) -> tuple[float, ...]:
+    def _action_values(self, action: RobotAction) -> tuple[float, ...]:
         raw = action.arguments.get("values")
         if isinstance(raw, (str, bytes, bytearray)) or not isinstance(raw, Sequence):
             raise ValueError("RoboCasa actions require a numeric arguments.values array")
@@ -444,6 +478,13 @@ class RoboCasaBackend:
             values.append(number)
         if not values:
             raise ValueError("RoboCasa action values must not be empty")
+        if self._action_dim is None:
+            raise RuntimeError("RoboCasa action dimension is unavailable; reset must be called")
+        if len(values) != self._action_dim:
+            raise ValueError(
+                "RoboCasa action values have the wrong dimension: "
+                f"expected {self._action_dim}, got {len(values)}"
+            )
         return tuple(values)
 
     @staticmethod
@@ -472,6 +513,7 @@ class RoboCasaBackend:
         self._termination_reason = None
         self._steps_used = 0
         self._max_episode_steps = None
+        self._action_dim = None
         self._close_environment()
 
     def _require_open(self) -> None:

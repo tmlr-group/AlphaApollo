@@ -401,9 +401,13 @@ class LiberoBackend:
         try:
             env.reset()
             raw = env.set_init_state(init_states[spec["initial_state_index"]])
-            for _ in range(self._settle_steps):
-                raw, _, _, _ = env.step(list(_SETTLE_ACTION))
             success_oracle = _resolve_success_oracle(env)
+            initial_success = bool(success_oracle())
+            for _ in range(self._settle_steps):
+                if initial_success:
+                    break
+                raw, _, _, _ = env.step(list(_SETTLE_ACTION))
+                initial_success = bool(success_oracle())
             cameras = _camera_metadata(
                 env,
                 names=(("agentview", "fixed_camera"), ("robot0_eye_in_hand", "wrist_camera")),
@@ -438,10 +442,10 @@ class LiberoBackend:
         self._success_oracle = success_oracle
         self._task = task
         self._environment_metadata = environment_metadata
-        self._terminated = False
+        self._terminated = initial_success
         self._truncated = False
-        self._success = None
-        self._termination_reason = None
+        self._success = True if initial_success else None
+        self._termination_reason = "task_success" if initial_success else None
         self._steps_used = 0
         self._max_episode_steps = spec.get("max_episode_steps", self._default_max_episode_steps)
         self._observation = observation
@@ -465,6 +469,7 @@ class LiberoBackend:
             info={
                 "environment": environment_metadata,
                 "initial_states_available": len(init_states),
+                "initial_success": initial_success,
             },
         )
 
