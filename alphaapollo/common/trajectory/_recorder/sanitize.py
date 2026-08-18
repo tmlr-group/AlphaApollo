@@ -47,6 +47,15 @@ _GROUND_TRUTH_KEYS = frozenset(
         "evaluatoranswer",
     }
 )
+_PROTECTED_ENVIRONMENT_INPUT_KEYS = _GROUND_TRUTH_KEYS | frozenset(
+    {
+        "answer",
+        "goldanswer",
+        "referencesolution",
+        "solution",
+        "taskpayload",
+    }
+)
 _SECRET_KEYS = frozenset(
     {
         "apikey",
@@ -263,7 +272,7 @@ def _protected_environment_input_paths(value: Any) -> tuple[str, ...]:
                     continue
                 child_path = f"{path}.{raw_key}"
                 normalized = _normalize_key(raw_key)
-                if normalized in _GROUND_TRUTH_KEYS or normalized in _SECRET_KEYS:
+                if normalized in _PROTECTED_ENVIRONMENT_INPUT_KEYS or normalized in _SECRET_KEYS:
                     protected.add(child_path)
                     continue
                 # Problem statements are untrusted free-form text. Heuristic phrases

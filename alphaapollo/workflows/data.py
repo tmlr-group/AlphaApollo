@@ -82,13 +82,26 @@ def load_prepared_inputs(config: RunConfig) -> tuple[WorkflowInput, ...]:
     """Load the public prepared dataset through ``RunConfig``'s field whitelist."""
 
     dataset = config.dataset
-    if dataset.format == "json":
-        records = _read_json_records(dataset.path, dataset.split)
-    elif dataset.format == "jsonl":
-        records = _read_jsonl_records(dataset.path, dataset.split)
-    else:
-        records = _read_parquet_records(dataset.path, dataset.split)
-    return _records_to_inputs(records, config)
+    records = _read_input_records(dataset.path, dataset.format, dataset.split)
+    task_payloads: Mapping[str, Mapping[str, Any]] = {}
+    if dataset.task_payload_path is not None:
+        # A task-payload path already names one concrete private split file.
+        # Prepared private rows intentionally have no public ``split`` column.
+        private_records = _read_input_records(
+            dataset.task_payload_path,
+            dataset.task_payload_format or dataset.format,
+            None,
+        )
+        task_payloads = _task_payloads(private_records, config)
+    return _records_to_inputs(records, config, task_payloads=task_payloads)
+
+
+def _read_input_records(path: Path, format_: str, split: str | None) -> list[Mapping[str, Any]]:
+    if format_ == "json":
+        return _read_json_records(path, split)
+    if format_ == "jsonl":
+        return _read_jsonl_records(path, split)
+    return _read_parquet_records(path, split)
 
 
 def _read_json_records(path: Path, split: str | None) -> list[Mapping[str, Any]]:
@@ -167,9 +180,13 @@ def _filter_split(records: list[Mapping[str, Any]], split: str | None) -> list[M
 
 
 def _records_to_inputs(
-    records: Sequence[Mapping[str, Any]], config: RunConfig
+    records: Sequence[Mapping[str, Any]],
+    config: RunConfig,
+    *,
+    task_payloads: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[WorkflowInput, ...]:
     dataset = config.dataset
+    payloads = task_payloads or {}
     inputs: list[WorkflowInput] = []
     for index, record in enumerate(records):
         required = {dataset.input_key, *dataset.metadata_keys}
@@ -196,10 +213,80 @@ def _records_to_inputs(
         # are discarded unless a field was deliberately whitelisted as metadata.
         metadata = {key: record[key] for key in dataset.metadata_keys}
         try:
-            inputs.append(WorkflowInput(input_id=input_id, problem=problem, metadata=metadata))
+            task_payload = payloads.get(input_id, {})
+            if dataset.task_payload_path is not None and input_id not in payloads:
+                raise InputDataError(
+                    f"prepared dataset record {index} has no task payload for id {input_id!r}"
+                )
+            inputs.append(
+                WorkflowInput(
+                    input_id=input_id,
+                    problem=problem,
+                    metadata=metadata,
+                    task_payload=task_payload,
+                )
+            )
         except (TypeError, ValueError) as exc:
             raise InputDataError(f"invalid prepared dataset record {index}: {exc}") from exc
     return validate_inputs(inputs)
+
+
+def _task_payloads(
+    records: Sequence[Mapping[str, Any]],
+    config: RunConfig,
+) -> Mapping[str, Mapping[str, Any]]:
+    """Join direct-envelope rows without inferring a schema from private data."""
+
+    dataset = config.dataset
+    assert dataset.id_key is not None
+    payloads: dict[str, Mapping[str, Any]] = {}
+    for index, record in enumerate(records):
+        missing = [key for key in (dataset.id_key, dataset.task_payload_key) if key not in record]
+        if missing:
+            raise InputDataError(f"task payload record {index} is missing fields: {missing}")
+        raw_id = record[dataset.id_key]
+        if raw_id is None or (
+            isinstance(raw_id, (Mapping, Sequence)) and not isinstance(raw_id, (str, bytes))
+        ):
+            raise InputDataError(f"task payload record {index} id must be a string or scalar")
+        input_id = str(raw_id)
+        if not input_id.strip():
+            raise InputDataError(f"task payload record {index} has an empty id")
+        if input_id in payloads:
+            raise InputDataError(f"duplicate task payload id {input_id!r}")
+        payload = _decode_task_payload(
+            record[dataset.task_payload_key],
+            envelope=dataset.task_payload_envelope,
+            index=index,
+            key=dataset.task_payload_key,
+        )
+        payloads[input_id] = dict(payload)
+    return payloads
+
+
+def _decode_task_payload(
+    payload: Any,
+    *,
+    envelope: str,
+    index: int,
+    key: str,
+) -> Mapping[str, Any]:
+    """Decode the explicit private-row envelope at its single extension point."""
+
+    if envelope != "direct":  # guarded by DatasetConfig; defensive for direct callers
+        raise InputDataError(f"unsupported task payload envelope {envelope!r}")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise InputDataError(
+                f"task payload record {index} field {key!r} contains invalid JSON: {exc}"
+            ) from exc
+    if not isinstance(payload, Mapping):
+        raise InputDataError(
+            f"task payload record {index} field {key!r} must be an object or an encoded JSON object"
+        )
+    return payload
 
 
 def validate_inputs(inputs: Sequence[WorkflowInput]) -> tuple[WorkflowInput, ...]:
