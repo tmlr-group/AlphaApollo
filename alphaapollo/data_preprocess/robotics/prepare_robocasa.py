@@ -13,10 +13,10 @@ The private payload follows the shared robotics envelope contract:
 ``benchmark`` and ``environment_version`` are explicit named fields (they
 feed ``RobotTask.benchmark`` / ``RobotTask.environment_version`` in the
 integration layer), and everything else in the payload is backend task
-metadata. The row's
-official per-task horizon — the upstream ``dataset_registry`` value the
-snapshot carries — rides as ``max_episode_steps`` so episodes terminate on
-the task's own budget instead of the env-wide constructor default. The
+metadata. The row's official per-task horizon — the upstream
+``dataset_registry`` value the snapshot carries — rides as
+``max_episode_steps`` so episodes terminate on the task's own budget
+instead of the env-wide constructor default. The
 environment version is a REQUIRED build-time input, not provenance: it
 names the robocasa/robosuite checkout that sampled the scenes, which is
 exactly what decides the instructions' wording — a dataset prepared

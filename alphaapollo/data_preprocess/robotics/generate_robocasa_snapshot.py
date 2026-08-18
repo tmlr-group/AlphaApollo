@@ -21,8 +21,8 @@ re-derives every committed row the same way and refuses on any mismatch.
 Provenance (protocol, seed, upstream pins, horizon sourcing) lives in the
 ``.meta.json`` sidecar beside the snapshot, recording the seed this run was
 given and the upstream checkouts it actually imported; the pinned checkout
-and the asset story are in ``UPSTREAM.md`` beside this module. The generator runs
-only inside an environment with the robocasa runtime installed and is
+and the asset story are in ``UPSTREAM.md`` beside this module. The
+generator runs only inside an environment with the robocasa runtime and is
 deliberately NOT imported by ``prepare_robocasa``, which only reads the
 committed snapshot.
 
@@ -125,7 +125,7 @@ def _resolved_pin(module_name: str) -> str:
     return "+".join(parts) if parts else UNRESOLVED_PIN
 
 
-def resolved_upstream_pins() -> dict[str, str]:
+def _resolved_upstream_pins() -> dict[str, str]:
     """Resolve every upstream pin the sidecar records."""
 
     return {name: _resolved_pin(name) for name in UPSTREAM_PACKAGES}
@@ -356,9 +356,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         # tree and rewrite its sidecar with truncated counts, unprompted (#256
         # review). Only a full sweep on the protocol seed describes that file.
         parser.error(
-            f"--limit and a non-default --seed build a suite that is not the committed "
-            f"{DEFAULT_OUTPUT.name} (full sweep, seed {GENERATOR_SEED}); pass --output "
-            "to write it elsewhere"
+            f"--limit or a non-default --seed builds a suite that is not the committed "
+            f"{DEFAULT_OUTPUT.name} (a full sweep on seed {GENERATOR_SEED}); pass "
+            "--output to write it elsewhere"
         )
 
     rows = generate_rows(seed=args.seed, limit=args.limit)
@@ -369,7 +369,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.output.with_suffix(".meta.json"),
         rows,
         seed=args.seed,
-        upstream_pins=resolved_upstream_pins(),
+        upstream_pins=_resolved_upstream_pins(),
         env_default_tasks=env_default,
     )
     print(f"wrote {len(rows)} tasks to {args.output}", file=sys.stderr)
