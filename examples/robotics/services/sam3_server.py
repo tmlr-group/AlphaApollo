@@ -1,4 +1,15 @@
-"""Small deterministic MCP perception service used by the LIBERO demo."""
+"""Protocol-only MCP perception fixture used by the LIBERO demo.
+
+Both tools answer with an empty ``items`` list: a well-formed "nothing found".
+The fixture reads no pixels, so any detection it invented would confirm
+whatever the planner asked about and turn the demo's verification channel into
+an echo of the query. An empty result keeps the planner's verification honest
+while still exercising the transport and the response shape.
+
+``min_score`` is accepted because the perception tool always sends it; with no
+candidates to filter it has nothing to do here. Use ``sam3_hf_server.py`` for a
+service that actually looks at the frame.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +24,19 @@ def build_server(*, host: str = "127.0.0.1", port: int = 8003):
 
     server = FastMCP("alphaapollo-demo-perception", host=host, port=port)
 
+    def _nothing_found(query: str, min_score: float) -> dict:
+        return {
+            "items": [],
+            "provider": "demo-perception",
+            "model": "deterministic-demo",
+            "metadata": {
+                "mode": "placeholder",
+                "query": query,
+                "min_score": max(0.0, min(1.0, float(min_score))),
+                "note": "fixture service; no frame was read and nothing is detected",
+            },
+        }
+
     @server.tool()
     def segment(
         query: str,
@@ -20,16 +44,10 @@ def build_server(*, host: str = "127.0.0.1", port: int = 8003):
         point: list[float] | None = None,
         min_score: float = 0.0,
     ) -> dict:
+        """Report that nothing matching ``query`` was found."""
+
         del observation, point
-        return {
-            "items": [
-                {
-                    "label": query,
-                    "score": max(0.0, min(1.0, float(min_score))),
-                    "mask_ref": "demo://mask/placeholder",
-                }
-            ]
-        }
+        return _nothing_found(query, min_score)
 
     @server.tool()
     def detect_objects(
@@ -37,16 +55,10 @@ def build_server(*, host: str = "127.0.0.1", port: int = 8003):
         query: str | None = None,
         min_score: float = 0.0,
     ) -> dict:
+        """Report that nothing matching ``query`` was found."""
+
         del observation
-        return {
-            "items": [
-                {
-                    "label": query or "object",
-                    "score": max(0.0, min(1.0, float(min_score))),
-                    "box": [0.0, 0.0, 1.0, 1.0],
-                }
-            ]
-        }
+        return _nothing_found(query or "object", min_score)
 
     return server
 

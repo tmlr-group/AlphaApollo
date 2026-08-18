@@ -1,8 +1,12 @@
-"""Small deterministic MCP VLA service used by the LIBERO demo.
+"""Protocol-only MCP VLA fixture used by the LIBERO demo.
 
-Replace ``vla_act`` with the deployed policy call when connecting a real VLA;
-the wire contract is intentionally the same structured mapping used by the
-native MCP provider.
+The service answers the ``vla_act`` wire contract with zero actions: it never
+looks at the observation and the arm never moves, so no sequence of calls can
+advance a task. It exists to exercise the transport, the request/response
+shapes, and the environment's turn and step accounting without a GPU.
+
+Use ``pi05_vla_server.py`` for a real policy; the response contract is the same
+structured mapping the native MCP provider parses.
 """
 
 from __future__ import annotations
@@ -24,8 +28,15 @@ def build_server(*, host: str = "127.0.0.1", port: int = 8002):
         observation: dict | None = None,
         max_actions: int = 1,
     ) -> dict:
+        """Return ``max_actions`` zero actions regardless of the observation.
+
+        ``max_actions`` is honoured so the caller's step accounting matches a
+        real policy's; the values are always zero, so the fixture cannot make
+        progress and cannot complete a task.
+        """
+
         del observation
-        count = max(1, min(int(max_actions), 1))
+        count = max(1, int(max_actions))
         return {
             "actions": [
                 {
@@ -37,7 +48,7 @@ def build_server(*, host: str = "127.0.0.1", port: int = 8002):
             ],
             "provider": "demo-vla",
             "model": "deterministic-demo",
-            "metadata": {"mode": "placeholder"},
+            "metadata": {"mode": "placeholder", "actions_returned": count},
         }
 
     return server
