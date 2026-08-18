@@ -6,6 +6,7 @@ import copy
 import subprocess
 import sys
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -143,6 +144,18 @@ def test_invalid_response_format_is_terminal_zero_without_execution() -> None:
     assert transition.termination_reason == "invalid_response_format"
     assert transition.metadata["validity"] == 0.0
     assert runner.calls == []
+
+
+def test_project_response_preserves_generation_content() -> None:
+    environment = CirclePackingEnvironment(
+        runner=_FakeRunner(CandidateRun(payload=_valid_payload()))
+    )
+
+    assert environment.project_response(SimpleNamespace(content="<program>pass</program>")) == (
+        "<program>pass</program>"
+    )
+    with pytest.raises(TypeError, match="content must be a string"):
+        environment.project_response(SimpleNamespace(content=None))
 
 
 @pytest.mark.parametrize(

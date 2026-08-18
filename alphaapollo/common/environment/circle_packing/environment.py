@@ -177,6 +177,14 @@ class CirclePackingEnvironment(BaseEnvironment[str, str]):
             metadata=metadata,
         )
 
+    def project_response(self, response: object) -> str:
+        """Project a Generation response to the task's tagged source text."""
+
+        content = getattr(response, "content", None)
+        if not isinstance(content, str):
+            raise TypeError("Generation response content must be a string")
+        return content
+
     def terminate(self, reason: str = "runtime_requested") -> None:
         super().terminate(reason)
         self._active = False

@@ -65,6 +65,8 @@ def test_circle_packing_environment_is_validated_and_composed() -> None:
     assert type(owned._environment).__name__ == "CirclePackingEnvironment"
     assert owned._environment._runner.timeout_s == 17
     assert owned._environment._runner._runtime.sandbox_profile.image == "circle:test"
+    response = SimpleNamespace(content="<program>def run_packing(): return [], [], 0</program>")
+    assert owned.project_response(response) == response.content
     owned.close()
 
 
