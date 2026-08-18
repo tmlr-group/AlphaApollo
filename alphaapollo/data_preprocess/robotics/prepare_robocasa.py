@@ -9,10 +9,11 @@ with ``answer_type="none"`` — while the real payload, the
 reward. ``grader_id`` is ``environment_success``: the environment, not a
 text scorer, decides the outcome.
 
-The private payload follows the robotics envelope contract frozen in #260:
+The private payload follows the shared robotics envelope contract:
 ``benchmark`` and ``environment_version`` are explicit named fields (they
 feed ``RobotTask.benchmark`` / ``RobotTask.environment_version`` in the
-integration layer), and the triplet is backend task metadata. The row's
+integration layer), and everything else in the payload is backend task
+metadata. The row's
 official per-task horizon — the upstream ``dataset_registry`` value the
 snapshot carries — rides as ``max_episode_steps`` so episodes terminate on
 the task's own budget instead of the env-wide constructor default. The

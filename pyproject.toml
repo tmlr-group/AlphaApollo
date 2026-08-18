@@ -82,11 +82,12 @@ math = ["sympy>=1.12,<2"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
-# Serves the robocasa snapshot generator (regenerating the committed
-# task-suite snapshot); the robocasa/robosuite runtime itself is installed
-# from source per alphaapollo/data_preprocess/robotics/UPSTREAM.md
-# (RoboCasa365 is not on PyPI). Preparation proper needs none of this.
-robocasa = ["gymnasium>=0.29", "mujoco>=3.1", "egl-probe>=1.0", "numpy>=1.24"]
+# No `robocasa` extra: the snapshot generator's one new third-party import
+# is `robocasa` itself, which is a source install (see
+# alphaapollo/data_preprocess/robotics/UPSTREAM.md) that brings its own
+# robosuite/mujoco/numpy pins. An extra naming those transitive packages
+# would read as "this installs the generator's runtime" while installing
+# something that still cannot run it. Preparation needs none of it.
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
 sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 

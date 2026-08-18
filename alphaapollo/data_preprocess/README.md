@@ -110,11 +110,12 @@ python -m alphaapollo.data_preprocess.robotics.prepare_robocasa \
 python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot --check
 ```
 
-The private payload follows the robotics envelope contract (see the LIBERO
-section above): `benchmark="robocasa"` and the required
-`environment_version` are named envelope fields feeding `RobotTask`, with
-the `(task_name, layout_id, style_id, scene_seed)` triplet as backend task
-metadata. The backend refuses a scene whose sampled instruction differs
+The private payload follows the robotics envelope contract:
+`benchmark="robocasa"` and the required `environment_version` are named
+envelope fields feeding `RobotTask.benchmark` and
+`RobotTask.environment_version`, and everything else in the payload — the
+`(task_name, layout_id, style_id, scene_seed)` triplet and
+`max_episode_steps` — is backend task metadata. The backend refuses a scene whose sampled instruction differs
 from the prepared one, so the version must be the checkout that generated
 the rows — it is task identity, not provenance.
 
@@ -140,7 +141,12 @@ Regenerating the snapshot requires the robocasa runtime — a source install of
 RoboCasa365 v1.0.1 with robosuite **master** (the 1.5.2 wheel lacks kwargs
 robocasa calls) plus the ~10 GB kitchen assets; the exact pins, the
 network-restricted install routes, and the asset mirror procedure are in
-`robotics/UPSTREAM.md`. Preparation itself never starts a simulator.
+`robotics/UPSTREAM.md`. There is deliberately no pip extra for it: the
+source install carries its own robosuite/mujoco/numpy pins, and an extra
+naming those would install something that still cannot run the generator.
+Preparation itself never starts a simulator, and `--limit` or a non-default
+`--seed` must name its own `--output` rather than replace the committed
+suite.
 
 ## Prepare custom data
 
