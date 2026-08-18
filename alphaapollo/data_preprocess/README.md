@@ -6,6 +6,7 @@ sources by benchmark:
 - `prepare_aime.py` owns AIME-specific row normalization.
 - `prepare_custom_data.py` maps user-selected columns from local or Hub data.
 - `robotics/prepare_libero.py` normalizes metadata-only LIBERO task records.
+- `robotics/prepare_liberopro.py` prepares the pinned LIBERO-Pro perturbation suites.
 - `robotics/prepare_robocasa.py` builds the vendored RoboCasa365 task-suite
   snapshot into a prepared dataset with the scene triplet in `env_payload`.
 - `core.py` owns stable identity, validation, public/private separation, and builds.
@@ -88,12 +89,20 @@ only: how a raw row becomes a `PreparedExample`.
   `prepare_from_checkout()` path generates rows from the official LIBERO
   benchmark API and validates them before writing output. Every path keeps the
   language instruction and stable identity public.
+- `robotics/prepare_liberopro.py` covers the 16 packaged LIBERO-Pro
+  perturbation suites (`spatial`/`object`/`goal`/`10` crossed with
+  `swap`/`task`/`lan`/`object`). Its metadata path validates rows against
+  the exactly pinned package; `prepare_from_package()` generates canonical
+  rows directly from that package without starting a simulator.
 
 Rule of thumb: reach for `prepare_aime` for an AIME-shaped, integer-answer math
 dataset from a known layout. Reach for `prepare_custom_data` for anything else,
 including AIME-like data whose answers are not integers in `[0, 999]` or whose
 columns you want to select explicitly. Reach for `robotics.prepare_libero` for
-metadata exported from one of the five official LIBERO suites.
+metadata exported from one of the five official LIBERO suites. Reach for
+`robotics.prepare_liberopro` for the packaged LIBERO-Pro perturbation
+suites; it deliberately excludes base LIBERO, historical experiment suites,
+and dynamic `*_temp` registries.
 `prepare_robocasa` is not a choice you make -- it builds the one vendored
 RoboCasa task suite.
 
@@ -237,6 +246,73 @@ resolved from the terminal `EnvironmentTransition.success` by the robotics
 integration path; registering a candidate/gold text grader under that name
 would let model prose impersonate simulator truth. The shared integration PR
 #256 owns that outcome-scoring connection.
+
+## Prepare LIBERO-Pro task metadata
+
+`prepare_liberopro.py` uses the same shared public/private rows and manifest as
+`prepare_libero.py`, but pins the executable identity to
+`rpent-liberopro==0.1.1`. It supports exactly these packaged perturbations:
+
+```text
+libero_{spatial,object,goal,10}_{swap,task,lan,object}
+```
+
+For an existing metadata export, provide one task and initial-state selection
+per row. The preparer validates suite identity, task fields, exact instruction
+wording, package identity, and initial-state bounds against the installed pinned
+package before publishing the build:
+
+```bash
+python -m alphaapollo.data_preprocess.robotics.prepare_liberopro \
+  --data-source ./libero_goal_swap.jsonl \
+  --suite libero_goal_swap \
+  --output-root ./data
+```
+
+For the canonical path, generate rows directly from the package registry:
+
+```bash
+python -m alphaapollo.data_preprocess.robotics.prepare_liberopro \
+  --from-installed-package \
+  --suite libero_goal_swap \
+  --task-order-index 0 \
+  --output-root ./data
+```
+
+The Python entry point is `prepare_from_package()`. It creates one row per task
+and initial-state index, records the exact package version as source revision,
+and never starts MuJoCo or reads demonstration trajectories. Importing the
+preparer itself does not import LIBERO-Pro; the optional package is loaded only
+when a build actually needs to validate or generate rows, so an up-to-date
+`--if-exists reuse` remains available without the simulator package installed.
+
+The private payload contains `benchmark="liberopro"`,
+`environment_version="rpent-liberopro==0.1.1"`, package distribution/version,
+and the suite/task/BDDL/initial-state metadata. An optional positive
+`max_episode_steps` is accepted only when the caller states it. The preparer
+does not infer Issue 269's 300/520 evaluation budgets, copy BDDL or initial-state
+assets, generate checksums, or include case ids, evaluation seeds, Pi0.5 model
+identity, Agent configuration, backend code, or runnable examples.
+
+The fixed 16-suite allowlist excludes the five base LIBERO suites, older
+trigger/OOD experiment registries, and dynamic `*_temp` suites. Expanding that
+allowlist or accepting another package version requires a measured compatibility
+change and builder-version bump rather than silently treating a future registry
+as equivalent.
+
+The published `0.1.1` wheel registers all 16 suites, but four task entries have
+empty packaged initial-state sequences: `libero_spatial_task` indexes 3 and 7,
+`libero_10_task` index 2, and `libero_10_object` index 4. Canonical preparation
+fails closed when it reaches one of these tasks instead of silently omitting it;
+metadata preparation can still build valid rows from the unaffected tasks in
+those suites. A future package release must be measured before this exception
+can be removed.
+
+`rpent-liberopro` is intentionally not part of AlphaApollo's base or `data`
+extras because it brings the full simulator dependency stack. Install the exact
+package in the environment used to build LIBERO-Pro metadata. License and
+provenance defaults remain `unverified`; see `robotics/UPSTREAM.md` before
+asserting stronger claims.
 
 ## Prepare RoboCasa
 
