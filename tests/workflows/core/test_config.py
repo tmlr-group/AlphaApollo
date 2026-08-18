@@ -215,6 +215,25 @@ def test_task_payload_format_is_optional_but_validated_when_set() -> None:
         DatasetConfig(path=Path("public.json"), task_payload_envelope="inferred")
 
 
+def test_a_non_direct_task_payload_envelope_requires_the_private_split() -> None:
+    """``robot_task`` reshapes private rows, so it is meaningless without them.
+
+    ``direct`` stays valid on its own because it is the default: a public-only
+    dataset never names an envelope.
+    """
+
+    with pytest.raises(ConfigError, match="requires dataset.task_payload_path"):
+        DatasetConfig(path=Path("public.json"), task_payload_envelope="robot_task")
+
+    configured = DatasetConfig(
+        path=Path("public.json"),
+        task_payload_path=Path("private.jsonl"),
+        task_payload_envelope="robot_task",
+    )
+
+    assert configured.task_payload_envelope == "robot_task"
+
+
 def test_the_example_config_sweep_is_not_silently_empty() -> None:
     """Guard the parametrization below: a moved directory must fail, not vanish."""
 
