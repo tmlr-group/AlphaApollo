@@ -63,7 +63,7 @@ def test_prepare_separates_public_and_private_rows(tmp_path: Path) -> None:
     assert public[0]["task_uid"] == private[0]["task_uid"]
 
 
-def test_env_payload_carries_the_scene_triplet(tmp_path: Path) -> None:
+def test_env_payload_carries_envelope_triplet_and_budget(tmp_path: Path) -> None:
     _prepare(tmp_path)
 
     example = read_prepared("robocasa_test", "v1", tmp_path / "prepared", split="train")[0]
@@ -75,12 +75,13 @@ def test_env_payload_carries_the_scene_triplet(tmp_path: Path) -> None:
         "layout_id": 2,
         "style_id": 5,
         "scene_seed": 42,
+        "max_episode_steps": 120,
     }
-    # The envelope is mirrored into extra; unmapped raw fields stay private.
+    # The envelope is mirrored into extra; mapped fields (incl. horizon) do
+    # not duplicate there — the payload is the single owner.
     assert example.extra == {
         "benchmark": "robocasa",
         "environment_version": ENV_VERSION,
-        "horizon": 120,
     }
 
 
@@ -106,7 +107,7 @@ def test_build_is_deterministic(tmp_path: Path) -> None:
 
 
 def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
-    complete = {"layout_id": 1, "style_id": 1, "scene_seed": 1}
+    complete = {"layout_id": 1, "style_id": 1, "scene_seed": 1, "horizon": 100}
     bad_rows = [
         {"task_name": "T", **complete},  # no id, no instruction -> ValueError
         {"id": "x-000", "instruction": "do it", **complete},  # no task_name
@@ -121,6 +122,7 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
             "layout_id": 0,
             "style_id": 1,
             "scene_seed": 1,
+            "horizon": 100,
         },
         # fractional ids truncate silently if not refused
         {
@@ -130,6 +132,7 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
             "layout_id": 1.5,
             "style_id": 1,
             "scene_seed": 1,
+            "horizon": 100,
         },
         # booleans pass int() as 1; refuse them like prepare_aime does
         {
@@ -139,6 +142,46 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
             "layout_id": True,
             "style_id": 1,
             "scene_seed": 1,
+            "horizon": 100,
+        },
+        # without the budget the termination contract falls back to the
+        # env-wide default; a row that cannot set it fails the build
+        {
+            "id": "x-006",
+            "task_name": "T",
+            "instruction": "do it",
+            "layout_id": 1,
+            "style_id": 1,
+            "scene_seed": 1,
+        },
+        # and a fake budget (zero, boolean, fractional) must not reach the
+        # execution payload either
+        {
+            "id": "x-007",
+            "task_name": "T",
+            "instruction": "do it",
+            "layout_id": 1,
+            "style_id": 1,
+            "scene_seed": 1,
+            "horizon": 0,
+        },
+        {
+            "id": "x-008",
+            "task_name": "T",
+            "instruction": "do it",
+            "layout_id": 1,
+            "style_id": 1,
+            "scene_seed": 1,
+            "horizon": True,
+        },
+        {
+            "id": "x-009",
+            "task_name": "T",
+            "instruction": "do it",
+            "layout_id": 1,
+            "style_id": 1,
+            "scene_seed": 1,
+            "horizon": 1.5,
         },
     ]
     for row in bad_rows:
@@ -201,8 +244,13 @@ def test_vendored_snapshot_builds(tmp_path: Path) -> None:
             "layout_id",
             "style_id",
             "scene_seed",
+            "max_episode_steps",
         }
         for example in examples
     )
     assert all(example.env_payload["benchmark"] == "robocasa" for example in examples)
     assert all(example.env_payload["environment_version"] == ENV_VERSION for example in examples)
+    # The official registry budget reaches the execution payload verbatim;
+    # this is the regression gate for the round-4 review finding (#256).
+    by_task = {example.env_payload["task_name"]: example for example in examples}
+    assert by_task["AddIceCubes"].env_payload["max_episode_steps"] == 1650

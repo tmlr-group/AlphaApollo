@@ -12,7 +12,10 @@ text scorer, decides the outcome.
 The private payload follows the robotics envelope contract frozen in #260:
 ``benchmark`` and ``environment_version`` are explicit named fields (they
 feed ``RobotTask.benchmark`` / ``RobotTask.environment_version`` in the
-integration layer), and the triplet is backend task metadata. The
+integration layer), and the triplet is backend task metadata. The row's
+official per-task horizon — the upstream ``dataset_registry`` value the
+snapshot carries — rides as ``max_episode_steps`` so episodes terminate on
+the task's own budget instead of the env-wide constructor default. The
 environment version is a REQUIRED build-time input, not provenance: it
 names the robocasa/robosuite checkout that sampled the scenes, which is
 exactly what decides the instructions' wording — a dataset prepared
@@ -61,7 +64,27 @@ BUILDER_VERSION = "1"
 # machine-generated snapshot has (no Hub commit to name).
 SNAPSHOT_PATH = Path(__file__).resolve().parents[1] / "snapshots" / "robocasa365_tasks.jsonl"
 _TRIPLET_FIELDS = ("task_name", "layout_id", "style_id", "scene_seed")
-_MAPPED_FIELDS = frozenset({"id", "instruction", *_TRIPLET_FIELDS})
+_MAPPED_FIELDS = frozenset({"id", "instruction", "horizon", *_TRIPLET_FIELDS})
+
+
+def _integer_field(raw: Mapping[str, Any], field: str, record_id: str, *, minimum: int) -> int:
+    """Validate one integer row field, refusing silent truncation."""
+
+    if field not in raw:
+        raise ValueError(f"robocasa row {record_id!r} is missing {field}")
+    value = raw[field]
+    if isinstance(value, bool):
+        # int(True) == 1 would silently pass validation (same stance
+        # prepare_aime takes on boolean answers).
+        raise ValueError(f"robocasa row {record_id!r} has a boolean {field}")
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError(f"robocasa row {record_id!r} has a non-integer {field}: {value!r}")
+    number = int(value)
+    if number < minimum:
+        raise ValueError(
+            f"robocasa row {record_id!r} has {field}={number}; robocasa expects >= {minimum}"
+        )
+    return number
 
 
 def _snapshot_path(data_source: str | None) -> Path:
@@ -134,25 +157,13 @@ def prepare(
             "task_name": task_name,
         }
         for field in ("layout_id", "style_id", "scene_seed"):
-            if field not in raw:
-                raise ValueError(f"robocasa row {record_id!r} is missing {field}")
-            value = raw[field]
-            if isinstance(value, bool):
-                # int(True) == 1 would silently pass validation (same stance
-                # prepare_aime takes on boolean answers).
-                raise ValueError(f"robocasa row {record_id!r} has a boolean {field}")
-            if isinstance(value, float) and not value.is_integer():
-                raise ValueError(f"robocasa row {record_id!r} has a non-integer {field}: {value!r}")
-            number = int(value)
+            # RoboCasa resolves layout/style ids through its registry; id 0
+            # fails there with a cryptic KeyError, so refuse it here.
             minimum = 0 if field == "scene_seed" else 1
-            if number < minimum:
-                # RoboCasa resolves layout/style ids through its registry;
-                # id 0 fails there with a cryptic KeyError, so refuse it here.
-                raise ValueError(
-                    f"robocasa row {record_id!r} has {field}={number}; "
-                    f"robocasa ids are >= {minimum}"
-                )
-            env_payload[field] = number
+            env_payload[field] = _integer_field(raw, field, record_id, minimum=minimum)
+        # The row's official step budget must reach the execution side; left
+        # in extra it would be ignored for the env-wide constructor default.
+        env_payload["max_episode_steps"] = _integer_field(raw, "horizon", record_id, minimum=1)
         # The envelope mirror goes last: a stray raw column of the same name
         # must not override the task identity the payload carries.
         extra = {
