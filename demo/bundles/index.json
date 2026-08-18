@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "domains": {
+    "bio": {
+      "default_run": "apollo-bio-gene-demo-gpt56-issue252-aligned",
+      "root": "bio"
+    },
+    "vla": {
+      "default_run": "exp002",
+      "root": "vla/exp002",
+      "provenance": "historical_reference"
+    },
+    "math": {
+      "default_run": "steiner-scale",
+      "root": "math/steiner-scale/run-data.js"
+    }
+  }
+}
