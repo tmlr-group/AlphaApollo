@@ -88,10 +88,11 @@ make — it builds the one vendored RoboCasa task suite.
 
 RoboCasa tasks have no text answer: the simulator's success predicate decides
 the outcome. `prepare_robocasa` therefore records a placeholder `answer`,
-declares `grader_id="environment_success"`, and is the first preparer to fill
-the reserved `env_payload` column — the `(task_name, layout_id, style_id,
-scene_seed)` scene triplet that a training-side loader needs to rebuild the
-exact scene (see [Reserved private fields](#reserved-private-fields)).
+declares `grader_id="environment_success"`, and fills the reserved
+`env_payload` column — the `(task_name, layout_id, style_id, scene_seed)`
+scene triplet plus the task's official `max_episode_steps` budget that a
+training-side loader needs to rebuild and bound the exact scene (see
+[Reserved private fields](#reserved-private-fields)).
 
 ```bash
 # build from the committed snapshot (370 tasks); the environment version is
