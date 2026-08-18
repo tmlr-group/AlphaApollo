@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows import resources as workflow_resources
@@ -278,6 +279,48 @@ def test_libero_resource_validation_checks_recording_options() -> None:
 
     options["backend"]["options"] = {"record_fps": 0}
     with pytest.raises(ConfigError, match="record_fps"):
+        workflow_resources._validate_robotics_environment_options(options)
+
+
+@pytest.mark.parametrize("backend_type", ["libero", "robocasa"])
+def test_enable_depth_reaches_the_backend_that_owns_the_geometry_tools(
+    backend_type: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`back_project` is grantable, so a config must be able to turn depth on.
+
+    Without this the geometry tools land inert: the model can be granted
+    `back_project` and every call answers "metric depth is disabled".
+    """
+
+    options = _robotics_options()
+    options["artifact_root"] = "runs/test/artifacts"
+    options["backend"] = {"type": backend_type, "options": {"enable_depth": True}}
+    workflow_resources._validate_robotics_environment_options(options)
+
+    captured: dict[str, object] = {}
+
+    class _Recorder:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    module = "alphaapollo.common.execution.robotics.backends"
+    name = "LiberoBackend" if backend_type == "libero" else "RoboCasaBackend"
+    monkeypatch.setattr(f"{module}.{name}", _Recorder)
+    builder = getattr(workflow_resources, f"_{backend_type}_robot_backend")
+    builder(options["backend"], artifact_store=ArtifactStore(tmp_path / "artifacts"))
+
+    assert captured["enable_depth"] is True
+
+
+@pytest.mark.parametrize("backend_type", ["libero", "robocasa"])
+def test_enable_depth_refuses_a_value_that_is_not_a_boolean(backend_type: str) -> None:
+    options = _robotics_options()
+    options["artifact_root"] = "runs/test/artifacts"
+    options["backend"] = {"type": backend_type, "options": {"enable_depth": "yes"}}
+
+    with pytest.raises(ConfigError, match="enable_depth must be a boolean"):
         workflow_resources._validate_robotics_environment_options(options)
 
 
