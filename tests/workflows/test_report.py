@@ -93,6 +93,41 @@ def test_matrix_size_resume_and_no_resume(tmp_path: Path) -> None:
     assert all(not record.resumed for record in rerun)
 
 
+def test_changed_task_payload_invalidates_resume(tmp_path: Path) -> None:
+    config = _config(k=1, limit=1)
+    public_path = tmp_path / "public.jsonl"
+    private_path = tmp_path / "private.jsonl"
+    public_path.write_text(
+        json.dumps({"id": "one", "problem": "pick up the cup"}) + "\n",
+        encoding="utf-8",
+    )
+    config["dataset"] = {
+        "path": str(public_path),
+        "format": "jsonl",
+        "task_payload_path": str(private_path),
+    }
+
+    private_path.write_text(
+        json.dumps({"id": "one", "env_payload": {"scene_seed": 1}}) + "\n",
+        encoding="utf-8",
+    )
+    first = run_batch(config, workdir=tmp_path / "run")[0]
+    assert first.resumed is False
+    result_path = tmp_path / "run" / "no_tool" / "p0000" / "sample-000" / "result.json"
+    first_fingerprint = json.loads(result_path.read_text(encoding="utf-8"))["problem_fingerprint"]
+
+    private_path.write_text(
+        json.dumps({"id": "one", "env_payload": {"scene_seed": 2}}) + "\n",
+        encoding="utf-8",
+    )
+    changed = run_batch(config, workdir=tmp_path / "run")[0]
+
+    assert changed.resumed is False
+    changed_fingerprint = json.loads(result_path.read_text(encoding="utf-8"))["problem_fingerprint"]
+    assert changed_fingerprint != first_fingerprint
+    assert run_batch(config, workdir=tmp_path / "run")[0].resumed is True
+
+
 def test_result_binds_versioned_trajectory_metrics(tmp_path: Path) -> None:
     run_batch(_config(k=1, limit=1), workdir=tmp_path, problems=_problems()[:1])
     run_dir = tmp_path / "no_tool" / "p0000" / "sample-000"
