@@ -32,12 +32,16 @@ def test_default_output_is_the_committed_snapshot_path() -> None:
 
     The generator used to recompute the path one directory off, leaving a
     stageable stray file while the committed snapshot stayed untouched
-    (review finding on #256).
+    (review finding on #256). ``snapshots/`` also has to stay inside the
+    robotics package, so the two modules that own the data reach it without
+    climbing out of their own package.
     """
 
     assert gen.DEFAULT_OUTPUT == SNAPSHOT_PATH
     assert gen.DEFAULT_OUTPUT.name == "robocasa365_tasks.jsonl"
     assert gen.DEFAULT_OUTPUT.parent.name == "snapshots"
+    assert gen.DEFAULT_OUTPUT.parent.parent == Path(gen.__file__).resolve().parent
+    assert gen.DEFAULT_OUTPUT.is_file()
 
 
 def test_task_seed_is_stable_and_task_sensitive() -> None:
