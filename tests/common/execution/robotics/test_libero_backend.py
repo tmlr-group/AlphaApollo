@@ -211,6 +211,174 @@ def test_libero_back_project_uses_current_metric_depth_and_calibration(
     assert point.observation_timestamp == "2026-08-18T00:00:00Z"
 
 
+# One 8x8 camera whose calibration is a plain pinhole at the image centre, so a
+# hand-derived world point pins the pixel conventions on its own.
+_GEOMETRY_SIZE = 8
+_GEOMETRY_FOCAL = 8.0
+_GEOMETRY_CENTRE = 4.0
+# Ground truth: the object sits at upright pixel (6, 1), two metres along the
+# optical axis.  With f=8 and the principal point at (4, 4) that is
+# ((6-4)/8*2, (1-4)/8*2, 2) = (0.5, -0.75, 2.0) in the camera frame, which the
+# identity extrinsic leaves unchanged in the world frame.
+_GEOMETRY_UPRIGHT_PIXEL = (6, 1)
+_GEOMETRY_DEPTH = 2.0
+_GEOMETRY_WORLD = (0.5, -0.75, 2.0)
+# MuJoCo renders bottom-up, so the depth sample lives in the mirrored row.
+_GEOMETRY_RAW_PIXEL = (6, _GEOMETRY_SIZE - 1 - _GEOMETRY_UPRIGHT_PIXEL[1])
+_GEOMETRY_CAMERA = {
+    "fixed_camera": {
+        "name": "agentview",
+        "height": _GEOMETRY_SIZE,
+        "width": _GEOMETRY_SIZE,
+        "intrinsics": [
+            [_GEOMETRY_FOCAL, 0.0, _GEOMETRY_CENTRE],
+            [0.0, _GEOMETRY_FOCAL, _GEOMETRY_CENTRE],
+            [0.0, 0.0, 1.0],
+        ],
+        "extrinsics": [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+    }
+}
+
+
+class _GeometryEnv(_Env):
+    """Render an 8x8 frame whose depth buffer marks exactly one raw pixel."""
+
+    def _obs(self) -> dict[str, Any]:
+        size = _GEOMETRY_SIZE
+        raw_x, raw_y = _GEOMETRY_RAW_PIXEL
+        return {
+            "agentview_image": [[[0, 0, 0] for _ in range(size)] for _ in range(size)],
+            "agentview_depth": [
+                [
+                    _GEOMETRY_DEPTH if (row, column) == (raw_y, raw_x) else 9.0
+                    for column in range(size)
+                ]
+                for row in range(size)
+            ],
+            "robot0_eye_in_hand_image": None,
+            "robot0_joint_pos": [0.1] * 7,
+        }
+
+
+def _geometry_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, image_orientation: str
+) -> LiberoBackend:
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.robotics.backends.libero._camera_metadata",
+        lambda *args, **kwargs: _GEOMETRY_CAMERA,
+    )
+    return LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        camera_height=_GEOMETRY_SIZE,
+        camera_width=_GEOMETRY_SIZE,
+        image_orientation=image_orientation,
+        enable_depth=True,
+        settle_steps=0,
+        suite_loader=lambda name, order: _Suite(),
+        env_factory=lambda folder, bddl, **options: _GeometryEnv(succeeds_after=None),
+        image_encoder=lambda image: b"png",
+        depth_converter=lambda environment, depth: depth,
+        clock=lambda: "2026-08-18T00:00:00Z",
+    )
+
+
+@pytest.mark.parametrize(
+    ("image_orientation", "displayed_pixel"),
+    [
+        # The published frame is the upright view, so the planner names it directly.
+        ("upright", _GEOMETRY_UPRIGHT_PIXEL),
+        # The published frame is the bottom-up buffer, so the row is mirrored.
+        ("raw", _GEOMETRY_RAW_PIXEL),
+        # The published frame is upright and mirrored horizontally.
+        (
+            "rotate_180",
+            (
+                _GEOMETRY_SIZE - 1 - _GEOMETRY_UPRIGHT_PIXEL[0],
+                _GEOMETRY_UPRIGHT_PIXEL[1],
+            ),
+        ),
+    ],
+)
+def test_libero_back_project_maps_every_display_orientation_to_one_world_point(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    image_orientation: str,
+    displayed_pixel: tuple[int, int],
+) -> None:
+    """The depth row and the calibration row are mirror images, never the same row.
+
+    Indexing the depth buffer with the calibration row (or calibrating with the
+    raw row) still returns a finite, plausible point — it just sits on the wrong
+    side of the optical axis, which is why this pins both rows at once.
+    """
+
+    backend = _geometry_backend(tmp_path, monkeypatch, image_orientation=image_orientation)
+    backend.reset(_task())
+
+    point = backend.back_project(
+        camera="fixed_camera",
+        pixel_x=displayed_pixel[0],
+        pixel_y=displayed_pixel[1],
+    )
+
+    assert point.depth_m == _GEOMETRY_DEPTH
+    assert point.world_xyz == pytest.approx(_GEOMETRY_WORLD)
+
+
+def test_libero_depth_failure_keeps_images_and_the_terminal_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Depth is opt-in grounding, so its faults must not cost the observation."""
+
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.robotics.backends.libero._camera_metadata",
+        lambda *args, **kwargs: _GEOMETRY_CAMERA,
+    )
+    converted = 0
+
+    def failing_converter(environment: Any, depth: Any) -> Any:
+        nonlocal converted
+        converted += 1
+        if converted > 1:
+            raise RuntimeError("depth conversion failed")
+        return depth
+
+    backend = LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        camera_height=_GEOMETRY_SIZE,
+        camera_width=_GEOMETRY_SIZE,
+        image_orientation="upright",
+        enable_depth=True,
+        settle_steps=0,
+        suite_loader=lambda name, order: _Suite(),
+        env_factory=lambda folder, bddl, **options: _GeometryEnv(succeeds_after=1),
+        image_encoder=lambda image: b"png",
+        depth_converter=failing_converter,
+        clock=lambda: "2026-08-18T00:00:00Z",
+    )
+    backend.reset(_task())
+
+    transition = backend.execute(_action())
+
+    assert transition.terminated is True
+    assert transition.success is True
+    assert transition.termination_reason == "task_success"
+    # The camera frames and the proprio state survive a depth-only fault.
+    assert len(transition.observation.artifact_refs) == 1
+    assert "observation_warning" not in transition.observation.backend_metadata
+    assert transition.observation.backend_metadata["depth_warnings"] == (
+        "fixed_camera: RuntimeError: depth conversion failed",
+    )
+    # Grounding is reported as unavailable rather than answered from stale depth.
+    with pytest.raises(RuntimeError, match="no depth for camera"):
+        backend.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0)
+
+
 def test_libero_image_failure_still_returns_the_successful_transition(tmp_path: Path) -> None:
     env = _Env(succeeds_after=1)
     calls = 0

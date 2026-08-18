@@ -575,8 +575,14 @@ class LiberoBackend:
             camera=camera,
             pixel_x=pixel_x,
             pixel_y=pixel_y,
+            # The MuJoCo buffers are bottom-up, so the depth sample is indexed
+            # by the raw row.  robosuite's intrinsics pair with an extrinsic
+            # whose y axis points down the *upright* image, so calibration
+            # counts rows from the top instead.  The two rows are mirror
+            # images and using one for both puts the point on the wrong side
+            # of the optical axis.
             calibration_pixel_x=raw_x,
-            calibration_pixel_y=raw_y,
+            calibration_pixel_y=height - 1 - raw_y,
             image_width=width,
             image_height=height,
             depth_m=depth_m,
@@ -784,7 +790,7 @@ class LiberoBackend:
     ) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise TypeError("LIBERO observation must be a mapping")
-        self._update_depth_maps(raw, environment=environment or self._env)
+        depth_warnings = self._update_depth_maps(raw, environment=environment or self._env)
         artifact_refs: list[ArtifactRef] = []
         artifact_roles: dict[str, str] = {}
         for source, role in _IMAGE_ROLES.items():
@@ -813,13 +819,15 @@ class LiberoBackend:
         proprio = {
             key: _to_json(raw[key], path=f"$.state.{key}") for key in _PROPRIO_KEYS if key in raw
         }
-        metadata = {
+        metadata: dict[str, Any] = {
             "backend": "libero",
             "task_id": task.task_id,
             "environment": dict(environment_metadata),
             "artifact_roles": artifact_roles,
             "steps_used": steps_used,
         }
+        if depth_warnings:
+            metadata["depth_warnings"] = depth_warnings
         return RobotObservation(
             state={"proprio": proprio},
             artifact_refs=tuple(artifact_refs),
@@ -927,19 +935,36 @@ class LiberoBackend:
             raise ValueError(f"invalid metric depth {depth_m!r} at pixel ({pixel_x}, {pixel_y})")
         return depth_m
 
-    def _update_depth_maps(self, raw: Mapping[str, Any], *, environment: Any) -> None:
+    def _update_depth_maps(self, raw: Mapping[str, Any], *, environment: Any) -> list[str]:
+        """Refresh the backend-private depth maps, degrading instead of raising.
+
+        Depth is an opt-in grounding side channel. A conversion fault must cost
+        the episode its ``back_project`` support for that camera, never the
+        camera images, the proprio state, or the terminal transition that the
+        observation carries, so failures are reported and the camera is simply
+        left ungrounded.
+        """
+
         self._depth_maps = {}
         if not self._enable_depth:
-            return
-        if environment is None:
-            raise RuntimeError("LIBERO environment is unavailable for depth conversion")
+            return []
         maps: dict[str, Any] = {}
+        warnings: list[str] = []
         for source, role in _DEPTH_ROLES.items():
             value = raw.get(source)
             if value is None or getattr(value, "size", None) == 0:
                 continue
-            maps[role] = self._depth_converter(environment, value)
+            if environment is None:
+                warnings.append(f"{role}: LIBERO environment is unavailable for depth conversion")
+                continue
+            try:
+                maps[role] = self._depth_converter(environment, value)
+            except Exception as exc:  # noqa: BLE001 - optional grounding data degrades
+                warnings.append(f"{role}: {type(exc).__name__}: {exc}")
         self._depth_maps = maps
+        for warning in warnings:
+            logger.warning("LIBERO depth unavailable (%s)", warning)
+        return warnings
 
     @staticmethod
     def _action_rows(action: RobotAction) -> tuple[tuple[float, ...], ...]:

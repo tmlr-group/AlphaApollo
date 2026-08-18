@@ -550,7 +550,7 @@ class RoboCasaBackend:
         if not isinstance(raw, Mapping):
             raise TypeError("RoboCasa observation must be a mapping")
         resolved_cameras = self._cameras if cameras is None else cameras
-        self._update_depth_maps(
+        depth_warnings = self._update_depth_maps(
             raw,
             environment=environment or self._environment,
             cameras=resolved_cameras,
@@ -593,6 +593,8 @@ class RoboCasaBackend:
         state = {"proprio": state}
         if resolved_cameras:
             metadata["cameras"] = dict(resolved_cameras)
+        if depth_warnings:
+            metadata["depth_warnings"] = depth_warnings
         if task is not None:
             metadata["task_id"] = task.task_id
         return RobotObservation(
@@ -625,13 +627,21 @@ class RoboCasaBackend:
         *,
         environment: Any,
         cameras: Mapping[str, Any],
-    ) -> None:
+    ) -> list[str]:
+        """Refresh the backend-private depth maps, degrading instead of raising.
+
+        Depth is an opt-in grounding side channel. A conversion fault must cost
+        the episode its ``back_project`` support for that camera, never the
+        camera images, the proprio state, or the terminal transition that the
+        observation carries, so failures are reported and the camera is simply
+        left ungrounded.
+        """
+
         self._depth_maps = {}
         if not self._enable_depth:
-            return
-        if environment is None:
-            raise RuntimeError("RoboCasa environment is unavailable for depth conversion")
+            return []
         maps: dict[str, Any] = {}
+        warnings: list[str] = []
         for key, value in raw.items():
             name = str(key)
             if not name.endswith("_depth") or value is None:
@@ -645,9 +655,21 @@ class RoboCasaBackend:
                 ),
                 None,
             )
-            if camera is not None:
+            if camera is None:
+                continue
+            if environment is None:
+                warnings.append(
+                    f"{camera}: RoboCasa environment is unavailable for depth conversion"
+                )
+                continue
+            try:
                 maps[camera] = self._depth_converter(environment, value)
+            except Exception as exc:  # noqa: BLE001 - optional grounding data degrades
+                warnings.append(f"{camera}: {type(exc).__name__}: {exc}")
         self._depth_maps = maps
+        for warning in warnings:
+            logger.warning("RoboCasa depth unavailable (%s)", warning)
+        return warnings
 
     def _convert_observation_after_step(
         self, raw: Any, *, task: RobotTask | None
