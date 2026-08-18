@@ -133,12 +133,25 @@ mix tasks from different simulator checkouts. Suite, environment version, and
 the explicit provenance claims are included in the build fingerprint so
 `--if-exists reuse` cannot return an artifact built under different options.
 
-When a source row has no explicit record id, the derived identity includes the
-suite/task fields, the demonstration identity when present, and
-`initial_state_index`. Multiple demos or initial states for one LIBERO task
-therefore remain distinct prepared rows. If more than one instruction alias is
-present, the values must agree; conflicting `language`/`instruction`/`problem`
-fields fail rather than silently selecting one.
+`source_record_id`, when supplied, is the authoritative row-level id and must be
+globally unique within the build. Task-level aliases (`task_id`, `task_uid`, or
+`id`) are combined with the demonstration identity when present and
+`initial_state_index`, so multiple demonstrations or initial states for one
+task remain distinct. With no explicit id, the suite/task fields form the base
+instead. A path-only demonstration contributes an opaque identity token: the
+raw path stays private and no `demonstration_id` is invented. Composed identity
+components are escaped; explicit demonstration ids and path-derived tokens use
+separate tags so they cannot alias one another.
+
+If more than one instruction alias is present, the values must agree. Official
+LIBERO `Task` records use `language` for the instruction and `problem="Libero"`
+as a benchmark label, so that official `problem` value remains source metadata.
+For compatibility with older exports, a non-`Libero` `problem` value may be
+used as the instruction only when no higher-confidence instruction alias is
+present. Conflicting `language`/`instruction`/`question`/`prompt` fields fail
+rather than silently selecting one. Other alias groups (suite, task name, BDDL,
+initial-state file, demonstration, and task id) follow the same rule: matching
+values are accepted and conflicting values fail.
 
 `--validate-against-checkout` is an opt-in preflight that imports the installed
 LIBERO metadata package and checks task fields, exact instruction wording, and

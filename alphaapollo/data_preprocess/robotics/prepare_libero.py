@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from alphaapollo.data_preprocess.core import (
     BuildRequest,
@@ -26,6 +27,7 @@ from alphaapollo.data_preprocess.core import (
     PreparedExample,
     prepare_dataset,
     raw_digest,
+    sha256_hex,
     task_uid,
 )
 from alphaapollo.data_preprocess.io import default_root, resolve_hub_revision
@@ -34,7 +36,7 @@ __all__ = ["LIBERO_SUITES", "prepare"]
 
 
 BUILDER_NAME = "libero"
-BUILDER_VERSION = "4"
+BUILDER_VERSION = "5"
 LIBERO_SUITES = (
     "libero_spatial",
     "libero_object",
@@ -50,16 +52,21 @@ _DEFAULT_SPLIT = {
     "libero_90": "train",
     "libero_10": "test",
 }
-_INSTRUCTION_KEYS = (
+_PRIMARY_INSTRUCTION_KEYS = (
     "language",
     "task_language",
     "instruction",
     "language_instruction",
+)
+_SECONDARY_INSTRUCTION_KEYS = (
     "problem",
     "question",
     "prompt",
 )
-_ID_KEYS = ("task_id", "task_uid", "id", "source_record_id")
+_INSTRUCTION_KEYS = _PRIMARY_INSTRUCTION_KEYS + _SECONDARY_INSTRUCTION_KEYS
+_OFFICIAL_PROBLEM_LABEL = "Libero"
+_TASK_ID_KEYS = ("task_id", "task_uid", "id")
+_ROW_ID_KEYS = ("source_record_id",)
 _SUITE_KEYS = ("suite", "benchmark_suite", "category")
 _DEMONSTRATION_ID_KEYS = ("demonstration_id", "demo_id", "episode_id")
 _DEMONSTRATION_PATH_KEYS = ("demonstration_path", "demo_path")
@@ -70,36 +77,145 @@ _INIT_STATES_KEYS = ("init_states_file", "initial_states_file")
 _MAX_EPISODE_STEPS_KEYS = ("max_episode_steps",)
 
 
-def _first_present(
+def _present_aliases(
+    raw: Mapping[str, Any],
+    names: Sequence[str],
+) -> list[tuple[str, Any]]:
+    return [(name, raw[name]) for name in names if name in raw and raw[name] is not None]
+
+
+def _resolve_string_aliases(
     raw: Mapping[str, Any],
     names: Sequence[str],
     label: str,
-) -> tuple[str, Any]:
-    for name in names:
-        if name in raw and raw[name] is not None:
-            return name, raw[name]
-    raise ValueError(f"LIBERO row is missing {label}; tried {list(names)}")
-
-
-def _instruction(raw: Mapping[str, Any]) -> tuple[str, str]:
-    """Resolve one instruction and reject conflicting aliases."""
-
-    present = [
-        (name, raw[name]) for name in _INSTRUCTION_KEYS if name in raw and raw[name] is not None
-    ]
+) -> tuple[str, str]:
+    present = _present_aliases(raw, names)
     if not present:
-        raise ValueError(f"LIBERO row is missing task instruction; tried {list(_INSTRUCTION_KEYS)}")
-    normalized = [
-        (name, _nonempty_string(value, field="task instruction")) for name, value in present
-    ]
+        raise ValueError(f"LIBERO row is missing {label}; tried {list(names)}")
+    normalized = [(name, _nonempty_string(value, field=label)) for name, value in present]
     values = {value for _, value in normalized}
     if len(values) > 1:
         fields = ", ".join(name for name, _ in normalized)
         raise ValueError(
-            "LIBERO task instruction is ambiguous across fields: "
+            f"LIBERO {label} is ambiguous across fields: {fields}; "
+            "provide one value or matching aliases"
+        )
+    return normalized[0]
+
+
+def _resolve_optional_string_aliases(
+    raw: Mapping[str, Any],
+    names: Sequence[str],
+    label: str,
+) -> tuple[str | None, str | None]:
+    present = _present_aliases(raw, names)
+    if not present:
+        return None, None
+    normalized = [(name, _nonempty_string(value, field=label)) for name, value in present]
+    values = {value for _, value in normalized}
+    if len(values) > 1:
+        fields = ", ".join(name for name, _ in normalized)
+        raise ValueError(
+            f"LIBERO {label} is ambiguous across fields: {fields}; "
+            "provide one value or matching aliases"
+        )
+    return normalized[0]
+
+
+def _normalize_id(value: Any) -> str:
+    if (
+        isinstance(value, bool)
+        or isinstance(value, (Mapping, Sequence))
+        and not isinstance(value, (str, bytes))
+    ):
+        raise ValueError("LIBERO task id must be a string or scalar")
+    record_id = str(value).strip()
+    if not record_id:
+        raise ValueError("LIBERO task id must be non-empty")
+    return record_id
+
+
+def _resolve_id_aliases(
+    raw: Mapping[str, Any],
+    names: Sequence[str],
+) -> tuple[str | None, str | None]:
+    present = _present_aliases(raw, names)
+    if not present:
+        return None, None
+    normalized = [(name, _normalize_id(value)) for name, value in present]
+    values = {value for _, value in normalized}
+    if len(values) > 1:
+        fields = ", ".join(name for name, _ in normalized)
+        raise ValueError(
+            "LIBERO task id is ambiguous across fields: "
             f"{fields}; provide one value or matching aliases"
         )
     return normalized[0]
+
+
+def _instruction(raw: Mapping[str, Any]) -> tuple[str, str, frozenset[str]]:
+    """Resolve an instruction while recognizing official LIBERO metadata.
+
+    Official ``Task`` records carry ``language`` alongside
+    ``problem="Libero"``.  The latter is a benchmark label, not an
+    instruction.  Older exports used ``problem`` as a generic instruction
+    column, so it remains a fallback only when no high-confidence instruction
+    alias is present.
+    """
+
+    primary = _present_aliases(raw, _PRIMARY_INSTRUCTION_KEYS)
+    secondary = _present_aliases(raw, _SECONDARY_INSTRUCTION_KEYS)
+    consumed: set[str] = set()
+
+    if primary:
+        normalized_primary = [
+            (name, _nonempty_string(value, field="task instruction")) for name, value in primary
+        ]
+        values = {value for _, value in normalized_primary}
+        if len(values) > 1:
+            fields = ", ".join(name for name, _ in normalized_primary)
+            raise ValueError(
+                "LIBERO task instruction is ambiguous across fields: "
+                f"{fields}; provide one value or matching aliases"
+            )
+        instruction_key, instruction = normalized_primary[0]
+        consumed.update(name for name, _ in normalized_primary)
+
+        for name, value in secondary:
+            normalized = _nonempty_string(value, field="task instruction")
+            if name == "problem" and normalized == _OFFICIAL_PROBLEM_LABEL:
+                # Preserve the official benchmark label in source metadata.
+                continue
+            if normalized != instruction:
+                fields = ", ".join([instruction_key, name])
+                raise ValueError(
+                    "LIBERO task instruction is ambiguous across fields: "
+                    f"{fields}; provide one value or matching aliases"
+                )
+            consumed.add(name)
+        return instruction_key, instruction, frozenset(consumed)
+
+    fallback: list[tuple[str, str]] = []
+    for name, value in secondary:
+        normalized = _nonempty_string(value, field="task instruction")
+        if name == "problem" and normalized == _OFFICIAL_PROBLEM_LABEL:
+            # This is metadata, not a usable instruction.  If no other
+            # instruction alias exists, the missing-instruction error below
+            # remains explicit rather than silently using the label.
+            continue
+        fallback.append((name, normalized))
+    if not fallback:
+        raise ValueError(f"LIBERO row is missing task instruction; tried {list(_INSTRUCTION_KEYS)}")
+    values = {value for _, value in fallback}
+    if len(values) > 1:
+        fields = ", ".join(name for name, _ in fallback)
+        raise ValueError(
+            "LIBERO task instruction is ambiguous across fields: "
+            f"{fields}; provide one value or matching aliases"
+        )
+    instruction_key, instruction = fallback[0]
+    consumed.update(name for name, _ in fallback)
+    return instruction_key, instruction, frozenset(consumed)
 
 
 def _optional_present(
@@ -149,8 +265,8 @@ def _suite_name(value: Any) -> str:
 
 
 def _row_suite(raw: Mapping[str, Any], configured_suite: str) -> tuple[str, str | None]:
-    source_key, value = _optional_present(raw, _SUITE_KEYS)
-    if source_key is None:
+    source_key, value = _resolve_optional_string_aliases(raw, _SUITE_KEYS, "suite")
+    if source_key is None or value is None:
         return configured_suite, None
     row_suite = _suite_name(value)
     if row_suite != configured_suite:
@@ -168,25 +284,59 @@ def _source_record_id(
     task_index: int,
     task_name: str,
     demonstration_id: str | None,
+    demonstration_path: str | None,
     initial_state_index: int,
 ) -> tuple[str, str]:
-    source_key, value = _optional_present(raw, _ID_KEYS)
-    if source_key is not None:
-        if (
-            isinstance(value, bool)
-            or isinstance(value, Mapping | Sequence)
-            and not isinstance(value, str | bytes)
-        ):
-            raise ValueError("LIBERO task id must be a string or scalar")
-        record_id = str(value).strip()
-        if not record_id:
-            raise ValueError("LIBERO task id must be non-empty")
-        return record_id, source_key
+    row_id_key, row_id = _resolve_id_aliases(raw, _ROW_ID_KEYS)
+    task_id_key, task_id = _resolve_id_aliases(raw, _TASK_ID_KEYS)
+    if row_id_key is not None and row_id is not None:
+        # ``source_record_id`` is the explicit row-level contract. If it is
+        # repeated, the shared build pipeline rejects the duplicate task_uid;
+        # unlike task_id aliases, it must not be silently reinterpreted.
+        return row_id, row_id_key
+
+    if task_id_key is not None and task_id is not None:
+        parts = [task_id]
+        demo_component = _demo_identity_component(
+            demonstration_id=demonstration_id,
+            demonstration_path=demonstration_path,
+        )
+        if demo_component is not None:
+            parts.append(demo_component)
+        parts.append(str(initial_state_index))
+        return _compose_identity(parts), task_id_key
+
     parts = [str(suite), str(task_order_index), str(task_index), task_name]
-    if demonstration_id is not None:
-        parts.append(demonstration_id)
+    demo_component = _demo_identity_component(
+        demonstration_id=demonstration_id,
+        demonstration_path=demonstration_path,
+    )
+    if demo_component is not None:
+        parts.append(demo_component)
     parts.append(str(initial_state_index))
-    return ":".join(parts), "derived"
+    return _compose_identity(parts), "derived"
+
+
+def _compose_identity(parts: Sequence[str]) -> str:
+    """Join identity components without allowing delimiter collisions."""
+
+    return ":".join(quote(part, safe="") for part in parts)
+
+
+def _demo_identity_component(
+    *,
+    demonstration_id: str | None,
+    demonstration_path: str | None,
+) -> str | None:
+    if demonstration_id is not None:
+        # Keep explicit ids and opaque path tokens in separate namespaces.
+        return f"demo-id-{demonstration_id}"
+    if demonstration_path is None:
+        return None
+    # Keep the raw path private. The opaque token still distinguishes
+    # path-only demonstrations without putting a machine/user path in the
+    # public source_record_id.
+    return f"demo-path-{sha256_hex(demonstration_path)}"
 
 
 def _row_source_uri(
@@ -255,7 +405,14 @@ def _checkout_validator():
         suite_key = (suite, task_order_index)
         suite_obj = suites.get(suite_key)
         if suite_obj is None:
-            suite_obj = suites[suite_key] = benchmarks[suite](task_order_index)
+            try:
+                suite_obj = benchmarks[suite](task_order_index)
+            except Exception as exc:
+                raise ValueError(
+                    f"LIBERO task_order_index {task_order_index} is not available in "
+                    f"suite {suite!r}: {exc}"
+                ) from exc
+            suites[suite_key] = suite_obj
         try:
             task = suite_obj.get_task(task_index)
         except Exception as exc:
@@ -292,7 +449,14 @@ def _checkout_validator():
         count_key = (suite, task_order_index, task_index)
         count = init_counts.get(count_key)
         if count is None:
-            count = init_counts[count_key] = len(suite_obj.get_task_init_states(task_index))
+            try:
+                count = len(suite_obj.get_task_init_states(task_index))
+            except Exception as exc:
+                raise ValueError(
+                    f"LIBERO initial states are unavailable for suite {suite!r}, "
+                    f"task_order_index {task_order_index}, task_index {task_index}: {exc}"
+                ) from exc
+            init_counts[count_key] = count
         if initial_state_index >= count:
             raise ValueError(
                 f"LIBERO initial_state_index {initial_state_index} is out of range for "
@@ -315,29 +479,27 @@ def _normalizer(
 ):
     def normalize(raw: Mapping[str, Any], context: NormalizeContext) -> PreparedExample:
         row_suite, suite_key = _row_suite(raw, suite)
-        instruction_key, instruction = _instruction(raw)
-        task_name_key, task_name_value = _first_present(raw, _TASK_NAME_KEYS, "task name")
-        demo_path_key, demo_path_value = _optional_present(raw, _DEMONSTRATION_PATH_KEYS)
-        problem_folder_key, problem_folder_value = _first_present(
+        instruction_key, instruction, instruction_keys = _instruction(raw)
+        _task_name_key, task_name_value = _resolve_string_aliases(raw, _TASK_NAME_KEYS, "task name")
+        demo_path_key, demo_path_value = _resolve_optional_string_aliases(
+            raw, _DEMONSTRATION_PATH_KEYS, "demonstration path"
+        )
+        _problem_folder_key, problem_folder_value = _resolve_string_aliases(
             raw, _PROBLEM_FOLDER_KEYS, "problem folder"
         )
-        bddl_key, bddl_value = _first_present(raw, _BDDL_KEYS, "BDDL file")
-        init_states_key, init_states_value = _first_present(
+        _bddl_key, bddl_value = _resolve_string_aliases(raw, _BDDL_KEYS, "BDDL file")
+        _init_states_key, init_states_value = _resolve_string_aliases(
             raw, _INIT_STATES_KEYS, "initial-states file"
         )
 
-        task_name = _nonempty_string(task_name_value, field="task name")
+        task_name = task_name_value
         # Demonstrations are provenance, not an execution requirement: an
         # evaluation-only source (task x initial state) has none, and the
         # backend treats both fields as optional strings.
-        demonstration_path = (
-            None
-            if demo_path_key is None
-            else _nonempty_string(demo_path_value, field="demonstration path")
-        )
-        problem_folder = _nonempty_string(problem_folder_value, field="problem folder")
-        bddl_file = _nonempty_string(bddl_value, field="BDDL file")
-        init_states_file = _nonempty_string(init_states_value, field="initial-states file")
+        demonstration_path = demo_path_value
+        problem_folder = problem_folder_value
+        bddl_file = bddl_value
+        init_states_file = init_states_value
         _validate_row_environment_version(raw, environment_version=environment_version)
         task_order_index = _nonnegative_integer(
             raw.get("task_order_index", 0), field="task_order_index"
@@ -354,11 +516,8 @@ def _normalizer(
             if max_episode_steps_key is None
             else _positive_integer(max_episode_steps_value, field="max_episode_steps")
         )
-        demo_id_key, demo_id_value = _optional_present(raw, _DEMONSTRATION_ID_KEYS)
-        demonstration_id = (
-            demonstration_path
-            if demo_id_key is None
-            else _nonempty_string(demo_id_value, field="demonstration id")
+        demo_id_key, demonstration_id = _resolve_optional_string_aliases(
+            raw, _DEMONSTRATION_ID_KEYS, "demonstration id"
         )
         if validator is not None:
             validator(
@@ -379,6 +538,7 @@ def _normalizer(
             task_index=task_index,
             task_name=task_name,
             demonstration_id=demonstration_id,
+            demonstration_path=demonstration_path,
             initial_state_index=initial_state_index,
         )
         row_source_uri = _row_source_uri(
@@ -387,26 +547,23 @@ def _normalizer(
         )
 
         consumed_keys = {
-            instruction_key,
-            task_name_key,
-            problem_folder_key,
-            bddl_key,
-            init_states_key,
+            *instruction_keys,
+            *_TASK_ID_KEYS,
+            *_ROW_ID_KEYS,
+            *_SUITE_KEYS,
+            *_DEMONSTRATION_ID_KEYS,
+            *_DEMONSTRATION_PATH_KEYS,
+            *_TASK_NAME_KEYS,
+            *_PROBLEM_FOLDER_KEYS,
+            *_BDDL_KEYS,
+            *_INIT_STATES_KEYS,
+            *_MAX_EPISODE_STEPS_KEYS,
             "task_order_index",
             "task_index",
             "initial_state_index",
-            "max_episode_steps",
             "environment_version",
             "source_uri",
         }
-        if suite_key is not None:
-            consumed_keys.add(suite_key)
-        if id_key != "derived":
-            consumed_keys.add(id_key)
-        if demo_id_key is not None:
-            consumed_keys.add(demo_id_key)
-        if demo_path_key is not None:
-            consumed_keys.add(demo_path_key)
         source_metadata = {key: value for key, value in raw.items() if key not in consumed_keys}
         backend_metadata = {
             "suite": row_suite,

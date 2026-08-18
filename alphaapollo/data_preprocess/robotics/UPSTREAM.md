@@ -27,3 +27,13 @@ the prepared tasks. `source_revision` instead identifies the metadata source:
 the resolved Hub revision for a Hub dataset, or `local` for a local file.
 Row-level provenance claims are retained in private `source_metadata` but cannot
 override those build-level identities.
+
+The official benchmark `Task` record uses `language` for the natural-language
+instruction and a separate constant `problem="Libero"` field. The preparer
+therefore preserves that official `problem` value as source metadata instead of
+treating it as an instruction alias. For compatibility with older exports, a
+non-`Libero` `problem` value is accepted as a fallback instruction only when no
+higher-confidence instruction field is present. `get_task_demonstration()`
+exposes a relative path rather than a distinct demonstration id; path-only rows
+keep that path private and use a tagged opaque identity component without
+fabricating provenance.
