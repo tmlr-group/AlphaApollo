@@ -282,9 +282,9 @@ out of scope for this slice). Per-task horizons come from the official
 `dataset_registry` of the pinned checkout where the task has an entry; the
 env constructor's default applies to the tasks without one, named together
 with the protocol, seed, and upstream pins in
-`snapshots/robocasa365_tasks.meta.json`. The prepared `env_payload` carries
-each task's horizon as `max_episode_steps`, so episodes terminate on the
-task's own budget instead of the env-wide constructor default. Three
+`robotics/snapshots/robocasa365_tasks.meta.json`. The prepared `env_payload`
+carries each task's horizon as `max_episode_steps`, so episodes terminate on
+the task's own budget instead of the env-wide constructor default. Three
 instruction texts repeat across task pairs (CoffeeServeMug/PickPlaceCoffee,
 ManipulateSinkFaucet/TurnOnSinkFaucet, MicrowavePressButton/TurnOnMicrowave):
 upstream `ep_meta` wording collides while the success predicates differ, so the
