@@ -358,6 +358,23 @@ def test_custom_finish_tool_uses_the_canonical_finish_schema() -> None:
     assert payload["agent_claim"] == "stuck"
 
 
+@pytest.mark.parametrize(
+    ("finish_tool_id", "catalog"),
+    [("vla_act", None), ("vla_act", ToolCatalog((VLA_ACT_SPEC,)))],
+)
+def test_finish_tool_id_cannot_shadow_an_executable_tool(
+    finish_tool_id: str,
+    catalog: ToolCatalog | None,
+) -> None:
+    with pytest.raises(ValueError, match="collides with an executable robotics tool"):
+        RobotEnvironment(
+            backend=FakeRobotBackend(),
+            tool_bridge=ScriptedBridge([]),
+            finish_tool_id=finish_tool_id,
+            catalog=catalog,
+        )
+
+
 def test_custom_finish_tool_still_rejects_invalid_arguments() -> None:
     bridge = ScriptedBridge([])
     env = RobotEnvironment(

@@ -188,6 +188,18 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             raise TypeError("load_artifact must be callable when provided")
         if catalog is not None and not isinstance(catalog, ToolCatalog):
             raise TypeError("catalog must be a ToolCatalog when provided")
+        executable_catalog = catalog or ToolCatalog(ROBOTICS_EXECUTABLE_SPECS)
+        executable_ids = {
+            spec.tool_id for spec in executable_catalog.list_specs(include_internal=True)
+        }
+        if finish_tool_id in executable_ids:
+            # The advisory claim shadows the executable tool: every call would be
+            # validated against the finish schema and never dispatched. Refuse the
+            # combination here rather than silently disabling the tool at runtime.
+            raise ValueError(
+                f"finish_tool_id {finish_tool_id!r} collides with an executable "
+                "robotics tool; choose an id outside the catalog"
+            )
         finish_spec = (
             FINISH_SPEC
             if finish_tool_id == FINISH_SPEC.tool_id
@@ -196,7 +208,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._backend = backend
         self._tool_bridge = tool_bridge
         self._finish_catalog = ToolCatalog((finish_spec,))
-        self._catalog = catalog or ToolCatalog(ROBOTICS_EXECUTABLE_SPECS)
+        self._catalog = executable_catalog
         self._events = event_sink or NullEnvironmentEventSink()
         self._max_turns = _positive_int_or_none(max_turns, name="max_turns")
         self._max_episode_steps = _positive_int_or_none(
