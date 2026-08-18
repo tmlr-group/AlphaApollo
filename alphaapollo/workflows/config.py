@@ -86,6 +86,10 @@ _AGENT_VERIFIER_OUTPUT_FORMATS = frozenset({"json", "verdict-line"})
 _ENSEMBLE_STRATEGIES = frozenset({"first", "majority_vote"})
 _ENSEMBLE_SELECTION_KEYS = frozenset({"exact_text", "declared_answer"})
 _DATASET_FORMATS = frozenset({"json", "jsonl", "parquet"})
+# ``direct`` is the v1 wire shape: decode the selected field as a JSON object
+# and pass that object through unchanged.  The explicit discriminator is kept so
+# a future canonical envelope can be added at the loader boundary without
+# guessing a schema from private data.
 _TASK_PAYLOAD_ENVELOPES = frozenset({"direct"})
 _OUTPUT_FORMATS = frozenset({"json", "jsonl"})
 _MAX_LOOP_ITERATIONS = 100
@@ -415,7 +419,13 @@ class WorkflowConfig:
 
 @dataclass(frozen=True, slots=True)
 class DatasetConfig:
-    """Prepared dataset input and the only fields allowed into WorkflowInput."""
+    """Prepared public input plus an optional Environment-only private sidecar.
+
+    ``split`` selects public records. ``task_payload_path`` instead names one
+    concrete private split file whose rows need no ``split`` field. Under the
+    only supported envelope, ``direct``, ``task_payload_key`` must hold a JSON
+    object (or a JSON-encoded object) that is passed through unchanged.
+    """
 
     path: Path
     format: str = "jsonl"
@@ -424,6 +434,7 @@ class DatasetConfig:
     id_key: str | None = "id"
     metadata_keys: tuple[str, ...] = ()
     task_payload_path: Path | None = None
+    task_payload_format: str | None = None
     task_payload_key: str = "env_payload"
     task_payload_envelope: str = "direct"
 
@@ -444,13 +455,19 @@ class DatasetConfig:
                 raise ConfigError("dataset.task_payload_path must resolve to a pathlib.Path")
             if self.id_key is None:
                 raise ConfigError("dataset.task_payload_path requires dataset.id_key")
+        if self.task_payload_format is not None:
+            if self.task_payload_format not in _DATASET_FORMATS:
+                raise ConfigError(
+                    "dataset.task_payload_format must be one of "
+                    f"{sorted(_DATASET_FORMATS)}, got {self.task_payload_format!r}"
+                )
+            if self.task_payload_path is None:
+                raise ConfigError("dataset.task_payload_format requires dataset.task_payload_path")
         _require_non_empty_string(self.task_payload_key, "dataset.task_payload_key")
         if self.task_payload_envelope not in _TASK_PAYLOAD_ENVELOPES:
             raise ConfigError(
                 f"dataset.task_payload_envelope must be one of {sorted(_TASK_PAYLOAD_ENVELOPES)}"
             )
-        if self.task_payload_envelope != "direct" and self.task_payload_path is None:
-            raise ConfigError("dataset.task_payload_envelope requires dataset.task_payload_path")
         object.__setattr__(
             self,
             "metadata_keys",
@@ -884,6 +901,7 @@ def _parse_dataset(value: Any, base_dir: Path) -> DatasetConfig:
         "id_key",
         "metadata_keys",
         "task_payload_path",
+        "task_payload_format",
         "task_payload_key",
         "task_payload_envelope",
     }
@@ -903,6 +921,10 @@ def _parse_dataset(value: Any, base_dir: Path) -> DatasetConfig:
             _resolve_path(raw["task_payload_path"], base_dir, f"{where}.task_payload_path")
             if raw.get("task_payload_path") is not None
             else None
+        ),
+        task_payload_format=_optional_string(
+            raw.get("task_payload_format"),
+            f"{where}.task_payload_format",
         ),
         task_payload_key=_raw_string(
             raw.get("task_payload_key", "env_payload"),

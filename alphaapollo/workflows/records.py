@@ -158,7 +158,7 @@ class WorkflowInput:
     input_id: str
     problem: str
     metadata: Mapping[str, Any] = field(default_factory=dict)
-    task_payload: Mapping[str, Any] = field(default_factory=dict)
+    task_payload: Mapping[str, Any] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.input_id, str) or not self.input_id.strip():
@@ -335,14 +335,21 @@ def _problem_fingerprint(
     problem: ScoredTask,
     public_input: WorkflowInput | None = None,
 ) -> str:
+    identity = {
+        "statement": problem.problem,
+        "gold": problem.gold_answer,
+        "grader_id": problem.grader_id,
+        "public_input_id": None if public_input is None else public_input.input_id,
+        "public_metadata": None if public_input is None else dict(public_input.metadata),
+    }
+    if public_input is not None and public_input.task_payload:
+        # The private payload can change the Environment trajectory and reward
+        # while every public field stays identical.  Hash it into the cell
+        # identity without persisting the payload itself.  Omitting an empty
+        # payload preserves the fingerprints of existing public-only runs.
+        identity["task_payload"] = dict(public_input.task_payload)
     payload = json.dumps(
-        {
-            "statement": problem.problem,
-            "gold": problem.gold_answer,
-            "grader_id": problem.grader_id,
-            "public_input_id": None if public_input is None else public_input.input_id,
-            "public_metadata": None if public_input is None else dict(public_input.metadata),
-        },
+        identity,
         sort_keys=True,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
