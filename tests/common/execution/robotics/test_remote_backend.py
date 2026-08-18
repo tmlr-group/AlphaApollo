@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
@@ -119,7 +120,11 @@ def test_remote_backend_round_trips_canonical_records_and_accumulates_steps() ->
     assert backend.steps_used == 6
     assert backend.terminated is True
     assert backend.success is True
-    assert transport.calls[0][0] == "robot.reset"
+    assert [call[0] for call in transport.calls] == [
+        "robot.reset",
+        "robot.execute",
+        "robot.execute",
+    ]
     assert transport.calls[0][1][0]["task_id"] == "remote-task-1"
     assert transport.calls[2][1][0]["kind"] == "continuous"
     assert all(call[3] == 12 for call in transport.calls)
@@ -222,6 +227,36 @@ def test_remote_backend_rejects_post_terminal_execution() -> None:
         backend.execute(RobotAction(kind="continuous", arguments={"values": [0.2]}))
 
 
+def test_remote_execute_failure_latches_unknown_state_until_reset() -> None:
+    class _LostResponseTransport(_Transport):
+        fail_execute = True
+
+        def call(self, method: str, **kwargs: Any) -> Any:
+            if method == "robot.execute" and self.fail_execute:
+                self.fail_execute = False
+                raise TimeoutError("response lost after remote step")
+            return super().call(method, **kwargs)
+
+    transport = _LostResponseTransport()
+    backend = RemoteBackend(transport)
+    backend.reset(_task())
+
+    with pytest.raises(TimeoutError, match="response lost"):
+        backend.execute(RobotAction(kind="continuous", arguments={"values": [0.1]}))
+
+    assert backend.steps_used == 0
+    with pytest.raises(RuntimeError, match="state is unknown"):
+        backend.observe()
+    with pytest.raises(RuntimeError, match="state is unknown"):
+        backend.execute(RobotAction(kind="continuous", arguments={"values": [0.2]}))
+
+    backend.reset(_task())
+    transition = backend.execute(
+        RobotAction(kind="backend-specific", arguments={"opaque": {"controller": "remote"}})
+    )
+    assert transition.steps_used == 3
+
+
 class _HttpResponse(AbstractContextManager["_HttpResponse"]):
     def __init__(self, payload: object) -> None:
         self.payload = json.dumps(payload).encode()
@@ -265,6 +300,45 @@ def test_http_transport_matches_canonical_request_and_response_wire(
     assert result == {"worker": "a"}
 
 
+def test_http_transport_round_trips_numpy_wire_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    np = pytest.importorskip("numpy")
+    requests: list[Request] = []
+    response_array = np.asarray([[5, 6]], dtype=np.int16)
+
+    def urlopen(request: Request, *, timeout: float) -> _HttpResponse:
+        del timeout
+        requests.append(request)
+        return _HttpResponse(
+            {
+                "ok": True,
+                "result": {
+                    "array": {
+                        "__ndarray__": base64.b64encode(response_array.tobytes()).decode(),
+                        "dtype": str(response_array.dtype),
+                        "shape": list(response_array.shape),
+                    }
+                },
+            }
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    transport = HttpRobotRpcTransport("http://127.0.0.1:19072")
+    request_array = np.asarray([[1.0, 2.0]], dtype=np.float32)
+
+    result = transport.call(
+        "robot.execute",
+        args=(request_array, np.int64(3), np.float32(4.5), np.bool_(True)),
+    )
+
+    payload = json.loads(requests[0].data or b"")
+    assert payload["args"][0]["dtype"] == "float32"
+    assert payload["args"][0]["shape"] == [1, 2]
+    assert payload["args"][1:] == [3, 4.5, True]
+    assert result["array"] == [[5, 6]]
+
+
 def test_http_transport_preserves_remote_error_identity_and_traceback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -274,12 +348,12 @@ def test_http_transport_preserves_remote_error_identity_and_traceback(
 
     def urlopen(request: Request, *, timeout: float) -> _HttpResponse:
         del timeout
-        raise HTTPError(request.full_url, 500, "failure", Message(), _BytesReader(body))
+        raise HTTPError(request.full_url, 502, "failure", Message(), _BytesReader(body))
 
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
     transport = HttpRobotRpcTransport("http://127.0.0.1:19072")
 
-    with pytest.raises(RobotRpcError, match="robot.reset: the GPU fell over") as captured:
+    with pytest.raises(RobotRpcError, match="robot.reset: HTTP 502: the GPU fell over") as captured:
         transport.call("robot.reset")
 
     assert captured.value.method == "robot.reset"

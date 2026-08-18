@@ -405,12 +405,20 @@ class LiberoBackend:
             raw = env.set_init_state(init_states[spec["initial_state_index"]])
             success_oracle = _resolve_success_oracle(env)
             initial_success = bool(success_oracle())
+            if initial_success:
+                raise RuntimeError(
+                    "LIBERO initial state is already successful; refusing to score a task "
+                    "the policy did not solve"
+                )
+            settle_steps_used = 0
             for _ in range(self._settle_steps):
-                if initial_success:
-                    break
                 raw, _, done, _ = env.step(list(_SETTLE_ACTION))
-                initial_success = bool(success_oracle())
-                if bool(done) and not initial_success:
+                settle_steps_used += 1
+                if bool(success_oracle()):
+                    raise RuntimeError(
+                        "LIBERO settle step reached task success before policy execution"
+                    )
+                if bool(done):
                     raise RuntimeError("LIBERO settle step terminated before task success")
             cameras = _camera_metadata(
                 env,
@@ -432,6 +440,11 @@ class LiberoBackend:
                 "initial_state_index": spec["initial_state_index"],
                 "environment_version": task.environment_version,
                 "camera": {"height": self._camera_height, "width": self._camera_width},
+                # Official reset settling is environment initialization, not a
+                # policy action, and therefore does not consume the episode's
+                # policy step budget.
+                "settle_steps_used": settle_steps_used,
+                "settle_steps_count_toward_policy_budget": False,
             }
             if cameras:
                 environment_metadata["cameras"] = cameras
@@ -449,10 +462,10 @@ class LiberoBackend:
         self._success_oracle = success_oracle
         self._task = task
         self._environment_metadata = environment_metadata
-        self._terminated = initial_success
+        self._terminated = False
         self._truncated = False
-        self._success = True if initial_success else None
-        self._termination_reason = "task_success" if initial_success else None
+        self._success = None
+        self._termination_reason = None
         self._steps_used = 0
         self._max_episode_steps = spec.get("max_episode_steps", self._default_max_episode_steps)
         self._observation = observation
@@ -477,7 +490,9 @@ class LiberoBackend:
             info={
                 "environment": environment_metadata,
                 "initial_states_available": len(init_states),
-                "initial_success": initial_success,
+                "initial_success": False,
+                "settle_steps_used": settle_steps_used,
+                "settle_steps_count_toward_policy_budget": False,
             },
         )
 
@@ -502,58 +517,77 @@ class LiberoBackend:
             # under python -O.
             raise RuntimeError("reset must be called before execute")
 
+        environment_metadata = self._environment_metadata
+        if environment_metadata is None:
+            raise RuntimeError("reset must be called before execute")
         executed = 0
-        last_reward: float | None = None
-        raw = None
+        transition: RobotTransition | None = None
         for row in rows:
-            raw, reward, done, _ = env.step(list(row))
-            executed += 1
-            self._steps_used += 1
-            last_reward = None if reward is None else float(reward)
-            # The oracle was resolved fail-closed at reset; env-signaled done
-            # without oracle success is truncation, never task_success.
-            succeeded = bool(self._success_oracle())
-            if succeeded:
-                self._terminated = True
-                self._success = True
-                self._termination_reason = "task_success"
-            elif bool(done) or (
-                self._max_episode_steps is not None and self._steps_used >= self._max_episode_steps
-            ):
-                self._truncated = True
-                self._success = False
-                self._termination_reason = "time_limit"
-            self._record_step_safely(raw, action=row, reward=last_reward)
-            if self._terminated or self._truncated:
+            try:
+                raw, reward, done, _ = env.step(list(row))
+                next_steps_used = self._steps_used + 1
+                executed += 1
+                reward_value, info = self._transition_info(reward)
+                # The oracle was resolved fail-closed at reset; env-signaled
+                # done without oracle success is truncation, never success.
+                succeeded = bool(self._success_oracle())
+                limit_reached = (
+                    self._max_episode_steps is not None
+                    and next_steps_used >= self._max_episode_steps
+                )
+                terminated = succeeded
+                truncated = not succeeded and (bool(done) or limit_reached)
+                success = succeeded if terminated or truncated else None
+                if terminated:
+                    termination_reason = "task_success"
+                elif limit_reached:
+                    termination_reason = "time_limit"
+                elif bool(done):
+                    termination_reason = "environment_done"
+                else:
+                    termination_reason = None
+                observation = self._convert_observation_after_step(
+                    raw,
+                    task=task,
+                    environment_metadata=environment_metadata,
+                    steps_used=next_steps_used,
+                )
+                transition = RobotTransition(
+                    observation=observation,
+                    steps_used=executed,
+                    terminated=terminated,
+                    truncated=truncated,
+                    success=success,
+                    termination_reason=termination_reason,
+                    info=info,
+                )
+            except BaseException as exc:
+                if self._recorder is not None:
+                    self._recorder.abort(reason="step_failed", error=exc)
+                self._invalidate_episode()
+                raise
+
+            self._steps_used = next_steps_used
+            self._terminated = terminated
+            self._truncated = truncated
+            self._success = success
+            self._termination_reason = termination_reason
+            self._observation = observation
+            self._record_step_safely(raw, action=row, reward=reward_value)
+            if terminated or truncated:
                 break
 
-        assert raw is not None
-        assert self._environment_metadata is not None
-        try:
-            self._observation = self._convert_observation_after_step(
-                raw,
-                task=task,
-                environment_metadata=self._environment_metadata,
-                steps_used=self._steps_used,
-            )
-        finally:
-            if self._recorder is not None and (self._terminated or self._truncated):
-                try:
-                    self._recorder.finish(reason=self._termination_reason or "terminal")
-                except Exception:
-                    # The simulator transition and observation are authoritative;
-                    # a video/trace flush failure is recorded by EpisodeRecorder
-                    # but must not discard a successful terminal transition.
-                    pass
-        return RobotTransition(
-            observation=self._observation,
-            steps_used=executed,
-            terminated=self._terminated,
-            truncated=self._truncated,
-            success=self._success,
-            termination_reason=self._termination_reason,
-            info={} if last_reward is None else {"reward": last_reward},
-        )
+        if transition is None:
+            raise RuntimeError("LIBERO action contained no executable rows")
+        if self._recorder is not None and (self._terminated or self._truncated):
+            try:
+                self._recorder.finish(reason=self._termination_reason or "terminal")
+            except Exception:
+                # The simulator transition and observation are authoritative;
+                # a video/trace flush failure is recorded by EpisodeRecorder
+                # but must not discard a successful terminal transition.
+                pass
+        return transition
 
     def close(self) -> None:
         if self._closed:
@@ -726,22 +760,46 @@ class LiberoBackend:
                 steps_used=steps_used,
             )
         except Exception as exc:
-            fallback = self._convert_observation(
-                raw,
-                task=task,
-                environment_metadata=environment_metadata,
-                steps_used=steps_used,
-                include_images=False,
-            )
-            fallback_dict = fallback.to_dict()
-            metadata = dict(fallback_dict["backend_metadata"])
-            metadata["observation_warning"] = f"image encoding failed: {type(exc).__name__}: {exc}"
+            if not isinstance(raw, Mapping):
+                raise
+            proprio: dict[str, Any] = {}
+            dropped: list[str] = []
+            for key in _PROPRIO_KEYS:
+                if key not in raw:
+                    continue
+                try:
+                    proprio[key] = _to_json(raw[key], path=f"$.state.{key}")
+                except Exception:
+                    dropped.append(key)
+            metadata: dict[str, Any] = {
+                "backend": "libero",
+                "task_id": task.task_id,
+                "environment": dict(environment_metadata),
+                "artifact_roles": {},
+                "steps_used": steps_used,
+                "observation_warning": (
+                    f"observation conversion failed: {type(exc).__name__}: {exc}"
+                ),
+            }
+            if dropped:
+                metadata["dropped_state_fields"] = dropped
             return RobotObservation(
-                state=fallback_dict["state"],
-                artifact_refs=fallback.artifact_refs,
-                timestamp=fallback.timestamp,
+                state={"proprio": proprio},
+                artifact_refs=(),
+                timestamp=self._clock(),
                 backend_metadata=metadata,
             )
+
+    @staticmethod
+    def _transition_info(reward: Any) -> tuple[float | None, dict[str, Any]]:
+        if reward is None:
+            return None, {}
+        try:
+            value = float(reward)
+            encoded = _to_json(value, path="$.reward")
+        except Exception as exc:
+            return None, {"transition_warnings": [f"reward: {type(exc).__name__}: {exc}"]}
+        return value, {"reward": encoded}
 
     def _orient(self, image: Any) -> Any:
         if self._image_orientation == "raw":

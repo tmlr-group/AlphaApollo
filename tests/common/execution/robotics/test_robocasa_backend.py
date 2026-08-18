@@ -140,6 +140,26 @@ def test_robocasa_backend_truncates_at_prepared_episode_limit(tmp_path: Path) ->
     assert backend.success is False
 
 
+def test_robocasa_distinguishes_environment_done_from_time_limit(tmp_path: Path) -> None:
+    class _DoneEnvironment(_Environment):
+        def step(self, action: Any) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+            observation, reward, _done, info = super().step(action)
+            return observation, reward, True, info
+
+    environment = _DoneEnvironment(succeeds_after=None)
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+    backend.reset(_task(max_episode_steps=10))
+
+    transition = backend.execute(_action())
+
+    assert transition.truncated is True
+    assert transition.termination_reason == "environment_done"
+
+
 def test_robocasa_failed_limit_validation_closes_the_new_environment(tmp_path: Path) -> None:
     environment = _Environment()
     backend = RoboCasaBackend(
@@ -198,6 +218,106 @@ def test_robocasa_image_failure_still_publishes_post_step_state(tmp_path: Path) 
     assert transition.success is True
     assert backend.observe().state["proprio"]["robot0_proprio-state"] == (1.0, 0.0)
     assert transition.observation.backend_metadata["observation_warning"]
+
+
+def test_robocasa_noncanonical_step_data_is_degraded_without_losing_success(
+    tmp_path: Path,
+) -> None:
+    class _DivergedEnvironment(_Environment):
+        def step(self, action: Any) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+            observation, _reward, done, _info = super().step(action)
+            observation["robot0_proprio-state"] = [float("nan"), 0.0]
+            return observation, float("nan"), done, {"bad": object()}
+
+    environment = _DivergedEnvironment(succeeds_after=1)
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+    backend.reset(_task())
+
+    transition = backend.execute(_action())
+
+    assert transition.terminated is True and transition.success is True
+    assert transition.observation is backend.observe()
+    assert "robot0_proprio-state" not in transition.observation.state["proprio"]
+    assert transition.observation.backend_metadata["dropped_state_fields"] == (
+        "robot0_proprio-state",
+    )
+    assert "reward" not in transition.info
+    assert "bad" not in transition.info
+    assert len(transition.info["transition_warnings"]) == 2
+
+
+def test_robocasa_post_step_contract_failure_invalidates_the_episode(tmp_path: Path) -> None:
+    class _BrokenOracleEnvironment(_Environment):
+        def _check_success(self) -> bool:
+            raise RuntimeError("success oracle disconnected")
+
+    environment = _BrokenOracleEnvironment()
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+    backend.reset(_task())
+
+    with pytest.raises(RuntimeError, match="oracle disconnected"):
+        backend.execute(_action())
+
+    assert environment.closed is True
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
+
+
+def test_robocasa_reset_observation_includes_resolved_camera_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cameras = {
+        "robot0_agentview_left_image": {
+            "name": "robot0_agentview_left",
+            "height": 1,
+            "width": 1,
+            "intrinsics": [[1.0]],
+            "extrinsics": [[1.0]],
+        }
+    }
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.robotics.backends.robocasa._camera_metadata",
+        lambda environment, raw: cameras,
+    )
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: _Environment(),
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+
+    reset = backend.reset(_task())
+
+    published = reset.observation.backend_metadata["cameras"]
+    assert published["robot0_agentview_left_image"]["name"] == "robot0_agentview_left"
+    assert published["robot0_agentview_left_image"]["intrinsics"] == ((1.0,),)
+
+
+def test_robocasa_close_preserves_the_episode_outcome(tmp_path: Path) -> None:
+    environment = _Environment(succeeds_after=1)
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+    backend.reset(_task())
+    backend.execute(_action())
+
+    backend.close()
+
+    assert environment.closed is True
+    assert backend.terminated is True
+    assert backend.success is True
+    assert backend.termination_reason == "task_success"
+    assert backend.steps_used == 1
 
 
 @pytest.mark.parametrize("values", ([0.1], [0.1, -0.2, 0.3]))

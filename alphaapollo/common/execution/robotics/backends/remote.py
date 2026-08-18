@@ -171,9 +171,10 @@ class HttpRobotRpcTransport:
         if not isinstance(envelope, Mapping):
             raise RobotRpcError(method, f"bad response type: {type(envelope).__name__}")
         if not envelope.get("ok"):
+            prefix = f"HTTP {status}: " if status is not None else ""
             raise RobotRpcError(
                 method,
-                str(envelope.get("error", "remote call failed")),
+                prefix + str(envelope.get("error", "remote call failed")),
                 traceback=envelope.get("traceback"),
             )
         return envelope.get("result")
@@ -284,7 +285,11 @@ def _transition(value: Any) -> RobotTransition:
 
 
 class RemoteBackend:
-    """Forward canonical records without exposing a transport to tools or agents."""
+    """Forward canonical records without exposing a transport to tools or agents.
+
+    Action semantics and controller dimensions remain the remote worker's
+    responsibility; this client validates only the canonical wire records.
+    """
 
     def __init__(
         self,
@@ -310,6 +315,7 @@ class RemoteBackend:
         self._success: bool | None = None
         self._termination_reason: str | None = None
         self._steps_used = 0
+        self._episode_unknown = False
         self._closed = False
 
     @property
@@ -365,33 +371,37 @@ class RemoteBackend:
 
     def observe(self) -> RobotObservation:
         self._require_active("observe")
+        self._require_synchronized()
         # Same cost model as the in-process backends: reset/execute already
         # returned the current observation, so observe() serves the cache
         # instead of paying an RPC round trip per call (the #254 primitives
         # observe 2-3x per simulator step).
         cached = self._observation
-        if cached is not None:
-            return cached
-        observation = _observation(
-            self._transport.call("robot.observe", timeout_s=self._timeout_s),
-            operation="robot.observe",
-        )
-        self._observation = observation
-        return observation
+        if cached is None:
+            raise RuntimeError("reset must be called before observe")
+        return cached
 
     def execute(self, action: RobotAction) -> RobotTransition:
         self._require_active("execute")
+        self._require_synchronized()
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")
         if self._terminated or self._truncated:
             raise RuntimeError("cannot execute an action after the remote episode is terminal")
-        transition = _transition(
-            self._transport.call(
-                "robot.execute",
-                args=(action.to_dict(),),
-                timeout_s=self._timeout_s,
+        try:
+            transition = _transition(
+                self._transport.call(
+                    "robot.execute",
+                    args=(action.to_dict(),),
+                    timeout_s=self._timeout_s,
+                )
             )
-        )
+        except BaseException:
+            # The worker may have stepped before the response was lost or
+            # rejected.  Refuse observe/execute until reset re-establishes a
+            # known episode instead of under-counting the remote step budget.
+            self._episode_unknown = True
+            raise
         self._observation = transition.observation
         self._steps_used += transition.steps_used
         self._terminated = transition.terminated
@@ -431,11 +441,16 @@ class RemoteBackend:
         self._success = None
         self._termination_reason = None
         self._steps_used = 0
+        self._episode_unknown = False
 
     def _require_active(self, operation: str) -> None:
         self._require_open()
         if self._task is None:
             raise RuntimeError(f"reset must be called before {operation}")
+
+    def _require_synchronized(self) -> None:
+        if self._episode_unknown:
+            raise RuntimeError("remote episode state is unknown; reset is required")
 
 
 __all__ = [

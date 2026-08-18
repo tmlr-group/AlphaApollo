@@ -215,6 +215,11 @@ class EpisodeRecorder:
             record["timestamp"] = self._clock()
         self._trace_file.write(json.dumps(record) + "\n")
         self._trace_file.flush()
+        # The trace line is authoritative for step accounting. Count it as
+        # soon as it is flushed so a later video failure cannot make the
+        # summary disagree with trace.jsonl.
+        if action is not None:
+            self._steps += 1
         if frame is not None:
             # Stream to the encoder immediately: buffering whole episodes in
             # RAM would OOM exactly the long runs recording is meant to debug.
@@ -223,8 +228,6 @@ class EpisodeRecorder:
                 self._sink = self._video_sink_factory(self._episode_dir / "episode.mp4", self._fps)
             self._sink.append(frame)
             self._frames += 1
-        if action is not None:
-            self._steps += 1
 
     def finish(self, *, reason: str) -> None:
         """Close the episode: flush the video and write the terminal summary.
