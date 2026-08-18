@@ -73,7 +73,7 @@ def test_all_official_libero_suites_use_the_shared_prepared_layout(
     assert example.answer == "environment"
     assert example.answer_type == "none"
     assert example.grader_id == "environment_success"
-    assert example.builder_version == "5"
+    assert example.builder_version == "6"
     assert example.env_payload == {
         "benchmark": "libero",
         "environment_version": _ENVIRONMENT_VERSION,
@@ -745,36 +745,49 @@ def test_libero_keeps_a_path_only_demonstration_private(
 
 
 def _fake_libero_checkout(monkeypatch: pytest.MonkeyPatch, *, language: str) -> None:
-    """Install a stub libero package exposing one benchmark suite."""
+    """Install a stub official checkout exposing every supported suite."""
 
-    class _Task:
-        name = "open_drawer"
-        problem_folder = "libero_spatial"
-        bddl_file = "open_drawer.bddl"
-        init_states_file = "open_drawer.pruned_init"
+    benchmarks: dict[str, type] = {}
+    for suite in LIBERO_SUITES:
+        task = type(
+            "_Task",
+            (),
+            {
+                "name": "open_drawer",
+                "problem_folder": suite,
+                "bddl_file": "open_drawer.bddl",
+                "init_states_file": "open_drawer.pruned_init",
+                "language": language,
+            },
+        )
 
-    _Task.language = language
+        class _Suite:
+            def __init__(self, task_order_index: int) -> None:
+                if task_order_index != 0:
+                    raise AssertionError(f"unsupported task order {task_order_index}")
 
-    class _Suite:
-        def __init__(self, task_order_index: int) -> None:
-            if task_order_index != 0:
-                raise AssertionError(f"unsupported task order {task_order_index}")
+            def get_task(self, index: int, _task=task):
+                if index != 3:
+                    raise IndexError(index)
+                return _task()
 
-        def get_task(self, index: int) -> _Task:
-            if index != 3:
-                raise IndexError(index)
-            return _Task()
+            def get_task_init_states(self, index: int) -> list[list[float]]:
+                return [[0.0], [1.0]]
 
-        def get_task_init_states(self, index: int) -> list[list[float]]:
-            return [[0.0], [1.0]]
+        benchmarks[suite] = _Suite
 
     libero_pkg = ModuleType("libero")
     libero_inner = ModuleType("libero.libero")
     benchmark = ModuleType("libero.libero.benchmark")
-    benchmark.get_benchmark_dict = lambda: {"libero_spatial": _Suite}  # type: ignore[attr-defined]
+    benchmark.get_benchmark_dict = lambda: benchmarks  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "libero", libero_pkg)
     monkeypatch.setitem(sys.modules, "libero.libero", libero_inner)
     monkeypatch.setitem(sys.modules, "libero.libero.benchmark", benchmark)
+
+
+@pytest.fixture(autouse=True)
+def _official_libero_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_libero_checkout(monkeypatch, language="open the top drawer")
 
 
 def test_libero_checkout_validation_accepts_a_matching_row(
@@ -790,7 +803,6 @@ def test_libero_checkout_validation_accepts_a_matching_row(
         environment_version=_ENVIRONMENT_VERSION,
         output_root=tmp_path / "prepared",
         output_format="jsonl",
-        validate_against_checkout=True,
     )
 
     assert (prepared.root / "private" / "test.jsonl").exists()
@@ -817,7 +829,6 @@ def test_libero_checkout_validation_rejects_instruction_drift(
             environment_version=_ENVIRONMENT_VERSION,
             output_root=tmp_path / "prepared",
             output_format="jsonl",
-            validate_against_checkout=True,
         )
 
 
@@ -835,7 +846,6 @@ def test_libero_checkout_validation_rejects_an_out_of_range_initial_state(
             environment_version=_ENVIRONMENT_VERSION,
             output_root=tmp_path / "prepared",
             output_format="jsonl",
-            validate_against_checkout=True,
         )
 
 
@@ -854,48 +864,23 @@ def test_libero_checkout_validation_contextualizes_an_invalid_task_order(
             environment_version=_ENVIRONMENT_VERSION,
             output_root=tmp_path / "prepared",
             output_format="jsonl",
-            validate_against_checkout=True,
         )
 
 
-def test_libero_checkout_validation_is_off_by_default(tmp_path: Path) -> None:
-    # No libero stub installed: the default path must never import it.
-    source = tmp_path / "libero.jsonl"
-    _write_jsonl(source, [_row()])
-
-    prepared = prepare(
-        data_source=str(source),
-        suite="libero_spatial",
-        environment_version=_ENVIRONMENT_VERSION,
-        output_root=tmp_path / "prepared",
-        output_format="jsonl",
-    )
-
-    assert (prepared.root / "private" / "test.jsonl").exists()
-
-
-def test_libero_checkout_validation_mode_prevents_unvalidated_reuse(
+def test_libero_requires_the_official_checkout_dependency(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _fake_libero_checkout(monkeypatch, language="open the top drawer")
+    for module_name in ("libero", "libero.libero", "libero.libero.benchmark"):
+        monkeypatch.setitem(sys.modules, module_name, None)
     source = tmp_path / "libero.jsonl"
     _write_jsonl(source, [_row()])
 
-    prepare(
-        data_source=str(source),
-        suite="libero_spatial",
-        environment_version=_ENVIRONMENT_VERSION,
-        output_root=tmp_path / "prepared",
-        output_format="jsonl",
-    )
-
-    with pytest.raises(ValueError, match="different spec"):
+    with pytest.raises(RuntimeError, match="requires the optional 'libero' dependency"):
         prepare(
             data_source=str(source),
             suite="libero_spatial",
             environment_version=_ENVIRONMENT_VERSION,
             output_root=tmp_path / "prepared",
             output_format="jsonl",
-            validate_against_checkout=True,
         )

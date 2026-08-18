@@ -82,10 +82,9 @@ only: how a raw row becomes a `PreparedExample`.
 - `robotics/prepare_libero.py` accepts one metadata row per LIBERO task and
   initial-state selection. Demonstration fields are optional provenance; when
   present, they are kept in the private environment payload. The preparer
-  validates the selected official suite, keeps the language instruction and
-  stable identity public, and never imports LIBERO, reads demonstration
-  trajectories, or starts a simulator unless checkout validation is explicitly
-  requested.
+  validates every row against the official LIBERO benchmark metadata API named
+  by `environment_version`, keeps the language instruction and stable identity
+  public, and never reads demonstration trajectories or starts a simulator.
 
 Rule of thumb: reach for `prepare_aime` for an AIME-shaped, integer-answer math
 dataset from a known layout. Reach for `prepare_custom_data` for anything else,
@@ -153,12 +152,13 @@ rather than silently selecting one. Other alias groups (suite, task name, BDDL,
 initial-state file, demonstration, and task id) follow the same rule: matching
 values are accepted and conflicting values fail.
 
-`--validate-against-checkout` is an opt-in preflight that imports the installed
-LIBERO metadata package and checks task fields, exact instruction wording, and
-initial-state bounds against the checkout named by `--environment-version`.
-The default path remains metadata-only. Validation mode is part of the build
-identity, so switching it for an existing output requires `--if-exists refresh`
-or a new dataset version instead of silently reusing an unvalidated artifact.
+LIBERO preparation imports the installed official metadata package and checks
+task fields, exact instruction wording, and initial-state bounds against the
+checkout named by `--environment-version`. The checkout is mandatory: a local
+or Hub metadata row that disagrees with the official benchmark is rejected
+during preparation rather than at the first runtime reset. The official
+checkout validation mode is part of the build identity, and the builder
+version is bumped when this contract changes.
 
 `source_id` and `source_revision` remain provenance for the metadata dataset.
 They are not aliases for the robot benchmark or simulator version. In

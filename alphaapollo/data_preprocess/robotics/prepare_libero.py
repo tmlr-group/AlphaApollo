@@ -2,11 +2,11 @@
 
 The input is a metadata-only JSON, JSONL, Parquet, or Hugging Face dataset. One
 row identifies a LIBERO task and initial-state selection; demonstration fields
-are optional provenance. The default preparer does not read HDF5 trajectories,
-import LIBERO, or start a simulator. The opt-in checkout validator imports only
-LIBERO's metadata API and never starts the simulator. ``core.py`` and ``io.py``
-remain the owners of identity, validation, public/private separation, manifests,
-integrity checks, and atomic writes.
+are optional provenance. Preparation cross-checks every row against the
+installed official LIBERO metadata API, but never reads HDF5 trajectories or
+starts a simulator. ``core.py`` and ``io.py`` remain the owners of identity,
+validation, public/private separation, manifests, integrity checks, and atomic
+writes.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ __all__ = ["LIBERO_SUITES", "prepare"]
 
 
 BUILDER_NAME = "libero"
-BUILDER_VERSION = "5"
+BUILDER_VERSION = "6"
 LIBERO_SUITES = (
     "libero_spatial",
     "libero_object",
@@ -381,8 +381,8 @@ def _checkout_validator():
         from libero.libero.benchmark import get_benchmark_dict
     except ImportError as exc:
         raise RuntimeError(
-            "validate_against_checkout requires the optional 'libero' dependency; "
-            "install the LIBERO checkout named by --environment-version"
+            "LIBERO preprocessing requires the optional 'libero' dependency; "
+            "install the official LIBERO checkout named by --environment-version"
         ) from exc
     benchmarks = get_benchmark_dict()
     suites: dict[tuple[str, int], Any] = {}
@@ -631,7 +631,6 @@ def prepare(
     splits: Sequence[str] | None = None,
     output_format: OutputFormat | str = OutputFormat.PARQUET,
     if_exists: ExistingPolicy | str = ExistingPolicy.REUSE,
-    validate_against_checkout: bool = False,
     dataset_license: str = "unverified",
     original_content_owner: str = "unverified",
     original_content_license: str = "unverified",
@@ -679,7 +678,10 @@ def prepare(
         else f"https://huggingface.co/datasets/{data_source}"
     )
 
-    validator = _checkout_validator() if validate_against_checkout else None
+    # The installed official checkout is the source of truth for executable
+    # task metadata. Accepting unchecked local/Hub metadata would defer a
+    # mismatch until reset time, where every episode can fail.
+    validator = _checkout_validator()
     return prepare_dataset(
         request,
         _normalizer(
@@ -697,7 +699,7 @@ def prepare(
         build_options={
             "suite": normalized_suite,
             "environment_version": environment_version,
-            "validate_against_checkout": validate_against_checkout,
+            "checkout_validation": "official-libero-benchmark-api",
             "dataset_license": dataset_license,
             "original_content_owner": original_content_owner,
             "original_content_license": original_content_license,
@@ -735,14 +737,6 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--if-exists", choices=[item.value for item in ExistingPolicy], default="reuse"
     )
-    parser.add_argument(
-        "--validate-against-checkout",
-        action="store_true",
-        help="Cross-check every row (task fields, instruction wording, initial-state "
-        "range) against the installed LIBERO checkout; requires the optional "
-        "'libero' dependency and asserts the checkout is the one named by "
-        "--environment-version.",
-    )
     parser.add_argument("--dataset-license", default="unverified")
     parser.add_argument("--original-content-owner", default="unverified")
     parser.add_argument("--original-content-license", default="unverified")
@@ -767,7 +761,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_root=args.output_root,
         output_format=args.format,
         if_exists=args.if_exists,
-        validate_against_checkout=args.validate_against_checkout,
         dataset_license=args.dataset_license,
         original_content_owner=args.original_content_owner,
         original_content_license=args.original_content_license,
