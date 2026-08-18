@@ -39,7 +39,7 @@ from alphaapollo.common.execution.robotics import (
 )
 from alphaapollo.common.execution.robotics.backends.fake import FakeBackend
 from alphaapollo.common.execution.tools import ToolCatalog
-from alphaapollo.common.execution.tools.robotics import VLA_ACT_SPEC
+from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS, VLA_ACT_SPEC
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.generation import ToolCall
 from alphaapollo.common.trajectory.recorder import EnvironmentEventKind
@@ -372,6 +372,36 @@ def test_finish_tool_id_cannot_shadow_an_executable_tool(
             tool_bridge=ScriptedBridge([]),
             finish_tool_id=finish_tool_id,
             catalog=catalog,
+        )
+
+
+def test_the_shipped_robotics_catalog_is_accepted_with_the_default_finish_id() -> None:
+    """`ROBOTICS_TOOL_SPECS` bundles `FINISH_SPEC` as a declaration, not an executable.
+
+    `build_robotics_tool_executors` registers no executor for `finish`, so the
+    catalog the production factory passes carries it purely so the model sees
+    the schema. Rejecting that combination would refuse the only wiring the
+    workflow layer builds.
+    """
+
+    env = RobotEnvironment(
+        backend=FakeRobotBackend(),
+        tool_bridge=ScriptedBridge([]),
+        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+    )
+
+    dispatchable = {spec.tool_id for spec in env._catalog.list_specs(include_internal=True)}
+    assert "finish" not in dispatchable
+    assert "vla_act" in dispatchable
+
+
+def test_the_shipped_catalog_still_rejects_a_finish_id_naming_an_executable_tool() -> None:
+    with pytest.raises(ValueError, match="collides with an executable robotics tool"):
+        RobotEnvironment(
+            backend=FakeRobotBackend(),
+            tool_bridge=ScriptedBridge([]),
+            catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+            finish_tool_id="vla_act",
         )
 
 
