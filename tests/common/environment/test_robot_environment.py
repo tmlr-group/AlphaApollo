@@ -980,12 +980,18 @@ def test_failed_reset_is_not_retried_and_cleanup_remains_observable() -> None:
     backend = FakeRobotBackend()
     backend.reset_error = RuntimeError("simulator reset failed")
     backend.close_error = RuntimeError("simulator cleanup failed")
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+    sink = SelectiveFailingSink()
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]), event_sink=sink)
 
     with pytest.raises(RuntimeError, match="simulator reset failed"):
         env.init(_context())
 
     assert env.state is EnvironmentState.FAILED
+    assert sink.payloads[EnvironmentEventKind.FAILED] == {
+        "stage": "init",
+        "error_type": "RuntimeError",
+    }
+    assert EnvironmentEventKind.INITIALIZED not in sink.payloads
     with pytest.raises(EnvironmentLifecycleError, match="init requires created state"):
         env.init(_context())
     assert len(backend.reset_calls) == 1
