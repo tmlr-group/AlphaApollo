@@ -407,6 +407,35 @@ def _reject_private_keys(value: Any, *, where: str) -> None:
             _reject_private_keys(child, where=where)
 
 
+def _reject_unread_data_source(request: BuildRequest) -> None:
+    """Refuse a generated build whose ``data_source`` names something unread.
+
+    With ``source_rows`` the pipeline skips both ``io.source_fingerprint`` and
+    ``io.load_source``, so nothing checks ``data_source`` or ``revision``. A
+    path or bare Hub repo id would then be recorded in the manifest as the
+    source of bytes the build never opened, and a Hub-shaped id would bypass
+    the exact-revision guard both helpers enforce. A generated build must
+    instead name its generator with a scheme-qualified pseudo-URI, for example
+    ``libero://checkout/<revision>/<suite>/<order>``.
+    """
+
+    if Path(request.data_source).expanduser().exists():
+        raise ValueError(
+            f"source_rows was given with data_source {request.data_source!r}, which "
+            "resolves to an existing path; generated rows are fingerprinted from the "
+            "rows themselves, so that path would be recorded as a source the build "
+            "never read"
+        )
+    scheme, separator, remainder = request.data_source.partition("://")
+    if not separator or not scheme.strip() or not remainder.strip():
+        raise ValueError(
+            f"source_rows was given with data_source {request.data_source!r}; a "
+            "generated build is not loaded from a file or the Hub, so data_source must "
+            "be a scheme-qualified pseudo-URI naming the generator, for example "
+            "'libero://checkout/<revision>/<suite>/<order>'"
+        )
+
+
 def _build_spec(
     request: BuildRequest,
     *,
@@ -488,6 +517,7 @@ def prepare_dataset(
                 f"rows={sorted(normalized_source_rows)}, request={sorted(request.splits)}"
             )
         canonical_json(normalized_source_rows)
+        _reject_unread_data_source(request)
 
     # Import lazily so ``io`` can use the public models without a module cycle.
     from alphaapollo.data_preprocess import io
