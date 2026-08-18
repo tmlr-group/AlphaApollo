@@ -370,8 +370,21 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 )
             )
         self._emit_tool_result(result)
-        self._last_result = self._outcome_of(result)
-        return self._after_action(self._last_result, request=request)
+        outcome = self._outcome_of(result)
+        if outcome is None:
+            # A dispatched call must come back as a response, an error, or a
+            # refusal. Reporting nothing would take ``observation_payload``'s
+            # advisory branch, which is reserved for the ``finish`` claim the
+            # environment deliberately does not execute, and tell the model an
+            # unexecuted call succeeded.
+            return self._internal_failure(
+                RuntimeError(
+                    f"tool bridge returned no outcome for {request.tool_id!r} "
+                    f"call {request.call_id!r}"
+                )
+            )
+        self._last_result = outcome
+        return self._after_action(outcome, request=request)
 
     def terminate(self, reason: str = "runtime_requested") -> None:
         super().terminate(reason)

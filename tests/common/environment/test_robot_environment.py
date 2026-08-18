@@ -19,7 +19,7 @@ from alphaapollo.common.environment.base import (
     EnvironmentLifecycleError,
     EnvironmentState,
 )
-from alphaapollo.common.environment.default.bridge import ToolBridgeResult
+from alphaapollo.common.environment.default.bridge import TextOnlyToolBridge, ToolBridgeResult
 from alphaapollo.common.environment.robotics import (
     RobotEnvironment,
     RobotObservation,
@@ -557,6 +557,33 @@ def test_bridge_refusal_marks_the_action_unavailable() -> None:
     assert transition.response_format_valid is True
     assert transition.env_action_valid is False
     assert _payload(transition)["tool"]["error"]["code"] == "tool_not_granted"
+
+
+def test_bridge_result_without_an_outcome_is_never_reported_as_advisory() -> None:
+    env = RobotEnvironment(
+        backend=FakeRobotBackend(),
+        tool_bridge=ScriptedBridge([ToolBridgeResult()]),
+    )
+    env.init(_context())
+
+    transition = env.step(_tool_call("vla_act"))
+
+    assert transition.done is True
+    assert transition.success is False
+    assert transition.termination_reason == "internal_error"
+    payload = _payload(transition)
+    assert "tool" not in payload
+    assert "no outcome for 'vla_act'" in payload["error"]["message"]
+
+
+def test_text_only_bridge_cannot_report_an_unexecuted_call_as_successful() -> None:
+    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=TextOnlyToolBridge())
+    env.init(_context())
+
+    transition = env.step(_tool_call("vla_act"))
+
+    assert transition.done is True
+    assert transition.termination_reason == "internal_error"
 
 
 def test_bridge_exception_is_an_episode_local_failure() -> None:
