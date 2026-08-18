@@ -115,7 +115,12 @@ the rows — it is task identity, not provenance.
 
 The snapshot rows are generated deterministically (generator seed 42, matching
 the ENPIRE arXiv 2606.19980 matched-evaluation protocol) and instructions are
-recorded from each built scene, so they embed the sampled object name.
+recorded from each built scene, so they embed the sampled object name. Three
+instruction texts repeat across task pairs (CoffeeServeMug/PickPlaceCoffee,
+ManipulateSinkFaucet/TurnOnSinkFaucet, MicrowavePressButton/TurnOnMicrowave):
+upstream `ep_meta` wording collides while the success predicates differ, so the
+`statement` alone does not distinguish those six rows — disambiguate by
+`task_uid`/`env_payload`.
 
 Regenerating the snapshot requires the robocasa runtime — a source install of
 RoboCasa365 v1.0.1 with robosuite **master** (the 1.5.2 wheel lacks kwargs
@@ -211,7 +216,7 @@ Optional:
 | `--format` | `parquet` | `parquet`, `jsonl`, or `json`. |
 | `--if-exists` | `reuse` | `reuse`, `refresh`, or `error`. |
 | `--domain` | `custom` | Public `domain` tag on every row, e.g. `math` or `code`. |
-| `--grader-id` | `exact_match` | Private `grader_id` recorded on every row, naming the grader an evaluation run should score these answers with. Currently registered: `exact_match`, `integer_answer`, `math_expression`. Nothing validates the id at build time, so a typo surfaces only when a run tries to grade. |
+| `--grader-id` | `exact_match` | Private `grader_id` recorded on every row, naming the grader an evaluation run should score these answers with. Currently registered: `exact_match`, `integer_answer`, `math_expression`, and `environment_success` (environment-backed rows: the execution backend's success predicate grades them at rollout; the offline scorer refuses them with that explanation). Nothing validates the id at build time, so a typo surfaces only when a run tries to grade. |
 | `--dataset-license` | `unverified` | License recorded in the private provenance columns. |
 
 ### Refused combinations

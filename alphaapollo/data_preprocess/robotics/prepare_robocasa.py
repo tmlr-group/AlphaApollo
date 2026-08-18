@@ -53,13 +53,13 @@ BUILDER_VERSION = "1"
 # The vendored snapshot ships as package data beside this module; io.py
 # fingerprints a local path by content, which is exactly the provenance a
 # machine-generated snapshot has (no Hub commit to name).
-_SNAPSHOT_PATH = Path(__file__).resolve().parents[1] / "snapshots" / "robocasa365_tasks.jsonl"
+SNAPSHOT_PATH = Path(__file__).resolve().parents[1] / "snapshots" / "robocasa365_tasks.jsonl"
 _TRIPLET_FIELDS = ("task_name", "layout_id", "style_id", "scene_seed")
 _MAPPED_FIELDS = frozenset({"id", "instruction", *_TRIPLET_FIELDS})
 
 
 def _snapshot_rows(data_source: str | None) -> list[dict[str, Any]]:
-    path = Path(data_source).expanduser() if data_source is not None else _SNAPSHOT_PATH
+    path = Path(data_source).expanduser() if data_source is not None else SNAPSHOT_PATH
     text = path.read_text(encoding="utf-8")
     rows = [json.loads(line) for line in text.splitlines() if line.strip()]
     if not rows:
@@ -97,7 +97,7 @@ def prepare(
     # Fail fast on a missing/empty snapshot before the build machinery runs.
     _snapshot_rows(data_source)
     source_path = (
-        Path(data_source).expanduser().resolve() if data_source is not None else _SNAPSHOT_PATH
+        Path(data_source).expanduser().resolve() if data_source is not None else SNAPSHOT_PATH
     )
     request = BuildRequest(
         dataset_name=dataset_name,
@@ -185,7 +185,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--data-source",
-        help=f"Local jsonl snapshot path. Omitted, the vendored {_SNAPSHOT_PATH.name} is used.",
+        help=f"Local jsonl snapshot path. Omitted, the vendored {SNAPSHOT_PATH.name} is used.",
     )
     parser.add_argument(
         "--environment-version",
@@ -214,7 +214,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         data_source=args.data_source,
         output_root=args.output_root,
         dataset_version=args.dataset_version,
-        splits=tuple(args.splits.split(",")),
+        splits=tuple(split.strip() for split in args.splits.split(",") if split.strip()),
         output_format=args.format,
         if_exists=args.if_exists,
     )

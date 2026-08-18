@@ -13,7 +13,7 @@ the ENPIRE matched-evaluation protocol) and records the sampled
 recorded from the built scene rather than synthesized).
 
 Usage:
-    python -m alphaapollo.data_preprocess.generate_robocasa_snapshot \
+    python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot \
         [--seed 42] [--limit N] [--output <jsonl>]
 """
 
@@ -26,8 +26,20 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.data_preprocess.robotics.prepare_robocasa import SNAPSHOT_PATH
+
 GENERATOR_SEED = 42
-DEFAULT_OUTPUT = Path(__file__).resolve().parent / "snapshots" / "robocasa365_tasks.jsonl"
+# One owner for the location: the preparer's path is authoritative, so a
+# regeneration can never write a stray copy one directory away from the
+# committed snapshot (review finding on #256).
+DEFAULT_OUTPUT = SNAPSHOT_PATH
+
+# Registry entries that cannot construct at all: they are non-instantiable
+# base classes, not tasks. Anything ELSE failing to build refuses the whole
+# run — a partially-truncated suite must never look like a success.
+KNOWN_UNBUILDABLE = frozenset(
+    {"ManipulateLowerDoor", "OpenDropDownDoor", "CloseDropDownDoor", "Kitchen"}
+)
 
 
 def _task_seed(generator_seed: int, task_name: str) -> int:
@@ -57,10 +69,19 @@ def generate_rows(*, seed: int = GENERATOR_SEED, limit: int | None = None) -> li
         except Exception as exc:  # noqa: BLE001 — one broken scene must not void the suite
             failures.append((task_name, f"{type(exc).__name__}: {exc}"))
             print(f"  FAILED: {failures[-1][1][:160]}", file=sys.stderr, flush=True)
-    if failures:
-        print(f"{len(failures)} task(s) failed:", file=sys.stderr)
-        for task_name, reason in failures:
-            print(f"  {task_name}: {reason[:200]}", file=sys.stderr)
+    unexpected = [item for item in failures if item[0] not in KNOWN_UNBUILDABLE]
+    if unexpected:
+        for task_name, reason in unexpected:
+            print(f"UNEXPECTED FAILURE {task_name}: {reason[:200]}", file=sys.stderr)
+        raise RuntimeError(
+            f"{len(unexpected)} task(s) failed outside the known-unbuildable set "
+            f"{sorted(KNOWN_UNBUILDABLE)}; refusing to write a truncated suite"
+        )
+    print(
+        f"built {len(rows)}/{len(task_names)} tasks; "
+        f"{len(failures)} known-unbuildable skipped: {sorted(name for name, _ in failures)}",
+        file=sys.stderr,
+    )
     if not rows:
         raise RuntimeError("every task failed to build; see stderr")
     return rows
