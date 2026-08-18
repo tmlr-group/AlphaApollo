@@ -692,8 +692,9 @@ body::before { content:""; position:fixed; inset:0; pointer-events:none; opacity
 .math-step-title span { display:block; margin-top:3px; color:var(--muted); font-size:10px; }
 .math-step-status { padding:4px 8px; border-radius:999px; border:1px solid var(--line-bright);
   color:var(--muted); font:700 9px ui-monospace,monospace; text-transform:uppercase; }
-.math-step-status.improved,.math-step-status.valid { color:var(--green);
+.math-step-status.improved,.math-step-status.valid,.math-step-status.accepted { color:var(--green);
   border-color:rgba(67,245,166,.34); }
+.math-step-status.rejected { color:var(--amber); border-color:rgba(255,180,84,.34); }
 .math-step-body { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(380px,.8fr); gap:14px;
   padding:15px; }
 .proposal-copy { padding:15px; border:1px solid var(--line); border-radius:12px;
@@ -1169,6 +1170,7 @@ def bio_step_replay(view: dict) -> str:
             {
                 "round": one["round"],
                 "status": one["status"],
+                "strategy": one["strategy_id"],
                 "proposal": one.get("rationale") or one["reason"],
                 "genes": one["ranking_top10"],
                 "metrics": one["metrics"],
@@ -1186,13 +1188,18 @@ def bio_step_replay(view: dict) -> str:
         for index, (x, y) in enumerate(((54, 68), (160, 46), (268, 70), (88, 180), (244, 186)))
     )
     timeline = "".join(
-        f"<button type=button data-bio-frame={index}>"
+        f'<button type=button class="{esc(one["status"])}" data-bio-frame={index}>'
         f"{'S' if one['round'] == 0 else one['round']}</button>"
         for index, one in enumerate(rounds)
     )
-    return f"""<div class=bio-step-replay data-bio-replay>
-  <section class=bio-replay-media><header><b>VIRTUAL CELL ROUND ANIMATION</b>
-    <span data-bio-field=round>SEED</span></header>
+    return f"""<section class=bio-live data-bio-replay>
+  <div class=bio-live-controls><div class=bio-run-chip>STATE · GENE RANKING EVOLUTION</div>
+    <div class=bio-play-controls><button type=button data-bio-previous>←</button>
+      <button type=button data-bio-play>▶ PLAY</button>
+      <button type=button data-bio-next>→</button></div></div>
+  <div class=bio-live-grid><article class=bio-replay-media>
+    <header><b>LIVE VIRTUAL CELL RESPONSE</b>
+      <span>Ranked genes → predicted single-cell effects</span></header>
     <div class=bio-replay-stage><svg viewBox="0 0 320 240" role=img
       aria-label="Animated gene proposal and Virtual Cell response">
       <path class=bio-signal-path d="M55 69 C115 80 118 118 160 120 S222 77 268 70"/>
@@ -1203,22 +1210,40 @@ def bio_step_replay(view: dict) -> str:
       <g class=bio-gene-labels>{gene_labels}</g>
       <circle class=bio-signal-pulse r=5><animateMotion dur="2.4s" repeatCount="indefinite"
         path="M55 69 C115 80 118 118 160 120 S222 77 268 70"/></circle>
-    </svg><div class=bio-replay-score><span>RECALL@BUDGET</span>
-      <b data-bio-field=score>0.000</b><small data-bio-field=status>accepted</small></div></div>
-    <footer class=bio-replay-controls><button type=button data-bio-previous>←</button>
-      <button type=button data-bio-play>▶ PLAY</button><button type=button data-bio-next>→</button>
-      <div class=bio-replay-timeline>{timeline}</div></footer>
-  </section>
-  <aside class=bio-llm-trajectory><header><b>LLM OUTPUT TRAJECTORY</b>
-    <span>proposal → tool → evidence → decision</span></header>
-    <article><i>01</i><div><b>Agent proposal</b><p data-bio-field=proposal>—</p></div></article>
-    <article><i>02</i><div><b>STATE tool call</b>
-      <p data-bio-field=tool>Seed baseline</p></div></article>
-    <article><i>03</i><div><b>Returned evidence</b>
-      <p data-bio-field=evidence>No tool evidence</p></div></article>
-    <article><i>04</i><div><b>Sandbox decision</b><p data-bio-field=decision>—</p></div></article>
-  </aside>
-</div>
+    </svg><div class=bio-stage-overlay><span>STATE</span>
+      <span>PERTURBATION RESPONSE</span></div></div>
+    <footer class=bio-canvas-footer><span>TOP-5 ACTIVE PROPOSAL GENES</span>
+      <span>RECORDED VIRTUAL CELL EVIDENCE</span></footer>
+  </article><aside class=bio-live-stats>
+    <div class=bio-round-readout><div><strong data-bio-field=round>SEED</strong>
+      <span> / <b data-bio-field=total>05</b> ROUNDS</span></div>
+      <span class=bio-live-status data-bio-field=status>ACCEPTED</span></div>
+    <div class=bio-primary-score><span>RECALL @ FIXED PROPOSAL BUDGET</span>
+      <strong data-bio-field=score>0.000</strong>
+      <b><span data-bio-field=delta>—</span> change this round ·
+        <span data-bio-field=best>0.000</span> best</b></div>
+    <div class=bio-live-metrics>
+      <div><span>Recall @ FDR</span><b data-bio-field=fdr>0.000</b></div>
+      <div><span>STATE calls</span><b data-bio-field=calls>0</b></div>
+      <div><span>Genes inspected</span><b data-bio-field=inspected>0</b></div>
+      <div><span>Evidence artifacts</span><b data-bio-field=artifacts>0</b></div></div>
+    <div class=bio-curve-head><span><i></i>Recall@Budget <i></i>Recall@FDR</span>
+      <b>HIGHER IS BETTER</b></div>
+    <svg data-bio-curve viewBox="0 0 420 150" role=img
+      aria-label="Recall at budget and recall at FDR by BIO round"></svg>
+    <article class=bio-llm-output><span>LLM OUTPUT TRAJECTORY</span>
+      <b data-bio-field=strategy>Alphabetical seed</b>
+      <p data-bio-field=proposal>—</p></article>
+    <div class=bio-evidence-tray>
+      <article><span>STATE TOOL CALL</span><p data-bio-field=tool>Seed baseline</p></article>
+      <article><span>RETURNED EVIDENCE</span>
+        <p data-bio-field=evidence>No tool evidence</p></article>
+      <article><span>SANDBOX DECISION</span><p data-bio-field=decision>—</p></article></div>
+  </aside></div>
+  <div class=bio-replay-timeline>{timeline}</div>
+  <input class=bio-slider data-bio-slider type=range min=0 value=0
+    aria-label="Choose AlphaApollo BIO round">
+</section>
 <script id=bio-replay-data type=application/json>{payload}</script>
 <script src="/ui-assets/bio_replay.js"></script>"""
 
@@ -1245,7 +1270,7 @@ def bio_step_details(view: dict) -> str:
         genes = "".join(f"<code>{esc(gene)}</code>" for gene in one["ranking_top10"])
         open_attribute = " open" if index in (0, 1, len(view["rounds"]) - 1) else ""
         cards.append(
-            f"""<details class=math-step{open_attribute}>
+            f"""<details class="math-step bio-step" id="bio-step-{one["round"]}"{open_attribute}>
   <summary><span class=math-step-index>{label}</span>
     <span class=math-step-title><b>{esc(title)}</b><span>{esc(one["reason"])}</span></span>
     <span class="math-step-status {esc(one["status"])}">{esc(one["status"])}</span></summary>

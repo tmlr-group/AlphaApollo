@@ -41,6 +41,18 @@ def test_vla_sidebar_and_media_are_owned_by_the_vla_bundle() -> None:
     assert "apollo-bio-gene-demo" not in sidebar
 
 
+def test_bio_replay_matches_the_shared_live_console_contract() -> None:
+    page = render(BIO, "view=bio", math_data=MATH, vla_bundle=VLA)
+
+    assert "data-bio-replay" in page
+    assert "data-bio-curve" in page
+    assert "data-bio-slider" in page
+    assert "LIVE VIRTUAL CELL RESPONSE" in page
+    assert "LLM OUTPUT TRAJECTORY" in page
+    assert "Recall @ FDR" in page
+    assert "STATE TOOL CALL" in page
+
+
 def test_bundle_excludes_private_and_machine_specific_artifacts() -> None:
     files = [path for path in BUNDLES.rglob("*") if path.is_file()]
 
