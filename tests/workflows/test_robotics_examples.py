@@ -10,16 +10,18 @@ from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows.config import parse_run_config
 from alphaapollo.workflows.resources import validate_composition_config
 
+REPOSITORY_ROOT = Path(__file__).parents[2]
+CONFIG_DIR = REPOSITORY_ROOT / "examples/robotics/configs"
+DEMOS = ("libero_demo", "robocasa_demo")
+
+
+def _demo_config(name: str) -> tuple[dict, object]:
+    raw_config = yaml.safe_load((CONFIG_DIR / f"{name}.yaml").read_text())
+    return raw_config, parse_run_config(raw_config, base_dir=CONFIG_DIR)
+
 
 def test_libero_demo_example_loads_robot_task_payload() -> None:
-    repository_root = Path(__file__).parents[2]
-    raw_config = yaml.safe_load(
-        (repository_root / "examples/robotics/configs/libero_demo.yaml").read_text()
-    )
-    config = parse_run_config(
-        raw_config,
-        base_dir=repository_root / "examples/robotics/configs",
-    )
+    raw_config, config = _demo_config("libero_demo")
     # parse_run_config only checks the shape of each resource; the runtime
     # option names are validated here, so a renamed option must be asserted
     # after this call or the test passes against a config the runner rejects.
@@ -41,13 +43,7 @@ def test_libero_demo_example_loads_robot_task_payload() -> None:
 
 
 def test_robocasa_demo_example_loads_robot_task_payload() -> None:
-    repository_root = Path(__file__).parents[2]
-    config = parse_run_config(
-        yaml.safe_load(
-            (repository_root / "examples/robotics/configs/robocasa_demo.yaml").read_text()
-        ),
-        base_dir=repository_root / "examples/robotics/configs",
-    )
+    _, config = _demo_config("robocasa_demo")
     validate_composition_config(config)
 
     runtime_options = config.runtimes["solver"].options
@@ -60,3 +56,45 @@ def test_robocasa_demo_example_loads_robot_task_payload() -> None:
     assert inputs[0].task_payload["environment_version"].startswith("robocasa-")
     assert inputs[0].task_payload["backend_metadata"]["task_name"] == "AddIceCubes"
     assert inputs[0].task_payload["backend_metadata"]["scene_seed"] == 856949794
+
+
+def test_demo_configs_keep_the_default_input_template() -> None:
+    """A non-default ``input_template`` would abort the whole batch at reset.
+
+    ``load_prepared_inputs`` copies ``problem`` into the private task payload as
+    ``instruction``, and ``RoboticsEnvironment._build_task`` refuses a payload
+    whose instruction differs from the public ``user_prompt`` -- which is the
+    *rendered* ``input_template``. Leaving role and step templates unset keeps
+    the executor on its ``{problem}`` default, which is the only rendering that
+    reproduces the instruction verbatim.
+    """
+
+    for name in DEMOS:
+        _, config = _demo_config(name)
+        assert [role.input_template for role in config.workflow.roles] == [
+            None for _ in config.workflow.roles
+        ], name
+        assert [step.input_template for step in config.workflow.steps] == [
+            None for _ in config.workflow.steps
+        ], name
+
+        prepared = workflow_data.load_prepared_inputs(config)[0]
+        assert prepared.task_payload["instruction"] == prepared.problem, name
+
+
+def test_demo_configs_write_outputs_beside_their_artifacts() -> None:
+    """Outputs anchor at the repository-root ``runs/`` like every other example.
+
+    ``output.directory`` resolves against the config file while the robotics
+    ``artifact_root`` resource option resolves against the working directory, so
+    a bare ``runs/<demo>`` output would bury trajectories under
+    ``examples/robotics/configs/`` while the frames they reference went to
+    ``<cwd>/runs/<demo>/artifacts``.
+    """
+
+    for name in DEMOS:
+        raw_config, config = _demo_config(name)
+        assert config.output.directory == REPOSITORY_ROOT / "runs" / name, name
+        assert raw_config["environment"]["options"]["artifact_root"] == f"runs/{name}/artifacts", (
+            name
+        )

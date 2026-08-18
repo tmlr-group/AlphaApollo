@@ -100,5 +100,5 @@ environment:
     tool_timeout_s: 60
 
 output:
-  directory: runs/libero_demo
+  directory: ../../../runs/libero_demo
   format: jsonl

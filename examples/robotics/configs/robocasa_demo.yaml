@@ -80,5 +80,5 @@ environment:
     tool_timeout_s: 300
 
 output:
-  directory: runs/robocasa_demo
+  directory: ../../../runs/robocasa_demo
   format: jsonl

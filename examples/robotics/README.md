@@ -14,9 +14,14 @@ the data and services they need:
   scene from);
 - `services/` — the MCP services the LIBERO demo talks to, in two tiers.
 
-All commands below are written to run from the repository root. That matters:
-`environment.options.artifact_root` and `output.directory` are resolved against
-the working directory, not against the config file.
+All commands below are written to run from the repository root. That matters,
+because the two path families anchor differently: `dataset.path` and
+`output.directory` resolve against the config file (so the demos write to the
+repository-root `runs/` directory via `../../../runs/<demo>`, as the other
+examples do), while `environment.options.artifact_root` is a resource option
+and resolves against the working directory. From the repository root both land
+under `runs/<demo>/`; started elsewhere the outputs stay put and only the
+artifacts follow the working directory.
 
 ## Fixture tier: a dependency-free protocol demo
 
