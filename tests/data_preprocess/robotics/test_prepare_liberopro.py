@@ -307,6 +307,123 @@ def test_liberopro_validates_metadata_against_the_installed_package(
         )
 
 
+@pytest.mark.parametrize(
+    "field",
+    ["task_name", "problem_folder", "bddl_file", "init_states_file"],
+)
+def test_liberopro_rejects_task_metadata_that_drifts_from_the_package(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+) -> None:
+    """Drift here refuses every episode at reset time, so it must fail at build."""
+
+    _install_fake_package(monkeypatch)
+    source = tmp_path / "rows.jsonl"
+    _write_jsonl(source, [_row(**{field: "drifted_from_upstream"})])
+
+    with pytest.raises(ValueError, match=f"LIBERO-Pro {field} mismatch"):
+        prepare(
+            data_source=str(source),
+            suite="libero_goal_swap",
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
+
+
+def test_liberopro_rejects_a_row_from_another_suite(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_package(monkeypatch)
+    source = tmp_path / "rows.jsonl"
+    _write_jsonl(source, [_row(suite="libero_object_lan")])
+
+    with pytest.raises(ValueError, match="does not match configured suite"):
+        prepare(
+            data_source=str(source),
+            suite="libero_goal_swap",
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
+
+
+def test_liberopro_refuses_a_revision_for_a_local_source(tmp_path: Path) -> None:
+    """A local file has no Hub commit; recording one would claim false provenance."""
+
+    source = tmp_path / "rows.jsonl"
+    _write_jsonl(source, [_row()])
+
+    with pytest.raises(ValueError, match=r"revision 'deadbeef' was given for the local source"):
+        prepare(
+            data_source=str(source),
+            suite="libero_goal_swap",
+            revision="deadbeef",
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
+
+
+def test_liberopro_refuses_a_row_horizon_conflicting_with_the_build_horizon(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_package(monkeypatch)
+    source = tmp_path / "rows.jsonl"
+    _write_jsonl(source, [_row(max_episode_steps=520)])
+
+    with pytest.raises(ValueError, match="does not match configured max_episode_steps 300"):
+        prepare(
+            data_source=str(source),
+            suite="libero_goal_swap",
+            max_episode_steps=300,
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
+
+
+def test_liberopro_records_unverified_license_provenance_by_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The upstream MIT package license does not license an arbitrary export."""
+
+    _install_fake_package(monkeypatch)
+    source = tmp_path / "rows.jsonl"
+    _write_jsonl(source, [_row()])
+
+    prepare(
+        data_source=str(source),
+        suite="libero_goal_swap",
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    example = read_prepared("libero_goal_swap", "v1", tmp_path / "prepared")[0]
+    assert example.dataset_license == "unverified"
+    assert example.original_content_owner == "unverified"
+    assert example.original_content_license == "unverified"
+
+
+def test_liberopro_identity_escapes_delimiters_in_task_ids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_package(monkeypatch)
+    source = tmp_path / "rows.jsonl"
+    _write_jsonl(source, [_row(task_id="cream:cheese")])
+
+    prepare(
+        data_source=str(source),
+        suite="libero_goal_swap",
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    example = read_prepared("libero_goal_swap", "v1", tmp_path / "prepared")[0]
+    assert example.source_record_id == "cream%3Acheese:0"
+
+
 def test_liberopro_rejects_an_out_of_range_initial_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
