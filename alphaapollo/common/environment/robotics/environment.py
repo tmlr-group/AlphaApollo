@@ -522,12 +522,29 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         return load_observation_image_blocks(observation, self._load_artifact)
 
     def _backend_state(self) -> tuple[bool, bool, bool | None, str | None]:
-        return (
-            bool(self._backend.terminated),
-            bool(self._backend.truncated),
-            self._backend.success,
-            self._backend.termination_reason,
+        """Snapshot the backend verdict once, normalized to the episode contract.
+
+        A backend is foreign code: a gymnasium-derived simulator reports numpy
+        scalars, and a physical rig can report anything. Every value is coerced
+        here, inside the caller's guarded block, so a non-conforming verdict ends
+        only this episode instead of escaping ``step`` and aborting every other
+        episode in the batch.
+
+        ``success`` is three-valued and only meaningful once the episode ends;
+        see :meth:`RobotTransition.__post_init__`. A definitive ``False`` while
+        the run continues would make consumers misreport it as failed, so a
+        mid-episode verdict is reported as unknown.
+        """
+
+        terminated = bool(self._backend.terminated)
+        truncated = bool(self._backend.truncated)
+        raw_success = self._backend.success
+        raw_reason = self._backend.termination_reason
+        success = (
+            None if raw_success is None or not (terminated or truncated) else bool(raw_success)
         )
+        reason = raw_reason if isinstance(raw_reason, str) and raw_reason.strip() else None
+        return terminated, truncated, success, reason
 
     def _planner_text(self, action: Any) -> EnvironmentTransition:
         try:
@@ -633,6 +650,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         payload: dict[str, Any],
     ) -> EnvironmentTransition:
         payload = dict(payload)
+        # The payload the planner reads must agree with the transition. A budget
+        # stop arrives with the still-running verdict the observation was built
+        # from, so the terminal verdict is restated here. Every caller passes a
+        # value already normalized by ``_backend_state`` or a literal.
         payload.update(
             {
                 "environment_terminated": True,

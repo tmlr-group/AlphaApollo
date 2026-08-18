@@ -184,6 +184,45 @@ class FakeRobotBackend:
         self.closed = True
 
 
+class SingleReadBackend(FakeRobotBackend):
+    """Terminal backend whose verdict properties may be read only once.
+
+    A second read raises, so an implementation that re-reads the properties
+    after the environment's guarded snapshot lets the fault escape ``step``
+    instead of ending only this episode. A real simulator handle behaves the
+    same way once the episode's process or socket is gone.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads: dict[str, int] = {}
+        self._terminated = True
+        self._success = True
+        self._termination_reason = "task_success"
+
+    def _read(self, name: str, value: Any) -> Any:
+        self.reads[name] = self.reads.get(name, 0) + 1
+        if self.reads[name] > 1:
+            raise RuntimeError(f"backend {name} is readable once per step")
+        return value
+
+    @property
+    def terminated(self) -> bool:
+        return bool(self._read("terminated", self._terminated))
+
+    @property
+    def truncated(self) -> bool:
+        return bool(self._read("truncated", self._truncated))
+
+    @property
+    def success(self) -> bool | None:
+        return self._read("success", self._success)
+
+    @property
+    def termination_reason(self) -> str | None:
+        return self._read("termination_reason", self._termination_reason)
+
+
 class ScriptedBridge:
     """Return pre-built tool results and record each dispatched action."""
 
@@ -972,10 +1011,7 @@ def test_backend_status_fault_is_an_episode_local_failure(action: Any, field: st
 
 
 def test_planner_text_uses_the_snapshotted_backend_terminal_state() -> None:
-    backend = FakeRobotBackend()
-    backend.terminated = True
-    backend.success = True
-    backend.termination_reason = "task_success"
+    backend = SingleReadBackend()
     env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
     env.init(_context())
 
@@ -984,6 +1020,70 @@ def test_planner_text_uses_the_snapshotted_backend_terminal_state() -> None:
     assert transition.done is True
     assert transition.success is True
     assert transition.termination_reason == "task_success"
+    assert backend.reads == {
+        "terminated": 1,
+        "truncated": 1,
+        "success": 1,
+        "termination_reason": 1,
+    }
+
+
+def test_backend_verdict_read_after_the_snapshot_stays_episode_local() -> None:
+    backend = SingleReadBackend()
+    backend.reads["success"] = 1
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+    env.init(_context())
+
+    transition = env.step("task appears complete")
+
+    assert transition.done is True
+    assert transition.termination_reason == "internal_error"
+    assert _payload(transition)["error"]["message"] == "backend success is readable once per step"
+
+
+@pytest.mark.parametrize("success", [1, 0, "yes"])
+def test_non_bool_backend_success_does_not_escape_the_step(success: Any) -> None:
+    backend = FakeRobotBackend()
+    backend.terminated = True
+    backend.termination_reason = "task_completed"
+    backend.success = success
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
+    env.init(_context())
+
+    transition = env.step(_tool_call("vla_act"))
+
+    assert transition.done is True
+    assert transition.success is bool(success)
+    assert transition.reward == (1.0 if success else 0.0)
+    assert _payload(transition)["environment_success"] is bool(success)
+
+
+@pytest.mark.parametrize("reason", ["   ", 7, b"done"])
+def test_unusable_backend_termination_reason_falls_back_to_the_environment(reason: Any) -> None:
+    backend = FakeRobotBackend()
+    backend.terminated = True
+    backend.termination_reason = reason
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
+    env.init(_context())
+
+    transition = env.step(_tool_call("vla_act"))
+
+    assert transition.done is True
+    assert transition.termination_reason == "environment_terminated"
+
+
+def test_mid_episode_backend_success_is_reported_as_unknown() -> None:
+    backend = FakeRobotBackend()
+    backend.success = False
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
+    env.init(_context())
+
+    transition = env.step(_tool_call("vla_act"))
+
+    assert transition.done is False
+    payload = _payload(transition)
+    assert payload["next_action_required"] is True
+    assert payload["environment_success"] is None
 
 
 def test_single_tool_call_continuation_keeps_the_matching_call() -> None:
