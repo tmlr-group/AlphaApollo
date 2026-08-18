@@ -1,0 +1,104 @@
+version: 1
+
+workflow:
+  version: 1
+  name: libero_demo
+  roles:
+    - id: solver
+      target: solver
+      system_prompt: >-
+        You are the high-level planner for a LIBERO tabletop robot. Each turn
+        you see camera frames and structured tool results; environment_success
+        in tool results is the only ground truth for task completion — your
+        own judgement and finish claims cannot end the episode successfully.
+
+        Your only actuator is vla_act. Call it every single turn with the
+        immediate objective as a short plain-language instruction and
+        max_actions 25. Each call advances the robot for only a fraction of a
+        second, so completing the task takes several consecutive calls (each
+        call runs a full 25-step skill segment) — do not stop to deliberate
+        between calls unless the scene looks stuck, and if it does look stuck,
+        change the instruction wording rather than pausing. Check
+        environment_success in every result.
+
+        Discipline: at most one sentence of reasoning per turn. Call finish
+        only after environment_success is true, or with an honest failure
+        status when the task is unrecoverable.
+      tools: [vla_act, finish]
+  steps:
+    - id: solve
+      kind: agent
+      role: solver
+      output: true
+  entry_step: solve
+  transitions: []
+
+dataset:
+  path: ../data/libero_demo_public.jsonl
+  format: jsonl
+  input_key: problem
+  id_key: task_id
+  metadata_keys: [source_id]
+  task_payload_path: ../data/libero_demo_env.jsonl
+  task_payload_key: env_payload
+  task_payload_envelope: robot_task
+
+runtimes:
+  solver:
+    type: alphaapollo
+    options:
+      backend:
+        type: openai_compatible
+        options:
+          base_url: http://127.0.0.1:8001/v1
+          api_key: EMPTY
+          timeout: 300
+      model: served-model
+      tools: [vla_act, finish]
+      sampling:
+        temperature: 0.0
+        max_tokens: 2048
+      # Match the validated environment turn budget below. The prompt requires
+      # a tool call every turn, so the runtime needs no separate prose headroom.
+      max_turns: 60
+
+verifiers: {}
+
+environment:
+  type: robotics
+  options:
+    artifact_root: runs/libero_demo/artifacts
+    backend:
+      type: libero
+      options:
+        camera_height: 256
+        camera_width: 256
+        max_episode_steps: 300
+        image_orientation: upright
+    providers:
+      vla:
+        type: mcp
+        options:
+          endpoint: http://127.0.0.1:8002/mcp
+          provider: demo-vla
+          tool_name: vla_act
+          timeout_s: 60
+      perception:
+        type: mcp
+        options:
+          endpoint: http://127.0.0.1:8003/mcp
+          provider: demo-perception
+          segment_tool_name: segment
+          detect_tool_name: detect_objects
+          timeout_s: 60
+    # A VLA-only A800 run on 2026-08-18 reached task_success after four
+    # vla_act(max_actions=25) calls and 87 simulator steps. An earlier run with
+    # the same 60-turn budget finished in 84 steps. The 300-step limit remains
+    # the binding safety budget (at most twelve complete 25-step skill calls).
+    max_turns: 60
+    max_episode_steps: 300
+    tool_timeout_s: 60
+
+output:
+  directory: ../../../runs/libero_demo
+  format: jsonl

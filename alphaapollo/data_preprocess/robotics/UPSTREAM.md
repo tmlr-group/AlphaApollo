@@ -85,6 +85,19 @@ cross-checks caller-supplied task identity against the same pinned API. Both
 modes keep package version and environment version explicit so a row prepared
 for another distribution cannot be accepted as executable LIBERO-Pro data.
 
+The `0.1.1` wheel's registry is a rename fork of LIBERO's: it registers the
+five official base suites (`libero_spatial`, `libero_object`, `libero_goal`,
+`libero_90`, `libero_10`) alongside the perturbation suites, and its base-suite
+tasks carry the same `name`, `bddl_file`, and `init_states_file` values as the
+official ones while resolving against its own asset tree (both packages build
+every task with `problem_folder=<suite name>`, and `get_libero_path` reads
+`~/.liberopro/config.yaml` rather than `~/.libero/config.yaml`). A base-suite
+row therefore cross-checks cleanly against the wrong package. That is why
+`benchmark` — not the suite name and not the task fields — is what selects the
+package in `common/execution/robotics/backends/libero.py`, and why the
+`package_distribution`/`package_version` fields this preparer writes are read
+back at reset.
+
 The published `0.1.1` wheel was measured on August 18, 2026. Four registered
 tasks deserialize to zero initial states: `libero_spatial_task` indexes 3 and 7,
 `libero_10_task` index 2, and `libero_10_object` index 4. The preparer records
