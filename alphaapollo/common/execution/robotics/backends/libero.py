@@ -15,6 +15,7 @@ only authority on episode termination and success.
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 from collections.abc import Callable, Mapping, Sequence
@@ -35,6 +36,8 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotTransition,
 )
 from alphaapollo.common.execution.workspace import ArtifactStore
+
+logger = logging.getLogger(__name__)
 
 ImageEncoder = Callable[[Any], bytes]
 Clock = Callable[[], str]
@@ -455,7 +458,7 @@ class LiberoBackend:
                 steps_used=0,
             )
         except BaseException:
-            self._safe_close(env)
+            self._quiet_close(env)
             raise
 
         self._env = env
@@ -855,7 +858,7 @@ class LiberoBackend:
             self._safe_close(env)
 
     def _invalidate_episode(self) -> None:
-        """Clear all local episode state and close the current environment."""
+        """Discard the episode after a failure and release the environment."""
 
         self._task = None
         self._observation = None
@@ -866,13 +869,30 @@ class LiberoBackend:
         self._termination_reason = None
         self._steps_used = 0
         self._max_episode_steps = None
-        self._close_env()
+        self._success_oracle = None
+        env, self._env = self._env, None
+        if env is not None:
+            self._quiet_close(env)
 
     @staticmethod
     def _safe_close(env: Any) -> None:
         close = getattr(env, "close", None)
         if callable(close):
             close()
+
+    @staticmethod
+    def _quiet_close(env: Any) -> None:
+        """Release the simulator on a failure path without replacing the cause.
+
+        A MuJoCo teardown fault raised here would surface instead of the reset
+        or step failure that actually ended the episode, leaving the caller
+        chasing the wrong error.
+        """
+
+        try:
+            LiberoBackend._safe_close(env)
+        except Exception:
+            logger.warning("closing the LIBERO environment failed", exc_info=True)
 
     def _require_open(self) -> None:
         if self._closed:

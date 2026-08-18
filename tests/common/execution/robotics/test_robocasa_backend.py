@@ -514,3 +514,36 @@ def test_robocasa_rejects_a_scene_already_successful_at_reset(tmp_path: Path) ->
     assert environment.closed is True
     with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()
+
+
+def test_robocasa_failure_paths_report_the_cause_not_the_close_error(
+    tmp_path: Path,
+) -> None:
+    class _UncloseableEnvironment(_Environment):
+        def close(self) -> None:
+            super().close()
+            raise RuntimeError("mujoco context teardown failed")
+
+    mismatched = _UncloseableEnvironment()
+    mismatched.layout_id = 3
+    backend = RoboCasaBackend(environment_factory=lambda task: mismatched)
+
+    with pytest.raises(ValueError, match="layout_id"):
+        backend.reset(_task())
+    assert mismatched.closed is True
+
+    class _ExplodingStep(_UncloseableEnvironment):
+        def step(self, action: Any) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+            raise RuntimeError("mujoco step exploded")
+
+    stepping = _ExplodingStep()
+    stepping_backend = RoboCasaBackend(
+        environment_factory=lambda task: stepping,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+    stepping_backend.reset(_task())
+
+    with pytest.raises(RuntimeError, match="mujoco step exploded"):
+        stepping_backend.execute(_action())
+    assert stepping.closed is True

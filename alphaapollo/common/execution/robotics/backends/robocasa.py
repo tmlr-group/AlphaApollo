@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
@@ -22,6 +23,8 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotTransition,
 )
 from alphaapollo.common.execution.workspace import ArtifactStore
+
+logger = logging.getLogger(__name__)
 
 ImageEncoder = Callable[[Any], bytes]
 Clock = Callable[[], str]
@@ -333,7 +336,7 @@ class RoboCasaBackend:
                 configured_limit = None if horizon is None else int(horizon)
             max_episode_steps = self._positive_limit(configured_limit)
         except BaseException:
-            environment.close()
+            self._quiet_close(environment)
             raise
 
         self._environment = environment
@@ -624,8 +627,22 @@ class RoboCasaBackend:
         if environment is not None:
             environment.close()
 
+    @staticmethod
+    def _quiet_close(environment: RoboCasaEnvironment) -> None:
+        """Release the simulator on a failure path without replacing the cause.
+
+        A MuJoCo teardown fault raised here would surface instead of the reset
+        or step failure that actually ended the episode, leaving the caller
+        chasing the wrong error.
+        """
+
+        try:
+            environment.close()
+        except Exception:
+            logger.warning("closing the RoboCasa environment failed", exc_info=True)
+
     def _invalidate_episode(self) -> None:
-        """Clear all local episode state and close the current environment."""
+        """Discard the episode after a failure and release the environment."""
 
         self._task = None
         self._observation = None
@@ -637,7 +654,9 @@ class RoboCasaBackend:
         self._steps_used = 0
         self._max_episode_steps = None
         self._action_dim = None
-        self._close_environment()
+        environment, self._environment = self._environment, None
+        if environment is not None:
+            self._quiet_close(environment)
 
     def _require_open(self) -> None:
         if self._closed:

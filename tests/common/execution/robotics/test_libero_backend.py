@@ -759,3 +759,29 @@ def test_libero_backend_refuses_a_suite_task_missing_spec_attributes(
 
     with pytest.raises(ValueError, match="cannot verify the prepared init_states_file"):
         backend.reset(_task())
+
+
+def test_libero_failure_paths_report_the_cause_not_the_close_error(tmp_path: Path) -> None:
+    class _UncloseableEnv(_Env):
+        def close(self) -> None:
+            super().close()
+            raise RuntimeError("mujoco context teardown failed")
+
+    solved = _UncloseableEnv(succeeds_after=0)
+    backend = _backend(solved, tmp_path / "artifacts")
+
+    with pytest.raises(RuntimeError, match="initial state is already successful"):
+        backend.reset(_task())
+    assert solved.closed is True
+
+    class _ExplodingStep(_UncloseableEnv):
+        def step(self, action: list[float]) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+            raise RuntimeError("mujoco step exploded")
+
+    stepping = _ExplodingStep()
+    stepping_backend = _backend(stepping, tmp_path / "artifacts")
+    stepping_backend.reset(_task())
+
+    with pytest.raises(RuntimeError, match="mujoco step exploded"):
+        stepping_backend.execute(_action())
+    assert stepping.closed is True
