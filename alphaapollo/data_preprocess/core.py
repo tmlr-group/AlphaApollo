@@ -168,19 +168,27 @@ class PreparedExample(BaseModel):
 
     answer: str
     answer_type: str = "string"
-    # RESERVED, not forgotten. No preparer writes `reference_solution` today,
-    # while benchmark preparers may write `env_payload`; both remain part of the
-    # persisted private row because each has a named consumer. Do not delete them
-    # as dead fields; see README.md, "Reserved private fields".
+    # RESERVED, not forgotten. No shipped preparer writes `reference_solution`
+    # today, and the LIBERO preparer is the first to write `env_payload`; both
+    # are part of the persisted private row on purpose -- they were kept when
+    # `answer_space` and `grader_params` were dropped because each has a named
+    # consumer. Do not delete them as dead fields; see README.md, "Private
+    # extension fields".
     #
     # `reference_solution`: the worked gold derivation, distinct from the final
     # `answer`. A preparer for a dataset that ships solutions would fill it; the
     # SFT export is what read it, filtering out tasks whose reference solution was
     # empty. That export no longer exists, so nothing reads it today.
     reference_solution: str = ""
-    # `env_payload`: the private channel for environment construction data.
-    # Benchmark preparers fill it, and their owning integration layer maps it
-    # into the concrete environment task contract without exposing it publicly.
+    # `env_payload`: the channel for state only an Environment should consume,
+    # including gold needed for in-loop RL reward. A Workflow can opt into the
+    # exact private split file through `dataset.task_payload_path`; the loader
+    # joins by id and carries this value through `WorkflowInput.task_payload` to
+    # `EnvironmentContext.task_payload`. `DefaultEnvironment._gold_from_payload`
+    # consumes its `answer` field when an in-loop grader is configured. The
+    # LIBERO preparer writes the benchmark and environment-version fields its
+    # owning integration layer maps into the robot task contract; the other
+    # shipped normalizers still leave it empty.
     env_payload: dict[str, Any] = Field(default_factory=dict)
     extra: dict[str, Any] = Field(default_factory=dict)
 

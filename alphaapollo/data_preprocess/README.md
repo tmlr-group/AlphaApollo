@@ -432,23 +432,27 @@ by its `schema_version`. Such a build cannot say which row shape its files hold,
 so nothing can establish that they match the current code; every dataset
 prepared before this field existed must be rebuilt.
 
-## Reserved private fields
+## Private extension fields
 
-Two private columns are written on every row and read by nothing today. They
-are reserved, not forgotten; do not remove them while cleaning up dead fields.
-They survived the removal of `answer_space` and `grader_params` because each has
-a named consumer.
+Two extension columns are written on every private row. Only the LIBERO
+preparer fills one of them today; the rest leave both empty, but they are
+reserved, not forgotten, so do not remove them while cleaning up dead fields. They survived the removal of `answer_space` and
+`grader_params` because each has a named consumer.
 
 | Field | For | Who would fill it | Who would read it | Today |
 | --- | --- | --- | --- | --- |
-| `env_payload` | Handing private environment construction data to an execution backend | A benchmark preparer such as `robotics/prepare_libero.py` | The robotics integration layer, which maps it into `RobotTask` without inferring benchmark or simulator version from provenance fields | LIBERO fills it with explicit benchmark and environment-version fields plus the suite, BDDL, initial-state, and demonstration task spec. It remains absent from the public projection. |
+| `env_payload` | Environment-private state: gold needed for in-loop RL reward, and the construction data an execution backend needs | A preparer for a dataset that needs in-loop environment state, such as `robotics/prepare_libero.py` | The Workflow private-sidecar loader; `DefaultEnvironment._gold_from_payload` is one consumer and reads `context.task_payload["answer"]` when a grader is configured, and the robotics integration layer is another, mapping the payload into its robot task contract rather than inferring the benchmark or simulator version from provenance fields | LIBERO fills it with explicit benchmark and environment-version fields plus the suite, BDDL, initial-state, and demonstration task spec. The other shipped preparers write `{}`. The transport is wired, but a run must explicitly point `dataset.task_payload_path` at one concrete private split file. |
 | `reference_solution` | The worked gold derivation, as distinct from the final `answer` | A preparer for a dataset that ships solutions alongside answers | The SFT export, which skipped tasks whose reference solution was empty | Always `""`. That export has been removed, so nothing reads it. |
 
-If you are building an environment-backed path, `env_payload` is where to plug
-in: fill it in a benchmark preparer, then have the owning integration layer map
-the private row into its environment task contract. Evaluation deliberately
-does not expose this channel to the model; it joins private data only after the
-public execution boundary.
+If you are building the training path, fill `env_payload` in the preparer's
+normalizer and configure `dataset.task_payload_path` as the exact
+`private/<split>.<suffix>` file. Private rows deliberately contain no `split`
+column: the path selects the split, while `dataset.split` applies only to the
+public input. The `direct` envelope decodes `env_payload` as an object and joins
+it to public rows by the configured `id_key`; `task_payload_format` is needed
+only when the sidecar format differs from the public file. The existing AIME
+scored-evaluation path does not use this channel — it grades after the fact from
+the private `answer` column and never configures a grader on the environment.
 
 ## Install
 

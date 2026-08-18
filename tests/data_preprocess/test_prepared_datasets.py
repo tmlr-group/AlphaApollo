@@ -267,9 +267,9 @@ def test_custom_multi_split_build_requires_an_id_key(tmp_path: Path) -> None:
 def test_reserved_private_fields_are_written_and_left_empty(tmp_path: Path) -> None:
     """`env_payload` and `reference_solution` are reserved, not forgotten.
 
-    No preparer fills them and no reader consumes them yet, but they are part of
-    the persisted private row so the training and SFT paths have a place to plug
-    in. Removing them as dead fields would be a schema break.
+    No shipped preparer fills them, but they are part of the persisted private
+    row so the Workflow Environment channel and a future SFT path have a place
+    to plug in. Removing them as dead fields would be a schema break.
     """
 
     prepared = _prepare_aime_jsonl(tmp_path)
