@@ -15,7 +15,11 @@ from alphaapollo.common.execution.bio.evolution import (
     ProposalContext,
     RankingStrategy,
 )
-from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
+from alphaapollo.common.execution.tools.bio import (
+    PREDICTED_CELLS_ARTIFACT_TYPE,
+    BioScientificToolExecutor,
+    StatePrediction,
+)
 from alphaapollo.common.execution.tools.bio.mcp import (
     BIO_BRIDGE_MODULE,
     bio_external_bridge,
@@ -34,13 +38,24 @@ from examples.bio.agent import (
 def _executor(tmp_path: Path) -> tuple[BioScientificToolExecutor, str]:
     store = ArtifactStore(tmp_path / "artifacts")
     basal = store.ref(store.put(b"{}", type_="application/json", created_by="test"))
+    predicted_cells = store.ref(
+        store.put(
+            b"constructed-h5ad-fixture",
+            type_=PREDICTED_CELLS_ARTIFACT_TYPE,
+            created_by="test",
+        )
+    )
     executor = BioScientificToolExecutor(
         artifact_store=store,
-        state_predictor=lambda **kwargs: {
-            "effects": {
-                candidate: float(index) for index, candidate in enumerate(kwargs["candidate_ids"])
-            }
-        },
+        state_predictor=lambda **kwargs: StatePrediction(
+            data={
+                "effects": {
+                    candidate: float(index)
+                    for index, candidate in enumerate(kwargs["candidate_ids"])
+                }
+            },
+            predicted_cells=predicted_cells,
+        ),
         benchmark_validator=lambda **_: {
             "recall_at_budget": 0.5,
             "recall_at_fdr": 0.5,
@@ -85,6 +100,14 @@ def test_bio_mcp_server_advertises_and_executes_injected_tools(tmp_path: Path) -
     assert result.isError is False
     assert result.structuredContent["tool_id"] == "state_predict"
     assert result.structuredContent["artifacts"]
+    model_observation = json.loads(result.structuredContent["stdout"])
+    assert (
+        model_observation["result"]["response_manifest_artifact_id"]
+        == (model_observation["artifact"]["id"])
+    )
+    assert model_observation["result"]["predicted_cells_artifact_id"] in {
+        artifact["id"] for artifact in result.structuredContent["artifacts"]
+    }
     assert hidden.isError is True
     assert hidden.structuredContent["error"]["code"] == "tool_not_allowed"
 

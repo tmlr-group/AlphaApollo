@@ -38,7 +38,11 @@ from alphaapollo.common.execution.bio.evolution import (
     RevisionEvaluation,
     StateEvolutionRunner,
 )
-from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
+from alphaapollo.common.execution.tools.bio import (
+    PREDICTED_CELLS_ARTIFACT_TYPE,
+    BioScientificToolExecutor,
+    StatePrediction,
+)
 from alphaapollo.common.execution.tools.bio.mcp import bio_external_bridge
 from alphaapollo.data_preprocess.bio import (
     CONTROL,
@@ -126,15 +130,26 @@ def create_state_only_executor(config: Mapping[str, Any]) -> BioScientificToolEx
             created_by="apollo-bio-gene-demo",
         )
     )
+    predicted_cells = store.ref(
+        store.put_file(
+            Path(str(config["state_output"])),
+            type_=PREDICTED_CELLS_ARTIFACT_TYPE,
+            created_by="apollo-bio-state",
+        )
+    )
 
-    def predict(*, candidate_ids: tuple[str, ...], **_: Any) -> Mapping[str, Any]:
-        return {
-            "effects": {gene: effects[gene] for gene in candidate_ids},
-            "effect_semantics": "predicted change in target pathway activity; larger is stronger",
-            "candidate_count": len(candidate_ids),
-            "checkpoint_sha256": str(config["state_revision"]),
-            "calibration_split": "PerturbHD train",
-        }
+    def predict(*, candidate_ids: tuple[str, ...], **_: Any) -> StatePrediction:
+        return StatePrediction(
+            data={
+                "effects": {gene: effects[gene] for gene in candidate_ids},
+                "effect_semantics": (
+                    "predicted change in target pathway activity; larger is stronger"
+                ),
+                "checkpoint_sha256": str(config["state_revision"]),
+                "calibration_split": "PerturbHD train",
+            },
+            predicted_cells=predicted_cells,
+        )
 
     def blocked_validator(**_: Any) -> Mapping[str, Any]:
         raise RuntimeError("benchmark validation is not an Agent-visible tool")
@@ -165,6 +180,7 @@ def write_state_bridge_config(prepared: PreparedGeneDiscovery, run_dir: Path) ->
         "candidates": list(prepared.candidates),
         "effects": dict(prepared.effects),
         "artifact_store": str((run_dir / "tool-artifacts").resolve()),
+        "state_output": str(prepared.state_output.resolve()),
         "basal_payload": basal_payload,
         "state_revision": prepared.checkpoint_sha256,
     }

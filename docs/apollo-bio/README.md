@@ -1,5 +1,10 @@
 # Apollo-Bio
 
+> **Sync status on `apollo-bio` (2026-08-18):** this design, execution plan, and ownership contract
+> have been reconciled against `origin/main@285686cd`. The Bio implementation and captured demo stay
+> on this integration branch. In the package maps, `[current]` means present on `apollo-bio`; planned
+> code moves only through the independently accepted `BIO-PR-*` changes.
+
 Apollo-Bio is a **self-evolving, tool-using perturbation hit-discovery workflow**. An Agent calls
 STATE, retrieval, data-analysis, and task-declared specialist tools; analyzes the returned artifacts;
 revises a gene or drug ranking; and is evaluated against an isolated external benchmark.
@@ -46,6 +51,51 @@ not selected until both the external-task and STATE-compatibility gates pass.
 
 ## Current alignment and implementation status
 
+### Is the main pipeline complete?
+
+**Not yet. The executable control-flow skeleton is complete; the intended observation-driven VC
+loop is not.** The current demo proves that an external LLM can call an allowed Bio tool, receive
+typed STATE evidence, produce a complete ranking, and enter accept/rollback evolution. However,
+STATE/VC currently runs once on the bare-metal host *before* the Agent session. The model-visible
+`state_predict` tool serves the resulting precomputed effects and returns a content-addressed
+response manifest plus the full predicted-cell H5AD artifact ID. The model can pass the manifest ID
+to subsequent tools without knowing a host path. Each round still revises a ranking over the same
+frozen perturbations; it does not yet execute this target loop:
+
+```text
+LLM chooses a new perturbation
+→ sandboxed VC runs on basal cells + perturbation
+→ VC writes a cellular-response matrix
+→ LLM calls analysis/retrieval/specialist tools over that response
+→ LLM proposes the next perturbation from the new observation
+```
+
+Here “new perturbation” means the next supported gene or compound-dose selected from the frozen,
+task-granted candidate vocabulary. It does not mean inventing a new SMILES, combination, dose, or
+checkpoint that the selected VC model cannot execute.
+
+| Stage | Current status | What remains |
+| --- | --- | --- |
+| LLM hypothesis/tool call | done for the demo | route every call through the latest-main Bio Environment transition path |
+| perturbation selection | partial | replace the fixed “query every frozen candidate” policy with an observation-dependent next perturbation |
+| VC/STATE inference | real inference exists, but runs on the host before the LLM | Ruiqiu moves inference behind the canonical per-call sandbox interface |
+| cellular-response artifact | generated on host; bridge now registers the full H5AD and returns its ID through a response manifest | move production and artifact staging into Ruiqiu's sandbox and add its receipt |
+| LLM response analysis | partial; the LLM reads precomputed effects and revises a ranking | Yiming adds sandboxed QC, DE, pathway, retrieval, and specialist evidence tools |
+| closed-loop next perturbation | not demonstrated | add a trace where a newly returned observation changes the next perturbation/tool choice |
+
+### Current responsibility split
+
+| Owner | Owns | Completion boundary |
+| --- | --- | --- |
+| Xuan | LLM orchestration, task/candidate contract, perturbation proposal, artifact/evolution state, accept/rollback, and final composition | preserve the existing runnable skeleton and consume Ruiqiu/Yiming interfaces; do not implement their sandbox or domain tools |
+| Ruiqiu | canonical VC/tool sandbox, host↔sandbox artifact staging, `state_predict` sandbox adapter, response manifest, and minimum `response_matrix_inspect` Python demo | a real LLM call supplies only artifact IDs/perturbations; sandboxed VC returns the cell-response artifacts; the demo reads the verified matrix and returns dimensions plus a sandbox receipt |
+| Yiming | concrete analysis, retrieval, and specialist tools built on Ruiqiu's accepted request/receipt and response-manifest contract | every required argument is visible in the initial task context or a previous tool result; each tool has strict schemas, typed evidence, failure codes, tests, and an observation-driven teaching trace; no private launcher or sandbox policy |
+
+The exact Ruiqiu and Yiming file/API contracts are frozen in
+[`design.md` §4.6](design.md#46-planned-bio-evidence-tool-contracts); PR ownership and handoffs are in
+[`ownership.md`](ownership.md). The broader Scanpy/scvi-tools/OmicVerse-derived backlog, including
+exact model-visible requests and artifact dependencies, is in [`tool-catalog.md`](tool-catalog.md).
+
 - **G1: design-aligned, implementation-partial.** The repository contains a label-free task contract,
   strict ranking preflight, PerturbHD metric semantics, Podman validation/test-once boundaries, Bio
   scientific tools, an `ExternalAgentRuntime` + MCP model/tool loop, and a rollback-capable STATE
@@ -75,25 +125,30 @@ fine-tuning are further work.
 
 ## What runs today
 
-The branch has run the architecture-aligned path from
-[Robotics issue #252](https://github.com/tmlr-group/AlphaApollo/issues/252) end to end with
+The branch has run a compatibility demo based on
+[Robotics issue #252](https://github.com/tmlr-group/AlphaApollo/issues/252) with
 `codex-via-pi / gpt-5.6-sol`:
 
 ```text
 CLI
 → normalize Replogle/PerturbHD inputs
-→ run real Replogle STATE GPU inference
-→ load calibrated evidence
-→ WorkflowExecutor → ExternalAgentRuntime → Bio MCP tools
+→ run real Replogle STATE GPU inference once on the host
+→ load and cache calibrated effects
+→ WorkflowExecutor → ExternalAgentRuntime → Bio MCP state_predict
+→ return the same cached effects plus response-manifest/H5AD artifact IDs to each ranking-proposal round
 → aggregate-only Podman validation → accept/rollback
 → demo_run.json → read-only evidence UI
 ```
 
 The verified run used a 76-candidate, STATE-compatible K562 validation slice, five Agent rounds, five
-STATE calls, and five evidence artifacts. It locked after one accepted revision and four rollbacks;
+model-issued `state_predict` calls over the same precomputed STATE effects, and five evidence
+artifacts. It locked after one accepted revision and four rollbacks;
 Recall@Budget and Recall@FDR were both `0.3333`. These are demo-slice measurements, not PerturbHD
 leaderboard results. Checkpoint leakage auditing, all 12 formal G1 task units, public baselines, the
 production evaluator image, and the locked initial/final hidden-test bundle remain incomplete.
+
+Therefore this run proves LLM/tool/evolution/evaluation composition, but does not prove sandboxed VC
+or an LLM → new perturbation → new cellular response → next perturbation loop.
 
 The production external-Agent path supports Claude Code, pi, and the latest-main `codex_via_pi` mode
 when built-in tools can be disabled. Native `codex exec` with MCP currently cannot disable its native

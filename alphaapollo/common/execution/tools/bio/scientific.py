@@ -11,6 +11,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -18,11 +19,14 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef, require_json_value
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
+from alphaapollo.common.execution.tools.bio.analysis import PathwayEnricher, PathwayEnrichInput
 
 BIO_TOOL_SOURCE = "apollo-bio"
 
 _STRICT = ConfigDict(extra="forbid", strict=True, frozen=True)
 _JSON_ARTIFACT_TYPE = "application/vnd.alphaapollo.bio+json"
+PREDICTED_CELLS_ARTIFACT_TYPE = "application/x-anndata+h5ad"
+STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE = "application/vnd.alphaapollo.bio.state-response+json"
 _VALIDATION_FIELDS = (
     "recall_at_budget",
     "recall_at_fdr",
@@ -74,7 +78,15 @@ class StatePredictor(Protocol):
         basal_artifact: ArtifactRef,
         basal_payload: Any,
         candidate_ids: tuple[str, ...],
-    ) -> Mapping[str, Any]: ...
+    ) -> StatePrediction: ...
+
+
+@dataclass(frozen=True)
+class StatePrediction:
+    """Bounded STATE summary plus its content-addressed full cell response."""
+
+    data: Mapping[str, Any]
+    predicted_cells: ArtifactRef
 
 
 @runtime_checkable
@@ -94,7 +106,7 @@ def _schema(model: type[BaseModel]) -> dict[str, Any]:
 _TOOL_DEFINITIONS = (
     (
         "state_predict",
-        "Predict public cellular responses for frozen candidate IDs using STATE.",
+        "Predict cellular responses and return manifest/matrix artifact IDs for follow-up tools.",
         StatePredictInput,
     ),
     (
@@ -111,6 +123,11 @@ _TOOL_DEFINITIONS = (
         "artifact_get",
         "Read one JSON artifact granted to the current Apollo-Bio run.",
         ArtifactGetInput,
+    ),
+    (
+        "pathway_enrich",
+        "Enrich task-bound pathways from a visible differential-expression artifact.",
+        PathwayEnrichInput,
     ),
     (
         "benchmark_validate",
@@ -132,6 +149,7 @@ BIO_TOOL_SPECS = tuple(
     for tool_id, description, model in _TOOL_DEFINITIONS
 )
 BIO_TOOL_IDS = tuple(spec.tool_id for spec in BIO_TOOL_SPECS)
+CORE_BIO_TOOL_IDS = tuple(tool_id for tool_id in BIO_TOOL_IDS if tool_id != "pathway_enrich")
 
 
 def bio_tool_catalog() -> ToolCatalog:
@@ -191,22 +209,27 @@ class BioScientificToolExecutor:
         self,
         *,
         artifact_store: ArtifactStore,
-        state_predictor: StatePredictor | Callable[..., Mapping[str, Any]],
+        state_predictor: StatePredictor | Callable[..., StatePrediction],
         benchmark_validator: BenchmarkValidator | Callable[..., Mapping[str, Any]],
         state_revision: str,
         benchmark_revision: str,
         frozen_candidate_ids: Iterable[str],
         granted_artifacts: Iterable[ArtifactRef] = (),
-        allowed_tool_ids: Iterable[str] = BIO_TOOL_IDS,
+        allowed_tool_ids: Iterable[str] | None = None,
+        pathway_enricher: PathwayEnricher | None = None,
     ) -> None:
         if not callable(state_predictor) or not callable(benchmark_validator):
             raise TypeError("state_predictor and benchmark_validator must be callable")
         if not state_revision.strip() or not benchmark_revision.strip():
             raise ValueError("tool revisions must be non-empty")
-        allowed = frozenset(allowed_tool_ids)
+        allowed = frozenset(CORE_BIO_TOOL_IDS if allowed_tool_ids is None else allowed_tool_ids)
         unknown = allowed.difference(BIO_TOOL_IDS)
         if unknown:
             raise ValueError(f"unknown Apollo-Bio tool ids: {sorted(unknown)!r}")
+        if "pathway_enrich" in allowed and pathway_enricher is None:
+            raise ValueError("pathway_enrich requires a task-bound PathwayEnricher")
+        if pathway_enricher is not None and "pathway_enrich" not in allowed:
+            raise ValueError("pathway_enricher was supplied but pathway_enrich is not allowed")
         candidates = tuple(frozen_candidate_ids)
         if (
             not candidates
@@ -220,6 +243,7 @@ class BioScientificToolExecutor:
         self._benchmark_validator = benchmark_validator
         self._state_revision = state_revision
         self._benchmark_revision = benchmark_revision
+        self._pathway_enricher = pathway_enricher
         self._allowed = allowed
         self._frozen_candidates = frozenset(candidates)
         self._refs: dict[str, ArtifactRef] = {}
@@ -264,6 +288,8 @@ class BioScientificToolExecutor:
                 return self._effect_to_hit_rank(request, context, arguments)
             if request.tool_id == "artifact_get":
                 return self._artifact_get(request, arguments)
+            if request.tool_id == "pathway_enrich":
+                return self._pathway_enrich(request, context, arguments)
             return self._benchmark_validate(request, context, arguments)
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return self._error(request, "invalid_tool_input", exit_code=2)
@@ -279,6 +305,28 @@ class BioScientificToolExecutor:
         _ensure_no_host_paths(payload)
         return ref, payload
 
+    def resolve_response_matrix(self, response_manifest_artifact_id: str) -> ArtifactRef:
+        """Resolve and verify the raw predicted-cell matrix granted by a STATE manifest.
+
+        Model-visible analysis tools accept the manifest ID and use this method; neither
+        the model nor a tool request needs a host filesystem path.
+        """
+
+        _, payload = self._lookup(response_manifest_artifact_id)
+        if not isinstance(payload, Mapping) or payload.get("kind") != "state_response":
+            raise ValueError("artifact is not a STATE response manifest")
+        data = payload.get("data")
+        matrix_id = data.get("predicted_cells_artifact_id") if isinstance(data, Mapping) else None
+        if not isinstance(matrix_id, str) or not matrix_id:
+            raise ValueError("STATE response manifest has no predicted-cell matrix")
+        matrix_ref = self._refs.get(matrix_id)
+        if matrix_ref is None:
+            raise ValueError("predicted-cell matrix is not granted")
+        if matrix_ref.type != PREDICTED_CELLS_ARTIFACT_TYPE:
+            raise ValueError("predicted-cell matrix has the wrong media type")
+        self._store.verify(matrix_ref)
+        return matrix_ref
+
     def _state_predict(
         self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
     ) -> ToolResponse:
@@ -288,12 +336,32 @@ class BioScientificToolExecutor:
         if not set(parsed.candidate_ids).issubset(self._frozen_candidates):
             raise ValueError("candidate id is outside the frozen vocabulary")
         basal_ref, basal_payload = self._lookup(parsed.basal_artifact_id)
-        result = dict(
-            self._state_predictor(
-                basal_artifact=basal_ref,
-                basal_payload=basal_payload,
-                candidate_ids=tuple(parsed.candidate_ids),
-            )
+        prediction = self._state_predictor(
+            basal_artifact=basal_ref,
+            basal_payload=basal_payload,
+            candidate_ids=tuple(parsed.candidate_ids),
+        )
+        if not isinstance(prediction, StatePrediction):
+            raise TypeError("state predictor must return StatePrediction")
+        matrix_ref = prediction.predicted_cells
+        if matrix_ref.type != PREDICTED_CELLS_ARTIFACT_TYPE:
+            raise ValueError("predicted-cell matrix has the wrong media type")
+        self._store.verify(matrix_ref)
+        result = dict(prediction.data)
+        reserved = {
+            "candidate_ids",
+            "candidate_count",
+            "predicted_cells_artifact_id",
+            "predicted_cells_media_type",
+            "response_manifest_artifact_id",
+        }
+        if reserved.intersection(result):
+            raise ValueError("state predictor data contains executor-owned fields")
+        result.update(
+            candidate_ids=list(parsed.candidate_ids),
+            candidate_count=len(parsed.candidate_ids),
+            predicted_cells_artifact_id=matrix_ref.id,
+            predicted_cells_media_type=PREDICTED_CELLS_ARTIFACT_TYPE,
         )
         require_json_value(result, path="$.state_result")
         _ensure_no_host_paths(result, path="$.state_result")
@@ -302,8 +370,11 @@ class BioScientificToolExecutor:
             context,
             kind="state_response",
             revision=self._state_revision,
-            input_ids=(basal_ref.id,),
+            input_ids=(basal_ref.id, matrix_ref.id),
             data=result,
+            artifact_type=STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
+            result_artifact_id_field="response_manifest_artifact_id",
+            additional_artifacts=(matrix_ref,),
         )
 
     def _response_analyze(
@@ -371,6 +442,30 @@ class BioScientificToolExecutor:
         )
         return ToolResponse(call_id=request.call_id, tool_id=request.tool_id, stdout=stdout)
 
+    def _pathway_enrich(
+        self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
+    ) -> ToolResponse:
+        parsed = PathwayEnrichInput.model_validate(arguments)
+        differential_ref, payload = self._lookup(parsed.differential_expression_artifact_id)
+        if self._pathway_enricher is None:  # guarded at construction; keeps dispatch fail-loud
+            raise RuntimeError("pathway enricher is unavailable")
+        result = self._pathway_enricher.enrich(payload, top_n=parsed.top_n)
+        candidate_ids = {
+            row.get("candidate_id")
+            for row in result.get("candidate_dispositions", ())
+            if isinstance(row, Mapping)
+        }
+        if not candidate_ids or not candidate_ids.issubset(self._frozen_candidates):
+            raise ValueError("pathway enrichment contains candidates outside the frozen vocabulary")
+        return self._store_result(
+            request,
+            context,
+            kind="pathway_evidence",
+            revision=self._pathway_enricher.revision,
+            input_ids=(differential_ref.id,),
+            data=result,
+        )
+
     def _benchmark_validate(
         self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
     ) -> ToolResponse:
@@ -419,6 +514,9 @@ class BioScientificToolExecutor:
         revision: str,
         input_ids: tuple[str, ...],
         data: Mapping[str, Any],
+        artifact_type: str = _JSON_ARTIFACT_TYPE,
+        result_artifact_id_field: str | None = None,
+        additional_artifacts: tuple[ArtifactRef, ...] = (),
     ) -> ToolResponse:
         payload = {
             "schema_version": 1,
@@ -441,14 +539,19 @@ class BioScientificToolExecutor:
         )
         artifact = self._store.put(
             encoded,
-            type_=_JSON_ARTIFACT_TYPE,
+            type_=artifact_type,
             created_by=f"{BIO_TOOL_SOURCE}:{request.tool_id}",
             provenance=provenance,
         )
         ref = self._store.ref(artifact)
         self.grant_artifact(ref)
+        for additional_ref in additional_artifacts:
+            self.grant_artifact(additional_ref)
+        result = dict(data)
+        if result_artifact_id_field is not None:
+            result[result_artifact_id_field] = ref.id
         stdout = json.dumps(
-            {"artifact": _artifact_ref_payload(ref), "result": dict(data)},
+            {"artifact": _artifact_ref_payload(ref), "result": result},
             sort_keys=True,
             separators=(",", ":"),
         )
@@ -456,7 +559,7 @@ class BioScientificToolExecutor:
             call_id=request.call_id,
             tool_id=request.tool_id,
             stdout=stdout,
-            artifacts=(ref,),
+            artifacts=(ref, *additional_artifacts),
         )
 
     @staticmethod
@@ -471,6 +574,7 @@ class BioScientificToolExecutor:
 
 __all__ = [
     "BIO_TOOL_IDS",
+    "CORE_BIO_TOOL_IDS",
     "BIO_TOOL_SOURCE",
     "BIO_TOOL_SPECS",
     "ArtifactGetInput",
@@ -478,8 +582,13 @@ __all__ = [
     "BenchmarkValidator",
     "BioScientificToolExecutor",
     "EffectToHitRankInput",
+    "PathwayEnrichInput",
+    "PathwayEnricher",
+    "PREDICTED_CELLS_ARTIFACT_TYPE",
     "ResponseAnalyzeInput",
     "StatePredictInput",
+    "StatePrediction",
     "StatePredictor",
+    "STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE",
     "bio_tool_catalog",
 ]

@@ -8,22 +8,30 @@ from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRe
 from alphaapollo.common.execution.tools.bio import (
     BIO_TOOL_IDS,
     BIO_TOOL_SPECS,
+    PREDICTED_CELLS_ARTIFACT_TYPE,
+    STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
     BioScientificToolExecutor,
+    StatePrediction,
     bio_tool_catalog,
 )
 
 
 class FakeState:
-    def __init__(self) -> None:
+    def __init__(self, predicted_cells) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.predicted_cells = predicted_cells
 
-    def __call__(self, **kwargs: Any) -> dict[str, Any]:
+    def __call__(self, **kwargs: Any) -> StatePrediction:
         self.calls.append(kwargs)
-        return {
-            "effects": {
-                candidate: index + 0.5 for index, candidate in enumerate(kwargs["candidate_ids"])
-            }
-        }
+        return StatePrediction(
+            data={
+                "effects": {
+                    candidate: index + 0.5
+                    for index, candidate in enumerate(kwargs["candidate_ids"])
+                }
+            },
+            predicted_cells=self.predicted_cells,
+        )
 
 
 class FakeValidationSandbox:
@@ -55,7 +63,14 @@ def _setup(tmp_path):
         created_by="fixture",
     )
     basal_ref = store.ref(basal)
-    state = FakeState()
+    predicted_cells = store.ref(
+        store.put(
+            b"constructed-h5ad-fixture",
+            type_=PREDICTED_CELLS_ARTIFACT_TYPE,
+            created_by="fixture",
+        )
+    )
+    state = FakeState(predicted_cells)
     validator = FakeValidationSandbox()
     executor = BioScientificToolExecutor(
         artifact_store=store,
@@ -98,6 +113,16 @@ def test_state_analysis_ranking_and_validation_are_artifact_backed(tmp_path) -> 
     assert predicted.tool_id == "state_predict"
     assert "location" not in predicted.stdout
     assert state.calls[0]["candidate_ids"] == ("G1", "G2")
+    assert (
+        predicted_body["result"]["response_manifest_artifact_id"]
+        == predicted_body["artifact"]["id"]
+    )
+    assert predicted_body["artifact"]["type"] == STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE
+    assert predicted_body["result"]["predicted_cells_artifact_id"] == state.predicted_cells.id
+    assert executor.resolve_response_matrix(predicted_body["artifact"]["id"]) == (
+        state.predicted_cells
+    )
+    assert predicted.artifacts == (predicted.artifacts[0], state.predicted_cells)
 
     analyzed = executor.execute(
         _request(

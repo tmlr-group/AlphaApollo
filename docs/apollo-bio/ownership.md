@@ -50,8 +50,8 @@ The following baseline was rechecked in this workspace on 2026-08-18.
 | Layer | Existing implementation and evidence | Current limitation |
 | --- | --- | --- |
 | Task contract | `TaskPackage` freezes candidate index, manifest digest, and STATE compatibility; missing, extra, and duplicate candidates fail closed | Formal PerturbHD task units and checkpoint-leakage audit are not materialized |
-| External Agent | shared `WorkflowExecutor` → `ExternalAgentRuntime`, Bio MCP bridge, strict ranking parser; real `codex-via-pi / gpt-5.6-sol` run with only `state_predict` granted | The real run reuses the same STATE evidence each round and does not yet demonstrate observation-driven tool-choice changes |
-| Scientific tools | STATE prediction, response analysis, ranking, artifact, and validation contracts; real Replogle GPU inference | Formal G1 factory, Tahoe adapter, retrieval, and specialist evidence remain incomplete |
+| External Agent | shared `WorkflowExecutor` → `ExternalAgentRuntime`, Bio MCP bridge, strict ranking parser; real `codex-via-pi / gpt-5.6-sol` run with only `state_predict` granted | The real run changes a ranking, not a perturbation; it reuses the same precomputed STATE evidence each round and does not yet demonstrate an observation-driven VC loop |
+| Scientific tools | STATE prediction, response analysis, ranking, artifact, and validation contracts; real Replogle GPU inference | VC runs once on the bare-metal host before the LLM; sandboxed VC, formal G1 factory, retrieval, and specialist evidence remain incomplete |
 | Evolution | immutable parent, accepted head, aggregate comparator, rejection rollback, replay, and lock | Real run accepted round 1 and rejected four ties; rollback works but optimization signal is weak |
 | Evaluation | exact-index preflight, PerturbHD metrics, rootless Podman, aggregate-only validation, test-once ledger | Current run is a compatibility-filtered validation slice, not a leaderboard task; protected image and label canary remain incomplete |
 | UI | reads the real manifest/trajectory and shows workflow, STATE Virtual Cell, revision graph, and accept/rollback | evidence delta, ranking diff, tool cost, and unavailable states need improvement |
@@ -70,11 +70,11 @@ performance.
 | Freeze foundational schemas and fixtures | Prevent downstream branches from interpreting TaskPackage, trajectory, and STATE response handoffs differently | `BIO-PR-00` | 08-18 | schema version, three shared fixtures, producers/consumers, and failure behavior are explicit |
 | Reproducible minimum five-round demo | Convert a historical run into a clean one-command demo | `BIO-PR-01` | **DDL-1 · 08-19** | one command in a clean output directory runs real STATE, five rounds, Podman validation, and produces the UI manifest |
 | Public D1 task contract | No reproduced external drug-ranking benchmark exists yet | `BIO-PR-10` | 08-21 | query, gallery, hidden positives, prediction row, metric, and reproducible official baseline |
-| Sandboxed Bio tool foundation | Agent-callable Bio tools do not yet share an isolated matrix-reading execution contract | `BIO-PR-11` | 08-20 | a real model calls `response_matrix_inspect`; rootless Podman reads a captured VC response matrix and returns only verified dimensions plus a typed receipt |
+| Sandboxed VC and Bio tool foundation | VC runs on the host and Agent-callable Bio tools do not share an isolated execution contract | `BIO-PR-11` | 08-20 | sandboxed VC consumes a captured basal state plus perturbations on an operator-granted GPU and emits a verified response manifest/matrix; a real model then calls `response_matrix_inspect` and receives dimensions plus a typed receipt |
 | Evolution UI detail | Current UI does not clearly explain how evidence changes proposals | `BIO-PR-20` | 08-21 | five rounds distinguish evidence, ranking diff, cost, accepted, rejected, and failed states |
-| Bio analysis tools | Current response summary does not provide sandboxed QC, DE, or pathway rows | `BIO-PR-21` | 08-22 | `anndata_qc`, `differential_expression`, and `pathway_enrich` pass contracts, MCP tests, and `BIO-PR-11` sandbox-receipt checks |
-| Public Bio retrieval | The Agent cannot inspect cited literature/gene/drug/pathway evidence | `BIO-PR-22` | 08-24 | `bio_retrieve` returns cited, bounded, replayable public evidence and distinguishes no-match from backend failure |
-| Specialist model evidence | No task-declared sequence/chemistry model can contribute typed candidate evidence | `BIO-PR-23` | 08-25 | `specialist_model_run` resolves one concrete grant before execution and records complete model/mapping lineage |
+| Bio analysis tools | Current response summary does not provide sandboxed QC, DE, or pathway rows | `BIO-PR-21` | 08-22 | `anndata_qc`, `differential_expression`, and `pathway_enrich` pass model-view closure, MCP, and `BIO-PR-11` sandbox-receipt tests without host-only request fields |
+| Public Bio retrieval | The Agent cannot inspect cited literature/gene/drug/pathway evidence | `BIO-PR-22` | 08-24 | `bio_retrieve` uses only task-visible candidates/semantic options, returns cited replayable evidence, and distinguishes no-match from backend failure |
+| Specialist model evidence | No task-declared sequence/chemistry model can contribute typed candidate evidence | `BIO-PR-23` | 08-25 | `specialist_model_run` uses one composition-bound concrete adapter, needs no opaque grant/query ID, and records complete model/mapping lineage |
 | Tahoe compound-dose adapter | D1 must use a perturbation supported by a public STATE model | `BIO-PR-30` | 08-24 | canonical IDs resolve; real or replay evidence records checkpoint/config/map digests |
 | First frozen G1 task unit | Compatibility slice cannot represent the formal task | post-demo backlog | after demo | one complete upstream task unit with ordered index, public/protected boundary, and provenance |
 | D1 + Tahoe composition | Benchmark and model adapter must use the shared Agent/evolution pipeline | `BIO-PR-50` | **DDL-2 · 08-26** | consumes accepted `BIO-PR-10/30` contracts without changing the task or shared tool contract |
@@ -156,25 +156,32 @@ from the latest `origin/apollo-bio`, and every sprint PR targets `apollo-bio`, n
 | `BIO-PR-00` | Xuan | 08-18 | `xuan/bio-demo-contracts` | `apollo-bio` | freeze demo schemas and three shared fixtures | runtime and new UI features | none | pending |
 | `BIO-PR-01` | Xuan | **08-19** | `xuan/bio-min-demo` | `apollo-bio` | reproducible five-round STATE gene demo | formal benchmark, new models, extra UI | `BIO-PR-00` | pending |
 | `BIO-PR-10` | Ruiqiu | ~08-21 | `ruiqiu/bio-d1-benchmark` | `apollo-bio` | D1 benchmark, baseline, evaluator fixture, and public TaskPackage | STATE adapter, UI, protected evaluator | `BIO-PR-01` | pending |
-| `BIO-PR-11` | Ruiqiu | 08-20 | `ruiqiu/bio-tool-sandbox` | `apollo-bio` | isolated Bio tool sandbox, shared request/receipt/evidence schemas, and `response_matrix_inspect` | protected evaluator, biological analysis, retrieval, specialist models, arbitrary code execution | `BIO-PR-01` | pending |
+| `BIO-PR-11` | Ruiqiu | 08-20 | `ruiqiu/bio-tool-sandbox` | `apollo-bio` | move VC behind the canonical per-call sandbox; frozen input/output schemas, reviewed copy-in/hardening, response manifest, environment transition, and `response_matrix_inspect` demo | proposal/evolution policy, protected evaluator, biological analysis, retrieval, specialist models, arbitrary code execution, private launcher | `BIO-PR-01` + Xuan main-sync | pending |
 | `BIO-PR-20` | Yiming | ~08-21 | `yiming/bio-evolution-ui` | `apollo-bio` | evidence/revision/cost UI on the minimum demo | trajectory writer, STATE, metric | `BIO-PR-01` | pending |
 | `BIO-PR-21` | Yiming | 08-22 | `yiming/bio-analysis-tools` | `apollo-bio` | sandboxed AnnData QC, DE, and pathway-enrichment tools | sandbox launcher/policy, retrieval, specialist models, UI, ranking policy | `BIO-PR-11` | pending |
 | `BIO-PR-22` | Yiming | 08-24 | `yiming/bio-retrieval-tool` | `apollo-bio` | cited public literature/gene/drug/pathway retrieval with captured replay | analysis algorithms, specialist models, evaluator, ranking policy | `BIO-PR-11` | pending |
 | `BIO-PR-23` | Yiming | 08-25 | `yiming/bio-specialist-tool` | `apollo-bio` | task-granted specialist-model interface plus one concrete adapter and replay/live evidence | model training, arbitrary models/prompts, benchmark or candidate changes | `BIO-PR-11` | pending |
+| `BIO-PR-24` | Yiming | post-demo backlog | `yiming/bio-state-structure-tools` | `apollo-bio` | embedding, clustering, marker, gene-set score, and response-similarity tools from the expanded catalog | sandbox policy, annotation/dynamics, plotting, arbitrary preprocessing | accepted `BIO-PR-11/21` | planned |
+| `BIO-PR-25` | Yiming | post-demo backlog | `yiming/bio-interpretation-tools` | `apollo-bio` | annotation, composition, trajectory, gene-program, communication, and regulatory-network tools selected per task | new sandbox/runtime, arbitrary databases/backends, ranking policy | accepted `BIO-PR-11/21/24` | planned |
 | `BIO-PR-30` | Xieyi | ~08-24 | `xieyi/bio-tahoe-adapter` | `apollo-bio` | Tahoe compound-dose adapter on the shared tool contract | benchmark selection, full D1, UI, runtime refactor | `BIO-PR-01` | pending |
 | `BIO-PR-50` | Ruiqiu | **08-26** | `ruiqiu/bio-d1-compose` | `apollo-bio` | compose accepted D1 TaskPackage and Tahoe evidence into the minimum pipeline | rewriting Agent/evolution or filling in adapter/UI work | `BIO-PR-10`, `BIO-PR-30` | pending |
 | `BIO-PR-60` | Xuan | **08-28** | `xuan/bio-demo-release` | `apollo-bio` | integration acceptance and two-week demo freeze | implementing contributor-side features | `BIO-PR-11`, `BIO-PR-20/21/22/23`, `BIO-PR-50` | pending |
 
 Canonical new-file paths are frozen in the
-[`design.md` package tree](design.md#41-target-package-tree-and-code-ownership):
+[`design.md` package tree](design.md#41-current-and-planned-package-tree):
 
 - `BIO-PR-10`: `drug_task.py`, `benchmarks/d1.md`, `test_drug_task.py`;
-- `BIO-PR-11`: `tools/bio/sandbox.py`, `tools/bio/evidence.py`,
-  `tools/bio/response_matrix.py`, `test_sandbox.py`, `test_response_matrix.py`;
+- `BIO-PR-11`: `tools/bio/sandbox.py`, `tools/bio/vc.py`, `tools/bio/evidence.py`,
+  `tools/bio/response_matrix.py`, `tools/bio/container_entrypoint.py`, `test_sandbox.py`,
+  `test_vc.py`, `test_response_matrix.py`;
 - `BIO-PR-20`: `ui/evolution_view.py`, `test_evolution_view.py`;
 - `BIO-PR-21`: `tools/bio/analysis.py`, `test_analysis.py`;
 - `BIO-PR-22`: `tools/bio/retrieval.py`, `test_retrieval.py`;
 - `BIO-PR-23`: `tools/bio/specialist.py`, `test_specialist.py`;
+- `BIO-PR-24`: `tools/bio/structure.py`, `test_structure.py`; shared marker and gene-set scoring
+  contracts remain in `analysis.py` / `test_analysis.py`;
+- `BIO-PR-25`: `tools/bio/annotation.py`, `tools/bio/dynamics.py`, `test_annotation.py`,
+  `test_dynamics.py`;
 - `BIO-PR-30`: `tahoe.py`, `test_tahoe.py`;
 - `BIO-PR-50`: `drug_demo.py`, `run_bio_drug_demo.py`, `test_drug_demo.py` only.
 
@@ -193,7 +200,9 @@ Xieyi extends only the STATE adapter.
 4. Every feature, including Xuan's demo/release, enters through a PR; do not push feature commits
    directly to `apollo-bio`.
 5. Only Xuan brings `main` updates into `apollo-bio` through a separate sync change.
-6. PR descriptions include `Plan ID`, dependencies, target DDL, and acceptance commands. Keep a PR
+6. Before Ruiqiu cuts `BIO-PR-11`, Xuan syncs `origin/main@285686cd` or later into `apollo-bio` so
+   the implementation extends the canonical sandbox and environment-socket contracts.
+7. PR descriptions include `Plan ID`, dependencies, target DDL, and acceptance commands. Keep a PR
    draft while dependencies are unmerged.
 
 ```bash
@@ -248,8 +257,8 @@ copy or take over delayed extensions to manufacture apparent completion.
 | Producer → Consumer | Required output | Fail closed when | Canonical owner |
 | --- | --- | --- | --- |
 | Xuan → Yiming | versioned manifest, ordered events, artifact refs, captured/constructed flag | event/ref is missing; UI must show unavailable | Xuan: `ui/run_view.py`; Yiming: new `ui/evolution_view.py` |
-| Xuan → Ruiqiu sandbox | frozen candidate index; public query/basal artifacts; STATE response manifest with ordered candidates, predicted-cell artifact, context/gene-space and checkpoint/config/map digests; tool grants; artifact store; bridge budget | unknown grant/artifact/candidate, hidden field, missing manifest field, or incompatible schema | Xuan: shared catalog/bridge and task grants; Ruiqiu: sandbox staging and matrix tool |
-| Ruiqiu sandbox → Yiming tools | versioned sandbox request/receipt and evidence schemas; fixed no-network Podman policy; `response_matrix_inspect`; captured VC fixture; MCP/model trace | alternate launcher/policy, unverified artifact, missing receipt, matrix value/path leakage, evaluator mount, or sandbox smoke failure | Ruiqiu: `sandbox.py`, `evidence.py`, `response_matrix.py`; Yiming: domain adapters only |
+| Xuan → Ruiqiu sandbox | latest-main canonical `SandboxManager`/`PodmanBackend`, `SandboxLifecycle.PER_CALL`, Bio `environment_factory`/socket binding; frozen candidate index; granted basal-cell and perturbation artifacts; checkpoint/model and logical accelerator grants; artifact store; bridge budget | stale pre-sync API, unknown grant/artifact/candidate/device, hidden field, missing manifest field, or incompatible schema | Xuan: orchestration, main sync, shared catalog/bridge/environment grants; Ruiqiu: VC sandbox staging/execution, measured GPU profile, response manifest, and matrix demo |
+| Ruiqiu sandbox → Yiming tools | versioned sandbox request/receipt and evidence schemas; reviewed digest-checked copy-in; per-call no-network, read-only-root, non-root, capability-dropped Podman profile; sandboxed `state_predict`; verified response manifest/matrix; `response_matrix_inspect`; captured VC fixture; EnvironmentTransition plus MCP/model trace | host VC fallback, alternate launcher/policy, host mount, unverified artifact, missing receipt/transition, matrix value/path leakage, evaluator mount, or sandbox smoke failure | Ruiqiu: `sandbox.py`, `vc.py`, `evidence.py`, `response_matrix.py`, `container_entrypoint.py`; Yiming: domain adapters only |
 | Yiming analysis → Agent | QC/DE/pathway artifacts with complete dispositions, method revisions, digests, cost, captured flag, and Ruiqiu sandbox receipt | duplicate/non-finite row, missing disposition/receipt, incompatible gene space/context, ungranted profile, or in-process execution | Yiming: `analysis.py`; Xuan: Agent/evolution composition |
 | Yiming retrieval → Agent | bounded cited evidence plus candidate/kind match status, snapshot/query digests, and Ruiqiu sandbox receipt | missing/corrupt index is reported as no-match, citation/receipt is missing, or content exposes labels/private paths | Yiming: `retrieval.py`; Xuan: Agent/evolution composition |
 | Yiming specialist → Agent | one disposition per requested candidate, model/checkpoint/mapping lineage, and Ruiqiu sandbox receipt | unresolved grant, arbitrary model/prompt/path, incomplete coverage, missing receipt, alternate launcher, or gateway has no concrete adapter | Yiming: `specialist.py`; Xuan: Agent/evolution composition |

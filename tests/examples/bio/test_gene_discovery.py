@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.common.execution import ExecutionContext, ToolRequest
 from alphaapollo.data_preprocess.bio import PHENOTYPE, PreparedGeneDiscovery
 from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
@@ -55,11 +56,13 @@ def test_state_factory_exposes_only_state_and_exact_frozen_candidates(tmp_path: 
         "control": "non-targeting",
         "response_cells_included": False,
     }
+    prepared = _prepared(tmp_path)
     executor = create_state_only_executor(
         {
             "candidates": ["G1", "G2"],
             "effects": {"G1": 0.1, "G2": 0.9},
             "artifact_store": str(tmp_path / "artifacts"),
+            "state_output": str(prepared.state_output),
             "basal_payload": basal,
             "state_revision": "checkpoint",
         }
@@ -70,6 +73,27 @@ def test_state_factory_exposes_only_state_and_exact_frozen_candidates(tmp_path: 
     assert hashlib.sha256(
         json.dumps(basal, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+    response = executor.execute(
+        ToolRequest(
+            call_id="state-call",
+            tool_id="state_predict",
+            arguments={
+                "basal_artifact_id": hashlib.sha256(
+                    json.dumps(basal, sort_keys=True, separators=(",", ":")).encode()
+                ).hexdigest(),
+                "candidate_ids": ["G1", "G2"],
+            },
+            source="test",
+        ),
+        ExecutionContext(session_id="state-bridge-test"),
+    )
+    body = json.loads(response.stdout)
+    assert response.exit_code == 0
+    assert body["result"]["response_manifest_artifact_id"] == body["artifact"]["id"]
+    matrix_id = body["result"]["predicted_cells_artifact_id"]
+    assert executor.resolve_response_matrix(body["artifact"]["id"]).id == matrix_id
+    assert str(prepared.state_output) not in response.stdout
 
 
 def test_gene_discovery_cli_imports_the_current_worktree() -> None:

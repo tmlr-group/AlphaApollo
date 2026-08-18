@@ -18,7 +18,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from alphaapollo.common.execution.bio.evolution import ProposalContext, RankingStrategy
-from alphaapollo.common.execution.tools.bio import BIO_TOOL_IDS
+from alphaapollo.common.execution.tools.bio import BIO_TOOL_IDS, CORE_BIO_TOOL_IDS
 from alphaapollo.common.execution.tools.bio.mcp import BIO_BRIDGE_SERVER_NAME
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.runtime.external import session_factory as registered_session_factory
@@ -106,7 +106,7 @@ class ExternalAgentRankingProposer:
         runtime: ExternalAgentRuntime,
         *,
         candidates: Sequence[str],
-        tool_ids: Sequence[str] = BIO_TOOL_IDS,
+        tool_ids: Sequence[str] = CORE_BIO_TOOL_IDS,
         task_prefix: str = "apollo-bio-evolve",
         task_context: Mapping[str, Any] | None = None,
         trace_sink: Callable[[AgentProposalTrace], None] | None = None,

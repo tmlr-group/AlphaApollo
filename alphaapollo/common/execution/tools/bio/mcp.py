@@ -24,6 +24,7 @@ from alphaapollo.common.environment.bio import build_bio_tool_bridge
 from alphaapollo.common.execution import ExecutionContext
 from alphaapollo.common.execution.tools.bio import (
     BIO_TOOL_IDS,
+    CORE_BIO_TOOL_IDS,
     BioScientificToolExecutor,
 )
 
@@ -35,7 +36,7 @@ def bio_external_bridge(
     *,
     factory: str,
     config: Path | str,
-    tool_ids: Sequence[str] = BIO_TOOL_IDS,
+    tool_ids: Sequence[str] = CORE_BIO_TOOL_IDS,
     timeout_s: float | None = None,
     max_tool_calls: int = 12,
 ) -> dict[str, Any]:
@@ -139,7 +140,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Serve Apollo-Bio tools over MCP stdio")
     parser.add_argument("--factory", required=True)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--tools", default=",".join(BIO_TOOL_IDS))
+    parser.add_argument("--tools", default=",".join(CORE_BIO_TOOL_IDS))
     parser.add_argument("--session-id", default=None)
     parser.add_argument("--timeout-s", type=float, default=None)
     parser.add_argument("--max-tool-calls", type=int, default=12)

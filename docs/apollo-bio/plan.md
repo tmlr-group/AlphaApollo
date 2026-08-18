@@ -57,10 +57,14 @@ revision, aggregate decision, and accepted head.
 
 The control plane exists, while formal G1 scientific assets remain incomplete:
 
-1. `ExternalAgentRuntime` can run revision-planning sessions, expose Bio tools through MCP, and parse
-   final JSON into a coordinator-owned immutable ranking revision.
+1. The `apollo-bio` compatibility implementation can run revision-planning sessions, expose Bio
+   tools through MCP, and parse final JSON into a coordinator-owned immutable ranking revision. Its
+   main-aligned target must additionally route calls through `environment_factory`,
+   `RuntimeEnvironmentSocket`, and real Bio `Environment.step` transitions.
 2. STATE → response analysis → complete ranking → aggregate validation → accept/reject → rollback/replay
-   is implemented with evidence lineage.
+   is implemented with evidence lineage. The bridge now registers the complete precomputed H5AD and
+   returns its matrix ID through a response manifest, but STATE still runs once on the host and the
+   Agent does not yet choose a new perturbation and trigger a new VC response each round.
 3. The evaluator validates exact index coverage, PerturbHD metrics, validation budgets, and a test-once
    bundle behind an isolated boundary; a synthetic rootless-Podman smoke has passed.
 
@@ -82,7 +86,7 @@ TrajectoryStore remains separately scoped.
 | --- | --- | --- | --- |
 | Frozen task | `TaskPackage` freezes `(pert, pheno)` index, manifest digest, compatibility report | missing/extra/duplicate candidates fail closed | materialize 12 formal units, splits, and hashes |
 | External Agent | `WorkflowExecutor` → `ExternalAgentRuntime` + strict ranking parser; isolated session/workspace per revision | real five-round `codex-via-pi / gpt-5.6-sol`; strict schema and candidate coverage | observation-driven multi-tool teaching trace; native `codex exec` MCP remains disallowed because built-ins cannot be disabled |
-| Scientific tools | `state_predict`, `response_analyze`, `effect_to_hit_rank`, `artifact_get`, `benchmark_validate` | schema, grant, budget, MCP round trip, artifact lineage, real Replogle GPU inference | Ruiqiu's sandboxed `response_matrix_inspect`, formal factory, leakage audit, and Yiming's analysis/retrieval/specialist tools |
+| Scientific tools | `state_predict`, `response_analyze`, `effect_to_hit_rank`, `artifact_get`, `benchmark_validate`; experimental model-callable `pathway_enrich` compatibility slice | schema, grant, budget, MCP round trip, artifact lineage, real Replogle GPU inference; constructed-DE pathway model smoke | Ruiqiu's sandboxed `response_matrix_inspect`, formal factory, leakage audit, and production Yiming analysis/retrieval/specialist tools with shared sandbox receipts |
 | Evolution | immutable parent/head, aggregate comparator, rollback, resume/replay/lock | real seed + five rounds, one acceptance, four tie rollbacks | locked initial/final strategy bundle; stronger per-round optimization signal |
 | Validation | exact-index preflight and PerturbHD tie semantics | metric golden tests and synthetic Podman smoke | differential reproduction against pinned upstream evaluator/data |
 | Test isolation | digest-pinned Podman, validation budget, test-once ledger, atomic bundle | timeout, redaction, concurrency, crash, bundle tests | production image, ACL, leakage audit, label canary |
@@ -153,22 +157,41 @@ generic blockers.
 
 ### M3 — External Agent and scientific tools
 
-- Use latest-main `ExternalAgentRuntime`; external sessions call runtime-local tools through Bio MCP stdio.
+- Use latest-main `ExternalAgentRuntime(environment_factory=...)`; external sessions call
+  runtime-local tools through `RuntimeEnvironmentSocket` and a distinct Bio `Environment.step`.
+  Bio MCP stdio is transport-only and must route into the same environment authority.
 - Disable built-in shell/file tools. Allow Claude Code, pi, or latest-main `codex_via_pi`; reject native
   `codex exec` MCP while its built-ins cannot be disabled.
 - Connect `ExternalAgentRankingProposer` to `StateEvolutionRunner`; coordinator validates hypothesis,
   parent, ranking-policy diff, evidence refs, and full coverage.
-- Ruiqiu delivers `BIO-PR-11`: one reusable rootless-Podman scientific-tool sandbox plus
-  `response_matrix_inspect`. A real external model must call it; the sandbox reads the captured VC
+- Ruiqiu delivers `BIO-PR-11`: move the current host `run_state_inference` path behind the canonical
+  sandbox. The model-visible `state_predict` request contains only task-visible candidate IDs; the
+  binding supplies the initial-cell-state artifact, checkpoint, and device grant. The internal
+  sandbox request preserves those strict inputs plus the normalized tool request and returns the
+  response manifest/matrix, typed tool result, and sandbox receipt. Extend
+  `common.execution.sandbox` only with the reviewed
+  copy-in/staging and Podman hardening primitives, then configure one per-call rootless-Podman
+  scientific-tool sandbox plus
+  `response_matrix_inspect` Python demo. A real external model must call it; the sandbox reads the captured VC
   response matrix and returns only independently verified dimension metadata. It is physically and
-  logically separate from the protected evaluator sandbox.
+  logically separate from the protected evaluator sandbox. It must not introduce a Bio-private
+  Podman subprocess, host mount, or alternate launcher. GPU selection is an operator-declared grant,
+  never a model field; its finite timeout/memory/output caps come from a recorded captured VC run.
 - Yiming delivers `BIO-PR-21/22/23` on top of the accepted `BIO-PR-11` request/receipt and evidence
   schemas: AnnData QC, differential expression, pathway enrichment, public Bio retrieval, and one
   concrete task-declared specialist-model adapter. Exact requests, artifact rows, provenance,
   coverage, and fail-closed behavior are frozen in design §4.6; no tool may use an in-process or
-  alternate launcher.
+  alternate launcher. Every required model argument must come from the initial task/tool schema or a
+  preceding visible tool result; task-bound profiles, references, indexes, and models are not model
+  arguments.
+- After the foundation tools pass, Yiming's staged `BIO-PR-24/25` backlog adds the
+  Scanpy/scvi-tools/OmicVerse-derived state-structure and biological-interpretation bundles defined
+  in `tool-catalog.md`. These tools are granted selectively per task; low-level preprocessing,
+  plotting, arbitrary backend selection, and model training do not become Agent tools.
 - Add a two-round annotated trace with one rejection/rollback, one acceptance, and at least one
-  observation-dependent additional tool call or strategy change.
+  observation-dependent perturbation change: round 1 runs sandboxed VC for perturbation set A and a
+  Yiming analysis tool; round 2 cites that result, selects set B, and produces a different response
+  artifact. A ranking-only change over cached effects is insufficient.
 - Capture every call ID, arguments, artifact ref, revision, duration, failure, and cost.
 
 ### M4 — Isolated self-evolution

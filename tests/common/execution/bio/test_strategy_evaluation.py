@@ -15,17 +15,27 @@ from alphaapollo.common.execution.bio.strategy_evaluation import (
     ScientificToolExecutionError,
     StateScientificToolClient,
 )
-from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor
+from alphaapollo.common.execution.tools.bio import (
+    PREDICTED_CELLS_ARTIFACT_TYPE,
+    BioScientificToolExecutor,
+    StatePrediction,
+)
 
 
 class StateBackend:
-    def __init__(self) -> None:
+    def __init__(self, predicted_cells: ArtifactRef) -> None:
         self.rankings: list[tuple[str, ...]] = []
+        self.predicted_cells = predicted_cells
 
-    def __call__(self, **kwargs: Any) -> dict[str, Any]:
+    def __call__(self, **kwargs: Any) -> StatePrediction:
         candidates = kwargs["candidate_ids"]
         self.rankings.append(candidates)
-        return {"effects": {candidate: index + 0.5 for index, candidate in enumerate(candidates)}}
+        return StatePrediction(
+            data={
+                "effects": {candidate: index + 0.5 for index, candidate in enumerate(candidates)}
+            },
+            predicted_cells=self.predicted_cells,
+        )
 
 
 class ValidationSandbox:
@@ -48,7 +58,14 @@ class ValidationSandbox:
 def setup_client(tmp_path, metrics, *, state_backend=None):
     store = ArtifactStore(tmp_path / "artifacts")
     basal = store.put(b'{"cells":[[0.0,1.0]]}', type_="application/json", created_by="test")
-    state = state_backend or StateBackend()
+    predicted_cells = store.ref(
+        store.put(
+            b"constructed-h5ad-fixture",
+            type_=PREDICTED_CELLS_ARTIFACT_TYPE,
+            created_by="test",
+        )
+    )
+    state = state_backend or StateBackend(predicted_cells)
     validator = ValidationSandbox(metrics)
     executor = BioScientificToolExecutor(
         artifact_store=store,
