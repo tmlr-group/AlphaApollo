@@ -9,9 +9,17 @@ Robotics rows (and any environment-backed task) are not scored by comparing
 strings: the execution backend's success predicate decides the outcome at
 rollout time. Rows from such preparers carry
 ``grader_id="environment_success"`` so the id resolves everywhere a
-prepared dataset is read — but routing one into the offline scorer is a
-category error, so ``grade`` fails with that exact explanation instead of
-silently comparing the placeholder answer.
+prepared dataset is read, while ``offline_scoreable = False`` tells the
+offline scorer's configuration-time gate
+(``registry.require_offline_grader``) to refuse the dataset before a
+matrix runs.
+
+``grade`` itself must not raise. Raising put the refusal inside the
+per-cell ``except Exception`` in ``workflows/scoring.py``, so an
+unroutable dataset ran the whole matrix and failed in every cell instead
+of being refused at configuration time. A grader with no verdict to give
+returns ``None`` — the documented "could not be scored at all" state —
+rather than inventing a third kind of outcome.
 """
 
 from __future__ import annotations
@@ -22,17 +30,19 @@ __all__ = ["EnvironmentSuccessGrader"]
 
 
 class EnvironmentSuccessGrader:
-    """Resolves the id; refuses offline grading with an actionable message."""
+    """Resolves the id; carries no offline verdict."""
 
     grader_id = "environment_success"
+    # Read by ``registry.require_offline_grader``: the marker every
+    # configuration-time offline-scoring gate checks so it refuses this
+    # dataset before the run rather than once per cell.
+    offline_scoreable = False
 
     def extract(self, text: str | None) -> str | None:
         # There is no answer text to extract: the environment is the oracle.
         return None
 
     def grade(self, candidate: str | None, gold: str | None) -> Verdict:
-        raise ValueError(
-            "grader 'environment_success' is graded by the execution backend's "
-            "success predicate at rollout time, not by the offline scorer; route "
-            "these rows through the robotics environment instead"
-        )
+        # Unscoreable, not wrong: the verdict lives in the backend's success
+        # predicate, and nothing here can stand in for it.
+        return None

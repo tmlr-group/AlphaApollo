@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.grader import get_grader
+from alphaapollo.common.grader import require_offline_grader
 from alphaapollo.common.trajectory.metrics import TrajectoryEvidenceError
 from alphaapollo.common.trajectory.schemas import (
     TRAJECTORY_SCHEMA_VERSION,
@@ -655,10 +655,11 @@ def align_public_inputs_with_private_gold(
     except (OSError, TypeError, ValueError) as exc:
         raise ConfigError(f"could not load prepared dataset {prepared.source_id!r}: {exc}") from exc
     # Fail before any cell runs if the dataset asks for a grader this build has
-    # no implementation for; discovering it per-cell would waste the run.
+    # no implementation for, or for one whose verdict the offline scorer cannot
+    # produce at all; discovering either per-cell would waste the run.
     for grader_id in sorted({task.grader_id for task in tasks}):
         try:
-            get_grader(grader_id)
+            require_offline_grader(grader_id)
         except ValueError as exc:
             raise ConfigError(str(exc)) from exc
     private_rows = [

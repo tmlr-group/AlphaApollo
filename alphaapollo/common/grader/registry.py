@@ -17,7 +17,13 @@ from alphaapollo.common.grader.environment import EnvironmentSuccessGrader
 from alphaapollo.common.grader.exact import ExactMatchGrader
 from alphaapollo.common.grader.math.integer import IntegerAnswerGrader
 
-__all__ = ["available_graders", "get_grader", "grade", "register_grader"]
+__all__ = [
+    "available_graders",
+    "get_grader",
+    "grade",
+    "register_grader",
+    "require_offline_grader",
+]
 
 
 def _math_expression_grader() -> Grader:
@@ -65,6 +71,30 @@ def get_grader(grader_id: str) -> Grader:
         ) from None
     grader = factory()
     _INSTANCES[grader_id] = grader
+    return grader
+
+
+def require_offline_grader(grader_id: str) -> Grader:
+    """Resolve a grader for offline scoring, refusing environment-graded ids.
+
+    ``environment_success`` is registered so a prepared robotics dataset
+    resolves everywhere it is read, but its verdict comes from the execution
+    backend's success predicate at rollout time. Configuration-time callers
+    resolve through here so a matrix cannot run for an hour and only then
+    report every cell as unscoreable.
+
+    ``offline_scoreable`` is an opt-out: a grader that does not declare it is
+    an ordinary text grader, which keeps ``register_grader`` open to callers
+    outside this package.
+    """
+
+    grader = get_grader(grader_id)
+    if not getattr(grader, "offline_scoreable", True):
+        raise ValueError(
+            f"grader {grader_id!r} is decided by the execution backend's success "
+            "predicate at rollout time, not by the offline scorer; route these "
+            "rows through the robotics environment instead of scoring them"
+        )
     return grader
 
 
