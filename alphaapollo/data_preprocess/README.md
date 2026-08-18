@@ -103,6 +103,10 @@ python -m alphaapollo.data_preprocess.robotics.prepare_robocasa \
 python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot --output my.jsonl
 python -m alphaapollo.data_preprocess.robotics.prepare_robocasa \
   --environment-version <robocasa-commit>+robosuite-<commit> --data-source my.jsonl
+
+# verify the committed snapshot against the runtime (rebuilds every scene
+# through the backend's exact factory call and refuses on any mismatch)
+python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot --check
 ```
 
 The private payload follows the robotics envelope contract (see the LIBERO
@@ -115,7 +119,14 @@ the rows — it is task identity, not provenance.
 
 The snapshot rows are generated deterministically (generator seed 42, matching
 the ENPIRE arXiv 2606.19980 matched-evaluation protocol) and instructions are
-recorded from each built scene, so they embed the sampled object name. Three
+recorded from each built scene, so they embed the sampled object name. The
+snapshot is an AlphaApollo-derived task-suite manifest, not the official
+RoboCasa demonstration datasets (LeRobot trajectory data for VLA training,
+out of scope for this slice). Per-task horizons come from the official
+`dataset_registry` of the pinned checkout where the task has an entry; the
+env constructor's default applies to the tasks without one, named together
+with the protocol, seed, and upstream pins in
+`snapshots/robocasa365_tasks.meta.json`. Three
 instruction texts repeat across task pairs (CoffeeServeMug/PickPlaceCoffee,
 ManipulateSinkFaucet/TurnOnSinkFaucet, MicrowavePressButton/TurnOnMicrowave):
 upstream `ep_meta` wording collides while the success predicates differ, so the

@@ -37,3 +37,16 @@ slice of issue #252.
   `environment_version="robocasa-921c9a5+robosuite-5ce6643"`, and the
   generator's phase-two build replicates the backend factory call so the
   recorded instructions validate against it by construction.
+- Derived manifest, not the official datasets: the snapshot is an
+  AlphaApollo task-suite manifest for evaluation; the official RoboCasa
+  demonstration datasets (LeRobot trajectory data for VLA training —
+  pretraining 300 tasks, target 50 tasks) are a different artifact and out
+  of scope for this slice. Provenance (protocol, seed, pins, horizon
+  sourcing) is recorded in `snapshots/robocasa365_tasks.meta.json` beside
+  the rows.
+- Per-task horizons come from the official `dataset_registry` that ships
+  with the pinned robocasa checkout (offline, no dataset download): 317
+  tasks have an official entry; the remaining 53 (composite tasks without
+  a dataset, named in the sidecar meta) keep the env constructor default.
+  `generate_robocasa_snapshot.py --check` re-derives every committed row
+  through the factory call and refuses on any mismatch.

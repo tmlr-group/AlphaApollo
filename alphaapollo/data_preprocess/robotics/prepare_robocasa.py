@@ -23,6 +23,12 @@ RoboCasa365 runtime (``generate_robocasa_snapshot``), following the ENPIRE
 (arXiv 2606.19980) matched-evaluation protocol of task-stable seeds
 derived from generator seed 42; instructions are recorded from each built
 scene's ``ep_meta`` lang, so they embed the sampled object name.
+
+The snapshot is an AlphaApollo-derived task-suite manifest, not the
+official RoboCasa demonstration datasets (LeRobot trajectory data for VLA
+training, out of scope for this slice); its provenance — protocol, seed,
+upstream pins, horizon sourcing — is recorded beside it in
+``snapshots/robocasa365_tasks.meta.json``.
 """
 
 from __future__ import annotations

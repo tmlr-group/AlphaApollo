@@ -1,20 +1,35 @@
 """Deterministic RoboCasa365 task-suite snapshot generator.
 
-Runs inside an environment with the robocasa runtime installed (the pinned
-checkout and the asset story are in ``UPSTREAM.md`` beside this module); it
-is deliberately NOT imported by ``prepare_robocasa``, which only reads the
-committed snapshot.
+The snapshot is an AlphaApollo-derived task-suite manifest, not the official
+RoboCasa demonstration datasets (LeRobot trajectory data for VLA training;
+out of scope for this slice): every field is derived from the official
+runtime and metadata of one pinned checkout. The scene triplet and the
+instruction are recorded from a scene built through the official
+``robocasa.utils.env_utils.create_env`` API (``ep_meta["lang"]`` embeds the
+sampled object name), and the per-task horizon comes from the official
+``dataset_registry`` where the task has an entry (the env constructor's
+default otherwise — those tasks are named in the sidecar meta).
 
-Protocol: for every registered kitchen task the generator builds the scene
-once with a task-stable seed derived from the generator seed (42, matching
-the ENPIRE matched-evaluation protocol) and records the sampled
-``(layout_id, style_id)`` pair plus the task's own language instruction
-(``ep_meta["lang"]`` embeds the sampled object name, so the instruction is
-recorded from the built scene rather than synthesized).
+Protocol: for every registered kitchen task the generator derives a
+task-stable seed from the generator seed (42, matching the ENPIRE
+matched-evaluation protocol), samples the ``(layout_id, style_id)`` pair
+from a plain seeded build, then replays the scene through the backend's
+exact factory call (pinned ``layout_and_style_ids``, no RNG overrides) and
+records THAT build's instruction — validating by construction. ``--check``
+re-derives every committed row the same way and refuses on any mismatch.
+
+Provenance (protocol, seed, upstream pins, horizon sourcing) lives in the
+``.meta.json`` sidecar beside the snapshot; the pinned checkout and the
+asset story are in ``UPSTREAM.md`` beside this module. The generator runs
+only inside an environment with the robocasa runtime installed and is
+deliberately NOT imported by ``prepare_robocasa``, which only reads the
+committed snapshot.
 
 Usage:
     python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot \
         [--seed 42] [--limit N] [--output <jsonl>]
+    python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot \
+        --check [--snapshot <jsonl>]
 """
 
 from __future__ import annotations
@@ -50,6 +65,78 @@ def _task_seed(generator_seed: int, task_name: str) -> int:
 
 def _canonical_row(row: dict[str, Any]) -> str:
     return json.dumps(row, sort_keys=True, ensure_ascii=False)
+
+
+def _official_horizon(task_name: str) -> int | None:
+    """The official per-task horizon, or None when the task has no entry.
+
+    The dataset registry ships with the runtime (no dataset download), so
+    it is pinned by the same commit as the scene sampling; the env
+    constructor's horizon is a task-agnostic default, not metadata.
+    """
+
+    from robocasa.utils.dataset_registry import (
+        ATOMIC_TASK_DATASETS,
+        COMPOSITE_TASK_DATASETS,
+    )
+
+    for registry in (ATOMIC_TASK_DATASETS, COMPOSITE_TASK_DATASETS):
+        if task_name in registry:
+            return int(registry[task_name]["horizon"])
+    return None
+
+
+def _replay_row(task_name: str, layout_id: int, style_id: int, scene_seed: int) -> dict[str, Any]:
+    """Rebuild one scene through the backend's exact factory call.
+
+    The instruction is read from THIS build only — it is the one the
+    backend will reproduce. Pinning the pair also changes constructor RNG
+    consumption, so only this replay can validate (see #256: the two ice
+    cubes).
+    """
+
+    from robocasa.utils.env_utils import create_env
+
+    env = create_env(
+        env_name=task_name,
+        layout_and_style_ids=[(layout_id, style_id)],
+        seed=scene_seed,
+        render_onscreen=False,
+    )
+    try:
+        env.reset()
+        ep_meta = env.get_ep_meta()
+        instruction = str(ep_meta.get("lang", "")).strip()
+        if not instruction:
+            raise ValueError(f"{task_name} produced an empty language instruction")
+        horizon = _official_horizon(task_name)
+        if horizon is None:
+            horizon = int(getattr(env, "horizon", 0))
+        return {
+            "id": f"{task_name}-000",
+            "task_name": task_name,
+            "layout_id": int(env.layout_id),
+            "style_id": int(env.style_id),
+            "scene_seed": int(scene_seed),
+            "instruction": instruction,
+            "horizon": horizon,
+        }
+    finally:
+        env.close()
+
+
+def _build_row(task_name: str, scene_seed: int) -> dict[str, Any]:
+    from robocasa.utils.env_utils import create_env
+
+    # Phase one: sample the scene pair from a plain seeded build.
+    sampler = create_env(env_name=task_name, seed=scene_seed, render_onscreen=False)
+    try:
+        sampler.reset()
+        layout_id, style_id = int(sampler.layout_id), int(sampler.style_id)
+    finally:
+        sampler.close()
+    # Phase two: the backend's exact factory call.
+    return _replay_row(task_name, layout_id, style_id, scene_seed)
 
 
 def generate_rows(*, seed: int = GENERATOR_SEED, limit: int | None = None) -> list[dict[str, Any]]:
@@ -88,42 +175,81 @@ def generate_rows(*, seed: int = GENERATOR_SEED, limit: int | None = None) -> li
     return rows
 
 
-def _build_row(task_name: str, scene_seed: int) -> dict[str, Any]:
-    from robocasa.utils.env_utils import create_env
+def _write_meta(
+    meta_path: Path,
+    rows: Sequence[dict[str, Any]],
+    *,
+    env_default_tasks: Sequence[str],
+) -> None:
+    """Record the manifest's provenance beside the snapshot it describes."""
 
-    # Phase one: sample the scene pair from a plain seeded build.
-    sampler = create_env(env_name=task_name, seed=scene_seed, render_onscreen=False)
-    try:
-        sampler.reset()
-        layout_id, style_id = int(sampler.layout_id), int(sampler.style_id)
-    finally:
-        sampler.close()
+    meta = {
+        "artifact": (
+            "AlphaApollo-derived task-suite manifest for RoboCasa365 "
+            "(ENPIRE matched-evaluation protocol); not the official RoboCasa "
+            "demonstration datasets"
+        ),
+        "protocol": {
+            "generator_seed": GENERATOR_SEED,
+            "task_seed_rule": (
+                'int(sha256(f"{generator_seed}\\x00{task_name}").hexdigest()[:8], 16) % 2**31'
+            ),
+        },
+        "upstream_pins": {"robocasa": "921c9a5", "robosuite": "5ce6643"},
+        "procedure": (
+            "sample (layout_id, style_id) from a plain seeded create_env build, "
+            "then rebuild via create_env(layout_and_style_ids=[(l, s)], seed) — "
+            "the backend's exact factory call — and record that build's "
+            "ep_meta['lang']"
+        ),
+        "horizon_source": (
+            "official robocasa dataset_registry of the pinned checkout where the "
+            "task has an entry; the env constructor default for the tasks listed "
+            "in horizon_env_default"
+        ),
+        "horizon_env_default": sorted(env_default_tasks),
+        "row_count": len(rows),
+    }
+    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    # Phase two: the backend's exact factory call. The instruction is read
-    # from THIS build only — it is the one the backend will reproduce.
-    env = create_env(
-        env_name=task_name,
-        layout_and_style_ids=[(layout_id, style_id)],
-        seed=scene_seed,
-        render_onscreen=False,
+
+def _check(snapshot: Path) -> int:
+    """Re-derive every committed row; refuse on any field mismatch."""
+
+    from robocasa.environments import ALL_KITCHEN_ENVIRONMENTS
+
+    lines = [line for line in snapshot.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = [json.loads(line) for line in lines]
+    if not rows:
+        print(f"snapshot is empty: {snapshot}", file=sys.stderr)
+        return 1
+    expected_tasks = sorted(set(ALL_KITCHEN_ENVIRONMENTS) - KNOWN_UNBUILDABLE)
+    present_tasks = sorted(row["task_name"] for row in rows)
+    if present_tasks != expected_tasks:
+        present = set(present_tasks)
+        print(
+            f"task coverage mismatch: missing={sorted(set(expected_tasks) - present)} "
+            f"unexpected={sorted(present - set(expected_tasks))}",
+            file=sys.stderr,
+        )
+        return 1
+    mismatches: list[str] = []
+    for index, row in enumerate(rows, start=1):
+        print(f"[{index}/{len(rows)}] {row['task_name']}", flush=True)
+        fresh = _replay_row(row["task_name"], row["layout_id"], row["style_id"], row["scene_seed"])
+        differing = sorted(key for key in fresh if fresh[key] != row.get(key))
+        if differing:
+            mismatches.append(f"{row['task_name']}: {differing}")
+            print(f"  MISMATCH {mismatches[-1]}", file=sys.stderr, flush=True)
+    if mismatches:
+        print(f"{len(mismatches)}/{len(rows)} rows failed reconstruction", file=sys.stderr)
+        return 1
+    print(
+        f"all {len(rows)} rows reconstruct identically through the backend's "
+        "factory call; task coverage matches the pinned registry",
+        file=sys.stderr,
     )
-    try:
-        env.reset()
-        ep_meta = env.get_ep_meta()
-        instruction = str(ep_meta.get("lang", "")).strip()
-        if not instruction:
-            raise ValueError(f"{task_name} produced an empty language instruction")
-        return {
-            "id": f"{task_name}-000",
-            "task_name": task_name,
-            "layout_id": int(env.layout_id),
-            "style_id": int(env.style_id),
-            "scene_seed": scene_seed,
-            "instruction": instruction,
-            "horizon": int(getattr(env, "horizon", 0)),
-        }
-    finally:
-        env.close()
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -131,11 +257,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=GENERATOR_SEED)
     parser.add_argument("--limit", type=int, default=None, help="smoke: first N tasks only")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--check", action="store_true", help="re-derive committed rows and refuse on mismatch"
+    )
+    parser.add_argument(
+        "--snapshot", type=Path, default=DEFAULT_OUTPUT, help="snapshot to check (with --check)"
+    )
     args = parser.parse_args(argv)
+
+    if args.check:
+        return _check(args.snapshot)
 
     rows = generate_rows(seed=args.seed, limit=args.limit)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text("".join(f"{_canonical_row(row)}\n" for row in rows), encoding="utf-8")
+    env_default = [row["task_name"] for row in rows if _official_horizon(row["task_name"]) is None]
+    _write_meta(args.output.with_suffix(".meta.json"), rows, env_default_tasks=env_default)
     print(f"wrote {len(rows)} tasks to {args.output}", file=sys.stderr)
     return 0
 
