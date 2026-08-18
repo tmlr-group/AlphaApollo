@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.records import WorkflowInput
@@ -477,3 +478,81 @@ def test_other_production_backends_compose_with_artifact_store(
             assert captured["artifact_store"].root == tmp_path / "artifacts"  # type: ignore[union-attr]
     finally:
         environment.close()
+
+
+def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Join the loader's envelope to the environment's task contract.
+
+    The loader shapes ``robot_task`` rows and ``RobotEnvironment`` validates the
+    shape it receives, but each is tested against its own fixture. Only running
+    the two together proves the field names, the required identity fields, and
+    the instruction cross-check still agree.
+    """
+
+    raw = _run_mapping(tmp_path)
+    raw["workflow"]["roles"][0]["tools"] = ["vla_act", "finish"]
+    raw["environment"] = {"type": "robotics", "options": _robotics_options()}
+    raw["dataset"].update(  # type: ignore[union-attr]
+        {
+            "path": "public.jsonl",
+            "format": "jsonl",
+            "task_payload_path": "private.jsonl",
+            "task_payload_key": "env_payload",
+            "task_payload_envelope": "robot_task",
+        }
+    )
+    (tmp_path / "public.jsonl").write_text(
+        json.dumps({"task_id": "one", "question": "pick up the cup", "source": "libero"}) + "\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "private.jsonl").write_text(
+        json.dumps(
+            {
+                "task_id": "one",
+                "env_payload": json.dumps(
+                    {
+                        "benchmark": "libero",
+                        "environment_version": "libero-v1.0.1",
+                        "suite": "libero_spatial",
+                        "task_index": 3,
+                    }
+                ),
+                "answer": "PRIVATE-EPISODE-CANARY",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    config = parse_run_config(raw, base_dir=tmp_path)
+    inputs = workflow_data.load_prepared_inputs(config)
+    original = workflow_resources._FakeBackend._generate_one
+
+    def vla_call(backend: object, request: object) -> object:
+        response = original(backend, request)  # type: ignore[arg-type]
+        return replace(
+            response,
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=(
+                SimpleNamespace(
+                    id="vla-call-1",
+                    name="vla_act",
+                    arguments=json.dumps({"instruction": "pick up the cup"}),
+                ),
+            ),
+        )
+
+    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", vla_call)
+
+    results = workflow_main.run_workflow(config, inputs=inputs)
+
+    assert len(results) == 1
+    assert isinstance(results[0].output, AgentResult)
+    transition = results[0].output.turns[0].environment_transition
+    assert transition.done is True
+    assert transition.success is True
+    assert json.loads(transition.observation)["tool"]["tool_id"] == "vla_act"
+    assert "PRIVATE-EPISODE-CANARY" not in repr(results)
