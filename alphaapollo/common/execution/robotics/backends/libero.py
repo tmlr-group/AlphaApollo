@@ -529,20 +529,22 @@ class LiberoBackend:
 
         assert raw is not None
         assert self._environment_metadata is not None
-        self._observation = self._convert_observation_after_step(
-            raw,
-            task=task,
-            environment_metadata=self._environment_metadata,
-            steps_used=self._steps_used,
-        )
-        if self._recorder is not None and (self._terminated or self._truncated):
-            try:
-                self._recorder.finish(reason=self._termination_reason or "terminal")
-            except Exception:
-                # The simulator transition and observation are authoritative;
-                # a video/trace flush failure is recorded by EpisodeRecorder
-                # but must not discard a successful terminal transition.
-                pass
+        try:
+            self._observation = self._convert_observation_after_step(
+                raw,
+                task=task,
+                environment_metadata=self._environment_metadata,
+                steps_used=self._steps_used,
+            )
+        finally:
+            if self._recorder is not None and (self._terminated or self._truncated):
+                try:
+                    self._recorder.finish(reason=self._termination_reason or "terminal")
+                except Exception:
+                    # The simulator transition and observation are authoritative;
+                    # a video/trace flush failure is recorded by EpisodeRecorder
+                    # but must not discard a successful terminal transition.
+                    pass
         return RobotTransition(
             observation=self._observation,
             steps_used=executed,
