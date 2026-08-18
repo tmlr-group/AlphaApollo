@@ -21,6 +21,12 @@ def test_environment_examples_are_grouped_by_task() -> None:
             "configs/train.yaml",
             "run_alfworld.sh",
         ),
+        "circle_packing": (
+            "Containerfile",
+            "README.md",
+            "initial_program.py",
+            "run_candidate.py",
+        ),
         "search": (
             "configs/search.yaml",
             "configs/train.yaml",
@@ -66,8 +72,9 @@ def test_environment_fragments_name_their_task() -> None:
 
 
 def test_task_owned_python_examples_parse() -> None:
-    for path in (_EXAMPLES / "search").rglob("*.py"):
-        ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for task in ("circle_packing", "search"):
+        for path in (_EXAMPLES / task).rglob("*.py"):
+            ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
 def test_search_launcher_targets_task_local_server() -> None:

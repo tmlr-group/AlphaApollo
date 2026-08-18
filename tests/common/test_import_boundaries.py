@@ -25,6 +25,11 @@ _ISSUE_186_REQUIRED_FILES = {
     "environment/__init__.py",
     "environment/base.py",
     "environment/registry.py",
+    "environment/circle_packing/__init__.py",
+    "environment/circle_packing/environment.py",
+    "environment/circle_packing/evaluation.py",
+    "environment/circle_packing/projection.py",
+    "environment/circle_packing/runner.py",
     "environment/default/__init__.py",
     "environment/default/environment.py",
     "environment/default/projection.py",
@@ -167,7 +172,7 @@ def test_common_tree_contains_issue_186_contract() -> None:
 
 
 def test_task_environment_provenance_is_retained() -> None:
-    for task_name in ("alfworld", "search", "sokoban", "webshop"):
+    for task_name in ("alfworld", "circle_packing", "search", "sokoban", "webshop"):
         assert (_COMMON_ROOT / "environment" / task_name / "UPSTREAM.md").is_file()
 
 
@@ -265,7 +270,8 @@ def test_common_imports_without_gpu_or_provider_packages() -> None:
 import sys
 for name in (
     'docker', 'openai', 'torch', 'ray', 'verl', 'vllm', 'sglang',
-    'requests', 'sympy', 'gym', 'gym_sokoban', 'pyarrow', 'datasets',
+    'requests', 'sympy', 'scipy', 'matplotlib', 'gym', 'gym_sokoban',
+    'pyarrow', 'datasets',
 ):
     sys.modules[name] = None
 import alphaapollo.common

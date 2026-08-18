@@ -835,12 +835,33 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
             where="environment.options",
         )
         return
+    if resource.type == "circle_packing":
+        options = _closed_options(
+            resource.options,
+            allowed={"sandbox_image", "timeout_s"},
+            required=set(),
+            where="environment.options",
+        )
+        _non_empty_string(
+            options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
+            "environment.options.sandbox_image",
+        )
+        timeout = options.get("timeout_s", 600.0)
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ConfigError("environment.options.timeout_s must be finite and positive")
+        return
     if resource.type == "robotics":
         _validate_robotics_environment_options(resource.options)
         return
     if resource.type != "default":
         raise ConfigError(
-            "environment.type must be 'default', 'robotics', 'text_only', or 'none', "
+            "environment.type must be 'circle_packing', 'default', 'robotics', "
+            "'text_only', or 'none', "
             f"got {resource.type!r}"
         )
     options = _closed_options(
@@ -1100,7 +1121,7 @@ def _validate_tool_composition(
     schemas_by_runtime = {
         name: _runtime_tool_schemas(config, verifier_specs, name) for name in runtime_names
     }
-    if config.environment.type == "text_only" and any(
+    if config.environment.type != "default" and any(
         schemas_by_runtime[name] for name in runtime_names
     ):
         raise ConfigError("tools require environment.type='default'")
@@ -1256,6 +1277,15 @@ def _environment_factory(resource: ResourceConfig) -> Any:
             )
         if resource.type == "text_only":
             environment: object = _TextOnlyEnvironment()
+        elif resource.type == "circle_packing":
+            from alphaapollo.common.environment.circle_packing import CirclePackingEnvironment
+
+            environment = CirclePackingEnvironment(
+                sandbox_image=options.get(
+                    "sandbox_image", "alphaapollo-circle-packing:py311"
+                ),
+                timeout_s=options.get("timeout_s", 600.0),
+            )
         elif resource.type == "robotics":
             environment = _robotics_environment(task, options)
         else:

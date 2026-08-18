@@ -8,6 +8,7 @@ import pytest
 
 from alphaapollo.common.environment.default.projection import prepare_tool_request
 from alphaapollo.common.execution import ExecutionContext, ExecutionRuntime, ToolError, ToolRequest
+from alphaapollo.common.execution.sandbox.base import PODMAN_DEFAULT
 from alphaapollo.common.execution.tools.schemas import CostProgressRecord, ToolCallRecord
 
 
@@ -129,6 +130,39 @@ def test_runtime_runs_bash_in_rootless_podman_and_canonicalizes_record() -> None
     assert manager.calls[0][0] == "podman"
     assert manager.calls[0][1]["network"] is False
     assert manager.calls[0][1]["profile"].timeout_seconds == 30
+
+
+def test_runtime_honours_an_injected_no_network_podman_profile() -> None:
+    manager = RecordingManager()
+    profile = PODMAN_DEFAULT.with_overrides(
+        name="scientific_task",
+        image="scientific-task:test",
+        timeout_seconds=45,
+    )
+    runtime = ExecutionRuntime(
+        sandbox_manager=manager,  # type: ignore[arg-type]
+        sandbox_profile=profile,
+    )
+
+    result = runtime.invoke(_python_request(), _context())
+
+    assert isinstance(result, ToolCallRecord)
+    applied = manager.calls[0][1]["profile"]
+    assert applied.image == "scientific-task:test"
+    assert applied.timeout_seconds == 45
+    assert manager.calls[0][1]["network"] is False
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        PODMAN_DEFAULT.with_overrides(name="networked", network=True),
+        PODMAN_DEFAULT.with_overrides(name="mounted", allow_host_mounts=True),
+    ],
+)
+def test_runtime_refuses_profiles_that_weaken_isolation(profile: object) -> None:
+    with pytest.raises(ValueError, match="must disable"):
+        ExecutionRuntime(sandbox_profile=profile)  # type: ignore[arg-type]
 
 
 def test_runtime_dispatches_tagged_python_through_python_tool() -> None:
