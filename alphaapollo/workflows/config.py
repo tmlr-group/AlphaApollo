@@ -87,10 +87,11 @@ _ENSEMBLE_STRATEGIES = frozenset({"first", "majority_vote"})
 _ENSEMBLE_SELECTION_KEYS = frozenset({"exact_text", "declared_answer"})
 _DATASET_FORMATS = frozenset({"json", "jsonl", "parquet"})
 # ``direct`` is the v1 wire shape: decode the selected field as a JSON object
-# and pass that object through unchanged.  The explicit discriminator is kept so
-# a future canonical envelope can be added at the loader boundary without
+# and pass that object through unchanged.  ``robot_task`` is the canonical
+# robotics envelope validated at the loader boundary.  The explicit
+# discriminator is kept so a further envelope can be added there without
 # guessing a schema from private data.
-_TASK_PAYLOAD_ENVELOPES = frozenset({"direct"})
+_TASK_PAYLOAD_ENVELOPES = frozenset({"direct", "robot_task"})
 _OUTPUT_FORMATS = frozenset({"json", "jsonl"})
 _MAX_LOOP_ITERATIONS = 100
 _MAX_SEMANTIC_ROUTE_STATES = 100_000
@@ -423,8 +424,8 @@ class DatasetConfig:
 
     ``split`` selects public records. ``task_payload_path`` instead names one
     concrete private split file whose rows need no ``split`` field. Under the
-    only supported envelope, ``direct``, ``task_payload_key`` must hold a JSON
-    object (or a JSON-encoded object) that is passed through unchanged.
+    ``direct`` envelope, ``task_payload_key`` must hold a JSON object (or a
+    JSON-encoded object) that is passed through unchanged.
     """
 
     path: Path
@@ -468,6 +469,8 @@ class DatasetConfig:
             raise ConfigError(
                 f"dataset.task_payload_envelope must be one of {sorted(_TASK_PAYLOAD_ENVELOPES)}"
             )
+        if self.task_payload_envelope != "direct" and self.task_payload_path is None:
+            raise ConfigError("dataset.task_payload_envelope requires dataset.task_payload_path")
         object.__setattr__(
             self,
             "metadata_keys",

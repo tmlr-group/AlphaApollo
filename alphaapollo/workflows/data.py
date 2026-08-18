@@ -218,6 +218,32 @@ def _records_to_inputs(
                 raise InputDataError(
                     f"prepared dataset record {index} has no task payload for id {input_id!r}"
                 )
+            if dataset.task_payload_envelope == "robot_task":
+                # Per #260 the private env_payload names the robot benchmark and
+                # simulator checkout itself; source_id stays dataset provenance
+                # and must not be treated as an alias for either. Both identity
+                # fields are required non-empty at load time: tolerating an
+                # empty value only defers the failure to episode init, where it
+                # aborts the whole batch instead of one record.
+                payload = dict(task_payload)
+                benchmark = payload.pop("benchmark", None)
+                if not isinstance(benchmark, str) or not benchmark.strip():
+                    raise InputDataError(
+                        f"prepared robotics record {index} needs a non-empty "
+                        "'benchmark' in its env_payload"
+                    )
+                environment_version = payload.pop("environment_version", "")
+                if not isinstance(environment_version, str) or not environment_version.strip():
+                    raise InputDataError(
+                        f"prepared robotics record {index} needs a non-empty "
+                        "'environment_version' in its env_payload"
+                    )
+                task_payload = {
+                    "instruction": problem,
+                    "benchmark": benchmark.strip(),
+                    "environment_version": environment_version,
+                    "backend_metadata": payload,
+                }
             inputs.append(
                 WorkflowInput(
                     input_id=input_id,
@@ -235,7 +261,7 @@ def _task_payloads(
     records: Sequence[Mapping[str, Any]],
     config: RunConfig,
 ) -> Mapping[str, Mapping[str, Any]]:
-    """Join direct-envelope rows without inferring a schema from private data."""
+    """Join private envelope rows without inferring a schema from private data."""
 
     dataset = config.dataset
     assert dataset.id_key is not None
@@ -264,6 +290,12 @@ def _task_payloads(
     return payloads
 
 
+# Envelopes this decoder can actually shape.  Kept separate from
+# ``DatasetConfig``'s accepted set so a new envelope cannot reach the loader
+# without a decoder for it.
+_DECODABLE_ENVELOPES = frozenset({"direct", "robot_task"})
+
+
 def _decode_task_payload(
     payload: Any,
     *,
@@ -273,7 +305,10 @@ def _decode_task_payload(
 ) -> Mapping[str, Any]:
     """Decode the explicit private-row envelope at its single extension point."""
 
-    if envelope != "direct":  # guarded by DatasetConfig; defensive for direct callers
+    # Guarded by DatasetConfig; defensive for direct callers.  ``robot_task``
+    # shares ``direct``'s JSON-object wire shape and is reshaped against the
+    # public problem text in ``_records_to_inputs``.
+    if envelope not in _DECODABLE_ENVELOPES:
         raise InputDataError(f"unsupported task payload envelope {envelope!r}")
     if isinstance(payload, str):
         try:

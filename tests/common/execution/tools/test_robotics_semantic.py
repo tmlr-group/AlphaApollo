@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from alphaapollo.common.environment.default import ExecutorToolBridge
 from alphaapollo.common.execution.robotics import (
     RobotAction,
     RobotObservation,
@@ -35,10 +39,12 @@ from alphaapollo.common.execution.tools.robotics import (
     MCPVLAProvider,
     PerceptionRequest,
     PerceptionResult,
+    RoboticsToolExecutor,
     VLARequest,
     VLAResult,
     build_robotics_tool_executors,
 )
+from alphaapollo.common.execution.tools.robotics import mcp as mcp_adapters
 
 
 def _observation(*, frame: str = "frame-1") -> RobotObservation:
@@ -447,10 +453,77 @@ def test_handlers_close_providers_without_taking_backend_ownership() -> None:
     assert backend.closes == 0
 
 
+def test_composite_executor_dispatches_and_closes_shared_handlers_once() -> None:
+    handlers, vla, perception, backend = _handlers()
+    executor = RoboticsToolExecutor(handlers)
+
+    response = executor.execute(
+        ToolRequest(
+            call_id="vla-composite",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup", "max_actions": 2},
+        ),
+        ExecutionContext(session_id="episode-composite"),
+    )
+    executor.close()
+    executor.close()
+
+    assert response.exit_code == 0
+    assert len(backend.calls) == 2
+    assert vla.closes == 1
+    assert perception.closes == 1
+    assert backend.closes == 0
+
+
+def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> None:
+    # Argument validation stays a precondition of execution: the robotics
+    # environment resolves requests through the catalog before dispatch, so
+    # an invalid call never reaches the backend.
+    from alphaapollo.common.environment.base import EnvironmentContext
+    from alphaapollo.common.environment.robotics import RobotEnvironment
+
+    handlers, _, _, backend = _handlers()
+    environment = RobotEnvironment(
+        backend=backend,
+        tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
+        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+    )
+    environment.init(
+        EnvironmentContext(
+            session_id="episode-catalog",
+            actor="solver",
+            task_id="t1",
+            user_prompt="move",
+            task_payload={"benchmark": "fake", "environment_version": "test-v1"},
+        )
+    )
+
+    transition = environment.step(
+        {
+            "tool_calls": [
+                {
+                    "id": "bad-vla",
+                    "type": "function",
+                    "function": {
+                        "name": "vla_act",
+                        "arguments": json.dumps({"instruction": "move", "provider": "not-allowed"}),
+                    },
+                }
+            ]
+        }
+    )
+
+    payload = json.loads(transition.observation)
+    assert transition.done is False
+    assert payload["tool"]["error"]["stage"] == "catalog"
+    assert backend.calls == []
+
+
 @dataclass
 class _MCPClient:
     response: object
     calls: list[tuple[str, dict[str, Any], float | None]] = field(default_factory=list)
+    closed: bool = False
 
     def call_tool(
         self,
@@ -461,6 +534,9 @@ class _MCPClient:
     ) -> object:
         self.calls.append((name, arguments, timeout_s))
         return self.response
+
+    def close(self) -> None:
+        self.closed = True
 
 
 @dataclass
@@ -567,6 +643,74 @@ def test_mcp_vla_adapter_surfaces_server_error_text() -> None:
                 timeout_s=5,
             )
         )
+
+
+def test_mcp_provider_close_releases_owned_client() -> None:
+    vla_client = _MCPClient(_MCPResult(structured_content={"actions": []}))
+    perception_client = _MCPClient(_MCPResult(structured_content={"items": []}))
+
+    MCPVLAProvider(client=vla_client, provider="remote-vla").close()
+    MCPPerceptionProvider(client=perception_client, provider="remote-perception").close()
+
+    assert vla_client.closed is True
+    assert perception_client.closed is True
+
+
+def test_streamable_http_client_owns_one_async_session_and_closes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    class FakeTransport:
+        async def __aenter__(self) -> tuple[object, object, None]:
+            events.append("transport-enter")
+            return object(), object(), None
+
+        async def __aexit__(self, *_args: object) -> None:
+            events.append("transport-exit")
+
+    class FakeSession:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeSession:
+            events.append("session-enter")
+            return self
+
+        async def initialize(self) -> None:
+            events.append("initialize")
+
+        async def call_tool(
+            self,
+            name: str,
+            arguments: dict[str, Any],
+            **_kwargs: object,
+        ) -> object:
+            events.append(f"call:{name}:{arguments['value']}")
+            return {"ok": True}
+
+        async def __aexit__(self, *_args: object) -> None:
+            events.append("session-exit")
+
+    monkeypatch.setattr(
+        mcp_adapters,
+        "_load_mcp_sdk",
+        lambda: (FakeSession, lambda _endpoint: FakeTransport()),
+    )
+
+    client = mcp_adapters.StreamableHTTPMCPClient("http://mcp.test", default_timeout_s=1)
+    assert client.call_tool("probe", {"value": 3}) == {"ok": True}
+    client.close()
+    client.close()
+
+    assert events == [
+        "transport-enter",
+        "session-enter",
+        "initialize",
+        "call:probe:3",
+        "session-exit",
+        "transport-exit",
+    ]
 
 
 def test_executable_specs_exclude_environment_owned_finish() -> None:
@@ -851,3 +995,113 @@ def test_primitives_fail_recoverably_without_proprioception() -> None:
 
     assert response.exit_code == 1
     assert "robot0_eef_pos" in response.stderr
+
+
+def _live_client_threads() -> list[threading.Thread]:
+    return [thread for thread in threading.enumerate() if thread.name == "alphaapollo-mcp-client"]
+
+
+def _wait_until(predicate: Any, *, timeout_s: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def test_streamable_http_client_retires_its_thread_when_the_transport_hangs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server that accepts the connection and never speaks must leave nothing behind.
+
+    One client is built per provider per episode, so a session that cannot be
+    retired costs an event loop, a selector, and an open socket for every
+    episode that reaches an unresponsive endpoint. The constructor's own
+    cleanup must finish before it raises, not eventually.
+    """
+
+    monkeypatch.setattr(mcp_adapters, "_STARTUP_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(mcp_adapters, "_SHUTDOWN_TIMEOUT_S", 0.5)
+    loops: list[asyncio.AbstractEventLoop] = []
+    new_event_loop = asyncio.new_event_loop
+
+    def record_loop() -> asyncio.AbstractEventLoop:
+        loop = new_event_loop()
+        loops.append(loop)
+        return loop
+
+    monkeypatch.setattr(asyncio, "new_event_loop", record_loop)
+
+    class HangingTransport:
+        async def __aenter__(self) -> tuple[object, object, None]:
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        mcp_adapters,
+        "_load_mcp_sdk",
+        lambda: (object, lambda _endpoint: HangingTransport()),
+    )
+
+    with pytest.raises(mcp_adapters.MCPClientError, match="timed out while initializing"):
+        mcp_adapters.StreamableHTTPMCPClient("http://mcp.test", default_timeout_s=1)
+
+    assert not _live_client_threads(), "the constructor returned before its loop thread died"
+    assert loops and all(loop.is_closed() for loop in loops), "the event loop was never closed"
+
+
+def test_streamable_http_client_reports_why_a_started_session_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session that dies after the handshake must not read as "never started"."""
+
+    monkeypatch.setattr(mcp_adapters, "_SHUTDOWN_TIMEOUT_S", 0.5)
+
+    class FakeTransport:
+        async def __aenter__(self) -> tuple[object, object, None]:
+            return object(), object(), None
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    class FakeSession:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeSession:
+            return self
+
+        async def initialize(self) -> None:
+            return None
+
+        async def call_tool(self, *_args: object, **_kwargs: object) -> object:
+            raise AssertionError("the session is gone")
+
+        async def __aexit__(self, *_args: object) -> None:
+            raise RuntimeError("transport dropped mid-episode")
+
+    monkeypatch.setattr(
+        mcp_adapters,
+        "_load_mcp_sdk",
+        lambda: (FakeSession, lambda _endpoint: FakeTransport()),
+    )
+
+    client = mcp_adapters.StreamableHTTPMCPClient("http://mcp.test", default_timeout_s=1)
+    try:
+        loop = client._loop
+        stop_event = client._stop_event
+        assert loop is not None and stop_event is not None
+        loop.call_soon_threadsafe(stop_event.set)
+        assert _wait_until(lambda: client._session is None)
+
+        with pytest.raises(mcp_adapters.MCPClientError, match="transport dropped mid-episode"):
+            client.call_tool("probe", {})
+    finally:
+        with pytest.raises(RuntimeError, match="transport dropped mid-episode"):
+            client.close()
+
+    assert _wait_until(lambda: not _live_client_threads())
