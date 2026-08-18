@@ -1,0 +1,87 @@
+.math-live { margin-bottom:14px; border:1px solid rgba(66,216,255,.2); border-radius:17px;
+  overflow:hidden; background:rgba(6,11,19,.72); }
+.math-live-controls { display:flex; align-items:center; justify-content:space-between; gap:12px;
+  padding:11px 13px; border-bottom:1px solid var(--line); }
+.math-case-switch,.math-play-controls { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.math-case-switch button,.math-play-controls button { min-height:31px; padding:0 10px;
+  border:1px solid var(--line); border-radius:7px; color:var(--muted); background:var(--panel-2);
+  cursor:pointer; font:700 9px ui-monospace,monospace; }
+.math-case-switch button.active { color:#061018; border-color:var(--cyan); background:var(--cyan); }
+.math-play-controls [data-math-play].active { color:var(--green); border-color:rgba(67,245,166,.4); }
+.math-live-grid { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(320px,.65fr); }
+.math-canvas-panel { min-width:0; border-right:1px solid var(--line); }
+.math-canvas-head { display:flex; align-items:center; justify-content:space-between; gap:12px;
+  padding:12px 14px; border-bottom:1px solid var(--line); }
+.math-canvas-head b { font-size:11px; }
+.math-canvas-head span { color:var(--muted); font:700 8px ui-monospace,monospace; }
+.math-canvas-wrap { position:relative; height:520px; background:#050a12; touch-action:none; }
+.math-canvas-wrap canvas { display:block; width:100%; height:100%; cursor:grab; }
+.math-canvas-wrap canvas:active { cursor:grabbing; }
+.math-canvas-overlay { position:absolute; left:13px; top:12px; display:flex; gap:7px; }
+.math-canvas-overlay span { padding:5px 7px; border:1px solid var(--line); border-radius:7px;
+  color:var(--muted); background:rgba(5,10,18,.78); font:700 8px ui-monospace,monospace; }
+.math-canvas-footer { display:flex; align-items:center; justify-content:space-between; gap:12px;
+  padding:9px 13px; border-top:1px solid var(--line); color:var(--muted);
+  font:700 8px ui-monospace,monospace; }
+.math-live-stats { padding:16px; }
+.math-round-readout { display:flex; align-items:center; justify-content:space-between; gap:12px;
+  padding-bottom:13px; border-bottom:1px solid var(--line); }
+.math-round-readout strong { font:650 24px ui-monospace,monospace; }
+.math-round-readout span { color:var(--muted); font:700 9px ui-monospace,monospace; }
+.math-live-status { padding:4px 8px; border:1px solid var(--line-bright); border-radius:999px; }
+.math-live-status[data-status="improved"] { color:var(--green); border-color:rgba(67,245,166,.4); }
+.math-live-status[data-status="regressed"],.math-live-status[data-status="invalid"] {
+  color:var(--amber); border-color:rgba(255,180,84,.4); }
+.math-primary-score { padding:19px 0; border-bottom:1px solid var(--line); }
+.math-primary-score span { display:block; color:var(--muted); font-size:9px; }
+.math-primary-score strong { display:block; margin:6px 0; color:var(--text);
+  font:500 37px ui-monospace,monospace; letter-spacing:-.05em; }
+.math-primary-score b { color:var(--green); font:650 13px ui-monospace,monospace; }
+.math-live-metrics { display:grid; grid-template-columns:repeat(2,1fr); margin:14px 0;
+  border-top:1px solid var(--line); border-left:1px solid var(--line); }
+.math-live-metrics div { padding:10px; border-right:1px solid var(--line);
+  border-bottom:1px solid var(--line); }
+.math-live-metrics span,.math-live-metrics b { display:block; }
+.math-live-metrics span { color:var(--muted-light); font-size:8px; }
+.math-live-metrics b { margin-top:4px; font:650 13px ui-monospace,monospace; }
+.math-curve-head { display:flex; justify-content:space-between; color:var(--muted);
+  font:700 8px ui-monospace,monospace; }
+.math-curve-head i { display:inline-block; width:12px; height:2px; margin:0 4px 2px 8px; }
+.math-curve-head i:first-child { margin-left:0; background:var(--amber); }
+.math-curve-head i:last-of-type { background:var(--cyan); }
+[data-math-curve] { display:block; width:100%; height:155px; overflow:visible; }
+[data-math-curve] .axis { stroke:var(--line-bright); }
+[data-math-curve] .candidate-line { fill:none; stroke:var(--amber); stroke-width:2; }
+[data-math-curve] .best-line { fill:none; stroke:var(--cyan); stroke-width:1.5;
+  stroke-dasharray:5 4; }
+[data-math-curve] circle { fill:var(--amber); stroke:#07101a; stroke-width:2; cursor:pointer; }
+[data-math-curve] circle.active { fill:#fff; stroke:var(--amber); }
+[data-math-curve] text { fill:var(--muted-light); font:8px ui-monospace,monospace; }
+.math-llm-output { margin-top:12px; padding:11px; border:1px solid var(--line);
+  border-left:3px solid var(--cyan); border-radius:10px; background:rgba(15,30,48,.72); }
+.math-llm-output span,.math-llm-output b { display:block; }
+.math-llm-output span { color:var(--cyan); font:700 8px ui-monospace,monospace;
+  letter-spacing:.1em; }
+.math-llm-output b { margin-top:5px; color:var(--text-2); font-size:10px; }
+.math-llm-output p { max-height:92px; margin:5px 0 0; overflow:auto; color:var(--muted);
+  font-size:9px; line-height:1.5; }
+.math-timeline { display:grid; grid-template-columns:repeat(11,1fr); gap:4px; padding:12px 13px 8px;
+  border-top:1px solid var(--line); }
+.math-timeline button { height:30px; border:0; border-top:3px solid var(--line-bright);
+  color:var(--muted); background:rgba(255,255,255,.025); cursor:pointer;
+  font:700 9px ui-monospace,monospace; }
+.math-timeline button.improved { border-top-color:var(--green); }
+.math-timeline button.regressed,.math-timeline button.invalid { border-top-color:var(--amber); }
+.math-timeline button.active { color:var(--cyan); background:rgba(66,216,255,.09); }
+.math-timeline button.visited { color:var(--text-2); }
+.math-slider { width:calc(100% - 26px); margin:0 13px 13px; accent-color:var(--cyan); }
+.math-step.synced { border-color:rgba(66,216,255,.55); box-shadow:0 0 0 1px rgba(66,216,255,.12); }
+@media (max-width:980px) {
+  .math-live-grid { grid-template-columns:1fr; }
+  .math-canvas-panel { border-right:0; border-bottom:1px solid var(--line); }
+}
+@media (max-width:650px) {
+  .math-live-controls { align-items:flex-start; flex-direction:column; }
+  .math-canvas-wrap { height:390px; }
+}
+@media (prefers-reduced-motion:reduce) { .math-live * { scroll-behavior:auto!important; } }
