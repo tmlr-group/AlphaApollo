@@ -356,6 +356,41 @@ def test_resolved_pin_reports_unresolved_rather_than_a_stale_guess() -> None:
     assert gen._resolved_pin("no_such_upstream_package") == gen.UNRESOLVED_PIN
 
 
+@pytest.mark.parametrize(
+    "argv", [["--limit", "2"], ["--seed", "7"], ["--seed", "7", "--limit", "1"]]
+)
+def test_main_refuses_to_write_the_committed_snapshot_from_a_partial_run(
+    runtime: _Runtime, argv: list[str]
+) -> None:
+    """--output defaults to the committed suite, so a smoke run used to
+    replace the vendored 370 rows in the working tree with no prompt (#256).
+    """
+
+    before = SNAPSHOT_PATH.read_bytes()
+    sidecar = SNAPSHOT_PATH.with_suffix(".meta.json")
+    sidecar_before = sidecar.read_bytes()
+
+    with pytest.raises(SystemExit) as excinfo:
+        gen.main(argv)
+
+    assert excinfo.value.code == 2
+    assert SNAPSHOT_PATH.read_bytes() == before
+    assert sidecar.read_bytes() == sidecar_before
+    # Refused before anything was built, not after an hour of scenes.
+    assert runtime.calls == []
+
+
+def test_main_accepts_a_partial_run_that_names_its_own_output(
+    runtime: _Runtime, tmp_path: Path
+) -> None:
+    output = tmp_path / "smoke.jsonl"
+
+    assert gen.main(["--limit", "1", "--seed", "7", "--output", str(output)]) == 0
+
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert [row["task_name"] for row in rows] == ["AlphaTask"]
+
+
 def test_main_checks_instead_of_generating(runtime: _Runtime, tmp_path: Path) -> None:
     snapshot = tmp_path / "snap.jsonl"
     rows = gen.generate_rows()

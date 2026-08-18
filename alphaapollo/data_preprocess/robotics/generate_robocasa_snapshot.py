@@ -26,9 +26,14 @@ only inside an environment with the robocasa runtime installed and is
 deliberately NOT imported by ``prepare_robocasa``, which only reads the
 committed snapshot.
 
+The committed snapshot is the default output, so only a full sweep on the
+default seed may write it: ``--limit`` or a non-default ``--seed`` produce a
+different suite and require an explicit ``--output``.
+
 Usage:
+    python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot
     python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot \
-        [--seed 42] [--limit N] [--output <jsonl>]
+        [--seed N] [--limit N] --output <jsonl>
     python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot \
         --check [--snapshot <jsonl>]
 """
@@ -322,8 +327,19 @@ def _check(snapshot: Path) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=GENERATOR_SEED)
-    parser.add_argument("--limit", type=int, default=None, help="smoke: first N tasks only")
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="smoke: first N tasks only; requires --output",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT,
+        help=f"where to write the suite; defaults to the committed {DEFAULT_OUTPUT.name}, "
+        "which only a full default-seed sweep may write",
+    )
     parser.add_argument(
         "--check", action="store_true", help="re-derive committed rows and refuse on mismatch"
     )
@@ -334,6 +350,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.check:
         return _check(args.snapshot)
+
+    if args.output == DEFAULT_OUTPUT and (args.limit is not None or args.seed != GENERATOR_SEED):
+        # A smoke run used to replace the vendored 370-row suite in the working
+        # tree and rewrite its sidecar with truncated counts, unprompted (#256
+        # review). Only a full sweep on the protocol seed describes that file.
+        parser.error(
+            f"--limit and a non-default --seed build a suite that is not the committed "
+            f"{DEFAULT_OUTPUT.name} (full sweep, seed {GENERATOR_SEED}); pass --output "
+            "to write it elsewhere"
+        )
 
     rows = generate_rows(seed=args.seed, limit=args.limit)
     args.output.parent.mkdir(parents=True, exist_ok=True)
