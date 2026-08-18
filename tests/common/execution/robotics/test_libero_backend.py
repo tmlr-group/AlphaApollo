@@ -1220,9 +1220,16 @@ def _install_stub_packages(monkeypatch: pytest.MonkeyPatch, *, bddl_root: Path) 
             lambda key, root=import_root: str(bddl_root / root.split(".", 1)[0] / key)
         )
 
-        def _env(*, bddl_file_name: str, camera_heights: int, camera_widths: int, root=import_root):
+        def _env(
+            *,
+            bddl_file_name: str,
+            camera_heights: int,
+            camera_widths: int,
+            camera_depths: bool = False,
+            root=import_root,
+        ):
             seen[root] = bddl_file_name
-            return f"{root}:{bddl_file_name}:{camera_heights}x{camera_widths}"
+            return f"{root}:{bddl_file_name}:{camera_heights}x{camera_widths}:{camera_depths}"
 
         envs.OffScreenRenderEnv = _env  # type: ignore[attr-defined]
         for name, module in (
@@ -1278,6 +1285,9 @@ def test_default_env_factory_reads_bddl_assets_from_its_own_package(
 
     assert env.startswith(f"{expected_root}:")
     assert seen == {expected_root: str(folder / f"{_TASK_NAME}.bddl")}
+    # Depth is opt-in, so the package's own factory must be asked for it
+    # explicitly rather than inheriting whatever the simulator defaults to.
+    assert env.endswith(":False")
 
 
 def test_libero_distributions_claim_disjoint_suites() -> None:
