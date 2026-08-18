@@ -153,6 +153,17 @@ def _resolve_optional_string_aliases(
 
 
 def _instruction(raw: Mapping[str, Any]) -> tuple[str, str, frozenset[str]]:
+    """Resolve the instruction and report only the keys it actually consumed.
+
+    Official task records carry ``language`` beside ``problem="Libero"``. That
+    label is the benchmark's problem class, not an instruction, so it is never
+    consumed here: an unconsumed key survives in ``extra["source_metadata"]``,
+    while a key reported as consumed but never read would be dropped from both
+    the payload and the metadata. ``prepare_libero`` keeps the same field for
+    the same reason. Older exports used ``problem`` as a generic instruction
+    column, so it stays a fallback when no primary alias is present.
+    """
+
     primary = _present_aliases(raw, _PRIMARY_INSTRUCTION_KEYS)
     normalized_primary = [
         (name, _nonempty_string(value, field="task instruction")) for name, value in primary
@@ -183,7 +194,7 @@ def _instruction(raw: Mapping[str, Any]) -> tuple[str, str, frozenset[str]]:
                 f"{instruction_key}, {', '.join(conflicting)}; provide matching aliases"
             )
         consumed = {name for name, _ in normalized_primary}
-        consumed.update(name for name, _ in normalized_secondary)
+        consumed.update(name for name, _ in meaningful_secondary)
         return instruction_key, instruction, frozenset(consumed)
 
     values = {value for _, value in meaningful_secondary}
@@ -199,7 +210,7 @@ def _instruction(raw: Mapping[str, Any]) -> tuple[str, str, frozenset[str]]:
             f"{fields}; provide one value or matching aliases"
         )
     instruction_key, instruction = meaningful_secondary[0]
-    return instruction_key, instruction, frozenset(name for name, _ in normalized_secondary)
+    return instruction_key, instruction, frozenset(name for name, _ in meaningful_secondary)
 
 
 def _normalize_id(value: Any) -> str:

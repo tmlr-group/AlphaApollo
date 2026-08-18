@@ -172,6 +172,9 @@ def test_all_supported_liberopro_suites_use_the_shared_prepared_layout(
         "package_version": SUPPORTED_PACKAGE_VERSION,
     }
     assert example.extra["source_metadata"] == {
+        # ``problem`` is the official benchmark label, not an instruction, so
+        # it is neither promoted into the payload nor dropped on the way past.
+        "problem": "Libero",
         "perturbation": "position",
         "source_revision": "upstream-row-claim",
         "source_uri": "https://github.com/RLinf/LIBERO-PRO",
@@ -411,6 +414,9 @@ def test_liberopro_canonical_package_path_generates_one_row_per_initial_state(
     assert all(example.env_payload["max_episode_steps"] == 300 for example in examples)
     assert all(example.source_uri == "https://github.com/RLinf/LIBERO-PRO" for example in examples)
     assert all(example.source_revision == SUPPORTED_PACKAGE_VERSION for example in examples)
+    # The package's ``problem`` label is read from the task record, so it has to
+    # arrive somewhere a reader can find it rather than being generated and lost.
+    assert all(example.extra["source_metadata"] == {"problem": "Libero"} for example in examples)
     assert all("bddl_asset" not in example.env_payload for example in examples)
     assert all("selected_state_sha256" not in example.env_payload for example in examples)
     assert all("evaluation_seed" not in example.env_payload for example in examples)
