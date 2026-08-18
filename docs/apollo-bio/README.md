@@ -95,6 +95,8 @@ The exact Ruiqiu and Yiming file/API contracts are frozen in
 [`design.md` §4.6](design.md#46-planned-bio-evidence-tool-contracts); PR ownership and handoffs are in
 [`ownership.md`](ownership.md). The broader Scanpy/scvi-tools/OmicVerse-derived backlog, including
 exact model-visible requests and artifact dependencies, is in [`tool-catalog.md`](tool-catalog.md).
+Yiming's parallel-development boundary and constructed fake-data specifications are in
+[`yiming-tool-handoff.md`](yiming-tool-handoff.md).
 
 - **G1: design-aligned, implementation-partial.** The repository contains a label-free task contract,
   strict ranking preflight, PerturbHD metric semantics, Podman validation/test-once boundaries, Bio

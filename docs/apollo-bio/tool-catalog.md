@@ -179,6 +179,9 @@ first response-manifest ID; it may not inject later artifact IDs.
   `structure.py`, `annotation.py`, `dynamics.py`, and the concrete scvi-tools adapter in
   `specialist.py`. These modules call Ruiqiu's fixed binding runner and never launch a process or
   container.
+- Yiming may develop `BIO-PR-21/22/23` schemas, algorithms, and deterministic fake-backed tests in
+  parallel with `BIO-PR-11`; the exact constructed H5AD, manifest, DE, retrieval, specialist, and
+  negative-fixture contracts are in [`yiming-tool-handoff.md`](yiming-tool-handoff.md).
 - `scientific.py` remains the only catalog/allowlist/dispatch composition authority. The new modules
   do not own MCP registration, artifact grants, candidate resolution, or ranking acceptance.
 
