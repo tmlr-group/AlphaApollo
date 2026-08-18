@@ -34,11 +34,13 @@ def test_robocasa_demo_example_loads_robot_task_payload() -> None:
         ),
         base_dir=repository_root / "examples/robotics/configs",
     )
+    runtime_options = config.runtimes["solver"].options
+    assert runtime_options["image_history_messages"] == 4
+    assert "image_history_turns" not in runtime_options
+
     inputs = workflow_data.load_prepared_inputs(config)
 
     assert inputs[0].task_payload["benchmark"] == "robocasa"
     assert inputs[0].task_payload["environment_version"].startswith("robocasa-")
     assert inputs[0].task_payload["backend_metadata"]["task_name"] == "AddIceCubes"
     assert inputs[0].task_payload["backend_metadata"]["scene_seed"] == 856949794
-
-
