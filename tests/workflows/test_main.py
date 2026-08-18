@@ -1297,3 +1297,65 @@ def test_loader_joins_environment_task_payload_without_exposing_it_as_metadata(
         "answer": "PRIVATE-LOADER-CANARY",
     }
     assert "PRIVATE-LOADER-CANARY" not in repr(inputs[0])
+
+
+def test_loader_shapes_the_robot_task_envelope_without_exposing_it_as_metadata(
+    tmp_path: Path,
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["dataset"].update(  # type: ignore[union-attr]
+        {
+            "path": "public.jsonl",
+            "format": "jsonl",
+            "task_payload_path": "private.jsonl",
+            "task_payload_key": "env_payload",
+            "task_payload_envelope": "robot_task",
+        }
+    )
+    (tmp_path / "public.jsonl").write_text(
+        json.dumps(
+            {
+                "task_id": "one",
+                "question": "pick up the cup",
+                "source": "libero",
+                "source_id": "libero",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "private.jsonl").write_text(
+        json.dumps(
+            {
+                "task_id": "one",
+                "env_payload": json.dumps(
+                    {
+                        "benchmark": "libero",
+                        "environment_version": "libero-v1.0.1",
+                        "suite": "libero_spatial",
+                        "task_index": 3,
+                        "initial_state_index": 1,
+                    }
+                ),
+                "answer": "must not cross",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    inputs = workflow_data.load_prepared_inputs(config)
+
+    assert inputs[0].metadata == {"source": "libero"}
+    assert inputs[0].task_payload == {
+        "instruction": "pick up the cup",
+        "benchmark": "libero",
+        "environment_version": "libero-v1.0.1",
+        "backend_metadata": {
+            "suite": "libero_spatial",
+            "task_index": 3,
+            "initial_state_index": 1,
+        },
+    }
+    assert "answer" not in repr(inputs[0])

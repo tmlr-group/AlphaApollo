@@ -77,11 +77,13 @@ must consume during an episode. `dataset.task_payload_path` names one concrete
 private split file, such as `private/test.parquet`; it is never filtered with
 the public `dataset.split`, because canonical private rows have no `split`
 column. Its format inherits `dataset.format` unless `task_payload_format` is set.
-Rows join to public inputs by `id_key`. The only accepted
-`task_payload_envelope` is `direct`: `task_payload_key` must contain an object or
-a JSON-encoded object, and the loader passes that object through unchanged. The
-discriminator remains explicit so a future canonical envelope can transform at
-this one audited loader boundary instead of guessing from private record shape.
+Rows join to public inputs by `id_key`. Under the `direct`
+`task_payload_envelope`, `task_payload_key` must contain an object or a
+JSON-encoded object, and the loader passes that object through unchanged; the
+`robot_task` envelope decodes the same wire shape and then reshapes it into the
+canonical robotics payload. The discriminator remains explicit so a further
+envelope transforms at this one audited loader boundary instead of guessing from
+private record shape.
 The resulting payload uses dedicated `WorkflowInput`, `AgentTask`, and
 `EnvironmentContext` fields; it is excluded from prompts, attribution, reprs,
 and persisted Workflow results.
