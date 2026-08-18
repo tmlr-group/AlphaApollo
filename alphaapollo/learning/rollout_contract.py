@@ -39,20 +39,59 @@ REQUIRED_ROLLOUT_TENSOR_FIELDS = frozenset(
     }
 )
 
-REPRODUCIBILITY_META_FIELDS = frozenset(
-    {
-        "policy_version",
-        "checkpoint",
-        "sampling_config",
-        "seed",
-        "environment_config",
-        "code_sha",
-    }
-)
-
 
 class RolloutContractError(ValueError):
     """Raised when a producer returns a malformed Learning rollout batch."""
+
+
+@dataclass(frozen=True, slots=True)
+class LearningTurn:
+    """One framework-neutral step exposed to Learning algorithms."""
+
+    original_step_index: int
+    generated_text: str
+    prompt_token_ids: tuple[int, ...]
+    response_token_ids: tuple[int, ...]
+    rollout_logprobs: tuple[float, ...]
+    executed_action: Any
+    pre_action_observation: Any
+    raw_observation: Any
+    next_prompt: Any
+    raw_env_reward: float | None
+    environment_done: bool
+    done: bool
+    terminal_success: bool | None
+    termination_reason: str | None
+    response_format_valid: bool
+    env_action_valid: bool
+    environment_metadata: Mapping[str, Any]
+    provenance: Any
+
+
+@dataclass(frozen=True, slots=True)
+class LearningTrajectory:
+    """One complete trajectory independent of Reasoning implementation types."""
+
+    task_id: str
+    trajectory_id: str
+    group_id: str
+    sample_id: int
+    data_source: str
+    initial_observation: Any
+    turns: tuple[LearningTurn, ...]
+    termination_reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class LearningTrajectoryBatch:
+    """Stable algorithm-facing batch before tensor/DataProto conversion."""
+
+    trajectories: tuple[LearningTrajectory, ...]
+
+    def __post_init__(self) -> None:
+        identities = [item.trajectory_id for item in self.trajectories]
+        if len(identities) != len(set(identities)):
+            raise ValueError("Learning trajectory identities must be unique")
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,12 +148,6 @@ class RolloutBatch:
         return cls(tensors=tensors, non_tensors=non_tensors, meta_info=meta_info or {})
 
 
-def reproducibility_metadata(meta_info: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the producer metadata used to reproduce a rollout batch."""
-
-    return {key: meta_info[key] for key in REPRODUCIBILITY_META_FIELDS if key in meta_info}
-
-
 def _as_non_tensor_array(value: Any) -> np.ndarray:
     if isinstance(value, np.ndarray):
         return value
@@ -129,10 +162,11 @@ def _leading_dimension(value: Any, key: str) -> int:
 
 
 __all__ = [
-    "REPRODUCIBILITY_META_FIELDS",
+    "LearningTrajectory",
+    "LearningTrajectoryBatch",
+    "LearningTurn",
     "REQUIRED_ROLLOUT_TENSOR_FIELDS",
     "ROLLOUT_TENSOR_FIELDS",
     "RolloutBatch",
     "RolloutContractError",
-    "reproducibility_metadata",
 ]

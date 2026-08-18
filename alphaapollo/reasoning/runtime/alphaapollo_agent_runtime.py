@@ -47,7 +47,6 @@ from alphaapollo.reasoning.runtime.agent_runtime import (
     AgentTurn,
 )
 from alphaapollo.reasoning.runtime.environment_lifecycle import (
-    EnvironmentInitialization,
     effective_task_seed,
     invoke_environment_init,
     normalize_environment_init,
@@ -55,11 +54,6 @@ from alphaapollo.reasoning.runtime.environment_lifecycle import (
 from alphaapollo.reasoning.runtime.trajectory_slot import _TrajectorySlot
 
 __all__ = ["AlphaApolloAgentRuntime", "EnvironmentProjector"]
-
-# Preserve the existing private test/debugging name while shared lifecycle code
-# owns the implementation.
-_EnvironmentInit = EnvironmentInitialization
-_normalize_init = normalize_environment_init
 
 
 @runtime_checkable
@@ -379,7 +373,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     f"Environment batch returned {len(initial)} init results for {len(slots)} tasks"
                 )
             for slot, init_result in zip(slots, initial, strict=True):
-                slot.initialize(_normalize_init(init_result))
+                slot.initialize(normalize_environment_init(init_result))
             init_completed = True
 
             for _ in range(self._max_turns):

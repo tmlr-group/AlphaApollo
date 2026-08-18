@@ -111,7 +111,6 @@ def test_search_provider_vends_single_episode_environment(monkeypatch) -> None:
     monkeypatch.setattr(provider_module, "build_search_envs", build_search_envs)
     config = OmegaConf.create(
         {
-            "data": {"train_batch_size": 1, "val_batch_size": 1},
             "env": {
                 "env_name": "search",
                 "seed": 7,
@@ -123,8 +122,13 @@ def test_search_provider_vends_single_episode_environment(monkeypatch) -> None:
             },
         }
     )
-    train, validation = provider_module.make_environment_providers(config)
-    assert [pool.batch_size for pool in pools] == [2, 1]
+    train = provider_module.make_environment_provider(
+        config.env,
+        is_train=True,
+        env_num=1,
+        group_n=2,
+    )
+    assert [pool.batch_size for pool in pools] == [2]
 
     environment = train.environment_factory(
         SimpleNamespace(
@@ -146,7 +150,6 @@ def test_search_provider_vends_single_episode_environment(monkeypatch) -> None:
     assert transition.done is True
     assert transition.success is True
     train.close()
-    validation.close()
     assert all(pool.closed for pool in pools)
 
 
@@ -188,7 +191,7 @@ def test_presented_environment_preserves_raw_observations_and_executed_action(
     environment = provider_module._PresentedEnvironment(
         SearchEnvironment(session),
         name="search",
-        config=OmegaConf.create({"env": {"history_length": 1}}),
+        env_config=OmegaConf.create({"history_length": 1}),
     )
     initial = environment.init(
         EnvironmentContext(
@@ -230,7 +233,7 @@ def test_presented_sokoban_keeps_integer_action_and_renders_direction_history() 
     environment = provider_module._PresentedEnvironment(
         SokobanEnvironment(worker),
         name="sokoban",
-        config=OmegaConf.create({"env": {"history_length": 1}}),
+        env_config=OmegaConf.create({"history_length": 1}),
     )
     environment.init(
         EnvironmentContext(
@@ -276,8 +279,8 @@ def test_sokoban_provider_rejects_invalid_room_shape(dimensions) -> None:
     config.env.sokoban.dim_room = dimensions
 
     with pytest.raises(ValueError, match="dim_room"):
-        provider_module._make_provider(
-            config,
+        provider_module.make_environment_provider(
+            config.env,
             is_train=True,
             env_num=1,
             group_n=1,
@@ -289,8 +292,8 @@ def test_alfworld_provider_rejects_invalid_backend() -> None:
     config.env.alfworld.backend = ""
 
     with pytest.raises(ValueError, match="backend"):
-        provider_module._make_provider(
-            config,
+        provider_module.make_environment_provider(
+            config.env,
             is_train=True,
             env_num=1,
             group_n=1,

@@ -118,7 +118,9 @@ class AlphaApolloTaskRunner(TaskRunner):
         processor = hf_processor(local_path, trust_remote_code=trust, use_fast=True)
 
         # --- AlphaApollo injection: Common per-episode Environment providers ---
-        from alphaapollo.common.environment.provider import make_environment_providers
+        from alphaapollo.learning.on_policy.environment_providers import (
+            make_environment_providers,
+        )
         from alphaapollo.learning.on_policy.registry import trainer_class_for
         from alphaapollo.learning.on_policy.rollout import TrajectoryCollector
 

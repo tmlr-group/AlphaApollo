@@ -5,9 +5,10 @@ import pytest
 
 from alphaapollo.learning.adapters import RolloutDataProtoAdapter
 from alphaapollo.learning.rollout_contract import (
+    LearningTrajectory,
+    LearningTrajectoryBatch,
     RolloutBatch,
     RolloutContractError,
-    reproducibility_metadata,
 )
 
 
@@ -91,12 +92,17 @@ def test_rollout_contract_rejects_missing_or_misaligned_fields() -> None:
         RolloutBatch(tensors=_tensors(), non_tensors={"done": np.zeros(2)})
 
 
-def test_reproducibility_metadata_selects_only_canonical_fields() -> None:
-    meta = dict(_parity_fixture().meta_info)
-    meta["validate"] = True
+def test_learning_trajectory_batch_rejects_duplicate_identities() -> None:
+    trajectory = LearningTrajectory(
+        task_id="task",
+        trajectory_id="duplicate",
+        group_id="group",
+        sample_id=0,
+        data_source="test",
+        initial_observation="prompt",
+        turns=(),
+        termination_reason="final",
+    )
 
-    selected = reproducibility_metadata(meta)
-
-    assert selected["policy_version"] == "policy-7"
-    assert selected["seed"] == 17
-    assert "validate" not in selected
+    with pytest.raises(ValueError, match="identities must be unique"):
+        LearningTrajectoryBatch((trajectory, trajectory))

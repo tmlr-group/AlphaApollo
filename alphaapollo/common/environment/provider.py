@@ -213,10 +213,10 @@ class _WebShopClientProxy:
 class _PresentedEnvironment(BaseEnvironment[str, str]):
     """Add benchmark prompts/history around one canonical task Environment."""
 
-    def __init__(self, inner: BaseEnvironment[Any, str], *, name: str, config: Any) -> None:
+    def __init__(self, inner: BaseEnvironment[Any, str], *, name: str, env_config: Any) -> None:
         self._inner = inner
         self._name = name
-        self._config = config
+        self._env_config = env_config
         self._task = ""
         self._observation = ""
         self._history: list[tuple[str, str]] = []
@@ -287,7 +287,7 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
 
     def _prompt(self, metadata: Mapping[str, Any], *, init: bool) -> str:
         prompt = _PROMPTS[self._name]
-        history_length = int(getattr(self._config.env, "history_length", 0))
+        history_length = int(getattr(self._env_config, "history_length", 0))
         history = self._history[-history_length:] if history_length > 0 else []
         context = "\n".join(
             f"Observation: {observation}\nAction: {action}" for observation, action in history
@@ -335,7 +335,7 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
         )
         observation_limit = integer(
             value_or_default(
-                OmegaConf.select(self._config, "env.webshop.max_observation_chars"),
+                OmegaConf.select(self._env_config, "webshop.max_observation_chars"),
                 12000,
             ),
             name="env.webshop.max_observation_chars",
@@ -349,7 +349,7 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
                 available_actions=available,
             )
         history_limit = integer(
-            value_or_default(OmegaConf.select(self._config, "env.webshop.max_history_chars"), 8000),
+            value_or_default(OmegaConf.select(self._env_config, "webshop.max_history_chars"), 8000),
             name="env.webshop.max_history_chars",
             minimum=0,
         )
@@ -363,60 +363,35 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
         )
 
 
-def make_environment_providers(
-    config: Any,
-) -> tuple[EnvironmentProvider, EnvironmentProvider]:
-    """Create train/validation providers without exposing vector APIs to callers."""
-
-    group_n = integer(config.env.rollout.n, name="env.rollout.n", minimum=1)
-    validation_repeats = integer(
-        value_or_default(OmegaConf.select(config, "actor_rollout_ref.rollout.val_kwargs.n"), 1),
-        name="actor_rollout_ref.rollout.val_kwargs.n",
-        minimum=1,
-    )
-    return (
-        _make_provider(
-            config,
-            is_train=True,
-            env_num=int(config.data.train_batch_size),
-            group_n=group_n,
-        ),
-        _make_provider(
-            config,
-            is_train=False,
-            env_num=int(config.data.val_batch_size) * validation_repeats,
-            group_n=1,
-        ),
-    )
-
-
-def _make_provider(
-    config: Any,
+def make_environment_provider(
+    env_config: Any,
     *,
     is_train: bool,
     env_num: int,
     group_n: int,
 ) -> EnvironmentProvider:
-    name = str(config.env.env_name).casefold()
-    seed = int(config.env.seed) + (0 if is_train else 1000)
-    resources = OmegaConf.to_container(config.env.resources_per_worker, resolve=True)
+    """Create one benchmark provider from explicit Common Environment settings."""
+
+    name = str(env_config.env_name).casefold()
+    seed = int(env_config.seed) + (0 if is_train else 1000)
+    resources = OmegaConf.to_container(env_config.resources_per_worker, resolve=True)
     if "search" in name:
         pool = build_search_envs(
             seed=seed,
             env_num=env_num,
             group_n=group_n,
             is_train=is_train,
-            env_config=config.env,
+            env_config=env_config,
         )
 
         def build(slot: int, payload: Mapping[str, Any]):
             del payload
             inner = SearchEnvironment(_NonOwningProxy(pool.sessions[slot]))
-            return _PresentedEnvironment(inner, name="search", config=config)
+            return _PresentedEnvironment(inner, name="search", env_config=env_config)
 
         return EnvironmentProvider(pool, build)
     if "sokoban" in name:
-        raw_dimensions = value_or_default(OmegaConf.select(config, "env.sokoban.dim_room"), [6, 6])
+        raw_dimensions = value_or_default(OmegaConf.select(env_config, "sokoban.dim_room"), [6, 6])
         if (
             not isinstance(raw_dimensions, Sequence)
             or isinstance(raw_dimensions, (str, bytes))
@@ -427,7 +402,7 @@ def _make_provider(
             integer(value, name="env.sokoban.dim_room", minimum=1) for value in raw_dimensions
         )
         mode = string_choice(
-            value_or_default(OmegaConf.select(config, "env.sokoban.mode"), "tiny_rgb_array"),
+            value_or_default(OmegaConf.select(env_config, "sokoban.mode"), "tiny_rgb_array"),
             name="env.sokoban.mode",
             choices={"tiny_rgb_array", "list", "state", "rgb_array"},
         )
@@ -441,13 +416,13 @@ def _make_provider(
             env_kwargs={
                 "dim_room": dimensions,
                 "num_boxes": integer(
-                    value_or_default(OmegaConf.select(config, "env.sokoban.num_boxes"), 1),
+                    value_or_default(OmegaConf.select(env_config, "sokoban.num_boxes"), 1),
                     name="env.sokoban.num_boxes",
                     minimum=1,
                 ),
-                "max_steps": integer(config.env.max_steps, name="env.max_steps", minimum=1),
+                "max_steps": integer(env_config.max_steps, name="env.max_steps", minimum=1),
                 "search_depth": integer(
-                    value_or_default(OmegaConf.select(config, "env.sokoban.search_depth"), 30),
+                    value_or_default(OmegaConf.select(env_config, "sokoban.search_depth"), 30),
                     name="env.sokoban.search_depth",
                     minimum=1,
                 ),
@@ -459,9 +434,9 @@ def _make_provider(
             worker = _RayWorkerProxy(pool.workers[slot], pool._ray)
             inner = SokobanEnvironment(
                 worker,
-                require_think=_require_think(config, "sokoban"),
+                require_think=_require_think(env_config, "sokoban"),
             )
-            return _PresentedEnvironment(inner, name="sokoban", config=config)
+            return _PresentedEnvironment(inner, name="sokoban", env_config=env_config)
 
         return EnvironmentProvider(
             pool,
@@ -470,23 +445,23 @@ def _make_provider(
         )
     if "alfworld" in name:
         string_choice(
-            value_or_default(OmegaConf.select(config, "env.alfworld.backend"), "textworld"),
+            value_or_default(OmegaConf.select(env_config, "alfworld.backend"), "textworld"),
             name="env.alfworld.backend",
             choices={"textworld", "tw", "alfredtwenv"},
         )
-        config_path = OmegaConf.select(config, "env.alfworld.config_path")
+        config_path = OmegaConf.select(env_config, "alfworld.config_path")
         if not config_path:
             raise ValueError("ALFWorld requires env.alfworld.config_path")
         split = string_choice(
             value_or_default(
-                OmegaConf.select(config, "env.alfworld.eval_dataset"),
+                OmegaConf.select(env_config, "alfworld.eval_dataset"),
                 "eval_in_distribution",
             ),
             name="env.alfworld.eval_dataset",
             choices={"eval_in_distribution", "eval_out_of_distribution"},
         )
         reward_scale = finite_float(
-            value_or_default(OmegaConf.select(config, "env.alfworld.reward_scale"), 1.0),
+            value_or_default(OmegaConf.select(env_config, "alfworld.reward_scale"), 1.0),
             name="env.alfworld.reward_scale",
             minimum=0.0,
         )
@@ -498,7 +473,7 @@ def _make_provider(
             resources,
             is_train=is_train,
             eval_dataset=split,
-            max_steps=int(config.env.max_steps),
+            max_steps=int(env_config.max_steps),
             reward_scale=reward_scale,
         )
 
@@ -507,10 +482,10 @@ def _make_provider(
             worker = _AlfWorldWorkerProxy(pool.workers[slot], pool._ray, reward_scale=reward_scale)
             inner = AlfWorldEnvironment(
                 worker,
-                max_steps=int(config.env.max_steps),
-                require_think=_require_think(config, "alfworld"),
+                max_steps=int(env_config.max_steps),
+                require_think=_require_think(env_config, "alfworld"),
             )
-            return _PresentedEnvironment(inner, name="alfworld", config=config)
+            return _PresentedEnvironment(inner, name="alfworld", env_config=env_config)
 
         return EnvironmentProvider(pool, build)
     if "webshop" in name:
@@ -519,7 +494,7 @@ def _make_provider(
             env_num=env_num,
             group_n=group_n,
             is_train=is_train,
-            env_config=config.env,
+            env_config=env_config,
             resources_per_worker=resources,
         )
         goals: list[int] = []
@@ -549,13 +524,13 @@ def _make_provider(
             )
             inner = WebShopEnvironment(
                 client,
-                require_think=_require_think(config, "webshop"),
+                require_think=_require_think(env_config, "webshop"),
                 default_split=("train" if is_train else str(pool.eval_split)),
             )
-            return _PresentedEnvironment(inner, name="webshop", config=config)
+            return _PresentedEnvironment(inner, name="webshop", env_config=env_config)
 
         return EnvironmentProvider(pool, build, prepare_batch=prepare_batch)
-    raise ValueError(f"Environment {config.env.env_name} not supported")
+    raise ValueError(f"Environment {env_config.env_name} not supported")
 
 
 def _task_description(name: str, observation: str, metadata: Mapping[str, Any]) -> str:
@@ -570,9 +545,9 @@ def _task_description(name: str, observation: str, metadata: Mapping[str, Any]) 
     return observation.strip()
 
 
-def _require_think(config: Any, name: str) -> bool:
+def _require_think(env_config: Any, name: str) -> bool:
     return boolean(
-        value_or_default(OmegaConf.select(config, f"env.{name}.require_think"), True),
+        value_or_default(OmegaConf.select(env_config, f"{name}.require_think"), True),
         name=f"env.{name}.require_think",
     )
 
@@ -586,4 +561,4 @@ def _strip_webshop_task(observation: str, task: str) -> str:
     return " [SEP] ".join(parts[task_index + 1 :]).strip()
 
 
-__all__ = ["EnvironmentProvider", "make_environment_providers"]
+__all__ = ["EnvironmentProvider", "make_environment_provider"]

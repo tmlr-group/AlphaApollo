@@ -26,6 +26,10 @@ from alphaapollo.reasoning.runtime import (
     AgentTurn,
     AlphaApolloAgentRuntime,
 )
+from alphaapollo.reasoning.runtime.environment_lifecycle import (
+    EnvironmentInitialization,
+    normalize_environment_init,
+)
 from alphaapollo.reasoning.verification import AgentVerifier
 
 runtime_module = importlib.import_module("alphaapollo.reasoning.runtime.alphaapollo_agent_runtime")
@@ -1053,16 +1057,16 @@ def test_invalid_environment_init_record_fails_before_generation_and_cleans_up(
 def test_environment_init_shapes_normalize_to_private_copied_record() -> None:
     source = {"nested": {"value": 1}}
 
-    typed = runtime_module._normalize_init(_Init("typed", source))
-    legacy = runtime_module._normalize_init(("legacy", None))
+    typed = normalize_environment_init(_Init("typed", source))
+    legacy = normalize_environment_init(("legacy", None))
     source["nested"]["value"] = 2
 
-    assert isinstance(typed, runtime_module._EnvironmentInit)
+    assert isinstance(typed, EnvironmentInitialization)
     assert typed.observation == "typed"
     assert typed.metadata == {"nested": {"value": 1}}
     with pytest.raises(TypeError, match="do not support mutation"):
         typed.metadata["nested"]["value"] = 3
-    assert isinstance(legacy, runtime_module._EnvironmentInit)
+    assert isinstance(legacy, EnvironmentInitialization)
     assert legacy.observation == "legacy"
     assert legacy.metadata == {}
 

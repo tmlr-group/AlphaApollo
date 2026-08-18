@@ -27,12 +27,9 @@ from verl.utils.dataset.rl_dataset import collate_fn
 
 from alphaapollo.common.environment.provider import EnvironmentProvider
 from alphaapollo.learning.adapters import RolloutDataProtoAdapter
-from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
-    LearningTrajectoryBatch,
-    ReasoningRolloutConsumer,
-)
+from alphaapollo.learning.on_policy.rollout.reasoning_consumer import ReasoningRolloutConsumer
 from alphaapollo.learning.on_policy.rollout.utils import filter_group_data
-from alphaapollo.learning.rollout_contract import RolloutBatch
+from alphaapollo.learning.rollout_contract import LearningTrajectoryBatch, RolloutBatch
 
 
 def _trajectory_success_metrics(

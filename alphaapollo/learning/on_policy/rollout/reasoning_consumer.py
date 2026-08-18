@@ -15,8 +15,7 @@ implementations never depend on Reasoning classes directly.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -24,61 +23,16 @@ import torch
 
 from alphaapollo.common.environment.provider import EnvironmentProvider
 from alphaapollo.learning.adapters.rollout_tensors import build_rollout_row
+from alphaapollo.learning.rollout_contract import (
+    LearningTrajectory,
+    LearningTrajectoryBatch,
+    LearningTurn,
+)
 from alphaapollo.reasoning.runtime import (
     AgentResult,
     AgentTask,
     AlphaApolloAgentRuntime,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class LearningTurn:
-    """One framework-neutral step exposed to Learning algorithms."""
-
-    original_step_index: int
-    generated_text: str
-    prompt_token_ids: tuple[int, ...]
-    response_token_ids: tuple[int, ...]
-    rollout_logprobs: tuple[float, ...]
-    executed_action: Any
-    pre_action_observation: Any
-    raw_observation: Any
-    next_prompt: Any
-    raw_env_reward: float | None
-    environment_done: bool
-    done: bool
-    terminal_success: bool | None
-    termination_reason: str | None
-    response_format_valid: bool
-    env_action_valid: bool
-    environment_metadata: Mapping[str, Any]
-    provenance: Any
-
-
-@dataclass(frozen=True, slots=True)
-class LearningTrajectory:
-    """One complete trajectory independent of Reasoning implementation types."""
-
-    task_id: str
-    trajectory_id: str
-    group_id: str
-    sample_id: int
-    data_source: str
-    initial_observation: Any
-    turns: tuple[LearningTurn, ...]
-    termination_reason: str
-
-
-@dataclass(frozen=True, slots=True)
-class LearningTrajectoryBatch:
-    """Stable algorithm-facing batch before tensor/DataProto conversion."""
-
-    trajectories: tuple[LearningTrajectory, ...]
-
-    def __post_init__(self) -> None:
-        identities = [item.trajectory_id for item in self.trajectories]
-        if len(identities) != len(set(identities)):
-            raise ValueError("Learning trajectory identities must be unique")
 
 
 class ReasoningRolloutConsumer:
@@ -383,8 +337,5 @@ def _validate_provenance(
 
 
 __all__ = [
-    "LearningTrajectory",
-    "LearningTrajectoryBatch",
-    "LearningTurn",
     "ReasoningRolloutConsumer",
 ]
