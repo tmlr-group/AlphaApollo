@@ -7,7 +7,12 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.common.execution.robotics import RobotAction, RobotBackend, RobotTask
+from alphaapollo.common.execution.robotics import (
+    RobotAction,
+    RobotBackend,
+    RobotGeometryBackend,
+    RobotTask,
+)
 from alphaapollo.common.execution.robotics.backends import LiberoBackend
 from alphaapollo.common.execution.workspace import ArtifactStore
 
@@ -72,6 +77,7 @@ class _Env:
     def _obs(self) -> dict[str, Any]:
         return {
             "agentview_image": [[[self.steps, 0, 0]]],
+            "agentview_depth": [[[0.5]]],
             "robot0_eye_in_hand_image": None,
             "robot0_joint_pos": [0.1] * 7,
             "robot0_eef_pos": [0.0, 0.1, 0.2],
@@ -122,7 +128,7 @@ def _backend(
         artifact_store=store,
         image_orientation="raw",
         suite_loader=lambda name, order: suite or _Suite(),
-        env_factory=lambda folder, bddl, *, camera_height, camera_width: env,
+        env_factory=lambda folder, bddl, **options: env,
         image_encoder=lambda image: f"png:{image}".encode(),
         clock=lambda: "2026-08-16T00:00:00Z",
         **kwargs,
@@ -154,6 +160,55 @@ def test_libero_backend_uses_simulator_success_signal_and_publishes_artifacts(
     assert second.success is True
     assert second.termination_reason == "task_success"
     assert backend.steps_used == 2
+
+
+def test_libero_back_project_uses_current_metric_depth_and_calibration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _Env(succeeds_after=None)
+    factory_options: list[dict[str, Any]] = []
+
+    def factory(folder: str, bddl: str, **options: Any) -> _Env:
+        factory_options.append(options)
+        return env
+
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.robotics.backends.libero._camera_metadata",
+        lambda *args, **kwargs: {
+            "fixed_camera": {
+                "name": "agentview",
+                "height": 1,
+                "width": 1,
+                "intrinsics": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                "extrinsics": [
+                    [1.0, 0.0, 0.0, 0.1],
+                    [0.0, 1.0, 0.0, 0.2],
+                    [0.0, 0.0, 1.0, 0.3],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+            }
+        },
+    )
+    backend = LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_orientation="raw",
+        enable_depth=True,
+        settle_steps=0,
+        suite_loader=lambda name, order: _Suite(),
+        env_factory=factory,
+        image_encoder=lambda image: b"png",
+        depth_converter=lambda environment, depth: depth,
+        clock=lambda: "2026-08-18T00:00:00Z",
+    )
+
+    backend.reset(_task())
+    point = backend.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0)
+
+    assert isinstance(backend, RobotGeometryBackend)
+    assert factory_options == [{"camera_height": 256, "camera_width": 256, "camera_depths": True}]
+    assert point.depth_m == 0.5
+    assert point.world_xyz == pytest.approx((0.1, 0.2, 0.8))
+    assert point.observation_timestamp == "2026-08-18T00:00:00Z"
 
 
 def test_libero_image_failure_still_returns_the_successful_transition(tmp_path: Path) -> None:

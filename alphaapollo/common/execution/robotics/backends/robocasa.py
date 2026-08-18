@@ -15,8 +15,10 @@ from numbers import Integral
 from typing import Any, Protocol
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
+from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
 from alphaapollo.common.execution.robotics.schemas import (
     RobotAction,
+    RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
     RobotTask,
@@ -27,6 +29,7 @@ from alphaapollo.common.execution.workspace import ArtifactStore
 logger = logging.getLogger(__name__)
 
 ImageEncoder = Callable[[Any], bytes]
+DepthConverter = Callable[[Any, Any], Any]
 Clock = Callable[[], str]
 EnvironmentFactory = Callable[[RobotTask], "RoboCasaEnvironment"]
 
@@ -205,7 +208,9 @@ def _scene_metadata(task: RobotTask) -> dict[str, Any]:
     return scene
 
 
-def create_robocasa_environment(task: RobotTask) -> RoboCasaEnvironment:
+def create_robocasa_environment(
+    task: RobotTask, *, enable_depth: bool = False
+) -> RoboCasaEnvironment:
     """Create the exact scene triplet emitted by ``prepare_robocasa``.
 
     Imports stay inside the factory so base AlphaApollo does not require the
@@ -219,12 +224,28 @@ def create_robocasa_environment(task: RobotTask) -> RoboCasaEnvironment:
         raise RuntimeError(
             "creating a RoboCasa backend requires the optional 'robocasa' dependencies"
         ) from exc
-    return create_env(
-        env_name=scene["task_name"],
-        layout_and_style_ids=[(scene["layout_id"], scene["style_id"])],
-        seed=scene["scene_seed"],
-        render_onscreen=False,
-    )
+    options = {
+        "env_name": scene["task_name"],
+        "layout_and_style_ids": [(scene["layout_id"], scene["style_id"])],
+        "seed": scene["scene_seed"],
+        "render_onscreen": False,
+    }
+    if enable_depth:
+        options["camera_depths"] = True
+    return create_env(**options)
+
+
+def _default_depth_converter(environment: Any, depth: Any) -> Any:
+    try:
+        from robosuite.utils import camera_utils
+    except ImportError as exc:
+        raise RuntimeError(
+            "RoboCasa depth conversion requires the optional robosuite dependency"
+        ) from exc
+    sim = getattr(environment, "sim", None)
+    if sim is None:
+        raise RuntimeError("RoboCasa environment exposes no simulator for depth conversion")
+    return camera_utils.get_real_depth_map(sim, depth)
 
 
 class RoboCasaBackend:
@@ -236,30 +257,43 @@ class RoboCasaBackend:
         environment_factory: EnvironmentFactory = create_robocasa_environment,
         artifact_store: ArtifactStore | None = None,
         environment_version: str | None = None,
+        enable_depth: bool = False,
         image_encoder: ImageEncoder = _encode_png,
+        depth_converter: DepthConverter = _default_depth_converter,
         clock: Clock = _utc_now,
     ) -> None:
         if not callable(environment_factory):
             raise TypeError("environment_factory must be callable")
         if artifact_store is not None and not isinstance(artifact_store, ArtifactStore):
             raise TypeError("artifact_store must be an ArtifactStore")
+        if not isinstance(enable_depth, bool):
+            raise TypeError("enable_depth must be a bool")
         if environment_version is not None:
             if not isinstance(environment_version, str) or not environment_version.strip():
                 raise ValueError("environment_version must be a non-empty string when provided")
             environment_version = environment_version.strip()
         if not callable(image_encoder):
             raise TypeError("image_encoder must be callable")
+        if not callable(depth_converter):
+            raise TypeError("depth_converter must be callable")
         if not callable(clock):
             raise TypeError("clock must be callable")
-        self._environment_factory = environment_factory
+        self._environment_factory = (
+            (lambda task: create_robocasa_environment(task, enable_depth=enable_depth))
+            if environment_factory is create_robocasa_environment
+            else environment_factory
+        )
         self._artifact_store = artifact_store
         self._environment_version = environment_version
+        self._enable_depth = enable_depth
         self._image_encoder = image_encoder
+        self._depth_converter = depth_converter
         self._clock = clock
         self._environment: RoboCasaEnvironment | None = None
         self._task: RobotTask | None = None
         self._observation: RobotObservation | None = None
         self._cameras: dict[str, Any] = {}
+        self._depth_maps: dict[str, Any] = {}
         self._terminated = False
         self._truncated = False
         self._success: bool | None = None
@@ -327,6 +361,7 @@ class RoboCasaBackend:
                 raw_observation,
                 task=task,
                 cameras=cameras,
+                environment=environment,
             )
             # Resolve the horizon before publishing any episode state.  Some
             # robosuite versions expose numpy scalars or floats here.
@@ -336,6 +371,7 @@ class RoboCasaBackend:
                 configured_limit = None if horizon is None else int(horizon)
             max_episode_steps = self._positive_limit(configured_limit)
         except BaseException:
+            self._depth_maps = {}
             self._quiet_close(environment)
             raise
 
@@ -372,6 +408,37 @@ class RoboCasaBackend:
         if observation is None:
             raise RuntimeError("reset must be called before observe")
         return observation
+
+    def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
+        self._require_active("back_project")
+        if not self._enable_depth:
+            raise RuntimeError("RoboCasa metric depth is disabled; set enable_depth=true")
+        depth = self._depth_maps.get(camera)
+        if depth is None:
+            raise RuntimeError(f"current RoboCasa observation has no depth for camera {camera!r}")
+        camera_meta = self._cameras.get(camera)
+        if not isinstance(camera_meta, Mapping):
+            raise ValueError(f"unknown camera {camera!r}; available: {sorted(self._depth_maps)}")
+        width = int(camera_meta["width"])
+        height = int(camera_meta["height"])
+        if not 0 <= pixel_x < width or not 0 <= pixel_y < height:
+            raise ValueError(
+                f"pixel ({pixel_x}, {pixel_y}) is outside camera {camera!r} image {width}x{height}"
+            )
+        depth_m = self._depth_value(depth, pixel_x=pixel_x, pixel_y=pixel_y)
+        observation = self.observe()
+        return ground_metric_depth(
+            camera=camera,
+            pixel_x=pixel_x,
+            pixel_y=pixel_y,
+            image_width=width,
+            image_height=height,
+            depth_m=depth_m,
+            intrinsics=camera_meta["intrinsics"],
+            camera_to_world=camera_meta["extrinsics"],
+            steps_used=self._steps_used,
+            observation_timestamp=observation.timestamp,
+        )
 
     def execute(self, action: RobotAction) -> RobotTransition:
         self._require_active("execute")
@@ -478,14 +545,23 @@ class RoboCasaBackend:
         *,
         task: RobotTask | None,
         cameras: Mapping[str, Any] | None = None,
+        environment: Any | None = None,
     ) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise TypeError("RoboCasa observation must be a mapping")
+        resolved_cameras = self._cameras if cameras is None else cameras
+        self._update_depth_maps(
+            raw,
+            environment=environment or self._environment,
+            cameras=resolved_cameras,
+        )
         state: dict[str, Any] = {}
         artifact_refs: list[ArtifactRef] = []
         artifact_roles: dict[str, str] = {}
         for key, value in raw.items():
             name = str(key)
+            if name.endswith("_depth"):
+                continue
             if name.endswith("_image") or name.endswith("_rgb"):
                 if value is None:
                     continue
@@ -515,7 +591,6 @@ class RoboCasaBackend:
         # nests under state.proprio (matching LIBERO), so consumers never need
         # to guess between nested and flat layouts.
         state = {"proprio": state}
-        resolved_cameras = self._cameras if cameras is None else cameras
         if resolved_cameras:
             metadata["cameras"] = dict(resolved_cameras)
         if task is not None:
@@ -526,6 +601,53 @@ class RoboCasaBackend:
             timestamp=self._clock(),
             backend_metadata=metadata,
         )
+
+    @staticmethod
+    def _depth_value(depth: Any, *, pixel_x: int, pixel_y: int) -> float:
+        try:
+            value = depth[pixel_y][pixel_x]
+        except (IndexError, KeyError, TypeError) as exc:
+            raise ValueError("depth buffer does not match the advertised camera size") from exc
+        if hasattr(value, "item") and callable(value.item):
+            value = value.item()
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            if len(value) != 1:
+                raise ValueError("depth pixels must be scalar or single-channel")
+            value = value[0]
+        depth_m = float(value)
+        if not math.isfinite(depth_m) or depth_m <= 0:
+            raise ValueError(f"invalid metric depth {depth_m!r} at pixel ({pixel_x}, {pixel_y})")
+        return depth_m
+
+    def _update_depth_maps(
+        self,
+        raw: Mapping[str, Any],
+        *,
+        environment: Any,
+        cameras: Mapping[str, Any],
+    ) -> None:
+        self._depth_maps = {}
+        if not self._enable_depth:
+            return
+        if environment is None:
+            raise RuntimeError("RoboCasa environment is unavailable for depth conversion")
+        maps: dict[str, Any] = {}
+        for key, value in raw.items():
+            name = str(key)
+            if not name.endswith("_depth") or value is None:
+                continue
+            base = name[: -len("_depth")]
+            camera = next(
+                (
+                    candidate
+                    for candidate in (f"{base}_image", f"{base}_rgb", base)
+                    if candidate in cameras
+                ),
+                None,
+            )
+            if camera is not None:
+                maps[camera] = self._depth_converter(environment, value)
+        self._depth_maps = maps
 
     def _convert_observation_after_step(
         self, raw: Any, *, task: RobotTask | None
@@ -544,7 +666,7 @@ class RoboCasaBackend:
             dropped: list[str] = []
             for key, value in raw.items():
                 name = str(key)
-                if name.endswith("_image") or name.endswith("_rgb"):
+                if name.endswith("_image") or name.endswith("_rgb") or name.endswith("_depth"):
                     continue
                 try:
                     state[name] = _json_value(value, path=f"$.state.{name}")
@@ -647,6 +769,7 @@ class RoboCasaBackend:
         self._task = None
         self._observation = None
         self._cameras = {}
+        self._depth_maps = {}
         self._terminated = False
         self._truncated = False
         self._success = None

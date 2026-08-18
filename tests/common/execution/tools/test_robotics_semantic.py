@@ -12,6 +12,7 @@ import pytest
 
 from alphaapollo.common.execution.robotics import (
     RobotAction,
+    RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
     RobotTask,
@@ -137,7 +138,12 @@ class _PerceptionProvider:
     def inspect(self, request: PerceptionRequest) -> PerceptionResult:
         self.requests.append(request)
         item = (
-            {"label": request.query, "mask_ref": "artifact://mask/1", "score": 0.9}
+            {
+                "label": request.query,
+                "mask_ref": "artifact://mask/1",
+                "score": 0.9,
+                "centroid": [1.0, 2.0],
+            }
             if request.operation == "segment"
             else {"label": request.query or "cup", "box": [1, 2, 3, 4], "score": 0.8}
         )
@@ -186,6 +192,7 @@ def test_specs_are_semantic_provider_neutral_and_catalog_compatible() -> None:
         "detect_objects",
         "view_env_state",
         "view_camera_meta",
+        "back_project",
         "set_gripper",
         "retreat",
         "move_to",
@@ -231,6 +238,11 @@ def test_catalog_enforces_semantic_tool_schema_constraints() -> None:
             arguments={"x": 0.0, "y": 0.0, "z": 0.5, "tolerance_m": -5},
         ),
         ToolRequest(
+            call_id="back-project-invalid",
+            tool_id="back_project",
+            arguments={"pixel": {"x": -1, "y": 2}},
+        ),
+        ToolRequest(
             call_id="vla-unbounded",
             tool_id="vla_act",
             arguments={"instruction": "move", "max_actions": 1_000_000},
@@ -248,7 +260,8 @@ def test_catalog_enforces_semantic_tool_schema_constraints() -> None:
     # would drive the gripper into the table and report success.
     assert "must be greater than 0" in errors[4].message
     assert "must be greater than 0" in errors[5].message
-    assert "less than or equal to 200" in errors[6].message
+    assert "greater than or equal to 0" in errors[6].message
+    assert "less than or equal to 200" in errors[7].message
 
 
 def test_catalog_rejects_schema_keywords_validation_cannot_enforce() -> None:
@@ -430,6 +443,8 @@ def test_perception_tools_read_observation_without_executing_backend() -> None:
         "detect_objects",
     ]
     assert segment_payload["items"][0]["mask_ref"] == "artifact://mask/1"
+    assert segment_payload["items"][0]["world_xyz"] is None
+    assert segment_payload["items"][0]["grounding_valid"] is False
     assert segment_payload["observation"]["state"]["camera"]["artifact_id"] == ("sha256:frame-1")
     assert detection_payload["items"][0]["label"] == "cup"
     assert backend.calls == []
@@ -576,6 +591,7 @@ def test_executable_specs_exclude_environment_owned_finish() -> None:
         "detect_objects",
         "view_env_state",
         "view_camera_meta",
+        "back_project",
         "set_gripper",
         "retreat",
         "move_to",
@@ -703,6 +719,19 @@ class _ServoBackend:
             success=None,
         )
 
+    def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
+        return RobotGroundedPoint(
+            camera=camera,
+            pixel_x=pixel_x,
+            pixel_y=pixel_y,
+            image_width=4,
+            image_height=4,
+            depth_m=0.5,
+            world_xyz=(pixel_x - 2.0, pixel_y - 2.0, 0.5),
+            steps_used=self.steps_used,
+            observation_timestamp="2026-08-16T00:00:00Z",
+        )
+
     def close(self) -> None:
         return None
 
@@ -760,6 +789,71 @@ def test_view_camera_meta_selects_and_rejects_cameras() -> None:
     )
     assert missing.exit_code == 1
     assert "camera metadata" in missing.stderr
+
+
+def test_back_project_returns_auditable_world_coordinates() -> None:
+    handlers, _ = _servo_handlers()
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="project-1",
+            tool_id="back_project",
+            arguments={"camera": "fixed_camera", "pixel": {"x": 1, "y": 2}},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    payload = json.loads(response.stdout)
+
+    assert response.exit_code == 0
+    assert payload["pixel"] == {"x": 1, "y": 2}
+    assert payload["world_xyz"] == [-1.0, 0.0, 0.5]
+    assert payload["depth_m"] == 0.5
+    assert payload["frame"] == "world"
+
+
+def test_back_project_fails_recoverably_without_geometry_capability() -> None:
+    handlers, _, _, _ = _handlers()
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="project-missing",
+            tool_id="back_project",
+            arguments={"pixel": {"x": 1, "y": 2}},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+
+    assert response.exit_code == 1
+    assert "live metric depth" in response.stderr
+
+
+def test_segment_returns_world_xyz_verifiable_by_back_project() -> None:
+    handlers, _ = _servo_handlers()
+    segment = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="segment-grounded",
+            tool_id="segment",
+            arguments={"query": "red cup"},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    projected = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="segment-verify",
+            tool_id="back_project",
+            arguments={"pixel": {"x": 1, "y": 2}},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+
+    item = json.loads(segment.stdout)["items"][0]
+    point = json.loads(projected.stdout)
+    assert item["centroid_pixel"] == {"x": 1, "y": 2}
+    assert item["grounding_valid"] is True
+    assert item["world_xyz"] == point["world_xyz"]
+    assert item["depth_m"] == point["depth_m"]
 
 
 def test_set_gripper_holds_the_command_and_reports_state() -> None:

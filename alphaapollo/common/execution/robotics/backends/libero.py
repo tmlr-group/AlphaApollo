@@ -28,8 +28,10 @@ from alphaapollo.common.execution.robotics.backends.recording import (
     VideoSinkFactory,
     open_mp4_sink,
 )
+from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
 from alphaapollo.common.execution.robotics.schemas import (
     RobotAction,
+    RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
     RobotTask,
@@ -40,6 +42,7 @@ from alphaapollo.common.execution.workspace import ArtifactStore
 logger = logging.getLogger(__name__)
 
 ImageEncoder = Callable[[Any], bytes]
+DepthConverter = Callable[[Any, Any], Any]
 Clock = Callable[[], str]
 SuiteLoader = Callable[[str, int], Any]
 EnvFactory = Callable[..., Any]
@@ -57,6 +60,10 @@ ACTION_DIM = 7
 _IMAGE_ROLES = {
     "agentview_image": "fixed_camera",
     "robot0_eye_in_hand_image": "wrist_camera",
+}
+_DEPTH_ROLES = {
+    "agentview_depth": "fixed_camera",
+    "robot0_eye_in_hand_depth": "wrist_camera",
 }
 _PROPRIO_KEYS = (
     "robot0_joint_pos",
@@ -124,6 +131,7 @@ def _default_env_factory(
     *,
     camera_height: int,
     camera_width: int,
+    camera_depths: bool = False,
 ) -> Any:
     """Open an offscreen LIBERO environment for one BDDL task file."""
 
@@ -141,7 +149,25 @@ def _default_env_factory(
         bddl_file_name=bddl_path,
         camera_heights=camera_height,
         camera_widths=camera_width,
+        camera_depths=camera_depths,
     )
+
+
+def _default_depth_converter(env: Any, depth: Any) -> Any:
+    """Convert MuJoCo's normalized depth buffer into metric z-depth."""
+
+    try:
+        from robosuite.utils import camera_utils
+    except ImportError as exc:
+        raise RuntimeError(
+            "LIBERO depth conversion requires the optional robosuite dependency"
+        ) from exc
+    sim = getattr(env, "sim", None)
+    if sim is None:
+        sim = getattr(getattr(env, "env", None), "sim", None)
+    if sim is None:
+        raise RuntimeError("LIBERO environment exposes no simulator for depth conversion")
+    return camera_utils.get_real_depth_map(sim, depth)
 
 
 def _resolve_success_oracle(env: Any) -> Callable[[], Any]:
@@ -293,12 +319,14 @@ class LiberoBackend:
         max_episode_steps: int | None = None,
         environment_version: str | None = None,
         image_orientation: str = "upright",
+        enable_depth: bool = False,
         settle_steps: int = 10,
         record_dir: str | os.PathLike[str] | None = None,
         record_fps: int = 20,
         suite_loader: SuiteLoader = _default_suite_loader,
         env_factory: EnvFactory = _default_env_factory,
         image_encoder: ImageEncoder = _encode_png,
+        depth_converter: DepthConverter = _default_depth_converter,
         video_sink_factory: VideoSinkFactory = open_mp4_sink,
         clock: Clock = _utc_now,
     ) -> None:
@@ -318,6 +346,8 @@ class LiberoBackend:
                 f"image_orientation must be one of {list(_IMAGE_ORIENTATIONS)}, "
                 f"got {image_orientation!r}"
             )
+        if not isinstance(enable_depth, bool):
+            raise TypeError("enable_depth must be a bool")
         self._settle_steps = _nonnegative_int(settle_steps, name="settle_steps")
         if not callable(suite_loader):
             raise TypeError("suite_loader must be callable")
@@ -325,11 +355,14 @@ class LiberoBackend:
             raise TypeError("env_factory must be callable")
         if not callable(image_encoder):
             raise TypeError("image_encoder must be callable")
+        if not callable(depth_converter):
+            raise TypeError("depth_converter must be callable")
         if not callable(clock):
             raise TypeError("clock must be callable")
         self._artifact_store = artifact_store
         self._environment_version = environment_version
         self._image_orientation = image_orientation
+        self._enable_depth = enable_depth
         self._recorder = (
             None
             if record_dir is None
@@ -340,12 +373,14 @@ class LiberoBackend:
         self._suite_loader = suite_loader
         self._env_factory = env_factory
         self._image_encoder = image_encoder
+        self._depth_converter = depth_converter
         self._clock = clock
         self._env: Any = None
         self._success_oracle: Callable[[], Any] | None = None
         self._task: RobotTask | None = None
         self._observation: RobotObservation | None = None
         self._environment_metadata: dict[str, Any] | None = None
+        self._depth_maps: dict[str, Any] = {}
         self._terminated = False
         self._truncated = False
         self._success: bool | None = None
@@ -395,11 +430,16 @@ class LiberoBackend:
                 f"range for {len(init_states)} prepared initial states"
             )
 
+        env_options = {
+            "camera_height": self._camera_height,
+            "camera_width": self._camera_width,
+        }
+        if self._enable_depth:
+            env_options["camera_depths"] = True
         env = self._env_factory(
             spec["problem_folder"],
             spec["bddl_file"],
-            camera_height=self._camera_height,
-            camera_width=self._camera_width,
+            **env_options,
         )
         # Build everything fallible before committing any state, so a failure
         # closes the env and leaves the backend cleanly inactive.
@@ -456,8 +496,10 @@ class LiberoBackend:
                 task=task,
                 environment_metadata=environment_metadata,
                 steps_used=0,
+                environment=env,
             )
         except BaseException:
+            self._depth_maps = {}
             self._quiet_close(env)
             raise
 
@@ -505,6 +547,44 @@ class LiberoBackend:
         if observation is None:
             raise RuntimeError("reset must be called before observe")
         return observation
+
+    def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
+        """Ground one displayed-image pixel against the current metric depth."""
+
+        self._require_active("back_project")
+        if not self._enable_depth:
+            raise RuntimeError("LIBERO metric depth is disabled; set enable_depth=true")
+        depth = self._depth_maps.get(camera)
+        if depth is None:
+            raise RuntimeError(f"current LIBERO observation has no depth for camera {camera!r}")
+        metadata = self._environment_metadata or {}
+        cameras = metadata.get("cameras", {})
+        camera_meta = cameras.get(camera) if isinstance(cameras, Mapping) else None
+        if not isinstance(camera_meta, Mapping):
+            raise ValueError(f"unknown camera {camera!r}; available: {sorted(self._depth_maps)}")
+        width = int(camera_meta["width"])
+        height = int(camera_meta["height"])
+        if not 0 <= pixel_x < width or not 0 <= pixel_y < height:
+            raise ValueError(
+                f"pixel ({pixel_x}, {pixel_y}) is outside camera {camera!r} image {width}x{height}"
+            )
+        raw_x, raw_y = self._raw_pixel(pixel_x, pixel_y, width=width, height=height)
+        depth_m = self._depth_value(depth, pixel_x=raw_x, pixel_y=raw_y)
+        observation = self.observe()
+        return ground_metric_depth(
+            camera=camera,
+            pixel_x=pixel_x,
+            pixel_y=pixel_y,
+            calibration_pixel_x=raw_x,
+            calibration_pixel_y=raw_y,
+            image_width=width,
+            image_height=height,
+            depth_m=depth_m,
+            intrinsics=camera_meta["intrinsics"],
+            camera_to_world=camera_meta["extrinsics"],
+            steps_used=self._steps_used,
+            observation_timestamp=observation.timestamp,
+        )
 
     def execute(self, action: RobotAction) -> RobotTransition:
         self._require_active("execute")
@@ -700,9 +780,11 @@ class LiberoBackend:
         environment_metadata: Mapping[str, Any],
         steps_used: int,
         include_images: bool = True,
+        environment: Any | None = None,
     ) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise TypeError("LIBERO observation must be a mapping")
+        self._update_depth_maps(raw, environment=environment or self._env)
         artifact_refs: list[ArtifactRef] = []
         artifact_roles: dict[str, str] = {}
         for source, role in _IMAGE_ROLES.items():
@@ -821,6 +903,44 @@ class LiberoBackend:
             return array[::-1]
         return array[::-1, ::-1]
 
+    def _raw_pixel(self, pixel_x: int, pixel_y: int, *, width: int, height: int) -> tuple[int, int]:
+        if self._image_orientation == "raw":
+            return pixel_x, pixel_y
+        if self._image_orientation == "upright":
+            return pixel_x, height - 1 - pixel_y
+        return width - 1 - pixel_x, height - 1 - pixel_y
+
+    @staticmethod
+    def _depth_value(depth: Any, *, pixel_x: int, pixel_y: int) -> float:
+        try:
+            value = depth[pixel_y][pixel_x]
+        except (IndexError, KeyError, TypeError) as exc:
+            raise ValueError("depth buffer does not match the advertised camera size") from exc
+        if hasattr(value, "item") and callable(value.item):
+            value = value.item()
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            if len(value) != 1:
+                raise ValueError("depth pixels must be scalar or single-channel")
+            value = value[0]
+        depth_m = float(value)
+        if not math.isfinite(depth_m) or depth_m <= 0:
+            raise ValueError(f"invalid metric depth {depth_m!r} at pixel ({pixel_x}, {pixel_y})")
+        return depth_m
+
+    def _update_depth_maps(self, raw: Mapping[str, Any], *, environment: Any) -> None:
+        self._depth_maps = {}
+        if not self._enable_depth:
+            return
+        if environment is None:
+            raise RuntimeError("LIBERO environment is unavailable for depth conversion")
+        maps: dict[str, Any] = {}
+        for source, role in _DEPTH_ROLES.items():
+            value = raw.get(source)
+            if value is None or getattr(value, "size", None) == 0:
+                continue
+            maps[role] = self._depth_converter(environment, value)
+        self._depth_maps = maps
+
     @staticmethod
     def _action_rows(action: RobotAction) -> tuple[tuple[float, ...], ...]:
         raw = action.arguments.get("values")
@@ -863,6 +983,7 @@ class LiberoBackend:
         self._task = None
         self._observation = None
         self._environment_metadata = None
+        self._depth_maps = {}
         self._terminated = False
         self._truncated = False
         self._success = None
