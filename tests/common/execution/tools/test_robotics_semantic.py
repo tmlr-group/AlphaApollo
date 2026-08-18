@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -992,3 +995,113 @@ def test_primitives_fail_recoverably_without_proprioception() -> None:
 
     assert response.exit_code == 1
     assert "robot0_eef_pos" in response.stderr
+
+
+def _live_client_threads() -> list[threading.Thread]:
+    return [thread for thread in threading.enumerate() if thread.name == "alphaapollo-mcp-client"]
+
+
+def _wait_until(predicate: Any, *, timeout_s: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def test_streamable_http_client_retires_its_thread_when_the_transport_hangs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server that accepts the connection and never speaks must leave nothing behind.
+
+    One client is built per provider per episode, so a session that cannot be
+    retired costs an event loop, a selector, and an open socket for every
+    episode that reaches an unresponsive endpoint. The constructor's own
+    cleanup must finish before it raises, not eventually.
+    """
+
+    monkeypatch.setattr(mcp_adapters, "_STARTUP_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(mcp_adapters, "_SHUTDOWN_TIMEOUT_S", 0.5)
+    loops: list[asyncio.AbstractEventLoop] = []
+    new_event_loop = asyncio.new_event_loop
+
+    def record_loop() -> asyncio.AbstractEventLoop:
+        loop = new_event_loop()
+        loops.append(loop)
+        return loop
+
+    monkeypatch.setattr(asyncio, "new_event_loop", record_loop)
+
+    class HangingTransport:
+        async def __aenter__(self) -> tuple[object, object, None]:
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        mcp_adapters,
+        "_load_mcp_sdk",
+        lambda: (object, lambda _endpoint: HangingTransport()),
+    )
+
+    with pytest.raises(mcp_adapters.MCPClientError, match="timed out while initializing"):
+        mcp_adapters.StreamableHTTPMCPClient("http://mcp.test", default_timeout_s=1)
+
+    assert not _live_client_threads(), "the constructor returned before its loop thread died"
+    assert loops and all(loop.is_closed() for loop in loops), "the event loop was never closed"
+
+
+def test_streamable_http_client_reports_why_a_started_session_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session that dies after the handshake must not read as "never started"."""
+
+    monkeypatch.setattr(mcp_adapters, "_SHUTDOWN_TIMEOUT_S", 0.5)
+
+    class FakeTransport:
+        async def __aenter__(self) -> tuple[object, object, None]:
+            return object(), object(), None
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    class FakeSession:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeSession:
+            return self
+
+        async def initialize(self) -> None:
+            return None
+
+        async def call_tool(self, *_args: object, **_kwargs: object) -> object:
+            raise AssertionError("the session is gone")
+
+        async def __aexit__(self, *_args: object) -> None:
+            raise RuntimeError("transport dropped mid-episode")
+
+    monkeypatch.setattr(
+        mcp_adapters,
+        "_load_mcp_sdk",
+        lambda: (FakeSession, lambda _endpoint: FakeTransport()),
+    )
+
+    client = mcp_adapters.StreamableHTTPMCPClient("http://mcp.test", default_timeout_s=1)
+    try:
+        loop = client._loop
+        stop_event = client._stop_event
+        assert loop is not None and stop_event is not None
+        loop.call_soon_threadsafe(stop_event.set)
+        assert _wait_until(lambda: client._session is None)
+
+        with pytest.raises(mcp_adapters.MCPClientError, match="transport dropped mid-episode"):
+            client.call_tool("probe", {})
+    finally:
+        with pytest.raises(RuntimeError, match="transport dropped mid-episode"):
+            client.close()
+
+    assert _wait_until(lambda: not _live_client_threads())

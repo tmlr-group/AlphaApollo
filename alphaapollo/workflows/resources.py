@@ -2064,7 +2064,7 @@ def _mcp_perception_provider(value: object) -> object:
         raise
 
 
-def _robotics_vla_provider(value: object, *, artifact_store: object | None = None) -> object:
+def _robotics_vla_provider(value: object) -> object:
     resource = _nested_resource(value, where="environment.options.providers.vla")
     if resource.type == "fake":
         return _fake_vla_provider(value)
@@ -2073,7 +2073,7 @@ def _robotics_vla_provider(value: object, *, artifact_store: object | None = Non
     raise ConfigError(f"unsupported VLA provider type {resource.type!r}")
 
 
-def _robotics_perception_provider(value: object, *, artifact_store: object | None = None) -> object:
+def _robotics_perception_provider(value: object) -> object:
     resource = _nested_resource(value, where="environment.options.providers.perception")
     if resource.type == "fake":
         return _fake_perception_provider(value)
@@ -2122,11 +2122,9 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     resources: list[object] = [backend]
     try:
         providers = dict(options["providers"])
-        vla_provider = _robotics_vla_provider(providers["vla"], artifact_store=artifact_store)
+        vla_provider = _robotics_vla_provider(providers["vla"])
         resources.append(vla_provider)
-        perception_provider = _robotics_perception_provider(
-            providers["perception"], artifact_store=artifact_store
-        )
+        perception_provider = _robotics_perception_provider(providers["perception"])
         resources.append(perception_provider)
         executor = RoboticsToolExecutor(
             build_robotics_tool_executors(

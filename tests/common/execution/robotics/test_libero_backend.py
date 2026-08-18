@@ -112,9 +112,12 @@ def _backend(
     artifact_dir: Path | None,
     *,
     suite: _Suite | None = None,
+    settle_steps: int | None = 0,
     **kwargs: Any,
 ) -> LiberoBackend:
     store = None if artifact_dir is None else ArtifactStore(artifact_dir)
+    if settle_steps is not None:
+        kwargs.setdefault("settle_steps", settle_steps)
     return LiberoBackend(
         artifact_store=store,
         image_orientation="raw",
@@ -153,6 +156,102 @@ def test_libero_backend_uses_simulator_success_signal_and_publishes_artifacts(
     assert backend.steps_used == 2
 
 
+def test_libero_image_failure_still_returns_the_successful_transition(tmp_path: Path) -> None:
+    env = _Env(succeeds_after=1)
+    calls = 0
+
+    def encoder(image: Any) -> bytes:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("artifact disk full")
+        return b"png"
+
+    backend = LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        suite_loader=lambda name, order: _Suite(),
+        env_factory=lambda folder, bddl, *, camera_height, camera_width: env,
+        image_encoder=encoder,
+        image_orientation="raw",
+        settle_steps=0,
+    )
+    backend.reset(_task())
+
+    transition = backend.execute(_action())
+
+    assert transition.terminated is True
+    assert transition.success is True
+    assert transition.observation.state["proprio"]["robot0_eef_pos"] == (0.0, 0.1, 0.2)
+    assert transition.observation.backend_metadata["observation_warning"]
+
+
+def test_libero_noncanonical_step_data_is_degraded_without_losing_success(
+    tmp_path: Path,
+) -> None:
+    class _DivergedEnv(_Env):
+        def _obs(self) -> dict[str, Any]:
+            observation = super()._obs()
+            if self.steps:
+                observation["robot0_eef_pos"] = [float("nan"), 0.1, 0.2]
+            return observation
+
+        def step(self, action: list[float]) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+            observation, _reward, done, info = super().step(action)
+            return observation, float("nan"), done, info
+
+    env = _DivergedEnv(succeeds_after=1)
+    backend = _backend(env, tmp_path / "artifacts")
+    backend.reset(_task())
+
+    transition = backend.execute(_action())
+
+    assert transition.terminated is True and transition.success is True
+    assert transition.observation is backend.observe()
+    assert "robot0_eef_pos" not in transition.observation.state["proprio"]
+    assert transition.observation.backend_metadata["dropped_state_fields"] == ("robot0_eef_pos",)
+    assert "reward" not in transition.info
+    assert transition.info["transition_warnings"]
+
+
+def test_libero_recorder_failure_does_not_discard_the_transition(tmp_path: Path) -> None:
+    env = _Env(succeeds_after=1)
+
+    class _FailingSink:
+        calls = 0
+
+        def __init__(self, path: Path, fps: int) -> None:
+            self.path = path
+
+        def append(self, frame: Any) -> None:
+            type(self).calls += 1
+            if type(self).calls > 1:
+                raise OSError("artifact disk full")
+
+        def close(self) -> None:
+            pass
+
+    backend = _backend(
+        env,
+        tmp_path / "artifacts",
+        record_dir=tmp_path / "rollout",
+        video_sink_factory=_FailingSink,
+    )
+    backend.reset(_task())
+
+    transition = backend.execute(_action())
+
+    assert transition.terminated is True
+    assert transition.success is True
+    assert backend._recorder is not None
+    assert backend._recorder.active is False
+    import json
+
+    episode = json.loads((tmp_path / "rollout" / "episode-000" / "episode.json").read_text())
+    assert episode["summary"]["reason"] == "recording_failed"
+    assert "artifact disk full" in episode["summary"]["recorder_error"]
+    assert episode["summary"]["steps_recorded"] == 1
+
+
 def test_libero_backend_treats_truncation_as_failure(tmp_path: Path) -> None:
     env = _Env(succeeds_after=None)
     backend = _backend(env, tmp_path / "artifacts")
@@ -164,6 +263,22 @@ def test_libero_backend_treats_truncation_as_failure(tmp_path: Path) -> None:
     assert transition.truncated is True
     assert transition.success is False
     assert transition.termination_reason == "time_limit"
+
+
+def test_libero_distinguishes_environment_done_from_time_limit(tmp_path: Path) -> None:
+    class _DoneEnv(_Env):
+        def step(self, action: list[float]) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+            observation, reward, _done, info = super().step(action)
+            return observation, reward, True, info
+
+    env = _DoneEnv(succeeds_after=None)
+    backend = _backend(env, tmp_path / "artifacts")
+    backend.reset(_task(max_episode_steps=10))
+
+    transition = backend.execute(_action())
+
+    assert transition.truncated is True
+    assert transition.termination_reason == "environment_done"
 
 
 def test_libero_backend_executes_action_chunks_and_stops_at_terminal(
@@ -190,6 +305,23 @@ def test_libero_backend_rejects_a_different_suite_task(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()
+
+
+def test_libero_failed_rereset_invalidates_the_previous_episode(tmp_path: Path) -> None:
+    env = _Env()
+    backend = _backend(env, tmp_path / "artifacts")
+    backend.reset(_task())
+
+    with pytest.raises(ValueError, match="out of range"):
+        backend.reset(_task(initial_state_index=99))
+
+    assert env.closed is True
+    assert backend.success is None
+    assert backend.steps_used == 0
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.execute(_action())
 
 
 def test_libero_backend_rejects_different_task_language(tmp_path: Path) -> None:
@@ -255,11 +387,31 @@ def test_libero_backend_validates_actions_and_closes_the_environment(
         backend.execute(_action([True] * 7))
     with pytest.raises(ValueError, match="7 values"):
         backend.execute(_action([0.1, -0.2]))
+    assert env.actions == []
 
     backend.close()
     backend.close()
     assert env.closed is True
     with pytest.raises(RuntimeError, match="closed"):
+        backend.observe()
+
+
+def test_libero_post_step_contract_failure_invalidates_the_episode(tmp_path: Path) -> None:
+    class _BrokenOracleEnv(_Env):
+        def check_success(self) -> bool:
+            if self.steps:
+                raise RuntimeError("success oracle disconnected")
+            return False
+
+    env = _BrokenOracleEnv()
+    backend = _backend(env, tmp_path / "artifacts")
+    backend.reset(_task())
+
+    with pytest.raises(RuntimeError, match="oracle disconnected"):
+        backend.execute(_action())
+
+    assert env.closed is True
+    with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()
 
 
@@ -285,6 +437,7 @@ def test_libero_backend_orients_images_upright(tmp_path: Path) -> None:
         env_factory=lambda folder, bddl, *, camera_height, camera_width: _TinyImageEnv(),
         image_encoder=_encoder,
         clock=lambda: "2026-08-16T00:00:00Z",
+        settle_steps=0,
     )
 
     backend.reset(_task())
@@ -439,6 +592,7 @@ def test_libero_backend_failed_reset_leaves_the_backend_inactive(tmp_path: Path)
         env_factory=_factory,
         image_encoder=lambda image: b"png",
         clock=lambda: "2026-08-17T00:00:00Z",
+        settle_steps=0,
     )
     backend.reset(_task())
     first = backend.observe()
@@ -520,6 +674,75 @@ def test_libero_backend_finds_the_oracle_one_wrapper_down(tmp_path: Path) -> Non
     assert transition.terminated is True and transition.success is True
 
 
+def test_libero_rejects_success_reached_during_reset_settling(tmp_path: Path) -> None:
+    env = _Env(succeeds_after=1)
+    backend = _backend(env, tmp_path / "artifacts", settle_steps=2)
+
+    with pytest.raises(RuntimeError, match="settle step reached task success"):
+        backend.reset(_task())
+
+    assert env.steps == 1
+    assert env.closed is True
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
+
+
+def test_libero_rejects_an_initially_satisfied_task(tmp_path: Path) -> None:
+    env = _Env(succeeds_after=0)
+    backend = _backend(env, tmp_path / "artifacts", settle_steps=0)
+
+    with pytest.raises(RuntimeError, match="initial state is already successful"):
+        backend.reset(_task())
+
+    assert env.closed is True
+
+
+def test_libero_default_reset_uses_the_official_ten_step_settle(tmp_path: Path) -> None:
+    env = _Env(succeeds_after=None)
+    backend = _backend(env, tmp_path / "artifacts", settle_steps=None)
+
+    reset = backend.reset(_task())
+
+    assert env.steps == 10
+    assert backend.steps_used == 0
+    assert reset.info["settle_steps_used"] == 10
+    assert reset.info["settle_steps_count_toward_policy_budget"] is False
+
+
+def test_libero_settle_rejects_an_unsuccessful_terminal_step(tmp_path: Path) -> None:
+    class _TerminalEnv(_Env):
+        def step(self, action: list[float]) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+            observation, reward, _done, info = super().step(action)
+            return observation, reward, True, info
+
+    env = _TerminalEnv(succeeds_after=None)
+    backend = _backend(env, tmp_path / "artifacts", settle_steps=1)
+
+    with pytest.raises(RuntimeError, match="settle step terminated"):
+        backend.reset(_task())
+    assert env.closed is True
+
+
+def test_libero_reset_recording_failure_aborts_recorder(tmp_path: Path) -> None:
+    env = _Env()
+
+    def failing_sink(path: Path, fps: int) -> Any:
+        raise RuntimeError("video sink failed")
+
+    backend = _backend(
+        env,
+        tmp_path / "artifacts",
+        record_dir=tmp_path / "rollout",
+        video_sink_factory=failing_sink,
+    )
+
+    with pytest.raises(RuntimeError, match="video sink failed"):
+        backend.reset(_task())
+
+    assert backend._recorder is not None
+    assert backend._recorder.active is False
+
+
 def test_libero_backend_refuses_a_suite_task_missing_spec_attributes(
     tmp_path: Path,
 ) -> None:
@@ -536,3 +759,29 @@ def test_libero_backend_refuses_a_suite_task_missing_spec_attributes(
 
     with pytest.raises(ValueError, match="cannot verify the prepared init_states_file"):
         backend.reset(_task())
+
+
+def test_libero_failure_paths_report_the_cause_not_the_close_error(tmp_path: Path) -> None:
+    class _UncloseableEnv(_Env):
+        def close(self) -> None:
+            super().close()
+            raise RuntimeError("mujoco context teardown failed")
+
+    solved = _UncloseableEnv(succeeds_after=0)
+    backend = _backend(solved, tmp_path / "artifacts")
+
+    with pytest.raises(RuntimeError, match="initial state is already successful"):
+        backend.reset(_task())
+    assert solved.closed is True
+
+    class _ExplodingStep(_UncloseableEnv):
+        def step(self, action: list[float]) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+            raise RuntimeError("mujoco step exploded")
+
+    stepping = _ExplodingStep()
+    stepping_backend = _backend(stepping, tmp_path / "artifacts")
+    stepping_backend.reset(_task())
+
+    with pytest.raises(RuntimeError, match="mujoco step exploded"):
+        stepping_backend.execute(_action())
+    assert stepping.closed is True
