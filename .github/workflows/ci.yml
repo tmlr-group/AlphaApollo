@@ -97,6 +97,9 @@ jobs:
                   f"unexpected={sorted(packaged - expected)}"
               )
           assert files("alphaapollo.learning.on_policy").joinpath(
+              "configs/alphaapollo_on_policy.yaml"
+          ).is_file()
+          assert files("alphaapollo.learning.on_policy").joinpath(
               "configs/ppo_trainer_sokoban.yaml"
           ).is_file()
           assert files("alphaapollo.learning.off_policy").joinpath(

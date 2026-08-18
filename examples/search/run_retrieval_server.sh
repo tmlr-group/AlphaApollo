@@ -27,4 +27,4 @@ if [[ "${SEARCH_R1_FAISS_GPU:-0}" == "1" ]]; then
   search_args+=(--faiss-gpu)
 fi
 
-exec "${search_python}" "${search_script_dir}/retrieval_server.py" "${search_args[@]}"
+exec "${search_python}" "${search_script_dir}/retriever/retrieval_server.py" "${search_args[@]}"

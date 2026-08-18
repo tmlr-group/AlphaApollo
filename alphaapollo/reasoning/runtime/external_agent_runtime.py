@@ -624,6 +624,11 @@ class ExternalAgentRuntime(AgentRuntime):
             raise ValueError("tasks must have unique task_id values")
         if not materialized:
             return []
+        if self._environment_factory is None and any(task.task_payload for task in materialized):
+            raise ValueError(
+                "task_payload requires environment_factory; an external agent session "
+                "must not receive Environment-only input"
+            )
         for task in materialized:
             # The same gate DefaultEnvironment applies before a model sees an
             # observation. An external process is further from us, not closer,
@@ -652,7 +657,7 @@ class ExternalAgentRuntime(AgentRuntime):
                     raise TypeError("session_factory must return an ExternalAgentSession")
                 sessions.append(session)
                 task = materialized[index]
-                session_task = task
+                session_task = replace(task, task_payload={})
                 environment = None
                 environment_socket = None
                 environment_init = None
@@ -679,7 +684,10 @@ class ExternalAgentRuntime(AgentRuntime):
                                     "External Environment init observation must be a string"
                                 )
                             ensure_safe_environment_input(initial_observation)
-                            session_task = replace(task, prompt=initial_observation)
+                            session_task = replace(
+                                session_task,
+                                prompt=initial_observation,
+                            )
                         from alphaapollo.reasoning.runtime.external.bridge import (
                             environment_socket as socket_bridge,
                         )

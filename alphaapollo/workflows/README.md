@@ -18,7 +18,8 @@ alphaapollo/workflows/
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
-└── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
+├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
+└── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
 ```
 
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the
@@ -55,10 +56,35 @@ The main dependency paths are:
 - Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
   → `run_workflow()` → post-execution grading → `report.build_report()`.
 
-`executor.py` sees only public `WorkflowInput` values. Private gold is joined in
-the repeated-run data layer and consumed by `scoring.py` only after
-`run_workflow()` returns; `report.py` only reads the resulting `RunRecord`
-values.
+Render one or more completed or in-flight run directories as a self-contained
+HTML trajectory viewer with the workflow-owned module entry point:
+
+```bash
+python -m alphaapollo.workflows.visualize RUN_DIR [RUN_DIR ...] -o OUT.html
+```
+
+The viewer reads each cell's canonical trajectory, workflow-step results, and
+scored result when present. Missing or malformed cell artifacts are shown as
+visible notices so one bad or still-running cell does not hide the rest of the
+run.
+
+Private gold used for scored evaluation is joined in the repeated-run data layer
+and consumed by `scoring.py` only after `run_workflow()` returns; `report.py`
+only reads the resulting `RunRecord` values.
+
+An opt-in, separate channel exists for state that a Runtime-owned Environment
+must consume during an episode. `dataset.task_payload_path` names one concrete
+private split file, such as `private/test.parquet`; it is never filtered with
+the public `dataset.split`, because canonical private rows have no `split`
+column. Its format inherits `dataset.format` unless `task_payload_format` is set.
+Rows join to public inputs by `id_key`. The only accepted
+`task_payload_envelope` is `direct`: `task_payload_key` must contain an object or
+a JSON-encoded object, and the loader passes that object through unchanged. The
+discriminator remains explicit so a future canonical envelope can transform at
+this one audited loader boundary instead of guessing from private record shape.
+The resulting payload uses dedicated `WorkflowInput`, `AgentTask`, and
+`EnvironmentContext` fields; it is excluded from prompts, attribution, reprs,
+and persisted Workflow results.
 
 Run the no-tool AIME 2026 baseline from the repository root:
 
