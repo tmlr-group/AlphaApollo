@@ -332,7 +332,18 @@ class RoboCasaBackend:
         self._max_episode_steps = self._positive_limit(configured_limit)
         return RobotResetResult(
             observation=observation,
-            info={"scene": scene, "action_dim": action_dim},
+            info={
+                "scene": scene,
+                "action_dim": action_dim,
+                "environment": {
+                    "backend": "robocasa",
+                    "benchmark": task.benchmark,
+                    "task_id": task.task_id,
+                    "environment_version": task.environment_version,
+                    "backend_metadata": dict(task.backend_metadata),
+                    **scene,
+                },
+            },
         )
 
     def observe(self) -> RobotObservation:

@@ -73,6 +73,8 @@ _REQUIRED_SPEC_FIELDS = (
 )
 _OPTIONAL_SPEC_STRINGS = ("demonstration_id", "demonstration_path")
 _IMAGE_ORIENTATIONS = ("raw", "upright", "rotate_180")
+# The official LIBERO README resets the task and executes ten 7-D dummy
+# actions before evaluation. Keep that protocol as the backend default.
 _SETTLE_ACTION = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0)
 
 
@@ -288,7 +290,7 @@ class LiberoBackend:
         max_episode_steps: int | None = None,
         environment_version: str | None = None,
         image_orientation: str = "upright",
-        settle_steps: int = 0,
+        settle_steps: int = 10,
         record_dir: str | os.PathLike[str] | None = None,
         record_fps: int = 20,
         suite_loader: SuiteLoader = _default_suite_loader,
@@ -406,8 +408,10 @@ class LiberoBackend:
             for _ in range(self._settle_steps):
                 if initial_success:
                     break
-                raw, _, _, _ = env.step(list(_SETTLE_ACTION))
+                raw, _, done, _ = env.step(list(_SETTLE_ACTION))
                 initial_success = bool(success_oracle())
+                if bool(done) and not initial_success:
+                    raise RuntimeError("LIBERO settle step terminated before task success")
             cameras = _camera_metadata(
                 env,
                 names=(("agentview", "fixed_camera"), ("robot0_eye_in_hand", "wrist_camera")),
@@ -416,6 +420,9 @@ class LiberoBackend:
             )
             environment_metadata = {
                 "backend": "libero",
+                "benchmark": task.benchmark,
+                "task_id": task.task_id,
+                "backend_metadata": dict(task.backend_metadata),
                 "suite": spec["suite"],
                 "task_order_index": spec["task_order_index"],
                 "task_index": spec["task_index"],
@@ -462,6 +469,7 @@ class LiberoBackend:
             except BaseException:
                 # Recording is fail-loud, but a recorder fault must not leave
                 # a half-active backend behind the raised error.
+                self._recorder.abort(reason="reset_failed")
                 self._invalidate_episode()
                 raise
         return RobotResetResult(

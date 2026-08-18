@@ -44,6 +44,16 @@ def _task() -> RobotTask:
     )
 
 
+def _identity(task: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "backend": "remote",
+        "task_id": task["task_id"],
+        "benchmark": task["benchmark"],
+        "environment_version": task["environment_version"],
+        "backend_metadata": task["backend_metadata"],
+    }
+
+
 def _transition(frame: int, *, terminal: bool) -> RobotTransition:
     return RobotTransition(
         observation=_observation(frame),
@@ -75,7 +85,11 @@ class _Transport:
         if method == "robot.reset":
             if self.fail_reset:
                 raise TimeoutError("remote reset timed out")
-            return {"observation": _observation(0).to_dict(), "info": {"worker": "a"}}
+            task = args[0]
+            return {
+                "observation": _observation(0).to_dict(),
+                "info": {"worker": "a", "environment": _identity(task)},
+            }
         if method == "robot.observe":
             return _observation(0).to_dict()
         if method == "robot.execute":
@@ -126,6 +140,38 @@ def test_remote_backend_rejects_response_schema_drift_before_publishing_state() 
         backend.reset(_task())
     with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()
+
+
+def test_remote_backend_rejects_missing_reset_identity() -> None:
+    class _MissingIdentityTransport(_Transport):
+        def call(self, method: str, **kwargs: Any) -> Any:
+            if method == "robot.reset":
+                return {"observation": _observation(0).to_dict(), "info": {}}
+            return super().call(method, **kwargs)
+
+    backend = RemoteBackend(_MissingIdentityTransport())
+
+    with pytest.raises(ValueError, match="missing info.environment identity"):
+        backend.reset(_task())
+
+
+def test_remote_backend_rejects_reset_identity_drift() -> None:
+    class _DriftedIdentityTransport(_Transport):
+        def call(self, method: str, **kwargs: Any) -> Any:
+            if method == "robot.reset":
+                task = kwargs["args"][0]
+                identity = _identity(task)
+                identity["environment_version"] = "libero-stale"
+                return {
+                    "observation": _observation(0).to_dict(),
+                    "info": {"environment": identity},
+                }
+            return super().call(method, **kwargs)
+
+    backend = RemoteBackend(_DriftedIdentityTransport())
+
+    with pytest.raises(ValueError, match="identity mismatch for environment_version"):
+        backend.reset(_task())
 
 
 def test_remote_failed_rereset_invalidates_the_previous_episode() -> None:
@@ -187,7 +233,7 @@ class _HttpResponse(AbstractContextManager["_HttpResponse"]):
         return None
 
 
-def test_http_transport_matches_rpent_request_and_response_wire(
+def test_http_transport_matches_canonical_request_and_response_wire(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests: list[tuple[Request, float]] = []
@@ -200,7 +246,7 @@ def test_http_transport_matches_rpent_request_and_response_wire(
     transport = HttpRobotRpcTransport("127.0.0.1:19072", default_timeout_s=20)
 
     result = transport.call(
-        "env.step",
+        "robot.execute",
         args=([0.1, -0.2],),
         kwargs={"render": False},
         timeout_s=12,
@@ -211,7 +257,7 @@ def test_http_transport_matches_rpent_request_and_response_wire(
     assert request.method == "POST"
     assert request.get_header("Content-type") == "application/json"
     assert json.loads(request.data or b"") == {
-        "method": "env.step",
+        "method": "robot.execute",
         "args": [[0.1, -0.2]],
         "kwargs": {"render": False},
     }
@@ -233,10 +279,10 @@ def test_http_transport_preserves_remote_error_identity_and_traceback(
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
     transport = HttpRobotRpcTransport("http://127.0.0.1:19072")
 
-    with pytest.raises(RobotRpcError, match="env.reset: the GPU fell over") as captured:
-        transport.call("env.reset")
+    with pytest.raises(RobotRpcError, match="robot.reset: the GPU fell over") as captured:
+        transport.call("robot.reset")
 
-    assert captured.value.method == "env.reset"
+    assert captured.value.method == "robot.reset"
     assert captured.value.server_traceback == "server trace"
 
 

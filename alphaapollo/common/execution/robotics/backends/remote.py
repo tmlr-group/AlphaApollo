@@ -27,7 +27,7 @@ from alphaapollo.common.execution.robotics.schemas import (
 
 @runtime_checkable
 class RobotRpcTransport(Protocol):
-    """RPent-compatible request transport used by :class:`RemoteBackend`."""
+    """Transport for AlphaApollo's canonical robot RPC contract."""
 
     def call(
         self,
@@ -57,7 +57,8 @@ def _decode_rpc_json(value: Any) -> Any:
                 import numpy as np
             except ImportError as exc:
                 raise RuntimeError(
-                    "decoding RPent ndarray responses requires the optional robotics dependencies"
+                    "decoding canonical robot RPC ndarray responses requires the optional "
+                    "robotics dependencies"
                 ) from exc
             raw = base64.b64decode(value["__ndarray__"], validate=True)
             # Return plain nested lists: every decoded value feeds records
@@ -96,7 +97,7 @@ class _RpcJsonEncoder(json.JSONEncoder):
 
 
 class HttpRobotRpcTransport:
-    """RPent-compatible HTTP JSON transport using only standard-library I/O."""
+    """HTTP transport for AlphaApollo's canonical robot RPC contract."""
 
     def __init__(self, endpoint: str, *, default_timeout_s: float = 30.0) -> None:
         if not isinstance(endpoint, str) or not endpoint.strip():
@@ -229,6 +230,33 @@ def _reset_result(value: Any) -> RobotResetResult:
     )
 
 
+def _validate_reset_identity(task: RobotTask, result: RobotResetResult) -> None:
+    """Require the remote worker to identify the episode it actually opened."""
+
+    environment = result.info.get("environment")
+    if not isinstance(environment, Mapping):
+        raise ValueError("robot.reset response is missing info.environment identity metadata")
+    for field in ("task_id", "benchmark", "environment_version"):
+        expected = getattr(task, field)
+        actual = environment.get(field)
+        if actual != expected:
+            raise ValueError(
+                f"robot.reset environment identity mismatch for {field}: "
+                f"requested {expected!r}, remote returned {actual!r}"
+            )
+    remote_metadata = environment.get("backend_metadata")
+    if not isinstance(remote_metadata, Mapping):
+        raise ValueError("robot.reset response environment identity is missing backend_metadata")
+    expected_metadata = dict(task.backend_metadata)
+    mismatches = {
+        key: (expected, remote_metadata.get(key))
+        for key, expected in expected_metadata.items()
+        if remote_metadata.get(key) != expected
+    }
+    if mismatches:
+        raise ValueError(f"robot.reset environment backend_metadata mismatch: {mismatches!r}")
+
+
 def _transition(value: Any) -> RobotTransition:
     payload = _mapping(value, operation="robot.execute")
     _keys(
@@ -318,6 +346,14 @@ class RemoteBackend:
                 timeout_s=self._timeout_s,
             )
         )
+        try:
+            _validate_reset_identity(task, result)
+        except Exception:
+            try:
+                self._transport.call("robot.close", timeout_s=self._timeout_s)
+            except Exception:
+                pass
+            raise
         self._task = task
         self._observation = result.observation
         self._terminated = False

@@ -112,9 +112,12 @@ def _backend(
     artifact_dir: Path | None,
     *,
     suite: _Suite | None = None,
+    settle_steps: int | None = 0,
     **kwargs: Any,
 ) -> LiberoBackend:
     store = None if artifact_dir is None else ArtifactStore(artifact_dir)
+    if settle_steps is not None:
+        kwargs.setdefault("settle_steps", settle_steps)
     return LiberoBackend(
         artifact_store=store,
         image_orientation="raw",
@@ -549,6 +552,49 @@ def test_libero_settle_success_is_reported_before_agent_actions(tmp_path: Path) 
     assert backend.success is True
     with pytest.raises(RuntimeError, match="terminal"):
         backend.execute(_action())
+
+
+def test_libero_default_reset_uses_the_official_ten_step_settle(tmp_path: Path) -> None:
+    env = _Env(succeeds_after=None)
+    backend = _backend(env, tmp_path / "artifacts", settle_steps=None)
+
+    backend.reset(_task())
+
+    assert env.steps == 10
+
+
+def test_libero_settle_rejects_an_unsuccessful_terminal_step(tmp_path: Path) -> None:
+    class _TerminalEnv(_Env):
+        def step(self, action: list[float]) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
+            observation, reward, _done, info = super().step(action)
+            return observation, reward, True, info
+
+    env = _TerminalEnv(succeeds_after=None)
+    backend = _backend(env, tmp_path / "artifacts", settle_steps=1)
+
+    with pytest.raises(RuntimeError, match="settle step terminated"):
+        backend.reset(_task())
+    assert env.closed is True
+
+
+def test_libero_reset_recording_failure_aborts_recorder(tmp_path: Path) -> None:
+    env = _Env()
+
+    def failing_sink(path: Path, fps: int) -> Any:
+        raise RuntimeError("video sink failed")
+
+    backend = _backend(
+        env,
+        tmp_path / "artifacts",
+        record_dir=tmp_path / "rollout",
+        video_sink_factory=failing_sink,
+    )
+
+    with pytest.raises(RuntimeError, match="video sink failed"):
+        backend.reset(_task())
+
+    assert backend._recorder is not None
+    assert backend._recorder.active is False
 
 
 def test_libero_backend_refuses_a_suite_task_missing_spec_attributes(
