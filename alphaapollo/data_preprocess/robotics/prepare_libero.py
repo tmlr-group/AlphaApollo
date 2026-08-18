@@ -19,7 +19,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -44,7 +44,7 @@ __all__ = ["LIBERO_SUITES", "prepare", "prepare_from_checkout"]
 
 
 BUILDER_NAME = "libero"
-BUILDER_VERSION = "6"
+BUILDER_VERSION = "7"
 _LIBERO_SOURCE_URI = "https://github.com/Lifelong-Robot-Learning/LIBERO"
 _LIBERO_IMPORT_LOCK = threading.Lock()
 LIBERO_SUITES = (
@@ -361,15 +361,17 @@ def _benchmark_api_locked(
             config_root = Path(os.environ.get("LIBERO_CONFIG_PATH", "~/.libero")).expanduser()
             if not (config_root / "config.yaml").is_file():
                 raise RuntimeError(
-                    "canonical LIBERO preparation needs a configured checkout; pass "
-                    "checkout_path or set LIBERO_CONFIG_PATH to a directory containing "
-                    "config.yaml"
+                    "LIBERO preparation needs a configured official checkout; pass "
+                    f"checkout_path (searched {config_root / 'config.yaml'}) or set "
+                    "LIBERO_CONFIG_PATH to a directory containing config.yaml"
                 )
         try:
             module = importlib.import_module("libero.libero.benchmark")
         except ImportError as exc:
             raise RuntimeError(
-                "canonical LIBERO preparation requires the optional 'libero' dependency"
+                "LIBERO preparation requires the optional 'libero' dependency; pass "
+                "checkout_path to use an official checkout without installing it "
+                "(see alphaapollo/data_preprocess/robotics/UPSTREAM.md)"
             ) from exc
         get_benchmark_dict = getattr(module, "get_benchmark_dict", None)
         if not callable(get_benchmark_dict):
@@ -458,7 +460,7 @@ def _canonical_rows(
     *,
     suite: str,
     task_order_index: int,
-) -> tuple[list[dict[str, Any]], Mapping[str, Any]]:
+) -> list[dict[str, Any]]:
     """Generate input rows directly from official LIBERO task metadata."""
 
     benchmarks = get_benchmark_dict()
@@ -533,6 +535,21 @@ def _canonical_rows(
 
         for initial_state_index in range(initial_state_count):
             row: dict[str, Any] = {
+                # A canonical row is one task and one initial state, so those
+                # fields alone identify it. Stating the id here keeps identity
+                # independent of whether the demonstration HDF5s happen to be
+                # downloaded: LIBERO ships datasets separately, and folding an
+                # optional provenance field into task_uid would stop prepared
+                # builds from joining across machines.
+                "source_record_id": _compose_identity(
+                    [
+                        suite,
+                        str(task_order_index),
+                        str(task_index),
+                        task_fields["task_name"],
+                        str(initial_state_index),
+                    ]
+                ),
                 "suite": suite,
                 "task_order_index": task_order_index,
                 "task_index": task_index,
@@ -548,7 +565,7 @@ def _canonical_rows(
             if demonstration_path is not None:
                 row["demonstration_path"] = demonstration_path
             rows.append(row)
-    return rows, benchmarks
+    return rows
 
 
 def _source_record_id(
@@ -614,15 +631,6 @@ def _demo_identity_component(
     return f"demo-path-{sha256_hex(demonstration_path)}"
 
 
-def _row_source_uri(
-    raw: Mapping[str, Any],
-    *,
-    default_uri: str,
-) -> str:
-    raw_uri = raw.get("source_uri")
-    return default_uri if raw_uri is None else _nonempty_string(raw_uri, field="source_uri")
-
-
 def _validate_row_environment_version(
     raw: Mapping[str, Any],
     *,
@@ -650,15 +658,28 @@ def _checkout_validator(*, benchmarks: Mapping[str, Any] | None = None):
     RoboCasa snapshot 133/370 wrong instructions in #256. The checkout cannot
     self-report a version, so the caller asserts that the installed checkout
     is the one --environment-version names.
+
+    Without ``benchmarks`` the installed checkout is imported on the first row
+    rather than here. ``prepare_dataset`` answers ``if_exists='error'`` and an
+    up-to-date ``if_exists='reuse'`` from the destination alone, without
+    normalizing a row; importing eagerly would make an optional dependency
+    mandatory for calls that never read the source.
     """
 
-    if benchmarks is None:
-        with _benchmark_api(None) as get_benchmark_dict:
-            benchmarks = get_benchmark_dict()
-    if not isinstance(benchmarks, Mapping):
+    if benchmarks is not None and not isinstance(benchmarks, Mapping):
         raise RuntimeError("LIBERO get_benchmark_dict() must return a mapping")
+    resolved: dict[str, Mapping[str, Any]] = {} if benchmarks is None else {"api": benchmarks}
     suites: dict[tuple[str, int], Any] = {}
     init_counts: dict[tuple[str, int, int], int] = {}
+
+    def installed_benchmarks() -> Mapping[str, Any]:
+        if "api" not in resolved:
+            with _benchmark_api(None) as get_benchmark_dict:
+                loaded = get_benchmark_dict()
+            if not isinstance(loaded, Mapping):
+                raise RuntimeError("LIBERO get_benchmark_dict() must return a mapping")
+            resolved["api"] = loaded
+        return resolved["api"]
 
     def validate(
         *,
@@ -672,7 +693,7 @@ def _checkout_validator(*, benchmarks: Mapping[str, Any] | None = None):
         initial_state_index: int,
         instruction: str,
     ) -> None:
-        factory = _benchmark_factory(benchmarks, suite)
+        factory = _benchmark_factory(installed_benchmarks(), suite)
         suite_key = (suite, task_order_index)
         suite_obj = suites.get(suite_key)
         if suite_obj is None:
@@ -812,11 +833,6 @@ def _normalizer(
             demonstration_path=demonstration_path,
             initial_state_index=initial_state_index,
         )
-        row_source_uri = _row_source_uri(
-            raw,
-            default_uri=source_uri,
-        )
-
         consumed_keys = {
             *instruction_keys,
             *_TASK_ID_KEYS,
@@ -833,8 +849,11 @@ def _normalizer(
             "task_index",
             "initial_state_index",
             "environment_version",
-            "source_uri",
         }
+        # ``source_uri`` and ``source_revision`` are deliberately absent: a row
+        # cannot restate build-level provenance. Both stay in
+        # ``extra["source_metadata"]`` as upstream claims while the recorded
+        # provenance remains the URI this build actually resolved and read.
         source_metadata = {key: value for key, value in raw.items() if key not in consumed_keys}
         backend_metadata = {
             "suite": row_suite,
@@ -878,7 +897,7 @@ def _normalizer(
                 "source_metadata": source_metadata,
             },
             grader_id="environment_success",
-            source_uri=row_source_uri,
+            source_uri=source_uri,
             source_revision=source_revision,
             dataset_license=dataset_license,
             original_content_owner=original_content_owner,
@@ -895,6 +914,7 @@ def prepare(
     data_source: str,
     suite: str,
     environment_version: str,
+    checkout_path: Path | str | None = None,
     dataset_name: str | None = None,
     output_root: Path | None = None,
     dataset_version: str = "v1",
@@ -906,7 +926,13 @@ def prepare(
     original_content_owner: str = "unverified",
     original_content_license: str = "unverified",
 ) -> PreparedDataset:
-    """Prepare one LIBERO suite without importing or mutating the simulator."""
+    """Prepare one LIBERO suite without importing or mutating the simulator.
+
+    Rows are cross-checked against an official checkout: ``checkout_path`` when
+    given, otherwise the installed ``libero`` package. The installed package is
+    imported only once a row is actually normalized, so an ``if_exists``
+    decision answerable from the destination alone needs no LIBERO install.
+    """
 
     normalized_suite = _suite_name(suite)
     environment_version = _nonempty_string(
@@ -949,67 +975,41 @@ def prepare(
         else f"https://huggingface.co/datasets/{data_source}"
     )
 
-    # The installed official checkout is the source of truth for executable
-    # task metadata. Accepting unchecked local/Hub metadata would defer a
-    # mismatch until reset time, where every episode can fail.
-    validator = _checkout_validator()
-    return prepare_dataset(
-        request,
-        _normalizer(
-            suite=normalized_suite,
-            environment_version=environment_version,
-            source_uri=source_uri,
-            source_revision=revision or "local",
-            dataset_license=dataset_license,
-            original_content_owner=original_content_owner,
-            original_content_license=original_content_license,
-            validator=validator,
-        ),
-        builder_name=BUILDER_NAME,
-        builder_version=BUILDER_VERSION,
-        build_options={
-            "suite": normalized_suite,
-            "environment_version": environment_version,
-            "checkout_validation": "official-libero-benchmark-api",
-            "dataset_license": dataset_license,
-            "original_content_owner": original_content_owner,
-            "original_content_license": original_content_license,
-        },
-    )
-
-
-def _prepare_generated_rows(
-    *,
-    request: BuildRequest,
-    split: str,
-    rows: Sequence[Mapping[str, Any]],
-    suite: str,
-    environment_version: str,
-    source_uri: str,
-    source_revision: str,
-    dataset_license: str,
-    original_content_owner: str,
-    original_content_license: str,
-    validator: Any,
-    build_options: Mapping[str, Any],
-) -> PreparedDataset:
-    return prepare_dataset(
-        request,
-        _normalizer(
-            suite=suite,
-            environment_version=environment_version,
-            source_uri=source_uri,
-            source_revision=source_revision,
-            dataset_license=dataset_license,
-            original_content_owner=original_content_owner,
-            original_content_license=original_content_license,
-            validator=validator,
-        ),
-        builder_name=BUILDER_NAME,
-        builder_version=BUILDER_VERSION,
-        build_options=build_options,
-        source_rows={split: [dict(row) for row in rows]},
-    )
+    # An official checkout is the source of truth for executable task metadata.
+    # Accepting unchecked local/Hub metadata would defer a mismatch until reset
+    # time, where every episode can fail. A named checkout holds its import
+    # session open for the whole build because its benchmark objects stay bound
+    # to the temporarily selected sys.path; the installed package needs no
+    # window and is therefore imported lazily, on the first row.
+    with ExitStack() as import_session:
+        if checkout_path is None:
+            validator = _checkout_validator()
+        else:
+            get_benchmark_dict = import_session.enter_context(_benchmark_api(checkout_path))
+            validator = _checkout_validator(benchmarks=get_benchmark_dict())
+        return prepare_dataset(
+            request,
+            _normalizer(
+                suite=normalized_suite,
+                environment_version=environment_version,
+                source_uri=source_uri,
+                source_revision=revision or "local",
+                dataset_license=dataset_license,
+                original_content_owner=original_content_owner,
+                original_content_license=original_content_license,
+                validator=validator,
+            ),
+            builder_name=BUILDER_NAME,
+            builder_version=BUILDER_VERSION,
+            build_options={
+                "suite": normalized_suite,
+                "environment_version": environment_version,
+                "checkout_validation": "official-libero-benchmark-api",
+                "dataset_license": dataset_license,
+                "original_content_owner": original_content_owner,
+                "original_content_license": original_content_license,
+            },
+        )
 
 
 def prepare_from_checkout(
@@ -1034,8 +1034,10 @@ def prepare_from_checkout(
     This is the canonical path for executable LIBERO data. It does not accept
     caller-supplied task metadata: task name, language, BDDL, initial-state
     count, and demonstration path all come from ``get_benchmark_dict()``.
-    Checkout validation is always enabled before the shared pipeline writes any
-    output. The simulator is never started.
+    Cross-checking those rows against the same API would compare each field to
+    the object it was read from, so this path states its rows are generated
+    rather than validated and skips the second benchmark load. The simulator is
+    never started.
     """
 
     normalized_suite = _suite_name(suite)
@@ -1083,16 +1085,20 @@ def prepare_from_checkout(
         if_exists=ExistingPolicy(if_exists),
     )
 
+    # The import session covers row generation only. Everything after it --
+    # normalization, file writes, the manifest, the atomic commit, and the lazy
+    # pyarrow/datasets imports -- runs with the ordinary sys.path and no
+    # pycache prefix pointing at a directory this scope is about to delete.
     with _benchmark_api(checkout_path) as get_benchmark_dict:
-        rows, benchmarks = _canonical_rows(
+        rows = _canonical_rows(
             get_benchmark_dict,
             suite=normalized_suite,
             task_order_index=task_order_index,
         )
-        return _prepare_generated_rows(
-            request=request,
-            split=split_name,
-            rows=rows,
+
+    return prepare_dataset(
+        request,
+        _normalizer(
             suite=normalized_suite,
             environment_version=environment_version,
             source_uri=_LIBERO_SOURCE_URI,
@@ -1100,32 +1106,38 @@ def prepare_from_checkout(
             dataset_license=dataset_license,
             original_content_owner=original_content_owner,
             original_content_license=original_content_license,
-            validator=_checkout_validator(benchmarks=benchmarks),
-            build_options={
-                "source_mode": "canonical",
-                "suite": normalized_suite,
-                "task_order_index": task_order_index,
-                "environment_version": environment_version,
-                "source_revision": resolved_revision,
-                "validate_against_checkout": True,
-                "dataset_license": dataset_license,
-                "original_content_owner": original_content_owner,
-                "original_content_license": original_content_license,
-            },
-        )
+        ),
+        builder_name=BUILDER_NAME,
+        builder_version=BUILDER_VERSION,
+        build_options={
+            "source_mode": "canonical",
+            "suite": normalized_suite,
+            "task_order_index": task_order_index,
+            "environment_version": environment_version,
+            "source_revision": resolved_revision,
+            "checkout_validation": "rows-generated-from-checkout",
+            "dataset_license": dataset_license,
+            "original_content_owner": original_content_owner,
+            "original_content_license": original_content_license,
+        },
+        source_rows={split_name: rows},
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    source_group = parser.add_mutually_exclusive_group(required=True)
-    source_group.add_argument(
+    parser.add_argument(
         "--data-source",
         help="Hub repo id or local metadata-only .parquet/.jsonl/.json source.",
     )
-    source_group.add_argument(
+    parser.add_argument(
         "--checkout-path",
         type=Path,
-        help="Official LIBERO checkout used as the canonical metadata source.",
+        help=(
+            "Official LIBERO checkout. On its own it is the canonical metadata "
+            "source; with --data-source it is the checkout those rows are "
+            "validated against instead of an installed libero package."
+        ),
     )
     parser.add_argument("--suite", required=True, choices=LIBERO_SUITES)
     parser.add_argument(
@@ -1172,7 +1184,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.splits is None
         else tuple(split.strip() for split in args.splits.split(",") if split.strip())
     )
-    if args.checkout_path is not None:
+    if args.data_source is None and args.checkout_path is None:
+        _parser().error("one of --data-source or --checkout-path is required")
+    if args.data_source is None:
         if args.revision is not None:
             _parser().error("--revision is only valid with --data-source")
         if args.splits is not None and len(splits or ()) != 1:
@@ -1195,11 +1209,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     else:
         if args.source_revision is not None or args.task_order_index is not None:
-            _parser().error("--source-revision/--task-order-index require --checkout-path")
+            _parser().error(
+                "--source-revision/--task-order-index are only valid in canonical "
+                "checkout mode: pass --checkout-path without --data-source"
+            )
         prepared = prepare(
             data_source=args.data_source,
             suite=args.suite,
             environment_version=args.environment_version,
+            checkout_path=args.checkout_path,
             dataset_name=args.dataset_name,
             dataset_version=args.dataset_version,
             revision=args.revision,

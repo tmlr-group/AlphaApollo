@@ -82,7 +82,7 @@ def test_all_official_libero_suites_use_the_shared_prepared_layout(
     assert example.answer == "environment"
     assert example.answer_type == "none"
     assert example.grader_id == "environment_success"
-    assert example.builder_version == "6"
+    assert example.builder_version == "7"
     assert example.env_payload == {
         "benchmark": "libero",
         "environment_version": _ENVIRONMENT_VERSION,
@@ -100,11 +100,12 @@ def test_all_official_libero_suites_use_the_shared_prepared_layout(
     assert example.extra["source_metadata"] == {
         "scene_category": "kitchen",
         "source_revision": "metadata-fixture-revision",
+        "source_uri": "https://github.com/Lifelong-Robot-Learning/LIBERO",
     }
     assert "benchmark" not in example.extra
     assert "environment_version" not in example.extra
     assert "task_name" not in example.extra
-    assert example.source_uri == "https://github.com/Lifelong-Robot-Learning/LIBERO"
+    assert example.source_uri == source.resolve().as_uri()
     assert example.source_revision == "local"
     assert example.dataset_license == "unverified"
     assert example.original_content_owner == "unverified"
@@ -379,6 +380,7 @@ def test_libero_accepts_matching_non_instruction_aliases(tmp_path: Path) -> None
     assert example.extra["source_metadata"] == {
         "scene_category": "kitchen",
         "source_revision": "metadata-fixture-revision",
+        "source_uri": "https://github.com/Lifelong-Robot-Learning/LIBERO",
     }
 
 
@@ -586,7 +588,9 @@ def test_libero_preserves_row_provenance_without_overriding_build_claims(
         "original_content_owner": "row-owner",
         "scene_category": "kitchen",
         "source_revision": "deadbeef",
+        "source_uri": "https://github.com/Lifelong-Robot-Learning/LIBERO",
     }
+    assert example.source_uri == source.resolve().as_uri()
 
 
 def test_libero_derived_identity_distinguishes_demonstrations_and_initial_states(
@@ -1170,3 +1174,157 @@ def test_libero_cli_rejects_canonical_options_in_metadata_mode(tmp_path: Path) -
                 "0",
             ]
         )
+
+
+def _uninstall_libero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undo the autouse stub so the real optional-dependency surface is exercised."""
+
+    for module_name in ("libero", "libero.libero", "libero.libero.benchmark"):
+        monkeypatch.setitem(sys.modules, module_name, None)
+
+
+def test_libero_metadata_mode_answers_if_exists_without_the_optional_dependency(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`reuse` and `error` are answerable from the destination, so LIBERO is not needed.
+
+    `libero` is an optional dependency with no packaged form that carries the
+    benchmark's BDDL and initial-state files, so importing it before the shared
+    short-circuits would make every documented `--data-source` call require a
+    configured checkout.
+    """
+
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row()])
+    output_root = tmp_path / "prepared"
+    arguments: dict[str, object] = {
+        "data_source": str(source),
+        "suite": "libero_spatial",
+        "environment_version": _ENVIRONMENT_VERSION,
+        "output_root": output_root,
+        "output_format": "jsonl",
+    }
+    built = prepare(**arguments)  # type: ignore[arg-type]
+
+    _uninstall_libero(monkeypatch)
+
+    reused = prepare(**arguments)  # type: ignore[arg-type]
+    assert reused.build_id == built.build_id
+
+    with pytest.raises(FileExistsError):
+        prepare(if_exists="error", **arguments)  # type: ignore[arg-type]
+
+    # A build that does normalize a row still needs the checkout, and says so.
+    with pytest.raises(RuntimeError, match="checkout_path"):
+        prepare(dataset_version="v2", **arguments)  # type: ignore[arg-type]
+
+
+def test_libero_metadata_rows_can_be_validated_against_a_named_checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`checkout_path` is the remedy the missing-dependency error names."""
+
+    checkout = _write_fake_libero_checkout(tmp_path / "checkout")
+    _uninstall_libero(monkeypatch)
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row(task_index=0)])
+
+    prepare(
+        data_source=str(source),
+        suite="libero_spatial",
+        environment_version=_ENVIRONMENT_VERSION,
+        checkout_path=checkout,
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    example = read_prepared("libero_spatial", "v1", tmp_path / "prepared")[0]
+    assert example.statement == "open the top drawer"
+
+    drifted = tmp_path / "drifted.jsonl"
+    _write_jsonl(drifted, [_row(task_index=0, language="open the bottom drawer")])
+    with pytest.raises(ValueError, match="does not match the checkout task language"):
+        prepare(
+            data_source=str(drifted),
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            checkout_path=checkout,
+            dataset_name="drifted",
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
+
+
+def test_libero_cli_validates_metadata_rows_against_a_named_checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = _write_fake_libero_checkout(tmp_path / "checkout")
+    _uninstall_libero(monkeypatch)
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row(task_index=0)])
+
+    assert (
+        main(
+            [
+                "--data-source",
+                str(source),
+                "--checkout-path",
+                str(checkout),
+                "--suite",
+                "libero_spatial",
+                "--environment-version",
+                _ENVIRONMENT_VERSION,
+                "--format",
+                "jsonl",
+                "--output-root",
+                str(tmp_path / "prepared"),
+            ]
+        )
+        == 0
+    )
+
+
+def test_libero_cli_requires_a_source(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        main(["--suite", "libero_spatial", "--environment-version", _ENVIRONMENT_VERSION])
+
+
+def test_libero_canonical_identity_ignores_demonstration_availability(tmp_path: Path) -> None:
+    """LIBERO ships demonstration HDF5s separately, so their absence is normal.
+
+    Folding the demonstration into `task_uid` would give the identical task and
+    initial state different ids on a machine that has not downloaded them, and
+    prepared builds would stop joining.
+    """
+
+    with_demonstrations = _write_fake_libero_checkout(tmp_path / "with")
+    without_demonstrations = _write_fake_libero_checkout(tmp_path / "without")
+    benchmark = without_demonstrations / "libero" / "libero" / "benchmark" / "__init__.py"
+    benchmark.write_text(
+        benchmark.read_text(encoding="utf-8").replace(
+            '        return "libero_spatial/open_drawer_demo.hdf5"',
+            "        raise FileNotFoundError(index)",
+        ),
+        encoding="utf-8",
+    )
+
+    def prepared_examples(checkout: Path, output_root: Path) -> list:
+        prepare_from_checkout(
+            checkout_path=checkout,
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            source_revision="official-fixture-revision",
+            output_root=output_root,
+            output_format="jsonl",
+        )
+        return read_prepared("libero_spatial", "v1", output_root)
+
+    complete = prepared_examples(with_demonstrations, tmp_path / "prepared-with")
+    partial = prepared_examples(without_demonstrations, tmp_path / "prepared-without")
+
+    assert [example.task_uid for example in complete] == [example.task_uid for example in partial]
+    assert all("demonstration_path" in example.env_payload for example in complete)
+    assert all("demonstration_path" not in example.env_payload for example in partial)

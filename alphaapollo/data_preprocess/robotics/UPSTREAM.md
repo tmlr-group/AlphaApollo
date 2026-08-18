@@ -27,10 +27,14 @@ selected source supplies the corresponding evidence.
 build-time identity for the official LIBERO checkout or release used to execute
 the prepared tasks. `source_revision` instead identifies the metadata source:
 the resolved Hub revision for a Hub dataset, `local` for a local metadata file,
-or the explicit/resolved Git revision for a canonical checkout. Row-level
-provenance claims are retained in private `source_metadata` but cannot override
-those build-level identities. Canonical rows do not accept caller-supplied task
-fields, and checkout validation is mandatory for that path.
+or the explicit/resolved Git revision for a canonical checkout. `source_uri`
+is resolved the same way: the `file://` URI of a local source, the Hub dataset
+URL, or the official project URL for canonical rows. Row-level `source_revision`
+and `source_uri` claims are retained in private `source_metadata` but cannot
+override those build-level identities. Canonical rows do not accept
+caller-supplied task fields; they are generated from the checkout rather than
+compared back to it, while the metadata path validates its rows against an
+official checkout named by `checkout_path` or installed as `libero`.
 
 The official benchmark `Task` record uses `language` for the natural-language
 instruction and a separate constant `problem="Libero"` field. The preparer
@@ -40,4 +44,14 @@ non-`Libero` `problem` value is accepted as a fallback instruction only when no
 higher-confidence instruction field is present. `get_task_demonstration()`
 exposes a relative path rather than a distinct demonstration id; path-only rows
 keep that path private and use a tagged opaque identity component without
-fabricating provenance.
+fabricating provenance. Demonstration datasets are a separate download from the
+code checkout, so canonical rows keep demonstrations out of their identity
+entirely: a checkout without them prepares the same `task_uid`s as one with
+them.
+
+LIBERO itself is not a declared package dependency. Its `setup.py` declares no
+requirements while its benchmark module imports `torch`, and its BDDL,
+initial-state, and asset directories are not Python packages and ship no
+`MANIFEST.in`, so a pip install carries neither the imports nor the data files
+this preparer reads. Clone the official repository and pass `checkout_path`
+(`--checkout-path`) instead.

@@ -107,8 +107,17 @@ python -m alphaapollo.data_preprocess.robotics.prepare_libero \
   --data-source ./libero_spatial.jsonl \
   --suite libero_spatial \
   --environment-version libero-<commit-or-release> \
+  --checkout-path /opt/LIBERO \
   --output-root ./data
 ```
+
+`--checkout-path` names the official checkout those rows are validated against.
+Omit it to validate against an installed `libero` package instead. LIBERO is not
+a declared extra and cannot be pip-installed in a form that carries its BDDL and
+initial-state files, so a checkout is the supported form; `pyproject.toml`
+records the measurements behind that. The checkout is imported only when a row
+is normalized, so `--if-exists reuse` on an up-to-date build and `--if-exists
+error` on an existing destination are answered without it.
 
 The selected suite is also the default dataset name. `libero_90` defaults to a
 `train` split and the other suites default to `test`; `--splits` can override
@@ -141,9 +150,12 @@ prepared = prepare_from_checkout(
 `checkout_path` is a Git worktree, the source revision may be omitted and is
 resolved from `HEAD`. The adapter configures the selected checkout
 non-interactively and never starts MuJoCo, reads demonstration HDF5 contents,
-or mutates the checkout. The older `prepare()` entry point remains available
-for metadata-only snapshots; pass `validate_against_checkout=True` when those
-rows are intended for execution.
+or mutates the checkout. Rows generated from the checkout are not then
+compared back to it: every field would be re-read from the object it came from,
+at the cost of a second full benchmark load per task. The `prepare()` entry
+point remains available for metadata-only snapshots, where the comparison is a
+real cross-check; pass its `checkout_path` to name the checkout those rows are
+validated against.
 
 The private payload has an explicit boundary with the shared `RobotTask`
 contract. It contains `benchmark="libero"`, the required `environment_version`,
@@ -166,7 +178,10 @@ globally unique within the build. Task-level aliases (`task_id`, `task_uid`, or
 `id`) are combined with the demonstration identity when present and
 `initial_state_index`, so multiple demonstrations or initial states for one
 task remain distinct. With no explicit id, the suite/task fields form the base
-instead. A path-only demonstration contributes an opaque identity token: the
+instead. Canonical checkout rows state `source_record_id` themselves from suite,
+task order, task index, task name, and `initial_state_index`, so a checkout
+whose demonstration HDF5s are not downloaded -- LIBERO ships them separately --
+still produces the same `task_uid` for the same task and initial state. A path-only demonstration contributes an opaque identity token: the
 raw path stays private and no `demonstration_id` is invented. Composed identity
 components are escaped; explicit demonstration ids and path-derived tokens use
 separate tags so they cannot alias one another.
@@ -181,22 +196,25 @@ rather than silently selecting one. Other alias groups (suite, task name, BDDL,
 initial-state file, demonstration, and task id) follow the same rule: matching
 values are accepted and conflicting values fail.
 
-LIBERO preparation imports the installed official metadata package and checks
-task fields, exact instruction wording, and initial-state bounds against the
-checkout named by `--environment-version`. The checkout is mandatory: a local
-or Hub metadata row that disagrees with the official benchmark is rejected
-during preparation rather than at the first runtime reset. The canonical
-checkout path performs the same validation against the checkout that generated
-the rows. Validation mode is part of the build identity, and the builder
-version is bumped when this contract changes.
+LIBERO metadata preparation imports an official checkout -- `--checkout-path`
+when given, otherwise the installed `libero` package -- and checks task fields,
+exact instruction wording, and initial-state bounds against it. The checkout is
+mandatory for any build that normalizes a row: a local or Hub metadata row that
+disagrees with the official benchmark is rejected during preparation rather
+than at the first runtime reset. The canonical checkout path generates its rows
+from that same API and records `checkout_validation:
+"rows-generated-from-checkout"` instead. Validation mode is part of the build
+identity, and the builder version is bumped when this contract changes.
 
 `source_id` and `source_revision` remain provenance for the metadata dataset.
 They are not aliases for the robot benchmark or simulator version. In
 particular, a local metadata file may have `source_revision="local"` while its
 required `environment_version` identifies the official LIBERO checkout used to
-execute the task. A row-level `source_revision` is retained under
-`extra.source_metadata` as an upstream claim but cannot override the resolved Hub
-revision or the local marker.
+execute the task. Row-level `source_revision` and `source_uri` values are
+retained under `extra.source_metadata` as upstream claims but cannot override
+build-resolved provenance: the recorded `source_uri` is always the `file://` URI
+or Hub dataset URL this build read, and the recorded `source_revision` is always
+the resolved Hub revision or the `local` marker.
 
 The private execution fields have one authority: `env_payload`. Diagnostic
 source-column mappings and unmapped provenance stay in `extra`; execution
@@ -214,7 +232,7 @@ environment-outcome scoring contract rather than a text grader. It must be
 resolved from the terminal `EnvironmentTransition.success` by the robotics
 integration path; registering a candidate/gold text grader under that name
 would let model prose impersonate simulator truth. The shared integration PR
-#259 owns that outcome-scoring connection.
+#256 owns that outcome-scoring connection.
 
 ## Prepare custom data
 
