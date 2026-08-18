@@ -82,8 +82,12 @@ def test_meta_sidecar_describes_the_committed_manifest() -> None:
     rows = _committed_rows()
 
     assert "derived" in meta["artifact"] and "not the official" in meta["artifact"]
+    # The checkout the committed rows were built on, which is also what
+    # UPSTREAM.md names and what the preparer's environment_version states.
+    # A regeneration resolves these per run, so this pins the artifact, not
+    # a generator constant.
     assert meta["upstream_pins"] == {"robocasa": "921c9a5", "robosuite": "5ce6643"}
-    assert meta["protocol"]["generator_seed"] == 42
+    assert meta["protocol"]["generator_seed"] == gen.GENERATOR_SEED
     assert meta["row_count"] == len(rows)
     env_default = meta["horizon_env_default"]
     assert env_default and env_default == sorted(env_default)
@@ -93,16 +97,32 @@ def test_meta_sidecar_describes_the_committed_manifest() -> None:
         assert by_task[task_name]["horizon"] == 1000
 
 
-def test_write_meta_records_env_default_tasks_and_row_count(tmp_path: Path) -> None:
+def test_write_meta_records_the_run_it_was_given(tmp_path: Path) -> None:
+    """The sidecar describes this run, not the module's defaults.
+
+    It used to hardcode ``GENERATOR_SEED`` and a pair of pinned shas, so
+    ``--seed 7`` produced rows the sidecar's own documented seed rule could
+    not reproduce from the seed the sidecar recorded (#256 review).
+    """
+
     meta_path = tmp_path / "snap.meta.json"
 
     gen._write_meta(
-        meta_path, [{"task_name": "Beta"}, {"task_name": "Alpha"}], env_default_tasks=["Beta"]
+        meta_path,
+        [{"task_name": "Beta"}, {"task_name": "Alpha"}],
+        seed=7,
+        upstream_pins={"robocasa": "1.0.1+abc1234", "robosuite": gen.UNRESOLVED_PIN},
+        env_default_tasks=["Beta"],
     )
 
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     assert meta["row_count"] == 2
     assert meta["horizon_env_default"] == ["Beta"]
+    assert meta["protocol"]["generator_seed"] == 7
+    assert meta["upstream_pins"] == {
+        "robocasa": "1.0.1+abc1234",
+        "robosuite": gen.UNRESOLVED_PIN,
+    }
     for key in ("artifact", "protocol", "upstream_pins", "procedure", "horizon_source"):
         assert meta[key]
 
@@ -181,6 +201,7 @@ def runtime(monkeypatch: pytest.MonkeyPatch) -> _Runtime:
     stub = _Runtime(["AlphaTask", "BetaTask", "GammaTask", "Kitchen"], failing=["Kitchen"])
     package = ModuleType("robocasa")
     package.__path__ = []  # type: ignore[attr-defined]
+    package.__version__ = "1.0.1"  # type: ignore[attr-defined]
     utils = ModuleType("robocasa.utils")
     utils.__path__ = []  # type: ignore[attr-defined]
     environments = ModuleType("robocasa.environments")
@@ -310,6 +331,29 @@ def test_main_writes_the_snapshot_and_its_sidecar(runtime: _Runtime, tmp_path: P
     assert meta["row_count"] == 3
     # GammaTask has no registry entry, so it keeps the env constructor default.
     assert meta["horizon_env_default"] == ["GammaTask"]
+    assert meta["protocol"]["generator_seed"] == gen.GENERATOR_SEED
+    # Resolved from what this run imported: the stub declares a version, and
+    # robosuite is not installed here at all.
+    assert meta["upstream_pins"] == {"robocasa": "1.0.1", "robosuite": gen.UNRESOLVED_PIN}
+
+
+def test_main_records_the_seed_it_was_given(runtime: _Runtime, tmp_path: Path) -> None:
+    """A non-default seed must reach the sidecar, or it documents another run."""
+
+    output = tmp_path / "out" / "snap.jsonl"
+
+    assert gen.main(["--seed", "7", "--output", str(output)]) == 0
+
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    meta = json.loads(output.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    assert meta["protocol"]["generator_seed"] == 7
+    # The sidecar's own documented rule, applied to its own recorded seed,
+    # reproduces the seeds the rows were built from.
+    assert all(row["scene_seed"] == gen._task_seed(7, row["task_name"]) for row in rows)
+
+
+def test_resolved_pin_reports_unresolved_rather_than_a_stale_guess() -> None:
+    assert gen._resolved_pin("no_such_upstream_package") == gen.UNRESOLVED_PIN
 
 
 def test_main_checks_instead_of_generating(runtime: _Runtime, tmp_path: Path) -> None:

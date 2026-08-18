@@ -19,8 +19,9 @@ records THAT build's instruction — validating by construction. ``--check``
 re-derives every committed row the same way and refuses on any mismatch.
 
 Provenance (protocol, seed, upstream pins, horizon sourcing) lives in the
-``.meta.json`` sidecar beside the snapshot; the pinned checkout and the
-asset story are in ``UPSTREAM.md`` beside this module. The generator runs
+``.meta.json`` sidecar beside the snapshot, recording the seed this run was
+given and the upstream checkouts it actually imported; the pinned checkout
+and the asset story are in ``UPSTREAM.md`` beside this module. The generator runs
 only inside an environment with the robocasa runtime installed and is
 deliberately NOT imported by ``prepare_robocasa``, which only reads the
 committed snapshot.
@@ -36,9 +37,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
+import importlib.metadata
 import json
+import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +60,11 @@ DEFAULT_OUTPUT = SNAPSHOT_PATH
 KNOWN_UNBUILDABLE = frozenset(
     {"ManipulateLowerDoor", "OpenDropDownDoor", "CloseDropDownDoor", "Kitchen"}
 )
+# The upstream checkouts the sidecar names. Resolved per run, never pinned in
+# source: a constant here would keep claiming one checkout while the generator
+# imported whatever is on sys.path (#256 review).
+UPSTREAM_PACKAGES = ("robocasa", "robosuite")
+UNRESOLVED_PIN = "unresolved"
 
 
 def _task_seed(generator_seed: int, task_name: str) -> int:
@@ -65,6 +74,56 @@ def _task_seed(generator_seed: int, task_name: str) -> int:
 
 def _canonical_row(row: dict[str, Any]) -> str:
     return json.dumps(row, sort_keys=True, ensure_ascii=False)
+
+
+def _package_version(module_name: str) -> str | None:
+    try:
+        return importlib.metadata.version(module_name)
+    except Exception:
+        pass
+    try:
+        return str(importlib.import_module(module_name).__version__)
+    except Exception:
+        return None
+
+
+def _package_commit(module_name: str) -> str | None:
+    """The git sha of the installed package root, for a source checkout."""
+
+    try:
+        module = importlib.import_module(module_name)
+        root = Path(module.__file__).resolve().parent
+        completed = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--short=7", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+    except Exception:
+        return None
+    return completed.stdout.strip() or None
+
+
+def _resolved_pin(module_name: str) -> str:
+    """Name the checkout this run actually imported.
+
+    RoboCasa365 and the robosuite master it requires are source installs
+    (neither is on PyPI in the form the generator needs), so the declared
+    version does not move between commits and the git sha of the package
+    root is the identifying half. Either half may be unavailable; the
+    sidecar then records ``"unresolved"`` rather than a stale guess, so a
+    reader can tell "not recorded" from "recorded as this".
+    """
+
+    parts = [part for part in (_package_version(module_name), _package_commit(module_name)) if part]
+    return "+".join(parts) if parts else UNRESOLVED_PIN
+
+
+def resolved_upstream_pins() -> dict[str, str]:
+    """Resolve every upstream pin the sidecar records."""
+
+    return {name: _resolved_pin(name) for name in UPSTREAM_PACKAGES}
 
 
 def _official_horizon(task_name: str) -> int | None:
@@ -179,9 +238,17 @@ def _write_meta(
     meta_path: Path,
     rows: Sequence[dict[str, Any]],
     *,
+    seed: int,
+    upstream_pins: Mapping[str, str],
     env_default_tasks: Sequence[str],
 ) -> None:
-    """Record the manifest's provenance beside the snapshot it describes."""
+    """Record the run's own provenance beside the snapshot it describes.
+
+    ``seed`` and ``upstream_pins`` come from the caller because they describe
+    THIS run. Recording the module defaults instead made the sidecar's own
+    documented seed rule fail to reproduce the rows it sits beside whenever
+    ``--seed`` was passed (#256 review).
+    """
 
     meta = {
         "artifact": (
@@ -190,12 +257,12 @@ def _write_meta(
             "demonstration datasets"
         ),
         "protocol": {
-            "generator_seed": GENERATOR_SEED,
+            "generator_seed": seed,
             "task_seed_rule": (
                 'int(sha256(f"{generator_seed}\\x00{task_name}").hexdigest()[:8], 16) % 2**31'
             ),
         },
-        "upstream_pins": {"robocasa": "921c9a5", "robosuite": "5ce6643"},
+        "upstream_pins": dict(upstream_pins),
         "procedure": (
             "sample (layout_id, style_id) from a plain seeded create_env build, "
             "then rebuild via create_env(layout_and_style_ids=[(l, s)], seed) — "
@@ -272,7 +339,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text("".join(f"{_canonical_row(row)}\n" for row in rows), encoding="utf-8")
     env_default = [row["task_name"] for row in rows if _official_horizon(row["task_name"]) is None]
-    _write_meta(args.output.with_suffix(".meta.json"), rows, env_default_tasks=env_default)
+    _write_meta(
+        args.output.with_suffix(".meta.json"),
+        rows,
+        seed=args.seed,
+        upstream_pins=resolved_upstream_pins(),
+        env_default_tasks=env_default,
+    )
     print(f"wrote {len(rows)} tasks to {args.output}", file=sys.stderr)
     return 0
 
