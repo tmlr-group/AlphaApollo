@@ -19,7 +19,7 @@ DataProto = pytest.importorskip("verl").DataProto
 collector_module = import_module("alphaapollo.learning.on_policy.rollout.collector")
 episode_module = import_module("alphaapollo.learning.on_policy.reward_manager.episode")
 penalty_module = import_module("alphaapollo.learning.on_policy.reward_manager.penalty")
-trainer_module = import_module("alphaapollo.learning.on_policy.trainer")
+provenance_module = import_module("alphaapollo.learning.on_policy.rollout.provenance")
 
 TrajectoryCollector = collector_module.TrajectoryCollector
 EpisodeRewardManager = episode_module.EpisodeRewardManager
@@ -34,12 +34,12 @@ def test_tokenizer_provenance_changes_with_revision_and_template() -> None:
         chat_template="template-a",
     )
 
-    first = trainer_module._tokenizer_provenance(base, "tokenizer")
-    revised = trainer_module._tokenizer_provenance(
+    first = provenance_module.tokenizer_fingerprints(base, "tokenizer")
+    revised = provenance_module.tokenizer_fingerprints(
         SimpleNamespace(**{**vars(base), "_commit_hash": "revision-b"}),
         "tokenizer",
     )
-    retemplated = trainer_module._tokenizer_provenance(
+    retemplated = provenance_module.tokenizer_fingerprints(
         SimpleNamespace(**{**vars(base), "chat_template": "template-b"}),
         "tokenizer",
     )
@@ -52,30 +52,34 @@ def test_tokenizer_provenance_changes_with_revision_and_template() -> None:
 
 def test_rollout_version_is_published_only_after_weight_sync_succeeds() -> None:
     events = []
-    trainer = object.__new__(trainer_module.AlphaApolloRayPPOTrainer)
-    trainer.global_steps = 12
-    trainer._rollout_sync_count = 3
-    trainer.checkpoint_manager = SimpleNamespace(
-        update_weights=lambda step: events.append(("sync", step))
-    )
-    trainer._generation_backend = SimpleNamespace(
+    checkpoint_manager = SimpleNamespace(update_weights=lambda step: events.append(("sync", step)))
+    generation_backend = SimpleNamespace(
         update_weights_version=lambda version: events.append(("publish", version))
     )
 
-    trainer._sync_rollout_weights()
+    sync_count = provenance_module.synchronize_rollout_weights(
+        checkpoint_manager=checkpoint_manager,
+        generation_backend=generation_backend,
+        global_step=12,
+        previous_sync_count=3,
+    )
 
     assert events == [("sync", 12), ("publish", "step-12-sync-4")]
-    assert trainer._rollout_sync_count == 4
+    assert sync_count == 4
 
     def fail(_step):
         raise RuntimeError("sync failed")
 
-    trainer.checkpoint_manager.update_weights = fail
+    checkpoint_manager.update_weights = fail
     events.clear()
     with pytest.raises(RuntimeError, match="sync failed"):
-        trainer._sync_rollout_weights()
+        provenance_module.synchronize_rollout_weights(
+            checkpoint_manager=checkpoint_manager,
+            generation_backend=generation_backend,
+            global_step=12,
+            previous_sync_count=4,
+        )
     assert events == []
-    assert trainer._rollout_sync_count == 4
 
 
 def _object_array(*values):

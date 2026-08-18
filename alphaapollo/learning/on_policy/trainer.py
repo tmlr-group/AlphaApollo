@@ -25,7 +25,6 @@ estimators, uses the same ``compute_advantage`` call as verl's own fit loop.
 
 from __future__ import annotations
 
-import json
 from pprint import pprint
 
 import numpy as np
@@ -45,40 +44,7 @@ from verl.utils.tracking import Tracking
 
 from . import metrics as aa_metrics
 from .reward_manager import penalty as algos
-
-
-def _tokenizer_provenance(tokenizer, tokenizer_id: str) -> tuple[str, str]:
-    """Fingerprint the tokenizer revision and exact chat template used for rollout."""
-
-    init_kwargs = getattr(tokenizer, "init_kwargs", {}) or {}
-    revision = str(
-        getattr(tokenizer, "_commit_hash", "")
-        or init_kwargs.get("_commit_hash", "")
-        or init_kwargs.get("revision", "")
-    )
-    added_tokens = getattr(tokenizer, "added_tokens_encoder", {}) or {}
-    tokenizer_identity = json.dumps(
-        {
-            "id": tokenizer_id,
-            "revision": revision,
-            "vocab_size": getattr(tokenizer, "vocab_size", None),
-            "added_tokens": sorted(
-                (str(token), int(index)) for token, index in added_tokens.items()
-            ),
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    chat_template = getattr(tokenizer, "chat_template", None)
-    if not isinstance(chat_template, str) or not chat_template.strip():
-        get_chat_template = getattr(tokenizer, "get_chat_template", None)
-        chat_template = get_chat_template() if callable(get_chat_template) else None
-    if not isinstance(chat_template, str) or not chat_template.strip():
-        raise ValueError("training tokenizer must expose the chat template used for rollout")
-
-    from alphaapollo.common.generation import fingerprint
-
-    return fingerprint(tokenizer_identity), fingerprint(chat_template)
+from .rollout.provenance import synchronize_rollout_weights, tokenizer_fingerprints
 
 
 class AlphaApolloRayPPOTrainer(RayPPOTrainer):
@@ -142,7 +108,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
 
         model_name = str(self.config.actor_rollout_ref.model.path)
         tokenizer_id = str(getattr(self.tokenizer, "name_or_path", model_name))
-        tokenizer_fingerprint, chat_template_fingerprint = _tokenizer_provenance(
+        tokenizer_fingerprint, chat_template_fingerprint = tokenizer_fingerprints(
             self.tokenizer,
             tokenizer_id,
         )
@@ -165,12 +131,12 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
     def _sync_rollout_weights(self) -> None:
         """Synchronize rollout replicas, then publish the version they now serve."""
 
-        self.checkpoint_manager.update_weights(self.global_steps)
-        sync_count = self._rollout_sync_count + 1
-        self._generation_backend.update_weights_version(
-            f"step-{self.global_steps}-sync-{sync_count}"
+        self._rollout_sync_count = synchronize_rollout_weights(
+            checkpoint_manager=self.checkpoint_manager,
+            generation_backend=self._generation_backend,
+            global_step=self.global_steps,
+            previous_sync_count=self._rollout_sync_count,
         )
-        self._rollout_sync_count = sync_count
 
     # ------------------------------------------------------------------ fit
     def fit(self):
