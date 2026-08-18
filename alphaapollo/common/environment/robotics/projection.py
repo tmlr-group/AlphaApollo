@@ -30,10 +30,12 @@ from alphaapollo.common.execution.robotics import RobotObservation
 
 __all__ = [
     "format_observation",
+    "load_observation_image_blocks",
     "observation_payload",
     "observation_to_payload",
     "project_model_action",
     "robot_continuation_messages",
+    "tool_call_payload",
 ]
 
 
@@ -98,20 +100,32 @@ def format_observation(payload: Mapping[str, Any]) -> str:
     return json.dumps(dict(payload), sort_keys=True)
 
 
+def load_observation_image_blocks(
+    observation: RobotObservation,
+    load_artifact: Callable[[Any], bytes],
+) -> tuple[Mapping[str, Any], ...]:
+    """Resolve image artifacts while the environment can isolate failures.
+
+    Artifact loading is intentionally separate from continuation assembly. A
+    missing mid-episode frame must fail the owning environment step instead of
+    escaping later from the Runtime's batch-wide transcript projection.
+    """
+
+    if not isinstance(observation, RobotObservation):
+        raise TypeError("observation must be a RobotObservation")
+    if not callable(load_artifact):
+        raise TypeError("load_artifact must be callable")
+    return tuple(_image_blocks(observation.artifact_refs, load_artifact))
+
+
 def robot_continuation_messages(
     *,
     assistant_message: Mapping[str, Any],
     observation_text: str,
-    observation: RobotObservation | None = None,
-    load_artifact: Callable[[Any], bytes] | None = None,
+    image_blocks: Sequence[Mapping[str, Any]] = (),
     call_id: str | None = None,
 ) -> tuple[Mapping[str, Any], ...]:
-    """Return the assistant turn plus the tool result and the scene images.
-
-    Camera frames live in an artifact store; they are resolved to base64 blocks
-    only here, at the generation boundary, so stored observations keep references
-    rather than image bytes.
-    """
+    """Return the assistant turn, tool result, and preloaded scene images."""
 
     if not isinstance(observation_text, str):
         raise TypeError("observation_text must be a string")
@@ -121,10 +135,8 @@ def robot_continuation_messages(
         else {"role": "user", "content": observation_text}
     )
     messages: list[Mapping[str, Any]] = [dict(assistant_message), tool_message]
-    if observation is not None and load_artifact is not None:
-        image_blocks = _image_blocks(observation.artifact_refs, load_artifact)
-        if image_blocks:
-            messages.append({"role": "user", "content": image_blocks})
+    if image_blocks:
+        messages.append({"role": "user", "content": [dict(block) for block in image_blocks]})
     return tuple(messages)
 
 

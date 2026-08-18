@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.environment.base import EnvironmentContext, EnvironmentState
 from alphaapollo.common.environment.default.bridge import ToolBridgeResult
 from alphaapollo.common.environment.robotics import (
@@ -20,7 +21,6 @@ from alphaapollo.common.environment.robotics import (
     RobotObservation,
     RobotResetResult,
     RobotTask,
-    RobotTransition,
     project_model_action,
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
@@ -28,7 +28,10 @@ from alphaapollo.common.execution.robotics import (
     RobotObservation as CanonicalRobotObservation,
 )
 from alphaapollo.common.execution.robotics import RobotTask as CanonicalRobotTask
+from alphaapollo.common.execution.robotics import RobotTransition
 from alphaapollo.common.execution.robotics.backends.fake import FakeBackend
+from alphaapollo.common.execution.tools import ToolCatalog
+from alphaapollo.common.execution.tools.robotics import VLA_ACT_SPEC
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.generation import ToolCall
 
@@ -37,7 +40,11 @@ def _observation() -> RobotObservation:
     return RobotObservation(state=[0.0, 0.0, 0.0], artifact_refs=())
 
 
-def _context(*, task_payload: dict[str, Any] | None = None) -> EnvironmentContext:
+def _context(
+    *,
+    task_payload: dict[str, Any] | None = None,
+    user_prompt: str = "pick the red cube",
+) -> EnvironmentContext:
     payload = (
         {"benchmark": "fake", "environment_version": "test-v1"}
         if task_payload is None
@@ -47,7 +54,7 @@ def _context(*, task_payload: dict[str, Any] | None = None) -> EnvironmentContex
         session_id="s1",
         actor="solver",
         task_id="t1",
-        user_prompt="pick the red cube",
+        user_prompt=user_prompt,
         task_payload=payload,
     )
 
@@ -91,6 +98,7 @@ class FakeRobotBackend:
         self.steps_used = 0
         self._observation = _observation()
         self.observe_error: Exception | None = None
+        self.close_error: Exception | None = None
 
     def reset(self, task: RobotTask) -> RobotResetResult:
         self.reset_calls.append(task)
@@ -114,6 +122,8 @@ class FakeRobotBackend:
 
     def close(self) -> None:
         self.close_count += 1
+        if self.close_error is not None:
+            raise self.close_error
         self.closed = True
 
 
@@ -124,12 +134,15 @@ class ScriptedBridge:
         self._results = list(results)
         self.dispatched: list[Any] = []
         self.closed = False
+        self.close_error: Exception | None = None
 
     def dispatch(self, action: Any, context: Any) -> ToolBridgeResult:
         self.dispatched.append((action, context))
         return self._results.pop(0)
 
     def close(self) -> None:
+        if self.close_error is not None:
+            raise self.close_error
         self.closed = True
 
 
@@ -183,6 +196,7 @@ def test_custom_finish_tool_uses_the_canonical_finish_schema() -> None:
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([]),
         finish_tool_id="stop_episode",
+        catalog=ToolCatalog((VLA_ACT_SPEC,)),
     )
     env.init(_context())
 
@@ -197,6 +211,24 @@ def test_custom_finish_tool_uses_the_canonical_finish_schema() -> None:
     payload = _payload(transition)
     assert payload["tool"]["advisory"] is True
     assert payload["agent_claim"] == "stuck"
+
+
+def test_custom_finish_tool_still_rejects_invalid_arguments() -> None:
+    bridge = ScriptedBridge([])
+    env = RobotEnvironment(
+        backend=FakeRobotBackend(),
+        tool_bridge=bridge,
+        finish_tool_id="stop_episode",
+        catalog=ToolCatalog((VLA_ACT_SPEC,)),
+    )
+    env.init(_context())
+
+    transition = env.step(_tool_call("stop_episode", json.dumps({"status": "success"})))
+
+    payload = _payload(transition)
+    assert payload["tool"]["error"]["code"] == "invalid_arguments"
+    assert "agent_claim" not in payload
+    assert bridge.dispatched == []
 
 
 def test_every_tool_result_exposes_episode_status() -> None:
@@ -229,18 +261,34 @@ def test_backend_termination_closes_episode() -> None:
     assert env.state is EnvironmentState.TERMINATED
 
 
-def test_backend_truncation_is_not_success() -> None:
+@pytest.mark.parametrize(
+    ("terminated", "truncated", "success"),
+    [
+        (True, False, None),
+        (False, True, None),
+        (False, True, True),
+    ],
+)
+def test_backend_terminal_success_preserves_the_canonical_three_valued_state(
+    terminated: bool,
+    truncated: bool,
+    success: bool | None,
+) -> None:
     backend = FakeRobotBackend()
-    backend.truncated = True
+    backend.terminated = terminated
+    backend.truncated = truncated
+    backend.success = success
     env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
     env.init(_context())
 
     transition = env.step(_tool_call("vla_act"))
 
     assert transition.done is True
-    assert transition.success is False
+    assert transition.success is success
+    assert transition.reward == (1.0 if success is True else 0.0)
     payload = _payload(transition)
     assert payload["environment_terminated"] is True
+    assert payload["environment_success"] is success
     assert payload["next_action_required"] is False
 
 
@@ -334,6 +382,24 @@ def test_close_is_idempotent() -> None:
     assert env.state is EnvironmentState.CLOSED
 
 
+def test_close_records_all_cleanup_failures() -> None:
+    backend = FakeRobotBackend()
+    backend.close_error = RuntimeError("backend unavailable")
+    bridge = ScriptedBridge([])
+    bridge.close_error = RuntimeError("bridge unavailable")
+    env = RobotEnvironment(backend=backend, tool_bridge=bridge)
+    env.init(_context())
+
+    env.close()
+
+    assert env.session is not None
+    assert env.session.cleanup_errors == [
+        "RuntimeError: tool bridge cleanup failed",
+        "RuntimeError: backend cleanup failed",
+    ]
+    assert env.state is EnvironmentState.CLOSED
+
+
 def test_init_builds_robot_task() -> None:
     backend = FakeRobotBackend()
     env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
@@ -389,6 +455,67 @@ def test_init_rejects_missing_robot_task_identity() -> None:
         other.init(_context(task_payload={"benchmark": "fake"}))
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("benchmark", 123),
+        ("environment_version", 456),
+        ("instruction", ["private instruction"]),
+        ("backend_metadata", "not-a-mapping"),
+    ],
+)
+def test_init_rejects_malformed_robot_task_payload_fields(
+    field: str,
+    value: Any,
+) -> None:
+    payload: dict[str, Any] = {
+        "benchmark": "fake",
+        "environment_version": "test-v1",
+        "instruction": "pick the red cube",
+        "backend_metadata": {},
+    }
+    payload[field] = value
+    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+
+    with pytest.raises(TypeError, match=field):
+        env.init(_context(task_payload=payload))
+
+
+def test_init_rejects_private_instruction_that_differs_from_public_prompt() -> None:
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+
+    with pytest.raises(ValueError, match="must match the public user_prompt"):
+        env.init(
+            _context(
+                user_prompt="public instruction",
+                task_payload={
+                    "benchmark": "fake",
+                    "environment_version": "test-v1",
+                    "instruction": "private instruction",
+                },
+            )
+        )
+
+    assert backend.reset_calls == []
+
+
+def test_init_requires_the_public_user_prompt_even_with_a_private_instruction() -> None:
+    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+
+    with pytest.raises(ValueError, match="user_prompt"):
+        env.init(
+            _context(
+                user_prompt="",
+                task_payload={
+                    "benchmark": "fake",
+                    "environment_version": "test-v1",
+                    "instruction": "private instruction",
+                },
+            )
+        )
+
+
 def test_catalog_rejects_invalid_arguments_without_dispatching() -> None:
     bridge = ScriptedBridge([])
     env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=bridge)
@@ -430,14 +557,91 @@ def test_single_tool_call_continuation_keeps_the_matching_call() -> None:
     transition = env.step(_tool_call("vla_act"))
     response = SimpleNamespace(
         content="",
+        reasoning_content="inspect the scene before acting again",
         tool_calls=(ToolCall(id="c1", name="vla_act", arguments="{}"),),
     )
 
     messages = env.continuation_messages(response, transition)
 
+    assert messages[0]["reasoning_content"] == "inspect the scene before acting again"
     assert [call["id"] for call in messages[0]["tool_calls"]] == ["c1"]
     assert messages[1]["role"] == "tool"
     assert messages[1]["tool_call_id"] == "c1"
+
+
+def test_artifact_load_fault_is_an_episode_local_failure() -> None:
+    digest = "0" * 64
+    backend = FakeRobotBackend()
+    backend._observation = RobotObservation(
+        state=[],
+        artifact_refs=(
+            ArtifactRef(
+                id=digest,
+                location=f"00/{digest}",
+                hash=digest,
+                type="image/png",
+                created_by="test",
+            ),
+        ),
+    )
+
+    def missing_artifact(ref: Any) -> bytes:
+        del ref
+        raise ValueError("artifact content is missing")
+
+    env = RobotEnvironment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([]),
+        load_artifact=missing_artifact,
+    )
+    env.init(_context())
+
+    transition = env.step("inspect the scene")
+
+    assert transition.done is True
+    assert transition.success is False
+    assert transition.termination_reason == "internal_error"
+    assert _payload(transition)["error"]["message"] == "artifact content is missing"
+
+
+def test_continuation_uses_images_preloaded_during_the_environment_step() -> None:
+    digest = "1" * 64
+    backend = FakeRobotBackend()
+    backend._observation = RobotObservation(
+        state=[],
+        artifact_refs=(
+            ArtifactRef(
+                id=digest,
+                location=f"11/{digest}",
+                hash=digest,
+                type="image/png",
+                created_by="test",
+            ),
+        ),
+    )
+    loaded: list[Any] = []
+
+    def load_artifact(ref: Any) -> bytes:
+        loaded.append(ref)
+        return b"frame"
+
+    env = RobotEnvironment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([]),
+        load_artifact=load_artifact,
+    )
+    env.init(_context())
+    transition = env.step("inspect the scene")
+
+    messages = env.continuation_messages(
+        SimpleNamespace(content="", reasoning_content=None, tool_calls=()),
+        transition,
+    )
+
+    assert len(loaded) == 1
+    assert messages[-1]["role"] == "user"
+    assert messages[-1]["content"][0]["type"] == "image_url"
+    assert messages[-1]["content"][0]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
 def test_parallel_tool_call_error_produces_a_valid_continuation() -> None:
