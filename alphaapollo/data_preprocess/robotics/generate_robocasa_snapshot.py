@@ -1,8 +1,8 @@
 """Deterministic RoboCasa365 task-suite snapshot generator.
 
-Runs inside an environment with the robocasa runtime installed (see
-docs/environments/robocasa.md for the source-install procedure); it is
-deliberately NOT imported by ``prepare_robocasa``, which only reads the
+Runs inside an environment with the robocasa runtime installed (the pinned
+checkout and the asset story are in ``UPSTREAM.md`` beside this module); it
+is deliberately NOT imported by ``prepare_robocasa``, which only reads the
 committed snapshot.
 
 Protocol: for every registered kitchen task the generator builds the scene
@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -125,7 +126,7 @@ def _build_row(task_name: str, scene_seed: int) -> dict[str, Any]:
         env.close()
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=GENERATOR_SEED)
     parser.add_argument("--limit", type=int, default=None, help="smoke: first N tasks only")

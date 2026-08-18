@@ -10,6 +10,8 @@ import pytest
 from alphaapollo.data_preprocess import OutputFormat, read_manifest, read_prepared, read_records
 from alphaapollo.data_preprocess.robotics.prepare_robocasa import prepare
 
+ENV_VERSION = "robocasa-921c9a5+robosuite-5ce6643"
+
 _ROWS = [
     {
         "id": "coffee-setup-000",
@@ -35,9 +37,6 @@ _ROWS = [
 def _write_snapshot(path: Path) -> Path:
     path.write_text("".join(f"{json.dumps(row)}\n" for row in _ROWS), encoding="utf-8")
     return path
-
-
-ENV_VERSION = "robocasa-921c9a5+robosuite-5ce6643"
 
 
 def _prepare(tmp_path: Path, *, dataset_name: str = "robocasa_test"):

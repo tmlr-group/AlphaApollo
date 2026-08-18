@@ -46,7 +46,7 @@ from alphaapollo.data_preprocess.core import (
 )
 from alphaapollo.data_preprocess.io import default_root
 
-__all__ = ["prepare"]
+__all__ = ["SNAPSHOT_PATH", "prepare"]
 
 BUILDER_NAME = "robocasa"
 BUILDER_VERSION = "1"
@@ -58,8 +58,11 @@ _TRIPLET_FIELDS = ("task_name", "layout_id", "style_id", "scene_seed")
 _MAPPED_FIELDS = frozenset({"id", "instruction", *_TRIPLET_FIELDS})
 
 
-def _snapshot_rows(data_source: str | None) -> list[dict[str, Any]]:
-    path = Path(data_source).expanduser() if data_source is not None else SNAPSHOT_PATH
+def _snapshot_path(data_source: str | None) -> Path:
+    return Path(data_source).expanduser().resolve() if data_source is not None else SNAPSHOT_PATH
+
+
+def _snapshot_rows(path: Path) -> list[dict[str, Any]]:
     text = path.read_text(encoding="utf-8")
     rows = [json.loads(line) for line in text.splitlines() if line.strip()]
     if not rows:
@@ -94,11 +97,9 @@ def prepare(
     if not environment_version:
         raise ValueError("environment_version must be a non-empty string")
 
+    source_path = _snapshot_path(data_source)
     # Fail fast on a missing/empty snapshot before the build machinery runs.
-    _snapshot_rows(data_source)
-    source_path = (
-        Path(data_source).expanduser().resolve() if data_source is not None else SNAPSHOT_PATH
-    )
+    _snapshot_rows(source_path)
     request = BuildRequest(
         dataset_name=dataset_name,
         dataset_version=dataset_version,
@@ -146,10 +147,12 @@ def prepare(
                     f"robocasa ids are >= {minimum}"
                 )
             env_payload[field] = number
+        # The envelope mirror goes last: a stray raw column of the same name
+        # must not override the task identity the payload carries.
         extra = {
+            **{key: value for key, value in raw.items() if key not in _MAPPED_FIELDS},
             "benchmark": "robocasa",
             "environment_version": environment_version,
-            **{key: value for key, value in raw.items() if key not in _MAPPED_FIELDS},
         }
         return PreparedExample(
             task_uid=task_uid(context.source_id, record_id),
