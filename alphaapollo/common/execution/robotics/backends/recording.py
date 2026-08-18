@@ -25,8 +25,9 @@ Each episode lands in its own ``episode-NNN`` directory:
   control rate. Frames are appended to the encoder as they arrive, so
   memory use is bounded regardless of episode length.
 
-Recording is strictly opt-in and fails loudly: a recorder error is a real
-loss of the requested data, not something to paper over mid-demo.
+Recording is strictly opt-in. Reset-time setup failures remain fail-loud, while
+a mid-episode recorder failure is written to the episode summary and does not
+replace the simulator's authoritative transition.
 """
 
 from __future__ import annotations
@@ -263,7 +264,7 @@ class EpisodeRecorder:
         metadata["summary"] = summary
         self._write_metadata(episode_dir, metadata)
 
-    def abort(self, *, reason: str = "aborted") -> None:
+    def abort(self, *, reason: str = "aborted", error: BaseException | None = None) -> None:
         """Close an in-progress episode after a reset or recorder failure.
 
         Abort is deliberately best-effort: the original reset/recording error
@@ -291,12 +292,15 @@ class EpisodeRecorder:
                 sink.close()
             except Exception:
                 pass
-        metadata["summary"] = {
+        summary: dict[str, Any] = {
             "reason": reason,
             "steps_recorded": steps,
             "frames_recorded": frames,
             "aborted": True,
         }
+        if error is not None:
+            summary["recorder_error"] = f"{type(error).__name__}: {error}"
+        metadata["summary"] = summary
         try:
             self._write_metadata(episode_dir, metadata)
         except Exception:

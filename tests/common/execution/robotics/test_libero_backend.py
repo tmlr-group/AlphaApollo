@@ -156,6 +156,73 @@ def test_libero_backend_uses_simulator_success_signal_and_publishes_artifacts(
     assert backend.steps_used == 2
 
 
+def test_libero_image_failure_still_returns_the_successful_transition(tmp_path: Path) -> None:
+    env = _Env(succeeds_after=1)
+    calls = 0
+
+    def encoder(image: Any) -> bytes:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("artifact disk full")
+        return b"png"
+
+    backend = LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        suite_loader=lambda name, order: _Suite(),
+        env_factory=lambda folder, bddl, *, camera_height, camera_width: env,
+        image_encoder=encoder,
+        image_orientation="raw",
+        settle_steps=0,
+    )
+    backend.reset(_task())
+
+    transition = backend.execute(_action())
+
+    assert transition.terminated is True
+    assert transition.success is True
+    assert transition.observation.state["proprio"]["robot0_eef_pos"] == (0.0, 0.1, 0.2)
+    assert transition.observation.backend_metadata["observation_warning"]
+
+
+def test_libero_recorder_failure_does_not_discard_the_transition(tmp_path: Path) -> None:
+    env = _Env(succeeds_after=1)
+
+    class _FailingSink:
+        calls = 0
+
+        def __init__(self, path: Path, fps: int) -> None:
+            self.path = path
+
+        def append(self, frame: Any) -> None:
+            type(self).calls += 1
+            if type(self).calls > 1:
+                raise OSError("artifact disk full")
+
+        def close(self) -> None:
+            pass
+
+    backend = _backend(
+        env,
+        tmp_path / "artifacts",
+        record_dir=tmp_path / "rollout",
+        video_sink_factory=_FailingSink,
+    )
+    backend.reset(_task())
+
+    transition = backend.execute(_action())
+
+    assert transition.terminated is True
+    assert transition.success is True
+    assert backend._recorder is not None
+    assert backend._recorder.active is False
+    import json
+
+    episode = json.loads((tmp_path / "rollout" / "episode-000" / "episode.json").read_text())
+    assert episode["summary"]["reason"] == "recording_failed"
+    assert "artifact disk full" in episode["summary"]["recorder_error"]
+
+
 def test_libero_backend_treats_truncation_as_failure(tmp_path: Path) -> None:
     env = _Env(succeeds_after=None)
     backend = _backend(env, tmp_path / "artifacts")

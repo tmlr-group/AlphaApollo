@@ -523,20 +523,26 @@ class LiberoBackend:
                 self._truncated = True
                 self._success = False
                 self._termination_reason = "time_limit"
-            self._record_step(raw, action=row, reward=last_reward)
+            self._record_step_safely(raw, action=row, reward=last_reward)
             if self._terminated or self._truncated:
                 break
 
         assert raw is not None
-        if self._recorder is not None and (self._terminated or self._truncated):
-            self._recorder.finish(reason=self._termination_reason or "terminal")
         assert self._environment_metadata is not None
-        self._observation = self._convert_observation(
+        self._observation = self._convert_observation_after_step(
             raw,
             task=task,
             environment_metadata=self._environment_metadata,
             steps_used=self._steps_used,
         )
+        if self._recorder is not None and (self._terminated or self._truncated):
+            try:
+                self._recorder.finish(reason=self._termination_reason or "terminal")
+            except Exception:
+                # The simulator transition and observation are authoritative;
+                # a video/trace flush failure is recorded by EpisodeRecorder
+                # but must not discard a successful terminal transition.
+                pass
         return RobotTransition(
             observation=self._observation,
             steps_used=executed,
@@ -590,6 +596,18 @@ class LiberoBackend:
             frame=frame,
         )
 
+    def _record_step_safely(
+        self, raw: Any, *, action: Sequence[float] | None, reward: float | None
+    ) -> None:
+        """Keep recorder failures out of the authoritative transition path."""
+
+        if self._recorder is None or not self._recorder.active:
+            return
+        try:
+            self._record_step(raw, action=action, reward=reward)
+        except Exception as exc:
+            self._recorder.abort(reason="recording_failed", error=exc)
+
     def _validate_environment_version(self, task: RobotTask) -> None:
         if (
             self._environment_version is not None
@@ -642,12 +660,15 @@ class LiberoBackend:
         task: RobotTask,
         environment_metadata: Mapping[str, Any],
         steps_used: int,
+        include_images: bool = True,
     ) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise TypeError("LIBERO observation must be a mapping")
         artifact_refs: list[ArtifactRef] = []
         artifact_roles: dict[str, str] = {}
         for source, role in _IMAGE_ROLES.items():
+            if not include_images:
+                continue
             image = raw.get(source)
             if image is None or getattr(image, "size", None) == 0:
                 continue
@@ -684,6 +705,41 @@ class LiberoBackend:
             timestamp=self._clock(),
             backend_metadata=metadata,
         )
+
+    def _convert_observation_after_step(
+        self,
+        raw: Any,
+        *,
+        task: RobotTask,
+        environment_metadata: Mapping[str, Any],
+        steps_used: int,
+    ) -> RobotObservation:
+        """Publish simulator state even when optional image encoding fails."""
+
+        try:
+            return self._convert_observation(
+                raw,
+                task=task,
+                environment_metadata=environment_metadata,
+                steps_used=steps_used,
+            )
+        except Exception as exc:
+            fallback = self._convert_observation(
+                raw,
+                task=task,
+                environment_metadata=environment_metadata,
+                steps_used=steps_used,
+                include_images=False,
+            )
+            fallback_dict = fallback.to_dict()
+            metadata = dict(fallback_dict["backend_metadata"])
+            metadata["observation_warning"] = f"image encoding failed: {type(exc).__name__}: {exc}"
+            return RobotObservation(
+                state=fallback_dict["state"],
+                artifact_refs=fallback.artifact_refs,
+                timestamp=fallback.timestamp,
+                backend_metadata=metadata,
+            )
 
     def _orient(self, image: Any) -> Any:
         if self._image_orientation == "raw":

@@ -140,6 +140,66 @@ def test_robocasa_backend_truncates_at_prepared_episode_limit(tmp_path: Path) ->
     assert backend.success is False
 
 
+def test_robocasa_failed_limit_validation_closes_the_new_environment(tmp_path: Path) -> None:
+    environment = _Environment()
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+
+    with pytest.raises(ValueError, match="positive integer"):
+        backend.reset(_task(max_episode_steps=0))
+
+    assert environment.closed is True
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
+
+
+@pytest.mark.parametrize("horizon", (500.0,))
+def test_robocasa_coerces_non_native_horizon_types(horizon: float, tmp_path: Path) -> None:
+    class _FloatHorizon(_Environment):
+        pass
+
+    environment = _FloatHorizon()
+    environment.horizon = horizon  # type: ignore[assignment]
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+
+    backend.reset(_task(max_episode_steps=None))
+
+    assert backend._max_episode_steps == 500
+
+
+def test_robocasa_image_failure_still_publishes_post_step_state(tmp_path: Path) -> None:
+    environment = _Environment(succeeds_after=1)
+    calls = 0
+
+    def encoder(image: Any) -> bytes:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("artifact disk full")
+        return b"png"
+
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=encoder,
+    )
+    backend.reset(_task())
+
+    transition = backend.execute(_action())
+
+    assert transition.terminated is True
+    assert transition.success is True
+    assert backend.observe().state["proprio"]["robot0_proprio-state"] == (1.0, 0.0)
+    assert transition.observation.backend_metadata["observation_warning"]
+
+
 @pytest.mark.parametrize("values", ([0.1], [0.1, -0.2, 0.3]))
 def test_robocasa_backend_rejects_wrong_action_dimensions(
     tmp_path: Path, values: list[float]
