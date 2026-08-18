@@ -25,8 +25,9 @@ Each episode lands in its own ``episode-NNN`` directory:
   control rate. Frames are appended to the encoder as they arrive, so
   memory use is bounded regardless of episode length.
 
-Recording is strictly opt-in and fails loudly: a recorder error is a real
-loss of the requested data, not something to paper over mid-demo.
+Recording is strictly opt-in. Reset-time setup failures remain fail-loud, while
+a mid-episode recorder failure is written to the episode summary and does not
+replace the simulator's authoritative transition.
 """
 
 from __future__ import annotations
@@ -158,7 +159,14 @@ class EpisodeRecorder:
                 break
             except FileExistsError:
                 index += 1
-        trace_file = (episode_dir / "trace.jsonl").open("w", encoding="utf-8")
+        try:
+            trace_file = (episode_dir / "trace.jsonl").open("w", encoding="utf-8")
+        except BaseException:
+            try:
+                episode_dir.rmdir()
+            except OSError:
+                pass
+            raise
         # Commit recorder state only once every fallible step has succeeded.
         self._episode_dir = episode_dir
         self._metadata = prepared
@@ -166,7 +174,11 @@ class EpisodeRecorder:
         self._sink = None
         self._frames = 0
         self._steps = 0
-        self._write_episode_json()
+        try:
+            self._write_episode_json()
+        except BaseException:
+            self.abort(reason="start_failed")
+            raise
         return episode_dir
 
     def record_step(
@@ -203,6 +215,11 @@ class EpisodeRecorder:
             record["timestamp"] = self._clock()
         self._trace_file.write(json.dumps(record) + "\n")
         self._trace_file.flush()
+        # The trace line is authoritative for step accounting. Count it as
+        # soon as it is flushed so a later video failure cannot make the
+        # summary disagree with trace.jsonl.
+        if action is not None:
+            self._steps += 1
         if frame is not None:
             # Stream to the encoder immediately: buffering whole episodes in
             # RAM would OOM exactly the long runs recording is meant to debug.
@@ -211,8 +228,6 @@ class EpisodeRecorder:
                 self._sink = self._video_sink_factory(self._episode_dir / "episode.mp4", self._fps)
             self._sink.append(frame)
             self._frames += 1
-        if action is not None:
-            self._steps += 1
 
     def finish(self, *, reason: str) -> None:
         """Close the episode: flush the video and write the terminal summary.
@@ -251,6 +266,48 @@ class EpisodeRecorder:
             raise
         metadata["summary"] = summary
         self._write_metadata(episode_dir, metadata)
+
+    def abort(self, *, reason: str = "aborted", error: BaseException | None = None) -> None:
+        """Close an in-progress episode after a reset or recorder failure.
+
+        Abort is deliberately best-effort: the original reset/recording error
+        must remain the exception the caller sees, while trace and video
+        resources must not leak into the next episode.
+        """
+
+        if not self.active:
+            return
+        episode_dir = self._episode_dir
+        assert episode_dir is not None
+        trace_file, self._trace_file = self._trace_file, None
+        sink, self._sink = self._sink, None
+        frames, self._frames = self._frames, 0
+        steps, self._steps = self._steps, 0
+        metadata, self._metadata = self._metadata, {}
+        self._episode_dir = None
+        if trace_file is not None:
+            try:
+                trace_file.close()
+            except Exception:
+                pass
+        if sink is not None:
+            try:
+                sink.close()
+            except Exception:
+                pass
+        summary: dict[str, Any] = {
+            "reason": reason,
+            "steps_recorded": steps,
+            "frames_recorded": frames,
+            "aborted": True,
+        }
+        if error is not None:
+            summary["recorder_error"] = f"{type(error).__name__}: {error}"
+        metadata["summary"] = summary
+        try:
+            self._write_metadata(episode_dir, metadata)
+        except Exception:
+            pass
 
     def _write_metadata(self, episode_dir: Path, metadata: Mapping[str, Any]) -> None:
         path = episode_dir / "episode.json"

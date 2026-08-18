@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
+from numbers import Integral
 from typing import Any, Protocol
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
@@ -21,6 +23,8 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotTransition,
 )
 from alphaapollo.common.execution.workspace import ArtifactStore
+
+logger = logging.getLogger(__name__)
 
 ImageEncoder = Callable[[Any], bytes]
 Clock = Callable[[], str]
@@ -35,6 +39,7 @@ class RoboCasaEnvironment(Protocol):
     layout_id: int
     style_id: int
     horizon: int
+    action_dim: int
 
     def reset(self) -> Mapping[str, Any]: ...
 
@@ -151,6 +156,33 @@ def _scalar_bool(value: Any, *, name: str) -> bool:
     return bool(value)
 
 
+def _resolve_action_dim(environment: Any) -> int:
+    """Resolve the native controller width and fail closed when unavailable."""
+
+    raw = getattr(environment, "action_dim", None)
+    if raw is not None:
+        if isinstance(raw, bool) or not isinstance(raw, Integral) or raw < 1:
+            raise ValueError("RoboCasa environment action_dim must be a positive integer")
+        return int(raw)
+
+    action_spec = getattr(environment, "action_spec", None)
+    shape = getattr(action_spec, "shape", None)
+    if (
+        shape is not None
+        and not isinstance(shape, (str, bytes))
+        and isinstance(shape, Sequence)
+        and len(shape) == 1
+        and isinstance(shape[0], Integral)
+        and not isinstance(shape[0], bool)
+        and shape[0] >= 1
+    ):
+        return int(shape[0])
+    raise RuntimeError(
+        "RoboCasa environment exposes no usable action_dim or one-dimensional action_spec; "
+        "refusing to send an unchecked action vector"
+    )
+
+
 def _scene_metadata(task: RobotTask) -> dict[str, Any]:
     if task.benchmark.lower() not in {"robocasa", "robocasa365"}:
         raise ValueError(f"RoboCasaBackend cannot reset benchmark {task.benchmark!r}")
@@ -234,6 +266,7 @@ class RoboCasaBackend:
         self._termination_reason: str | None = None
         self._steps_used = 0
         self._max_episode_steps: int | None = None
+        self._action_dim: int | None = None
         self._closed = False
 
     @property
@@ -258,6 +291,9 @@ class RoboCasaBackend:
 
     def reset(self, task: RobotTask) -> RobotResetResult:
         self._require_open()
+        # Invalidate before scene/version validation: a failed re-reset must
+        # leave no stale environment or task available to observe/execute.
+        self._invalidate_episode()
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")
         scene = _scene_metadata(task)
@@ -273,35 +309,69 @@ class RoboCasaBackend:
                 f"{task.environment_version!r}, this backend serves "
                 f"{self._environment_version!r}"
             )
-        self._close_environment()
         environment = self._environment_factory(task)
         try:
             raw_observation = environment.reset()
-            self._cameras = _camera_metadata(environment, raw_observation)
+            action_dim = _resolve_action_dim(environment)
+            cameras = _camera_metadata(environment, raw_observation)
             self._validate_reset(environment, task, scene)
-            observation = self._convert_observation(raw_observation, task=task)
-        except Exception:
-            environment.close()
+            # The oracle decides the episode, so a scene already satisfying it
+            # would score a success no policy earned.  LIBERO refuses the same
+            # initial state; a mis-prepared scene is a preparation bug.
+            if _scalar_bool(environment._check_success(), name="_check_success"):
+                raise RuntimeError(
+                    "RoboCasa scene is already successful at reset; refusing to score a "
+                    "task the policy did not solve"
+                )
+            observation = self._convert_observation(
+                raw_observation,
+                task=task,
+                cameras=cameras,
+            )
+            # Resolve the horizon before publishing any episode state.  Some
+            # robosuite versions expose numpy scalars or floats here.
+            configured_limit = dict(task.backend_metadata).get("max_episode_steps")
+            if configured_limit is None:
+                horizon = getattr(environment, "horizon", None)
+                configured_limit = None if horizon is None else int(horizon)
+            max_episode_steps = self._positive_limit(configured_limit)
+        except BaseException:
+            self._quiet_close(environment)
             raise
 
         self._environment = environment
         self._task = task
         self._observation = observation
+        self._cameras = cameras
         self._terminated = False
         self._truncated = False
         self._success = None
         self._termination_reason = None
         self._steps_used = 0
-        configured_limit = dict(task.backend_metadata).get("max_episode_steps")
-        if configured_limit is None:
-            configured_limit = getattr(environment, "horizon", None)
-        self._max_episode_steps = self._positive_limit(configured_limit)
-        return RobotResetResult(observation=observation, info={"scene": scene})
+        self._action_dim = action_dim
+        self._max_episode_steps = max_episode_steps
+        return RobotResetResult(
+            observation=observation,
+            info={
+                "scene": scene,
+                "action_dim": action_dim,
+                "environment": {
+                    "backend": "robocasa",
+                    "benchmark": task.benchmark,
+                    "task_id": task.task_id,
+                    "environment_version": task.environment_version,
+                    "backend_metadata": dict(task.backend_metadata),
+                    **scene,
+                },
+            },
+        )
 
     def observe(self) -> RobotObservation:
         self._require_active("observe")
-        assert self._observation is not None
-        return self._observation
+        observation = self._observation
+        if observation is None:
+            raise RuntimeError("reset must be called before observe")
+        return observation
 
     def execute(self, action: RobotAction) -> RobotTransition:
         self._require_active("execute")
@@ -311,45 +381,73 @@ class RoboCasaBackend:
             raise RuntimeError("cannot execute an action after the RoboCasa episode is terminal")
         values = self._action_values(action)
         assert self._environment is not None
-        result = self._environment.step(_action_array(values))
-        if not isinstance(result, Sequence) or isinstance(result, (str, bytes)) or len(result) != 4:
-            raise ValueError("RoboCasa env.step must return (observation, reward, done, info)")
-        raw_observation, reward, done, raw_info = result
-        if not isinstance(raw_info, Mapping):
-            raise TypeError("RoboCasa env.step info must be a mapping")
+        try:
+            result = self._environment.step(_action_array(values))
+            if (
+                not isinstance(result, Sequence)
+                or isinstance(result, (str, bytes))
+                or len(result) != 4
+            ):
+                raise ValueError("RoboCasa env.step must return (observation, reward, done, info)")
+            raw_observation, reward, done, raw_info = result
+            if not isinstance(raw_info, Mapping):
+                raise TypeError("RoboCasa env.step info must be a mapping")
+            steps_used = self._steps_used + 1
+            succeeded = _scalar_bool(self._environment._check_success(), name="_check_success")
+            limit_reached = (
+                self._max_episode_steps is not None and steps_used >= self._max_episode_steps
+            )
+            ended = _scalar_bool(done, name="done")
+            terminated = succeeded
+            truncated = not succeeded and (ended or limit_reached)
+            success = succeeded if terminated or truncated else None
+            if terminated:
+                termination_reason = "task_success"
+            elif limit_reached:
+                termination_reason = "time_limit"
+            elif ended:
+                termination_reason = "environment_done"
+            else:
+                termination_reason = None
+            observation = self._convert_observation_after_step(
+                raw_observation,
+                task=self._task,
+            )
+            info = self._transition_info(raw_info, reward)
+            transition = RobotTransition(
+                observation=observation,
+                steps_used=1,
+                terminated=terminated,
+                truncated=truncated,
+                success=success,
+                termination_reason=termination_reason,
+                info=info,
+            )
+        except BaseException:
+            # Once env.step has returned, any validation failure leaves the
+            # simulator ahead of the last published state.  Fail closed instead
+            # of allowing a retry against an unknown episode.
+            self._invalidate_episode()
+            raise
 
-        self._steps_used += 1
-        succeeded = _scalar_bool(self._environment._check_success(), name="_check_success")
-        limit_reached = (
-            self._max_episode_steps is not None and self._steps_used >= self._max_episode_steps
-        )
-        ended = _scalar_bool(done, name="done")
-        self._terminated = succeeded
-        self._truncated = not succeeded and (ended or limit_reached)
-        self._success = succeeded if self._terminated or self._truncated else None
-        if self._terminated:
-            self._termination_reason = "task_success"
-        elif self._truncated:
-            self._termination_reason = "time_limit"
-        else:
-            self._termination_reason = None
-        self._observation = self._convert_observation(raw_observation, task=self._task)
-        info = _json_value(dict(raw_info), path="$.info")
-        info["reward"] = _json_value(reward, path="$.reward")
-        return RobotTransition(
-            observation=self._observation,
-            steps_used=1,
-            terminated=self._terminated,
-            truncated=self._truncated,
-            success=self._success,
-            termination_reason=self._termination_reason,
-            info=info,
-        )
+        self._steps_used = steps_used
+        self._terminated = terminated
+        self._truncated = truncated
+        self._success = success
+        self._termination_reason = termination_reason
+        self._observation = observation
+        return transition
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        # Closing resources must not erase the measured episode outcome.
+        self._task = None
+        self._observation = None
+        self._cameras = {}
+        self._max_episode_steps = None
+        self._action_dim = None
         self._close_environment()
 
     def _validate_reset(
@@ -379,6 +477,7 @@ class RoboCasaBackend:
         raw: Any,
         *,
         task: RobotTask | None,
+        cameras: Mapping[str, Any] | None = None,
     ) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise TypeError("RoboCasa observation must be a mapping")
@@ -416,8 +515,9 @@ class RoboCasaBackend:
         # nests under state.proprio (matching LIBERO), so consumers never need
         # to guess between nested and flat layouts.
         state = {"proprio": state}
-        if self._cameras:
-            metadata["cameras"] = self._cameras
+        resolved_cameras = self._cameras if cameras is None else cameras
+        if resolved_cameras:
+            metadata["cameras"] = dict(resolved_cameras)
         if task is not None:
             metadata["task_id"] = task.task_id
         return RobotObservation(
@@ -427,8 +527,70 @@ class RoboCasaBackend:
             backend_metadata=metadata,
         )
 
+    def _convert_observation_after_step(
+        self, raw: Any, *, task: RobotTask | None
+    ) -> RobotObservation:
+        """Publish the post-step state even when optional image storage fails."""
+
+        try:
+            return self._convert_observation(raw, task=task)
+        except Exception as exc:
+            if not isinstance(raw, Mapping):
+                raise
+            # A failed artifact encoder must not roll back the simulator step
+            # or leave observe() returning the pre-step frame.  Preserve all
+            # non-image state and annotate the degraded observation.
+            state: dict[str, Any] = {}
+            dropped: list[str] = []
+            for key, value in raw.items():
+                name = str(key)
+                if name.endswith("_image") or name.endswith("_rgb"):
+                    continue
+                try:
+                    state[name] = _json_value(value, path=f"$.state.{name}")
+                except Exception:
+                    dropped.append(name)
+            metadata: dict[str, Any] = {
+                "backend": "robocasa",
+                "artifact_roles": {},
+                "observation_warning": (
+                    f"observation conversion failed: {type(exc).__name__}: {exc}"
+                ),
+            }
+            if self._cameras:
+                metadata["cameras"] = self._cameras
+            if task is not None:
+                metadata["task_id"] = task.task_id
+            if dropped:
+                metadata["dropped_state_fields"] = dropped
+            return RobotObservation(
+                state={"proprio": state},
+                artifact_refs=(),
+                timestamp=self._clock(),
+                backend_metadata=metadata,
+            )
+
     @staticmethod
-    def _action_values(action: RobotAction) -> tuple[float, ...]:
+    def _transition_info(raw_info: Mapping[str, Any], reward: Any) -> dict[str, Any]:
+        """Preserve a transition while dropping non-canonical auxiliary data."""
+
+        info: dict[str, Any] = {}
+        warnings: list[str] = []
+        for key, value in raw_info.items():
+            name = str(key)
+            try:
+                info[name] = _json_value(value, path=f"$.info.{name}")
+            except Exception as exc:
+                warnings.append(f"info.{name}: {type(exc).__name__}: {exc}")
+        try:
+            info["reward"] = _json_value(reward, path="$.reward")
+        except Exception as exc:
+            warnings.append(f"reward: {type(exc).__name__}: {exc}")
+        if warnings:
+            info["transition_warnings"] = warnings
+        return info
+
+    def _action_values(self, action: RobotAction) -> tuple[float, ...]:
         raw = action.arguments.get("values")
         if isinstance(raw, (str, bytes, bytearray)) or not isinstance(raw, Sequence):
             raise ValueError("RoboCasa actions require a numeric arguments.values array")
@@ -442,21 +604,59 @@ class RoboCasaBackend:
             values.append(number)
         if not values:
             raise ValueError("RoboCasa action values must not be empty")
+        if self._action_dim is None:
+            raise RuntimeError("RoboCasa action dimension is unavailable; reset must be called")
+        if len(values) != self._action_dim:
+            raise ValueError(
+                "RoboCasa action values have the wrong dimension: "
+                f"expected {self._action_dim}, got {len(values)}"
+            )
         return tuple(values)
 
     @staticmethod
     def _positive_limit(value: Any) -> int | None:
         if value is None:
             return None
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
             raise ValueError("RoboCasa max_episode_steps must be a positive integer")
-        return value
+        return int(value)
 
     def _close_environment(self) -> None:
         environment = self._environment
         self._environment = None
         if environment is not None:
             environment.close()
+
+    @staticmethod
+    def _quiet_close(environment: RoboCasaEnvironment) -> None:
+        """Release the simulator on a failure path without replacing the cause.
+
+        A MuJoCo teardown fault raised here would surface instead of the reset
+        or step failure that actually ended the episode, leaving the caller
+        chasing the wrong error.
+        """
+
+        try:
+            environment.close()
+        except Exception:
+            logger.warning("closing the RoboCasa environment failed", exc_info=True)
+
+    def _invalidate_episode(self) -> None:
+        """Discard the episode after a failure and release the environment."""
+
+        self._task = None
+        self._observation = None
+        self._cameras = {}
+        self._terminated = False
+        self._truncated = False
+        self._success = None
+        self._termination_reason = None
+        self._steps_used = 0
+        self._max_episode_steps = None
+        self._action_dim = None
+        environment, self._environment = self._environment, None
+        if environment is not None:
+            self._quiet_close(environment)
 
     def _require_open(self) -> None:
         if self._closed:

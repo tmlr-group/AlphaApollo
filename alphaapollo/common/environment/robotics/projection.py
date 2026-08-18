@@ -16,11 +16,9 @@ from __future__ import annotations
 
 import base64
 import json
-import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.environment.default.projection import (
     FeedbackMode,
     normalize,
@@ -31,28 +29,27 @@ from alphaapollo.common.execution.robotics import RobotObservation
 
 __all__ = [
     "format_observation",
+    "load_observation_image_blocks",
     "observation_payload",
     "observation_to_payload",
     "project_model_action",
     "robot_continuation_messages",
+    "tool_call_payload",
 ]
 
 
 def project_model_action(action: Any) -> ToolRequest | ToolError | None:
-    """Return the requested tool call, a typed rejection, or ``None`` for plain text."""
+    """Return one structured robotics call without interpreting prose as code."""
 
-    return normalize(action)
+    if isinstance(action, str):
+        return None
+    return normalize(_without_text_tool_syntax(action))
 
 
 def observation_to_payload(observation: RobotObservation) -> dict[str, Any]:
     """Serialize one observation to a JSON-safe, transport-independent record."""
 
-    return {
-        "state": _json_value(observation.state),
-        "artifact_refs": [ref.model_dump(mode="json") for ref in observation.artifact_refs],
-        "timestamp": observation.timestamp,
-        "backend_metadata": _json_value(observation.backend_metadata),
-    }
+    return observation.to_dict()
 
 
 def observation_payload(
@@ -74,9 +71,7 @@ def observation_payload(
 
     payload: dict[str, Any] = {
         "environment_terminated": bool(environment_terminated),
-        # Three-valued: null means the environment has not decided yet, which
-        # the planner must not read as failure.
-        "environment_success": None if environment_success is None else bool(environment_success),
+        "environment_success": (None if environment_success is None else bool(environment_success)),
         "next_action_required": bool(next_action_required),
     }
     if result is not None:
@@ -106,35 +101,32 @@ def format_observation(payload: Mapping[str, Any]) -> str:
     return json.dumps(dict(payload), sort_keys=True)
 
 
-_REJECTED_CALL_TEXT = json.dumps(
-    {
-        "ok": False,
-        "error": "single-turn execution accepts exactly one tool call; this call was not executed",
-    },
-    sort_keys=True,
-)
+def load_observation_image_blocks(
+    observation: RobotObservation,
+    load_artifact: Callable[[Any], bytes],
+) -> tuple[Mapping[str, Any], ...]:
+    """Resolve image artifacts while the environment can isolate failures.
+
+    Artifact loading is intentionally separate from continuation assembly. A
+    missing mid-episode frame must fail the owning environment step instead of
+    escaping later from the Runtime's batch-wide transcript projection.
+    """
+
+    if not isinstance(observation, RobotObservation):
+        raise TypeError("observation must be a RobotObservation")
+    if not callable(load_artifact):
+        raise TypeError("load_artifact must be callable")
+    return tuple(_image_blocks(observation, load_artifact))
 
 
 def robot_continuation_messages(
     *,
     assistant_message: Mapping[str, Any],
     observation_text: str,
-    observation: RobotObservation | None = None,
-    load_artifact: Callable[[Any], bytes] | None = None,
+    image_blocks: Sequence[Mapping[str, Any]] = (),
     call_id: str | None = None,
-    rejected_call_ids: Sequence[str] = (),
 ) -> tuple[Mapping[str, Any], ...]:
-    """Return the assistant turn plus the tool result and the scene images.
-
-    Camera frames live in an artifact store; they are resolved to base64 blocks
-    only here, at the generation boundary, so stored observations keep references
-    rather than image bytes.
-
-    OpenAI-compatible providers reject any assistant ``tool_calls`` entry that
-    is not followed by a matching ``role:"tool"`` message, so every id the
-    assistant message echoes must be answered: ``rejected_call_ids`` receive a
-    short structured refusal.
-    """
+    """Return the assistant turn, tool result, and preloaded scene images."""
 
     if not isinstance(observation_text, str):
         raise TypeError("observation_text must be a string")
@@ -144,29 +136,38 @@ def robot_continuation_messages(
         else {"role": "user", "content": observation_text}
     )
     messages: list[Mapping[str, Any]] = [dict(assistant_message), tool_message]
-    for rejected_id in rejected_call_ids:
-        messages.append(
-            {"role": "tool", "tool_call_id": rejected_id, "content": _REJECTED_CALL_TEXT}
-        )
-    if observation is not None and load_artifact is not None:
-        image_blocks = _image_blocks(observation.artifact_refs, load_artifact)
-        if image_blocks:
-            messages.append({"role": "user", "content": image_blocks})
+    if image_blocks:
+        messages.append({"role": "user", "content": [dict(block) for block in image_blocks]})
     return tuple(messages)
 
 
 def _image_blocks(
-    refs: Sequence[ArtifactRef],
+    observation: RobotObservation,
     load_artifact: Callable[[Any], bytes],
 ) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
-    for ref in refs:
+    roles = observation.backend_metadata.get("artifact_roles", {})
+    role_by_id = (
+        {
+            artifact_id: role
+            for role, artifact_id in roles.items()
+            if isinstance(role, str) and isinstance(artifact_id, str)
+        }
+        if isinstance(roles, Mapping)
+        else {}
+    )
+    for ref in observation.artifact_refs:
         media_type = ref.type or ""
         if not media_type.startswith("image/"):
             continue
         data = load_artifact(ref)
-        if not isinstance(data, bytes) or not data:
-            continue
+        if not isinstance(data, bytes):
+            raise TypeError(f"image artifact {ref.id!r} loader must return bytes")
+        if not data:
+            raise ValueError(f"image artifact {ref.id!r} is empty")
+        role = role_by_id.get(ref.id)
+        if role is not None:
+            blocks.append({"type": "text", "text": role.upper()})
         encoded = base64.b64encode(data).decode("ascii")
         blocks.append(
             {
@@ -177,23 +178,41 @@ def _image_blocks(
     return blocks
 
 
-def _json_value(value: Any) -> Any:
-    """Convert one observation value to a JSON-safe representation."""
+def _without_text_tool_syntax(action: Any) -> Any:
+    """Keep structured calls while preventing coding-only tags from becoming tools."""
 
-    if isinstance(value, float) and not math.isfinite(value):
-        # NaN/Infinity are not RFC-JSON; a MuJoCo instability must not make
-        # the persisted transcript unparseable. null is the honest stand-in.
-        return None
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, Mapping):
-        return {str(key): _json_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_value(item) for item in value]
-    tolist = getattr(value, "tolist", None)
-    if callable(tolist):
-        return _json_value(tolist())
-    raise TypeError(f"observation value is not JSON-safe: {type(value).__name__}")
+    raw: Any = action
+    if not isinstance(raw, Mapping):
+        model_dump = getattr(action, "model_dump", None)
+        if not callable(model_dump):
+            return action
+        try:
+            raw = model_dump()
+        except (TypeError, ValueError):
+            return action
+    if not isinstance(raw, Mapping):
+        return action
+
+    payload = dict(raw)
+    choices = payload.get("choices")
+    if (
+        isinstance(choices, Sequence)
+        and not isinstance(choices, (str, bytes, bytearray))
+        and len(choices) == 1
+        and isinstance(choices[0], Mapping)
+    ):
+        choice = dict(choices[0])
+        message = choice.get("message")
+        if isinstance(message, Mapping):
+            choice["message"] = {**dict(message), "content": ""}
+            payload["choices"] = [choice]
+        return payload
+    message = payload.get("message")
+    if isinstance(message, Mapping):
+        payload["message"] = {**dict(message), "content": ""}
+    else:
+        payload["content"] = ""
+    return payload
 
 
 def tool_call_payload(call: object) -> dict[str, Any]:

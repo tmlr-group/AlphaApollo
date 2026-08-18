@@ -11,14 +11,18 @@ or a physical robot is injected as a :class:`RobotBackend`, and the semantic
 robotics tools (``vla_act``, ``segment``, ``finish``, ...) are executed through
 the shared ``ToolBridge``.
 
-Only the backend decides whether the episode ended and whether it succeeded.
-Planner prose and ``finish(...)`` are recorded as agent claims but never scored.
+The backend decides task completion and success. The environment also stops an
+episode on explicit budgets or internal failures. Planner prose and
+``finish(...)`` are recorded as agent claims but never scored.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import math
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import Any
 
 from alphaapollo.common.environment.base import (
@@ -34,6 +38,7 @@ from alphaapollo.common.environment.default.bridge import ToolBridge, ToolBridge
 from alphaapollo.common.environment.default.projection import FEEDBACK_MODES, FeedbackMode
 from alphaapollo.common.environment.robotics.projection import (
     format_observation,
+    load_observation_image_blocks,
     observation_payload,
     project_model_action,
     robot_continuation_messages,
@@ -47,22 +52,32 @@ from alphaapollo.common.execution.robotics import (
     RobotTask,
 )
 from alphaapollo.common.execution.tools import ToolCatalog
+from alphaapollo.common.execution.tools.robotics import (
+    FINISH_SPEC,
+    ROBOTICS_EXECUTABLE_SPECS,
+)
 from alphaapollo.common.trajectory.recorder import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
     EnvironmentEventKind,
     EnvironmentEventSink,
     NullEnvironmentEventSink,
+    ensure_safe_environment_input,
 )
 
 __all__ = ["RobotEnvironment"]
 
 ArtifactLoader = Callable[[Any], bytes]
+logger = logging.getLogger(__name__)
 
 _TERMINATION_ENVIRONMENT = "environment_terminated"
 _TERMINATION_TURNS = "max_turns_exhausted"
 _TERMINATION_STEPS = "max_episode_steps_exhausted"
 _TERMINATION_INTERNAL = "internal_error"
+
+_ROBOT_TASK_ENVELOPE_FIELDS = frozenset(
+    {"instruction", "benchmark", "environment_version", "backend_metadata"}
+)
 
 
 def _positive_int_or_none(value: object, *, name: str) -> int | None:
@@ -71,6 +86,63 @@ def _positive_int_or_none(value: object, *, name: str) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{name} must be a positive integer when provided")
     return value
+
+
+def _require_non_empty_string(value: object, *, name: str) -> str:
+    if value is None:
+        raise ValueError(f"{name} must be non-empty")
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    if not value.strip():
+        raise ValueError(f"{name} must be non-empty")
+    return value
+
+
+def _backend_metadata_from_payload(task_payload: Mapping[str, Any]) -> dict[str, Any]:
+    nested = task_payload.get("backend_metadata", {})
+    if nested is None:
+        nested = {}
+    if not isinstance(nested, Mapping):
+        raise TypeError("robotics task payload backend_metadata must be a mapping")
+
+    flat = {
+        key: value for key, value in task_payload.items() if key not in _ROBOT_TASK_ENVELOPE_FIELDS
+    }
+    duplicate_fields = sorted(set(nested).intersection(flat), key=repr)
+    if duplicate_fields:
+        joined = ", ".join(repr(field) for field in duplicate_fields)
+        raise ValueError(
+            "robotics task payload metadata fields must not appear both flat and "
+            f"inside backend_metadata: {joined}"
+        )
+    return {**dict(nested), **flat}
+
+
+def _action_validity(result: ToolResponse | ToolError | None) -> tuple[bool, bool]:
+    if not isinstance(result, ToolError):
+        return True, True
+    if result.stage == "parse":
+        return False, False
+    if result.stage in {"catalog", "policy"}:
+        return True, False
+    return True, True
+
+
+def _request_action(request: ToolRequest) -> dict[str, Any]:
+    """Return the one structured call shape shared bridges can normalize."""
+
+    return {
+        "tool_calls": [
+            {
+                "id": request.call_id,
+                "type": "function",
+                "function": {
+                    "name": request.tool_id,
+                    "arguments": json.dumps(request.arguments, sort_keys=True),
+                },
+            }
+        ]
+    }
 
 
 class RobotEnvironment(BaseEnvironment[str, Any]):
@@ -94,7 +166,6 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         finish_tool_id: str = "finish",
         load_artifact: ArtifactLoader | None = None,
         catalog: ToolCatalog | None = None,
-        on_close: Callable[[], None] | None = None,
     ) -> None:
         if not isinstance(backend, RobotBackend):
             raise TypeError("backend must implement RobotBackend")
@@ -115,13 +186,44 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             raise ValueError("finish_tool_id must be non-empty")
         if load_artifact is not None and not callable(load_artifact):
             raise TypeError("load_artifact must be callable when provided")
-        if on_close is not None and not callable(on_close):
-            raise TypeError("on_close must be callable when provided")
         if catalog is not None and not isinstance(catalog, ToolCatalog):
             raise TypeError("catalog must be a ToolCatalog when provided")
-        self._catalog = catalog
+        finish_spec = (
+            FINISH_SPEC
+            if finish_tool_id == FINISH_SPEC.tool_id
+            else replace(FINISH_SPEC, tool_id=finish_tool_id)
+        )
+        # A caller-supplied catalog may legitimately declare the finish tool so
+        # the model sees its schema -- `ROBOTICS_TOOL_SPECS` is exactly that,
+        # `FINISH_SPEC` bundled with the executable specs, and
+        # `build_robotics_tool_executors` registers no executor for it. That
+        # declaration is not a collision. A *different* spec under the same id
+        # is: the advisory claim would shadow it, so every call would validate
+        # against the finish schema and never dispatch, silently disabling the
+        # tool. Refuse that here rather than at runtime.
+        supplied = catalog or ToolCatalog(ROBOTICS_EXECUTABLE_SPECS)
+        supplied_specs = supplied.list_specs(include_internal=True)
+        shadowed = next(
+            (spec for spec in supplied_specs if spec.tool_id == finish_tool_id),
+            None,
+        )
+        if shadowed is not None and shadowed != finish_spec:
+            raise ValueError(
+                f"finish_tool_id {finish_tool_id!r} collides with an executable "
+                "robotics tool; choose an id outside the catalog"
+            )
+        # Dispatch never reaches a finish-id entry -- `step` routes that id to
+        # `_finish_catalog` -- so drop it here instead of holding an
+        # unreachable duplicate whose owner is ambiguous.
+        executable_catalog = (
+            ToolCatalog(tuple(spec for spec in supplied_specs if spec.tool_id != finish_tool_id))
+            if shadowed is not None
+            else supplied
+        )
         self._backend = backend
         self._tool_bridge = tool_bridge
+        self._finish_catalog = ToolCatalog((finish_spec,))
+        self._catalog = executable_catalog
         self._events = event_sink or NullEnvironmentEventSink()
         self._max_turns = _positive_int_or_none(max_turns, name="max_turns")
         self._max_episode_steps = _positive_int_or_none(
@@ -132,13 +234,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._feedback_mode = feedback_mode
         self._finish_tool_id = finish_tool_id
         self._load_artifact = load_artifact
-        self._on_close = on_close
         self._session: EnvironmentSession | None = None
         self._closed = False
         self._turns = 0
         self._steps = 0
         self._task: RobotTask | None = None
-        self._last_observation: RobotObservation | None = None
+        self._last_image_blocks: tuple[Mapping[str, Any], ...] = ()
         self._last_request: ToolRequest | None = None
         self._last_result: ToolResponse | ToolError | None = None
         self._last_call_id: str | None = None
@@ -172,28 +273,52 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._task = task
         try:
             reset = self._backend.reset(task)
-        except Exception:
-            self._session = None
+            if not isinstance(reset, RobotResetResult):
+                raise TypeError("backend.reset() must return RobotResetResult")
+            self._steps = int(self._backend.steps_used)
+            image_blocks = self._continuation_images(reset.observation)
+            reset_payload = reset.to_dict()
+            initial_observation = observation_payload(
+                None,
+                observation=reset.observation,
+                environment_terminated=False,
+                environment_success=None,
+                next_action_required=True,
+                feedback_mode=self._feedback_mode,
+            )
+            initial_observation["turns_used"] = 0
+            initial_observation["episode_steps_used"] = self._steps
+            observation_text = format_observation(initial_observation)
+            model_content = _initial_model_content(
+                instruction=task.instruction,
+                observation_text=observation_text,
+                image_blocks=image_blocks,
+            )
+            input_content = {"role": "environment", "content": model_content}
+            ensure_safe_environment_input({"model_input": input_content})
+        except Exception as exc:
+            session.fail(_TERMINATION_INTERNAL)
+            self._emit(
+                EnvironmentEventKind.FAILED,
+                {"stage": "init", "error_type": type(exc).__name__},
+            )
             raise
-        if not isinstance(reset, RobotResetResult):
-            self._session = None
-            raise TypeError("backend.reset() must return RobotResetResult")
-        self._last_observation = reset.observation
-        self._steps = int(self._backend.steps_used)
         self._emit(
             EnvironmentEventKind.INITIALIZED,
             {"task_id": task.task_id, "benchmark": task.benchmark},
             capture=EnvironmentCapture(
                 kind=EnvironmentCaptureKind.MODEL_INPUT,
-                content={"role": "environment", "content": task.instruction},
+                content={"role": "environment", "content": observation_text},
+                artifact_refs=reset.observation.artifact_refs,
             ),
         )
         return EnvironmentInitResult(
-            observation=task.instruction,
+            observation=model_content,
             metadata={
                 "session": session.snapshot(),
                 "task_id": task.task_id,
                 "benchmark": task.benchmark,
+                "reset_info": reset_payload["info"],
                 "max_turns": self._max_turns,
                 "max_episode_steps": self._max_episode_steps,
             },
@@ -218,42 +343,32 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         except Exception as exc:  # noqa: BLE001 - a malformed action is an internal step
             return self._internal_failure(exc)
 
-        # Planner prose is never ground truth: it cannot terminate the episode.
-        if projected is None:
-            return self._planner_text(action)
-
         # Bound the episode before consuming another primitive call.
         budget_stop = self._budget_termination()
         if budget_stop is not None:
             return self._terminal(
                 budget_stop,
                 success=False,
-                payload=_base_payload(self._turns, self._steps),
+                payload=_terminal_payload(self._turns, self._steps),
             )
+
+        # Planner prose is never ground truth and does not consume a primitive
+        # call, but a budget already exhausted by earlier work remains terminal.
+        if projected is None:
+            return self._planner_text(action)
         self._turns += 1
 
         if isinstance(projected, ToolError):
-            self._last_result = projected
-            self._last_call_id = projected.call_id
-            self._emit(
-                EnvironmentEventKind.PREFLIGHT_FAILED,
-                {
-                    "call_id": projected.call_id,
-                    "tool_id": projected.tool_id,
-                    "stage": projected.stage,
-                    "code": projected.code,
-                    "attempted": False,
-                },
-                capture=EnvironmentCapture(
-                    kind=EnvironmentCaptureKind.TOOL_ERROR,
-                    content=_tool_error_capture(projected),
-                ),
-            )
-            return self._after_action(projected, request=None)
+            return self._preflight_failure(projected, request=None)
 
         request = projected
         self._last_request = request
         self._last_call_id = request.call_id
+
+        catalog = self._finish_catalog if request.tool_id == self._finish_tool_id else self._catalog
+        resolved = catalog.resolve(request)
+        if isinstance(resolved, ToolError):
+            return self._preflight_failure(resolved, request=request)
 
         if request.tool_id == self._finish_tool_id:
             # Advisory only: record the claim and defer to the backend oracle.
@@ -268,29 +383,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
             return self._after_action(None, request=request)
 
-        if self._catalog is not None:
-            resolved = self._catalog.resolve(request)
-            if isinstance(resolved, ToolError):
-                self._last_result = resolved
-                self._last_call_id = resolved.call_id
-                self._emit(
-                    EnvironmentEventKind.PREFLIGHT_FAILED,
-                    {
-                        "call_id": resolved.call_id,
-                        "tool_id": resolved.tool_id,
-                        "stage": resolved.stage,
-                        "code": resolved.code,
-                        "attempted": False,
-                    },
-                    capture=EnvironmentCapture(
-                        kind=EnvironmentCaptureKind.TOOL_ERROR,
-                        content=_tool_error_capture(resolved),
-                    ),
-                )
-                return self._after_action(resolved, request=request)
         try:
             result = self._tool_bridge.dispatch(
-                action,
+                _request_action(request),
                 session.execution_context(timeout_s=self._tool_timeout_s),
             )
         except Exception as exc:  # noqa: BLE001 - a bridge failure is an internal step
@@ -302,8 +397,21 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 )
             )
         self._emit_tool_result(result)
-        self._last_result = self._outcome_of(result)
-        return self._after_action(self._last_result, request=request)
+        outcome = self._outcome_of(result)
+        if outcome is None:
+            # A dispatched call must come back as a response, an error, or a
+            # refusal. Reporting nothing would take ``observation_payload``'s
+            # advisory branch, which is reserved for the ``finish`` claim the
+            # environment deliberately does not execute, and tell the model an
+            # unexecuted call succeeded.
+            return self._internal_failure(
+                RuntimeError(
+                    f"tool bridge returned no outcome for {request.tool_id!r} "
+                    f"call {request.call_id!r}"
+                )
+            )
+        self._last_result = outcome
+        return self._after_action(outcome, request=request)
 
     def terminate(self, reason: str = "runtime_requested") -> None:
         super().terminate(reason)
@@ -316,28 +424,30 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if self._closed:
             return
         self._closed = True
-        cleanup_errors: list[str] = []
+        session = self._session
+        cleanup_errors = session.cleanup_errors if session is not None else []
         try:
             close = getattr(self._tool_bridge, "close", None)
             if callable(close):
                 close()
-        except Exception as exc:  # noqa: BLE001 - cleanup is best-effort and retryable
-            cleanup_errors.append(f"{type(exc).__name__}: tool bridge cleanup failed")
+        except Exception as exc:  # noqa: BLE001 - later cleanup must still run
+            message = f"{type(exc).__name__}: tool bridge cleanup failed"
+            cleanup_errors.append(message)
+            logger.exception("tool bridge cleanup failed before environment close")
         try:
             self._backend.close()
-        except Exception as exc:  # noqa: BLE001 - cleanup is best-effort and retryable
-            cleanup_errors.append(f"{type(exc).__name__}: backend cleanup failed")
-        try:
-            if self._on_close is not None:
-                self._on_close()
-        except Exception:  # noqa: BLE001 - a leased endpoint must not be stranded
-            pass
-        session = self._session
+        except Exception as exc:  # noqa: BLE001 - the session must still close
+            message = f"{type(exc).__name__}: backend cleanup failed"
+            cleanup_errors.append(message)
+            logger.exception("backend cleanup failed before environment close")
         if session is not None and session.state is not EnvironmentState.CLOSED:
             session.close()
         self._emit(
             EnvironmentEventKind.CLOSED,
-            {"cleanup_errors": cleanup_errors, "event_errors": []},
+            {
+                "cleanup_errors": list(cleanup_errors),
+                "event_errors": list(session.event_errors) if session is not None else [],
+            },
         )
 
     # ------------------------------------------------------------------
@@ -348,7 +458,14 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 
         tool_calls = getattr(response, "tool_calls", ())
         if tool_calls:
-            return {"tool_calls": [tool_call_payload(call) for call in tool_calls]}
+            projected: dict[str, Any] = {
+                "content": getattr(response, "content", "") or "",
+                "tool_calls": [tool_call_payload(call) for call in tool_calls],
+            }
+            reasoning = getattr(response, "reasoning_content", None)
+            if isinstance(reasoning, str):
+                projected["reasoning_content"] = reasoning
+            return projected
         return getattr(response, "content", "") or ""
 
     def continuation_messages(
@@ -362,33 +479,20 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             "role": "assistant",
             "content": getattr(response, "content", "") or "",
         }
+        reasoning = getattr(response, "reasoning_content", None)
+        if isinstance(reasoning, str):
+            assistant["reasoning_content"] = reasoning
         raw_calls = getattr(response, "tool_calls", ())
         tool_calls = [tool_call_payload(call) for call in raw_calls] if raw_calls else []
-        call_ids = [call.get("id") for call in tool_calls]
-        answered_id = self._last_call_id
-        rejected_ids: tuple[str, ...] = ()
-        if tool_calls and answered_id and answered_id in call_ids:
-            # Every echoed tool_call id must receive a role:"tool" answer, or
-            # OpenAI-compatible providers 400 the next request; extra parallel
-            # calls get an explicit structured refusal.
-            assistant["tool_calls"] = tool_calls
-            rejected_ids = tuple(
-                call_id
-                for call_id in call_ids
-                if isinstance(call_id, str) and call_id and call_id != answered_id
-            )
-        else:
-            # No answerable call id (parallel-call rejection, missing id):
-            # echoing the calls would poison the transcript, so keep content
-            # only and deliver the result as a user message.
-            answered_id = None
+        matching_calls = [call for call in tool_calls if call.get("id") == self._last_call_id]
+        call_id = self._last_call_id if len(matching_calls) == 1 else None
+        if call_id is not None:
+            assistant["tool_calls"] = matching_calls
         return robot_continuation_messages(
             assistant_message=assistant,
             observation_text=self._last_observation_str,
-            observation=self._last_observation,
-            load_artifact=self._load_artifact,
-            call_id=answered_id,
-            rejected_call_ids=rejected_ids,
+            image_blocks=self._last_image_blocks,
+            call_id=call_id,
         )
 
     # ------------------------------------------------------------------
@@ -404,30 +508,33 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
 
     def _build_task(self, context: EnvironmentContext) -> RobotTask:
         task_payload = context.task_payload or {}
-        backend_metadata = task_payload.get("backend_metadata", {})
-        if backend_metadata is None:
-            backend_metadata = {}
-        if not isinstance(backend_metadata, Mapping):
-            backend_metadata = {"value": backend_metadata}
-        instruction = str(task_payload.get("instruction") or context.user_prompt or "")
-        # No fallback identity: a payload that does not state its benchmark
-        # must surface, not run as "unknown" (#254 review, all layers agree).
-        benchmark = str(task_payload.get("benchmark") or "").strip()
-        if not benchmark:
-            raise ValueError(
-                "robotics task payload requires a non-empty benchmark; "
-                "the prepared dataset or config must supply it"
+        backend_metadata = _backend_metadata_from_payload(task_payload)
+
+        instruction = _require_non_empty_string(
+            context.user_prompt,
+            name="robotics user_prompt",
+        )
+        payload_instruction = task_payload.get("instruction")
+        if payload_instruction is not None:
+            private_instruction = _require_non_empty_string(
+                payload_instruction,
+                name="robotics task payload instruction",
             )
-        environment_version = str(task_payload.get("environment_version") or "").strip()
-        if not environment_version:
-            # RobotTask would refuse the empty string anyway; fail with the
-            # actionable cause instead of a bare record-validation error.
-            raise ValueError(
-                "robotics task payload requires a non-empty environment_version "
-                "(#260 contract); the prepared dataset or config must supply it"
-            )
+            if private_instruction != instruction:
+                raise ValueError(
+                    "robotics task payload instruction must match the public user_prompt"
+                )
+
+        benchmark = _require_non_empty_string(
+            task_payload.get("benchmark"),
+            name="robotics task payload benchmark",
+        ).strip()
+        environment_version = _require_non_empty_string(
+            task_payload.get("environment_version"),
+            name="robotics task payload environment_version",
+        ).strip()
         return RobotTask(
-            task_id=str(context.task_id or context.session_id),
+            task_id=context.task_id or context.session_id,
             benchmark=benchmark,
             instruction=instruction,
             environment_version=environment_version,
@@ -438,29 +545,76 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         observation = self._backend.observe()
         if not isinstance(observation, RobotObservation):
             raise TypeError("backend.observe() must return RobotObservation")
-        self._last_observation = observation
         self._steps = int(self._backend.steps_used)
         return observation
+
+    def _continuation_images(
+        self,
+        observation: RobotObservation,
+    ) -> tuple[Mapping[str, Any], ...]:
+        if self._load_artifact is None:
+            if any((ref.type or "").startswith("image/") for ref in observation.artifact_refs):
+                raise RuntimeError(
+                    "robot observation contains image artifacts, but no artifact "
+                    "loader is configured"
+                )
+            return ()
+        return load_observation_image_blocks(observation, self._load_artifact)
+
+    def _backend_state(self) -> tuple[bool, bool, bool | None, str | None]:
+        """Snapshot the backend verdict once, normalized to the episode contract.
+
+        A backend is foreign code: a gymnasium-derived simulator reports numpy
+        scalars, and a physical rig can report anything. Every value is coerced
+        here, inside the caller's guarded block, so a non-conforming verdict ends
+        only this episode instead of escaping ``step`` and aborting every other
+        episode in the batch.
+
+        ``success`` is three-valued and only meaningful once the episode ends;
+        see :meth:`RobotTransition.__post_init__`. A definitive ``False`` while
+        the run continues would make consumers misreport it as failed, so a
+        mid-episode verdict is reported as unknown.
+        """
+
+        terminated = bool(self._backend.terminated)
+        truncated = bool(self._backend.truncated)
+        raw_success = self._backend.success
+        raw_reason = self._backend.termination_reason
+        success = (
+            None if raw_success is None or not (terminated or truncated) else bool(raw_success)
+        )
+        reason = raw_reason if isinstance(raw_reason, str) and raw_reason.strip() else None
+        return terminated, truncated, success, reason
 
     def _planner_text(self, action: Any) -> EnvironmentTransition:
         try:
             observation = self._refresh_oracle()
-        except Exception as exc:  # noqa: BLE001 - an observe fault ends this episode only
+            terminated, truncated, success, reason = self._backend_state()
+            done = terminated or truncated
+            image_blocks = () if done else self._continuation_images(observation)
+        except Exception as exc:  # noqa: BLE001 - observation faults end only this episode
             return self._internal_failure(exc)
-        done = bool(self._backend.terminated) or bool(self._backend.truncated)
+        self._last_image_blocks = image_blocks
         payload = observation_payload(
             None,
             request=None,
             observation=observation,
-            environment_terminated=bool(self._backend.terminated),
-            environment_success=self._backend.success,
+            environment_terminated=done,
+            environment_success=success,
             next_action_required=not done,
             feedback_mode=self._feedback_mode,
         )
         payload["planner_text"] = _capture_model_action(action)
+        payload["turns_used"] = self._turns
+        payload["episode_steps_used"] = self._steps
         self._last_observation_str = format_observation(payload)
         if done:
-            return self._terminal_from_backend(payload)
+            return self._terminal_from_backend(
+                payload,
+                terminated=terminated,
+                success=success,
+                reason=reason,
+            )
         return self._nonterminal(payload)
 
     def _after_action(
@@ -471,18 +625,20 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     ) -> EnvironmentTransition:
         try:
             observation = self._refresh_oracle()
-        except Exception as exc:  # noqa: BLE001 - an observe fault ends this episode only
+            terminated, truncated, success, reason = self._backend_state()
+            done = terminated or truncated
+            budget_stop = None if done else self._steps_termination()
+            image_blocks = (
+                () if done or budget_stop is not None else self._continuation_images(observation)
+            )
+        except Exception as exc:  # noqa: BLE001 - observation faults end only this episode
             return self._internal_failure(exc)
-        terminated = bool(self._backend.terminated)
-        truncated = bool(self._backend.truncated)
-        success = self._backend.success
-        done = terminated or truncated
+        self._last_image_blocks = image_blocks
         payload = observation_payload(
             outcome,
             request=request,
             observation=observation,
-            environment_terminated=terminated,
-            # Three-valued: null means the environment has not decided yet.
+            environment_terminated=done,
             environment_success=success,
             next_action_required=not done,
             feedback_mode=self._feedback_mode,
@@ -493,25 +649,36 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             payload["agent_claim"] = self._agent_claim
         self._last_observation_str = format_observation(payload)
         if done:
-            return self._terminal_from_backend(payload)
-        budget_stop = self._steps_termination()
+            return self._terminal_from_backend(
+                payload,
+                terminated=terminated,
+                success=success,
+                reason=reason,
+            )
         if budget_stop is not None:
             return self._terminal(budget_stop, success=False, payload=payload)
         return self._nonterminal(payload)
 
-    def _terminal_from_backend(self, payload: dict[str, Any]) -> EnvironmentTransition:
-        terminated = bool(self._backend.terminated)
-        success = bool(self._backend.success) if terminated else False
-        reason = self._backend.termination_reason
+    def _terminal_from_backend(
+        self,
+        payload: dict[str, Any],
+        *,
+        terminated: bool,
+        success: bool | None,
+        reason: str | None,
+    ) -> EnvironmentTransition:
         if not reason:
             reason = _TERMINATION_ENVIRONMENT if terminated else "truncated"
         return self._terminal(reason, success=success, payload=payload)
 
     def _nonterminal(self, payload: dict[str, Any]) -> EnvironmentTransition:
+        response_format_valid, env_action_valid = _action_validity(self._last_result)
         return EnvironmentTransition(
             observation=format_observation(payload),
             reward=0.0,
             done=False,
+            response_format_valid=response_format_valid,
+            env_action_valid=env_action_valid,
             metadata=self._metadata(payload),
         )
 
@@ -519,13 +686,26 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self,
         reason: str,
         *,
-        success: bool,
+        success: bool | None,
         payload: dict[str, Any],
     ) -> EnvironmentTransition:
+        payload = dict(payload)
+        # The payload the planner reads must agree with the transition. A budget
+        # stop arrives with the still-running verdict the observation was built
+        # from, so the terminal verdict is restated here. Every caller passes a
+        # value already normalized by ``_backend_state`` or a literal.
+        payload.update(
+            {
+                "environment_terminated": True,
+                "environment_success": success,
+                "next_action_required": False,
+            }
+        )
         session = self._session
         if session is not None and session.state is EnvironmentState.ACTIVE:
             session.terminate(reason)
         observation = format_observation(payload)
+        self._last_observation_str = observation
         self._emit(
             EnvironmentEventKind.TERMINATED,
             {"reason": reason, "success": success},
@@ -536,19 +716,23 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         )
         metadata = self._metadata(payload)
         metadata["termination_reason"] = reason
+        response_format_valid, env_action_valid = _action_validity(self._last_result)
         return EnvironmentTransition(
             observation=observation,
-            reward=1.0 if success else 0.0,
+            reward=1.0 if success is True else 0.0,
             done=True,
             success=success,
+            response_format_valid=response_format_valid,
+            env_action_valid=env_action_valid,
             termination_reason=reason,
             metadata=metadata,
         )
 
     def _internal_failure(self, exc: Exception) -> EnvironmentTransition:
+        self._last_image_blocks = ()
         session = self._require_session()
         session.fail(_TERMINATION_INTERNAL)
-        payload = _base_payload(self._turns, self._steps)
+        payload = _terminal_payload(self._turns, self._steps)
         payload["error"] = {
             "stage": "internal",
             "code": "environment_internal_error",
@@ -561,14 +745,41 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         )
         metadata = self._metadata(payload)
         metadata["termination_reason"] = _TERMINATION_INTERNAL
+        response_format_valid, env_action_valid = _action_validity(self._last_result)
         return EnvironmentTransition(
             observation=format_observation(payload),
             reward=0.0,
             done=True,
             success=False,
+            response_format_valid=response_format_valid,
+            env_action_valid=env_action_valid,
             termination_reason=_TERMINATION_INTERNAL,
             metadata=metadata,
         )
+
+    def _preflight_failure(
+        self,
+        error: ToolError,
+        *,
+        request: ToolRequest | None,
+    ) -> EnvironmentTransition:
+        self._last_result = error
+        self._last_call_id = error.call_id
+        self._emit(
+            EnvironmentEventKind.PREFLIGHT_FAILED,
+            {
+                "call_id": error.call_id,
+                "tool_id": error.tool_id,
+                "stage": error.stage,
+                "code": error.code,
+                "attempted": False,
+            },
+            capture=EnvironmentCapture(
+                kind=EnvironmentCaptureKind.TOOL_ERROR,
+                content=_tool_error_capture(error),
+            ),
+        )
+        return self._after_action(error, request=request)
 
     def _budget_termination(self) -> str | None:
         # Pre-dispatch check: refuse to consume another primitive call.
@@ -689,18 +900,39 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             return
         try:
             self._events.emit(kind, session, payload, capture)
-        except Exception:  # noqa: BLE001 - trajectory recording is best-effort
-            pass
+        except Exception as exc:  # noqa: BLE001 - trajectory recording is best-effort
+            message = f"{kind.value}: {type(exc).__name__}: event recording failed"
+            session.event_errors.append(message)
+            logger.exception(
+                "failed to record %s for robot environment session %s",
+                kind.value,
+                session.session_id,
+            )
 
 
-def _base_payload(turns_used: int, steps_used: int) -> dict[str, Any]:
+def _terminal_payload(turns_used: int, steps_used: int) -> dict[str, Any]:
     return {
-        "environment_terminated": False,
+        "environment_terminated": True,
         "environment_success": False,
         "next_action_required": False,
         "turns_used": turns_used,
         "episode_steps_used": steps_used,
     }
+
+
+def _initial_model_content(
+    *,
+    instruction: str,
+    observation_text: str,
+    image_blocks: tuple[Mapping[str, Any], ...],
+) -> str | list[dict[str, Any]]:
+    if not image_blocks:
+        return f"{instruction}\n\n{observation_text}"
+    return [
+        {"type": "text", "text": instruction},
+        {"type": "text", "text": observation_text},
+        *[dict(block) for block in image_blocks],
+    ]
 
 
 def _agent_status(request: ToolRequest) -> str | None:

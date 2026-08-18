@@ -34,7 +34,11 @@ from alphaapollo.common.environment.default.outcome import (
 from alphaapollo.common.environment.default.projection import FEEDBACK_MODES, FeedbackMode
 from alphaapollo.common.execution import ToolError
 from alphaapollo.common.execution.workspace import WorkspaceLease, WorkspaceProvider
-from alphaapollo.common.grader import extract_final_answer, get_grader, grade
+from alphaapollo.common.grader import (
+    extract_final_answer,
+    grade,
+    require_offline_grader,
+)
 from alphaapollo.common.trajectory.recorder import (
     EnvironmentCapture,
     EnvironmentCaptureKind,
@@ -91,8 +95,9 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
             )
         if grader_id is not None:
             # Resolve now: a matrix must not run for an hour and then discover at
-            # its first terminal step that the grader does not exist.
-            get_grader(grader_id)
+            # its first terminal step that the grader does not exist, or that it
+            # is environment-graded and has no offline verdict to give.
+            require_offline_grader(grader_id)
         self._tool_bridge = tool_bridge
         self._events = event_sink or NullEnvironmentEventSink()
         self._max_steps = max_steps

@@ -27,7 +27,7 @@ from alphaapollo.common.execution.robotics.schemas import (
 
 @runtime_checkable
 class RobotRpcTransport(Protocol):
-    """RPent-compatible request transport used by :class:`RemoteBackend`."""
+    """Transport for AlphaApollo's canonical robot RPC contract."""
 
     def call(
         self,
@@ -57,7 +57,8 @@ def _decode_rpc_json(value: Any) -> Any:
                 import numpy as np
             except ImportError as exc:
                 raise RuntimeError(
-                    "decoding RPent ndarray responses requires the optional robotics dependencies"
+                    "decoding canonical robot RPC ndarray responses requires the optional "
+                    "robotics dependencies"
                 ) from exc
             raw = base64.b64decode(value["__ndarray__"], validate=True)
             # Return plain nested lists: every decoded value feeds records
@@ -96,7 +97,7 @@ class _RpcJsonEncoder(json.JSONEncoder):
 
 
 class HttpRobotRpcTransport:
-    """RPent-compatible HTTP JSON transport using only standard-library I/O."""
+    """HTTP transport for AlphaApollo's canonical robot RPC contract."""
 
     def __init__(self, endpoint: str, *, default_timeout_s: float = 30.0) -> None:
         if not isinstance(endpoint, str) or not endpoint.strip():
@@ -170,9 +171,10 @@ class HttpRobotRpcTransport:
         if not isinstance(envelope, Mapping):
             raise RobotRpcError(method, f"bad response type: {type(envelope).__name__}")
         if not envelope.get("ok"):
+            prefix = f"HTTP {status}: " if status is not None else ""
             raise RobotRpcError(
                 method,
-                str(envelope.get("error", "remote call failed")),
+                prefix + str(envelope.get("error", "remote call failed")),
                 traceback=envelope.get("traceback"),
             )
         return envelope.get("result")
@@ -229,6 +231,33 @@ def _reset_result(value: Any) -> RobotResetResult:
     )
 
 
+def _validate_reset_identity(task: RobotTask, result: RobotResetResult) -> None:
+    """Require the remote worker to identify the episode it actually opened."""
+
+    environment = result.info.get("environment")
+    if not isinstance(environment, Mapping):
+        raise ValueError("robot.reset response is missing info.environment identity metadata")
+    for field in ("task_id", "benchmark", "environment_version"):
+        expected = getattr(task, field)
+        actual = environment.get(field)
+        if actual != expected:
+            raise ValueError(
+                f"robot.reset environment identity mismatch for {field}: "
+                f"requested {expected!r}, remote returned {actual!r}"
+            )
+    remote_metadata = environment.get("backend_metadata")
+    if not isinstance(remote_metadata, Mapping):
+        raise ValueError("robot.reset response environment identity is missing backend_metadata")
+    expected_metadata = dict(task.backend_metadata)
+    mismatches = {
+        key: (expected, remote_metadata.get(key))
+        for key, expected in expected_metadata.items()
+        if remote_metadata.get(key) != expected
+    }
+    if mismatches:
+        raise ValueError(f"robot.reset environment backend_metadata mismatch: {mismatches!r}")
+
+
 def _transition(value: Any) -> RobotTransition:
     payload = _mapping(value, operation="robot.execute")
     _keys(
@@ -256,7 +285,11 @@ def _transition(value: Any) -> RobotTransition:
 
 
 class RemoteBackend:
-    """Forward canonical records without exposing a transport to tools or agents."""
+    """Forward canonical records without exposing a transport to tools or agents.
+
+    Action semantics and controller dimensions remain the remote worker's
+    responsibility; this client validates only the canonical wire records.
+    """
 
     def __init__(
         self,
@@ -282,6 +315,7 @@ class RemoteBackend:
         self._success: bool | None = None
         self._termination_reason: str | None = None
         self._steps_used = 0
+        self._episode_unknown = False
         self._closed = False
 
     @property
@@ -306,6 +340,9 @@ class RemoteBackend:
 
     def reset(self, task: RobotTask) -> RobotResetResult:
         self._require_open()
+        # Clear the cached episode before issuing or parsing reset.  A
+        # timeout or schema error must not make the old episode runnable.
+        self._invalidate_episode()
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")
         result = _reset_result(
@@ -315,6 +352,14 @@ class RemoteBackend:
                 timeout_s=self._timeout_s,
             )
         )
+        try:
+            _validate_reset_identity(task, result)
+        except Exception:
+            try:
+                self._transport.call("robot.close", timeout_s=self._timeout_s)
+            except Exception:
+                pass
+            raise
         self._task = task
         self._observation = result.observation
         self._terminated = False
@@ -326,33 +371,37 @@ class RemoteBackend:
 
     def observe(self) -> RobotObservation:
         self._require_active("observe")
+        self._require_synchronized()
         # Same cost model as the in-process backends: reset/execute already
         # returned the current observation, so observe() serves the cache
         # instead of paying an RPC round trip per call (the #254 primitives
         # observe 2-3x per simulator step).
         cached = self._observation
-        if cached is not None:
-            return cached
-        observation = _observation(
-            self._transport.call("robot.observe", timeout_s=self._timeout_s),
-            operation="robot.observe",
-        )
-        self._observation = observation
-        return observation
+        if cached is None:
+            raise RuntimeError("reset must be called before observe")
+        return cached
 
     def execute(self, action: RobotAction) -> RobotTransition:
         self._require_active("execute")
+        self._require_synchronized()
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")
         if self._terminated or self._truncated:
             raise RuntimeError("cannot execute an action after the remote episode is terminal")
-        transition = _transition(
-            self._transport.call(
-                "robot.execute",
-                args=(action.to_dict(),),
-                timeout_s=self._timeout_s,
+        try:
+            transition = _transition(
+                self._transport.call(
+                    "robot.execute",
+                    args=(action.to_dict(),),
+                    timeout_s=self._timeout_s,
+                )
             )
-        )
+        except BaseException:
+            # The worker may have stepped before the response was lost or
+            # rejected.  Refuse observe/execute until reset re-establishes a
+            # known episode instead of under-counting the remote step budget.
+            self._episode_unknown = True
+            raise
         self._observation = transition.observation
         self._steps_used += transition.steps_used
         self._terminated = transition.terminated
@@ -382,10 +431,26 @@ class RemoteBackend:
         if self._closed:
             raise RuntimeError("remote backend is closed")
 
+    def _invalidate_episode(self) -> None:
+        """Clear all locally cached episode state before a new reset."""
+
+        self._task = None
+        self._observation = None
+        self._terminated = False
+        self._truncated = False
+        self._success = None
+        self._termination_reason = None
+        self._steps_used = 0
+        self._episode_unknown = False
+
     def _require_active(self, operation: str) -> None:
         self._require_open()
         if self._task is None:
             raise RuntimeError(f"reset must be called before {operation}")
+
+    def _require_synchronized(self) -> None:
+        if self._episode_unknown:
+            raise RuntimeError("remote episode state is unknown; reset is required")
 
 
 __all__ = [
