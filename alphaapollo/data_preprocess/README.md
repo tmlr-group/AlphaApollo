@@ -81,10 +81,11 @@ only: how a raw row becomes a `PreparedExample`.
   and only the columns you name are carried over.
 - `robotics/prepare_libero.py` accepts one metadata row per LIBERO task and
   initial-state selection. Demonstration fields are optional provenance; when
-  present, they are kept in the private environment payload. The preparer
-  validates every row against the official LIBERO benchmark metadata API named
-  by `environment_version`, keeps the language instruction and stable identity
-  public, and never reads demonstration trajectories or starts a simulator.
+  present, they are kept in the private environment payload. The metadata
+  compatibility path never starts a simulator. The canonical
+  `prepare_from_checkout()` path generates rows from the official LIBERO
+  benchmark API and validates them before writing output. Every path keeps the
+  language instruction and stable identity public.
 
 Rule of thumb: reach for `prepare_aime` for an AIME-shaped, integer-answer math
 dataset from a known layout. Reach for `prepare_custom_data` for anything else,
@@ -115,6 +116,34 @@ that source label. The public projection can be loaded through the ordinary
 Workflow dataset mapping using `statement` as the input and `task_uid` as the
 id. Simulator-facing metadata remains in the private `env_payload` for the
 robotics integration layer.
+
+For executable LIBERO data, prefer the canonical checkout path instead of
+hand-authored metadata. It reads task name, language, BDDL, initial-state
+count, and demonstration path from the selected checkout's
+`get_benchmark_dict()` API, creates one row per task and initial state, and
+always performs checkout validation before the shared atomic writer publishes
+the build:
+
+```python
+from alphaapollo.data_preprocess.robotics.prepare_libero import prepare_from_checkout
+
+prepared = prepare_from_checkout(
+    checkout_path="/opt/LIBERO",
+    suite="libero_spatial",
+    environment_version="libero-0.1",
+    source_revision="<git-commit-or-explicit-checkout-revision>",
+    output_root="./data",
+)
+```
+
+`source_revision` identifies the metadata checkout; it is distinct from
+`environment_version`, which identifies the simulator/runtime contract. If
+`checkout_path` is a Git worktree, the source revision may be omitted and is
+resolved from `HEAD`. The adapter configures the selected checkout
+non-interactively and never starts MuJoCo, reads demonstration HDF5 contents,
+or mutates the checkout. The older `prepare()` entry point remains available
+for metadata-only snapshots; pass `validate_against_checkout=True` when those
+rows are intended for execution.
 
 The private payload has an explicit boundary with the shared `RobotTask`
 contract. It contains `benchmark="libero"`, the required `environment_version`,
@@ -156,8 +185,9 @@ LIBERO preparation imports the installed official metadata package and checks
 task fields, exact instruction wording, and initial-state bounds against the
 checkout named by `--environment-version`. The checkout is mandatory: a local
 or Hub metadata row that disagrees with the official benchmark is rejected
-during preparation rather than at the first runtime reset. The official
-checkout validation mode is part of the build identity, and the builder
+during preparation rather than at the first runtime reset. The canonical
+checkout path performs the same validation against the checkout that generated
+the rows. Validation mode is part of the build identity, and the builder
 version is bumped when this contract changes.
 
 `source_id` and `source_revision` remain provenance for the metadata dataset.

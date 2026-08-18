@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import py_compile
 import sys
+import threading
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
 from alphaapollo.data_preprocess import read_prepared, read_records
-from alphaapollo.data_preprocess.robotics.prepare_libero import LIBERO_SUITES, main, prepare
+from alphaapollo.data_preprocess.robotics.prepare_libero import (
+    LIBERO_SUITES,
+    _benchmark_api,
+    main,
+    prepare,
+    prepare_from_checkout,
+)
 from alphaapollo.workflows.config import DatasetConfig
 from alphaapollo.workflows.data import load_prepared_inputs
 
@@ -754,6 +763,7 @@ def _fake_libero_checkout(monkeypatch: pytest.MonkeyPatch, *, language: str) -> 
             (),
             {
                 "name": "open_drawer",
+                "problem": "Libero",
                 "problem_folder": suite,
                 "bddl_file": "open_drawer.bddl",
                 "init_states_file": "open_drawer.pruned_init",
@@ -771,8 +781,14 @@ def _fake_libero_checkout(monkeypatch: pytest.MonkeyPatch, *, language: str) -> 
                     raise IndexError(index)
                 return _task()
 
+            def get_num_tasks(self) -> int:
+                return 1
+
             def get_task_init_states(self, index: int) -> list[list[float]]:
                 return [[0.0], [1.0]]
+
+            def get_task_demonstration(self, index: int, _suite=suite) -> str:
+                return f"{_suite}/open_drawer_demo.hdf5"
 
         benchmarks[suite] = _Suite
 
@@ -788,6 +804,50 @@ def _fake_libero_checkout(monkeypatch: pytest.MonkeyPatch, *, language: str) -> 
 @pytest.fixture(autouse=True)
 def _official_libero_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_libero_checkout(monkeypatch, language="open the top drawer")
+
+
+def _write_fake_libero_checkout(root: Path) -> Path:
+    benchmark = root / "libero" / "libero" / "benchmark"
+    benchmark.mkdir(parents=True)
+    (root / "libero" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "libero" / "libero" / "__init__.py").write_text("", encoding="utf-8")
+    (benchmark / "__init__.py").write_text(
+        """
+class _Task:
+    name = "open_drawer"
+    language = "open the top drawer"
+    problem = "Libero"
+    problem_folder = "libero_spatial"
+    bddl_file = "open_drawer.bddl"
+    init_states_file = "open_drawer.pruned_init"
+
+
+class _Suite:
+    def __init__(self, task_order_index):
+        if task_order_index != 0:
+            raise ValueError(task_order_index)
+
+    def get_num_tasks(self):
+        return 1
+
+    def get_task(self, index):
+        if index != 0:
+            raise IndexError(index)
+        return _Task()
+
+    def get_task_init_states(self, index):
+        return [[0.0], [1.0]]
+
+    def get_task_demonstration(self, index):
+        return "libero_spatial/open_drawer_demo.hdf5"
+
+
+def get_benchmark_dict():
+    return {"libero_spatial": _Suite}
+""".lstrip(),
+        encoding="utf-8",
+    )
+    return root
 
 
 def test_libero_checkout_validation_accepts_a_matching_row(
@@ -883,4 +943,230 @@ def test_libero_requires_the_official_checkout_dependency(
             environment_version=_ENVIRONMENT_VERSION,
             output_root=tmp_path / "prepared",
             output_format="jsonl",
+        )
+
+
+def test_libero_canonical_path_generates_rows_from_the_official_api(
+    tmp_path: Path,
+) -> None:
+    checkout = _write_fake_libero_checkout(tmp_path / "checkout")
+
+    prepared = prepare_from_checkout(
+        checkout_path=checkout,
+        suite="libero_spatial",
+        environment_version=_ENVIRONMENT_VERSION,
+        source_revision="official-fixture-revision",
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    examples = read_prepared("libero_spatial", "v1", tmp_path / "prepared")
+    assert len(examples) == 2
+    assert [example.env_payload["initial_state_index"] for example in examples] == [0, 1]
+    assert all(example.statement == "open the top drawer" for example in examples)
+    assert all(example.env_payload["task_name"] == "open_drawer" for example in examples)
+    assert all(
+        example.env_payload["demonstration_path"] == "libero_spatial/open_drawer_demo.hdf5"
+        for example in examples
+    )
+    assert all(example.source_revision == "official-fixture-revision" for example in examples)
+    assert all(
+        example.source_uri == "https://github.com/Lifelong-Robot-Learning/LIBERO"
+        for example in examples
+    )
+    assert all(example.extra["source_metadata"]["problem"] == "Libero" for example in examples)
+
+    manifest = json.loads((prepared.root / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["data_source"].startswith("libero://checkout/")
+    assert manifest["source_revision"] == "official-fixture-revision"
+    assert not list(checkout.rglob("__pycache__"))
+
+
+def test_libero_canonical_path_ignores_stale_checkout_bytecode(tmp_path: Path) -> None:
+    checkout = _write_fake_libero_checkout(tmp_path / "checkout")
+    benchmark = checkout / "libero" / "libero" / "benchmark" / "__init__.py"
+    original_stat = benchmark.stat()
+    py_compile.compile(str(benchmark), doraise=True)
+    benchmark.write_text(
+        benchmark.read_text(encoding="utf-8").replace(
+            "open the top drawer",
+            "open the bot drawer",
+        ),
+        encoding="utf-8",
+    )
+    os.utime(
+        benchmark,
+        ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
+    )
+    assert list(checkout.rglob("*.pyc"))
+
+    prepare_from_checkout(
+        checkout_path=checkout,
+        suite="libero_spatial",
+        environment_version=_ENVIRONMENT_VERSION,
+        source_revision="official-fixture-revision",
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    examples = read_prepared("libero_spatial", "v1", tmp_path / "prepared")
+    assert all(example.statement == "open the bot drawer" for example in examples)
+
+
+def test_libero_checkout_imports_are_serialized_and_restore_process_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_checkout = _write_fake_libero_checkout(tmp_path / "first")
+    second_checkout = _write_fake_libero_checkout(tmp_path / "second")
+    second_benchmark = second_checkout / "libero" / "libero" / "benchmark" / "__init__.py"
+    second_benchmark.write_text(
+        second_benchmark.read_text(encoding="utf-8").replace(
+            "open the top drawer",
+            "open the bot drawer",
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("LIBERO_CONFIG_PATH", "alphaapollo-original-config")
+    original_path = tuple(sys.path)
+    original_dont_write_bytecode = sys.dont_write_bytecode
+    original_pycache_prefix = sys.pycache_prefix
+    original_modules = {
+        name: module
+        for name, module in sys.modules.items()
+        if name == "libero" or name.startswith("libero.")
+    }
+    second_attempting = threading.Event()
+    second_entered = threading.Event()
+    results: dict[str, str] = {}
+    errors: list[BaseException] = []
+
+    def load_second_checkout() -> None:
+        second_attempting.set()
+        try:
+            with _benchmark_api(second_checkout) as get_benchmark_dict:
+                benchmark = get_benchmark_dict()["libero_spatial"](0)
+                results["second"] = benchmark.get_task(0).language
+                second_entered.set()
+        except BaseException as exc:  # pragma: no cover - asserted below
+            errors.append(exc)
+
+    with _benchmark_api(first_checkout) as get_benchmark_dict:
+        benchmark = get_benchmark_dict()["libero_spatial"](0)
+        results["first"] = benchmark.get_task(0).language
+        thread = threading.Thread(target=load_second_checkout)
+        thread.start()
+        assert second_attempting.wait(timeout=5)
+        assert not second_entered.wait(timeout=0.25)
+
+    assert second_entered.wait(timeout=5)
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert not errors
+    assert results == {
+        "first": "open the top drawer",
+        "second": "open the bot drawer",
+    }
+    assert tuple(sys.path) == original_path
+    assert sys.dont_write_bytecode is original_dont_write_bytecode
+    assert sys.pycache_prefix == original_pycache_prefix
+    assert os.environ["LIBERO_CONFIG_PATH"] == "alphaapollo-original-config"
+    assert {
+        name: module
+        for name, module in sys.modules.items()
+        if name == "libero" or name.startswith("libero.")
+    } == original_modules
+
+
+def test_libero_canonical_rows_prevent_stale_reuse(tmp_path: Path) -> None:
+    checkout = _write_fake_libero_checkout(tmp_path / "checkout")
+    output_root = tmp_path / "prepared"
+
+    prepare_from_checkout(
+        checkout_path=checkout,
+        suite="libero_spatial",
+        environment_version=_ENVIRONMENT_VERSION,
+        source_revision="same-declared-revision",
+        output_root=output_root,
+        output_format="jsonl",
+    )
+    benchmark = checkout / "libero" / "libero" / "benchmark" / "__init__.py"
+    benchmark.write_text(
+        benchmark.read_text(encoding="utf-8").replace(
+            "open the top drawer",
+            "open the bottom drawer",
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="different spec"):
+        prepare_from_checkout(
+            checkout_path=checkout,
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            source_revision="same-declared-revision",
+            output_root=output_root,
+            output_format="jsonl",
+        )
+
+    assert read_prepared("libero_spatial", "v1", output_root)[0].statement == (
+        "open the top drawer"
+    )
+
+
+def test_libero_canonical_path_requires_source_revision_without_git_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_libero_checkout(monkeypatch, language="open the top drawer")
+
+    with pytest.raises(ValueError, match="source_revision"):
+        prepare_from_checkout(
+            checkout_path=None,
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+        )
+
+
+def test_libero_cli_can_use_the_canonical_checkout_path(tmp_path: Path) -> None:
+    checkout = _write_fake_libero_checkout(tmp_path / "checkout")
+
+    assert (
+        main(
+            [
+                "--checkout-path",
+                str(checkout),
+                "--suite",
+                "libero_spatial",
+                "--environment-version",
+                _ENVIRONMENT_VERSION,
+                "--source-revision",
+                "official-fixture-revision",
+                "--format",
+                "jsonl",
+                "--output-root",
+                str(tmp_path / "prepared"),
+            ]
+        )
+        == 0
+    )
+    assert (tmp_path / "prepared" / "libero_spatial" / "v1" / "manifest.json").exists()
+
+
+def test_libero_cli_rejects_canonical_options_in_metadata_mode(tmp_path: Path) -> None:
+    source = tmp_path / "libero.jsonl"
+    _write_jsonl(source, [_row()])
+
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "--data-source",
+                str(source),
+                "--suite",
+                "libero_spatial",
+                "--environment-version",
+                _ENVIRONMENT_VERSION,
+                "--task-order-index",
+                "0",
+            ]
         )
