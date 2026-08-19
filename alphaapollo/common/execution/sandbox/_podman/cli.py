@@ -35,6 +35,7 @@ def _build_run_argv(
     cpu_seconds: int | None,
     max_open_files: int | None,
     pids_limit: int | None,
+    gpus: tuple[str, ...] = (),
 ) -> list[str]:
     """Build the ``podman run`` argv for a long-lived container.
 
@@ -75,6 +76,18 @@ def _build_run_argv(
         if pids_limit <= 0:
             raise PodmanCliError("pids_limit must be positive when provided")
         argv += ["--pids-limit", str(int(pids_limit))]
+    # GPU passthrough via CDI. The CDI spec's per-device selector (``nvidia.com/gpu=5``)
+    # is not honoured by this podman/CTK combination, so we pass through ALL devices
+    # and select the actual card in-container via ``CUDA_VISIBLE_DEVICES``. A non-empty
+    # ``gpus`` means "enable GPU"; the values are operator-resolved selectors that the
+    # predictor threads into the container environment, never a model argument.
+    if gpus:
+        if any(not g or not g.strip() for g in gpus):
+            raise PodmanCliError("gpus must contain non-empty device selectors")
+        argv += ["--device", "nvidia.com/gpu=all"]
+        # Select the actual card at container start (fixed env, not per-exec),
+        # so the predictor never threads CUDA_VISIBLE_DEVICES into a command.
+        argv += ["--env", "CUDA_VISIBLE_DEVICES=" + ",".join(gpus)]
     # No -v / --volume: host mounts are never allowed (security boundary).  The
     # bootstrap command creates the common workspace path before keeping the
     # container alive.  ``sh`` is the POSIX baseline required by OCI images used
@@ -93,6 +106,7 @@ def run_container(
     cpu_seconds: int | None = None,
     max_open_files: int | None = None,
     pids_limit: int | None = None,
+    gpus: tuple[str, ...] = (),
     timeout_seconds: float | None = None,
     runner: Runner = default_runner,
 ) -> PodmanResult:
@@ -111,6 +125,7 @@ def run_container(
         cpu_seconds=cpu_seconds,
         max_open_files=max_open_files,
         pids_limit=pids_limit,
+        gpus=gpus,
     )
     logger.debug("podman run: %s", argv)
     return _invoke_runner(runner, argv, timeout_seconds=timeout_seconds)
@@ -161,6 +176,33 @@ def exec_in(
             cancellation=None,
         )
     return runner(argv)
+
+
+def exec_argv(
+    name: str,
+    argv: Sequence[str],
+    *,
+    timeout_seconds: float | None = None,
+    runner: Runner = default_runner,
+) -> PodmanResult:
+    """Run an argument vector inside ``name`` without an intermediate shell.
+
+    ``podman exec name -- argv...`` is passed straight to the container's entrypoint
+    machinery; no ``bash -c`` wrapper is involved, so the command is never a shell
+    string and no argument can be interpreted as shell metacharacters. This is the
+    fixed-entrypoint primitive for tools that must not build shell commands.
+    """
+    if not name or not name.strip():
+        raise PodmanCliError("exec_argv requires a non-empty container name")
+    if not argv:
+        raise PodmanCliError("exec_argv requires a non-empty argv")
+    if any(not isinstance(a, str) for a in argv):
+        raise PodmanCliError("exec_argv requires string arguments")
+    if timeout_seconds is not None and timeout_seconds <= 0:
+        raise PodmanCliError("timeout_seconds must be positive when provided")
+    podman_argv = [PODMAN, "exec", "--workdir", WORKSPACE, name, *argv]
+    logger.debug("podman exec argv: %s ...", name)
+    return runner(podman_argv)
 
 
 def exec_in_streaming(
@@ -248,4 +290,29 @@ def copy_out(
         raise PodmanCliError("copy_out requires a non-empty host destination")
     argv = [PODMAN, "cp", f"{name}:{container_path}", str(host_dest)]
     logger.debug("podman cp %s:%s -> %s", name, container_path, host_dest)
+    return runner(argv)
+
+
+def copy_in(
+    name: str,
+    host_src: str,
+    container_path: str,
+    *,
+    runner: Runner = default_runner,
+) -> PodmanResult:
+    """Copy ``host_src`` into container ``name`` at ``container_path`` (``podman cp``).
+
+    The staging primitive: the host materializes a digest-checked artifact and
+    copies it into the sandbox at a fixed relative path. It is the inverse of
+    :func:`copy_out`. The caller (not this function) owns path validation and
+    digest verification — this stays a thin, injection-safe argv builder.
+    """
+    if not name or not name.strip():
+        raise PodmanCliError("copy_in requires a non-empty container name")
+    if not host_src or not str(host_src).strip():
+        raise PodmanCliError("copy_in requires a non-empty host source")
+    if not container_path or not container_path.strip():
+        raise PodmanCliError("copy_in requires a non-empty container path")
+    argv = [PODMAN, "cp", str(host_src), f"{name}:{container_path}"]
+    logger.debug("podman cp %s -> %s:%s", host_src, name, container_path)
     return runner(argv)
