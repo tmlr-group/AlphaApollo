@@ -202,7 +202,7 @@ def exec_argv(
         raise PodmanCliError("timeout_seconds must be positive when provided")
     podman_argv = [PODMAN, "exec", "--workdir", WORKSPACE, name, *argv]
     logger.debug("podman exec argv: %s ...", name)
-    return runner(podman_argv)
+    return _invoke_runner(runner, podman_argv, timeout_seconds=timeout_seconds)
 
 
 def exec_in_streaming(

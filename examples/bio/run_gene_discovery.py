@@ -23,7 +23,12 @@ def main() -> None:
     parser.add_argument("--state-model-dir", type=Path, required=True)
     parser.add_argument("--perturbhd-parquet", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--state-cli", type=Path, default=Path("state"))
+    parser.add_argument(
+        "--state-cli",
+        type=Path,
+        default=Path("state"),
+        help="compatibility identity; STATE executes from the pinned sandbox image",
+    )
     parser.add_argument("--gpu", default="0")
     parser.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
     parser.add_argument("--model", default=DEFAULT_MODEL)

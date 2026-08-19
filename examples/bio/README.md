@@ -35,6 +35,11 @@ The build fails if the checkpoint does not match the frozen Apollo-Bio digest.
 The resulting image is `localhost/alphaapollo-state:v1` and runs as UID/GID
 `65532` with `/workspace` as its only prepared writable area.
 
+Both the Apollo loop and VC-only baseline run STATE through this image. Inputs
+are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
+and the predicted h5ad is copied out only after inference succeeds. The host
+`state` executable is retained as a CLI compatibility identity; it is not run.
+
 The default uses `gpt-5.6-sol`, high reasoning, and 15 evolution rounds. It writes a
 `demo_run.json` manifest:
 

@@ -146,6 +146,11 @@ class SandboxProfile:
             raise SandboxProfileError(
                 "SandboxProfile.gpus must be a tuple of non-empty device selectors"
             )
+        if self.gpus and self.kind != "podman":
+            raise SandboxProfileError(
+                f"SandboxProfile {self.name!r} declares gpus for kind={self.kind!r}, "
+                "but only the podman backend implements CDI GPU passthrough"
+            )
         if self.kind == _LOCAL_SUBPROCESS_KIND:
             # Both fields are container-only. Carrying either on a local profile
             # would read as configuration while changing nothing: the local
@@ -260,7 +265,7 @@ VC_SANDBOX_PROFILE = SandboxProfile(
     max_processes=1024,  # torch/numpy fork many worker processes; 64 is too small
     network=False,
     allow_host_mounts=False,
-    image="alphaapollo-state:v1",
+    image="localhost/alphaapollo-state:v1",
     gpus=(),
 )
 

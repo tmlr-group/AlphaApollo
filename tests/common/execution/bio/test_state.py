@@ -1,32 +1,69 @@
-"""Frozen STATE process execution tests."""
+"""Frozen STATE sandbox execution tests."""
 
 from __future__ import annotations
 
-import subprocess
+import hashlib
 from pathlib import Path
 
+from alphaapollo.common.execution.bio import state as state_module
 from alphaapollo.common.execution.bio.state import run_state_inference
+from alphaapollo.common.execution.sandbox.manager import SandboxManager
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 
-def test_state_execution_owns_process_and_requires_output(monkeypatch, tmp_path: Path) -> None:
-    checkpoint = tmp_path / "best.ckpt"
+class _FakePodmanBackend:
+    def __init__(self) -> None:
+        self.inputs: dict[str, Path] = {}
+        self.commands: list[list[str]] = []
+        self.released = False
+
+    def copy_in(self, host_src: str, container_path: str) -> None:
+        self.inputs[container_path] = Path(host_src)
+
+    def exec_argv(self, argv: list[str]) -> ToolCallRecord:
+        self.commands.append(argv)
+        if argv[0] == "sha256sum":
+            digest = hashlib.sha256(self.inputs[argv[1]].read_bytes()).hexdigest()
+            return ToolCallRecord(tool_id="podman", stdout=f"{digest}  {argv[1]}\n")
+        return ToolCallRecord(tool_id="podman")
+
+    def copy_out(self, container_path: str, host_dest: str) -> None:
+        assert container_path == "/workspace/outputs/state-predicted.h5ad"
+        Path(host_dest).write_bytes(b"state-output")
+
+    def release(self) -> None:
+        self.released = True
+
+
+def test_state_execution_uses_verified_sandbox_and_requires_output(
+    monkeypatch, tmp_path: Path
+) -> None:
+    model_dir = tmp_path / "model"
+    checkpoint = model_dir / "checkpoints" / "best.ckpt"
+    checkpoint.parent.mkdir(parents=True)
     basal = tmp_path / "basal.h5ad"
     candidates = tmp_path / "candidates.tsv"
     output = tmp_path / "predicted.h5ad"
     for path in (checkpoint, basal, candidates):
         path.write_bytes(b"fixture")
+    monkeypatch.setattr(
+        state_module,
+        "STATE_CHECKPOINT_SHA256",
+        hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+    )
+
+    backend = _FakePodmanBackend()
     captured: dict[str, object] = {}
 
-    def run(command, **kwargs):
-        captured.update(command=command, kwargs=kwargs)
-        output.write_bytes(b"state-output")
-        return subprocess.CompletedProcess(command, 0, "", "")
+    def acquire(self, kind: str, **kwargs):
+        captured.update(kind=kind, profile=kwargs["profile"])
+        return backend
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(SandboxManager, "acquire", acquire)
 
     result = run_state_inference(
         state_cli=Path("state"),
-        model_dir=tmp_path / "model",
+        model_dir=model_dir,
         checkpoint=checkpoint,
         basal_path=basal,
         candidate_tsv=candidates,
@@ -36,5 +73,13 @@ def test_state_execution_owns_process_and_requires_output(monkeypatch, tmp_path:
     )
 
     assert result == output
-    assert captured["kwargs"]["env"]["CUDA_VISIBLE_DEVICES"] == "3"
-    assert captured["command"][-3:] == ["--seed", "42", "--quiet"]
+    assert output.read_bytes() == b"state-output"
+    assert captured["kind"] == "podman"
+    profile = captured["profile"]
+    assert profile.gpus == ("3",)
+    assert profile.network is False
+    assert backend.released is True
+    state_command = next(command for command in backend.commands if command[0] == "state")
+    assert state_command[-3:] == ["--seed", "42", "--quiet"]
+    assert "--celltype-col" in state_command
+    assert "--batch-col" in state_command

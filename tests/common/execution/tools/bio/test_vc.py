@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.common.execution import ArtifactStore
+from alphaapollo.common.execution.bio import STATE_CHECKPOINT_SHA256
 from alphaapollo.common.execution.tools.bio.vc import SandboxedVCPredictor
 
 anndata = pytest.importorskip("anndata", reason="needs the optional bio extra")
@@ -41,7 +42,7 @@ def _make(tmp_path, *, basal=None, candidate=None, **kwargs):
         pert_col="gene",
         control_perturbation="non-targeting",
         gpus=("1",),
-        state_revision="sha256:frozen",
+        state_revision=STATE_CHECKPOINT_SHA256,
     )
     defaults.update(kwargs)
     return SandboxedVCPredictor(**defaults)

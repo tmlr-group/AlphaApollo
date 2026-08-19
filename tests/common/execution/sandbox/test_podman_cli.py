@@ -22,6 +22,7 @@ from alphaapollo.common.execution.sandbox.podman import (
     PodmanResult,
     container_exists,
     copy_out,
+    exec_argv,
     exec_in,
     kill_container,
     remove_container,
@@ -124,6 +125,24 @@ def test_exec_in_propagates_nonzero_exit() -> None:
     result = exec_in("box1", "false", runner=r)
     assert result.exit_code == 1
     assert result.stderr == "boom"
+
+
+def test_exec_argv_passes_timeout_to_production_runner(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def run(argv, *, timeout_seconds=None):
+        captured.update(argv=list(argv), timeout_seconds=timeout_seconds)
+        return PodmanResult(stdout="", stderr="", exit_code=124, timed_out=True)
+
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.sandbox._podman.cli.default_runner",
+        run,
+    )
+    result = exec_argv("box1", ["sleep", "2"], timeout_seconds=0.1, runner=run)
+
+    assert result.timed_out is True
+    assert captured["timeout_seconds"] == 0.1
+    assert captured["argv"][-2:] == ["sleep", "2"]
 
 
 def test_streaming_runner_emits_live_chunks_and_can_be_cancelled() -> None:
