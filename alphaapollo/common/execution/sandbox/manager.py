@@ -131,6 +131,7 @@ class SandboxManager:
                 "max_open_files",
                 "cpus",
                 "allow_host_mounts",
+                "gpus",
             }
             for field_name in tuple(kwargs):
                 if field_name in profile_fields:

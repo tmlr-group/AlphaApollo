@@ -51,6 +51,12 @@ class ResponseAnalyzeInput(BaseModel):
     response_artifact_id: str = Field(min_length=1)
 
 
+class ResponseMatrixInspectInput(BaseModel):
+    model_config = _STRICT
+
+    response_manifest_artifact_id: str = Field(min_length=1)
+
+
 class EffectToHitRankInput(BaseModel):
     model_config = _STRICT
 
@@ -129,6 +135,11 @@ _TOOL_DEFINITIONS = (
         "response_analyze",
         "Summarize a STATE response artifact without reading benchmark labels.",
         ResponseAnalyzeInput,
+    ),
+    (
+        "response_matrix_inspect",
+        "Read shape/axes/dtype/storage of a STATE predicted-cell matrix (no values or paths).",
+        ResponseMatrixInspectInput,
     ),
     (
         "effect_to_hit_rank",
@@ -306,6 +317,8 @@ class BioScientificToolExecutor:
                 return self._artifact_get(request, arguments)
             if request.tool_id == "pathway_enrich":
                 return self._pathway_enrich(request, context, arguments)
+            if request.tool_id == "response_matrix_inspect":
+                return self._response_matrix_inspect(request, arguments)
             return self._benchmark_validate(request, context, arguments)
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return self._error(request, "invalid_tool_input", exit_code=2)
@@ -392,6 +405,56 @@ class BioScientificToolExecutor:
             result_artifact_id_field="response_manifest_artifact_id",
             additional_artifacts=(matrix_ref,),
         )
+
+    def _response_matrix_inspect(self, request: ToolRequest, arguments: BaseModel) -> ToolResponse:
+        """Return matrix dimensions only; never values, identifiers, obs/var, or paths."""
+        import io
+
+        import anndata as ad
+
+        parsed = ResponseMatrixInspectInput.model_validate(arguments)
+        matrix_ref = self.resolve_response_matrix(parsed.response_manifest_artifact_id)
+
+        # Read the matrix bytes and extract only structural metadata.
+        raw = self._store.get(matrix_ref)
+        adata = ad.read_h5ad(io.BytesIO(raw), backed=False)
+        # h5ad is always 2-dimensional (obs x var); guard against an unexpected
+        # shape rather than reading a non-existent .ndim attribute.
+        if len(adata.shape) != 2:
+            raise ValueError("predicted-cell matrix must be 2-dimensional")
+        rows, cols = int(adata.shape[0]), int(adata.shape[1])
+        if rows <= 0 or cols <= 0:
+            raise ValueError("predicted-cell matrix has a non-positive dimension")
+
+        import scipy.sparse as sp
+
+        if sp.isspmatrix_csr(adata.X):
+            storage = "csr"
+        elif sp.isspmatrix_csc(adata.X):
+            storage = "csc"
+        else:
+            storage = "dense"
+
+        # candidate_count comes from the verified manifest, not from the matrix.
+        _, payload = self._lookup(parsed.response_manifest_artifact_id)
+        data = payload.get("data") if isinstance(payload, Mapping) else {}
+        candidate_count = data.get("candidate_count")
+        if not isinstance(candidate_count, int) or candidate_count <= 0:
+            raise ValueError("STATE response manifest has no positive candidate_count")
+
+        result = {
+            "ndim": 2,
+            "shape": [rows, cols],
+            "axes": [
+                {"name": "cell", "size": rows},
+                {"name": "gene", "size": cols},
+            ],
+            "dtype": str(adata.X.dtype),
+            "storage": storage,
+            "candidate_count": int(candidate_count),
+        }
+        stdout = json.dumps(result, sort_keys=True, separators=(",", ":"))
+        return ToolResponse(call_id=request.call_id, tool_id=request.tool_id, stdout=stdout)
 
     def _response_analyze(
         self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
@@ -602,6 +665,7 @@ __all__ = [
     "PathwayEnricher",
     "PREDICTED_CELLS_ARTIFACT_TYPE",
     "ResponseAnalyzeInput",
+    "ResponseMatrixInspectInput",
     "StatePredictInput",
     "StatePrediction",
     "StatePredictor",
