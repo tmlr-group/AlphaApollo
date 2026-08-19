@@ -15,6 +15,7 @@ from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 DEFAULT_CIRCLE_PACKING_IMAGE = "alphaapollo-circle-packing:py311"
 DEFAULT_TIMEOUT_SECONDS = 600.0
 _RESULT_MARKER = "__ALPHAAPOLLO_CIRCLE_PACKING_RESULT__="
+_MAX_DIAGNOSTIC_CHARS = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,5 +183,12 @@ def _result_payload(stdout: str) -> dict[str, Any] | None:
 
 
 def _bounded_diagnostic(stderr: str, exit_code: int) -> str:
-    detail = stderr.strip().splitlines()[-1] if stderr.strip() else "no stderr"
-    return f"candidate exited with code {exit_code}: {detail[:500]}"
+    detail = stderr.strip()
+    if not detail:
+        detail = "no stderr"
+    elif len(detail) > _MAX_DIAGNOSTIC_CHARS:
+        marker = "\n...[stderr truncated]...\n"
+        head_chars = (_MAX_DIAGNOSTIC_CHARS - len(marker)) // 2
+        tail_chars = _MAX_DIAGNOSTIC_CHARS - len(marker) - head_chars
+        detail = f"{detail[:head_chars]}{marker}{detail[-tail_chars:]}"
+    return f"candidate exited with code {exit_code}: {detail}"

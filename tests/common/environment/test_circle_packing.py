@@ -371,6 +371,15 @@ class _LocalHarnessRuntime:
         )
 
 
+class _FailedRuntime:
+    def __init__(self, stderr: str) -> None:
+        self.stderr = stderr
+
+    def invoke(self, request: ToolRequest, context: ExecutionContext) -> ToolCallRecord:
+        del request, context
+        return ToolCallRecord(tool_id="python", stderr=self.stderr, exit_code=139)
+
+
 @pytest.mark.parametrize(
     ("program", "expected"),
     [
@@ -389,6 +398,23 @@ def test_harness_reports_syntax_import_and_runtime_exceptions(
 
     assert result.failure_code == "candidate_exception"
     assert expected in (result.failure_message or "")
+
+
+def test_process_failure_diagnostic_preserves_bounded_root_cause_and_tail() -> None:
+    stderr = "OpenBLAS failed to create thread 63 of 64\n" + "middle" * 100 + "\nfinal detail"
+    runner = SandboxedCandidateRunner(runtime=_FailedRuntime(stderr), timeout_s=2)
+
+    result = runner.run(
+        "def run_packing(): return [], [], 0",
+        ExecutionContext(session_id="diagnostic", actor="solver"),
+    )
+
+    assert result.failure_code == "candidate_process_error"
+    assert result.failure_message is not None
+    assert "OpenBLAS failed to create thread 63 of 64" in result.failure_message
+    assert "...[stderr truncated]..." in result.failure_message
+    assert result.failure_message.endswith("final detail")
+    assert len(result.failure_message.removeprefix("candidate exited with code 139: ")) == 500
 
 
 @dataclass
