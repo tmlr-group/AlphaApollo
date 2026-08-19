@@ -29,6 +29,7 @@ decodes, selects, or rewrites tool calls.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import copy
 import hashlib
 import json
@@ -48,7 +49,7 @@ from alphaapollo.reasoning.runtime.agent_runtime import (
 from alphaapollo.reasoning.runtime.environment_lifecycle import (
     EnvironmentInitialization,
     effective_task_seed,
-    initialize_environment,
+    invoke_environment_init,
     normalize_environment_init,
 )
 from alphaapollo.reasoning.runtime.trajectory_slot import _TrajectorySlot
@@ -180,6 +181,9 @@ class _EnvironmentTransition:
     env_action_valid: bool = True
     termination_reason: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    previous_observation: Any | None = None
+    raw_observation: Any | None = None
+    executed_action: Any | None = None
 
     @property
     def action_valid(self) -> bool:
@@ -238,6 +242,10 @@ class _PerSlotEnvironmentBatch:
         self._environments: list[Any] = []
         self._initialized = [False] * len(tasks)
         self._seed = seed
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(len(tasks), 1),
+            thread_name_prefix="alphaapollo-environment",
+        )
         try:
             for task in tasks:
                 self._environments.append(factory(task))
@@ -257,12 +265,24 @@ class _PerSlotEnvironmentBatch:
     def init(self, tasks: Sequence[AgentTask]) -> list[Any]:
         if tuple(tasks) != self._tasks:
             raise RuntimeError("Environment batch initialized with different tasks")
-        results: list[Any] = []
-        for index, (task, environment) in enumerate(zip(tasks, self._environments, strict=True)):
-            # A started init is owned even if it raises after acquiring resources.
-            self._initialized[index] = True
-            results.append(initialize_environment(environment, task, seed=self._seed))
-        return results
+        futures = [
+            self._executor.submit(invoke_environment_init, environment, task, seed=self._seed)
+            for task, environment in zip(tasks, self._environments, strict=True)
+        ]
+        results: list[Any | None] = [None] * len(futures)
+        first_error: BaseException | None = None
+        for index, future in enumerate(futures):
+            try:
+                raw_result = future.result()
+                self._initialized[index] = True
+                results[index] = normalize_environment_init(raw_result)
+            except BaseException as exc:
+                first_error = first_error or exc
+        if first_error is not None:
+            raise first_error
+        if any(result is None for result in results):
+            raise RuntimeError("Environment init completed without a result")
+        return [result for result in results if result is not None]
 
     def step(
         self,
@@ -272,6 +292,7 @@ class _PerSlotEnvironmentBatch:
         if len(actions) != len(self._environments) or len(active_mask) != len(self._environments):
             raise RuntimeError("Environment batch step cardinality mismatch")
         transitions: list[Any | None] = [None] * len(self._environments)
+        futures: dict[int, concurrent.futures.Future[Any]] = {}
         for index, (environment, action, active) in enumerate(
             zip(self._environments, actions, active_mask, strict=True)
         ):
@@ -279,7 +300,9 @@ class _PerSlotEnvironmentBatch:
                 continue
             if action is None:
                 raise RuntimeError("active Environment slot received no action")
-            transitions[index] = environment.step(action)
+            futures[index] = self._executor.submit(environment.step, action)
+        for index, future in futures.items():
+            transitions[index] = future.result()
         return transitions
 
     def projector(self, slot_index: int) -> EnvironmentProjector:
@@ -292,7 +315,7 @@ class _PerSlotEnvironmentBatch:
     def terminate(self, active_mask: Sequence[bool], reason: str) -> None:
         if len(active_mask) != len(self._environments):
             raise RuntimeError("Environment batch terminate cardinality mismatch")
-        first_error: BaseException | None = None
+        futures: list[concurrent.futures.Future[Any]] = []
         for initialized, environment, active in zip(
             self._initialized, self._environments, active_mask, strict=True
         ):
@@ -300,15 +323,12 @@ class _PerSlotEnvironmentBatch:
                 continue
             terminate = getattr(environment, "terminate", None)
             if callable(terminate):
-                try:
-                    terminate(reason)
-                except BaseException as exc:
-                    first_error = first_error or exc
-        if first_error is not None:
-            raise first_error
+                futures.append(self._executor.submit(terminate, reason))
+        for future in futures:
+            future.result()
 
     def close(self) -> None:
-        first_error: BaseException | None = None
+        futures: list[concurrent.futures.Future[Any]] = []
         closed: set[int] = set()
         for environment in self._environments:
             identity = id(environment)
@@ -318,10 +338,14 @@ class _PerSlotEnvironmentBatch:
             close = getattr(environment, "close", None)
             if not callable(close):
                 continue
+            futures.append(self._executor.submit(close))
+        first_error: BaseException | None = None
+        for future in futures:
             try:
-                close()
+                future.result()
             except BaseException as exc:
                 first_error = first_error or exc
+        self._executor.shutdown(wait=True)
         if first_error is not None:
             raise first_error
 
@@ -424,7 +448,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     f"Environment batch returned {len(initial)} init results for {len(slots)} tasks"
                 )
             for slot, init_result in zip(slots, initial, strict=True):
-                slot.initialize(_normalize_init(init_result))
+                slot.initialize(normalize_environment_init(init_result))
             init_completed = True
 
             for _ in range(self._max_turns):
@@ -638,6 +662,8 @@ def _normalize_transition(result: Any) -> _EnvironmentTransition:
         raise RuntimeError("active Environment slot returned no transition")
     if isinstance(result, _EnvironmentTransition):
         return result
+    if is_dataclass(result) and not isinstance(result, type):
+        return _adapt_transition_record(result)
     if isinstance(result, Mapping):
         return _adapt_legacy_transition(result)
     return _adapt_transition_record(result)
@@ -669,6 +695,9 @@ def _adapt_legacy_transition(result: Mapping[str, Any]) -> _EnvironmentTransitio
         env_action_valid=metadata.get("env_action_valid", True),
         termination_reason=termination_reason,
         metadata=metadata,
+        previous_observation=metadata.get("previous_observation"),
+        raw_observation=metadata.get("raw_observation"),
+        executed_action=metadata.get("executed_action"),
     )
 
 
@@ -699,6 +728,9 @@ def _adapt_transition_record(result: Any) -> _EnvironmentTransition:
         env_action_valid=result.env_action_valid,
         termination_reason=result.termination_reason,
         metadata=result.metadata,
+        previous_observation=copy.deepcopy(getattr(result, "previous_observation", None)),
+        raw_observation=copy.deepcopy(getattr(result, "raw_observation", None)),
+        executed_action=copy.deepcopy(getattr(result, "executed_action", None)),
     )
 
 

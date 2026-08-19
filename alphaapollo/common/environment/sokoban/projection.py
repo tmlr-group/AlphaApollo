@@ -12,6 +12,18 @@ from collections.abc import Sequence
 _ACTION = re.compile(r"<action>(.*?)</action>", re.IGNORECASE | re.DOTALL)
 _THINK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 _MOVES = {"up": 1, "down": 2, "left": 3, "right": 4, "still": 0}
+_MOVE_NAMES = {value: name.capitalize() for name, value in _MOVES.items()}
+
+
+def sokoban_action_text(action: int) -> str:
+    """Render one executed gym-sokoban action for model-facing history."""
+
+    if isinstance(action, bool) or not isinstance(action, int):
+        raise TypeError("Sokoban action must be an integer")
+    try:
+        return _MOVE_NAMES[action]
+    except KeyError as exc:
+        raise ValueError(f"Unsupported Sokoban action: {action!r}") from exc
 
 
 def sokoban_projection(
