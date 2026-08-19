@@ -13,6 +13,28 @@ cells, and the prepared PerturbHD-derived task inputs described by the CLI:
 python examples/bio/run_gene_discovery.py --help
 ```
 
+### Build the STATE sandbox image
+
+The sandbox image packages the existing `arc-state` runtime and the frozen
+Replogle K562 model without copying the model's evaluation outputs. Use Podman
+5.8 or newer and keep the build temporary directory on a volume with at least
+10 GiB free:
+
+```bash
+STATE_RUNTIME_DIR=/path/to/arc-state \
+STATE_MODEL_DIR=/path/to/ST-HVG-Replogle/fewshot/k562 \
+BUILD_TMP_ROOT=/path/to/large-temporary-volume \
+PODMAN_BIN=/path/to/podman \
+bash examples/bio/build_state_image.sh
+```
+
+Set `PODMAN_ROOT`, `PODMAN_RUNROOT`, and `PODMAN_RUNTIME` when the upgraded
+rootless Podman uses dedicated storage or an explicit OCI runtime.
+
+The build fails if the checkpoint does not match the frozen Apollo-Bio digest.
+The resulting image is `localhost/alphaapollo-state:v1` and runs as UID/GID
+`65532` with `/workspace` as its only prepared writable area.
+
 The default uses `gpt-5.6-sol`, high reasoning, and 15 evolution rounds. It writes a
 `demo_run.json` manifest:
 
