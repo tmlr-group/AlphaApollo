@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.common.execution.bio import state as state_module
-from alphaapollo.common.execution.bio.state import run_state_inference, run_state_sandbox_inference
+from alphaapollo.common.execution.bio.state import (
+    load_state_inference_receipt,
+    run_state_inference,
+    run_state_sandbox_inference,
+    state_inference_output_is_reusable,
+)
 from alphaapollo.common.execution.sandbox.manager import SandboxManager
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
@@ -22,6 +27,10 @@ class _FakePodmanBackend:
 
     def copy_in(self, host_src: str, container_path: str) -> None:
         self.inputs[container_path] = Path(host_src)
+
+    @property
+    def image_digest(self) -> str:
+        return f"sha256:{'a' * 64}"
 
     def exec_argv(self, argv: list[str]) -> ToolCallRecord:
         self.commands.append(argv)
@@ -80,6 +89,9 @@ def test_state_execution_uses_verified_sandbox_and_requires_output(
 
     assert result == output
     assert output.read_bytes() == b"state-output"
+    receipt = load_state_inference_receipt(output)
+    assert receipt.image_digest == f"sha256:{'a' * 64}"
+    assert receipt.output_sha256 == hashlib.sha256(b"state-output").hexdigest()
     assert captured["kind"] == "podman"
     profile = captured["profile"]
     assert profile.gpus == ("3",)
@@ -117,3 +129,51 @@ def test_state_execution_rejects_wrong_container_checkpoint(monkeypatch, tmp_pat
     assert not output.exists()
     assert not any(command[0] == "state" for command in backend.commands)
     assert not backend.inputs
+
+
+def test_legacy_output_without_receipt_is_not_reused(tmp_path: Path) -> None:
+    basal = tmp_path / "basal.h5ad"
+    candidates = tmp_path / "candidates.tsv"
+    output = tmp_path / "predicted.h5ad"
+    basal.write_bytes(b"basal")
+    candidates.write_bytes(b"candidates")
+    output.write_bytes(b"unverified legacy output")
+
+    assert not state_inference_output_is_reusable(
+        output=output,
+        basal_path=basal,
+        candidate_tsv=candidates,
+        control_perturbation="non-targeting",
+    )
+
+
+def test_published_output_is_reused_only_while_inputs_match(monkeypatch, tmp_path: Path) -> None:
+    basal = tmp_path / "basal.h5ad"
+    candidates = tmp_path / "candidates.tsv"
+    output = tmp_path / "predicted.h5ad"
+    basal.write_bytes(b"basal")
+    candidates.write_bytes(b"candidates")
+    backend = _FakePodmanBackend(checkpoint_sha256=state_module.STATE_CHECKPOINT_SHA256)
+    monkeypatch.setattr(SandboxManager, "acquire", lambda self, kind, **kwargs: backend)
+
+    run_state_sandbox_inference(
+        basal_path=basal,
+        candidate_tsv=candidates,
+        output=output,
+        gpus=("3",),
+        control_perturbation="non-targeting",
+    )
+
+    assert state_inference_output_is_reusable(
+        output=output,
+        basal_path=basal,
+        candidate_tsv=candidates,
+        control_perturbation="non-targeting",
+    )
+    candidates.write_bytes(b"changed candidates")
+    assert not state_inference_output_is_reusable(
+        output=output,
+        basal_path=basal,
+        candidate_tsv=candidates,
+        control_perturbation="non-targeting",
+    )

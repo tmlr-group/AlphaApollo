@@ -84,6 +84,9 @@ def _prepared(tmp_path: Path) -> PreparedGeneDiscovery:
         effects={"G1": 0.1, "G2": 0.9, "G3": -0.2},
         labels={"G1": False, "G2": True, "G3": False},
         checkpoint_sha256="a" * 64,
+        state_image_reference="localhost/alphaapollo-state:v1",
+        state_image_digest=f"sha256:{'b' * 64}",
+        state_output_sha256=hashlib.sha256(state_output.read_bytes()).hexdigest(),
         train_count=20,
         calibration_r2=0.7,
         state_output=state_output,
@@ -106,6 +109,8 @@ def test_state_factory_exposes_only_state_and_exact_frozen_candidates(tmp_path: 
             "state_output": str(prepared.state_output),
             "basal_payload": basal,
             "state_revision": "checkpoint",
+            "state_image_reference": "localhost/alphaapollo-state:v1",
+            "state_image_digest": f"sha256:{'b' * 64}",
         }
     )
 

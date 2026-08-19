@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.bio.state import load_state_inference_receipt
+
 DATASET_ID = "replogle_k562_essential_full"
 PHENOTYPE = "HALLMARK_TNFA_SIGNALING_VIA_NFKB"
 SPLIT_COLUMN = "split-3"
@@ -37,6 +39,9 @@ class PreparedGeneDiscovery:
     effects: Mapping[str, float]
     labels: Mapping[str, bool]
     checkpoint_sha256: str
+    state_image_reference: str
+    state_image_digest: str
+    state_output_sha256: str
     train_count: int
     calibration_r2: float
     state_output: Path
@@ -145,6 +150,7 @@ def load_gene_discovery_evidence(
 
     if not prepared.state_output.is_file():
         raise FileNotFoundError(f"STATE output is missing: {prepared.state_output}")
+    state_receipt = load_state_inference_receipt(prepared.state_output)
     benchmark = pd.read_parquet(prepared.perturbhd_parquet)
     task_rows = benchmark[benchmark["pheno"] == PHENOTYPE].copy()
     released = ad.read_h5ad(prepared.released_prediction, backed="r")
@@ -175,6 +181,9 @@ def load_gene_discovery_evidence(
         effects=effects,
         labels=prepared.labels,
         checkpoint_sha256=prepared.checkpoint_sha256,
+        state_image_reference=state_receipt.image_reference,
+        state_image_digest=state_receipt.image_digest,
+        state_output_sha256=state_receipt.output_sha256,
         train_count=len(train),
         calibration_r2=float(calibration.score(train_x, train_y)),
         state_output=prepared.state_output,

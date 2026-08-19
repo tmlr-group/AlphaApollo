@@ -265,6 +265,19 @@ def container_exists(name: str, *, runner: Runner = default_runner) -> bool:
     return runner(argv).exit_code == 0
 
 
+def inspect_container_image_digest(
+    name: str,
+    *,
+    runner: Runner = default_runner,
+) -> PodmanResult:
+    """Return the immutable image digest attached to a running container."""
+
+    if not name or not name.strip():
+        raise PodmanCliError("inspect_container_image_digest requires a non-empty name")
+    argv = [PODMAN, "container", "inspect", name, "--format", "{{.ImageDigest}}"]
+    return runner(argv)
+
+
 def copy_out(
     name: str,
     container_path: str,

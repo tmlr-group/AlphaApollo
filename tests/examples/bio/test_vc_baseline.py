@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -37,6 +38,9 @@ def _prepared(tmp_path: Path, *, alpha: float | None = 1.0) -> PreparedGeneDisco
         effects={"G1": 0.1, "G2": 0.9, "G3": -1.2},
         labels={"G1": False, "G2": True, "G3": False},
         checkpoint_sha256="a" * 64,
+        state_image_reference="localhost/alphaapollo-state:v1",
+        state_image_digest=f"sha256:{'b' * 64}",
+        state_output_sha256=hashlib.sha256(state_output.read_bytes()).hexdigest(),
         train_count=20,
         calibration_r2=0.7,
         state_output=state_output,
@@ -61,6 +65,7 @@ def test_vc_baseline_writes_one_agent_free_complete_evaluation(tmp_path: Path) -
         "tie_break": "candidate_id ascending",
     }
     assert payload["provenance"]["validation_labels_visible_to_scorer"] is False
+    assert payload["provenance"]["state_image_digest"] == f"sha256:{'b' * 64}"
     assert payload["provenance"]["state_output_sha256"]
     assert [row["candidate_id"] for row in payload["ranking"]] == ["G2", "G1", "G3"]
     assert payload["metrics"] == {"recall_at_budget": 0.5, "recall_at_fdr": 0.75}
@@ -84,6 +89,8 @@ def test_run_vc_baseline_composes_state_once_without_an_agent(
         run_dir=tmp_path / "run",
     )
     state_output = tmp_path / "prepared" / "state.h5ad"
+    state_output.parent.mkdir()
+    state_output.write_bytes(b"legacy-output-without-receipt")
     prepared_inputs = SimpleNamespace(
         state_output=state_output,
         checkpoint=tmp_path / "checkpoint",
@@ -94,12 +101,16 @@ def test_run_vc_baseline_composes_state_once_without_an_agent(
 
     def fake_state_inference(**_: object) -> Path:
         calls.append("state")
-        state_output.parent.mkdir()
+        state_output.parent.mkdir(exist_ok=True)
         state_output.write_bytes(b"captured-vc-output")
         return state_output
 
     prepared = _prepared(tmp_path)
-    monkeypatch.setattr(vc_baseline, "prepare_gene_discovery_inputs", lambda _: prepared_inputs)
+    monkeypatch.setattr(
+        vc_baseline,
+        "prepare_gene_discovery_inputs",
+        lambda _, **__: prepared_inputs,
+    )
     monkeypatch.setattr(vc_baseline, "run_state_inference", fake_state_inference)
     monkeypatch.setattr(vc_baseline, "load_gene_discovery_evidence", lambda _: prepared)
     monkeypatch.setattr(vc_baseline, "build_evaluator_image", lambda _: _CaptureEvaluator())

@@ -48,6 +48,8 @@ class _ScriptedRunner:
             return PodmanResult(stdout="containerid", stderr="", exit_code=self._run_exit)
         if sub == "exec":
             return self._exec_result
+        if sub == "container":
+            return PodmanResult(stdout=f"sha256:{'a' * 64}\n", stderr="", exit_code=0)
         if sub == "rm":
             return PodmanResult(stdout="", stderr="", exit_code=0)
         return PodmanResult(stdout="", stderr="", exit_code=0)
@@ -95,6 +97,7 @@ def test_backend_starts_container_from_profile_image_no_network_no_mount() -> No
     # security: PODMAN_DEFAULT.network is False → --network none, and never -v
     assert "--network" in run_argv and run_argv[run_argv.index("--network") + 1] == "none"
     assert "-v" not in run_argv and "--volume" not in run_argv
+    assert backend.image_digest == f"sha256:{'a' * 64}"
 
 
 def test_backend_raises_when_container_start_fails() -> None:

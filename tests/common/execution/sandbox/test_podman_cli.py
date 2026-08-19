@@ -24,6 +24,7 @@ from alphaapollo.common.execution.sandbox.podman import (
     copy_out,
     exec_argv,
     exec_in,
+    inspect_container_image_digest,
     kill_container,
     remove_container,
     run_container,
@@ -118,6 +119,22 @@ def test_exec_in_passes_command_as_single_argv_element() -> None:
 def test_exec_in_rejects_empty_name() -> None:
     with pytest.raises(PodmanCliError, match="name"):
         exec_in("", "echo hi", runner=_FakeRunner())
+
+
+def test_inspect_container_image_digest_uses_running_container() -> None:
+    runner = _FakeRunner(PodmanResult(stdout=f"sha256:{'a' * 64}\n", stderr="", exit_code=0))
+
+    result = inspect_container_image_digest("box1", runner=runner)
+
+    assert result.stdout.strip() == f"sha256:{'a' * 64}"
+    assert runner.last == [
+        "podman",
+        "container",
+        "inspect",
+        "box1",
+        "--format",
+        "{{.ImageDigest}}",
+    ]
 
 
 def test_exec_in_propagates_nonzero_exit() -> None:

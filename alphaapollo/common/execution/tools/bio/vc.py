@@ -18,6 +18,7 @@ from typing import Any
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.execution.bio.state import (
     STATE_CHECKPOINT_SHA256,
+    load_state_inference_receipt,
     run_state_sandbox_inference,
 )
 from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE, SandboxProfile
@@ -138,6 +139,7 @@ class SandboxedVCPredictor:
                 pert_col=self._pert_col,
                 profile=self._profile,
             )
+            receipt = load_state_inference_receipt(output_path)
             elapsed_ms = round((time.monotonic() - started) * 1000)
             artifact = self._store.put_file(
                 output_path,
@@ -153,7 +155,8 @@ class SandboxedVCPredictor:
                     "calibration": "uncalibrated",
                     "checkpoint_sha256": self._state_revision,
                     "provenance": {
-                        "image": self._profile.image,
+                        "image_reference": receipt.image_reference,
+                        "image_digest": receipt.image_digest,
                         "gpus": list(self._gpus),
                         "elapsed_ms": elapsed_ms,
                         "predicted_cells_sha256": predicted_cells.hash,

@@ -20,6 +20,7 @@ from alphaapollo.common.execution.sandbox._podman.cli import (
     copy_out,
     exec_argv,
     exec_in_streaming,
+    inspect_container_image_digest,
     kill_container,
     remove_container,
     run_container,
@@ -168,6 +169,21 @@ class PodmanBackend:
     def container_name(self) -> str:
         """The container name this backend manages."""
         return self._name
+
+    @property
+    def image_digest(self) -> str:
+        """Resolve the immutable digest of the image this container actually uses."""
+
+        if self._released:
+            raise PodmanBackendError("backend has been released")
+        result = inspect_container_image_digest(self._name, runner=self._runner)
+        digest = result.stdout.strip() if result.exit_code == 0 else ""
+        if not digest.startswith("sha256:") or len(digest) != 71:
+            raise PodmanBackendError(
+                f"failed to resolve image digest for container {self._name!r}: "
+                f"exit={result.exit_code} stderr={result.stderr!r}"
+            )
+        return digest
 
     def exec(self, cmd: str) -> ToolCallRecord:
         """Compatibility entry point; execution itself is always streaming."""

@@ -25,6 +25,7 @@ RUN rm -f /opt/arc-state/bin/python /opt/arc-state/bin/python3 /opt/arc-state/bi
     && ln -s python /opt/arc-state/bin/python3 \
     && ln -s python /opt/arc-state/bin/python3.12 \
     && sed -i '1c #!/opt/arc-state/bin/python' /opt/arc-state/bin/state \
+    && test "$(python -c 'import importlib.metadata as m; print(m.version("arc-state"))')" = "${STATE_VERSION}" \
     && echo "${STATE_CHECKPOINT_SHA256}  /models/fewshot/k562/checkpoints/best.ckpt" | sha256sum -c - \
     && state --help >/dev/null \
     && mkdir -p /workspace/inputs /workspace/outputs \
