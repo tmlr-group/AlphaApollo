@@ -53,6 +53,33 @@ def test_default_environment_uses_stable_common_package_export(
     assert isinstance(created[0]["tool_bridge"], TextOnlyToolBridge)  # type: ignore[index]
 
 
+def test_circle_packing_environment_is_validated_and_composed() -> None:
+    resource = ResourceConfig(
+        type="circle_packing",
+        options={"sandbox_image": "circle:test", "timeout_s": 17},
+    )
+
+    workflow_resources._validate_environment_resource(resource)
+    owned = workflow_resources._environment_factory(resource)(object())
+
+    assert type(owned._environment).__name__ == "CirclePackingEnvironment"
+    assert owned._environment._runner.timeout_s == 17
+    assert owned._environment._runner._runtime.sandbox_profile.image == "circle:test"
+    response = SimpleNamespace(content="<program>def run_packing(): return [], [], 0</program>")
+    assert owned.project_response(response) == response.content
+    owned.close()
+
+
+@pytest.mark.parametrize("timeout", [True, 0, -1, float("inf"), "600"])
+def test_circle_packing_environment_refuses_invalid_timeout(timeout: object) -> None:
+    with pytest.raises(
+        ConfigError,
+        match="must not contain NaN or infinity|timeout_s must be finite and positive",
+    ):
+        resource = ResourceConfig(type="circle_packing", options={"timeout_s": timeout})
+        workflow_resources._validate_environment_resource(resource)
+
+
 def _run_mapping(tmp_path: Path) -> dict[str, Any]:
     return {
         "version": 1,

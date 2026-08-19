@@ -44,6 +44,7 @@ def render(
     query: str = "",
     *,
     math_data: Path | None = None,
+    math_runs: tuple[Path, ...] | None = None,
     vla_bundle: Path | None = None,
 ) -> str:
     """The whole page for one request. Pure, so a test can read it without a socket."""
@@ -87,13 +88,21 @@ def render(
                 details=components.vla_step_details(vla_view),
             )
     else:
-        math_view = build_math_view(math_data) if math_data is not None else None
+        if math_data is not None and math_runs is not None:
+            raise ValueError("provide math_data or math_runs, not both")
+        math_paths = math_runs if math_runs is not None else ((math_data,) if math_data else ())
+        math_views = [build_math_view(path) for path in math_paths]
+        selected_task = parse_qs(query).get("task", [""])[0]
+        math_view = next(
+            (view for view in math_views if view["task_slug"] == selected_task),
+            math_views[0] if math_views else None,
+        )
         if math_view is None:
             left = components.empty_run_sidebar("MATH")
             content = components.math_evolution(None)
             page_run_id = "no-math-run"
         else:
-            left = components.math_run_sidebar(math_view)
+            left = components.math_run_sidebar(math_views, math_view)
             page_run_id = math_view["run_id"]
             content = components.workbench_blocks(
                 overview=(
@@ -117,11 +126,13 @@ class _Handler(BaseHTTPRequestHandler):
         *args,
         runs_dir: Path,
         math_data: Path | None,
+        math_runs: tuple[Path, ...] | None,
         vla_bundle: Path | None,
         **kwargs,
     ):
         self.runs_dir = runs_dir
         self.math_data = math_data
+        self.math_runs = math_runs
         self.vla_bundle = vla_bundle
         super().__init__(*args, **kwargs)
 
@@ -140,6 +151,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.runs_dir,
             parsed.query,
             math_data=self.math_data,
+            math_runs=self.math_runs,
             vla_bundle=self.vla_bundle,
         ).encode()
         self.send_response(200)
@@ -214,6 +226,7 @@ def serve(
     host: str = "127.0.0.1",
     *,
     math_data: Path | None = None,
+    math_runs: tuple[Path, ...] | None = None,
     vla_bundle: Path | None = None,
 ) -> None:
     """Serve the Workbench over the runs in ``runs_dir`` until interrupted.
@@ -228,6 +241,7 @@ def serve(
             _Handler,
             runs_dir=runs_dir,
             math_data=math_data,
+            math_runs=math_runs,
             vla_bundle=vla_bundle,
         ),
     )

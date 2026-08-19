@@ -304,6 +304,8 @@ def test_math_replay_projects_detailed_proposals_and_statistics(tmp_path: Path) 
                     {
                         "iteration": 1,
                         "status": "improved",
+                        "candidate": {"improvement_percent": 3.0},
+                        "best": {"improvement_percent": 3.0},
                         "aggregate": {
                             "candidate_normalized_length": 0.97,
                             "best_normalized_length": 0.97,
@@ -323,6 +325,7 @@ def test_math_replay_projects_detailed_proposals_and_statistics(tmp_path: Path) 
         "id": "heldout-1000",
         "scale": 1000,
         "dimension": 3,
+        "label": "3D · 1,000 points",
     }
     assert view["steps"][0]["summary"] == "Proposed a deterministic terminal MST."
     assert view["steps"][0]["best_improvement"] == 3.0
@@ -338,13 +341,14 @@ def test_math_replay_projects_detailed_proposals_and_statistics(tmp_path: Path) 
     summary = components.math_task_summary(view) + components.math_workflow(view)
     assert "Euclidean Steiner tree construction" in summary
     assert "Propose → validate → evaluate → retain or revise" in summary
-    assert "public training cases" in summary
+    assert "evaluation cases" in summary
     assert "data-section=task" in summary
     assert "data-section=workflow" in summary
     assert "LLM OUTPUT TRAJECTORY" in html
-    sidebar = components.math_run_sidebar(view)
+    sidebar = components.math_run_sidebar([view], view)
     assert "data-run-domain=math" in sidebar
-    assert "math-run" in sidebar
+    assert "Recorded optimization tasks · 1" in sidebar
+    assert "Connect every point with less wire" in sidebar
     assert "gene-demo" not in sidebar
     standalone = render(tmp_path / "no-bio-runs", "view=math", math_data=path)
     assert "data-run-domain=math" in standalone

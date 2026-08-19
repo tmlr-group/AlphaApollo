@@ -56,6 +56,7 @@
   stroke-dasharray:5 4; }
 [data-math-curve] circle { fill:var(--amber); stroke:#07101a; stroke-width:2; cursor:pointer; }
 [data-math-curve] circle.active { fill:#fff; stroke:var(--amber); }
+[data-math-curve] .invalid-mark { fill:none; stroke:#ff6f78; stroke-width:2; cursor:pointer; }
 [data-math-curve] text { fill:var(--muted-light); font:8px ui-monospace,monospace; }
 .math-llm-output { margin-top:12px; padding:11px; border:1px solid var(--line);
   border-left:3px solid var(--cyan); border-radius:10px; background:rgba(15,30,48,.72); }
@@ -65,7 +66,7 @@
 .math-llm-output b { margin-top:5px; color:var(--text-2); font-size:10px; }
 .math-llm-output p { max-height:92px; margin:5px 0 0; overflow:auto; color:var(--muted);
   font-size:9px; line-height:1.5; }
-.math-timeline { display:grid; grid-template-columns:repeat(11,1fr); gap:4px; padding:12px 13px 8px;
+.math-timeline { display:grid; grid-template-columns:repeat(var(--frame-count,11),1fr); gap:4px; padding:12px 13px 8px;
   border-top:1px solid var(--line); }
 .math-timeline button { height:30px; border:0; border-top:3px solid var(--line-bright);
   color:var(--muted); background:rgba(255,255,255,.025); cursor:pointer;

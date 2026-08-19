@@ -22,6 +22,10 @@ primitive. Their filenames are kept stable for import compatibility:
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.
+- `environment/circle_packing/` owns the OpenEvolve-compatible task prompt,
+  response projection, isolated candidate execution, and trusted packing
+  evaluation. Benchmark code does not enter the generic execution or Learning
+  layers.
 - `execution/sandbox/docker.py` owns the Docker CLI environment and backend.
   `sandbox/local.py` owns host-local subprocess execution,
   `sandbox/manager.py` selects a backend, and

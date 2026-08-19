@@ -21,7 +21,8 @@ python demo/serve.py
 
 Open <http://127.0.0.1:7862/>. The bundled data is used by default; pass
 `--bio-runs`, `--vla-bundle`, or `--math-data` to inspect a newer compatible
-recording.
+recording. The bundled MATH page includes Steiner networks, warehouse MAPF,
+mesh repair, and job-shop scheduling.
 
 For BIO, point `--bio-runs` at a tree containing both `demo_run.json` and
 `vc_baseline_run.json`. The adapter compares the Apollo accepted head with the
