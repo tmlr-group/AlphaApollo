@@ -33,6 +33,15 @@ def _require_regular_file(path: Path, *, name: str) -> None:
         raise FileNotFoundError(f"STATE {name} is missing or a symlink: {path}")
 
 
+def _container_sha256(backend: PodmanBackend, path: str, *, name: str) -> str:
+    receipt = backend.exec_argv(["sha256sum", path])
+    digest = receipt.stdout.split(maxsplit=1)[0] if receipt.exit_code == 0 else ""
+    if len(digest) != 64:
+        detail = receipt.stderr[-500:] or "sha256sum returned no digest"
+        raise RuntimeError(f"STATE sandbox could not verify {name}: {detail}")
+    return digest
+
+
 def _copy_verified(
     backend: PodmanBackend,
     host_path: Path,
@@ -44,10 +53,18 @@ def _copy_verified(
     backend.copy_in(str(host_path), container_path)
     if _sha256(host_path) != expected:
         raise RuntimeError(f"STATE input changed while staging: {host_path.name}")
-    receipt = backend.exec_argv(["sha256sum", container_path])
-    actual = receipt.stdout.split(maxsplit=1)[0] if receipt.exit_code == 0 else ""
+    actual = _container_sha256(backend, container_path, name=host_path.name)
     if actual != expected:
         raise RuntimeError(f"STATE sandbox input digest mismatch: {host_path.name}")
+
+
+def _verify_container_checkpoint(backend: PodmanBackend) -> None:
+    actual = _container_sha256(backend, _CONTAINER_CHECKPOINT, name="checkpoint")
+    if actual != STATE_CHECKPOINT_SHA256:
+        raise RuntimeError(
+            "STATE sandbox checkpoint digest mismatch: "
+            f"expected {STATE_CHECKPOINT_SHA256}, got {actual}"
+        )
 
 
 def run_state_sandbox_inference(
@@ -101,6 +118,7 @@ def run_state_sandbox_inference(
             SandboxManager().acquire(kind="podman", profile=sandbox_profile),
         )
         try:
+            _verify_container_checkpoint(backend)
             _copy_verified(backend, basal_path, f"{_CONTAINER_INPUTS}/basal.h5ad")
             _copy_verified(backend, candidate_tsv, f"{_CONTAINER_INPUTS}/candidates.tsv")
             record = backend.exec_argv(
