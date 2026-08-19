@@ -174,7 +174,8 @@ Canonical new-file paths are frozen in the
 - `BIO-PR-11`: `tools/bio/sandbox.py`, `tools/bio/vc.py`, `tools/bio/evidence.py`,
   `tools/bio/response_matrix.py`, `tools/bio/container_entrypoint.py`, `test_sandbox.py`,
   `test_vc.py`, `test_response_matrix.py`;
-- `BIO-PR-20`: `ui/evolution_view.py`, `test_evolution_view.py`;
+- `BIO-PR-20`: extend `demo/adapters/bio_discovery.py`, `demo/ui/components.py`, and
+  `tests/demo/test_workbench.py`; do not recreate `examples/bio/ui`;
 - `BIO-PR-21`: `tools/bio/analysis.py`, `test_analysis.py`;
 - `BIO-PR-22`: `tools/bio/retrieval.py`, `test_retrieval.py`;
 - `BIO-PR-23`: `tools/bio/specialist.py`, `test_specialist.py`;
@@ -256,7 +257,7 @@ copy or take over delayed extensions to manufacture apparent completion.
 
 | Producer → Consumer | Required output | Fail closed when | Canonical owner |
 | --- | --- | --- | --- |
-| Xuan → Yiming | versioned manifest, ordered events, artifact refs, captured/constructed flag | event/ref is missing; UI must show unavailable | Xuan: `ui/run_view.py`; Yiming: new `ui/evolution_view.py` |
+| Xuan → Yiming | versioned manifest, ordered events, artifact refs, captured/constructed flag | event/ref is missing; UI must show unavailable | Xuan: `demo/adapters/bio.py`; Yiming: extend `demo/adapters/bio_discovery.py` and shared `demo/ui/components.py` |
 | Xuan → Ruiqiu sandbox | latest-main canonical `SandboxManager`/`PodmanBackend`, `SandboxLifecycle.PER_CALL`, Bio `environment_factory`/socket binding; frozen candidate index; granted basal-cell and perturbation artifacts; checkpoint/model and logical accelerator grants; artifact store; bridge budget | stale pre-sync API, unknown grant/artifact/candidate/device, hidden field, missing manifest field, or incompatible schema | Xuan: orchestration, main sync, shared catalog/bridge/environment grants; Ruiqiu: VC sandbox staging/execution, measured GPU profile, response manifest, and matrix demo |
 | Ruiqiu sandbox → Yiming tools | versioned sandbox request/receipt and evidence schemas; reviewed digest-checked copy-in; per-call no-network, read-only-root, non-root, capability-dropped Podman profile; sandboxed `state_predict`; verified response manifest/matrix; `response_matrix_inspect`; captured VC fixture; EnvironmentTransition plus MCP/model trace | host VC fallback, alternate launcher/policy, host mount, unverified artifact, missing receipt/transition, matrix value/path leakage, evaluator mount, or sandbox smoke failure | Ruiqiu: `sandbox.py`, `vc.py`, `evidence.py`, `response_matrix.py`, `container_entrypoint.py`; Yiming: domain adapters only |
 | Yiming analysis → Agent | QC/DE/pathway artifacts with complete dispositions, method revisions, digests, cost, captured flag, and Ruiqiu sandbox receipt | duplicate/non-finite row, missing disposition/receipt, incompatible gene space/context, ungranted profile, or in-process execution | Yiming: `analysis.py`; Xuan: Agent/evolution composition |
@@ -274,9 +275,9 @@ change requires a separate Xuan-reviewed contract PR naming producers, consumers
 failure behavior. Do not copy resolvers, metrics, accept comparators, or UI projections into
 composition modules.
 
-The current discovery UI contract is produced by `ui/discovery_view.py` and discovered by
-`ui/run_view.py`. New task, adapter, evolution, and UI work must extend this contract rather than
-reintroduce a second manifest or parallel loop.
+The current discovery UI contract is projected by `demo/adapters/bio_discovery.py` and discovered by
+`demo/adapters/bio.py`. New task, adapter, evolution, and UI work must extend this contract and the
+shared `demo/ui/` renderer rather than reintroduce a second frontend, manifest, or parallel loop.
 
 ## 7. Uniform PR acceptance checklist
 

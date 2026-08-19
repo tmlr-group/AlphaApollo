@@ -312,10 +312,20 @@ def _proposal_prompt(
         if proposal_top_k is not None
         else "Return the complete frozen ranking exactly once."
     )
+    exploration_contract = (
+        "The aggregate metric is meaningful only when paired with the exact tested ranking in "
+        "aggregate_history. Do not resubmit any previously tested ranking prefix. Keep each "
+        "revision interpretable: change the discovery-budget prefix deliberately, use rejected "
+        "trials as controlled experiments, and explain what the aggregate comparison taught you. "
+        "Start from the VC-ranked accepted seed. To discover hits the VC model missed, test "
+        "disjoint candidate batches outside the accepted discovery-budget prefix; after a batch "
+        "has positive recall, combine and split it against the strongest accepted candidates. "
+    )
     return (
         "Use the granted scientific tools to inspect STATE evidence and improve the accepted "
         "gene ranking. Analyze tool results before changing the proposal. Never infer hidden "
-        f"labels. {output_contract} Return exactly one JSON object with keys ranking and "
+        f"labels. {exploration_contract}{output_contract} Return exactly one JSON object with "
+        "keys ranking and "
         "rationale.\n\n" + json.dumps(payload, sort_keys=True, separators=(",", ":"))
     )
 

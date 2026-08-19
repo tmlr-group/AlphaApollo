@@ -10,7 +10,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from alphaapollo.data_preprocess.bio import GeneDiscoveryInputs
-from examples.bio.gene_discovery import run_gene_discovery
+from examples.bio.gene_discovery import (
+    DEFAULT_MODEL,
+    DEFAULT_ROUNDS,
+    DEFAULT_THINKING,
+    run_gene_discovery,
+)
 
 
 def main() -> None:
@@ -20,8 +25,9 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--state-cli", type=Path, default=Path("state"))
     parser.add_argument("--gpu", default="0")
-    parser.add_argument("--rounds", type=int, default=5)
-    parser.add_argument("--model", default="gpt-5.4")
+    parser.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
+    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--thinking", default=DEFAULT_THINKING)
     args = parser.parse_args()
     result = run_gene_discovery(
         GeneDiscoveryInputs(
@@ -33,6 +39,7 @@ def main() -> None:
         ),
         rounds=args.rounds,
         model=args.model,
+        thinking=args.thinking,
     )
     print(result)
 

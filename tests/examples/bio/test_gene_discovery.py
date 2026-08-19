@@ -14,13 +14,18 @@ from alphaapollo.common.execution import ExecutionContext, ToolRequest
 from alphaapollo.data_preprocess.bio import PHENOTYPE, PreparedGeneDiscovery
 from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+from demo.adapters.bio import build_view, find_runs
+from demo.adapters.math_view import build_math_view
+from demo.adapters.vla_view import build_vla_view, resolve_vla_video
+from demo.ui import components
+from demo.ui.app import _parse_byte_range, render
 from examples.bio.gene_discovery import (
+    _ordered_state_artifacts,
     _pi_network_environment,
+    _response_matrix_view,
     _run_prepared_demo,
     create_state_only_executor,
 )
-from examples.bio.ui.app import render
-from examples.bio.ui.run_view import build_view, find_runs
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -33,6 +38,42 @@ class _HitFirstEvaluator:
             score = 1.0 if ranked[0]["pert"] == "G2" else 0.0
             aggregates[name] = {"recall_at_budget": score, "recall_at_fdr": score}
         return {"schema_version": 1, "aggregates": aggregates}
+
+
+def test_state_artifact_discovery_ignores_binary_response_matrix(tmp_path: Path) -> None:
+    artifact_root = tmp_path / "tool-artifacts" / "aa"
+    artifact_root.mkdir(parents=True)
+    (artifact_root / "matrix").write_bytes(b"\x89HDF\r\n\x1a\n")
+    (artifact_root / "response").write_text(
+        json.dumps({"kind": "state_response", "data": {"effects": {"G1": 0.5}}})
+    )
+
+    assert _ordered_state_artifacts(tmp_path) == [{"id": "response", "effects": {"G1": 0.5}}]
+
+
+def test_response_matrix_view_projects_real_cell_deltas(tmp_path: Path) -> None:
+    ad = pytest.importorskip("anndata")
+    np = pytest.importorskip("numpy")
+    matrix_path = tmp_path / "predicted.h5ad"
+    matrix = ad.AnnData(
+        X=np.asarray(
+            [
+                [1.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [3.0, 1.0, 2.0],
+                [2.0, 1.0, 3.0],
+            ]
+        ),
+        obs={"gene": ["non-targeting", "non-targeting", "G1", "G1"]},
+    )
+    matrix.write_h5ad(matrix_path)
+
+    view = _response_matrix_view(matrix_path, displayed_cells=2, displayed_features=2)
+
+    assert view["available"] is True
+    assert view["transform"] == "predicted_cell_minus_control_mean"
+    assert view["profiles"]["G1"]["feature_ids"] == ["0", "2"]
+    assert view["profiles"]["G1"]["values"] == [[2.0, 1.0], [1.0, 2.0]]
 
 
 def _prepared(tmp_path: Path) -> PreparedGeneDiscovery:
@@ -162,12 +203,14 @@ def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Pat
     assert len(payload["rounds"]) == 6
     assert [one["status"] for one in payload["rounds"]] == [
         "accepted",
-        "accepted",
+        "rejected",
         "rejected",
         "rejected",
         "rejected",
         "rejected",
     ]
+    assert payload["rounds"][0]["strategy_id"] == "vc-ridge-seed"
+    assert payload["runtime"]["thinking"] == "high"
     assert payload["runtime"]["allowed_tools"] == ["state_predict"]
     assert payload["rounds"][-1]["cumulative"] == {
         "state_calls": 5,
@@ -175,24 +218,240 @@ def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Pat
         "artifacts": 1,
     }
     assert payload["rounds"][1]["tool_evidence"][0]["top_effects"][0]["gene"] == "G2"
+    assert payload["rounds"][1]["tool_evidence"][0]["proposal_effects"][0] == {
+        "gene": "G2",
+        "effect": 0.9,
+    }
     assert all(session.closed for session in sessions)
 
     assert find_runs(tmp_path / "runs") == [run_dir]
     view = build_view(run_dir)
     assert view["kind"] == "state_gene_discovery_demo"
     page = render(tmp_path / "runs")
-    assert "Scientific agent workflow" in page
+    assert "data-section=workflow" in page
     assert "Evidence → proposal → verification" in page
     assert "VIRTUAL CELL" in page
     assert "SINGLE-CELL RESPONSE" in page
     assert "Animated DNA helix" in page
     assert "Revision graph" in page
     assert "ACCEPTED HEAD" in page
-    assert "rollback to head" in page
-    assert page.count("class=round-canvas") == 6
+    assert "↩ rollback" in page
+    assert "LIVE VIRTUAL CELL RESPONSE" in page
+    assert "LOCUS SCHEMATIC · MATRIX FROM RAW STATE OUTPUT" in page
+    assert "data-bio-cell-response" in page
+    assert "data-bio-effect-bar" in page
+    assert "Gene perturbation → predicted pathway response" in page
+    assert "LLM OUTPUT TRAJECTORY" in page
+    assert "VC-Ridge seed" in page
+    assert page.count("data-workbench-block=") == 3
+    assert "data-run-domain=bio" in page
+    assert "Recorded runs" in page
+    assert "Video + execution trajectory" not in page
+    assert "Proposal-by-proposal optimization" not in page
+    assert "Evolution trace · evidence accumulates" not in page
     assert "codex-via-pi" in page
     assert "state_predict" in page
     assert PHENOTYPE in page
+
+    vla_page = render(tmp_path / "runs", "view=vla")
+    assert "Video + execution trajectory" in vla_page
+    assert "DATA PENDING" in vla_page
+    assert "Scientific discovery loop" not in vla_page
+    assert "Proposal-by-proposal optimization" not in vla_page
+
+    math_page = render(tmp_path / "runs", "view=math")
+    assert "Proposal-by-proposal optimization" in math_page
+    assert "REPLAY NOT ATTACHED" in math_page
+    assert "Scientific discovery loop" not in math_page
+    assert "Video + execution trajectory" not in math_page
+
+
+def test_math_replay_projects_detailed_proposals_and_statistics(tmp_path: Path) -> None:
+    replay = {
+        "schema_version": 6,
+        "source": "alphaapollo_feedback_loop_external_codex",
+        "suite": {
+            "task_id": "euclidean-steiner-scale-suite",
+            "objective": "explicit_tree_length",
+            "evaluation_case_count": 18,
+        },
+        "run": {
+            "algorithm": "final optimized tree",
+            "iterations": [
+                {
+                    "iteration": 1,
+                    "agent_summary": "Proposed a deterministic terminal MST.",
+                    "algorithm": "terminal MST",
+                    "code_changed": True,
+                    "agent_seconds": 12.5,
+                    "evaluation_seconds": 2.0,
+                    "valid": True,
+                }
+            ],
+            "run_id": "math-run",
+            "model": "Codex",
+            "agent_invocations": 1,
+            "tool_calls": 4,
+            "input_tokens": 100,
+            "output_tokens": 20,
+        },
+        "cases": [
+            {
+                "id": "heldout-1000",
+                "terminal_count": 1000,
+                "dimension": 3,
+                "solutions": [
+                    {
+                        "iteration": 1,
+                        "status": "improved",
+                        "aggregate": {
+                            "candidate_normalized_length": 0.97,
+                            "best_normalized_length": 0.97,
+                            "candidate_improvement_percent": 3.0,
+                            "best_improvement_percent": 3.0,
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+    path = tmp_path / "run-data.js"
+    path.write_text(f"window.STEINER_SCALE_RUN={json.dumps(replay)};\n")
+
+    view = build_math_view(path)
+    assert view["representative_case"] == {
+        "id": "heldout-1000",
+        "scale": 1000,
+        "dimension": 3,
+    }
+    assert view["steps"][0]["summary"] == "Proposed a deterministic terminal MST."
+    assert view["steps"][0]["best_improvement"] == 3.0
+    html = components.math_evolution(view)
+    assert "DETAILED PROPOSAL" in html
+    assert "Proposed a deterministic terminal MST." in html
+    assert "best improvement" in html
+    assert "3.000%" in html
+    assert "LIVE SOLUTION GEOMETRY" in html
+    assert "data-math-curve" in html
+    assert "data-math-timeline" in html
+    assert "/ui-assets/math_replay.js" in html
+    summary = components.math_task_summary(view) + components.math_workflow(view)
+    assert "Euclidean Steiner tree construction" in summary
+    assert "Propose → validate → evaluate → retain or revise" in summary
+    assert "public training cases" in summary
+    assert "data-section=task" in summary
+    assert "data-section=workflow" in summary
+    assert "LLM OUTPUT TRAJECTORY" in html
+    sidebar = components.math_run_sidebar(view)
+    assert "data-run-domain=math" in sidebar
+    assert "math-run" in sidebar
+    assert "gene-demo" not in sidebar
+    standalone = render(tmp_path / "no-bio-runs", "view=math", math_data=path)
+    assert "data-run-domain=math" in standalone
+    assert "MATH · math-run" in standalone
+
+
+def test_vla_bundle_projects_cases_video_trajectory_and_metrics(tmp_path: Path) -> None:
+    bundle = tmp_path / "viewer"
+    case_dir = bundle / "cases" / "C1"
+    (case_dir / "agentic").mkdir(parents=True)
+    (case_dir / "direct").mkdir()
+    (case_dir / "agentic" / "episode.mp4").write_bytes(b"agentic-video")
+    (case_dir / "direct" / "episode.mp4").write_bytes(b"direct-video")
+    (bundle / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "title": "Robotics fixture",
+                "default_case": "C1",
+                "cases": [
+                    {
+                        "id": "C1",
+                        "title": "Placement",
+                        "task_instruction": "put the object in the bowl",
+                        "case_json": "cases/C1/case.json",
+                    }
+                ],
+            }
+        )
+    )
+    event = {
+        "id": "event-1",
+        "category": "vla",
+        "kind": "vla_chunk",
+        "label": "VLA chunk 1",
+        "text": "Executed five actions",
+        "source_time_s": 0.5,
+        "status": "complete",
+    }
+    condition = {
+        "display_name": "Condition",
+        "official_success": True,
+        "termination_reason": "task_success",
+        "environment_steps": 10,
+        "vla_calls": 2,
+        "tool_calls": 2,
+        "wall_time_s": 1.5,
+        "tool_grant": ["vla_act"],
+        "video": {
+            "duration_s": 2.0,
+            "fps": 20,
+            "path": "agentic/episode.mp4",
+            "preview_segments": [{"start_s": 0, "end_s": 2, "label": "full"}],
+        },
+        "events": [event],
+        "provenance": {"condition": "fixture"},
+    }
+    direct = {**condition, "display_name": "Direct", "official_success": False}
+    direct["video"] = {**condition["video"], "path": "direct/episode.mp4"}
+    (case_dir / "case.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "case_id": "C1",
+                "title": "Placement",
+                "task_instruction": "put the object in the bowl",
+                "comparison_status": "historical_reference",
+                "positive_demo_eligibility": False,
+                "provenance_notice": "Historical fixture only.",
+                "conditions": {"agentic": condition, "direct": direct},
+            }
+        )
+    )
+
+    view = build_vla_view(bundle)
+    assert view["case_id"] == "C1"
+    assert view["conditions"][0]["video"]["url"] == "/vla-media/C1/agentic/episode.mp4"
+    assert view["conditions"][1]["event_count"] == 1
+    assert resolve_vla_video(bundle, "C1", "direct") == case_dir / "direct" / "episode.mp4"
+    html = components.vla_comparison(view)
+    assert "put the object in the bowl" in html
+    assert html.count("<video controls") == 2
+    assert "Executed five actions" in html
+    assert "DATA PENDING" not in html
+    summary = components.vla_task_summary(view) + components.vla_workflow(view)
+    assert "TASK DESCRIPTION" in summary
+    assert "Observation → reasoning → action → environment feedback" in summary
+    assert "20 ENV STEPS" in summary
+    assert "data-section=task" in summary
+    assert "data-section=workflow" in summary
+    assert "data-section=results" in html
+    details = components.vla_step_details(view)
+    assert details.count("TRAJECTORY OUTPUT") == 2
+    assert "Executed five actions" in details
+    sidebar = components.vla_run_sidebar(view)
+    assert "data-run-domain=vla" in sidebar
+    assert "C1 · Placement" in sidebar
+    assert "bio-run" not in sidebar
+    assert "case=C1" in sidebar
+    standalone = render(tmp_path / "no-bio-runs", "view=vla&case=C1", vla_bundle=bundle)
+    assert "data-run-domain=vla" in standalone
+    assert "VLA · C1" in standalone
+
+    assert _parse_byte_range(None, 100) is None
+    assert _parse_byte_range("bytes=10-19", 100) == (10, 19)
+    assert _parse_byte_range("bytes=-10", 100) == (90, 99)
+    assert _parse_byte_range("bytes=100-", 100) is False
 
 
 def test_demo_fails_loudly_when_every_external_proposal_fails(tmp_path: Path) -> None:

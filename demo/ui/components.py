@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import html
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 from demo.adapters.bio import METRICS
 from demo.ui.state import href, page_href, vla_href
+
+DOMAIN_ORDER = (("math", "MATH"), ("bio", "BIO"), ("vla", "VLA"))
+DOMAIN_INDEX = {key: f"{index:02d}" for index, (key, _) in enumerate(DOMAIN_ORDER, start=1)}
 
 STYLE = """
 :root {
@@ -556,6 +560,22 @@ body::before { content:""; position:fixed; inset:0; pointer-events:none; opacity
 .loop-summary-card > div { display:flex; flex-wrap:wrap; gap:6px; }
 .loop-summary-card small { padding:3px 6px; border:1px solid var(--line); border-radius:6px;
   color:var(--muted); font:700 8px ui-monospace,monospace; }
+.bio-baseline-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+.bio-baseline-card { padding:14px; border:1px solid var(--line); border-radius:13px;
+  background:var(--panel-2); }
+.bio-baseline-card > span { color:var(--muted-light); font:700 8px ui-monospace,monospace;
+  letter-spacing:.1em; text-transform:uppercase; }
+.bio-baseline-card > b { display:block; margin:7px 0 9px; color:var(--text);
+  font:650 14px ui-monospace,monospace; }
+.bio-baseline-metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+.bio-baseline-metrics div { padding:8px; border-radius:9px; background:rgba(5,10,18,.72); }
+.bio-baseline-metrics span,.bio-baseline-metrics strong { display:block; }
+.bio-baseline-metrics span { color:var(--muted); font-size:8px; text-transform:uppercase; }
+.bio-baseline-metrics strong { margin-top:3px; color:var(--cyan);
+  font:650 16px ui-monospace,monospace; }
+.bio-baseline-card.delta strong.positive { color:var(--green); }
+.bio-baseline-card.delta strong.negative { color:var(--amber); }
+.bio-baseline-note { margin:10px 0 0; color:var(--muted); font-size:10px; }
 .vla-detail-group + .vla-detail-group { margin-top:18px; padding-top:18px;
   border-top:1px solid var(--line); }
 .vla-detail-group > header { display:flex; align-items:flex-end; justify-content:space-between;
@@ -847,13 +867,11 @@ def unified_navigation(page: str, run: Path | None) -> str:
     """Sticky, compact navigation for the three-domain presentation."""
 
     links = []
-    for index, (key, label) in enumerate(
-        (("bio", "BIO"), ("vla", "VLA"), ("math", "MATH")), start=1
-    ):
+    for key, label in DOMAIN_ORDER:
         destination = href(run, "bio") if key == "bio" and run is not None else page_href(key)
         links.append(
             f'<a class="{"active" if page == key else ""}" href="{esc(destination)}">'
-            f"{index:02d} {label}</a>"
+            f"{DOMAIN_INDEX[key]} {label}</a>"
         )
     return f"""<nav class=unified-nav aria-label="Workbench pages">
   <div class=unified-brand><i>A</i><span>ALPHAAPOLLO · EVOLUTION WORKBENCH</span></div>
@@ -865,8 +883,10 @@ def bio_task_summary(view: dict) -> str:
     """The BIO task description before its workflow and loop summary."""
 
     task = view["task_detail"]
+    matrix_view = view.get("response_matrix_view", {})
+    matrix_profiles = matrix_view.get("profiles", {}) if matrix_view.get("available") else {}
     return _domain_task_summary(
-        index="01",
+        index=DOMAIN_INDEX["bio"],
         domain="BIO",
         heading="Scientific discovery loop",
         intro="Task context and scientific workflow precede the evolution evidence.",
@@ -879,7 +899,57 @@ def bio_task_summary(view: dict) -> str:
             ("objective", " · ".join(task["metrics"])),
         ),
         source_label="RECORDED RUN",
+        extension=_bio_ml_task_brief(view, matrix_profiles),
     )
+
+
+def bio_baseline_comparison(view: dict) -> str:
+    """Compare the accepted AlphaApollo head with a strictly matched VC-only baseline."""
+
+    comparison = view.get("baseline_comparison")
+    if comparison is None:
+        return """<section class=domain-section data-section=baseline>
+  <header class=section-head><div><span class=section-kicker>CONTROL COMPARISON</span>
+    <h3>AlphaApollo vs VC-only baseline</h3>
+    <p>No baseline with the same task, checkpoint, and PerturbHD revision is attached.</p>
+    </div><b>BASELINE NOT ATTACHED</b></header>
+</section>"""
+
+    def metric_cells(metrics: Mapping[str, float], *, delta: bool = False) -> str:
+        cells = []
+        for metric in METRICS:
+            value = metrics[metric]
+            classes = ""
+            if delta:
+                classes = "positive" if value > 0 else "negative" if value < 0 else ""
+            formatted = f"{value:+.3f}" if delta else f"{value:.3f}"
+            cells.append(
+                f'<div><span>{esc(metric)}</span><strong class="{classes}">'
+                f"{formatted}</strong></div>"
+            )
+        return "".join(cells)
+
+    apollo = metric_cells(comparison["apollo_metrics"])
+    baseline = metric_cells(comparison["baseline_metrics"])
+    delta = metric_cells(comparison["delta"], delta=True)
+    return f"""<section class=domain-section data-section=baseline>
+  <header class=section-head><div><span class=section-kicker>CONTROL COMPARISON</span>
+    <h3>AlphaApollo vs VC-only baseline</h3>
+    <p>Same dataset, phenotype, candidate set, STATE checkpoint, and evaluator revision.</p>
+    </div><b>MATCHED CONTROL</b></header>
+  <div class=bio-baseline-grid>
+    <article class=bio-baseline-card><span>ALPHAAPOLLO ACCEPTED HEAD</span>
+      <b>{esc(comparison["apollo_strategy_id"])}</b>
+      <div class=bio-baseline-metrics>{apollo}</div></article>
+    <article class=bio-baseline-card><span>VC-ONLY BASELINE</span>
+      <b>{esc(comparison["method"])} · {esc(comparison["run_id"])}</b>
+      <div class=bio-baseline-metrics>{baseline}</div></article>
+    <article class="bio-baseline-card delta"><span>ALPHAAPOLLO − BASELINE</span>
+      <b>Measured metric delta</b><div class=bio-baseline-metrics>{delta}</div></article>
+  </div>
+  <p class=bio-baseline-note>Positive values favor AlphaApollo; negative values favor VC-Ridge; zero
+    means no measured difference on this run.</p>
+</section>"""
 
 
 def _domain_task_summary(
@@ -892,6 +962,7 @@ def _domain_task_summary(
     task_copy: str,
     facts: tuple[tuple[str, object], ...],
     source_label: str,
+    extension: str = "",
 ) -> str:
     """Shared task-first information hierarchy for every domain page."""
 
@@ -907,7 +978,7 @@ def _domain_task_summary(
   <article class=task-brief><span class=kicker>TASK DESCRIPTION</span>
     <h3>{esc(task_title)}</h3><p>{esc(task_copy)}</p></article>
   <div class=task-facts>{fact_cards}</div>
-</div></section>"""
+</div>{extension}</section>"""
 
 
 def _domain_workflow(
@@ -933,7 +1004,7 @@ def vla_task_summary(view: dict | None) -> str:
     if view is None:
         return ""
     return _domain_task_summary(
-        index="02",
+        index=DOMAIN_INDEX["vla"],
         domain="VLA",
         heading="Embodied task execution",
         intro="Task context and control workflow precede the synchronized video comparison.",
@@ -1041,7 +1112,7 @@ def math_task_summary(view: dict | None) -> str:
         return ""
     dimensions = sorted({case["dimension"] for case in view["replay_cases"]})
     return _domain_task_summary(
-        index="03",
+        index=DOMAIN_INDEX["math"],
         domain="MATH",
         heading="Geometric optimization",
         intro="Optimization contract and evaluator workflow precede the animated solution replay.",
@@ -1160,12 +1231,68 @@ def _bio_digest_card(one: dict) -> str:
 </article>"""
 
 
+def _bio_ml_task_brief(view: dict, matrix_profiles: dict) -> str:
+    """Describe the recorded BIO objective in compact ML vocabulary."""
+
+    task = view["task_detail"]
+    provenance = view["provenance"]
+    profile = next(iter(matrix_profiles.values()), {})
+    cells = profile.get("source_cell_count", "—")
+    features = profile.get("source_feature_count", "—")
+    budget = next(
+        (
+            metric.split("=", 1)[1]
+            for metric in task["metrics"]
+            if metric.startswith("Recall@Budget=")
+        ),
+        "the fixed budget",
+    )
+    fdr = next(
+        (metric.split("=", 1)[1] for metric in task["metrics"] if metric.startswith("Recall@FDR=")),
+        "the fixed threshold",
+    )
+    phenotype = str(task["phenotype"]).removeprefix("HALLMARK_").replace("_", " ")
+    labels = "hidden" if not provenance["hidden_labels_visible_to_agent"] else "visible"
+    return f"""<div class="bio-task-brief bio-task-brief-overview">
+  <div class=bio-task-intro><h4>LABEL-EFFICIENT GENE RANKING</h4>
+  <p>Learn a ranking of <b>{task["candidate_count"]} gene perturbations</b> that places true
+    regulators of <b>{esc(phenotype)}</b> inside a fixed experimental budget.</p></div>
+  <dl>
+    <div><dt>INPUT</dt><dd>Candidate gene + basal K562 cell state</dd></div>
+    <div><dt>SIMULATOR</dt><dd>STATE predicts a {cells} × {features} cell–feature matrix
+      per gene</dd></div>
+    <div><dt>OUTPUT</dt><dd>Complete ranking; top {esc(budget)} advances to validation</dd></div>
+    <div><dt>FEEDBACK</dt><dd>Aggregate Recall@Budget / Recall@FDR≤{esc(fdr)};
+      hit labels {labels}</dd></div>
+  </dl>
+  <div class=bio-task-loop><span>LLM RE-RANK</span><i>→</i><span>VC EVIDENCE</span><i>→</i>
+    <span>SCORE</span><i>→</i><span>KEEP / ROLLBACK</span></div>
+  <aside><b>APPLICATION VALUE</b><span>Allocate scarce wet-lab assays to likely pathway
+    regulators first, while keeping model evidence and every ranking revision
+    auditable.</span></aside>
+</div>"""
+
+
 def bio_step_replay(view: dict) -> str:
     """Animate recorded BIO rounds beside their model/tool/evaluator trajectory."""
 
+    recorded_effects: dict[str, float] = {}
+    for one in view["rounds"]:
+        for call in one["tool_evidence"]:
+            for item in (*call.get("proposal_effects", ()), *call.get("top_effects", ())):
+                recorded_effects[str(item["gene"])] = float(item["effect"])
+    matrix_view = view.get("response_matrix_view", {})
+    matrix_profiles = matrix_view.get("profiles", {}) if matrix_view.get("available") else {}
+    locus_view = view.get("gene_locus_view", {})
+    gene_loci = locus_view.get("loci", {}) if locus_view.get("available") else {}
     rounds = []
     for one in view["rounds"]:
         call = one["tool_evidence"][0] if one["tool_evidence"] else None
+        proposal_effects = [
+            {"gene": gene, "effect": recorded_effects[gene]}
+            for gene in one["ranking_top10"]
+            if gene in recorded_effects
+        ]
         rounds.append(
             {
                 "round": one["round"],
@@ -1178,19 +1305,39 @@ def bio_step_replay(view: dict) -> str:
                 "tool": call["tool"] if call else None,
                 "queried": len(call["queried_candidates"]) if call else 0,
                 "effects": call["top_effects"] if call else [],
+                "proposal_effects": proposal_effects,
                 "artifacts": len(call["artifact_refs"]) if call else 0,
                 "decision": one["reason"],
+                "response_profile": matrix_profiles.get(one["ranking_top10"][0])
+                if one["ranking_top10"]
+                else None,
+                "gene_locus": gene_loci.get(one["ranking_top10"][0])
+                if one["ranking_top10"]
+                else None,
             }
         )
-    payload = json.dumps({"rounds": rounds}, separators=(",", ":")).replace("<", "\\u003c")
-    gene_labels = "".join(
-        f'<text data-bio-gene={index} x="{x}" y="{y}">—</text>'
-        for index, (x, y) in enumerate(((54, 68), (160, 46), (268, 70), (88, 180), (244, 186)))
+    comparison = view.get("baseline_comparison")
+    baseline_budget = (
+        float(comparison["baseline_metrics"]["recall_at_budget"])
+        if comparison is not None
+        else None
     )
+    payload = json.dumps(
+        {"rounds": rounds, "baseline_recall_at_budget": baseline_budget},
+        separators=(",", ":"),
+    ).replace("<", "\\u003c")
+    gene_labels = "".join(f"<span data-bio-gene={index}>—</span>" for index in range(5))
     timeline = "".join(
         f'<button type=button class="{esc(one["status"])}" data-bio-frame={index}>'
         f"{'S' if one['round'] == 0 else one['round']}</button>"
         for index, one in enumerate(rounds)
+    )
+    baseline = (
+        f"""<div class=bio-replay-baseline><span>VC-ONLY BASELINE</span>
+      <strong>{baseline_budget:.3f}</strong>
+      <b data-bio-field=baselineDelta>AlphaApollo ±0.000</b></div>"""
+        if baseline_budget is not None
+        else ""
     )
     return f"""<section class=bio-live data-bio-replay>
   <div class=bio-live-controls><div class=bio-run-chip>STATE · GENE RANKING EVOLUTION</div>
@@ -1199,21 +1346,63 @@ def bio_step_replay(view: dict) -> str:
       <button type=button data-bio-next>→</button></div></div>
   <div class=bio-live-grid><article class=bio-replay-media>
     <header><b>LIVE VIRTUAL CELL RESPONSE</b>
-      <span>Ranked genes → predicted single-cell effects</span></header>
-    <div class=bio-replay-stage><svg viewBox="0 0 320 240" role=img
-      aria-label="Animated gene proposal and Virtual Cell response">
-      <path class=bio-signal-path d="M55 69 C115 80 118 118 160 120 S222 77 268 70"/>
-      <path class="bio-signal-path second" d="M88 180 C120 150 128 132 160 120 S214 156 244 186"/>
-      <circle class=bio-model-orbit cx=160 cy=120 r=45/>
-      <circle class=bio-model-core cx=160 cy=120 r=25/>
-      <text class=bio-model-label x=160 y=124>STATE</text>
-      <g class=bio-gene-labels>{gene_labels}</g>
-      <circle class=bio-signal-pulse r=5><animateMotion dur="2.4s" repeatCount="indefinite"
-        path="M55 69 C115 80 118 118 160 120 S222 77 268 70"/></circle>
-    </svg><div class=bio-stage-overlay><span>STATE</span>
-      <span>PERTURBATION RESPONSE</span></div></div>
-    <footer class=bio-canvas-footer><span>TOP-5 ACTIVE PROPOSAL GENES</span>
-      <span>RECORDED VIRTUAL CELL EVIDENCE</span></footer>
+      <span>Gene perturbation → predicted pathway response</span></header>
+    <div class=bio-replay-scrubber><div><span>EVOLUTION SCRUBBER</span>
+      <b data-bio-field=scrub>SEED / {len(rounds) - 1:02d}</b></div>
+      <input class=bio-slider data-bio-slider type=range min=0 value=0
+        aria-label="Choose AlphaApollo BIO round">
+      <div class=bio-replay-timeline>{timeline}</div></div>
+    <div class=bio-replay-stage>
+      <div class=bio-scene-note>LOCUS SCHEMATIC · MATRIX FROM RAW STATE OUTPUT</div>
+      <div class=bio-cell-story>
+        <article class=bio-perturb-panel data-bio-perturb-panel>
+          <span>01 · PERTURB</span>
+          <svg class=bio-gene-locus viewBox="0 0 220 132" role=img
+            aria-label="Schematic gene-level STATE perturbation locus; not to scale">
+            <text class=locus-caption x=110 y=16 text-anchor=middle>CURRENT TOP-RANKED GENE</text>
+            <path class=locus-bracket d="M35 27 V34 H185 V27"/>
+            <path class=locus-target d="M110 34 V45 M105 40 L110 45 L115 40"/>
+            <text class=locus-end data-bio-field=locusLeft x=10 y=65>5′</text>
+            <text class=locus-end data-bio-field=locusRight x=201 y=65>3′</text>
+            <path class=locus-intron d="M25 59 H199"/>
+            <g class=locus-direction data-bio-locus-direction><path d="M58 55 L64 59 L58 63"/>
+              <path d="M101 55 L107 59 L101 63"/><path d="M148 55 L154 59 L148 63"/></g>
+            <g class=locus-exons data-bio-locus-exons></g>
+            <text class=locus-note data-bio-field=locusCoordinate x=110 y=84 text-anchor=middle>
+              ENSEMBL LOCUS UNAVAILABLE</text>
+            <text class=locus-effect-label x=25 y=105>PREDICTED PATHWAY Δ</text>
+            <path class=locus-effect-axis d="M25 115 H195 M110 110 V120"/>
+            <rect class=locus-effect data-bio-locus-effect x=110 y=112 width=0 height=6 rx=2/>
+          </svg>
+          <strong data-bio-field=perturbGene>—</strong>
+          <b class=bio-response-level data-bio-field=perturbLevel>RELATIVE EFFECT —</b>
+          <p>top-ranked gene-level in-silico perturbation</p></article>
+        <div class=bio-story-arrow><i></i><span>STATE</span></div>
+        <article class=bio-cell-panel data-bio-cell-response><span>02 · VIRTUAL CELL</span>
+          <div class=bio-matrix-head><b>RAW VC RESPONSE MATRIX</b>
+            <i data-bio-field=matrixDirection>Δ VS CONTROL</i></div>
+          <div class=bio-response-matrix data-bio-response-matrix
+            aria-label="Raw STATE predicted-cell response matrix">
+            {"".join("<i></i>" for _ in range(8 * 12))}</div>
+          <div class=bio-matrix-axis><span>8 PREDICTED CELLS</span>
+            <span>12 TOP STATE FEATURES</span></div>
+          <b class=bio-response-level data-bio-field=cellActivity>RAW MATRIX —</b>
+          <p data-bio-field=matrixDetail>response matrix unavailable</p></article>
+        <div class=bio-story-arrow><i></i><span>READOUT</span></div>
+        <article class=bio-response-panel data-bio-pathway-response>
+          <span>03 · PATHWAY RESPONSE</span>
+          <small>{esc(view["system"])}</small>
+          <strong data-bio-field=effect>—</strong>
+          <p data-bio-field=direction>no recorded effect</p>
+          <div class=bio-pathway-pulse aria-label="Animated pathway activity">
+            <i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class=bio-effect-track><i></i><b data-bio-effect-bar></b></div>
+          <div class=bio-effect-axis><span>−</span><span>0</span><span>+</span></div></article>
+      </div>
+      <div class=bio-proposal-strip><b>ACTIVE PROPOSAL</b>{gene_labels}</div>
+    </div>
+    <footer class=bio-canvas-footer><span>CALIBRATED PREDICTED MEAN DIFFERENCE</span>
+      <span>RECORDED STATE EVIDENCE · LABEL-FREE</span></footer>
   </article><aside class=bio-live-stats>
     <div class=bio-round-readout><div><strong data-bio-field=round>SEED</strong>
       <span> / <b data-bio-field=total>05</b> ROUNDS</span></div>
@@ -1222,6 +1411,7 @@ def bio_step_replay(view: dict) -> str:
       <strong data-bio-field=score>0.000</strong>
       <b><span data-bio-field=delta>—</span> change this round ·
         <span data-bio-field=best>0.000</span> best</b></div>
+    {baseline}
     <div class=bio-live-metrics>
       <div><span>Recall @ FDR</span><b data-bio-field=fdr>0.000</b></div>
       <div><span>STATE calls</span><b data-bio-field=calls>0</b></div>
@@ -1232,7 +1422,7 @@ def bio_step_replay(view: dict) -> str:
     <svg data-bio-curve viewBox="0 0 420 150" role=img
       aria-label="Recall at budget and recall at FDR by BIO round"></svg>
     <article class=bio-llm-output><span>LLM OUTPUT TRAJECTORY</span>
-      <b data-bio-field=strategy>Alphabetical seed</b>
+      <b data-bio-field=strategy>VC-Ridge seed</b>
       <p data-bio-field=proposal>—</p></article>
     <div class=bio-evidence-tray>
       <article><span>STATE TOOL CALL</span><p data-bio-field=tool>Seed baseline</p></article>
@@ -1240,9 +1430,6 @@ def bio_step_replay(view: dict) -> str:
         <p data-bio-field=evidence>No tool evidence</p></article>
       <article><span>SANDBOX DECISION</span><p data-bio-field=decision>—</p></article></div>
   </aside></div>
-  <div class=bio-replay-timeline>{timeline}</div>
-  <input class=bio-slider data-bio-slider type=range min=0 value=0
-    aria-label="Choose AlphaApollo BIO round">
 </section>
 <script id=bio-replay-data type=application/json>{payload}</script>
 <script src="/ui-assets/bio_replay.js"></script>"""
@@ -1256,7 +1443,7 @@ def bio_step_details(view: dict) -> str:
         metrics = one["metrics"]
         cumulative = one["cumulative"]
         label = "S" if one["round"] == 0 else f"R{one['round']:02d}"
-        title = "Alphabetical seed" if one["round"] == 0 else one["strategy_id"]
+        title = "VC-Ridge seed" if one["round"] == 0 else one["strategy_id"]
         stats = "".join(
             (
                 _math_stat("recall @ budget", metrics.get("recall_at_budget"), good=True),

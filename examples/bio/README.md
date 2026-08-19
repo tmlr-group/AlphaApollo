@@ -13,26 +13,61 @@ cells, and the prepared PerturbHD-derived task inputs described by the CLI:
 python examples/bio/run_gene_discovery.py --help
 ```
 
-Run at least five evolution rounds and write a `demo_run.json` manifest:
+The default uses `gpt-5.6-sol`, high reasoning, and 15 evolution rounds. It writes a
+`demo_run.json` manifest:
 
 ```bash
 python examples/bio/run_gene_discovery.py \
   --state-model-dir /path/to/state-checkpoint \
   --perturbhd-parquet /path/to/perturbhd.parquet \
-  --out runs/bio/gene-demo \
-  --rounds 5
+  --out runs/bio/gene-demo
 ```
 
-Then inspect the evidence trail in the read-only UI:
+Then inspect the evidence trail in the shared read-only UI. The compatibility
+launcher keeps the historical ``--runs`` option:
 
 ```bash
 python examples/bio/run_ui.py --runs runs/bio
 ```
 
-The Agent is granted only `state_predict` in the minimum demo. It must analyze
-STATE evidence, emit a complete ranking, and revise that ranking from aggregate
-validation feedback. Hidden measured responses are owned by the isolated
-evaluator and never enter the Agent context.
+The canonical launcher uses the self-contained checked-in bundles:
+
+```bash
+python demo/serve.py
+```
+
+To substitute a local BIO run while retaining the bundled VLA and MATH replays:
+
+```bash
+python demo/serve.py --bio-runs runs/bio
+```
+
+The compatibility launcher can also receive explicit cross-domain recordings:
+
+```bash
+python examples/bio/run_ui.py \
+  --runs runs/bio \
+  --vla-bundle /path/to/robotics/viewer \
+  --math-data /path/to/alphaapollo-math/scale-run-data.js
+```
+
+`demo/` is the only UI owner: `demo/adapters/` validates recorded domain data,
+and `demo/ui/` owns rendering, static assets, and HTTP serving. This directory
+only produces Apollo-Bio runs and retains `run_ui.py` as a thin compatibility
+entry point. The shared Workbench shell provides separate BIO, VLA, and MATH pages. BIO shows
+the task, scientific workflow, and accepted-head loop summary. VLA reads the
+normalized comparison bundle, serves only its declared episode videos, and
+keeps historical-reference warnings visible. MATH reads the real replay's
+per-round proposal text, validation state, timing, candidate score, and
+best-so-far statistics without copying its large geometry payload. Only the
+selected domain page is rendered at a time. Without ``--vla-bundle`` the VLA
+page remains in an explicit data-pending state.
+
+The Agent is granted only `state_predict`. Apollo starts from the exact VC-only
+ranking so measured lift is attributable to evolution. Each next round receives
+the tested rankings paired with aggregate validation feedback, enabling controlled
+batch exploration without exposing candidate labels. Hidden measured responses
+remain owned by the isolated evaluator and never enter the Agent context.
 
 This is a compatibility demo, not the final VC loop. `run_state_inference` runs
 once on the bare-metal host before the Agent starts, and `state_predict` serves
@@ -79,7 +114,7 @@ run_gene_discovery.py
 ## Interpretation
 
 The current 76-candidate compatibility-filtered run proves that the real model,
-model/tool transport, five-round ranking loop, sandboxed aggregate evaluation,
+model/tool transport, 15-round ranking loop, sandboxed aggregate evaluation,
 rollback, provenance, and UI compose. It does not prove sandboxed VC or an
 observation-driven perturbation loop, and it is not a PerturbHD leaderboard result. Formal G1
 claims require the frozen official task units, checkpoint-leakage audit, pinned

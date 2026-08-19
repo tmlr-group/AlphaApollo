@@ -96,6 +96,10 @@ def test_specs_are_strict_apollo_bio_catalog_without_test_evaluator() -> None:
     assert all(spec.parameters["additionalProperties"] is False for spec in BIO_TOOL_SPECS)
     assert {spec.tool_id for spec in bio_tool_catalog().list_specs()} == set(BIO_TOOL_IDS)
     assert all("test" not in spec.tool_id for spec in BIO_TOOL_SPECS)
+    serialized_schemas = repr([spec.parameters for spec in BIO_TOOL_SPECS])
+    assert all(
+        f'"{keyword}"' not in serialized_schemas for keyword in ("default", "minLength", "title")
+    )
 
 
 def test_state_analysis_ranking_and_validation_are_artifact_backed(tmp_path) -> None:

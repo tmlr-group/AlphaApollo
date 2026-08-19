@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from demo.adapters.bio import build_view, find_runs
+from demo.adapters.bio import build_view, find_baseline_runs, find_runs
 from demo.adapters.math_view import build_math_view
 from demo.adapters.vla_view import build_vla_view, resolve_vla_video
 from demo.ui import components
@@ -55,11 +55,15 @@ def render(
 
     if page_name == "bio":
         assert selection.run is not None
-        view = build_view(selection.run)
+        view = build_view(selection.run, baseline_runs=find_baseline_runs(runs_dir))
         page_run_id = view["run_id"]
         left = components.bio_run_sidebar(runs, selection.run)
         content = components.workbench_blocks(
-            overview=components.bio_task_summary(view) + components.demo_overview(view),
+            overview=(
+                components.bio_task_summary(view)
+                + components.bio_baseline_comparison(view)
+                + components.demo_overview(view)
+            ),
             replay=components.bio_step_replay(view),
             details=components.bio_step_details(view),
         )

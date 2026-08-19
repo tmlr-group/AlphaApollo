@@ -40,6 +40,7 @@ class PreparedGeneDiscovery:
     train_count: int
     calibration_r2: float
     state_output: Path
+    calibration_alpha: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,9 +160,8 @@ def load_gene_discovery_evidence(
         [released_means[gene] - released_control for gene in train["pert"].astype(str)]
     )
     train_y = train["mean_diff"].to_numpy(float)
-    calibration = make_pipeline(StandardScaler(), RidgeCV(alphas=np.logspace(-2, 5, 16))).fit(
-        train_x, train_y
-    )
+    ridge = RidgeCV(alphas=np.logspace(-2, 5, 16))
+    calibration = make_pipeline(StandardScaler(), ridge).fit(train_x, train_y)
 
     live = ad.read_h5ad(prepared.state_output, backed="r")
     live_labels = live.obs["gene"].astype(str).to_numpy()
@@ -178,6 +178,7 @@ def load_gene_discovery_evidence(
         train_count=len(train),
         calibration_r2=float(calibration.score(train_x, train_y)),
         state_output=prepared.state_output,
+        calibration_alpha=float(ridge.alpha_),
     )
 
 

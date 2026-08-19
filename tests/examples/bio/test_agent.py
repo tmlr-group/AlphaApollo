@@ -233,6 +233,7 @@ def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Pa
                 recall_at_fdr=0.2,
                 cost=1.0,
                 accepted=True,
+                ranking=("G1", "G2"),
             ),
         ),
     )

@@ -96,13 +96,14 @@ def test_seed_accept_and_revision_lineage(tmp_path):
         "state-0.4-0.6",
         "state-summary",
     )
+    assert seen[0].aggregate_history[0].ranking == seed.ranking
     assert not hasattr(seen[0], "candidate_labels")
 
 
 def test_reject_and_failure_do_not_move_head(tmp_path):
     seed = strategy("s0", ("a", "b", "c"))
     rejected = strategy("s1", ("b", "a", "c"), "s0", 1)
-    run, _ = runner(
+    run, seen = runner(
         tmp_path,
         [rejected, RuntimeError("proposal unavailable")],
         [evaluation(0.5, 0.7), evaluation(0.4, 0.7)],
@@ -110,10 +111,12 @@ def test_reject_and_failure_do_not_move_head(tmp_path):
     run.seed(seed)
     assert not run.evolve().accepted
     assert run.state.head == seed
+    assert run.state.aggregate_history[-1].ranking == rejected.ranking
     failed = run.evolve()
     assert not failed.accepted
     assert run.state.head == seed
     assert run.state.attempted_revisions == 2
+    assert seen[-1].aggregate_history[-1].ranking == rejected.ranking
 
 
 def test_scientific_failure_text_never_enters_result_or_event_log(tmp_path):

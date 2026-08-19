@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.execution.bio import run_state_inference
+from alphaapollo.common.execution.bio import rank_vc_effects, run_state_inference
 from alphaapollo.common.execution.bio.evaluation.bundle import evaluate_validation
 from alphaapollo.common.execution.bio.evaluation.ledger import ValidationBudget
 from alphaapollo.common.execution.bio.evaluation.models import (
@@ -57,9 +57,13 @@ from alphaapollo.data_preprocess.bio import (
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 
 from .agent import AgentProposalTrace, ExternalAgentRankingProposer
+from .gene_loci import load_gene_locus_view
 
 DEFAULT_BUDGET = 0.05
 DEFAULT_FDR = 0.20
+DEFAULT_MODEL = "gpt-5.6-sol"
+DEFAULT_ROUNDS = 15
+DEFAULT_THINKING = "high"
 
 
 class SandboxedRankingClient:
@@ -209,7 +213,7 @@ def build_evaluator_image(prepared: PreparedGeneDiscovery) -> PodmanEvaluationSa
         evaluator.write_text(_EVALUATOR_PROGRAM, encoding="utf-8")
         evaluator.chmod(0o700)
         (context / "Containerfile").write_text(
-            "FROM python:3.13-slim\n"
+            "FROM docker.io/library/python:3.11-slim\n"
             "ENV PYTHONDONTWRITEBYTECODE=1\n"
             "RUN mkdir -p /opt/perturb-hd/bin\n"
             "COPY labels.json /opt/perturb-hd/labels.json\n"
@@ -224,7 +228,8 @@ def build_evaluator_image(prepared: PreparedGeneDiscovery) -> PodmanEvaluationSa
             timeout=180,
         )
         if built.returncode != 0:
-            raise RuntimeError("could not build protected evaluator image")
+            detail = built.stderr.strip() or built.stdout.strip() or "podman returned no output"
+            raise RuntimeError(f"could not build protected evaluator image: {detail}")
         inspected = subprocess.run(
             ["podman", "image", "inspect", tag, "--format", "{{.Digest}}"],
             capture_output=True,
@@ -249,13 +254,16 @@ def build_evaluator_image(prepared: PreparedGeneDiscovery) -> PodmanEvaluationSa
 def run_gene_discovery(
     paths: GeneDiscoveryInputs,
     *,
-    rounds: int = 5,
-    model: str = "gpt-5.4",
+    rounds: int = DEFAULT_ROUNDS,
+    model: str = DEFAULT_MODEL,
+    thinking: str = DEFAULT_THINKING,
 ) -> Path:
     """Prepare and execute a real codex-via-pi, STATE-only evolution run."""
 
     if rounds < 5:
         raise ValueError("the gene-discovery demo requires at least five evolution rounds")
+    if not thinking.strip():
+        raise ValueError("thinking must be non-empty")
     prepared_inputs = prepare_gene_discovery_inputs(paths)
     if not prepared_inputs.state_output.is_file():
         run_state_inference(
@@ -283,7 +291,7 @@ def run_gene_discovery(
         model=model,
         bridge=bridge,
         session_options={
-            "thinking": "low",
+            "thinking": thinking,
             "timeout_s": 600.0,
             "env": _pi_network_environment(),
         },
@@ -299,6 +307,7 @@ def run_gene_discovery(
             basal_id=basal_id,
             rounds=rounds,
             model=model,
+            thinking=thinking,
         )
     finally:
         runtime.close()
@@ -314,12 +323,19 @@ def _run_prepared_demo(
     basal_id: str,
     rounds: int,
     model: str,
+    thinking: str = DEFAULT_THINKING,
 ) -> dict[str, Any]:
     run_dir.mkdir(parents=True, exist_ok=True)
     artifacts = ArtifactStore(run_dir / "artifacts")
     seed_evidence = artifacts.ref(
         artifacts.put(
-            _json_bytes({"kind": "alphabetical_baseline", "labels_used": False}),
+            _json_bytes(
+                {
+                    "kind": "vc_ridge_baseline",
+                    "score_semantics": "calibrated predicted mean difference descending",
+                    "labels_used": False,
+                }
+            ),
             type_="application/vnd.alphaapollo.bio.seed+json",
             created_by="apollo-bio-gene-demo",
         )
@@ -335,6 +351,7 @@ def _run_prepared_demo(
             "phenotype": PHENOTYPE,
             "objective": "rank genes likely to be PerturbHD hits",
             "metric": "Recall@Budget=5%, with Recall@FDR=20% as guardrail",
+            "discovery_budget_count": math.ceil(DEFAULT_BUDGET * len(prepared.candidates)),
             "only_tool": "state_predict",
             "tool_policy": (
                 "Call state_predict exactly once per revision, with all frozen candidates. "
@@ -368,25 +385,29 @@ def _run_prepared_demo(
         artifact_store=artifacts,
         run_id=f"gene-state-{uuid.uuid4().hex[:10]}",
     )
+    vc_seed = rank_vc_effects(prepared.candidates, prepared.effects)
     seed = RankingStrategy(
-        strategy_id="alphabetical-seed",
-        ranking=tuple(sorted(prepared.candidates)),
+        strategy_id="vc-ridge-seed",
+        ranking=vc_seed.ranking,
         revision=0,
-        rationale="Label-free alphabetical baseline.",
+        rationale=(
+            "VC-only Ridge baseline: calibrated predicted mean difference descending, "
+            "candidate id ascending for ties."
+        ),
         state_evidence_refs=(seed_evidence.id,),
     )
     results = [evolution.seed(seed)]
-    _write_demo_view(run_dir, prepared, evolution, results, traces, model)
+    _write_demo_view(run_dir, prepared, evolution, results, traces, model, thinking)
     for _ in range(rounds):
         results.append(evolution.evolve())
-        _write_demo_view(run_dir, prepared, evolution, results, traces, model)
+        _write_demo_view(run_dir, prepared, evolution, results, traces, model, thinking)
     if not any(result.candidate is not None for result in results[1:]):
         raise RuntimeError(
             "all ranking proposals failed before scientific evaluation; "
             "inspect the external-Agent and MCP configuration"
         )
     evolution.lock()
-    return _write_demo_view(run_dir, prepared, evolution, results, traces, model)
+    return _write_demo_view(run_dir, prepared, evolution, results, traces, model, thinking)
 
 
 def _write_demo_view(
@@ -396,6 +417,7 @@ def _write_demo_view(
     results: Sequence[Any],
     traces: Sequence[AgentProposalTrace],
     model: str,
+    thinking: str,
 ) -> dict[str, Any]:
     trace_by_strategy = {trace.strategy_id: trace for trace in traces}
     rounds: list[dict[str, Any]] = []
@@ -419,6 +441,9 @@ def _write_demo_view(
                         "queried_candidates": list(queried),
                         "artifact_refs": list(item.artifact_refs),
                         "top_effects": _top_effects(item.observation),
+                        "proposal_effects": _proposal_effects(
+                            item.observation, strategy.ranking[:10]
+                        ),
                     }
                 )
         evaluation = result.evaluation
@@ -463,6 +488,7 @@ def _write_demo_view(
         "runtime": {
             "agent": "codex-via-pi",
             "model": model,
+            "thinking": thinking,
             "allowed_tools": ["state_predict"],
             "rounds_requested": max(0, len(results) - 1),
             "locked": evolution.state.locked,
@@ -508,6 +534,10 @@ def _hydrate_payload_evidence(payload: dict[str, Any], run_dir: Path) -> None:
                     evidence["artifact_refs"] = [artifact["id"]]
                 if not evidence["top_effects"]:
                     evidence["top_effects"] = _rank_effects(artifact["effects"])
+                if not evidence.get("proposal_effects"):
+                    evidence["proposal_effects"] = _proposal_effects_from_map(
+                        artifact["effects"], round_record["ranking_top10"]
+                    )
             cumulative_calls += 1
             cumulative_genes.update(evidence["queried_candidates"])
             cumulative_artifacts.update(evidence["artifact_refs"])
@@ -516,6 +546,69 @@ def _hydrate_payload_evidence(payload: dict[str, Any], run_dir: Path) -> None:
             "unique_candidates_inspected": len(cumulative_genes),
             "artifacts": len(cumulative_artifacts),
         }
+    payload["response_matrix_view"] = _response_matrix_view(
+        run_dir / "private-preparation" / "state-predicted.h5ad"
+    )
+    payload["gene_locus_view"] = load_gene_locus_view(run_dir / "gene-loci.json")
+
+
+def _response_matrix_view(
+    matrix_path: Path,
+    *,
+    displayed_cells: int = 8,
+    displayed_features: int = 12,
+) -> dict[str, Any]:
+    """Extract a small, auditable UI projection from the raw STATE matrix."""
+
+    if not matrix_path.is_file():
+        return {
+            "available": False,
+            "reason": "STATE response matrix was not retained with this run",
+        }
+
+    import anndata as ad
+    import numpy as np
+
+    matrix = ad.read_h5ad(matrix_path, backed="r")
+    labels = matrix.obs["gene"].astype(str).to_numpy()
+    control_rows = np.flatnonzero(labels == CONTROL)
+    if not len(control_rows):
+        raise ValueError("STATE response matrix has no control cells")
+    control_mean = np.asarray(matrix.X[control_rows]).mean(axis=0)
+    profiles: dict[str, Any] = {}
+    for gene in sorted(set(labels) - {CONTROL}):
+        gene_rows = np.flatnonzero(labels == gene)
+        mean_delta = np.asarray(matrix.X[gene_rows]).mean(axis=0) - control_mean
+        feature_order = np.lexsort((np.arange(matrix.n_vars), -np.abs(mean_delta)))
+        feature_indexes = feature_order[: min(displayed_features, matrix.n_vars)]
+        sample_positions = np.linspace(
+            0,
+            len(gene_rows) - 1,
+            min(displayed_cells, len(gene_rows)),
+            dtype=int,
+        )
+        sampled_rows = gene_rows[sample_positions]
+        values = (
+            np.asarray(matrix.X[sampled_rows])[:, feature_indexes] - control_mean[feature_indexes]
+        )
+        scale = float(np.max(np.abs(values))) if values.size else 0.0
+        profiles[gene] = {
+            "feature_ids": [str(matrix.var_names[index]) for index in feature_indexes],
+            "values": np.round(values, 5).tolist(),
+            "scale": scale,
+            "source_cell_count": int(len(gene_rows)),
+            "source_feature_count": int(matrix.n_vars),
+        }
+    return {
+        "available": True,
+        "kind": "state_raw_response_projection",
+        "transform": "predicted_cell_minus_control_mean",
+        "sampling": "evenly_spaced_rows",
+        "displayed_cells": displayed_cells,
+        "displayed_features": displayed_features,
+        "feature_semantics": "STATE feature IDs; checkpoint var_names are not gene symbols",
+        "profiles": profiles,
+    }
 
 
 def _ordered_state_artifacts(run_dir: Path) -> list[dict[str, Any]]:
@@ -526,7 +619,7 @@ def _ordered_state_artifacts(run_dir: Path) -> list[dict[str, Any]]:
             continue
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeError, json.JSONDecodeError):
             continue
         if payload.get("kind") != "state_response":
             continue
@@ -568,10 +661,18 @@ def _pi_network_environment() -> dict[str, str]:
 
 
 def _top_effects(observation: str) -> list[dict[str, Any]]:
+    return _rank_effects(_effect_map(observation))
+
+
+def _proposal_effects(observation: str, candidates: Sequence[str]) -> list[dict[str, Any]]:
+    return _proposal_effects_from_map(_effect_map(observation), candidates)
+
+
+def _effect_map(observation: str) -> dict[str, float]:
     try:
         value = json.loads(observation)
     except (TypeError, json.JSONDecodeError):
-        return []
+        return {}
 
     def find(item: Any) -> Mapping[str, Any] | None:
         if isinstance(item, Mapping):
@@ -591,8 +692,26 @@ def _top_effects(observation: str) -> list[dict[str, Any]]:
 
     effects = find(value)
     if effects is None:
-        return []
-    return _rank_effects(effects)
+        return {}
+    try:
+        return {str(gene): float(effect) for gene, effect in effects.items()}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _proposal_effects_from_map(
+    effects: Mapping[str, Any], candidates: Sequence[str]
+) -> list[dict[str, Any]]:
+    selected = []
+    for gene in candidates:
+        if gene not in effects:
+            continue
+        try:
+            effect = float(effects[gene])
+        except (TypeError, ValueError):
+            continue
+        selected.append({"gene": gene, "effect": effect})
+    return selected
 
 
 def _rank_effects(effects: Mapping[str, Any]) -> list[dict[str, Any]]:

@@ -258,6 +258,7 @@ alphaapollo/
 │       │   ├── schemas.py                              [current]  # shared public row identity
 │       │   ├── state.py                                [current]  # frozen STATE process execution
 │       │   ├── strategy_evaluation.py                  [current]  # strategy → scientific tools
+│       │   ├── vc_baseline.py                          [current]  # deterministic VC-only ranking
 │       │   └── evaluation/                             [current]  # protected evaluation owner
 │       │       ├── __init__.py                         # supported evaluator imports
 │       │       ├── models.py                           # exact-index submission
@@ -290,18 +291,23 @@ examples/bio/
 ├── __init__.py                                         [current]
 ├── README.md                                           [current]
 ├── agent.py                                            [current]  # WorkflowExecutor proposal composition
-├── gene_discovery.py                                   [current]  # five-round G1 composition
+├── gene_discovery.py                                   [current]  # configurable G1 composition
+├── vc_baseline.py                                      [current]  # VC-Ridge + protected evaluation
 ├── run_gene_discovery.py                               [current]
-├── run_ui.py                                           [current]
+├── run_vc_baseline.py                                  [current]
+├── run_ui.py                                           [current]  # compatibility launcher → demo.ui.app
 ├── run_drug_discovery.py                               [BIO-PR-50]
+└── README.md                                           [current]
+demo/
+├── serve.py                                            [main]     # canonical bundled launcher
+├── adapters/
+│   ├── bio.py                                         [main]     # run discovery and projection dispatch
+│   └── bio_discovery.py                               [main]     # demo_run.json → stable BIO view
 └── ui/
-    ├── __init__.py                                     [current]
-    ├── run_view.py                                     [current]  # demo_run.json projection
-    ├── discovery_view.py                               [current]  # evolution view model
-    ├── components.py                                   [current]  # HTML components
-    ├── app.py                                          [current]  # UI server
-    ├── state.py                                        [current]  # safe run selection
-    └── evolution_view.py                               [BIO-PR-20]
+    ├── app.py                                          [main]     # shared HTTP server
+    ├── components.py                                   [main]     # BIO/VLA/MATH rendering
+    ├── state.py                                        [main]     # safe run selection
+    └── static/                                         [main]     # replay CSS/JavaScript
 tests/
 ├── data_preprocess/bio/
 │   ├── test_task_package.py                            [current]
@@ -310,7 +316,8 @@ tests/
 │   ├── evaluation/                                     [current]
 │   ├── test_evolution.py                               [current]
 │   ├── test_state.py                                   [current]
-│   └── test_strategy_evaluation.py                     [current]
+│   ├── test_strategy_evaluation.py                     [current]
+│   └── test_vc_baseline.py                             [current]
 ├── common/execution/tools/bio/
 │   ├── test_scientific.py                              [current]
 │   ├── test_sandbox.py                                 [BIO-PR-11]
@@ -323,6 +330,7 @@ tests/
 └── examples/bio/
     ├── test_agent.py                                   [current]
     ├── test_gene_discovery.py                          [current]
+    ├── test_vc_baseline.py                             [current]
     ├── test_layout.py                                  [current]
     ├── test_evolution_view.py                          [BIO-PR-20]
     └── test_drug_discovery.py                          [BIO-PR-50]
@@ -350,8 +358,10 @@ Boundaries:
    optional Bio MCP transport adapter is owned beside its tools.
 5. D1 task preparation, Tahoe adapter, and D1 composition remain separate because they respectively
    define what is evaluated, how evidence is generated, and how existing components are wired.
-6. `examples/bio/` owns runnable Agent/task/UI composition. Reusable preparation, execution,
-   evolution, tool, or evaluation contracts cannot be implemented there.
+6. `examples/bio/` owns runnable Agent/task composition and recorded-run production. `demo/` is the
+   sole UI owner: adapters project domain manifests, while `demo/ui/` renders and serves them.
+   Reusable preparation, execution, evolution, tool, evaluation, or frontend contracts cannot be
+   implemented in the example package.
 
 This is structurally aligned with
 [Robotics issue #252](https://github.com/tmlr-group/AlphaApollo/issues/252): it reuses
@@ -1206,7 +1216,7 @@ or new-drug claims require prospective experimental validation outside the bench
 
 ## 10. Current UI rendering
 
-The image is rendered directly from the captured `apollo-bio` branch run
+The image is rendered by the historical BIO-only UI from the captured `apollo-bio` branch run
 `gene-state-a32a1f4fe5` (`runs/apollo-bio-gene-demo-real-5/demo_run.json` on that branch), not from a
 design mock. The run artifact is gitignored and therefore is not a local `main` link.
 It shows the frozen target/query, candidate count, split and metric; the gene perturbation → STATE
@@ -1217,7 +1227,9 @@ metrics; evidence; sandbox decision; isolation; and provenance.
 
 The screenshot was captured on 2026-08-17 at 1440 px with DejaVu Sans fallback. Rounds 2–5 reuse the
 same STATE evidence and are rejected, making the current optimization-signal limitation visible.
-`BIO-PR-20` adds evidence delta, ranking diff, tool cost, and unavailable/failed states without
-rebuilding the page.
+The maintained renderer is now `demo/ui/` from main. Its BIO adapter reads the same manifest and its
+live replay adds round selection, STATE evidence, aggregate metrics, accepted/rejected state, and
+LLM trajectory without creating a second frontend. Future BIO UI work extends that adapter and
+shared renderer.
 
 Implementation status and missing runtime evidence are authoritative in [`plan.md`](plan.md).

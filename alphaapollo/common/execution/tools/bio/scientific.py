@@ -33,6 +33,7 @@ _VALIDATION_FIELDS = (
     "evaluation_receipt_digest",
 )
 _WINDOWS_ABSOLUTE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
+_CATALOG_UNENFORCED_SCHEMA_KEYS = frozenset({"default", "minLength", "title"})
 
 
 class StatePredictInput(BaseModel):
@@ -97,10 +98,25 @@ class BenchmarkValidator(Protocol):
 
 
 def _schema(model: type[BaseModel]) -> dict[str, Any]:
-    schema = model.model_json_schema()
-    # Titles are noise in model tool descriptions and make snapshots brittle.
-    schema.pop("title", None)
-    return schema
+    """Project Pydantic's schema onto the subset ToolCatalog enforces.
+
+    Pydantic remains the executor's strict argument authority. ToolCatalog
+    intentionally rejects descriptive or unenforced JSON Schema keywords so a
+    model-visible declaration cannot promise validation the catalog skips.
+    """
+
+    def project(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: project(item)
+                for key, item in value.items()
+                if key not in _CATALOG_UNENFORCED_SCHEMA_KEYS
+            }
+        if isinstance(value, list):
+            return [project(item) for item in value]
+        return value
+
+    return project(model.model_json_schema())
 
 
 _TOOL_DEFINITIONS = (

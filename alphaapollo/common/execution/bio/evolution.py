@@ -102,7 +102,7 @@ class RevisionEvaluation(BaseModel):
 
 
 class AggregateObservation(BaseModel):
-    """The deliberately small evaluation view supplied to the proposer."""
+    """One label-free tested ranking and its aggregate evaluation."""
 
     model_config = _FROZEN
 
@@ -111,10 +111,18 @@ class AggregateObservation(BaseModel):
     recall_at_fdr: float
     cost: float
     accepted: bool
+    ranking: tuple[str, ...] = ()
+
+    @field_validator("ranking")
+    @classmethod
+    def _valid_observed_ranking(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)) or any(not item.strip() for item in value):
+            raise ValueError("observed ranking candidates must be unique non-empty strings")
+        return value
 
 
 class ProposalContext(BaseModel):
-    """Gold-free proposer input; rejected strategies and labels are absent."""
+    """Gold-free proposer input; tested rankings are visible but labels are absent."""
 
     model_config = _FROZEN
 
@@ -276,6 +284,7 @@ class StateEvolutionRunner:
             recall_at_fdr=evaluation.recall_at_fdr,
             cost=evaluation.cost,
             accepted=True,
+            ranking=strategy.ranking,
         )
         ref = self._append_event(
             "seeded",
@@ -391,6 +400,7 @@ class StateEvolutionRunner:
             recall_at_fdr=evaluation.recall_at_fdr,
             cost=evaluation.cost,
             accepted=accepted,
+            ranking=candidate.ranking,
         )
         reason = (
             "accepted"
@@ -464,6 +474,7 @@ class StateEvolutionRunner:
                     recall_at_fdr=evaluation.recall_at_fdr,
                     cost=evaluation.cost,
                     accepted=True,
+                    ranking=strategy.ranking,
                 )
                 state = EvolutionRunState(
                     run_id=run_id,
@@ -484,6 +495,7 @@ class StateEvolutionRunner:
                     recall_at_fdr=evaluation.recall_at_fdr,
                     cost=evaluation.cost,
                     accepted=accepted,
+                    ranking=strategy.ranking,
                 )
                 updates: dict[str, Any] = {
                     "attempted_revisions": state.attempted_revisions + 1,

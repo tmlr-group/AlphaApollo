@@ -10,7 +10,9 @@ import pytest
 from alphaapollo.common.execution.bio import CandidateKey as ExecutionCandidateKey
 from alphaapollo.data_preprocess.bio import CandidateKey as PreparationCandidateKey
 from alphaapollo.data_preprocess.bio import prepare_gene_discovery_inputs
-from examples.bio.ui.run_view import build_view, find_runs
+from demo.adapters.bio import build_view, find_runs
+from demo.ui.app import serve as shared_demo_serve
+from examples.bio.run_ui import serve as compatibility_serve
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 _CURRENT_LAYOUT = {
@@ -21,6 +23,7 @@ _CURRENT_LAYOUT = {
     "alphaapollo/common/execution/bio/schemas.py",
     "alphaapollo/common/execution/bio/state.py",
     "alphaapollo/common/execution/bio/strategy_evaluation.py",
+    "alphaapollo/common/execution/bio/vc_baseline.py",
     "alphaapollo/common/execution/bio/evaluation/__init__.py",
     "alphaapollo/common/execution/bio/evaluation/bundle.py",
     "alphaapollo/common/execution/bio/evaluation/ledger.py",
@@ -36,15 +39,20 @@ _CURRENT_LAYOUT = {
     "alphaapollo/data_preprocess/bio/task_package.py",
     "examples/bio/agent.py",
     "examples/bio/gene_discovery.py",
-    "examples/bio/ui/app.py",
-    "examples/bio/ui/components.py",
-    "examples/bio/ui/discovery_view.py",
-    "examples/bio/ui/run_view.py",
-    "examples/bio/ui/state.py",
+    "examples/bio/vc_baseline.py",
+    "demo/adapters/bio.py",
+    "demo/adapters/bio_discovery.py",
+    "demo/ui/app.py",
+    "demo/ui/components.py",
+    "demo/ui/state.py",
+    "demo/ui/static/bio_evolution.css",
+    "demo/ui/static/bio_replay.js",
     "examples/bio/run_gene_discovery.py",
     "examples/bio/run_ui.py",
+    "examples/bio/run_vc_baseline.py",
 }
 _LEGACY_PATHS = {
+    "examples/bio/ui",
     "alphaapollo/workflows/bio/agent_runtime.py",
     "alphaapollo/workflows/bio/evaluation",
     "alphaapollo/workflows/bio/evolve.py",
@@ -69,6 +77,10 @@ def test_current_layout_has_one_owner_per_bio_capability() -> None:
 
     assert missing == []
     assert retained_legacy == []
+
+
+def test_bio_ui_launcher_delegates_to_shared_demo() -> None:
+    assert compatibility_serve is shared_demo_serve
 
 
 def test_preparation_and_evaluation_share_one_candidate_key_schema() -> None:

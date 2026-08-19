@@ -6,6 +6,8 @@ import os
 import subprocess
 from pathlib import Path
 
+STATE_INFERENCE_SEED = 42
+
 
 def run_state_inference(
     *,
@@ -60,7 +62,7 @@ def run_state_inference(
         "--output",
         str(output),
         "--seed",
-        "42",
+        str(STATE_INFERENCE_SEED),
         "--quiet",
     ]
     completed = subprocess.run(
@@ -75,4 +77,4 @@ def run_state_inference(
     return output
 
 
-__all__ = ["run_state_inference"]
+__all__ = ["STATE_INFERENCE_SEED", "run_state_inference"]

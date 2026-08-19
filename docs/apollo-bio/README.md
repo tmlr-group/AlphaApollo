@@ -112,6 +112,29 @@ measured screens and phenotypes. It would not prove a novel wet-lab discovery, c
 universal generalization. To attribute gains to Agent tool use, the formal report must compare against
 STATE-only, retrieval-only, no-evolution, random, and mean baselines.
 
+### VC-only baseline
+
+`examples/bio/run_vc_baseline.py` implements the deterministic `VC-Ridge` control. It runs the same
+frozen STATE checkpoint, fits the existing Ridge calibration on the public training split, ranks the
+complete candidate set by predicted `mean_diff` descending, and calls the same protected evaluator
+once. It has no Agent, MCP, retrieval, auxiliary scientific tools, evolution, or validation feedback.
+Equal scores are ordered by candidate ID. The output is `vc_baseline_run.json`; demo-slice metrics
+remain non-formal until the full PerturbHD task and leakage audit are frozen.
+
+The shared `demo/` UI discovers this manifest beside recorded Apollo runs. It compares only a
+strictly matched task/checkpoint/evaluator revision, uses Apollo's accepted head rather than the last
+rejected branch, and displays both scores plus the signed `Apollo − baseline` delta. In the current
+matched K562 demo, VC-Ridge initializes Apollo at `0.6667` Recall@Budget. Fifteen aggregate-feedback
+trials raise the accepted head to `1.0000`, so the UI shows `+0.3333`. Accepted-head Recall@FDR stays
+at `0.6667`, equal to baseline.
+
+```bash
+python examples/bio/run_vc_baseline.py \
+  --state-model-dir /path/to/state-checkpoint \
+  --perturbhd-parquet /path/to/perturbhd.parquet \
+  --out runs/bio/vc-baseline
+```
+
 ## STATE boundary
 
 Only perturbations already supported by a public Arc Institute
@@ -139,15 +162,17 @@ CLI
 → WorkflowExecutor → ExternalAgentRuntime → Bio MCP state_predict
 → return the same cached effects plus response-manifest/H5AD artifact IDs to each ranking-proposal round
 → aggregate-only Podman validation → accept/rollback
-→ demo_run.json → read-only evidence UI
+→ demo_run.json → demo/adapters/bio.py → shared read-only UI
 ```
 
-The verified run used a 76-candidate, STATE-compatible K562 validation slice, five Agent rounds, five
-model-issued `state_predict` calls over the same precomputed STATE effects, and five evidence
-artifacts. It locked after one accepted revision and four rollbacks;
-Recall@Budget and Recall@FDR were both `0.3333`. These are demo-slice measurements, not PerturbHD
-leaderboard results. Checkpoint leakage auditing, all 12 formal G1 task units, public baselines, the
-production evaluator image, and the locked initial/final hidden-test bundle remain incomplete.
+The current verified run used a 76-candidate, STATE-compatible K562 validation slice,
+`gpt-5.6-sol` with high reasoning, and 15 model-issued `state_predict` calls over the same
+precomputed STATE effects. Apollo starts from the matched VC-Ridge ranking, associates every tested
+ranking with its aggregate result, tests disjoint top-four batches, and combines the positive batch
+with the accepted head. It locked with Recall@Budget `1.0000` versus baseline `0.6667`; accepted-head
+Recall@FDR was `0.6667` for both. These are demo-slice measurements, not PerturbHD leaderboard
+results. Checkpoint leakage auditing, all 12 formal G1 task units, the production evaluator image,
+and the locked initial/final hidden-test bundle remain incomplete.
 
 Therefore this run proves LLM/tool/evolution/evaluation composition, but does not prove sandboxed VC
 or an LLM → new perturbation → new cellular response → next perturbation loop.
@@ -167,10 +192,14 @@ alphaapollo/common/execution/bio/     # STATE, evolution, and protected evaluati
 alphaapollo/common/execution/tools/   # generic MCP builder and Bio tool adapter/catalog
 alphaapollo/reasoning/runtime/        # shared AgentRuntime implementations
 alphaapollo/workflows/                # shared WorkflowExecutor and result contracts
-examples/bio/                         # runnable gene-demo and UI composition
+examples/bio/                         # runnable gene-demo and recorded-run production
+demo/adapters/                        # BIO/VLA/MATH recorded-data projection
+demo/ui/                              # one shared Workbench renderer and server
 ```
 
-This aligns execution and ownership with issue #252. One gap remains: Bio still writes the
+The historical `examples/bio/run_ui.py` command is a thin compatibility launcher over
+`demo.ui.app`; there is no second BIO frontend. This aligns execution and ownership with issue
+#252. One gap remains: Bio still writes the
 compatibility `demo_run.json` manifest instead of the generic trajectory store.
 
 ## Two-week demo sprint

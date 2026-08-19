@@ -11,8 +11,9 @@ from .evolution import (
     run_state_evolution,
 )
 from .schemas import CandidateKey
-from .state import run_state_inference
+from .state import STATE_INFERENCE_SEED, run_state_inference
 from .strategy_evaluation import ScientificToolExecutionError, StateScientificToolClient
+from .vc_baseline import VC_BASELINE_REVISION, VCBaselineRanking, rank_vc_effects
 
 __all__ = [
     "AggregateObservation",
@@ -23,8 +24,12 @@ __all__ = [
     "RankingStrategy",
     "RevisionEvaluation",
     "ScientificToolExecutionError",
+    "STATE_INFERENCE_SEED",
     "StateEvolutionRunner",
     "StateScientificToolClient",
+    "VC_BASELINE_REVISION",
+    "VCBaselineRanking",
+    "rank_vc_effects",
     "run_state_evolution",
     "run_state_inference",
 ]
