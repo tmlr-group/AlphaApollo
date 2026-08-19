@@ -23,6 +23,10 @@ The candidate must define `run_packing()`, returning centers with shape
 `(26, 2)`, radii with shape `(26,)`, and a reported sum. NumPy, SciPy, and
 Matplotlib match the public OpenEvolve example's declared runtime needs without
 adding those scientific packages to AlphaApollo's base installation.
+The image fixes the OpenBLAS, OpenMP, MKL, and NumExpr thread pools at one
+thread. This keeps scientific imports deterministic and leaves process headroom
+inside AlphaApollo's default 64-PID sandbox on high-core hosts. An alternate
+candidate image must provide the same bound or otherwise fit that sandbox limit.
 
 See
 [`alphaapollo/common/environment/circle_packing/UPSTREAM.md`](../../alphaapollo/common/environment/circle_packing/UPSTREAM.md)

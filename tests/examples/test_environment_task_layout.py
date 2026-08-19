@@ -77,6 +77,18 @@ def test_task_owned_python_examples_parse() -> None:
             ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
+def test_circle_packing_image_bounds_native_thread_pools() -> None:
+    containerfile = (_EXAMPLES / "circle_packing/Containerfile").read_text(encoding="utf-8")
+
+    for variable in (
+        "OPENBLAS_NUM_THREADS",
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        assert f"{variable}=1" in containerfile
+
+
 def test_search_launcher_targets_task_local_server() -> None:
     launcher = (_EXAMPLES / "search/run_retrieval_server.sh").read_text(encoding="utf-8")
     assert "${search_script_dir}/retriever/retrieval_server.py" in launcher
