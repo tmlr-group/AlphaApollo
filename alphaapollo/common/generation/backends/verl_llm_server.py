@@ -28,10 +28,10 @@ those). The verl server/Ray/weight-sync lifecycle is owned outside Common: an
 already-built client is injected. verl is imported lazily by whatever provides
 that client, so importing this module never pulls in verl, Ray, or Torch.
 
-``LLMServerClient.generate`` is async and returns one sequence per call, so this
-backend awaits one call per request in order -- matching the one-request-one-
-response contract. Scheduling/backpressure across requests is the owning
-runtime's job (#185 non-goal), so it does not fan out concurrently.
+``LLMServerClient.generate`` is async and returns one sequence per call. A batch
+therefore fans out those independent calls concurrently and restores request
+order with ``asyncio.gather``. This preserves Reasoning's active-set batching on
+the Learning training path instead of serializing every trajectory at transport.
 """
 
 from __future__ import annotations
@@ -68,6 +68,7 @@ _VERL_CAPABILITIES = BackendCapabilities(
     tool_calls=False,
     policy_source=POLICY_SOURCE_REMOTE_ENGINE,
 )
+_PROMPT_TRUNCATION_POLICIES = frozenset({"left", "right", "middle", "error"})
 
 
 @runtime_checkable
@@ -135,6 +136,31 @@ def _float_tuple(values: Any, request_id: str) -> tuple[float, ...]:
     return tuple(out)
 
 
+def _limit_prompt(
+    prompt_ids: tuple[int, ...],
+    *,
+    request_id: str,
+    max_tokens: int | None,
+    truncation: str,
+) -> tuple[int, ...]:
+    """Apply the configured limit before the prompt reaches the verl server."""
+
+    if max_tokens is None or len(prompt_ids) <= max_tokens:
+        return prompt_ids
+    if truncation == "left":
+        return prompt_ids[-max_tokens:]
+    if truncation == "right":
+        return prompt_ids[:max_tokens]
+    if truncation == "middle":
+        left = max_tokens // 2
+        right = max_tokens - left
+        return prompt_ids[:left] + prompt_ids[-right:]
+    raise GenerationError(
+        f"request {request_id!r}: prompt has {len(prompt_ids)} tokens, "
+        f"exceeding the configured limit of {max_tokens}"
+    )
+
+
 class VerlLLMServerGenerationBackend(GenerationBackend):
     """Trainable generation backend over an injected verl ``LLMServerClient``."""
 
@@ -150,6 +176,8 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
         chat_template_fingerprint: str = "",
         actor: str = "",
         extra_sampling: Mapping[str, Any] | None = None,
+        max_prompt_tokens: int | None = None,
+        prompt_truncation: str = "error",
     ) -> None:
         if not isinstance(client, VerlTokenClient):
             raise TypeError("client must implement the VerlTokenClient protocol")
@@ -157,6 +185,16 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
             raise TypeError("tokenizer must implement the PromptTokenizer protocol")
         if not model_name.strip() or not tokenizer_id.strip():
             raise ValueError("model_name and tokenizer_id must be non-empty")
+        if max_prompt_tokens is not None and (
+            isinstance(max_prompt_tokens, bool)
+            or not isinstance(max_prompt_tokens, int)
+            or max_prompt_tokens < 1
+        ):
+            raise ValueError("max_prompt_tokens must be a positive integer when provided")
+        if prompt_truncation not in _PROMPT_TRUNCATION_POLICIES:
+            raise ValueError(
+                f"prompt_truncation must be one of {sorted(_PROMPT_TRUNCATION_POLICIES)}"
+            )
         # Refuse here, not at first generate: ``extra_sampling`` is fixed at
         # construction and the keys it may not claim are static, so the conflict is
         # knowable before any inference is paid for.
@@ -174,10 +212,32 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
         self._chat_template_fingerprint = chat_template_fingerprint
         self._actor = actor
         self._extra_sampling = dict(extra_sampling or {})
+        self._max_prompt_tokens = max_prompt_tokens
+        self._prompt_truncation = prompt_truncation
 
     @property
     def capabilities(self) -> BackendCapabilities:
         return _VERL_CAPABILITIES
+
+    @property
+    def current_provenance(self) -> Provenance:
+        """Return the policy identity that new responses will carry."""
+
+        return Provenance(
+            policy_model=self._model_name,
+            tokenizer_id=self._tokenizer_id,
+            weights_version=self._weights_version,
+            tokenizer_fingerprint=self._tokenizer_fingerprint,
+            chat_template_fingerprint=self._chat_template_fingerprint,
+            actor=self._actor,
+        )
+
+    def update_weights_version(self, weights_version: str) -> None:
+        """Stamp generations only after Learning has synchronized rollout weights."""
+
+        if not isinstance(weights_version, str) or not weights_version.strip():
+            raise ValueError("weights_version must be a non-empty string")
+        self._weights_version = weights_version
 
     def _generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
         try:
@@ -191,19 +251,13 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
     async def agenerate_batch(
         self, requests: Sequence[GenerationRequest]
     ) -> list[GenerationResponse]:
-        """Async: one verl generate per request, sequentially.
-
-        Sequential on purpose: scheduling/backpressure is the owning runtime's
-        job (#185 non-goal), so this layer does not fan out with gather.
-        """
+        """Async: one concurrent verl generate per request, preserving order."""
         requests = list(requests)
         # Pre-flight: reject duplicate identities BEFORE spending any generation,
         # matching the sync path so an awaited batch cannot burn inference on an
         # invalid batch (and never reaches LLMServerClient.generate for a dup).
         _verify_request_identities(requests)
-        results: list[GenerationResponse] = []
-        for request in requests:
-            results.append(await self._one(request))
+        results = list(await asyncio.gather(*(self._one(request) for request in requests)))
         # Same identity guarantee as the sync path: a caller awaiting this method
         # directly cannot obtain an unverified batch.
         verify_batch_identity(requests, results)
@@ -226,7 +280,12 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
                 f"{self._model_name!r}, not {request.model!r}; routing selects the "
                 "backend, so set request.model to the served model name"
             )
-        prompt_ids = self._encode_prompt(request)
+        prompt_ids = _limit_prompt(
+            self._encode_prompt(request),
+            request_id=request.request_id,
+            max_tokens=self._max_prompt_tokens,
+            truncation=self._prompt_truncation,
+        )
         sampling_params: dict[str, Any] = {
             "temperature": request.sampling.temperature,
             "top_p": request.sampling.top_p,
@@ -236,6 +295,14 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
         # this request's declared sampling already owns, so this adds knobs rather
         # than overriding what the caller declared.
         sampling_params.update(self._extra_sampling)
+        reserved = {"temperature", "top_p", "max_tokens", "logprobs", "n"}
+        collisions = sorted(reserved.intersection(request.provider_options))
+        if collisions:
+            raise GenerationError(
+                f"request {request.request_id!r}: provider_options cannot override "
+                f"standard keys: {collisions}"
+            )
+        sampling_params.update(request.provider_options)
         sampling_params["logprobs"] = True
 
         # The outer request_id is verl's sticky-session / load-balancer key: requests
@@ -274,14 +341,7 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
             prompt_token_ids=prompt_ids,
             response_token_ids=response_ids,
             response_logprobs=_float_tuple(log_probs, request.request_id),
-            provenance=Provenance(
-                policy_model=self._model_name,
-                tokenizer_id=self._tokenizer_id,
-                weights_version=self._weights_version,
-                tokenizer_fingerprint=self._tokenizer_fingerprint,
-                chat_template_fingerprint=self._chat_template_fingerprint,
-                actor=self._actor,
-            ),
+            provenance=self.current_provenance,
         )
 
     def _encode_prompt(self, request: GenerationRequest) -> tuple[int, ...]:

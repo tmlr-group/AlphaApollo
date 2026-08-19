@@ -15,6 +15,7 @@ _EXPORTS = {
     "OUTPUT_TO_INPUT_TENSOR_FIELD": "alphaapollo.learning.adapters.dataproto",
     "ROLLOUT_TENSOR_FIELDS": "alphaapollo.learning.adapters.rollout_tensors",
     "RolloutTensorError": "alphaapollo.learning.adapters.rollout_tensors",
+    "RolloutDataProtoAdapter": "alphaapollo.learning.adapters.rollout_dataproto",
     "TurnSegment": "alphaapollo.learning.adapters.rollout_tensors",
     "assemble_trajectory_row": "alphaapollo.learning.adapters.rollout_tensors",
     "build_rollout_row": "alphaapollo.learning.adapters.rollout_tensors",
