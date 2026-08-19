@@ -45,14 +45,15 @@ def _trajectory_success_metrics(
         if terminal is None:
             continue
         metadata = terminal.environment_metadata
-        if trajectory.data_source == "webshop":
+        environment_name = metadata.get("environment_name")
+        if environment_name == "webshop":
             metrics.setdefault("webshop/task_score", []).append(
                 float(metadata.get("task_score", 0.0))
             )
-        elif trajectory.data_source == "search":
+        elif environment_name == "search":
             source = str(metadata.get("data_source", "search"))
             metrics.setdefault(f"{source}_success_rate", []).append(won)
-        elif trajectory.data_source == "alfworld":
+        elif environment_name == "alfworld":
             gamefile = str(metadata.get("extra.gamefile") or "")
             for task_type in (
                 "pick_and_place",

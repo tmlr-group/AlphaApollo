@@ -19,10 +19,12 @@ from alphaapollo.common.generation import (
     GenerationBackend,
     GenerationResponse,
     Provenance,
+    ToolCall,
 )
 from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
     ReasoningRolloutConsumer,
 )
+from alphaapollo.reasoning.runtime import AgentResult
 
 
 class _Backend(GenerationBackend):
@@ -35,7 +37,7 @@ class _Backend(GenerationBackend):
         return BackendCapabilities(
             token_native=True,
             logprobs=True,
-            tool_calls=False,
+            tool_calls=True,
             policy_source="remote_engine",
         )
 
@@ -48,6 +50,11 @@ class _Backend(GenerationBackend):
                 group_id=request.group_id,
                 sample_id=request.sample_id,
                 content=f"action-{request.request_id}",
+                reasoning_content="private reasoning trace",
+                finish_reason="stop",
+                tool_calls=(ToolCall(id="call-1", name="search", arguments='{"q":"x"}'),),
+                usage={"prompt_tokens": 2, "completion_tokens": 2},
+                backend_metadata={"engine": "fake"},
                 prompt_token_ids=(10, 11),
                 response_token_ids=(20, 21),
                 response_logprobs=(-0.1, -0.2),
@@ -181,7 +188,14 @@ def test_reasoning_consumer_batches_active_trajectories_and_preserves_signals():
     assert rows[0][0]["response_mask"].tolist() == [1, 1, 0]
     assert rows[1][1]["original_step_index"] == 1
     assert trajectories.trajectories[0].initial_observation == "raw-task-0"
+    assert trajectories.trajectories[0].initial_environment_metadata == {"source": "test"}
+    assert rows[0][0]["initial_environment_metadata"] == {"source": "test"}
     assert rows[0][0]["generated_action"].startswith("action-")
+    assert rows[0][0]["reasoning_content"] == "private reasoning trace"
+    assert rows[0][0]["generation_finish_reason"] == "stop"
+    assert rows[0][0]["generation_tool_calls"][0].name == "search"
+    assert rows[0][0]["generation_usage"] == {"prompt_tokens": 2, "completion_tokens": 2}
+    assert rows[0][0]["generation_metadata"] == {"engine": "fake"}
     assert rows[0][0]["executed_action"].startswith("executed:action-")
     assert rows[0][0]["observation"] == "raw-task-0"
     assert rows[0][0]["anchor_obs"] == "raw-task-0"
@@ -304,4 +318,20 @@ def test_consumer_rejects_incomplete_provenance() -> None:
             EnvironmentProvider(_Pool(), lambda slot, payload: _Environment(slot, payload)),
             group_size=1,
             validate=False,
+        )
+
+
+def test_consumer_rejects_mismatched_reasoning_result_identity() -> None:
+    consumer = ReasoningRolloutConsumer(
+        backend=_Backend(),
+        tokenizer=SimpleNamespace(pad_token_id=0),
+        config=_config(),
+    )
+
+    with pytest.raises(ValueError, match="does not match trajectory identity"):
+        consumer.consume_results(
+            [AgentResult(task_id="wrong", final_text="", termination_reason="final")],
+            group_ids=["group"],
+            trajectory_ids=["expected"],
+            data_sources=["test"],
         )

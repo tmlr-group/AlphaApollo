@@ -32,6 +32,7 @@ REQUIRED_ROLLOUT_TENSOR_FIELDS = frozenset(
     {
         "prompts",
         "responses",
+        "response_mask",
         "input_ids",
         "attention_mask",
         "position_ids",
@@ -50,6 +51,11 @@ class LearningTurn:
 
     original_step_index: int
     generated_text: str
+    reasoning_text: str | None
+    finish_reason: str | None
+    tool_calls: tuple[Any, ...]
+    generation_usage: Mapping[str, Any]
+    generation_metadata: Mapping[str, Any]
     prompt_token_ids: tuple[int, ...]
     response_token_ids: tuple[int, ...]
     rollout_logprobs: tuple[float, ...]
@@ -80,6 +86,8 @@ class LearningTrajectory:
     initial_observation: Any
     turns: tuple[LearningTurn, ...]
     termination_reason: str
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+    initial_environment_metadata: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

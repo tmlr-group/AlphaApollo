@@ -208,6 +208,7 @@ def test_presented_environment_preserves_raw_observations_and_executed_action(
     assert transition.executed_action == executed_action
     assert transition.previous_observation == "Find the place"
     assert transition.raw_observation == "retrieved evidence"
+    assert transition.metadata["environment_name"] == "search"
     assert f"Action: {executed_action}\n" in transition.observation
     if raw_action != executed_action:
         assert raw_action not in transition.observation
@@ -248,6 +249,7 @@ def test_presented_sokoban_keeps_integer_action_and_renders_direction_history() 
 
     assert worker.actions == [1]
     assert transition.executed_action == 1
+    assert transition.metadata["environment_name"] == "sokoban"
     assert "Action: Up\n" in transition.observation
     assert raw_action not in transition.observation
 

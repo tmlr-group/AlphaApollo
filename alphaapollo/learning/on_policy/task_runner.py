@@ -176,7 +176,7 @@ class AlphaApolloTaskRunner(TaskRunner):
                 val_envs=val_envs,
             )
             # super().init_workers() internally wires LLMServerManager -> HYBRID.
-            # AlphaApolloRayPPOTrainer.init_workers() then injects llm_client into collector.
+            # AlphaApolloRayPPOTrainer.init_workers() then injects the backend into collector.
             trainer.init_workers()
             trainer.fit()
         finally:

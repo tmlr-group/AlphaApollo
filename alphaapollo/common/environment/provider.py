@@ -223,34 +223,38 @@ class _PresentedEnvironment(BaseEnvironment[str, str]):
 
     def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
         result = self._inner.init(context)
+        metadata = dict(result.metadata)
+        metadata["environment_name"] = self._name
         self._observation = str(result.observation)
-        self._task = _task_description(self._name, self._observation, result.metadata)
+        self._task = _task_description(self._name, self._observation, metadata)
         if self._name == "webshop":
             self._observation = _strip_webshop_task(self._observation, self._task)
         self._history = []
         return EnvironmentInitResult(
-            observation=self._prompt(result.metadata, init=True),
-            metadata=result.metadata,
+            observation=self._prompt(metadata, init=True),
+            metadata=metadata,
             raw_observation=self._observation,
         )
 
     def step(self, action: str) -> EnvironmentTransition:
         previous = self._observation
         transition = self._inner.step(action)
+        metadata = dict(transition.metadata)
+        metadata["environment_name"] = self._name
         executed_action = transition.executed_action
         self._history.append((previous, self._history_action(executed_action)))
         self._observation = str(transition.observation)
         if self._name == "webshop":
             self._observation = _strip_webshop_task(self._observation, self._task)
         return EnvironmentTransition(
-            observation=self._prompt(transition.metadata, init=False),
+            observation=self._prompt(metadata, init=False),
             reward=transition.reward,
             done=transition.done,
             success=transition.success,
             response_format_valid=transition.response_format_valid,
             env_action_valid=transition.env_action_valid,
             termination_reason=transition.termination_reason,
-            metadata=transition.metadata,
+            metadata=metadata,
             previous_observation=previous,
             raw_observation=self._observation,
             executed_action=executed_action,

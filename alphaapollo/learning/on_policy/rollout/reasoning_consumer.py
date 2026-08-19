@@ -15,7 +15,7 @@ implementations never depend on Reasoning classes directly.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -122,6 +122,16 @@ class ReasoningRolloutConsumer:
         for sample_id, (result, group_id, trajectory_id, data_source) in enumerate(
             zip(results, group_ids, trajectory_ids, data_sources, strict=True)
         ):
+            if result.task_id != trajectory_id:
+                raise ValueError(
+                    f"Reasoning result {result.task_id!r} does not match trajectory "
+                    f"identity {trajectory_id!r}"
+                )
+            result_metadata = dict(result.metadata)
+            initial_environment_metadata = result_metadata.get("environment_init", {})
+            if not isinstance(initial_environment_metadata, Mapping):
+                raise ValueError("AgentResult environment_init metadata must be a mapping")
+            initial_environment_metadata = dict(initial_environment_metadata)
             learning_turns: list[LearningTurn] = []
             for turn_position, turn in enumerate(result.turns):
                 response = turn.generation_response
@@ -172,6 +182,11 @@ class ReasoningRolloutConsumer:
                     LearningTurn(
                         original_step_index=turn.index,
                         generated_text=response.content,
+                        reasoning_text=response.reasoning_content,
+                        finish_reason=response.finish_reason,
+                        tool_calls=tuple(response.tool_calls),
+                        generation_usage=dict(response.usage),
+                        generation_metadata=dict(response.backend_metadata),
                         prompt_token_ids=tuple(response.prompt_token_ids),
                         response_token_ids=tuple(response.response_token_ids),
                         rollout_logprobs=tuple(response.response_logprobs),
@@ -204,6 +219,8 @@ class ReasoningRolloutConsumer:
                     initial_observation=result.initial_observation,
                     turns=tuple(learning_turns),
                     termination_reason=result.termination_reason,
+                    metadata=result_metadata,
+                    initial_environment_metadata=initial_environment_metadata,
                 )
             )
         return LearningTrajectoryBatch(tuple(trajectories))
@@ -248,6 +265,11 @@ class ReasoningRolloutConsumer:
                     sample_id=trajectory.sample_id,
                     original_step_index=turn.original_step_index,
                     generated_action=turn.generated_text,
+                    reasoning_content=turn.reasoning_text,
+                    generation_finish_reason=turn.finish_reason,
+                    generation_tool_calls=turn.tool_calls,
+                    generation_usage=dict(turn.generation_usage),
+                    generation_metadata=dict(turn.generation_metadata),
                     executed_action=turn.executed_action,
                     observation=turn.pre_action_observation,
                     raw_next_observation=turn.raw_observation,
@@ -266,6 +288,8 @@ class ReasoningRolloutConsumer:
                     tool_callings=float(metadata.get("tool_calling", False)),
                     environment_metadata=metadata,
                     provenance=turn.provenance,
+                    trajectory_metadata=dict(trajectory.metadata),
+                    initial_environment_metadata=dict(trajectory.initial_environment_metadata),
                 )
                 rows.append(row)
             all_rows.append(rows)

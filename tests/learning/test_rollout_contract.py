@@ -26,6 +26,7 @@ def _tensors(batch_size: int = 3) -> dict[str, np.ndarray]:
     return {
         "prompts": np.arange(batch_size * 2).reshape(batch_size, 2),
         "responses": np.arange(batch_size * 2).reshape(batch_size, 2),
+        "response_mask": np.ones((batch_size, 2), dtype=np.int64),
         "input_ids": np.arange(batch_size * 4).reshape(batch_size, 4),
         "attention_mask": np.ones((batch_size, 4), dtype=np.int64),
         "position_ids": np.tile(np.arange(4), (batch_size, 1)),
@@ -87,6 +88,11 @@ def test_rollout_contract_rejects_missing_or_misaligned_fields() -> None:
     incomplete.pop("rollout_log_probs")
     with pytest.raises(RolloutContractError, match="rollout_log_probs"):
         RolloutBatch(tensors=incomplete, non_tensors={"done": np.zeros(3)})
+
+    missing_mask = _tensors()
+    missing_mask.pop("response_mask", None)
+    with pytest.raises(RolloutContractError, match="response_mask"):
+        RolloutBatch(tensors=missing_mask, non_tensors={"done": np.zeros(3)})
 
     with pytest.raises(RolloutContractError, match="row-aligned"):
         RolloutBatch(tensors=_tensors(), non_tensors={"done": np.zeros(2)})
