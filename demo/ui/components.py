@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from demo.adapters.bio import METRICS
-from demo.ui.state import href, page_href, vla_href
+from demo.ui.state import href, math_href, page_href, vla_href
 
 STYLE = """
 :root {
@@ -773,14 +773,19 @@ def vla_run_sidebar(view: dict) -> str:
     return _run_sidebar(domain="VLA", title=f"Recorded cases · {len(view['cases'])}", items=items)
 
 
-def math_run_sidebar(view: dict) -> str:
-    """MATH owns the configured optimization replay run."""
+def math_run_sidebar(views: list[dict], current: dict) -> str:
+    """MATH owns its four task replays and URL-backed selection."""
 
-    item = (
-        f'<a class=on href="{esc(page_href("math"))}"><span>{esc(view["run_id"])}</span>'
-        f"<span class=mono>{esc(view['model'])} · {len(view['steps'])} rounds</span></a>"
+    items = "".join(
+        f'<a class="{"on" if view["task_slug"] == current["task_slug"] else ""}" '
+        f'href="{esc(math_href(view["task_slug"]))}"><span>{esc(view["display"]["title"])}</span>'
+        f"<span class=mono>{len(view['steps'])} rounds · up to "
+        f"{view['representative_case']['scale']:,} {esc(view['display']['scale_noun'])}</span></a>"
+        for view in views
     )
-    return _run_sidebar(domain="MATH", title="Recorded optimization run · 1", items=item)
+    return _run_sidebar(
+        domain="MATH", title=f"Recorded optimization tasks · {len(views)}", items=items
+    )
 
 
 def empty_run_sidebar(domain: str) -> str:
@@ -1039,22 +1044,25 @@ def vla_step_details(view: dict) -> str:
 def math_task_summary(view: dict | None) -> str:
     if view is None:
         return ""
-    dimensions = sorted({case["dimension"] for case in view["replay_cases"]})
+    display = view["display"]
+    dimensions = sorted(
+        {case["dimension"] for case in view["replay_cases"] if case["dimension"] is not None}
+    )
+    geometry = " / ".join(f"{value}D" for value in dimensions)
+    if not geometry:
+        geometry = f"up to {view['representative_case']['label']}"
     return _domain_task_summary(
         index="03",
         domain="MATH",
-        heading="Geometric optimization",
-        intro="Optimization contract and evaluator workflow precede the animated solution replay.",
-        task_title="Euclidean Steiner tree construction",
-        task_copy=(
-            "Given terminal coordinates, submit an explicit connected tree with optional "
-            "Steiner junctions that minimizes total Euclidean edge length."
-        ),
+        heading=display["heading"],
+        intro=display["intro"],
+        task_title=display["title"],
+        task_copy=display["description"],
         facts=(
             ("suite", view["task_id"]),
             ("objective", view["objective"]),
             ("evaluation cases", view["evaluation_case_count"]),
-            ("geometry", " / ".join(f"{value}D" for value in dimensions)),
+            ("largest replay", geometry),
         ),
         source_label=f"REAL REPLAY · SCHEMA {view['schema_version']}",
     )
@@ -1063,29 +1071,26 @@ def math_task_summary(view: dict | None) -> str:
 def math_workflow(view: dict | None) -> str:
     if view is None:
         return ""
+    display = view["display"]
     improved = sum(step["status"] == "improved" for step in view["steps"])
     return _domain_workflow(
         title="Propose → validate → evaluate → retain or revise",
-        copy=(
-            "The agent changes one optimizer, checks its explicit-tree contract, and uses "
-            "held-out aggregate feedback to guide the next proposal."
-        ),
+        copy=display["workflow"],
         badge=f"{len(view['steps'])}× EVOLUTION LOOP",
         nodes=(
             (
-                "Propose optimizer",
-                "Codex records a concrete algorithm and code change for each of "
+                "Propose algorithm",
+                "The solver records a concrete algorithm and code change for each of "
                 f"{len(view['steps'])} rounds.",
             ),
             (
                 "Validate contract",
-                "Connectivity, indexing, and tree shape are checked on "
-                f"{view['training_case_count'] or 'public'} training cases.",
+                f"{display['validation']} are checked before a result can be scored.",
             ),
             (
                 "Evaluate held-out",
-                "Normalized tree length is aggregated across "
-                f"{view['evaluation_case_count']} cases.",
+                f"{display['evaluation']} is measured across "
+                f"{view['evaluation_case_count'] or 'the recorded'} evaluation cases.",
             ),
             ("Retain best", f"{improved} proposals improved the accepted best-so-far solution."),
             (
@@ -1461,17 +1466,14 @@ def math_loop_summary(math_view: dict) -> str:
     """Run identity and telemetry for the shared overview block."""
 
     representative = math_view["representative_case"]
-    scale = representative["scale"] or "—"
-    case_label = f"{scale} scale"
-    if representative["dimension"] is not None:
-        case_label += f" · {representative['dimension']}D"
+    case_label = representative["label"]
     kpis = (
         ("rounds", math_view["agent_invocations"]),
         ("tool calls", math_view["tool_calls"]),
         ("eval cases", math_view["evaluation_case_count"]),
         ("input tokens", math_view["input_tokens"]),
         ("output tokens", math_view["output_tokens"]),
-        ("score projection", case_label),
+        ("largest replay", case_label),
     )
     kpi_cards = "".join(
         f"<div><span>{esc(label)}</span><b>{esc(value if value is not None else '—')}</b></div>"
@@ -1479,7 +1481,7 @@ def math_loop_summary(math_view: dict) -> str:
     )
     return f"""<div class=math-run-head>
   <article class=math-identity><span class=hero-kicker>RECORDED OPTIMIZATION RUN</span>
-    <h3>{esc(math_view["task_id"])}</h3>
+    <h3>{esc(math_view["display"]["title"])}</h3>
     <p>{esc(math_view["objective"])} · final method: {esc(math_view["algorithm"])}</p></article>
   <div class=math-kpis>{kpi_cards}</div>
 </div>"""
@@ -1506,44 +1508,58 @@ def _math_replay(math_view: dict) -> str:
     cases = math_view["replay_cases"]
     case_buttons = "".join(
         f'<button type=button class="{"active" if index == len(cases) - 1 else ""}" '
-        f'data-math-case="{esc(case["id"])}">{case["dimension"]}D · '
-        f"{case['terminal_count']}</button>"
+        f'data-math-case="{esc(case["id"])}">{esc(case["label"])}</button>'
         for index, case in enumerate(cases)
     )
+    display = math_view["display"]
     payload = json.dumps(
-        {"cases": cases, "steps": math_view["steps"]}, separators=(",", ":")
+        {
+            "task_type": math_view["task_type"],
+            "display": display,
+            "cases": cases,
+            "steps": math_view["steps"],
+        },
+        separators=(",", ":"),
     ).replace("<", "\\u003c")
-    return f"""<section class=math-live data-math-replay>
+    metric_slots = "".join(
+        f"<div><span data-math-field=metric{index}Label>—</span>"
+        f"<b data-math-field=metric{index}>—</b></div>"
+        for index in range(4)
+    )
+    task_type = esc(math_view["task_type"])
+    visual_title = esc(display["visual_title"])
+    visual_hint = esc(display["visual_hint"])
+    visual_heading = esc(display["heading"])
+    visual_footer = esc(display["visual_footer"])
+    score_label = esc(display["score_label"])
+    return f"""<section class=math-live data-math-replay data-math-task={task_type}>
   <div class=math-live-controls><div class=math-case-switch>{case_buttons}</div>
     <div class=math-play-controls><button type=button data-math-previous>←</button>
       <button type=button data-math-play>▶ PLAY</button>
       <button type=button data-math-next>→</button>
       <button type=button data-math-reset>RESET VIEW</button></div></div>
   <div class=math-live-grid><article class=math-canvas-panel>
-    <header class=math-canvas-head><b>LIVE SOLUTION GEOMETRY</b>
-      <span data-math-field=hint>Drag to rotate · Scroll to zoom</span></header>
-    <div class=math-canvas-wrap><canvas aria-label="Animated Steiner network replay"></canvas>
-      <div class=math-canvas-overlay><span data-math-field=dimension>3D</span>
+    <header class=math-canvas-head><b>{visual_title}</b>
+      <span data-math-field=hint>{visual_hint}</span></header>
+    <div class=math-canvas-wrap>
+      <canvas aria-label="Animated {visual_heading} replay"></canvas>
+      <div class=math-canvas-overlay><span data-math-field=context>—</span>
         <span data-math-field=zoom>1.0×</span></div></div>
-    <footer class=math-canvas-footer><span>TERMINALS + SUBMITTED JUNCTIONS</span>
-      <span>REAL HELD-OUT GEOMETRY</span></footer>
+    <footer class=math-canvas-footer><span>{visual_footer}</span>
+      <span data-math-field=animation>REAL EVALUATOR OUTPUT</span></footer>
   </article><aside class=math-live-stats>
-    <div class=math-round-readout><div><strong data-math-field=round>SEED</strong>
+    <div class=math-round-readout><div><strong data-math-field=round>START</strong>
       <span> / <b data-math-field=total>10</b> ROUNDS</span></div>
       <span class=math-live-status data-math-field=status>NO SOLUTION</span></div>
-    <div class=math-primary-score><span>SUBMITTED TREE LENGTH</span>
-      <strong data-math-field=length>—</strong>
+    <div class=math-primary-score><span data-math-field=scoreLabel>{score_label}</span>
+      <strong data-math-field=score>—</strong>
       <b><span data-math-field=improvement>—</span> improvement this round ·
-      <span data-math-field=best>0.000%</span> best</b></div>
-    <div class=math-live-metrics>
-      <div><span>Terminals</span><b data-math-field=terminals>—</b></div>
-      <div><span>Steiner junctions</span><b data-math-field=junctions>—</b></div>
-      <div><span>Edges</span><b data-math-field=edges>—</b></div>
-      <div><span>Current scale</span><b data-math-field=scale>—</b></div></div>
+      <span data-math-field=best>—</span> best score</b></div>
+    <div class=math-live-metrics>{metric_slots}</div>
     <div class=math-curve-head><span><i></i>Candidate <i></i>Best so far</span>
-      <b>LOWER IS BETTER</b></div>
+      <b>{score_label} · LOWER IS BETTER</b></div>
     <svg data-math-curve viewBox="0 0 420 150" role=img
-      aria-label="Candidate and best normalized length by round"></svg>
+      aria-label="Candidate and best score by round"></svg>
     <article class=math-llm-output><span>LLM OUTPUT TRAJECTORY</span>
       <b data-math-field=algorithm>Seed baseline</b>
       <p data-math-field=proposal>No proposal recorded for the seed solution.</p></article>

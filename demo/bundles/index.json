@@ -12,7 +12,25 @@
     },
     "math": {
       "default_run": "steiner-scale",
-      "root": "math/steiner-scale/run-data.js"
+      "root": "math",
+      "runs": [
+        {
+          "id": "steiner-scale",
+          "path": "steiner-scale/run-data.js"
+        },
+        {
+          "id": "warehouse-mapf",
+          "path": "warehouse-mapf/run-data.js"
+        },
+        {
+          "id": "non-obtuse-mesh",
+          "path": "non-obtuse-mesh/run-data.js"
+        },
+        {
+          "id": "jobshop",
+          "path": "jobshop/run-data.js"
+        }
+      ]
     }
   }
 }

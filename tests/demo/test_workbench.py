@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from demo.adapters.math_view import build_math_view
 from demo.adapters.vla_view import build_vla_view, resolve_vla_video
+from demo.serve import bundled_math_runs
 from demo.ui.app import render
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -12,6 +14,7 @@ BUNDLES = ROOT / "demo" / "bundles"
 BIO = BUNDLES / "bio"
 VLA = BUNDLES / "vla" / "exp002"
 MATH = BUNDLES / "math" / "steiner-scale" / "run-data.js"
+MATH_RUNS = bundled_math_runs()
 
 
 def test_bundled_domains_render_the_shared_three_block_interface() -> None:
@@ -64,3 +67,40 @@ def test_bundle_excludes_private_and_machine_specific_artifacts() -> None:
         assert "/home/" not in text
         assert "/data0/" not in text
         assert "BEGIN PRIVATE KEY" not in text
+
+
+def test_math_registry_exposes_all_four_task_owned_replays() -> None:
+    views = [build_math_view(path) for path in MATH_RUNS]
+
+    assert [view["task_slug"] for view in views] == [
+        "steiner-scale",
+        "warehouse-mapf",
+        "non-obtuse-mesh",
+        "jobshop",
+    ]
+    assert [view["task_type"] for view in views] == ["steiner", "mapf", "mesh", "jobshop"]
+    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10]
+    assert all(view["replay_cases"] for view in views)
+
+
+def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
+    expected = {
+        "steiner-scale": ("steiner", "Connect every point with less wire"),
+        "warehouse-mapf": ("mapf", "Move every robot without crashing"),
+        "non-obtuse-mesh": ("mesh", "Repair the mesh with fewer points"),
+        "jobshop": ("jobshop", "Finish every job sooner"),
+    }
+
+    for slug, (task_type, title) in expected.items():
+        page = render(
+            BIO,
+            f"view=math&task={slug}",
+            math_runs=MATH_RUNS,
+            vla_bundle=VLA,
+        )
+
+        assert page.count("data-workbench-block=") == 3
+        assert "Recorded optimization tasks · 4" in page
+        assert f"data-math-task={task_type}" in page
+        assert title in page
+        assert f"task={slug}" in page
