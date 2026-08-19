@@ -249,6 +249,7 @@ def _rollout_row(traj_uid: str, *, active: bool = True, response_id: int = 3) ->
         "traj_uid": traj_uid,
         "prompts": torch.tensor([1, 2], dtype=torch.long),
         "responses": torch.tensor([response_id], dtype=torch.long),
+        "response_mask": torch.tensor([1], dtype=torch.long),
         "input_ids": torch.tensor([1, 2, response_id], dtype=torch.long),
         "attention_mask": torch.tensor([1, 1, 1], dtype=torch.long),
         "position_ids": torch.tensor([0, 1, 2], dtype=torch.long),

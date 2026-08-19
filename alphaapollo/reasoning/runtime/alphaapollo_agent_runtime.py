@@ -122,6 +122,7 @@ def _window_image_history(
     windowed.reverse()
     return tuple(windowed)
 
+
 @runtime_checkable
 class _GenerationBatch(Protocol):
     """Structural subset of Common ``GenerationBackend`` consumed here."""
