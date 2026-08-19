@@ -1,0 +1,6 @@
+type: circle_packing
+options:
+  # Build examples/circle_packing/Containerfile under this tag before running.
+  sandbox_image: alphaapollo-circle-packing:py311
+  # Matches the executed timeout in OpenEvolve's public evaluator.
+  timeout_s: 600

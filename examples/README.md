@@ -91,6 +91,13 @@ Use `--cfg job` to inspect a fully composed recipe without starting training.
 Search additionally requires `run_retrieval_server.sh`; each task's environment
 guide documents its optional dependencies and data preparation.
 
+### `circle_packing/`
+
+The OpenEvolve-compatible program-evaluation task includes a candidate image,
+a valid seed program, and a direct registry-backed runner. It is a single-step
+scientific-code Environment rather than a legacy vector training backend. See
+`circle_packing/README.md` for the Podman build and evaluation commands.
+
 The four entrypoints are:
 
 ```bash

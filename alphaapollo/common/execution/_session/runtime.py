@@ -17,7 +17,12 @@ from alphaapollo.common.execution._session.backend import (
     _SessionSandboxManager,
     _ToolAdapter,
 )
-from alphaapollo.common.execution.sandbox.base import PODMAN_DEFAULT, CancellationToken, OutputSink
+from alphaapollo.common.execution.sandbox.base import (
+    PODMAN_DEFAULT,
+    CancellationToken,
+    OutputSink,
+    SandboxProfile,
+)
 from alphaapollo.common.execution.sandbox.manager import SandboxManager
 from alphaapollo.common.execution.tools.base import ExecutionContext, ToolError, ToolRequest
 from alphaapollo.common.execution.tools.builtins.files import (
@@ -66,11 +71,21 @@ class ExecutionRuntime:
     ls_tool: LsTool = field(default_factory=LsTool)
     artifact_store: ArtifactStore | None = None
     sandbox_kind: str = _ISOLATED_SANDBOX_KIND
+    sandbox_profile: SandboxProfile = PODMAN_DEFAULT
     _tools_by_id: dict[str, _ToolAdapter] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.sandbox_kind != _ISOLATED_SANDBOX_KIND:
             raise ValueError("execution runtime only permits the isolated podman backend")
+        if not isinstance(self.sandbox_profile, SandboxProfile):
+            raise TypeError("execution runtime sandbox_profile must be a SandboxProfile")
+        self.sandbox_profile.require_kind(self.sandbox_kind)
+        if self.sandbox_profile.network:
+            raise ValueError("execution runtime sandbox profile must disable network access")
+        if self.sandbox_profile.allow_host_mounts:
+            raise ValueError("execution runtime sandbox profile must disable host mounts")
+        if self.sandbox_profile.timeout_seconds is None:
+            raise ValueError("execution runtime sandbox profile must enforce a finite timeout")
         adapters: tuple[_ToolAdapter, ...] = (
             self.read_tool,
             self.bash_tool,
@@ -139,9 +154,11 @@ class ExecutionRuntime:
             )
 
         applied_timeout = (
-            effective_timeout if effective_timeout is not None else PODMAN_DEFAULT.timeout_seconds
+            effective_timeout
+            if effective_timeout is not None
+            else self.sandbox_profile.timeout_seconds
         )
-        profile = PODMAN_DEFAULT.with_overrides(timeout_seconds=applied_timeout)
+        profile = self.sandbox_profile.with_overrides(timeout_seconds=applied_timeout)
         try:
             backend = self.sandbox_manager.acquire(
                 self.sandbox_kind,
@@ -183,7 +200,14 @@ class ExecutionRuntime:
                 cleanup_error = exc
 
         elapsed = time.perf_counter() - started_at
-        result = _canonical_record(record, request, context, applied_timeout, elapsed)
+        result = _canonical_record(
+            record,
+            request,
+            context,
+            profile,
+            applied_timeout,
+            elapsed,
+        )
         if cleanup_error is not None:
             result = _with_cleanup_failure(result)
         return result
@@ -204,7 +228,7 @@ class ExecutionRuntimeSession:
             timeout_seconds=(
                 context.timeout_s
                 if context.timeout_s is not None
-                else PODMAN_DEFAULT.timeout_seconds
+                else runtime.sandbox_profile.timeout_seconds
             ),
         )
         self._runtime = ExecutionRuntime(
@@ -221,6 +245,7 @@ class ExecutionRuntimeSession:
             ls_tool=runtime.ls_tool,
             artifact_store=runtime.artifact_store,
             sandbox_kind=runtime.sandbox_kind,
+            sandbox_profile=runtime.sandbox_profile,
         )
 
     @property
@@ -272,6 +297,7 @@ def _canonical_record(
     record: ToolCallRecord,
     request: ToolRequest,
     context: ExecutionContext,
+    profile: SandboxProfile,
     effective_timeout: float | None,
     elapsed: float,
 ) -> ToolCallRecord:
@@ -281,6 +307,15 @@ def _canonical_record(
             "kind": _ISOLATED_SANDBOX_KIND,
             "workspace_root": _WORKSPACE_ROOT,
             "network": False,
+            "profile": profile.name,
+            "image": profile.image,
+            "resource_limits": {
+                "cpu_seconds": profile.cpu_seconds,
+                "memory_bytes": profile.memory_bytes,
+                "max_processes": profile.max_processes,
+                "max_open_files": profile.max_open_files,
+                "cpus": profile.cpus,
+            },
             "effective_timeout_s": effective_timeout,
             "session_id": context.session_id,
             "branch_id": context.branch_id,
