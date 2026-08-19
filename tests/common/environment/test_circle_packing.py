@@ -26,6 +26,7 @@ from alphaapollo.common.environment.circle_packing import (
     evaluate_packing,
     project_program,
 )
+from alphaapollo.common.environment.circle_packing import evaluation as circle_packing_evaluation
 from alphaapollo.common.execution import ExecutionContext, ExecutionRuntime, ToolRequest
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
@@ -96,6 +97,7 @@ def test_init_describes_complete_upstream_contract_and_context_instruction() -> 
     assert "run_packing()" in result.observation
     assert "<program>" in result.observation
     assert "2.635" in result.observation
+    assert "not capped at 1" in result.observation
     assert "1e-06" in result.observation
     assert "Prefer an asymmetric constructor." in result.observation
     assert result.metadata["candidate_timeout_s"] == 600.0
@@ -231,6 +233,19 @@ def test_upstream_compatible_reference_payload_has_metric_parity() -> None:
     assert evaluation.validity == 1.0
     assert evaluation.target_ratio == pytest.approx(2.5 / 2.635)
     assert evaluation.combined_score == evaluation.target_ratio
+
+
+def test_valid_score_is_not_capped_at_the_reference_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = _valid_payload()
+    monkeypatch.setattr(circle_packing_evaluation, "TARGET_SUM_RADII", 2.0)
+
+    evaluation = evaluate_packing(payload)
+
+    assert evaluation.valid is True
+    assert evaluation.sum_radii == pytest.approx(2.5)
+    assert evaluation.combined_score > 1.0
 
 
 @pytest.mark.parametrize(

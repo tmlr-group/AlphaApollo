@@ -41,7 +41,8 @@ Your program must define this interface:
 `centers` must be convertible to a finite numeric array with shape ({CIRCLE_COUNT}, 2), `radii`
 to a finite numeric array with shape ({CIRCLE_COUNT},), and `reported_sum` to a finite number.
 The evaluator independently recomputes the radius sum. A valid result receives
-`combined_score = sum(radii) / {TARGET_SUM_RADII:g}`; invalid programs receive zero.
+`combined_score = sum(radii) / {TARGET_SUM_RADII:g}`; this score is not capped at 1, so a
+packing that exceeds the reference target receives a score above 1. Invalid programs receive zero.
 
 Return exactly one non-empty Python program inside <program>...</program>. The program runs once
 in an isolated no-network container with a 600-second default timeout. NumPy and SciPy are

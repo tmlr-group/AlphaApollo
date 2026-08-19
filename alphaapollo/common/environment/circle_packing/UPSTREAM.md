@@ -15,7 +15,8 @@ OpenEvolve is licensed under Apache-2.0. AlphaApollo preserves the benchmark's
 26 variable-radius circles, unit-square and non-overlap constraints, `1e-6`
 tolerance, one deterministic `run_packing()` call, trusted recomputation of the
 radius sum, target value `2.635`, and `combined_score = sum_radii / 2.635` for a
-valid packing.
+valid packing. As in the upstream evaluator, the benchmark ratio is not capped
+at `1.0`; a valid packing that beats `2.635` scores above `1.0`.
 
 AlphaApollo intentionally replaces OpenEvolve's temporary-file, raw-subprocess,
 and pickle transport with its rootless-Podman execution boundary. Candidate code
