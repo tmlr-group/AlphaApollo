@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -171,6 +172,36 @@ def test_scoring_contract_fails_before_execution_for_unknown_grader(
         )
 
 
+def test_scoring_contract_fails_before_execution_for_an_environment_graded_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ``environment_success`` resolves, so the old ``get_grader`` probe passed
+    # and the refusal surfaced once per cell inside the scorer's per-cell
+    # ``except Exception`` -- an hour of matrix for a config error (#256).
+    raw = _mapping(tmp_path)
+    raw["scoring"] = {
+        "dataset_root": str(tmp_path),
+        "source_id": "private_data",
+        "version": "v1",
+    }
+    task = SimpleNamespace(
+        task_uid="p",
+        statement="problem",
+        answer="environment",
+        extra={},
+        source_uri="local",
+        grader_id="environment_success",
+    )
+    monkeypatch.setattr(projection_module, "read_prepared", lambda *_args: [task])
+
+    with pytest.raises(ConfigError, match="execution backend's success"):
+        projection_module.align_public_inputs_with_private_gold(
+            parse_run_config(raw),
+            [WorkflowInput("p", "problem")],
+        )
+
+
 def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
     tmp_path: Path,
 ) -> None:
@@ -194,8 +225,13 @@ def test_canonical_batch_preserves_result_and_trajectory_metrics_contract(
     canonical = (result_path.parent / "canonical/workflow_results.jsonl").read_text(
         encoding="utf-8"
     )
-    assert "917" not in trajectory
-    assert "917" not in canonical
+    # The gold answer must not leak into recorded text — but only as a value
+    # standing on its own: timestamps, durations, token counts, and hex
+    # digests routinely contain the digits as a substring, which made a plain
+    # substring check flaky across runs.
+    gold_leak = re.compile(r"(?<![0-9a-fA-F.])917(?![0-9a-fA-F])")
+    assert not gold_leak.search(trajectory)
+    assert not gold_leak.search(canonical)
     assert result["gold_answer"] == "917"
 
     resumed = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])

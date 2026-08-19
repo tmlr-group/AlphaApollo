@@ -73,13 +73,18 @@ def initialize_environment(
     except (TypeError, ValueError):
         required = []
     if len(required) >= 2:
+        if task.task_payload:
+            raise TypeError(
+                "task_payload requires Environment.init(EnvironmentContext); "
+                "the legacy init(system, prompt) contract cannot receive it"
+            )
         return normalize_environment_init(init(task.system, task.prompt))
 
     metadata = _thaw_json(task.metadata)
-    task_payload = metadata.pop("task_payload", {})
+    task_payload = _thaw_json(task.task_payload)
     environment_config = metadata.pop("environment_config", {})
-    if not isinstance(task_payload, Mapping) or not isinstance(environment_config, Mapping):
-        raise TypeError("task_payload and environment_config metadata must be mappings")
+    if not isinstance(environment_config, Mapping):
+        raise TypeError("environment_config metadata must be a mapping")
     result = init(
         EnvironmentContext(
             session_id=str(metadata.pop("session_id", task.task_id)),

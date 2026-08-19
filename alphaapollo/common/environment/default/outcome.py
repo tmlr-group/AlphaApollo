@@ -38,15 +38,15 @@ def _episode_context_from(context: EnvironmentContext) -> dict[str, Any]:
     """Project the canonical init context onto captured episode metadata."""
 
     episode_context = {
-        key: value for key, value in context.metadata.items() if key != "workspace_snapshot_ref"
+        key: value
+        for key, value in context.metadata.items()
+        if key not in {"task_payload", "workspace_snapshot_ref"}
     }
     episode_context["system_prompt"] = context.system_prompt
     if context.task_id is not None:
         episode_context["task_id"] = context.task_id
     if context.seed is not None:
         episode_context["seed"] = context.seed
-    if context.task_payload:
-        episode_context["task_payload"] = context.task_payload
     if context.environment_config:
         episode_context["environment_config"] = context.environment_config
     return episode_context

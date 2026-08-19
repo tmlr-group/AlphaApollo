@@ -11,7 +11,7 @@ import hashlib
 import json
 import shutil
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -168,23 +168,27 @@ class PreparedExample(BaseModel):
 
     answer: str
     answer_type: str = "string"
-    # RESERVED, not forgotten. No preparer writes `reference_solution` or
-    # `env_payload` today and no reader consumes them, but both are part of the
-    # persisted private row on purpose -- they were kept when `answer_space` and
-    # `grader_params` were dropped because each has a named consumer. Do not
-    # delete them as dead fields; see README.md, "Reserved private fields".
+    # RESERVED, not forgotten. No shipped preparer writes `reference_solution`
+    # today, and the LIBERO preparer is the first to write `env_payload`; both
+    # are part of the persisted private row on purpose -- they were kept when
+    # `answer_space` and `grader_params` were dropped because each has a named
+    # consumer. Do not delete them as dead fields; see README.md, "Private
+    # extension fields".
     #
     # `reference_solution`: the worked gold derivation, distinct from the final
     # `answer`. A preparer for a dataset that ships solutions would fill it; the
     # SFT export is what read it, filtering out tasks whose reference solution was
     # empty. That export no longer exists, so nothing reads it today.
     reference_solution: str = ""
-    # `env_payload`: the channel that hands gold to an Environment for in-loop RL
-    # reward. `DefaultEnvironment._gold_from_payload` (see
-    # alphaapollo/common/environment/default/environment.py) reads
-    # `context.task_payload["answer"]`, and this field is where a prepared build
-    # would supply it. The link is not wired: nothing builds `task_payload` from a
-    # prepared dataset, so populating this alone changes no behavior yet.
+    # `env_payload`: the channel for state only an Environment should consume,
+    # including gold needed for in-loop RL reward. A Workflow can opt into the
+    # exact private split file through `dataset.task_payload_path`; the loader
+    # joins by id and carries this value through `WorkflowInput.task_payload` to
+    # `EnvironmentContext.task_payload`. `DefaultEnvironment._gold_from_payload`
+    # consumes its `answer` field when an in-loop grader is configured. The
+    # LIBERO preparer writes the benchmark and environment-version fields its
+    # owning integration layer maps into the robot task contract; the other
+    # shipped normalizers still leave it empty.
     env_payload: dict[str, Any] = Field(default_factory=dict)
     extra: dict[str, Any] = Field(default_factory=dict)
 
@@ -411,14 +415,44 @@ def _reject_private_keys(value: Any, *, where: str) -> None:
             _reject_private_keys(child, where=where)
 
 
+def _reject_unread_data_source(request: BuildRequest) -> None:
+    """Refuse a generated build whose ``data_source`` names something unread.
+
+    With ``source_rows`` the pipeline skips both ``io.source_fingerprint`` and
+    ``io.load_source``, so nothing checks ``data_source`` or ``revision``. A
+    path or bare Hub repo id would then be recorded in the manifest as the
+    source of bytes the build never opened, and a Hub-shaped id would bypass
+    the exact-revision guard both helpers enforce. A generated build must
+    instead name its generator with a scheme-qualified pseudo-URI, for example
+    ``libero://checkout/<revision>/<suite>/<order>``.
+    """
+
+    if Path(request.data_source).expanduser().exists():
+        raise ValueError(
+            f"source_rows was given with data_source {request.data_source!r}, which "
+            "resolves to an existing path; generated rows are fingerprinted from the "
+            "rows themselves, so that path would be recorded as a source the build "
+            "never read"
+        )
+    scheme, separator, remainder = request.data_source.partition("://")
+    if not separator or not scheme.strip() or not remainder.strip():
+        raise ValueError(
+            f"source_rows was given with data_source {request.data_source!r}; a "
+            "generated build is not loaded from a file or the Hub, so data_source must "
+            "be a scheme-qualified pseudo-URI naming the generator, for example "
+            "'libero://checkout/<revision>/<suite>/<order>'"
+        )
+
+
 def _build_spec(
     request: BuildRequest,
     *,
     builder_name: str,
     builder_version: str,
     source_fingerprint: str,
+    build_options: Mapping[str, Any],
 ) -> dict[str, Any]:
-    return {
+    spec = {
         "dataset_name": request.dataset_name,
         "dataset_version": request.dataset_version,
         "data_source": request.data_source,
@@ -430,6 +464,9 @@ def _build_spec(
         "builder_version": builder_version,
         "row_schema_version": ROW_SCHEMA_VERSION,
     }
+    if build_options:
+        spec["build_options"] = dict(build_options)
+    return spec
 
 
 def prepare_dataset(
@@ -438,11 +475,57 @@ def prepare_dataset(
     *,
     builder_name: str,
     builder_version: str,
+    build_options: Mapping[str, Any] | None = None,
+    source_rows: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> PreparedDataset:
-    """Load, normalize, validate, and atomically persist a prepared dataset."""
+    """Load, normalize, validate, and atomically persist a prepared dataset.
+
+    ``build_options`` names JSON-stable normalizer inputs that can change rows
+    without changing the source or generic request. They participate in the
+    build id so ``reuse`` cannot return an artifact built under other options.
+
+    ``source_rows`` supports a source whose canonical records are generated by
+    a domain adapter rather than read from a file or Hub dataset. The shared
+    pipeline fingerprints those rows itself; ordinary file/Hub callers keep the
+    normal source-loading path.
+    """
 
     if not builder_name.strip() or not builder_version.strip():
         raise ValueError("builder_name and builder_version must be non-empty")
+    if build_options is None:
+        normalized_build_options: dict[str, Any] = {}
+    elif not isinstance(build_options, Mapping):
+        raise TypeError("build_options must be a mapping")
+    else:
+        normalized_build_options = dict(build_options)
+    if any(not isinstance(key, str) or not key.strip() for key in normalized_build_options):
+        raise ValueError("build_options keys must be non-empty strings")
+    # Validate before source loading. These values affect normalized rows, so
+    # they must be JSON-stable inputs to the same build identity as the source.
+    canonical_json(normalized_build_options)
+    normalized_source_rows: dict[str, list[dict[str, Any]]] | None = None
+    if source_rows is not None:
+        if not isinstance(source_rows, Mapping):
+            raise TypeError("source_rows must be a mapping")
+        normalized_source_rows = {}
+        for split, rows in source_rows.items():
+            if not isinstance(split, str) or not split.strip():
+                raise ValueError("source_rows split names must be non-empty strings")
+            if not isinstance(rows, Sequence):
+                raise TypeError(f"source_rows[{split!r}] must be a sequence")
+            normalized: list[dict[str, Any]] = []
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    raise TypeError(f"source_rows[{split!r}] contains a non-mapping row")
+                normalized.append(dict(row))
+            normalized_source_rows[split] = normalized
+        if set(normalized_source_rows) != set(request.splits):
+            raise ValueError(
+                "source_rows splits must exactly match request.splits: "
+                f"rows={sorted(normalized_source_rows)}, request={sorted(request.splits)}"
+            )
+        canonical_json(normalized_source_rows)
+        _reject_unread_data_source(request)
 
     # Import lazily so ``io`` can use the public models without a module cycle.
     from alphaapollo.data_preprocess import io
@@ -458,10 +541,14 @@ def prepare_dataset(
     if destination.exists() and request.if_exists is ExistingPolicy.ERROR:
         raise FileExistsError(f"prepared dataset already exists: {destination}")
 
-    source_fingerprint = io.source_fingerprint(
-        request.data_source,
-        revision=request.revision,
-        splits=request.splits,
+    source_fingerprint = (
+        sha256_hex(canonical_json(normalized_source_rows))
+        if normalized_source_rows is not None
+        else io.source_fingerprint(
+            request.data_source,
+            revision=request.revision,
+            splits=request.splits,
+        )
     )
     build_id = sha256_hex(
         canonical_json(
@@ -470,6 +557,7 @@ def prepare_dataset(
                 builder_name=builder_name,
                 builder_version=builder_version,
                 source_fingerprint=source_fingerprint,
+                build_options=normalized_build_options,
             )
         )
     )[:16]
@@ -483,10 +571,14 @@ def prepare_dataset(
             )
         return prepared
 
-    raw_splits = io.load_source(
-        request.data_source,
-        revision=request.revision,
-        splits=request.splits,
+    raw_splits = (
+        normalized_source_rows
+        if normalized_source_rows is not None
+        else io.load_source(
+            request.data_source,
+            revision=request.revision,
+            splits=request.splits,
+        )
     )
     destination.parent.mkdir(parents=True, exist_ok=True)
     temp_root = Path(tempfile.mkdtemp(prefix=f".{request.dataset_name}-", dir=destination.parent))

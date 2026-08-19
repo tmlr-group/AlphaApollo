@@ -244,6 +244,7 @@ class WorkflowExecutor:
             ),
             tools=role.tools,
             metadata=metadata,
+            task_payload=_thaw_json(slot.workflow_input.task_payload),
             branch_id=f"branch-{slot.branch_index}",
             round_index=iteration - 1,
             sample_id=slot.branch_index,

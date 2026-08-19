@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import inspect
 import json
 import pickle
 from collections.abc import Mapping, Sequence
@@ -41,6 +42,54 @@ def test_agent_records_recursively_freeze_metadata_and_isolate_aliases() -> None
             metadata["new"] = True  # type: ignore[index]
         with pytest.raises(TypeError, match="do not support mutation"):
             metadata["source"]["name"] = "mutated"  # type: ignore[index]
+
+
+def test_agent_task_private_payload_is_keyword_only_isolated_and_hidden_from_repr() -> None:
+    payload = {
+        "gold_answer": "PRIVATE-ANSWER-CANARY",
+        "nested": {"items": [1]},
+    }
+
+    task = AgentTask("task", "system", "prompt", task_payload=payload)
+    payload["nested"]["items"].append(2)
+
+    parameter = inspect.signature(AgentTask).parameters["task_payload"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert task.metadata == {}
+    assert task.task_payload == {
+        "gold_answer": "PRIVATE-ANSWER-CANARY",
+        "nested": {"items": (1,)},
+    }
+    assert "PRIVATE-ANSWER-CANARY" not in repr(task)
+    with pytest.raises(TypeError, match="do not support mutation"):
+        task.task_payload["nested"]["items"] = ()
+
+
+def test_agent_task_migrates_legacy_metadata_task_payload() -> None:
+    task = AgentTask(
+        "task",
+        "system",
+        "prompt",
+        metadata={
+            "source": "legacy-caller",
+            "task_payload": {"answer": "PRIVATE-LEGACY-CANARY"},
+        },
+    )
+
+    assert task.metadata == {"source": "legacy-caller"}
+    assert task.task_payload == {"answer": "PRIVATE-LEGACY-CANARY"}
+    assert "PRIVATE-LEGACY-CANARY" not in repr(task)
+
+
+def test_agent_task_rejects_conflicting_private_payload_sources() -> None:
+    with pytest.raises(ValueError, match="both explicitly and through metadata"):
+        AgentTask(
+            "task",
+            "system",
+            "prompt",
+            metadata={"task_payload": {"answer": "legacy"}},
+            task_payload={"answer": "explicit"},
+        )
 
 
 @pytest.mark.parametrize(

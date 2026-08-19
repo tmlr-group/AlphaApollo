@@ -40,6 +40,8 @@ results/
 tmp/
 *.out
 *.log
+# PID/command records and logs written by examples/robotics/services/serve_local.sh
+.alphaapollo-robotics/
 
 # Local workflow run artifacts (trajectories, per-run result.json, reports).
 # Runs are reproducible from the config + seed; the outputs are not source.

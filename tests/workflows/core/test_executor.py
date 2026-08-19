@@ -661,6 +661,90 @@ def test_executor_rejects_runtime_reordering() -> None:
         )
 
 
+def test_task_payload_reaches_runtime_dedicated_field_but_not_prompt_or_result() -> None:
+    raw = {
+        "version": 1,
+        "name": "private-environment-payload",
+        "roles": [
+            {
+                "id": "solver",
+                "target": "runtime",
+                "system_prompt": "solve",
+                "input_template": "{problem}\npublic={metadata}",
+            }
+        ],
+        "steps": [{"id": "answer", "kind": "agent", "role": "solver", "output": True}],
+        "entry_step": "answer",
+        "transitions": [],
+    }
+    runtime = FakeRuntime(lambda task: task.prompt)
+    executor = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": runtime},
+        verifiers={},
+    )
+
+    result = executor.run(
+        WorkflowInput(
+            input_id="robot-one",
+            problem="pick up the cup",
+            metadata={"source": "public"},
+            task_payload={"scene_seed": 42},
+        )
+    )
+
+    task = runtime.batches[0][0]
+    assert "scene_seed" not in task.prompt
+    assert task.task_payload == {"scene_seed": 42}
+    assert "task_payload" not in task.metadata
+    assert task.metadata["source"] == "public"
+    assert isinstance(result.output, AgentResult)
+    assert "task_payload" not in result.output.metadata
+    assert "scene_seed" not in result.output.metadata
+
+
+def test_task_payload_does_not_reach_verifier_request() -> None:
+    raw = {
+        "version": 1,
+        "name": "private-payload-verification",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+            {
+                "id": "judge",
+                "target": "judge",
+                "system_prompt": "judge",
+                "input_template": "{problem}\n{candidate}",
+                "output_format": "json",
+            },
+        ],
+        "steps": [
+            {"id": "solve", "kind": "agent", "role": "solver"},
+            {"id": "verify", "kind": "verifier", "role": "judge", "output": True},
+        ],
+        "entry_step": "solve",
+        "transitions": [{"source": "solve", "target": "verify"}],
+    }
+    runtime = FakeRuntime(lambda _task: "public candidate")
+    verifier = FakeVerifier(lambda _request: "pass")
+    executor = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": runtime},
+        verifiers={"judge": verifier},
+    )
+
+    executor.run(
+        WorkflowInput(
+            input_id="private-one",
+            problem="public problem",
+            task_payload={"answer": "PRIVATE-VERIFIER-CANARY"},
+        )
+    )
+
+    request = verifier.batches[0][0]
+    assert "PRIVATE-VERIFIER-CANARY" not in repr(request)
+    assert "task_payload" not in request.metadata
+
+
 def test_workflow_result_retains_agent_and_verifier_trajectory_ids() -> None:
     class ProvenanceVerifier(FakeVerifier):
         def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
