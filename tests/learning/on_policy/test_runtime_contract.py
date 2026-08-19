@@ -315,3 +315,22 @@ def test_gather_drops_noop_rows_without_shifting_original_step_credit() -> None:
     assert output.non_tensor_batch["original_step_index"].tolist() == [0, 2]
     assert output.batch["responses"].squeeze(-1).tolist() == [10, 12]
     assert output.batch["rm_scores"].squeeze(-1).tolist() == [1.0, 1.0]
+
+
+def test_dynamic_rollout_combines_sparse_task_metrics_across_attempts() -> None:
+    combined = collector_module._concatenate_success_metrics(
+        [
+            {
+                "success_rate": np.array([1.0, 0.0]),
+                "alfworld/pick_and_place_success_rate": np.array([1.0]),
+            },
+            {
+                "success_rate": np.array([0.0]),
+                "alfworld/look_at_obj_in_light_success_rate": np.array([0.0]),
+            },
+        ]
+    )
+
+    np.testing.assert_array_equal(combined["success_rate"], [1.0, 0.0, 0.0])
+    np.testing.assert_array_equal(combined["alfworld/pick_and_place_success_rate"], [1.0])
+    np.testing.assert_array_equal(combined["alfworld/look_at_obj_in_light_success_rate"], [0.0])

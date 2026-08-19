@@ -68,6 +68,18 @@ def _trajectory_success_metrics(
     return {key: np.asarray(values, dtype=np.float32) for key, values in metrics.items()}
 
 
+def _concatenate_success_metrics(
+    batches: list[dict[str, np.ndarray]],
+) -> dict[str, np.ndarray]:
+    """Combine sparse task-specific metrics from dynamic rollout attempts."""
+
+    keys = set().union(*(batch.keys() for batch in batches))
+    return {
+        key: np.concatenate([batch[key] for batch in batches if key in batch], axis=0)
+        for key in keys
+    }
+
+
 class TrajectoryCollector:
     def __init__(
         self,
@@ -366,10 +378,7 @@ class TrajectoryCollector:
 
         total_episode_rewards = np.concatenate(total_episode_rewards, axis=0)
         total_episode_lengths = np.concatenate(total_episode_lengths, axis=0)
-        total_success = {
-            key: np.concatenate([success[key] for success in total_success], axis=0)
-            for key in total_success[0].keys()
-        }
+        total_success = _concatenate_success_metrics(total_success)
         total_traj_uid = np.concatenate(total_traj_uid, axis=0)
         total_tool_callings = np.concatenate(total_tool_callings, axis=0)
 

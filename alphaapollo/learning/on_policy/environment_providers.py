@@ -24,20 +24,23 @@ def make_environment_providers(
         name="actor_rollout_ref.rollout.val_kwargs.n",
         minimum=1,
     )
-    return (
-        make_environment_provider(
-            config.env,
-            is_train=True,
-            env_num=int(config.data.train_batch_size),
-            group_n=group_n,
-        ),
-        make_environment_provider(
+    train = make_environment_provider(
+        config.env,
+        is_train=True,
+        env_num=int(config.data.train_batch_size),
+        group_n=group_n,
+    )
+    try:
+        validation = make_environment_provider(
             config.env,
             is_train=False,
             env_num=int(config.data.val_batch_size) * validation_repeats,
             group_n=1,
-        ),
-    )
+        )
+    except Exception:
+        train.close()
+        raise
+    return train, validation
 
 
 __all__ = ["make_environment_providers"]
