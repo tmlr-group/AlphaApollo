@@ -309,6 +309,13 @@ def _canonical_record(
             "network": False,
             "profile": profile.name,
             "image": profile.image,
+            "resource_limits": {
+                "cpu_seconds": profile.cpu_seconds,
+                "memory_bytes": profile.memory_bytes,
+                "max_processes": profile.max_processes,
+                "max_open_files": profile.max_open_files,
+                "cpus": profile.cpus,
+            },
             "effective_timeout_s": effective_timeout,
             "session_id": context.session_id,
             "branch_id": context.branch_id,

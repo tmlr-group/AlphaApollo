@@ -120,6 +120,13 @@ def test_runtime_runs_bash_in_rootless_podman_and_canonicalizes_record() -> None
         "network": False,
         "profile": "podman_default",
         "image": "python:3.11-slim",
+        "resource_limits": {
+            "cpu_seconds": 30,
+            "memory_bytes": 2 * 1024 * 1024 * 1024,
+            "max_processes": 64,
+            "max_open_files": 64,
+            "cpus": None,
+        },
         "effective_timeout_s": 30,
         "session_id": "session",
         "branch_id": "main",
@@ -156,6 +163,13 @@ def test_runtime_honours_an_injected_no_network_podman_profile() -> None:
     assert result.sandbox is not None
     assert result.sandbox["profile"] == "scientific_task"
     assert result.sandbox["image"] == "scientific-task:test"
+    assert result.sandbox["resource_limits"] == {
+        "cpu_seconds": 30,
+        "memory_bytes": 2 * 1024 * 1024 * 1024,
+        "max_processes": 64,
+        "max_open_files": 64,
+        "cpus": None,
+    }
 
 
 @pytest.mark.parametrize(

@@ -24,8 +24,9 @@ runs in the trusted host process. The 600-second evaluator timeout is retained.
 The task image also bounds common native numerical thread pools to one thread;
 without that task-owned setting, OpenBLAS can exhaust the default 64-PID sandbox
 while importing NumPy on a high-core host.
-Execution records name the resolved sandbox profile and image tag. The tag is
-provenance for what the runtime requested, not a content-digest verification;
+Execution records name the resolved sandbox profile, image tag, and resource
+limits. The tag is provenance for what the runtime requested, not a
+content-digest verification;
 deployments that require immutable image identity should configure a digest-pinned
 image reference.
 
