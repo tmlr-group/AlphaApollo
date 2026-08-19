@@ -11,6 +11,7 @@ from typing import Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics.schemas import (
     RobotAction,
+    RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
     RobotTask,
@@ -52,4 +53,17 @@ class RobotBackend(Protocol):
     def steps_used(self) -> int: ...
 
 
-__all__ = ["RobotBackend"]
+@runtime_checkable
+class RobotGeometryBackend(Protocol):
+    """Optional live-scene pixel-to-world capability implemented by a backend."""
+
+    def back_project(
+        self,
+        *,
+        camera: str,
+        pixel_x: int,
+        pixel_y: int,
+    ) -> RobotGroundedPoint: ...
+
+
+__all__ = ["RobotBackend", "RobotGeometryBackend"]

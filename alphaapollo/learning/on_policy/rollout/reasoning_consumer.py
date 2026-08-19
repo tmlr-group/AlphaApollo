@@ -78,7 +78,7 @@ class ReasoningRolloutConsumer:
                 sample_id=index % max(group_size, 1),
                 environment_slot=index,
                 environment_seed=environment_seeds[index],
-                environment_payload=payloads[index],
+                task_payload=payloads[index],
                 metadata={"data_source": data_sources[index]},
             )
             for index in range(batch_size)

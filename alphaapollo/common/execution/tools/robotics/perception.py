@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from alphaapollo.common.execution.robotics import RobotBackend, RobotObservation
+from alphaapollo.common.execution.robotics import (
+    RobotBackend,
+    RobotGeometryBackend,
+    RobotObservation,
+)
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolRequest,
@@ -42,7 +46,8 @@ SEGMENT_SPEC = ToolSpec(
     description=(
         "Segment an object in the current camera frame with a text query; "
         "read-only, never moves the robot. Returns per-instance score, pixel "
-        "bounding box, and mask statistics in image coordinates. Phrase the "
+        "bounding box, mask statistics, centroid_pixel, and a backend-verified "
+        "world_xyz when live metric depth is available. Phrase the "
         "query as visible attributes plus a spatial relation — e.g. 'the "
         "black bowl on the stove' — and avoid dataset-internal or brand "
         "names, which ground poorly. Check the top instance is plausible "
@@ -192,6 +197,60 @@ class PerceptionTools:
         ):
             raise ValueError("default_min_score must be between zero and one")
 
+    @staticmethod
+    def _centroid_pixel(item: Mapping[str, Any]) -> tuple[int, int]:
+        raw = item.get("centroid_pixel", item.get("centroid"))
+        if isinstance(raw, Mapping):
+            raw = (raw.get("x"), raw.get("y"))
+        if isinstance(raw, (str, bytes, bytearray)) or not isinstance(raw, Sequence):
+            raise ValueError("segment item has no centroid_pixel")
+        values = tuple(raw)
+        if len(values) != 2 or any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            for value in values
+        ):
+            raise ValueError("segment centroid_pixel must contain finite x/y values")
+        return int(round(float(values[0]))), int(round(float(values[1])))
+
+    def _ground_segment_items(self, items: tuple[Mapping[str, Any], ...]) -> list[dict[str, Any]]:
+        grounded: list[dict[str, Any]] = []
+        for raw_item in items:
+            item = deepcopy(dict(raw_item))
+            item["world_xyz"] = None
+            item["depth_m"] = None
+            item["grounding_valid"] = False
+            item["grounding_error"] = None
+            camera = item.get("camera", "fixed_camera")
+            try:
+                if not isinstance(camera, str) or not camera.strip():
+                    raise ValueError("segment item camera must be a non-empty string")
+                pixel_x, pixel_y = self._centroid_pixel(item)
+                item["camera"] = camera
+                item["centroid_pixel"] = {"x": pixel_x, "y": pixel_y}
+                if not isinstance(self.backend, RobotGeometryBackend):
+                    raise RuntimeError("backend does not expose live metric depth")
+                point = self.backend.back_project(
+                    camera=camera,
+                    pixel_x=pixel_x,
+                    pixel_y=pixel_y,
+                )
+                item.update(
+                    {
+                        "world_xyz": list(point.world_xyz),
+                        "depth_m": point.depth_m,
+                        "grounding_valid": True,
+                        "grounding_error": None,
+                        "grounding_steps_used": point.steps_used,
+                        "grounding_observation_timestamp": point.observation_timestamp,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001 - partial perception remains useful
+                item["grounding_error"] = f"{type(exc).__name__}: {exc}"
+            grounded.append(item)
+        return grounded
+
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if request.tool_id not in (SEGMENT_SPEC.tool_id, DETECT_OBJECTS_SPEC.tool_id):
             raise ValueError(f"PerceptionTools cannot execute {request.tool_id!r}")
@@ -211,9 +270,14 @@ class PerceptionTools:
             )
         except Exception as exc:  # noqa: BLE001 - provider faults are episode data
             return runtime_failure(request, exc)
+        items = (
+            self._ground_segment_items(result.items)
+            if request.tool_id == SEGMENT_SPEC.tool_id
+            else [deepcopy(dict(item)) for item in result.items]
+        )
         payload: dict[str, Any] = {
             "operation": request.tool_id,
-            "items": [deepcopy(dict(item)) for item in result.items],
+            "items": items,
             "count": len(result.items),
             "provider": result.provider,
             "model": result.model,

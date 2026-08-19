@@ -188,6 +188,52 @@ def test_the_packaged_dataset_group_declares_the_dataclass_defaults() -> None:
         assert value == getattr(declared, name), name
 
 
+def test_task_payload_format_is_optional_but_validated_when_set() -> None:
+    inherited = DatasetConfig(
+        path=Path("public.json"),
+        format="json",
+        task_payload_path=Path("private.json"),
+    )
+    explicit = DatasetConfig(
+        path=Path("public.json"),
+        format="json",
+        task_payload_path=Path("private.jsonl"),
+        task_payload_format="jsonl",
+    )
+
+    assert inherited.task_payload_format is None
+    assert explicit.task_payload_format == "jsonl"
+    with pytest.raises(ConfigError, match="task_payload_format must be one of"):
+        DatasetConfig(
+            path=Path("public.json"),
+            task_payload_path=Path("private.csv"),
+            task_payload_format="csv",
+        )
+    with pytest.raises(ConfigError, match="task_payload_format requires dataset.task_payload_path"):
+        DatasetConfig(path=Path("public.json"), task_payload_format="json")
+    with pytest.raises(ConfigError, match="task_payload_envelope must be one of.*direct"):
+        DatasetConfig(path=Path("public.json"), task_payload_envelope="inferred")
+
+
+def test_a_non_direct_task_payload_envelope_requires_the_private_split() -> None:
+    """``robot_task`` reshapes private rows, so it is meaningless without them.
+
+    ``direct`` stays valid on its own because it is the default: a public-only
+    dataset never names an envelope.
+    """
+
+    with pytest.raises(ConfigError, match="requires dataset.task_payload_path"):
+        DatasetConfig(path=Path("public.json"), task_payload_envelope="robot_task")
+
+    configured = DatasetConfig(
+        path=Path("public.json"),
+        task_payload_path=Path("private.jsonl"),
+        task_payload_envelope="robot_task",
+    )
+
+    assert configured.task_payload_envelope == "robot_task"
+
+
 def test_the_example_config_sweep_is_not_silently_empty() -> None:
     """Guard the parametrization below: a moved directory must fail, not vanish."""
 
@@ -974,6 +1020,24 @@ def test_workflow_input_nested_metadata_is_immutable_and_json_serializable() -> 
     assert json.loads(json.dumps(workflow_input.metadata)) == metadata
     with pytest.raises(TypeError, match="do not support mutation"):
         workflow_input.metadata["source"]["name"] = "changed"  # type: ignore[index]
+
+
+def test_workflow_input_task_payload_is_immutable_and_separate_from_metadata() -> None:
+    canary = "PRIVATE-WORKFLOW-INPUT-CANARY"
+    payload = {"scene": {"seed": 7}, "objects": ["cup"], "answer": canary}
+
+    workflow_input = WorkflowInput(
+        input_id="robot-one",
+        problem="pick up the cup",
+        metadata={"source": "public"},
+        task_payload=payload,
+    )
+
+    assert json.loads(json.dumps(workflow_input.task_payload)) == payload
+    assert "scene" not in workflow_input.metadata
+    assert canary not in repr(workflow_input)
+    with pytest.raises(TypeError, match="do not support mutation"):
+        workflow_input.task_payload["scene"]["seed"] = 9  # type: ignore[index]
 
 
 def test_resource_options_support_deepcopy_and_explicit_mutable_thaw() -> None:

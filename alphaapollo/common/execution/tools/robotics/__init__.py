@@ -6,18 +6,27 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 from alphaapollo.common.execution.robotics import RobotBackend
-from alphaapollo.common.execution.tools.base import ToolExecutor, ToolSpec
+from alphaapollo.common.execution.tools.base import (
+    ExecutionContext,
+    ToolExecutor,
+    ToolRequest,
+    ToolResponse,
+    ToolSpec,
+)
 from alphaapollo.common.execution.tools.robotics.inspection import (
+    BACK_PROJECT_SPEC,
     INSPECTION_TOOL_SOURCE,
     VIEW_CAMERA_META_SPEC,
     VIEW_ENV_STATE_SPEC,
     InspectionTools,
 )
 from alphaapollo.common.execution.tools.robotics.mcp import (
+    MCPClientError,
     MCPPerceptionProvider,
     MCPProviderError,
     MCPToolClient,
     MCPVLAProvider,
+    StreamableHTTPMCPClient,
 )
 from alphaapollo.common.execution.tools.robotics.perception import (
     DETECT_OBJECTS_SPEC,
@@ -77,12 +86,63 @@ ROBOTICS_EXECUTABLE_SPECS = (
     DETECT_OBJECTS_SPEC,
     VIEW_ENV_STATE_SPEC,
     VIEW_CAMERA_META_SPEC,
+    BACK_PROJECT_SPEC,
     SET_GRIPPER_SPEC,
     RETREAT_SPEC,
     MOVE_TO_SPEC,
     ROTATE_WRIST_SPEC,
 )
 ROBOTICS_TOOL_SPECS = (FINISH_SPEC, *ROBOTICS_EXECUTABLE_SPECS)
+
+
+class RoboticsToolExecutor:
+    """Dispatch semantic tool requests to one episode's provider-bound handlers."""
+
+    def __init__(self, executors: Mapping[str, ToolExecutor]) -> None:
+        if not isinstance(executors, Mapping):
+            raise TypeError("executors must be a mapping")
+        materialized = dict(executors)
+        expected = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
+        if set(materialized) != expected:
+            raise ValueError(
+                "robotics executors must match executable specs: "
+                f"missing={sorted(expected - set(materialized))}, "
+                f"unexpected={sorted(set(materialized) - expected)}"
+            )
+        if any(not isinstance(executor, ToolExecutor) for executor in materialized.values()):
+            raise TypeError("robotics executor values must implement ToolExecutor")
+        self._executors = MappingProxyType(materialized)
+        self._closed = False
+
+    def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+        if self._closed:
+            raise RuntimeError("robotics tool executor is closed")
+        executor = self._executors.get(request.tool_id)
+        if executor is None:
+            raise ValueError(f"no robotics executor for {request.tool_id!r}")
+        return executor.execute(request, context)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        closed: set[int] = set()
+        first_error: Exception | None = None
+        for executor in self._executors.values():
+            identity = id(executor)
+            if identity in closed:
+                continue
+            closed.add(identity)
+            close = getattr(executor, "close", None)
+            if not callable(close):
+                continue
+            try:
+                close()
+            except Exception as exc:  # noqa: BLE001 - close every provider-bound handler
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
 
 
 def build_robotics_tool_executors(
@@ -104,6 +164,7 @@ def build_robotics_tool_executors(
             DETECT_OBJECTS_SPEC.tool_id: perception_tools,
             VIEW_ENV_STATE_SPEC.tool_id: inspection_tools,
             VIEW_CAMERA_META_SPEC.tool_id: inspection_tools,
+            BACK_PROJECT_SPEC.tool_id: inspection_tools,
             SET_GRIPPER_SPEC.tool_id: primitive_tools,
             RETREAT_SPEC.tool_id: primitive_tools,
             MOVE_TO_SPEC.tool_id: primitive_tools,
@@ -113,11 +174,13 @@ def build_robotics_tool_executors(
 
 
 __all__ = [
+    "BACK_PROJECT_SPEC",
     "DETECT_OBJECTS_SPEC",
     "FINISH_SPEC",
     "FINISH_TOOL_SOURCE",
     "INSPECTION_TOOL_SOURCE",
     "InspectionTools",
+    "MCPClientError",
     "MCPPerceptionProvider",
     "MCPProviderError",
     "MCPToolClient",
@@ -134,8 +197,10 @@ __all__ = [
     "ROBOTICS_EXECUTABLE_SPECS",
     "ROBOTICS_TOOL_SPECS",
     "ROTATE_WRIST_SPEC",
+    "RoboticsToolExecutor",
     "SEGMENT_SPEC",
     "SET_GRIPPER_SPEC",
+    "StreamableHTTPMCPClient",
     "VIEW_CAMERA_META_SPEC",
     "VIEW_ENV_STATE_SPEC",
     "VLAActTool",

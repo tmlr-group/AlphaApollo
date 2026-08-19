@@ -206,7 +206,7 @@ alphaapollo/
 ├── common/          # shared primitives: generation, environment, execution, grader, prompts, trajectory, artifacts
 ├── reasoning/       # runtime/ (batched model-to-Environment loop) and verification/
 ├── workflows/       # the run entry point: config, data, executor, scoring, report
-├── data_preprocess/ # prepare_aime.py, prepare_custom_data.py, core.py, io.py
+├── data_preprocess/ # core.py, io.py, prepare_aime.py, prepare_custom_data.py, robotics/
 ├── learning/        # optional verl-facing training runtime (see status below)
 └── configs/         # packaged Hydra config groups
 ```
@@ -281,7 +281,7 @@ Codex, and a fake stand-in).
 
 ## Data pipeline
 
-Two preparers share one build pipeline in `data_preprocess/core.py` and produce
+The preparers share one build pipeline in `data_preprocess/core.py` and produce
 the same layout:
 
 - `python -m alphaapollo.data_preprocess.prepare_aime` — AIME row conventions
@@ -290,9 +290,13 @@ the same layout:
 - `python -m alphaapollo.data_preprocess.prepare_custom_data` — knows nothing
   about your data. You state `--question-key`, `--answer-key`, `--id-key`,
   `--metadata-keys`, and `--grader-id`.
+- `python -m alphaapollo.data_preprocess.robotics.prepare_robocasa` — the
+  vendored RoboCasa365 task suite. No text answer: the scene triplet rides in
+  the private `env_payload` and `grader_id="environment_success"` names the
+  simulator as the oracle.
 
-Both take a Hub repo id or a local `.parquet` / `.jsonl` / `.json` path via
-`--data-source`. Output is **Parquet by default**; `--format jsonl` and
+The first two take a Hub repo id or a local `.parquet` / `.jsonl` / `.json` path
+via `--data-source`; `prepare_robocasa` reads its vendored snapshot. Output is **Parquet by default**; `--format jsonl` and
 `--format json` are supported. A build lands under `$ALPHAAPOLLO_DATA_DIR` (or
 `~/.alphaapollo/data_preprocess`) unless `--output-root` says otherwise:
 
@@ -303,11 +307,15 @@ aime2026_30/v1/
 └── manifest.json            # source revision, build fingerprint, row counts, digests
 ```
 
-The public/private split is the point, as described above: `workflows/executor.py`
-sees only public `WorkflowInput` values, and private gold is joined by the
-scoring layer only after `run_workflow()` returns. Existing outputs are reused
-when the manifest's build fingerprint matches; `--if-exists refresh` rebuilds,
-`--if-exists error` fails if the directory exists.
+The public/private split is the point, as described above. Private gold for
+ordinary scored evaluation is joined by the scoring layer only after
+`run_workflow()` returns. An opt-in Environment-only channel can instead load
+`env_payload` from one explicitly selected `private/<split>.<suffix>` file; that
+payload stays outside prompts and result metadata. See
+`alphaapollo/workflows/README.md` for the split, format, and `direct` envelope
+contract. Existing outputs are reused when the manifest's build fingerprint
+matches; `--if-exists refresh` rebuilds, `--if-exists error` fails if the
+directory exists.
 
 ## Scoring
 

@@ -31,7 +31,7 @@ class EnvironmentContext:
     seed: int | None = None
     system_prompt: str = ""
     user_prompt: str = ""
-    task_payload: dict[str, Any] = field(default_factory=dict)
+    task_payload: dict[str, Any] = field(default_factory=dict, repr=False)
     environment_config: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
     sample_id: int = 0

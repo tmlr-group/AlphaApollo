@@ -32,10 +32,10 @@ def test_provider_vends_distinct_environments_by_explicit_slot() -> None:
     )
 
     first = provider.environment_factory(
-        SimpleNamespace(environment_slot=0, environment_payload={"case": 1})
+        SimpleNamespace(environment_slot=0, task_payload={"case": 1})
     )
     second = provider.environment_factory(
-        SimpleNamespace(environment_slot=1, environment_payload={"case": 2})
+        SimpleNamespace(environment_slot=1, task_payload={"case": 2})
     )
 
     assert first is not second
@@ -69,7 +69,7 @@ def test_provider_owns_pool_lifecycle() -> None:
 
     assert pool.closed is True
     with pytest.raises(RuntimeError, match="closed provider"):
-        provider.environment_factory(SimpleNamespace(environment_slot=0, environment_payload={}))
+        provider.environment_factory(SimpleNamespace(environment_slot=0, task_payload={}))
 
 
 @pytest.mark.parametrize("slot", [-1, 2])
@@ -77,7 +77,7 @@ def test_provider_rejects_slots_outside_the_pool(slot: int) -> None:
     provider = EnvironmentProvider(_Pool(), lambda index, payload: object())
 
     with pytest.raises(ValueError, match="environment_slot"):
-        provider.environment_factory(SimpleNamespace(environment_slot=slot, environment_payload={}))
+        provider.environment_factory(SimpleNamespace(environment_slot=slot, task_payload={}))
 
 
 def test_search_provider_vends_single_episode_environment(monkeypatch) -> None:
@@ -133,7 +133,7 @@ def test_search_provider_vends_single_episode_environment(monkeypatch) -> None:
     environment = train.environment_factory(
         SimpleNamespace(
             environment_slot=0,
-            environment_payload={"question": "Capital?", "ground_truth": "Paris"},
+            task_payload={"question": "Capital?", "ground_truth": "Paris"},
         )
     )
     initial = environment.init(

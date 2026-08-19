@@ -37,101 +37,19 @@ directly to serve one client on stdio::
 from __future__ import annotations
 
 import argparse
-import json
 import uuid
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Sequence
 
 import anyio
-from mcp import types
-from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from alphaapollo.common.environment.default.environment import ToolBridge
-from alphaapollo.common.execution.tools.base import (
-    PUBLIC_TOOL_IDS,
-    ExecutionContext,
-    get_tool_spec,
-)
+from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS, ExecutionContext
+from alphaapollo.common.execution.tools.mcp import build_mcp_server as build_server
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
 )
 
 __all__ = ["SERVER_NAME", "build_server", "main"]
-
-_INSTRUCTIONS = (
-    "AlphaApollo workspace tools. They run in an isolated sandbox rooted at /workspace, "
-    "not in your own working directory, and that sandbox persists for this session."
-)
-
-
-def build_server(
-    bridge: ToolBridge,
-    context: ExecutionContext,
-    *,
-    tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
-    name: str = SERVER_NAME,
-) -> Server:
-    """Build an MCP server that dispatches ``tool_ids`` through ``bridge``.
-
-    ``tool_ids`` is resolved against the canonical catalog here, so an unknown or
-    internal id fails at construction instead of at the first call.  It only
-    decides what is advertised; whether a call is permitted remains the bridge's
-    own allowlist, which the caller is expected to set to the same ids.
-    """
-
-    if isinstance(tool_ids, (str, bytes)) or not tool_ids:
-        raise ValueError("tool_ids must be a non-empty sequence of tool ids")
-    specs = tuple(get_tool_spec(str(tool_id)) for tool_id in tool_ids)
-    for spec in specs:
-        if not spec.model_visible:
-            raise ValueError(f"tool {spec.tool_id!r} is internal and must not be bridged")
-
-    server: Server = Server(name, instructions=_INSTRUCTIONS)
-    # One sandbox serves the whole session, and an Environment steps exactly one
-    # action at a time. Agents do issue parallel tool calls -- pi does it by
-    # default -- so without this they race for the same backend and lose calls
-    # to `sandbox_unavailable`.
-    one_at_a_time = anyio.Lock()
-
-    @server.list_tools()
-    async def list_tools() -> list[types.Tool]:
-        return [
-            types.Tool(
-                name=spec.tool_id,
-                description=spec.description,
-                inputSchema=_thaw(spec.parameters),
-            )
-            for spec in specs
-        ]
-
-    # validate_input=False: see the module docstring -- catalog and policy decide.
-    @server.call_tool(validate_input=False)
-    async def call_tool(tool_id: str, arguments: dict[str, Any]) -> types.CallToolResult:
-        action = {
-            "id": f"mcp-{uuid.uuid4().hex[:12]}",
-            "function": {"name": tool_id, "arguments": dict(arguments or {})},
-        }
-        # ``dispatch`` spawns and waits on a container, so it must not block the
-        # event loop that is still serving this client.
-        async with one_at_a_time:
-            result = await anyio.to_thread.run_sync(bridge.dispatch, action, context)
-        payload = result.observation_payload()
-        return types.CallToolResult(
-            content=[types.TextContent(type="text", text=json.dumps(payload, sort_keys=True))],
-            structuredContent=payload,
-            isError=not payload["ok"],
-        )
-
-    return server
-
-
-def _thaw(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {key: _thaw(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_thaw(item) for item in value]
-    return value
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -175,7 +93,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         timeout_s=args.timeout_s,
     )
     if args.environment_socket is None:
-        bridge: ToolBridge = GatewayToolBridge(
+        bridge = GatewayToolBridge(
             ToolGateway(), max_tool_calls=args.max_tool_calls, allowed_tool_ids=tool_ids
         )
     else:

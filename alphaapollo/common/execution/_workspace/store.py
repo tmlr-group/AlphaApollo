@@ -201,3 +201,19 @@ class ArtifactStore:
         if actual != digest:
             raise ValueError(f"artifact content hash mismatch for {digest}")
         return content
+
+    def verify(self, ref: ArtifactRef) -> None:
+        """Verify an artifact in bounded memory without returning its content."""
+
+        digest = _validate_sha256_digest(ref.hash)
+        if ref.id != digest:
+            raise ValueError("ArtifactRef id and hash must match")
+        path = self._path_for(digest)
+        if not path.is_file():
+            raise ValueError(f"artifact content is missing for {digest}")
+        actual_builder = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                actual_builder.update(chunk)
+        if actual_builder.hexdigest() != digest:
+            raise ValueError(f"artifact content hash mismatch for {digest}")

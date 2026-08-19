@@ -89,15 +89,16 @@ def _validate_transition_shape(value: Any) -> None:
 
 @dataclass(frozen=True, slots=True)
 class AgentTask:
-    """One ground-truth-free role invocation.
+    """One role invocation with isolated Environment-only input.
 
     ``task_id`` is the stable identity echoed by :class:`AgentResult`. ``system``
     and ``prompt`` are the initial chat turns. Model routing, Workflow branch,
     round, sample, seed, and granted tool names are explicit policy fields; an
     empty ``tools`` tuple grants no tools, regardless of which schemas the Runtime
-    has available. Environment payload and seed are explicit inputs that are
-    passed to ``Environment.init`` but never echoed into ``AgentResult.metadata``.
-    General metadata remains ground-truth-free attribution context.
+    has available. ``metadata`` is public invocation attribution. ``task_payload``
+    is the isolated, recursively immutable input owned by the Runtime's
+    Environment; it is never model input or result metadata. Environment slot
+    and seed select the Learning-owned episode without exposing private payloads.
     """
 
     task_id: str
@@ -113,7 +114,11 @@ class AgentTask:
     sampling_seed: int | None = None
     environment_slot: int = 0
     environment_seed: int | None = None
-    environment_payload: Mapping[str, Any] = field(default_factory=dict)
+    task_payload: Mapping[str, Any] = field(
+        default_factory=dict,
+        repr=False,
+        kw_only=True,
+    )
 
     def __post_init__(self) -> None:
         if not isinstance(self.task_id, str) or not self.task_id.strip():
@@ -147,21 +152,29 @@ class AgentTask:
             raise ValueError("tools must not contain duplicate names")
         if not isinstance(self.metadata, Mapping):
             raise TypeError("metadata must be a mapping")
-        if not isinstance(self.environment_payload, Mapping):
-            raise TypeError("environment_payload must be a mapping")
+        if not isinstance(self.task_payload, Mapping):
+            raise TypeError("task_payload must be a mapping")
+        metadata = dict(self.metadata)
+        task_payload = self.task_payload
+        if "task_payload" in metadata:
+            legacy_payload = metadata.pop("task_payload")
+            if task_payload:
+                raise ValueError(
+                    "task_payload cannot be provided both explicitly and through metadata"
+                )
+            if not isinstance(legacy_payload, Mapping):
+                raise TypeError("metadata task_payload must be a mapping")
+            task_payload = legacy_payload
         object.__setattr__(self, "tools", tools)
         object.__setattr__(
             self,
             "metadata",
-            _freeze_json_mapping(self.metadata, where="metadata"),
+            _freeze_json_mapping(metadata, where="metadata"),
         )
         object.__setattr__(
             self,
-            "environment_payload",
-            _freeze_json_mapping(
-                self.environment_payload,
-                where="environment_payload",
-            ),
+            "task_payload",
+            _freeze_json_mapping(task_payload, where="task_payload"),
         )
 
 

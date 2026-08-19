@@ -30,6 +30,15 @@ def _context(**payload: Any) -> EnvironmentContext:
     )
 
 
+def test_environment_context_repr_excludes_task_payload() -> None:
+    canary = "PRIVATE-ENVIRONMENT-CONTEXT-CANARY"
+
+    context = _context(answer=canary)
+
+    assert context.task_payload == {"answer": canary}
+    assert canary not in repr(context)
+
+
 class _AlfWorldWorker:
     def reset(self, seed: int | None):
         assert seed == 7
@@ -192,7 +201,15 @@ def test_runtime_adapter_preserves_task_owned_termination() -> None:
 
 
 def test_builtin_registry_is_task_agnostic_and_complete() -> None:
-    assert available_environments() == ("alfworld", "default", "search", "sokoban", "webshop")
+    assert available_environments() == (
+        "alfworld",
+        "circle_packing",
+        "default",
+        "robotics",
+        "search",
+        "sokoban",
+        "webshop",
+    )
 
 
 class _Executor:

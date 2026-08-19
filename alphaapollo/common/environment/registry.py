@@ -93,8 +93,10 @@ def string_choice(value: Any, *, name: str, choices: set[str]) -> str:
 EnvironmentFactory = Callable[..., BaseEnvironment[Any, Any]]
 
 _BUILTINS = {
+    "circle_packing": ("alphaapollo.common.environment.circle_packing:CirclePackingEnvironment"),
     "default": "alphaapollo.common.environment.default:DefaultEnvironment",
     "alfworld": "alphaapollo.common.environment.alfworld:AlfWorldEnvironment",
+    "robotics": "alphaapollo.common.environment.robotics:RobotEnvironment",
     "search": "alphaapollo.common.environment.search:SearchEnvironment",
     "sokoban": "alphaapollo.common.environment.sokoban:SokobanEnvironment",
     "webshop": "alphaapollo.common.environment.webshop:WebShopEnvironment",

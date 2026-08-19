@@ -102,7 +102,7 @@ class EnvironmentProvider:
         slot = int(getattr(task, "environment_slot", -1))
         if slot < 0 or slot >= int(self._pool.batch_size):
             raise ValueError(f"invalid environment_slot {slot}")
-        payload = getattr(task, "environment_payload", {})
+        payload = getattr(task, "task_payload", {})
         if not isinstance(payload, Mapping):
             raise TypeError("task_payload must be a mapping")
         return self._builder(slot, payload)

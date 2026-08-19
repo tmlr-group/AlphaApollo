@@ -28,6 +28,7 @@ from alphaapollo.reasoning.runtime import (
 )
 from alphaapollo.reasoning.runtime.environment_lifecycle import (
     EnvironmentInitialization,
+    initialize_environment,
     normalize_environment_init,
 )
 from alphaapollo.reasoning.verification import AgentVerifier
@@ -234,7 +235,7 @@ def _task(task_id: str, **metadata: Any) -> AgentTask:
     sampling_seed = metadata.pop("sampling_seed", None)
     environment_slot = metadata.pop("environment_slot", 0)
     environment_seed = metadata.pop("environment_seed", None)
-    environment_payload = metadata.pop("task_payload", {})
+    task_payload = metadata.pop("task_payload", {})
     return AgentTask(
         task_id=task_id,
         system=system,
@@ -249,7 +250,7 @@ def _task(task_id: str, **metadata: Any) -> AgentTask:
         sampling_seed=sampling_seed,
         environment_slot=environment_slot,
         environment_seed=environment_seed,
-        environment_payload=environment_payload,
+        task_payload=task_payload,
     )
 
 
@@ -1087,22 +1088,50 @@ def test_environment_context_receives_mutable_thawed_task_payload() -> None:
     environment = MutatingEnvironment("a", [_final()], events)
     task = _task(
         "a",
-        task_payload={"items": ["caller"]},
+        task_payload={
+            "items": ["caller"],
+            "answer": "PRIVATE-ANSWER-CANARY",
+        },
         environment_config={"limits": {"turns": 1}},
         labels=["caller"],
     )
 
-    _runtime(backend, {"a": environment}).run(task)
+    result = _runtime(backend, {"a": environment}).run(task)
 
     context = captured[0]
-    assert context.task_payload == {"items": ["caller", "environment"]}
+    assert context.task_payload == {
+        "items": ["caller", "environment"],
+        "answer": "PRIVATE-ANSWER-CANARY",
+    }
     assert context.environment_config == {"limits": {"turns": 2}}
     assert context.metadata == {"labels": ["caller", "environment"]}
-    assert task.environment_payload == {"items": ("caller",)}
+    assert task.task_payload == {
+        "items": ("caller",),
+        "answer": "PRIVATE-ANSWER-CANARY",
+    }
     assert task.metadata == {
         "environment_config": {"limits": {"turns": 1}},
         "labels": ("caller",),
     }
+    assert "task_payload" not in result.metadata
+    assert "PRIVATE-ANSWER-CANARY" not in repr(result)
+
+
+def test_private_payload_rejects_legacy_two_argument_environment_init() -> None:
+    class LegacyEnvironment:
+        called = False
+
+        def init(self, system: str, prompt: str) -> tuple[str, dict[str, Any]]:
+            self.called = True
+            return f"{system}: {prompt}", {}
+
+    environment = LegacyEnvironment()
+    task = _task("legacy", task_payload={"answer": "PRIVATE-LEGACY-INIT"})
+
+    with pytest.raises(TypeError, match=r"legacy init\(system, prompt\).+cannot receive"):
+        initialize_environment(environment, task, seed=None)
+
+    assert environment.called is False
 
 
 def test_native_environment_batch_receives_complete_mixed_active_masks() -> None:
@@ -1126,10 +1155,12 @@ def test_native_environment_batch_receives_complete_mixed_active_masks() -> None
         def __init__(self) -> None:
             super().__init__("batch", [], [])
             self.masks: list[list[bool]] = []
+            self.payloads: list[dict[str, Any]] = []
             self.round = 0
             self.closed = False
 
         def init(self, tasks: Sequence[AgentTask]) -> list[_Init]:
+            self.payloads = [dict(task.task_payload) for task in tasks]
             return [_Init(task.prompt) for task in tasks]
 
         def projector(self, slot_index: int) -> Batch:
@@ -1163,11 +1194,21 @@ def test_native_environment_batch_receives_complete_mixed_active_masks() -> None
         environment_batch_factory=lambda _tasks: batch,
     )
 
-    results = runtime.run_batch([_task("a"), _task("b")])
+    results = runtime.run_batch(
+        [
+            _task("a", task_payload={"answer": "PRIVATE-BATCH-A"}),
+            _task("b", task_payload={"answer": "PRIVATE-BATCH-B"}),
+        ]
+    )
 
     assert batch.masks == [[True, True], [True, False]]
+    assert batch.payloads == [
+        {"answer": "PRIVATE-BATCH-A"},
+        {"answer": "PRIVATE-BATCH-B"},
+    ]
     assert batch.closed is True
     assert [result.final_text for result in results] == ["a-final", "b-final"]
+    assert "PRIVATE-BATCH" not in repr(results)
 
 
 def test_missing_environment_projector_fails_loudly_and_cleans_up() -> None:
@@ -1414,7 +1455,7 @@ def test_environment_input_is_explicit_and_not_echoed_into_result_metadata() -> 
         prompt="question",
         environment_slot=3,
         environment_seed=17,
-        environment_payload={"ground_truth": "hidden"},
+        task_payload={"ground_truth": "hidden"},
         metadata={"data_source": "search"},
     )
 
@@ -1574,4 +1615,115 @@ def test_tools_must_be_a_sequence_of_mappings(tools: Any) -> None:
             model="fake",
             environment_factory=lambda _task: object(),
             tools=tools,
+        )
+
+
+def test_window_image_history_keeps_only_the_newest_n_image_messages() -> None:
+    window = runtime_module._window_image_history
+
+    def image_message(turn: int) -> dict[str, Any]:
+        return {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": f"turn {turn}"},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{turn}"}},
+            ],
+        }
+
+    messages = [
+        {"role": "system", "content": "drive the robot"},
+        image_message(0),
+        {"role": "assistant", "content": "acting"},
+        image_message(1),
+        image_message(2),
+    ]
+
+    windowed = window(tuple(messages), 2)
+
+    assert [m["role"] for m in windowed] == [m["role"] for m in messages]
+    old_blocks = windowed[1]["content"]
+    assert all(block.get("type") != "image_url" for block in old_blocks)
+    assert old_blocks[0] == {"type": "text", "text": "turn 0"}
+    assert old_blocks[-1] == {
+        "type": "text",
+        "text": runtime_module._OMITTED_IMAGES_TEXT,
+    }
+    assert any(block.get("type") == "image_url" for block in windowed[3]["content"])
+    assert any(block.get("type") == "image_url" for block in windowed[4]["content"])
+    # The slot's own history must stay complete; only the request copy changes.
+    assert any(block.get("type") == "image_url" for block in messages[1]["content"])
+
+
+def test_window_image_history_none_preserves_every_image() -> None:
+    window = runtime_module._window_image_history
+    messages = (
+        {
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}}],
+        },
+    )
+
+    assert window(messages, None) == messages
+
+
+def test_window_image_history_counts_adjacent_image_messages_independently() -> None:
+    window = runtime_module._window_image_history
+
+    def image_message(label: str) -> dict[str, Any]:
+        return {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": label},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{label}"}},
+            ],
+        }
+
+    # A single Environment continuation may return multiple adjacent messages;
+    # the option deliberately counts messages, not implicit Environment turns.
+    messages = (image_message("view-a"), image_message("view-b"))
+
+    windowed = window(messages, 1)
+
+    assert all(block["type"] != "image_url" for block in windowed[0]["content"])
+    assert any(block["type"] == "image_url" for block in windowed[1]["content"])
+
+
+def test_window_image_history_preserves_responses_content_dialect() -> None:
+    window = runtime_module._window_image_history
+    messages = (
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "old scene"},
+                {"type": "input_image", "image_url": "data:image/png;base64,old"},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "new scene"},
+                {"type": "input_image", "image_url": "data:image/png;base64,new"},
+            ],
+        },
+    )
+
+    windowed = window(messages, 1)
+
+    assert windowed[0]["content"] == [
+        {"type": "input_text", "text": "old scene"},
+        {"type": "input_text", "text": runtime_module._OMITTED_IMAGES_TEXT},
+    ]
+    assert windowed[1] == messages[1]
+    # Request assembly must not mutate the stored trajectory snapshot.
+    assert messages[0]["content"][1]["type"] == "input_image"
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5])
+def test_image_history_messages_must_be_a_positive_integer(value: Any) -> None:
+    with pytest.raises(ValueError, match="image_history_messages"):
+        AlphaApolloAgentRuntime(
+            _Backend({}),
+            model="fake",
+            environment_factory=lambda _task: object(),
+            image_history_messages=value,
         )
