@@ -21,7 +21,11 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.execution.bio import rank_vc_effects, run_state_inference
+from alphaapollo.common.execution.bio import (
+    rank_vc_effects,
+    run_state_inference,
+    state_inference_output_is_reusable,
+)
 from alphaapollo.common.execution.bio.evaluation.bundle import evaluate_validation
 from alphaapollo.common.execution.bio.evaluation.ledger import ValidationBudget
 from alphaapollo.common.execution.bio.evaluation.models import (
@@ -150,6 +154,8 @@ def create_state_only_executor(config: Mapping[str, Any]) -> BioScientificToolEx
                     "predicted change in target pathway activity; larger is stronger"
                 ),
                 "checkpoint_sha256": str(config["state_revision"]),
+                "state_image_reference": str(config["state_image_reference"]),
+                "state_image_digest": str(config["state_image_digest"]),
                 "calibration_split": "PerturbHD train",
             },
             predicted_cells=predicted_cells,
@@ -187,6 +193,8 @@ def write_state_bridge_config(prepared: PreparedGeneDiscovery, run_dir: Path) ->
         "state_output": str(prepared.state_output.resolve()),
         "basal_payload": basal_payload,
         "state_revision": prepared.checkpoint_sha256,
+        "state_image_reference": prepared.state_image_reference,
+        "state_image_digest": prepared.state_image_digest,
     }
     path = run_dir / "state-tool.json"
     path.write_bytes(_json_bytes(payload))
@@ -264,8 +272,13 @@ def run_gene_discovery(
         raise ValueError("the gene-discovery demo requires at least five evolution rounds")
     if not thinking.strip():
         raise ValueError("thinking must be non-empty")
-    prepared_inputs = prepare_gene_discovery_inputs(paths)
-    if not prepared_inputs.state_output.is_file():
+    prepared_inputs = prepare_gene_discovery_inputs(paths, reuse_state_output=False)
+    if not state_inference_output_is_reusable(
+        output=prepared_inputs.state_output,
+        basal_path=prepared_inputs.basal_path,
+        candidate_tsv=prepared_inputs.candidate_tsv,
+        control_perturbation=CONTROL,
+    ):
         run_state_inference(
             state_cli=paths.state_cli,
             model_dir=paths.state_model_dir,
@@ -496,6 +509,9 @@ def _write_demo_view(
         },
         "provenance": {
             "state_checkpoint_sha256": prepared.checkpoint_sha256,
+            "state_image_reference": prepared.state_image_reference,
+            "state_image_digest": prepared.state_image_digest,
+            "state_output_sha256": prepared.state_output_sha256,
             "perturbhd_revision": PERTURBHD_REVISION,
             "calibration_split": "train",
             "calibration_examples": prepared.train_count,

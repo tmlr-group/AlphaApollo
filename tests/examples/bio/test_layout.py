@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.execution.bio import CandidateKey as ExecutionCandidateKey
+from alphaapollo.common.execution import bio as execution_bio
 from alphaapollo.data_preprocess.bio import CandidateKey as PreparationCandidateKey
 from alphaapollo.data_preprocess.bio import prepare_gene_discovery_inputs
 from demo.adapters.bio import build_view, find_runs
@@ -34,10 +34,13 @@ _CURRENT_LAYOUT = {
     "alphaapollo/common/execution/tools/bio/__init__.py",
     "alphaapollo/common/execution/tools/bio/mcp.py",
     "alphaapollo/common/execution/tools/bio/scientific.py",
+    "alphaapollo/common/execution/tools/bio/vc.py",
     "alphaapollo/data_preprocess/bio/__init__.py",
     "alphaapollo/data_preprocess/bio/prepare_gene_discovery.py",
     "alphaapollo/data_preprocess/bio/task_package.py",
     "examples/bio/agent.py",
+    "examples/bio/Containerfile.state",
+    "examples/bio/build_state_image.sh",
     "examples/bio/gene_discovery.py",
     "examples/bio/vc_baseline.py",
     "demo/adapters/bio.py",
@@ -84,7 +87,7 @@ def test_bio_ui_launcher_delegates_to_shared_demo() -> None:
 
 
 def test_preparation_and_evaluation_share_one_candidate_key_schema() -> None:
-    assert PreparationCandidateKey is ExecutionCandidateKey
+    assert PreparationCandidateKey is execution_bio.CandidateKey
 
 
 def test_preparation_does_not_start_state_inference() -> None:
@@ -92,6 +95,12 @@ def test_preparation_does_not_start_state_inference() -> None:
 
     assert "subprocess" not in source
     assert "run_state_inference" not in source
+
+
+def test_state_image_builder_uses_the_runtime_checkpoint_digest() -> None:
+    source = (_REPOSITORY_ROOT / "examples/bio/build_state_image.sh").read_text()
+
+    assert f'EXPECTED_CHECKPOINT_SHA256="{execution_bio.STATE_CHECKPOINT_SHA256}"' in source
 
 
 def test_run_discovery_ignores_unrelated_json_files(tmp_path) -> None:

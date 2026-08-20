@@ -15,6 +15,7 @@ from alphaapollo.common.execution.bio import (
     STATE_INFERENCE_SEED,
     rank_vc_effects,
     run_state_inference,
+    state_inference_output_is_reusable,
 )
 from alphaapollo.common.execution.bio.evaluation.bundle import evaluate_validation
 from alphaapollo.common.execution.bio.evaluation.ledger import ValidationBudget
@@ -38,8 +39,13 @@ VC_BASELINE_MANIFEST = "vc_baseline_run.json"
 def run_vc_baseline(paths: GeneDiscoveryInputs) -> Path:
     """Run STATE once, rank by its calibrated effects, and evaluate once."""
 
-    prepared_inputs = prepare_gene_discovery_inputs(paths)
-    if not prepared_inputs.state_output.is_file():
+    prepared_inputs = prepare_gene_discovery_inputs(paths, reuse_state_output=False)
+    if not state_inference_output_is_reusable(
+        output=prepared_inputs.state_output,
+        basal_path=prepared_inputs.basal_path,
+        candidate_tsv=prepared_inputs.candidate_tsv,
+        control_perturbation=CONTROL,
+    ):
         run_state_inference(
             state_cli=paths.state_cli,
             model_dir=paths.state_model_dir,
@@ -84,6 +90,7 @@ def write_vc_baseline_result(
     identity = {
         "method_revision": baseline.method_revision,
         "checkpoint_sha256": prepared.checkpoint_sha256,
+        "state_image_digest": prepared.state_image_digest,
         "perturbhd_revision": PERTURBHD_REVISION,
         "phenotype": PHENOTYPE,
         "ranking": ranked_rows,
@@ -113,7 +120,9 @@ def write_vc_baseline_result(
         },
         "provenance": {
             "state_checkpoint_sha256": prepared.checkpoint_sha256,
-            "state_output_sha256": _sha256_file(prepared.state_output),
+            "state_image_reference": prepared.state_image_reference,
+            "state_image_digest": prepared.state_image_digest,
+            "state_output_sha256": prepared.state_output_sha256,
             "state_inference_seed": STATE_INFERENCE_SEED,
             "perturbhd_revision": PERTURBHD_REVISION,
             "calibration_split": "train",
@@ -149,14 +158,6 @@ def _write_json_atomic(destination: Path, payload: Mapping[str, object]) -> None
 
 def _json_bytes(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 __all__ = ["VC_BASELINE_MANIFEST", "run_vc_baseline", "write_vc_baseline_result"]

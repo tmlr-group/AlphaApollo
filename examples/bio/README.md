@@ -13,6 +13,38 @@ cells, and the prepared PerturbHD-derived task inputs described by the CLI:
 python examples/bio/run_gene_discovery.py --help
 ```
 
+### Build the STATE sandbox image
+
+The sandbox image packages the existing `arc-state` runtime and the frozen
+Replogle K562 model without copying the model's evaluation outputs. Use Podman
+5.8 or newer and keep the build temporary directory on a volume with at least
+10 GiB free:
+
+```bash
+STATE_RUNTIME_DIR=/path/to/arc-state \
+STATE_MODEL_DIR=/path/to/ST-HVG-Replogle/fewshot/k562 \
+BUILD_TMP_ROOT=/path/to/large-temporary-volume \
+PODMAN_BIN=/path/to/podman \
+bash examples/bio/build_state_image.sh
+```
+
+Set `PODMAN_ROOT`, `PODMAN_RUNROOT`, and `PODMAN_RUNTIME` when the upgraded
+rootless Podman uses dedicated storage or an explicit OCI runtime.
+
+The build fails if the checkpoint does not match the frozen Apollo-Bio digest.
+It also verifies that the staged Python distribution is `arc-state==0.11.1`.
+The resulting image is `localhost/alphaapollo-state:v1` and runs as UID/GID
+`65532` with `/workspace` as its only prepared writable area.
+
+Both the Apollo loop and VC-only baseline run STATE through this image. Inputs
+are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
+and the baked checkpoint is rehashed inside the container before every inference.
+The predicted h5ad is copied out only after all checks and inference succeed. An
+adjacent receipt records the immutable image digest plus checkpoint, input, and
+output hashes. Existing output is reused only when that complete receipt still
+matches. The host `state` executable is retained as a CLI compatibility identity;
+it is not run.
+
 The default uses `gpt-5.6-sol`, high reasoning, and 15 evolution rounds. It writes a
 `demo_run.json` manifest:
 
@@ -70,8 +102,8 @@ batch exploration without exposing candidate labels. Hidden measured responses
 remain owned by the isolated evaluator and never enter the Agent context.
 
 This is a compatibility demo, not the final VC loop. `run_state_inference` runs
-once on the bare-metal host before the Agent starts, and `state_predict` serves
-the same precomputed effects to each proposal round. It also returns a
+once in the rootless-Podman sandbox before the Agent starts, and `state_predict`
+serves the same precomputed effects to each proposal round. It also returns a
 `response_manifest_artifact_id` and `predicted_cells_artifact_id`; later Bio
 tools can accept the manifest ID and resolve the full predicted-cell H5AD
 without asking the model for a host path. The Agent changes a ranking; it does

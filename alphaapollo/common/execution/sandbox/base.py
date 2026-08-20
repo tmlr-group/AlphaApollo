@@ -87,6 +87,10 @@ class SandboxProfile:
     # Orthogonal to cpu_seconds: --cpus throttles rate, cpu_seconds (RLIMIT_CPU)
     # bounds total CPU time and kills a runaway command.
     cpus: float | None = None
+    # Container-only: GPUs to pass through via CDI (``nvidia.com/gpu``).
+    # Empty tuple means no GPU. Values are operator-resolved device selectors,
+    # never model-authored; they name an accelerator grant, not an env override.
+    gpus: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
@@ -136,6 +140,17 @@ class SandboxProfile:
                 raise SandboxProfileError(f"SandboxProfile.cpus must be finite, got {self.cpus}")
             if self.cpus <= 0:
                 raise SandboxProfileError(f"SandboxProfile.cpus must be positive, got {self.cpus}")
+        if not isinstance(self.gpus, tuple) or any(
+            not isinstance(g, str) or not g.strip() for g in self.gpus
+        ):
+            raise SandboxProfileError(
+                "SandboxProfile.gpus must be a tuple of non-empty device selectors"
+            )
+        if self.gpus and self.kind != "podman":
+            raise SandboxProfileError(
+                f"SandboxProfile {self.name!r} declares gpus for kind={self.kind!r}, "
+                "but only the podman backend implements CDI GPU passthrough"
+            )
         if self.kind == _LOCAL_SUBPROCESS_KIND:
             # Both fields are container-only. Carrying either on a local profile
             # would read as configuration while changing nothing: the local
@@ -237,6 +252,23 @@ PODMAN_DEFAULT = SandboxProfile(
     image="python:3.11-slim",
 )
 
+#: Virtual Cell inference (STATE et al.) — rootless Podman + CDI GPU passthrough.
+#: Long wall-clock and memory for model load + inference; no network; no host
+#: mounts (verified artifact staging is the only input channel, added at call time).
+VC_SANDBOX_PROFILE = SandboxProfile(
+    name="vc_sandbox",
+    kind="podman",
+    timeout_seconds=1800,
+    cpu_seconds=1800,
+    memory_bytes=16 * 1024 * 1024 * 1024,  # 16 GiB
+    max_open_files=4096,  # CDI GPU passthrough opens many /dev/nvidia* files
+    max_processes=1024,  # torch/numpy fork many worker processes; 64 is too small
+    network=False,
+    allow_host_mounts=False,
+    image="localhost/alphaapollo-state:v1",
+    gpus=(),
+)
+
 #: Verifier-side isolated workspace — the strictest policy (no net, no host mounts).
 VERIFIER_DEFAULT = SandboxProfile(
     name="verifier_default",
@@ -255,6 +287,7 @@ _PRESETS: dict[str, SandboxProfile] = {
         LEAN_DEFAULT,
         VERIFIER_DEFAULT,
         PODMAN_DEFAULT,
+        VC_SANDBOX_PROFILE,
     )
 }
 

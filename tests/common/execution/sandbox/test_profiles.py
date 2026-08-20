@@ -134,6 +134,10 @@ def test_local_subprocess_profile_carries_no_container_only_field() -> None:
         SandboxProfile(name="x", kind="local_subprocess", image="python:3.11-slim")
     with pytest.raises(SandboxProfileError, match="cpus"):
         SandboxProfile(name="x", kind="local_subprocess", cpus=0.5)
+    with pytest.raises(SandboxProfileError, match="CDI GPU"):
+        SandboxProfile(name="x", kind="local_subprocess", gpus=("0",))
+    with pytest.raises(SandboxProfileError, match="CDI GPU"):
+        SandboxProfile(name="x", kind="docker", image="img", gpus=("0",))
     # Container kinds keep both, and every preset already satisfies the rule.
     assert SandboxProfile(name="x", kind="podman", image="img", cpus=0.5).cpus == 0.5
 
@@ -164,6 +168,7 @@ def test_list_profiles_sorted_and_complete() -> None:
         "lean_default",
         "verifier_default",
         "podman_default",
+        "vc_sandbox",
     }
 
 
