@@ -38,7 +38,8 @@ _DE_FIXTURE = {
             {"candidate_id": "PERT_A", "gene_id": "MKI67", "effect_size": -4.0},
             {"candidate_id": "PERT_A", "gene_id": "PCNA", "effect_size": -3.0},
             {"candidate_id": "PERT_A", "gene_id": "ACTB", "effect_size": 0.1},
-        ]
+        ],
+        "candidate_dispositions": [{"candidate_id": "PERT_A", "status": "analyzed"}],
     },
 }
 _GENE_SETS = {
