@@ -70,10 +70,10 @@ import torch
 #     unit-testable on CPU without verl. Example shows DPO; SimPO/KTO variants noted.
 # ---------------------------------------------------------------------------
 def dpo_loss_core(
-    policy_chosen_logps: torch.Tensor,   # [batch] sum log p_theta(y_chosen | x)
+    policy_chosen_logps: torch.Tensor,  # [batch] sum log p_theta(y_chosen | x)
     policy_rejected_logps: torch.Tensor,  # [batch] sum log p_theta(y_rejected | x)
-    ref_chosen_logps: torch.Tensor,       # [batch] precomputed frozen-ref log-probs
-    ref_rejected_logps: torch.Tensor,     # [batch]
+    ref_chosen_logps: torch.Tensor,  # [batch] precomputed frozen-ref log-probs
+    ref_rejected_logps: torch.Tensor,  # [batch]
     beta: float = 0.1,
 ) -> tuple[torch.Tensor, dict[str, Any]]:
     """Standard DPO loss (Rafailov et al. 2023). Pure torch — no verl, no engine.

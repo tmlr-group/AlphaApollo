@@ -13,16 +13,38 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""On-policy training: sample -> evaluate -> update (verl gradient step).
+"""On-policy training: sample, evaluate, and update through verl.
 
-Entry: ``main_on_policy`` (hydra) -> ``task_runner.AlphaApolloTaskRunner`` ->
-``trainer.AlphaApolloRayPPOTrainer`` (verl ``RayPPOTrainer`` subclass). The
-advantage estimator is selected by ``algorithm.adv_estimator``; GRPO is verl-native,
-CoDaPO lives in ``algorithms.codapo`` (registered via ``@register_adv_est``).
+The public re-exports are resolved lazily so importing ``alphaapollo.learning``
+does not require the optional torch/verl runtime.
 """
 
-from alphaapollo.learning.on_policy import metrics
-from alphaapollo.learning.on_policy.reward_manager import penalty
-from alphaapollo.learning.on_policy.reward_manager.penalty import apply_invalid_action_penalty
-from alphaapollo.learning.on_policy.metrics import compute_episode_metrics
-from alphaapollo.learning.on_policy.trainer import AlphaApolloRayPPOTrainer
+from __future__ import annotations
+
+from importlib import import_module
+from typing import Any
+
+__all__ = [
+    "AlphaApolloRayPPOTrainer",
+    "apply_invalid_action_penalty",
+    "compute_episode_metrics",
+    "metrics",
+    "penalty",
+]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "metrics":
+        return import_module("alphaapollo.learning.on_policy.metrics")
+    if name == "penalty":
+        return import_module("alphaapollo.learning.on_policy.reward_manager.penalty")
+    if name == "compute_episode_metrics":
+        module = import_module("alphaapollo.learning.on_policy.metrics")
+        return module.compute_episode_metrics
+    if name == "apply_invalid_action_penalty":
+        module = import_module("alphaapollo.learning.on_policy.reward_manager.penalty")
+        return module.apply_invalid_action_penalty
+    if name == "AlphaApolloRayPPOTrainer":
+        module = import_module("alphaapollo.learning.on_policy.trainer")
+        return module.AlphaApolloRayPPOTrainer
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

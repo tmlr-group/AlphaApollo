@@ -1,135 +1,150 @@
-# -------------------------------
-# build-system
-# -------------------------------
 [build-system]
-requires = [
-    "setuptools>=61.0",
-    "wheel"
-]
+requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
-# -------------------------------
-# project (PEP 621 metadata)
-# -------------------------------
 [project]
 name = "alphaapollo"
-version = "3.0.0"
-description = "AlphaApollo: multi-turn environment-driven RL training framework"
+version = "3.1.0.dev0"
+description = "Clean architecture foundation for AlphaApollo"
 license = {file = "LICENSE"}
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [{name = "AlphaApollo maintainers"}]
 requires-python = ">=3.10"
-# NOTE: verl is intentionally NOT a PyPI dependency here.
-# verl is installed editable from the pinned submodule BEFORE this package:
-#   pip install -e third_party/verl --no-deps
-# Listing a bare "verl" here would let `pip install -e .` silently pull the
-# unrelated public verl package from PyPI (the fork-vs-submodule confusion this
-# migration exists to eliminate). See INSTALL.md for the required install order.
-#
-# This [project] table is authoritative under PEP 621/PEP 517. The dependency
-# set and extras below are the real install requirements; setup.py no longer
-# declares them (its install_requires/extras_require would be silently ignored).
 dependencies = [
-    "accelerate",
-    "codetiming",
-    "colorlog",
-    "datasets",
-    "dill",
-    "fire",
-    "gym",
-    "gymnasium",
-    "hydra-core",
-    "multiprocess>=0.70.16",
-    "numpy<2.0.0",
-    "orjson",
-    "packaging>=20.0",
-    "pandas",
-    "peft==0.19.1",
-    "psutil",
-    "pyarrow>=19.0.0",
-    "pybind11",
-    "pylatexenc",
-    "qwen-vl-utils[decord]",
-    "ray[default]==2.55.1",
-    "rdkit",
-    # Aligned with requirements-verl.txt (verl 0.9 matrix).
-    "tensordict>=0.10",
-    "tensorboard",
-    "torchdata",
-    "transformers",
-    "wandb",
+    "hydra-core>=1.3",
+    "numpy>=1.24",
+    "omegaconf>=2.3",
+    "pydantic>=2.7,<3",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "pre-commit", "py-spy"]
-prime = ["pyext"]
-geo = ["mathruler"]
-gpu = ["liger-kernel", "flash-attn"]
-math = ["math-verify"]
-vllm = ["tensordict>=0.10", "vllm>=0.8.5,<=0.12.0"]
-sglang = ["tensordict>=0.10", "sglang[srt,openai]==0.4.6.post5", "torch-memory-saver>=0.0.5"]
-research = ["swebench", "terminal-bench", "docker>=7.0.0", "pyyaml>=6.0"]
+# The Workflow YAML entry point is part of the base package; ``api`` only adds
+# the optional live OpenAI-compatible transport.
+api = ["openai>=1.0"]
+# Only the MCP tool bridge needs this: the server process that hands
+# AlphaApollo's own tools to an external coding agent, and any MCP client work
+# built on the same official SDK. Nothing on the native path imports it.
+# The upper bound is load-bearing: mcp 2.0 rewrote the low-level server and
+# dropped the decorator API and mcp.shared.memory that the bridge is built on.
+mcp = ["mcp>=1.27,<2"]
+test = [
+    "pytest>=7.0",
+    "pyarrow>=15,<26",
+    "sympy>=1.12,<2",
+    "pyyaml>=6.0",
+    "hydra-core>=1.3",
+    "omegaconf>=2.3",
+    "requests>=2.31",
+    "mcp>=1.27,<2",
+]
+dev = [
+    "openai>=1.0",
+    "pytest>=7.0",
+    "pyarrow>=15,<26",
+    "sympy>=1.12,<2",
+    "ruff==0.15.6",
+    "pyyaml>=6.0",
+    "hydra-core>=1.3",
+    "omegaconf>=2.3",
+    "requests>=2.31",
+    "mcp>=1.27,<2",
+]
+learning = [
+    "torch>=2.1",
+    "tensordict>=0.10,<=0.10.0",
+    "datasets>=2.16,<6",
+    "hydra-core>=1.3",
+    "omegaconf>=2.3",
+    "ray>=2.10",
+    "transformers>=4.51",
+    "pillow>=10",
+    "requests>=2.31",
+    "openai>=1.23.6",
+    "pyyaml>=6.0",
+    "textgrad==0.1.8",
+    "gepa==0.1.3",
+    "skillopt @ git+https://github.com/microsoft/SkillOpt.git@e4ea6a6771e797ef820cdd8bfea64c57e0481065",
+]
+environments = ["omegaconf>=2.3", "requests>=2.31"]
+# Dataset preparation is optional for runtime-only installations.
+#
+# Both upper bounds are the next major after the one the suite is run against,
+# measured in this workspace: datasets 5.0.1 and pyarrow 25.0.1. An open range
+# would promise every future major, and neither project keeps a stable API
+# across one -- ``datasets`` 3.0 changed script-dataset loading and ``pyarrow``
+# bumps its major yearly. Raise a bound only after running ``pytest -q`` against
+# the new major and updating the version recorded here.
+data = ["datasets>=2.16,<6", "pyarrow>=15,<26"]
+# LIBERO is deliberately NOT an extra, and `prepare_libero` therefore never
+# requires one to be installed: it imports the benchmark API only when a row is
+# normalized, and accepts a `checkout_path` instead. Measured against upstream
+# rather than assumed:
+#   * https://github.com/Lifelong-Robot-Learning/LIBERO declares
+#     `install_requires=[]` while `libero/libero/benchmark/__init__.py` imports
+#     `torch`, so a pip install of it produces a package that cannot import.
+#   * That `setup.py` uses `find_packages()` with no `MANIFEST.in`, and
+#     `bddl_files/`, `init_files/`, and `assets/` hold no `__init__.py`, so the
+#     BDDL and initial-state files this preparer reads ship only in a checkout.
+#   * The `libero` project on PyPI (0.1.1) is a separate repackaging by
+#     huggingface/lerobot-libero, not the upstream `robotics/UPSTREAM.md`
+#     documents, and pins `robosuite==1.4.0` and `robomimic==0.2.0`.
+# Clone the official repository and pass `--checkout-path`; see
+# `alphaapollo/data_preprocess/robotics/UPSTREAM.md`.
+# LIBERO-Pro is also deliberately NOT an extra. `prepare_liberopro` imports
+# `rpent-liberopro==0.1.1` only while validating or generating rows; that
+# distribution declares the complete robosuite/MuJoCo environment stack, which
+# metadata-only and runtime-only AlphaApollo installations must not inherit.
+# Symbolic answer grading; integer-answer benchmarks never need it.
+# Run against sympy 1.14.0; sympy 2 is unreleased and unmeasured.
+math = ["sympy>=1.12,<2"]
+# Backward-compatible narrow extra for callers that only need local Parquet I/O.
+# Bound must stay identical to the ``data`` extra: one version everywhere.
+data-parquet = ["pyarrow>=15,<26"]
+# No `robocasa` extra: the snapshot generator's one new third-party import
+# is `robocasa` itself, which is a source install (see
+# alphaapollo/data_preprocess/robotics/UPSTREAM.md) that brings its own
+# robosuite/mujoco/numpy pins. An extra naming those transitive packages
+# would read as "this installs the generator's runtime" while installing
+# something that still cannot run it. Preparation needs none of it.
+search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
+sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 
 [project.urls]
 Homepage = "https://github.com/tmlr-group/AlphaApollo"
 
-[project.scripts]
-alphaapollo-context = "alphaapollo.core.tools.context.cli:main"
-
-# -------------------------------
-# tool.ruff - Linting configuration
-# -------------------------------
-[tool.ruff]
-# Note: While the formatter will attempt to format lines such that they remain within the line-length,
-# it isn't a hard upper bound, and formatted lines may exceed the line-length.
-line-length = 300 # TODO: Reduce this to a more reasonable value
-
-[tool.ruff.lint]
-isort = {known-first-party = ["verl"]}
-# c.f. https://github.com/vllm-project/vllm/blob/ce8d6b75fc0586045df75ee1568a5b5f9957251b/pyproject.toml
-select = [
-    # pycodestyle
-    "E",
-    # Pyflakes
-    "F",
-    # pyupgrade
-    "UP",
-    # flake8-bugbear
-    "B",
-    # isort
-    "I",
-    "G",
-]
-ignore = [
-    # star imports
-    "F405", "F403",
-    # lambda expression assignment
-    "E731",
-    # Loop control variable not used within loop body
-    "B007",
-    # f-string format
-    "UP032",
-    "UP007",
-    # `.log()` statement uses f-string
-    "G004",
-]
-
-# -------------------------------
-# tool.setuptools - Additional config
-# -------------------------------
 [tool.setuptools]
-# True means `setuptools` will attempt to include all relevant files in package_data automatically.
-# This corresponds to `include_package_data=True` in setup.py.
 include-package-data = true
+
+[tool.setuptools.package-data]
+"alphaapollo.configs" = ["*.yaml", "*/*.yaml"]
+"alphaapollo.common.artifacts" = ["json/*.json"]
+"alphaapollo.common.execution.tools" = ["json/*.json"]
+"alphaapollo.common.trajectory" = ["json/*.json"]
+"alphaapollo.common.prompts" = ["README.md"]
+"alphaapollo.common.prompts.resources.roles" = ["*.yaml"]
+"alphaapollo.common.prompts.resources.environments" = ["*.yaml"]
+"alphaapollo.data_preprocess.robotics.snapshots" = ["*.jsonl", "*.json"]
+"alphaapollo.learning.adapters" = ["json/*.json"]
+# The pi tool bridge is a TypeScript extension pi loads with -e, not source.
+"alphaapollo.reasoning.runtime.external.bridge" = ["*.ts"]
+"alphaapollo.learning.on_policy" = [
+    "configs/*.yaml",
+    "algorithms/*/configs/*.yaml",
+]
+"alphaapollo.learning.off_policy" = ["configs/*.yaml"]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["alphaapollo*"]
 
 [tool.pytest.ini_options]
-markers = [
-    "lean: integration test requiring the pinned alphaapollo-lean Docker image",
-    "docker: integration test requiring a Docker daemon",
-    "network: marks tests that require network access",
-    "real_model: integration test requiring a real Qwen3-8B vLLM endpoint (TRACK-01); skips cleanly when absent/unhealthy"
-]
+addopts = "--strict-markers"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+isort = {known-first-party = ["alphaapollo"]}
+select = ["E", "F", "B", "I", "UP"]

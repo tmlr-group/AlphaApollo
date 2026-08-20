@@ -9,13 +9,13 @@ Launch (custom HF model, e.g. the CausalMLP conv LM):
     python -m alphaapollo.learning.on_policy.main_on_policy_hf \\
         actor_rollout_ref.model.path=/tmp/causal_mlp_hf \\
         actor_rollout_ref.model.trust_remote_code=true \\
-        actor_rollout_ref.model.use_remove_padding=false \\
         +actor_rollout_ref.model.override_config.attn_implementation=sdpa \\
-        actor_rollout_ref.rollout.name=hf actor_rollout_ref.rollout.n=8 \\
-        algorithm.adv_estimator=grpo \\
         reward.custom_reward_function.path=/tmp/pipeline_reward.py \\
         data.train_files=/tmp/pipeline_prompts.parquet \\
         trainer.total_training_steps=2 trainer.n_gpus_per_node=2 ...
+
+`rollout.name=hf`, `use_remove_padding=false`, and the GRPO defaults come from the
+`ppo_trainer_hf` overlay (see `configs/ppo_trainer_hf.yaml`).
 
 Heavy imports (ray, run_ppo, the task runner) live inside `main_entry` so the module stays
 import-safe for `--cfg job` introspection.
@@ -54,9 +54,10 @@ def main_entry(config):
     run_ppo(config, task_runner_class=runner_cls)
 
 
-# Reuse the AA single-turn GRPO smoke config (it carries the verl ppo_trainer base via hydra
-# searchpath + sane smoke defaults). Override rollout.name=hf + use_remove_padding=false per launch.
-@hydra.main(config_path="configs", config_name="ppo_trainer_smoke", version_base=None)
+# Single-turn GRPO overlay for custom architectures: rollout.name=hf +
+# use_remove_padding=false + HF engine knobs (see configs/ppo_trainer_hf.yaml,
+# layered on the shared alphaapollo_on_policy base).
+@hydra.main(config_path="configs", config_name="ppo_trainer_hf", version_base=None)
 def main(config):
     main_entry(config)
 

@@ -11,7 +11,7 @@
 #   - data.custom_cls is null → uses default MultiTurnSFTDataset
 #
 # GPU-free resolve gate (D-06):
-#   python -m alphaapollo.trainer.main_sft --cfg job
+#   python -m alphaapollo.learning.off_policy.main_off_policy --cfg job
 
 # Put verl's installed config package on Hydra's search path so `- sft_trainer_engine`
 # below resolves to third_party/verl/verl/trainer/config/sft_trainer_engine.yaml
