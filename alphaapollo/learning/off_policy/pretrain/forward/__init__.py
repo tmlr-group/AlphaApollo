@@ -1,4 +1,5 @@
 """Forward-step components for pretrain (registry + selection)."""
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.base import BaseForwardStep, Registry
@@ -12,6 +13,9 @@ def get_forward_step(name: str) -> BaseForwardStep:
 
 
 # Side-effect registration — MUST follow the FORWARD definition above.
-from alphaapollo.learning.off_policy.pretrain.forward import causal_lm, masked_diffusion  # noqa: E402,F401
+from alphaapollo.learning.off_policy.pretrain.forward import (  # noqa: E402,F401
+    causal_lm,
+    masked_diffusion,
+)
 
 __all__ = ["FORWARD", "get_forward_step"]

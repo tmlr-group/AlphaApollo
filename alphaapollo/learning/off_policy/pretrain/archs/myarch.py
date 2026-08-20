@@ -17,6 +17,7 @@ it can reach RL.
 
 The ``build`` signature is fixed (the adapter calls it) — do not change it.
 """
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.archs import ARCHS
@@ -29,7 +30,9 @@ class MyArch(BaseModelBuilder):
 
     name = "myarch"
 
-    def build(self, args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None):
+    def build(
+        self, args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None
+    ):
         from megatron.core.models.gpt import GPTModel
         from megatron.core.models.gpt.gpt_layer_specs import (
             get_gpt_layer_with_transformer_engine_spec,

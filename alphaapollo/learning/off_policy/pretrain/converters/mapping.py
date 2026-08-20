@@ -12,16 +12,18 @@ Mapping format (JSON object loaded from a path or passed as a dict):
   "num_layers": 28,            # int, or omitted to infer from a layered tensor's dim-0
   "rules": [
     {"from": "<mcore_key>",                       "to": "<hf_key>"},                  # rename
-    {"from": "<mcore_key>",                       "to": "<hf_key with {i}>", "layers": true},  # per-layer
+    {"from": "<mcore_key>",                "to": "<hf_key with {i}>", "layers": true},  # per-layer
     {"from": "<mcore_key>",                       "to": ["<hf1>", "<hf2>"],            # split
                    "split_dim": 0, "split_sizes": [n1, n2]},
-    {"from": "<mcore_key>",                       "to": ["<hf1 {i}>", ...], "layers": true,   # per-layer split
+    {"from": "<mcore_key>",          "to": ["<hf1 {i}>", ...], "layers": true,  # per-layer split
                    "split_dim": 0, "split_sizes": [...]},
-    {"from": "<maybe-absent mcore_key>",          "to": "...", "optional": true},     # skip if absent
-    {                                             "to": "<hf_key {i}>", "layers": true, "fill_zeros": [d]}, # zero-fill
-    {"from": "...self_attention.linear_qkv.weight", "to": ["...q_proj.weight {i}",        # GQA QKV (grouped)
+    {"from": "<maybe-absent mcore_key>",   "to": "...", "optional": true},  # skip if absent
+    {   # "from" omitted                                    "to": "<hf_key {i}>", "layers": true,
+    "fill_zeros": [d]},  # zero-fill
+    {"from": "...linear_qkv.weight",           "to": ["...q_proj.weight {i}",  # GQA QKV (grouped)
                   "...k_proj.weight {i}", "...v_proj.weight {i}"], "layers": true,
-                  "split": "qkv_grouped", "num_query_groups": 2, "q_dim": 896, "kv_dim": 128}
+                  "split": "qkv_grouped", "num_query_groups": 2, "q_dim": 896,
+                  "kv_dim": 128}
   ]
 }
 ```
@@ -33,7 +35,8 @@ Rule fields:
 - ``split_dim``/``split_sizes`` : when ``to`` is a list, flat-split the (per-layer) tensor along
                ``split_dim`` into ``split_sizes`` chunks (torch.split). Use for gate|up etc.
 - ``split``   : ``"qkv_grouped"`` => IGNORE split_dim/split_sizes and regroup the fused QKV into
-               q/k/v by query group (GQA-correct; needs ``num_query_groups``, ``q_dim``, ``kv_dim``).
+               q/k/v by query group (GQA-correct; needs ``num_query_groups``,
+               ``q_dim``, ``kv_dim``).
                Use for ``self_attention.linear_qkv.{weight,bias}``; a flat split_sizes is WRONG for
                >1 kv group (silently permutes heads).
 - ``optional``: if ``from`` is absent in the checkpoint, skip the rule instead of erroring.
@@ -43,6 +46,7 @@ Select via the registry (``get_converter('mapping')``) or run as a tool:
 ``python -m alphaapollo.learning.off_policy.pretrain.converters.mapping --mcore <dir> --out <dir>
    --mapping map.json --config cfg.json [--num-layers N]``
 """
+
 from __future__ import annotations
 
 import json
@@ -87,8 +91,9 @@ def _chunks(src: torch.Tensor, rule: dict) -> list[torch.Tensor]:
     - default (flat): ``torch.split(src, split_sizes, dim=split_dim)`` (gate|up, etc.).
     """
     if rule.get("split") == "qkv_grouped":
-        return list(_split_qkv_grouped(
-            src, rule["q_dim"], rule["kv_dim"], rule["num_query_groups"]))
+        return list(
+            _split_qkv_grouped(src, rule["q_dim"], rule["kv_dim"], rule["num_query_groups"])
+        )
     return list(torch.split(src, rule["split_sizes"], dim=rule["split_dim"]))
 
 
@@ -117,7 +122,7 @@ def _apply_rule(hf: dict, sd: dict, rule: dict, num_layers: int) -> None:
         return t[i] if (layered and i is not None) else t
 
     def emit(keys, tensors):
-        for k, t in zip(keys, tensors):
+        for k, t in zip(keys, tensors, strict=True):
             hf[k] = t
 
     if not layered:
@@ -147,8 +152,15 @@ class MappingConverter(BaseCheckpointConverter):
 
     name = "mapping"
 
-    def export(self, mcore_ckpt_dir: str, hf_out_dir: str, *, mapping: Any, config: Any,
-               num_layers: int | None = None) -> str:
+    def export(
+        self,
+        mcore_ckpt_dir: str,
+        hf_out_dir: str,
+        *,
+        mapping: Any,
+        config: Any,
+        num_layers: int | None = None,
+    ) -> str:
         """Apply ``mapping`` to the mcore checkpoint; write ``hf_out_dir`` (config + safetensors).
 
         Args:
@@ -178,8 +190,10 @@ class MappingConverter(BaseCheckpointConverter):
         referenced = {r.get("from") for r in rules if r.get("from")}
         unmapped = sorted(set(sd) - referenced)
         if unmapped:
-            print(f"[mapping] WARNING: {len(unmapped)} ckpt tensor(s) not covered by any rule: "
-                  f"{unmapped[:6]}{' ...' if len(unmapped) > 6 else ''}")
+            print(
+                f"[mapping] WARNING: {len(unmapped)} ckpt tensor(s) not covered by any rule: "
+                f"{unmapped[:6]}{' ...' if len(unmapped) > 6 else ''}"
+            )
 
         os.makedirs(hf_out_dir, exist_ok=True)
         save_file(hf, os.path.join(hf_out_dir, "model.safetensors"), metadata={"format": "pt"})
@@ -192,7 +206,9 @@ class MappingConverter(BaseCheckpointConverter):
 def _main() -> None:
     import argparse
 
-    ap = argparse.ArgumentParser(description="Convert any mcore checkpoint to HuggingFace via a mapping.")
+    ap = argparse.ArgumentParser(
+        description="Convert any mcore checkpoint to HuggingFace via a mapping."
+    )
     ap.add_argument("--mcore", required=True, help="Megatron torch_dist checkpoint dir")
     ap.add_argument("--out", required=True, help="output HuggingFace model dir")
     ap.add_argument("--mapping", required=True, help="mapping JSON path (or 'name' registry key)")
@@ -200,7 +216,11 @@ def _main() -> None:
     ap.add_argument("--num-layers", type=int, default=None)
     args = ap.parse_args()
     get_converter("mapping").export(
-        args.mcore, args.out, mapping=args.mapping, config=args.config, num_layers=args.num_layers,
+        args.mcore,
+        args.out,
+        mapping=args.mapping,
+        config=args.config,
+        num_layers=args.num_layers,
     )
 
 

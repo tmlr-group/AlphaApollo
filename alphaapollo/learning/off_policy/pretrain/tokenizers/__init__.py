@@ -1,4 +1,5 @@
 """Tokenizer components for pretrain (registry + selection)."""
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.base import BaseTokenizer, Registry

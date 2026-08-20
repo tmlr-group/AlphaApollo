@@ -14,6 +14,7 @@ This component overrides ``BaseForwardStep.forward_step`` (the base template thr
 ``batch['loss_mask']``, which does not fit diffusion); the per-token CE is produced in ``compute``
 via the ``_diffuse`` helper, and ``forward_step`` threads ``(mask, weight)`` into ``loss_func``.
 """
+
 from __future__ import annotations
 
 from functools import partial
@@ -57,12 +58,12 @@ class MaskedDiffusionForward(BaseForwardStep):
         from megatron.training import get_args
 
         mask_id, t_min, t_max = self._diffusion_args(get_args())
-        tokens = batch["tokens"]                       # [b,s] clean originals
+        tokens = batch["tokens"]  # [b,s] clean originals
         b, s = tokens.shape
 
         # one timestep per step; mask each token independently with prob t (absorb diffusion)
         t = torch.empty(1, device=tokens.device).uniform_(t_min, t_max).item()
-        mask = torch.rand(b, s, device=tokens.device) < t        # [b,s] bool: which positions to mask
+        mask = torch.rand(b, s, device=tokens.device) < t  # [b,s] bool: which positions to mask
         corrupted = torch.where(mask, torch.full_like(tokens, mask_id), tokens)
         padding_mask = torch.ones(b, s, device=tokens.device, dtype=tokens.dtype)  # no-pad path
 
@@ -97,8 +98,10 @@ class MaskedDiffusionForward(BaseForwardStep):
         """
         per_tok_ce = output_tensor.float()
         mask_f = mask.to(per_tok_ce.dtype)
-        loss = weight * torch.sum(per_tok_ce * mask_f)            # weight = 1/t (per-step scalar)
-        num_tokens = torch.tensor(mask_f.numel(), dtype=torch.int, device=per_tok_ce.device)  # num_valid (b*s)
+        loss = weight * torch.sum(per_tok_ce * mask_f)  # weight = 1/t (per-step scalar)
+        num_tokens = torch.tensor(
+            mask_f.numel(), dtype=torch.int, device=per_tok_ce.device
+        )  # num_valid (b*s)
         report = {"lm loss": torch.cat([loss.clone().detach().view(1), num_tokens.view(1)])}
 
         from megatron.training import get_args

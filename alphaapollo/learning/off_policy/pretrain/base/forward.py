@@ -1,4 +1,5 @@
 """Abstract base for pluggable forward-step + loss components (template method)."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

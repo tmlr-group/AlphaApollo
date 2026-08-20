@@ -19,6 +19,7 @@ TP group is up), the same bar as the ``bridge`` converter. The converter itself 
 
 Select with ``--converter causal_mlp`` (or ``get_converter('causal_mlp')``).
 """
+
 from __future__ import annotations
 
 import json
@@ -50,7 +51,9 @@ def _detect_prefix(sd) -> str:
 
 def _causal_mlp_num_layers(hf: dict) -> int:
     """Layer count from the exported keys (``layers.{i}.norm1.weight``)."""
-    ids = [int(m.group(1)) for k in hf for m in [re.fullmatch(r"layers\.(\d+)\.norm1\.weight", k)] if m]
+    ids = [
+        int(m.group(1)) for k in hf for m in [re.fullmatch(r"layers\.(\d+)\.norm1\.weight", k)] if m
+    ]
     return (max(ids) + 1) if ids else 0
 
 
@@ -61,25 +64,34 @@ class CausalMLPConverter(BaseCheckpointConverter):
     name = "causal_mlp"
 
     def export(
-        self, mcore_ckpt_dir: str, hf_out_dir: str, *,
-        hidden_size: int = 512, ffn_size: int = 1024, conv_kernel: int = 8,
-        vocab_size: int = None, layer_norm_eps: float = 1e-5,
-        eos_token_id: int = None, bos_token_id: int = None,
+        self,
+        mcore_ckpt_dir: str,
+        hf_out_dir: str,
+        *,
+        hidden_size: int = 512,
+        ffn_size: int = 1024,
+        conv_kernel: int = 8,
+        vocab_size: int = None,
+        layer_norm_eps: float = 1e-5,
+        eos_token_id: int = None,
+        bos_token_id: int = None,
     ) -> str:
         """Read the CausalMLP torch_dist checkpoint and write an HF CausalMLP dir (safetensors +
         config.json). ``num_layers``/``vocab_size`` are derived from the checkpoint when present."""
         from safetensors.torch import save_file
 
         iter_dir = _latest_iter_dir(mcore_ckpt_dir)
-        sd = _load_mcore_state_dict(iter_dir)          # the REAL torch_dist read path
+        sd = _load_mcore_state_dict(iter_dir)  # the REAL torch_dist read path
         if not sd:
             raise ValueError(
                 f"CausalMLP converter read 0 tensors from {iter_dir}. The checkpoint must be a "
-                "Megatron torch_dist checkpoint with the CausalMLP model tensors in its metadata.")
+                "Megatron torch_dist checkpoint with the CausalMLP model tensors in its metadata."
+            )
 
         prefix = _detect_prefix(sd)
-        hf = {(k[len(prefix):] if prefix and k.startswith(prefix) else k): v
-              for k, v in sd.items()}
+        hf = {
+            (k[len(prefix) :] if prefix and k.startswith(prefix) else k): v for k, v in sd.items()
+        }
 
         actual_layers = _causal_mlp_num_layers(hf)
         actual_vocab = int(hf["embed.weight"].shape[0]) if "embed.weight" in hf else vocab_size
@@ -88,8 +100,11 @@ class CausalMLPConverter(BaseCheckpointConverter):
 
         os.makedirs(hf_out_dir, exist_ok=True)
         # bf16 to match config torch_dtype=bfloat16 (lossless if trained bf16; ckpt loads fp32).
-        save_file({k: v.to(torch.bfloat16).contiguous() for k, v in hf.items()},
-                  os.path.join(hf_out_dir, "model.safetensors"), metadata={"format": "pt"})
+        save_file(
+            {k: v.to(torch.bfloat16).contiguous() for k, v in hf.items()},
+            os.path.join(hf_out_dir, "model.safetensors"),
+            metadata={"format": "pt"},
+        )
         cfg = {
             "architectures": ["CausalMLPForCausalLM"],
             "model_type": "causal_mlp",
@@ -113,6 +128,8 @@ class CausalMLPConverter(BaseCheckpointConverter):
             cfg["bos_token_id"] = bos_token_id
         with open(os.path.join(hf_out_dir, "config.json"), "w") as f:
             json.dump(cfg, f, indent=2)
-        print(f"[causal_mlp] exported {len(hf)} tensors -> {hf_out_dir} "
-              f"(layers={actual_layers}, vocab={actual_vocab}, prefix={prefix!r})")
+        print(
+            f"[causal_mlp] exported {len(hf)} tensors -> {hf_out_dir} "
+            f"(layers={actual_layers}, vocab={actual_vocab}, prefix={prefix!r})"
+        )
         return hf_out_dir

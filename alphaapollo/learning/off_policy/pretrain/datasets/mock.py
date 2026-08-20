@@ -4,6 +4,7 @@ The bring-up / smoke path (``--dataset mock``). ``MockGPTDataset`` generates ran
 so no corpus or mmap files are required. Body moved verbatim from the former ``data.py``
 (MockGPTDataset branch).
 """
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.base import BaseDatasetProvider

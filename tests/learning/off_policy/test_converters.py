@@ -7,6 +7,7 @@ each source row so the test asserts exactly which rows land in q vs k vs v (rath
 round-tripping the converter's own op, which is true for any split order). Pure torch, no
 mcore/transformers/GPU needed.
 """
+
 from __future__ import annotations
 
 import torch
@@ -32,8 +33,8 @@ def test_split_qkv_grouped_row_assignment_gqa2():
     assert q.shape == (8, 3)
     # q_proj = [g0 heads, g1 heads] concatenated in group order
     assert q[:, 0].tolist() == [0, 1, 2, 3, 8, 9, 10, 11]
-    assert k[:, 0].tolist() == [4, 5, 12, 13]   # g0 k=rows4-5, g1 k=rows12-13
-    assert v[:, 0].tolist() == [6, 7, 14, 15]   # g0 v=rows6-7, g1 v=rows14-15
+    assert k[:, 0].tolist() == [4, 5, 12, 13]  # g0 k=rows4-5, g1 k=rows12-13
+    assert v[:, 0].tolist() == [6, 7, 14, 15]  # g0 v=rows6-7, g1 v=rows14-15
 
 
 def test_split_qkv_grouped_flat_differs_for_gqa():
@@ -76,7 +77,7 @@ def test_chunks_qkv_grouped_rule_produces_grouped_layout():
     w = torch.arange(16, dtype=torch.float).view(16, 1).expand(16, 3).clone()  # sentinel rows
     rule = {"split": "qkv_grouped", "q_dim": 8, "kv_dim": 4, "num_query_groups": 2}
     q, k, v = _chunks(w, rule)
-    assert q[:, 0].tolist() == [0, 1, 2, 3, 8, 9, 10, 11]   # grouped q (g0 heads then g1 heads)
+    assert q[:, 0].tolist() == [0, 1, 2, 3, 8, 9, 10, 11]  # grouped q (g0 heads then g1 heads)
     assert k[:, 0].tolist() == [4, 5, 12, 13]
     assert v[:, 0].tolist() == [6, 7, 14, 15]
 
@@ -85,8 +86,9 @@ def test_chunks_qkv_grouped_differs_from_flat_rule():
     # The qkv_grouped rule must NOT equal a flat split for GQA (>1 group) — that is the review #1
     # bug class the mapping converter must avoid.
     w = torch.arange(16, dtype=torch.float).view(16, 1).expand(16, 3).clone()
-    grouped_q = _chunks(w, {"split": "qkv_grouped", "q_dim": 8, "kv_dim": 4,
-                            "num_query_groups": 2})[0]
+    grouped_q = _chunks(
+        w, {"split": "qkv_grouped", "q_dim": 8, "kv_dim": 4, "num_query_groups": 2}
+    )[0]
     flat_q = _chunks(w, {"split_sizes": [8, 4, 4], "split_dim": 0})[0]
     assert not torch.equal(grouped_q, flat_q)
 
@@ -99,6 +101,7 @@ def test_bridge_converter_resolves_and_supports_qwen2():
         from megatron.bridge import AutoBridge
     except Exception:
         import pytest
+
         pytest.skip("megatron.bridge not installed")
     from alphaapollo.learning.off_policy.pretrain.converters import get_converter
 
@@ -106,8 +109,9 @@ def test_bridge_converter_resolves_and_supports_qwen2():
     assert bc.name == "bridge"
     # bridge covers the standard families via its registry (AutoBridge.supports needs an
     # `architectures` field; list_supported_models is the reliable coverage check).
-    assert "Qwen2ForCausalLM" in AutoBridge.list_supported_models(), \
+    assert "Qwen2ForCausalLM" in AutoBridge.list_supported_models(), (
         "bridge should cover the qwen2 family"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -132,7 +136,7 @@ def test_grouped_reinterleave_catches_flat_extraction():
     # gate version compared against _split_qkv_grouped of the same tensor, which passed for a
     # flat bug too — circular.)
     w = _sentinel_qkv(q_dim=8, kv_dim=4)
-    q_flat, k_flat, v_flat = w[0:8], w[8:12], w[12:16]   # FLAT (wrong for GQA=2)
+    q_flat, k_flat, v_flat = w[0:8], w[8:12], w[12:16]  # FLAT (wrong for GQA=2)
     assert not torch.equal(_grouped_reinterleave(q_flat, k_flat, v_flat, 8, 4, 2), w)
 
 
@@ -140,7 +144,7 @@ def test_grouped_reinterleave_catches_k_v_swap():
     # TEETH: swapping k and v (another mapping bug) must also fail the re-interleave vs raw check.
     w = _sentinel_qkv(q_dim=8, kv_dim=4)
     q, k, v = _split_qkv_grouped(w, 8, 4, num_kv_groups=2)
-    assert not torch.equal(_grouped_reinterleave(q, v, k, 8, 4, 2), w)   # k,v swapped
+    assert not torch.equal(_grouped_reinterleave(q, v, k, 8, 4, 2), w)  # k,v swapped
 
 
 # --------------------------------------------------------------------------- #
@@ -174,6 +178,7 @@ def _synth_decoder_sd(num_layers, hidden=4, heads=2, kv_groups=1, ffn=3, vocab=5
 
 def _exported_layer_ids(out_dir):
     from safetensors import safe_open
+
     ids = set()
     with safe_open(out_dir + "/model.safetensors", framework="pt") as f:
         for k in f.keys():
@@ -188,31 +193,48 @@ def test_decoder_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
     too-large value used to IndexError. Build a 3-layer synthetic ckpt, pass num_layers=99, assert
     exactly 3 layers come out in BOTH the config and the safetensors."""
     import json
+
     from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
 
     monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
     out = str(tmp_path)
     _dec.DecoderConverter().export(
-        out, out, num_layers=99, hidden_size=4, num_attention_heads=2,
-        num_query_groups=1, ffn_hidden_size=3)
+        out,
+        out,
+        num_layers=99,
+        hidden_size=4,
+        num_attention_heads=2,
+        num_query_groups=1,
+        ffn_hidden_size=3,
+    )
 
     cfg = json.load(open(tmp_path / "config.json"))
-    assert cfg["num_hidden_layers"] == 3, "export used the caller's num_layers (round-4 #2 truncation)"
+    assert cfg["num_hidden_layers"] == 3, (
+        "export used the caller's num_layers (round-4 #2 truncation)"
+    )
     assert _exported_layer_ids(out) == {0, 1, 2}, "exported the wrong layer count"
 
 
 def test_qwen2_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
-    """Same teeth-check for the qwen2 converter (the DEFAULT converter — same bug class as decoder)."""
+    """Same teeth-check for the qwen2 converter (the DEFAULT converter — same bug
+    class as decoder)."""
     import json
+
     from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
 
     monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
     out = str(tmp_path)
     _q.Qwen2Converter().export(
-        out, out, num_layers=1, hidden_size=4, num_attention_heads=2,
-        num_query_groups=1, ffn_hidden_size=3)   # num_layers=1 is WRONG (would truncate to 1 layer)
+        out,
+        out,
+        num_layers=1,
+        hidden_size=4,
+        num_attention_heads=2,
+        num_query_groups=1,
+        ffn_hidden_size=3,
+    )  # num_layers=1 is WRONG (would truncate to 1 layer)
 
     cfg = json.load(open(tmp_path / "config.json"))
     assert cfg["num_hidden_layers"] == 3, "qwen2 export used the caller's num_layers (round-4 #2)"
@@ -235,28 +257,38 @@ def test_causal_mlp_generation_is_padding_independent():
     import torch
 
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf"))
+        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+    )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
     modeling = importlib.import_module("modeling_causal_mlp")
 
     torch.manual_seed(0)
-    cfg = modeling.CausalMLPConfig(vocab_size=64, hidden_size=24, num_hidden_layers=4,
-                                   intermediate_size=48, conv_kernel=4, eos_token_id=63, pad_token_id=0)
+    cfg = modeling.CausalMLPConfig(
+        vocab_size=64,
+        hidden_size=24,
+        num_hidden_layers=4,
+        intermediate_size=48,
+        conv_kernel=4,
+        eos_token_id=63,
+        pad_token_id=0,
+    )
     model = modeling.CausalMLPForCausalLM(cfg).eval()
 
     prompt_a = [5, 6, 7]
     prompt_b = [10, 11, 12, 13, 14]
-    max_p = max(len(prompt_a), len(prompt_b))   # 5
+    max_p = max(len(prompt_a), len(prompt_b))  # 5
     new = 6
 
     # Unbatched A (no padding).
     solo = model.generate(
         input_ids=torch.tensor([prompt_a]),
         attention_mask=torch.ones(1, len(prompt_a), dtype=torch.long),
-        max_new_tokens=new, do_sample=False, use_cache=False,
+        max_new_tokens=new,
+        do_sample=False,
+        use_cache=False,
     )[0].tolist()
-    resp_solo = solo[len(prompt_a):]
+    resp_solo = solo[len(prompt_a) :]
 
     # Batched: A left-padded to max_p alongside B; A's real tokens are NOT at the sequence start.
     def left_pad(ids):
@@ -265,12 +297,16 @@ def test_causal_mlp_generation_is_padding_independent():
     batch = model.generate(
         input_ids=torch.tensor([left_pad(prompt_a), prompt_b]),
         attention_mask=torch.tensor([[0, 0, 1, 1, 1], [1, 1, 1, 1, 1]], dtype=torch.long),
-        max_new_tokens=new, do_sample=False, use_cache=False,
+        max_new_tokens=new,
+        do_sample=False,
+        use_cache=False,
     )
     resp_batched = batch[0].tolist()[max_p:]
 
-    assert resp_solo == resp_batched, \
-        f"CausalMLP generation is NOT padding-isolated (round-5 F2): solo={resp_solo} batched={resp_batched}"
+    assert resp_solo == resp_batched, (
+        f"CausalMLP generation is NOT padding-isolated (round-5 F2): "
+        f"solo={resp_solo} batched={resp_batched}"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -279,26 +315,45 @@ def test_causal_mlp_generation_is_padding_independent():
 def test_decoder_export_default_eps_is_mcore_default(tmp_path, monkeypatch):
     """round-5 F1: the exported ``rms_norm_eps`` must default to 1e-5 (mcore ``layernorm_epsilon``
     default), NOT the stale hard-coded 1e-6 — and an explicit value must be honored. Without this,
-    a ckpt trained via the documented command (mcore default 1e-5) is exported with 1e-6 -> HF logits
+    a ckpt trained via the documented command (mcore default 1e-5) is exported
+    with 1e-6 -> HF logits
     drift. Reverting to 1e-6 fails the first assertion."""
     import json
+
     from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
 
     monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
-    monkeypatch.setattr(_dec, "_layernorm_epsilon_from_ckpt", lambda d: None)  # synth ckpt has no args
+    monkeypatch.setattr(
+        _dec, "_layernorm_epsilon_from_ckpt", lambda d: None
+    )  # synth ckpt has no args
 
     out = str(tmp_path)
-    _dec.DecoderConverter().export(out, out, num_layers=3, hidden_size=4,
-                                   num_attention_heads=2, num_query_groups=1, ffn_hidden_size=3)
+    _dec.DecoderConverter().export(
+        out,
+        out,
+        num_layers=3,
+        hidden_size=4,
+        num_attention_heads=2,
+        num_query_groups=1,
+        ffn_hidden_size=3,
+    )
     cfg = json.load(open(tmp_path / "config.json"))
-    assert cfg["rms_norm_eps"] == 1e-5, \
+    assert cfg["rms_norm_eps"] == 1e-5, (
         f"default rms_norm_eps must be the mcore default 1e-5, got {cfg['rms_norm_eps']}"
+    )
 
     out2 = str(tmp_path / "o2")
-    _dec.DecoderConverter().export(out2, out2, num_layers=3, hidden_size=4,
-                                   num_attention_heads=2, num_query_groups=1, ffn_hidden_size=3,
-                                   rms_norm_eps=1e-6)
+    _dec.DecoderConverter().export(
+        out2,
+        out2,
+        num_layers=3,
+        hidden_size=4,
+        num_attention_heads=2,
+        num_query_groups=1,
+        ffn_hidden_size=3,
+        rms_norm_eps=1e-6,
+    )
     cfg2 = json.load(open(tmp_path / "o2" / "config.json"))
     assert cfg2["rms_norm_eps"] == 1e-6, "explicit rms_norm_eps override not honored"
 
@@ -315,26 +370,29 @@ def test_normalization_eps_materially_changes_logits():
     import torch
 
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf"))
+        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+    )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
     modeling = importlib.import_module("modeling_causal_mlp")
 
     def build(eps):
         torch.manual_seed(1)
-        cfg = modeling.CausalMLPConfig(vocab_size=64, hidden_size=24, num_hidden_layers=3,
-                                       intermediate_size=48, conv_kernel=4)
+        cfg = modeling.CausalMLPConfig(
+            vocab_size=64, hidden_size=24, num_hidden_layers=3, intermediate_size=48, conv_kernel=4
+        )
         cfg.layer_norm_eps = eps
         return modeling.CausalMLPForCausalLM(cfg).eval()
 
     m5, m6 = build(1e-5), build(1e-6)
-    m6.load_state_dict(m5.state_dict(), strict=False)   # identical weights; only eps differs
+    m6.load_state_dict(m5.state_dict(), strict=False)  # identical weights; only eps differs
     ids = torch.tensor([[5, 6, 7, 8]])
     with torch.no_grad():
         logits_5 = m5(ids).logits
         logits_6 = m6(ids).logits
-    assert not torch.allclose(logits_5, logits_6, atol=1e-5), \
+    assert not torch.allclose(logits_5, logits_6, atol=1e-5), (
         "normalization eps did not change logits — then the F1 fix would be a no-op"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -362,14 +420,16 @@ def test_causal_mlp_converter_round_trip(tmp_path, monkeypatch):
 
     # Build a real HF fixture model; its state_dict stands in for the (synthetic) torch_dist sd.
     fixture_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf"))
+        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+    )
     if fixture_dir not in sys.path:
         sys.path.insert(0, fixture_dir)
     modeling = importlib.import_module("modeling_causal_mlp")
 
     torch.manual_seed(0)
-    cfg = modeling.CausalMLPConfig(vocab_size=64, hidden_size=24, num_hidden_layers=3,
-                                   intermediate_size=48, conv_kernel=4)
+    cfg = modeling.CausalMLPConfig(
+        vocab_size=64, hidden_size=24, num_hidden_layers=3, intermediate_size=48, conv_kernel=4
+    )
     cfg.layer_norm_eps = 1e-5
     src = modeling.CausalMLPForCausalLM(cfg).eval()
     synth_sd = {k: v.detach().clone() for k, v in src.state_dict().items()}
@@ -380,7 +440,8 @@ def test_causal_mlp_converter_round_trip(tmp_path, monkeypatch):
     out = str(tmp_path)
     _cm.CausalMLPConverter().export(out, out, hidden_size=24, ffn_size=48, conv_kernel=4)
 
-    # (b) exported safetensors reload cleanly into a fresh model and reproduce logits (bf16 rountr-trip).
+    # (b) exported safetensors reload cleanly into a fresh model and reproduce
+    # logits (bf16 round-trip).
     exported = load_file(os.path.join(out, "model.safetensors"))
     fresh = modeling.CausalMLPForCausalLM(cfg).eval()
     missing, unexpected = fresh.load_state_dict(exported, strict=False)
@@ -391,8 +452,9 @@ def test_causal_mlp_converter_round_trip(tmp_path, monkeypatch):
     with torch.no_grad():
         src_logits = src(ids).logits.float()
         fresh_logits = fresh(ids).logits.float()
-    assert torch.allclose(src_logits, fresh_logits, atol=1e-2), \
+    assert torch.allclose(src_logits, fresh_logits, atol=1e-2), (
         "CausalMLP converter export did not round-trip logits (round-5 F5)"
+    )
 
 
 def test_causal_mlp_converter_strips_prefix(tmp_path, monkeypatch):
@@ -414,10 +476,13 @@ def test_causal_mlp_converter_strips_prefix(tmp_path, monkeypatch):
     monkeypatch.setattr(_cm, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_cm, "_load_mcore_state_dict", lambda d: synth)
     out = str(tmp_path)
-    _cm.CausalMLPConverter().export(out, out, hidden_size=4, ffn_size=8, conv_kernel=4, vocab_size=8)
+    _cm.CausalMLPConverter().export(
+        out, out, hidden_size=4, ffn_size=8, conv_kernel=4, vocab_size=8
+    )
     from safetensors.torch import load_file
-    keys = set(load_file(os.path.join(out, "model.safetensors")).keys())
-    assert "embed.weight" in keys and "layers.0.norm1.weight" in keys, \
-        f"prefix not stripped (round-5 F5): {sorted(keys)}"
-    assert all(not k.startswith("model.") for k in keys), "model. prefix leaked into export"
 
+    keys = set(load_file(os.path.join(out, "model.safetensors")).keys())
+    assert "embed.weight" in keys and "layers.0.norm1.weight" in keys, (
+        f"prefix not stripped (round-5 F5): {sorted(keys)}"
+    )
+    assert all(not k.startswith("model.") for k in keys), "model. prefix leaked into export"

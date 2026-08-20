@@ -1,4 +1,5 @@
 """Abstract base for pluggable pretrain dataset providers."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

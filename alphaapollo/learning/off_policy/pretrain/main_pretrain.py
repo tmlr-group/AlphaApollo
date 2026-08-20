@@ -27,6 +27,7 @@ Runs in the ``alphaapollo-pretrain`` conda env (torch 2.12+cu13 + TE 2.17 + mega
 clone at /home/tangyujiang/Megatron-LM-bridge). Heavy imports are inside ``main_entry`` so the
 module is import-safe without a GPU.
 """
+
 from __future__ import annotations
 
 import time
@@ -39,41 +40,57 @@ def _extra_args(parser):
     """AlphaApollo-specific Megatron args — the pluggable component selectors."""
     group = parser.add_argument_group(title="alphaapollo")
     group.add_argument(
-        "--arch", type=str, default="gpt",
+        "--arch",
+        type=str,
+        default="gpt",
         help="Model architecture: a registry name ('gpt', 'example_custom') or "
-             "'custom:<module>:<Class>' (a BaseModelBuilder subclass). See archs/.",
+        "'custom:<module>:<Class>' (a BaseModelBuilder subclass). See archs/.",
     )
     group.add_argument(
-        "--dataset", type=str, default=None,
+        "--dataset",
+        type=str,
+        default=None,
         help="Dataset provider: 'gpt_mmap' (real corpus; --data-path) or 'mock' (--mock-data), "
-             "or 'custom:<module>:<Class>'. Default: 'mock' if --mock-data else 'gpt_mmap'.",
+        "or 'custom:<module>:<Class>'. Default: 'mock' if --mock-data else 'gpt_mmap'.",
     )
     group.add_argument(
-        "--forward", type=str, default="causal_lm",
+        "--forward",
+        type=str,
+        default="causal_lm",
         help="Forward-step component (default 'causal_lm'), or 'custom:<module>:<Class>'.",
     )
     group.add_argument(
-        "--converter", type=str, default="qwen2",
+        "--converter",
+        type=str,
+        default="qwen2",
         help="mcore->HF checkpoint converter used post-training (default 'qwen2'), or "
-             "'custom:<module>:<Class>'. Resolved lazily by the export tooling, not at train time.",
+        "'custom:<module>:<Class>'. Resolved lazily by the export tooling, not at train time.",
     )
     group.add_argument(
-        "--diff-mask-id", type=int, default=None,
+        "--diff-mask-id",
+        type=int,
+        default=None,
         help="[masked_diffusion only] token id used as [MASK] for corruption. "
-             "Required when --forward masked_diffusion.",
+        "Required when --forward masked_diffusion.",
     )
     group.add_argument(
-        "--diff-t-min", type=float, default=1e-3,
+        "--diff-t-min",
+        type=float,
+        default=1e-3,
         help="[masked_diffusion] lower bound of the diffusion timestep t~U(t_min, t_max).",
     )
     group.add_argument(
-        "--diff-t-max", type=float, default=0.999,
+        "--diff-t-max",
+        type=float,
+        default=0.999,
         help="[masked_diffusion] upper bound of the timestep (keep <1 to bound the 1/t weight).",
     )
     group.add_argument(
-        "--load-hf", type=str, default=None,
+        "--load-hf",
+        type=str,
+        default=None,
         help="HuggingFace model dir to load weights from (continued-pretrain; arch args MUST "
-             "match this HF model). Currently blocked by a bridge<->mcore0.18 API drift.",
+        "match this HF model). Currently blocked by a bridge<->mcore0.18 API drift.",
     )
     return parser
 

@@ -5,6 +5,7 @@ The converter now lives at ``converters/qwen2.py`` (``Qwen2Converter``, register
 docs/scripts imports (e.g. ``docs/runbooks/pretrain-usage.md``, ``examples/pretrain/*.sh``)
 keep working. New code should use ``converters.get_converter("qwen2").export(...)``.
 """
+
 from __future__ import annotations
 
 

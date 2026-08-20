@@ -19,12 +19,11 @@ Reaching RL with this arch is the hard part: vLLM cannot load it, so RL must use
 ``alphaapollo.learning.off_policy.pretrain.converters.causal_mlp`` (select with ``--converter
 causal_mlp``). The checked-in HF mirror lives at ``tests/fixtures/causal_mlp_hf/``.
 """
+
 from __future__ import annotations
 
-import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
 from megatron.core.transformer.module import MegatronModule
 
 from alphaapollo.learning.off_policy.pretrain.archs import ARCHS
@@ -40,10 +39,10 @@ class CausalDepthwiseConv(nn.Module):
         self.conv = nn.Conv1d(hidden, hidden, kernel_size=kernel, groups=hidden, bias=True)
 
     def forward(self, x):  # x: [b, s, h]
-        xt = x.transpose(1, 2)                 # [b, h, s]
-        xt = F.pad(xt, (self.kernel - 1, 0))   # left-pad -> [b, h, s+k-1] (causal)
-        out = self.conv(xt)                     # [b, h, s]
-        return out.transpose(1, 2)              # [b, s, h]
+        xt = x.transpose(1, 2)  # [b, h, s]
+        xt = F.pad(xt, (self.kernel - 1, 0))  # left-pad -> [b, h, s+k-1] (causal)
+        out = self.conv(xt)  # [b, h, s]
+        return out.transpose(1, 2)  # [b, s, h]
 
 
 class GLUMLP(nn.Module):
@@ -70,8 +69,8 @@ class CausalMLPLayer(nn.Module):
         self.mlp = GLUMLP(hidden, ffn)
 
     def forward(self, x):
-        x = x + self.conv(self.norm1(x))   # token mixing (looks back `kernel` tokens)
-        x = x + self.mlp(self.norm2(x))    # channel mixing (per-token)
+        x = x + self.conv(self.norm1(x))  # token mixing (looks back `kernel` tokens)
+        x = x + self.mlp(self.norm2(x))  # channel mixing (per-token)
         return x
 
 
@@ -105,7 +104,7 @@ class CausalMLPModel(MegatronModule):
         for layer in self.layers:
             h = layer(h)
         h = self.final_norm(h)
-        logits = self.lm_head(h)                       # [b, s, V]
+        logits = self.lm_head(h)  # [b, s, V]
         if labels is None:
             return logits
         # Megatron GPTDataset PRE-SHIFTS the data (gpt_dataset.py: tokens=text[:-1],
@@ -113,9 +112,10 @@ class CausalMLPModel(MegatronModule):
         # compares logits vs labels POSITION-BY-POSITION (no extra shift). So we must NOT shift
         # again — a logits[:,:-1]/labels[:,1:] here trains token t to predict t+2 (review #3).
         b, s, v = logits.shape
-        ce = F.cross_entropy(logits.reshape(-1, v), labels.reshape(-1),
-                             reduction="none", ignore_index=-100)
-        return ce.view(b, s)                            # [b, s], aligned to loss_mask
+        ce = F.cross_entropy(
+            logits.reshape(-1, v), labels.reshape(-1), reduction="none", ignore_index=-100
+        )
+        return ce.view(b, s)  # [b, s], aligned to loss_mask
 
 
 @ARCHS.register("causal_mlp")
@@ -124,7 +124,9 @@ class CausalMLPArch(BaseModelBuilder):
 
     name = "causal_mlp"
 
-    def build(self, args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None):
+    def build(
+        self, args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None
+    ):
         from megatron.training import print_rank_0
         from megatron.training.arguments import core_transformer_config_from_args
 

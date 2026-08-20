@@ -4,6 +4,7 @@ Moved verbatim from the former ``forward_step.py`` and mapped onto the
 ``BaseForwardStep`` hooks (``get_batch`` / ``compute`` / ``loss_func``); the concrete
 ``forward_step`` template method comes from the base class.
 """
+
 from __future__ import annotations
 
 import torch

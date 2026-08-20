@@ -5,22 +5,29 @@ This is NOT a transformer: causal depthwise-conv token mixing + GLU channel mixi
 pre-norm blocks. generate() recomputes the full sequence each step (no KV cache) — correct,
 just slow; fine for short RL rollouts.
 """
-from typing import Optional
 
-import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers import PretrainedConfig, PreTrainedModel, GenerationMixin
+from transformers import GenerationMixin, PretrainedConfig, PreTrainedModel
 from transformers.modeling_outputs import CausalLMOutputWithPast
 
 
 class CausalMLPConfig(PretrainedConfig):
     model_type = "causal_mlp"
 
-    def __init__(self, vocab_size=8192, hidden_size=512, num_hidden_layers=6,
-                 intermediate_size=1024, conv_kernel=8, layer_norm_eps=1e-5,
-                 tie_word_embeddings=False, num_attention_heads=8, num_key_value_heads=8,
-                 **kwargs):
+    def __init__(
+        self,
+        vocab_size=8192,
+        hidden_size=512,
+        num_hidden_layers=6,
+        intermediate_size=1024,
+        conv_kernel=8,
+        layer_norm_eps=1e-5,
+        tie_word_embeddings=False,
+        num_attention_heads=8,
+        num_key_value_heads=8,
+        **kwargs,
+    ):
         super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)
         self.vocab_size = vocab_size
         self.hidden_size = hidden_size
@@ -47,7 +54,7 @@ class CausalDepthwiseConv(nn.Module):
 
     def forward(self, x):  # [b, s, h]
         xt = x.transpose(1, 2)
-        xt = F.pad(xt, (self.kernel - 1, 0))   # causal left-pad
+        xt = F.pad(xt, (self.kernel - 1, 0))  # causal left-pad
         return self.conv(xt).transpose(1, 2)
 
 
@@ -78,7 +85,8 @@ class CausalMLPLayer(nn.Module):
         # a later layer's causal conv would then fold that non-zero pad into neighbouring real
         # tokens -> batched (left-padded) generation differs from unbatched. Re-masking each layer
         # keeps pad at 0 at every conv input, so a real token's conv window sees only real tokens
-        # (pad neighbours contribute 0) == unbatched (causal left-pad is also 0). (round-5 review F2)
+        # (pad neighbours contribute 0) == unbatched (causal left-pad is also 0).
+        # (round-5 review F2)
         if attention_mask is not None:
             x = x * attention_mask.unsqueeze(-1).to(x.dtype)
         return x
@@ -121,8 +129,17 @@ class CausalMLPForCausalLM(PreTrainedModel, GenerationMixin):
     def set_output_embeddings(self, value):
         self.lm_head = value
 
-    def forward(self, input_ids, attention_mask=None, labels=None, past_key_values=None,
-                use_cache=False, cache_position=None, position_ids=None, **kwargs):
+    def forward(
+        self,
+        input_ids,
+        attention_mask=None,
+        labels=None,
+        past_key_values=None,
+        use_cache=False,
+        cache_position=None,
+        position_ids=None,
+        **kwargs,
+    ):
         h = self.embed(input_ids)
         if attention_mask is not None:
             # Zero out padding positions so the causal conv doesn't fold pad-token embeddings
@@ -139,12 +156,14 @@ class CausalMLPForCausalLM(PreTrainedModel, GenerationMixin):
             shift_labels = labels[:, 1:].contiguous()
             loss = F.cross_entropy(
                 shift_logits.view(-1, shift_logits.size(-1)),
-                shift_labels.view(-1), ignore_index=-100,
+                shift_labels.view(-1),
+                ignore_index=-100,
             )
         return CausalLMOutputWithPast(loss=loss, logits=logits)
 
-    def prepare_inputs_for_generation(self, input_ids, past_key_values=None, attention_mask=None,
-                                      **kwargs):
+    def prepare_inputs_for_generation(
+        self, input_ids, past_key_values=None, attention_mask=None, **kwargs
+    ):
         # Propagate attention_mask into forward during generation. Dropping it here (the prior
         # version returned only input_ids) meant generate() forwarded with attention_mask=None, so
         # the pad-zeroing in forward never ran -> padded batch generation leaked across samples.
@@ -167,9 +186,9 @@ class CausalMLPForCausalLM(PreTrainedModel, GenerationMixin):
 # via the AutoModel.register below. Setting it to CausalMLPForCausalLM would break that fallback.
 try:
     from transformers import AutoConfig, AutoModel, AutoModelForCausalLM
+
     AutoConfig.register("causal_mlp", CausalMLPConfig)
     AutoModel.register("causal_mlp", CausalMLPForCausalLM)
     AutoModelForCausalLM.register("causal_mlp", CausalMLPForCausalLM)
 except Exception:
     pass
-

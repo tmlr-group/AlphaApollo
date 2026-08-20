@@ -7,6 +7,7 @@ Megatron 0.18's ``pretrain()`` calls three providers with fixed signatures (see
 those signatures, so the ABCs in ``base/`` stay free of Megatron coupling — all Megatron-shape
 knowledge lives here.
 """
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.base import (
@@ -29,14 +30,19 @@ def make_dataset_provider(provider: BaseDatasetProvider):
 def make_model_provider(builder: BaseModelBuilder):
     """Wrap a model builder as Megatron's ``model_provider(pre_process, post_process, ...)``."""
 
-    def _model_provider(pre_process=True, post_process=True, vp_stage=None, config=None,
-                        pg_collection=None):
+    def _model_provider(
+        pre_process=True, post_process=True, vp_stage=None, config=None, pg_collection=None
+    ):
         from megatron.training import get_args
 
         args = get_args()
         return builder.build(
-            args, pre_process, post_process,
-            vp_stage=vp_stage, config=config, pg_collection=pg_collection,
+            args,
+            pre_process,
+            post_process,
+            vp_stage=vp_stage,
+            config=config,
+            pg_collection=pg_collection,
         )
 
     return _model_provider

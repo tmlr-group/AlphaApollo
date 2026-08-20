@@ -1,4 +1,5 @@
 """Null tokenizer component (synthesizes mock tokens; wraps Megatron's ``NullTokenizer``)."""
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.base import BaseTokenizer
@@ -8,7 +9,8 @@ from alphaapollo.learning.off_policy.pretrain.tokenizers import TOKENIZERS
 @TOKENIZERS.register("NullTokenizer")
 @TOKENIZERS.register("null")
 class NullTokenizer(BaseTokenizer):
-    """Configures Megatron to build a NullTokenizer (no corpus; uses ``--null-tokenizer-eod-id``)."""
+    """Configures Megatron to build a NullTokenizer (no corpus;
+    uses ``--null-tokenizer-eod-id``)."""
 
     name = "null"
 

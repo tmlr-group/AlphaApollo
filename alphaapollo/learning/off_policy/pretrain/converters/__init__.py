@@ -18,12 +18,14 @@ And three generalization paths for architectures the built-ins don't cover:
 - **D — ``custom:<module>:<Cls>``** : a user converter subclassing
   :class:`BaseCheckpointConverter` and implementing ``export(mcore_ckpt_dir, hf_out_dir, **opts)``.
   Best for novel architectures needing custom logic. Reusable helpers for D authors:
-  ``_split_qkv_grouped``, ``_grouped_reinterleave``, ``_load_mcore_state_dict``, ``_latest_iter_dir``
+  ``_split_qkv_grouped``, ``_grouped_reinterleave``, ``_load_mcore_state_dict``,
+  ``_latest_iter_dir``
   (from :mod:`...converters.qwen2`).
 
 Resolve any of the above with ``get_converter(name)`` or the CLI ``--converter <name|custom:...>``.
 The HF directory on disk is the only crossing from pretrain to the RL/SFT side.
 """
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.base import BaseCheckpointConverter, Registry

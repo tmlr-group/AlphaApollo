@@ -23,6 +23,7 @@ Verified on a real 28L Qwen2.5-0.5B (2-group) ckpt: bridge's auto export is **bi
 For a novel architecture bridge has no spec for (e.g. CausalMLP), use ``--converter mapping``
 (B, JSON rules) or a custom converter (D, ``--converter custom:<module>:<Cls>``).
 """
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.base import BaseCheckpointConverter
@@ -60,7 +61,8 @@ class BridgeConverter(BaseCheckpointConverter):
             raise ValueError(
                 f"[bridge] AutoBridge has no spec for model_type="
                 f"{getattr(hf_config, 'model_type', '?')!r}. For a novel architecture use "
-                f"`--converter mapping` (B) or a custom converter (D).")
+                f"`--converter mapping` (B) or a custom converter (D)."
+            )
 
         bridge = AutoBridge.from_hf_config(hf_config)
         iter_dir = _latest_iter_dir(mcore_ckpt_dir)
@@ -85,18 +87,25 @@ class BridgeConverter(BaseCheckpointConverter):
         except Exception:
             pass
         models = provider.provide_distributed_model(wrap_with_ddp=False)
-        # Load ALL pipeline stages into the ckpt weights (PP>1 → multiple models in the list; loading
+        # Load ALL pipeline stages into the ckpt weights (PP>1 → multiple models in
+        # the list; loading
         # only models[0] leaves later stages at random init → a half-correct HF export). Strip TE
-        # _extra_state keys: native mcore-0.18 ckpts use a NATIVE RMSNorm for decoder.final_layernorm
-        # (no _extra_state), so dc.load raises "Missing key" on the model's expected shards. They are
-        # FP8 metadata, irrelevant for weight export (export_hf_weights reads named_parameters only).
+        # _extra_state keys: native mcore-0.18 ckpts use a NATIVE RMSNorm for
+        # decoder.final_layernorm
+        # (no _extra_state), so dc.load raises "Missing key" on the model's expected
+        # shards. They are
+        # FP8 metadata, irrelevant for weight export (export_hf_weights reads
+        # named_parameters only).
         for model in models:
             sharded_sd = model.sharded_state_dict()
             sharded_sd = {k: v for k, v in sharded_sd.items() if "_extra_state" not in k}
             dc.load(sharded_sd, iter_dir, validate_access_integrity=False)
-        # sharded_sd references each model's parameters in-place -> all PP stages now have ckpt weights.
+        # sharded_sd references each model's parameters in-place -> all PP stages
+        # now have ckpt weights.
         # save_hf_pretrained takes the model LIST (it unwraps Float16Module etc. internally).
         bridge.save_hf_pretrained(models, hf_out_dir)
-        print(f"[bridge] exported via AutoBridge ({getattr(hf_config, 'model_type', '?')}) "
-              f"-> {hf_out_dir}")
+        print(
+            f"[bridge] exported via AutoBridge ({getattr(hf_config, 'model_type', '?')}) "
+            f"-> {hf_out_dir}"
+        )
         return hf_out_dir

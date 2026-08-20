@@ -23,6 +23,7 @@ parallelism / your own --arch-* args etc.) and must return a Megatron model. Eve
 NOTE: only the PRETRAIN side. A custom arch also needs its own mcore->HF converter (register a
 ``BaseCheckpointConverter``; the default ``"qwen2"`` is Qwen2-specific) before it can reach RL.
 """
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.archs import ARCHS
@@ -35,7 +36,9 @@ class ExampleCustomArch(BaseModelBuilder):
 
     name = "example_custom"
 
-    def build(self, args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None):
+    def build(
+        self, args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None
+    ):
         """Build a Megatron GPTModel. Replace the spec below with YOUR custom structure."""
         from megatron.core.models.gpt import GPTModel
         from megatron.core.models.gpt.gpt_layer_specs import (
@@ -44,7 +47,9 @@ class ExampleCustomArch(BaseModelBuilder):
         from megatron.training import print_rank_0
         from megatron.training.arguments import core_transformer_config_from_args
 
-        print_rank_0("[custom-arch] building EXAMPLE custom architecture (dense-GPT placeholder) ...")
+        print_rank_0(
+            "[custom-arch] building EXAMPLE custom architecture (dense-GPT placeholder) ..."
+        )
         if config is None:
             config = core_transformer_config_from_args(args)
 

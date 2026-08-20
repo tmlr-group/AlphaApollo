@@ -4,6 +4,7 @@ Points ``--data-path`` at mmap ``.bin``/``.idx`` files (preprocess text with Meg
 ``tools/preprocess_data.py``). The GPTDataset-building body is moved verbatim from the
 former ``data.py`` (GPTDataset branch).
 """
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.base import BaseDatasetProvider

@@ -5,10 +5,12 @@ parent `add_actor_rollout_worker` (`verl/trainer/main_ppo.py:126-146`) exactly, 
 `ActorRolloutRefWorker` -> `AAHFRolloutWorker`.
 
 `run()` is inherited verbatim from verl's TaskRunner — it builds the **native RayPPOTrainer**
-(single-turn GRPO). No trainer swap is needed: set `actor_rollout_ref.model.use_remove_padding=false`
+(single-turn GRPO). No trainer swap is needed: set
+`actor_rollout_ref.model.use_remove_padding=false`
 so the engine feeds the model padded `[bs,seq]` batches (the nested/jagged path is incompatible
 with non-transformer arches), and `rollout.name=hf` for generation.
 """
+
 from __future__ import annotations
 
 from verl.trainer.main_ppo import TaskRunner
@@ -31,7 +33,9 @@ class AlphaApolloHFTaskRunner(TaskRunner):
         lora_rank = config.actor_rollout_ref.model.get("lora", {}).get("rank", 0)
         if lora_rank <= 0:
             lora_rank = config.actor_rollout_ref.model.get("lora_rank", 0)
-        ref_in_actor = lora_rank > 0 or config.actor_rollout_ref.model.get("lora_adapter_path") is not None
+        ref_in_actor = (
+            lora_rank > 0 or config.actor_rollout_ref.model.get("lora_adapter_path") is not None
+        )
         # GRPO without KL -> no reference policy -> Role.ActorRollout (not ActorRolloutRef).
         if need_reference_policy(config) and not ref_in_actor:
             role = Role.ActorRolloutRef

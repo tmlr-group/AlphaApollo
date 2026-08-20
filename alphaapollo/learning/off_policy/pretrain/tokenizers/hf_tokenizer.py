@@ -1,4 +1,5 @@
 """HuggingFace tokenizer component (wraps Megatron's ``HuggingFaceTokenizer``)."""
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.base import BaseTokenizer
@@ -15,6 +16,4 @@ class HuggingFaceTokenizer(BaseTokenizer):
     def apply(self, args) -> None:
         args.tokenizer_type = "HuggingFaceTokenizer"
         if getattr(args, "tokenizer_model", None) in (None, "None"):
-            raise ValueError(
-                "HuggingFaceTokenizer requires --tokenizer-model <HF tokenizer dir>."
-            )
+            raise ValueError("HuggingFaceTokenizer requires --tokenizer-model <HF tokenizer dir>.")

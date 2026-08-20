@@ -20,6 +20,7 @@ Launch (custom HF model, e.g. the CausalMLP conv LM):
 Heavy imports (ray, run_ppo, the task runner) live inside `main_entry` so the module stays
 import-safe for `--cfg job` introspection.
 """
+
 from __future__ import annotations
 
 import hydra
@@ -30,9 +31,9 @@ def main_entry(config):
     import os
 
     import ray
+    from verl.experimental.reward_loop import migrate_legacy_reward_impl
     from verl.trainer.main_ppo import run_ppo
     from verl.utils.device import auto_set_device
-    from verl.experimental.reward_loop import migrate_legacy_reward_impl
 
     from alphaapollo.learning.on_policy.hf_task_runner import AlphaApolloHFTaskRunner
 
@@ -42,7 +43,9 @@ def main_entry(config):
     # pure race). NCCL_P2P_DISABLE=1 forces SHM transport and sidesteps it. Auto-enable for >1 GPU
     # (the HF-rollout path targets custom/small models where SHM-vs-NVLink bandwidth is moot) unless
     # the user already set NCCL_P2P_DISABLE. Driver os.environ propagates to Ray workers (verified).
-    n_gpus = int(getattr(config.trainer, "n_gpus_per_node", 1)) * int(getattr(config.trainer, "nnodes", 1))
+    n_gpus = int(getattr(config.trainer, "n_gpus_per_node", 1)) * int(
+        getattr(config.trainer, "nnodes", 1)
+    )
     if n_gpus > 1 and os.environ.get("NCCL_P2P_DISABLE") is None:
         os.environ["NCCL_P2P_DISABLE"] = "1"
 

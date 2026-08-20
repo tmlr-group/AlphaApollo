@@ -4,6 +4,7 @@ Used by every GPT-style dataset provider (real mmap corpus and mock). The tokeni
 built here via Megatron's ``build_tokenizer(args)`` — so the active ``BaseTokenizer.apply``
 must have run first (it configures ``args`` so the right tokenizer is built).
 """
+
 from __future__ import annotations
 
 

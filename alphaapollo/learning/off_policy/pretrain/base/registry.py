@@ -12,10 +12,12 @@ provides a small, self-contained ``Registry[T]`` mirroring the in-house semantic
 - ``get_or_custom(key)``: accepts ``"custom:<module>:<attr>"`` to import any zero-arg
   factory on the fly, else ``get(key)`` — the ``archs/`` escape hatch, generalized.
 """
+
 from __future__ import annotations
 
 import importlib
-from typing import Callable, Generic, TypeVar
+from collections.abc import Callable
+from typing import Generic, TypeVar
 
 T = TypeVar("T")
 
@@ -60,12 +62,10 @@ class Registry(Generic[T]):
     def get_or_custom(self, key: str) -> T:
         """``"custom:<module>:<attr>"`` imports + calls a zero-arg factory; else ``get(key)``."""
         if isinstance(key, str) and key.startswith("custom:"):
-            spec = key[len("custom:"):]
+            spec = key[len("custom:") :]
             mod_path, sep, attr = spec.rpartition(":")
             if not sep or not mod_path or not attr:
-                raise ValueError(
-                    f"{self._name}: 'custom:' needs '<module>:<attr>', got {key!r}."
-                )
+                raise ValueError(f"{self._name}: 'custom:' needs '<module>:<attr>', got {key!r}.")
             mod = importlib.import_module(mod_path)
             if not hasattr(mod, attr):
                 raise AttributeError(

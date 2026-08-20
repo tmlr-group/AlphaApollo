@@ -4,6 +4,7 @@ Moved verbatim from the former ``model_provider.py`` (``gpt_builder`` +
 ``_get_transformer_layer_spec`` + the ``--load-hf`` continued-pretrain hook), now wrapped as
 the ``"gpt"`` :class:`BaseModelBuilder`.
 """
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.archs import ARCHS
@@ -16,7 +17,9 @@ class GPTArch(BaseModelBuilder):
 
     name = "gpt"
 
-    def build(self, args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None):
+    def build(
+        self, args, pre_process, post_process, vp_stage=None, config=None, pg_collection=None
+    ):
         """Build a dense mcore GPTModel. TE vs local layer-spec is chosen by --transformer-impl."""
         from megatron.core.models.gpt import GPTModel
         from megatron.training import print_rank_0
@@ -55,7 +58,9 @@ class GPTArch(BaseModelBuilder):
 
             # mcore 0.18 TransformerConfig doesn't expose share_embeddings_and_output_weights,
             # but bridge.load_hf_weights reads it off model.config — set it explicitly.
-            model.config.share_embeddings_and_output_weights = not args.untie_embeddings_and_output_weights
+            model.config.share_embeddings_and_output_weights = (
+                not args.untie_embeddings_and_output_weights
+            )
             print_rank_0(f"[AA] continued-pretrain: loading HF weights from {args.load_hf} ...")
             bridge = AutoBridge.from_hf_pretrained(args.load_hf)
             bridge.load_hf_weights([model])

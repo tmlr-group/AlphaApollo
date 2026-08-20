@@ -18,6 +18,7 @@ Select with ``--converter decoder`` (alias ``--converter llama``). For NON-decod
 (e.g. the ``bert`` diffusion encoder, MoE, dual-encoder) write your own
 ``BaseCheckpointConverter`` under ``converters/`` — this one covers dense decoder-only LMs only.
 """
+
 from __future__ import annotations
 
 import json
@@ -42,8 +43,9 @@ _HF_PRESETS = {
 }
 
 
-def _mcore_to_decoder(sd, num_layers, hidden, num_heads, num_kv_groups, ffn_hidden,
-                      hf_model_type="qwen2"):
+def _mcore_to_decoder(
+    sd, num_layers, hidden, num_heads, num_kv_groups, ffn_hidden, hf_model_type="qwen2"
+):
     """Map a flat Megatron GPT state dict to the standard HF decoder-only state dict.
 
     Handles GQA (num_kv_groups), optional q/k/v bias (auto), and tied vs untied lm_head (auto).
@@ -85,7 +87,9 @@ def _mcore_to_decoder(sd, num_layers, hidden, num_heads, num_kv_groups, ffn_hidd
         out[p + "self_attn.q_proj.weight"] = q
         out[p + "self_attn.k_proj.weight"] = k
         out[p + "self_attn.v_proj.weight"] = v
-        if qkv_b is not None:  # arch has q/k/v bias (mcore fused bias uses the same per-group layout)
+        if (
+            qkv_b is not None
+        ):  # arch has q/k/v bias (mcore fused bias uses the same per-group layout)
             bq, bk, bv = _split_qkv_grouped(qkv_b[i], q_dim, kv_dim, num_kv_groups)
             out[p + "self_attn.q_proj.bias"] = bq
             out[p + "self_attn.k_proj.bias"] = bk
@@ -96,25 +100,46 @@ def _mcore_to_decoder(sd, num_layers, hidden, num_heads, num_kv_groups, ffn_hidd
         out[p + "input_layernorm.weight"] = qkv_ln[i].contiguous()
         fc1 = fc1_w[i]
         out[p + "mlp.gate_proj.weight"] = fc1[0:ffn_hidden].contiguous()
-        out[p + "mlp.up_proj.weight"] = fc1[ffn_hidden:2 * ffn_hidden].contiguous()
+        out[p + "mlp.up_proj.weight"] = fc1[ffn_hidden : 2 * ffn_hidden].contiguous()
         out[p + "mlp.down_proj.weight"] = fc2_w[i].contiguous()
         out[p + "post_attention_layernorm.weight"] = fc1_ln[i].contiguous()
     return out
 
 
-def _decoder_config(hf_model_type, num_layers, hidden, num_heads, num_kv_groups,
-                    ffn_hidden, vocab_size, rope_theta, max_position_embeddings,
-                    attention_bias, tie_word_embeddings, rms_norm_eps=1e-5):
-    arch, model_type = _HF_PRESETS.get(hf_model_type, (f"{hf_model_type.title()}ForCausalLM", hf_model_type))
+def _decoder_config(
+    hf_model_type,
+    num_layers,
+    hidden,
+    num_heads,
+    num_kv_groups,
+    ffn_hidden,
+    vocab_size,
+    rope_theta,
+    max_position_embeddings,
+    attention_bias,
+    tie_word_embeddings,
+    rms_norm_eps=1e-5,
+):
+    arch, model_type = _HF_PRESETS.get(
+        hf_model_type, (f"{hf_model_type.title()}ForCausalLM", hf_model_type)
+    )
     return {
-        "architectures": [arch], "model_type": model_type,
-        "hidden_size": hidden, "num_hidden_layers": num_layers,
-        "num_attention_heads": num_heads, "num_key_value_heads": num_kv_groups,
-        "intermediate_size": ffn_hidden, "vocab_size": vocab_size,
-        "hidden_act": "silu", "rms_norm_eps": rms_norm_eps,
-        "rope_theta": rope_theta, "max_position_embeddings": max_position_embeddings,
-        "tie_word_embeddings": tie_word_embeddings, "attention_bias": attention_bias,
-        "torch_dtype": "bfloat16", "use_cache": True,
+        "architectures": [arch],
+        "model_type": model_type,
+        "hidden_size": hidden,
+        "num_hidden_layers": num_layers,
+        "num_attention_heads": num_heads,
+        "num_key_value_heads": num_kv_groups,
+        "intermediate_size": ffn_hidden,
+        "vocab_size": vocab_size,
+        "hidden_act": "silu",
+        "rms_norm_eps": rms_norm_eps,
+        "rope_theta": rope_theta,
+        "max_position_embeddings": max_position_embeddings,
+        "tie_word_embeddings": tie_word_embeddings,
+        "attention_bias": attention_bias,
+        "torch_dtype": "bfloat16",
+        "use_cache": True,
     }
 
 
@@ -126,11 +151,20 @@ class DecoderConverter(BaseCheckpointConverter):
     name = "decoder"
 
     def export(
-        self, mcore_ckpt_dir: str, hf_out_dir: str, *,
-        num_layers: int = 28, hidden_size: int = 896, num_attention_heads: int = 14,
-        num_query_groups: int = 2, ffn_hidden_size: int = 4864, vocab_size: int = 151936,
-        rope_theta: float = 1_000_000, max_position_embeddings: int = 32_768,
-        hf_model_type: str = "qwen2", rms_norm_eps: float = None,
+        self,
+        mcore_ckpt_dir: str,
+        hf_out_dir: str,
+        *,
+        num_layers: int = 28,
+        hidden_size: int = 896,
+        num_attention_heads: int = 14,
+        num_query_groups: int = 2,
+        ffn_hidden_size: int = 4864,
+        vocab_size: int = 151936,
+        rope_theta: float = 1_000_000,
+        max_position_embeddings: int = 32_768,
+        hf_model_type: str = "qwen2",
+        rms_norm_eps: float = None,
     ) -> str:
         """Convert a Megatron-LM decoder dist-checkpoint to a HuggingFace decoder-only LM dir.
 
@@ -146,18 +180,28 @@ class DecoderConverter(BaseCheckpointConverter):
         actual_vocab = int(sd["embedding.word_embeddings.weight"].shape[0])
         actual_layers = _num_layers_from_ckpt(sd)
         if num_layers != actual_layers:
-            print(f"[decoder] WARNING: num_layers={num_layers} but checkpoint has {actual_layers} "
-                  f"layers; using the checkpoint's count (round-4 #2 — prevents silent truncation).")
+            print(
+                f"[decoder] WARNING: num_layers={num_layers} but checkpoint has {actual_layers} "
+                f"layers; using the checkpoint's count (round-4 #2 — prevents silent truncation)."
+            )
         has_bias = "decoder.layers.self_attention.linear_qkv.bias" in sd
         tied = "output_layer.weight" not in sd  # no separate output layer -> embeddings tied
         # RMSNorm eps must match the training eps or HF logits drift (round-5 review F1). Prefer the
         # caller's explicit value; else the ckpt's saved args; else the mcore default 1e-5 (NOT the
         # old hard-coded 1e-6, which was wrong for the documented training path).
-        actual_eps = (rms_norm_eps if rms_norm_eps is not None
-                      else _layernorm_epsilon_from_ckpt(mcore_ckpt_dir) or 1e-5)
+        actual_eps = (
+            rms_norm_eps
+            if rms_norm_eps is not None
+            else _layernorm_epsilon_from_ckpt(mcore_ckpt_dir) or 1e-5
+        )
 
         hf = _mcore_to_decoder(
-            sd, actual_layers, hidden_size, num_attention_heads, num_query_groups, ffn_hidden_size,
+            sd,
+            actual_layers,
+            hidden_size,
+            num_attention_heads,
+            num_query_groups,
+            ffn_hidden_size,
             hf_model_type=hf_model_type,
         )
         # Save bf16 to match config torch_dtype=bfloat16 (the model trains bf16; the ckpt loads as
@@ -166,12 +210,27 @@ class DecoderConverter(BaseCheckpointConverter):
         os.makedirs(hf_out_dir, exist_ok=True)
         save_file(hf, os.path.join(hf_out_dir, "model.safetensors"), metadata={"format": "pt"})
         with open(os.path.join(hf_out_dir, "config.json"), "w") as f:
-            json.dump(_decoder_config(
-                hf_model_type, actual_layers, hidden_size, num_attention_heads, num_query_groups,
-                ffn_hidden_size, actual_vocab, rope_theta, max_position_embeddings,
-                attention_bias=has_bias, tie_word_embeddings=tied, rms_norm_eps=actual_eps,
-            ), f, indent=2)
-        print(f"[decoder] exported {len(hf)} tensors -> {hf_out_dir} "
-              f"(hf={hf_model_type}, layers={actual_layers}, vocab={actual_vocab}, "
-              f"attn_bias={has_bias}, tied={tied})")
+            json.dump(
+                _decoder_config(
+                    hf_model_type,
+                    actual_layers,
+                    hidden_size,
+                    num_attention_heads,
+                    num_query_groups,
+                    ffn_hidden_size,
+                    actual_vocab,
+                    rope_theta,
+                    max_position_embeddings,
+                    attention_bias=has_bias,
+                    tie_word_embeddings=tied,
+                    rms_norm_eps=actual_eps,
+                ),
+                f,
+                indent=2,
+            )
+        print(
+            f"[decoder] exported {len(hf)} tensors -> {hf_out_dir} "
+            f"(hf={hf_model_type}, layers={actual_layers}, vocab={actual_vocab}, "
+            f"attn_bias={has_bias}, tied={tied})"
+        )
         return hf_out_dir

@@ -20,6 +20,7 @@ This covers the PRETRAIN side only. Converting a custom arch's mcore checkpoint 
 HuggingFace (for the RL env) is a separate, per-arch step — register a
 ``BaseCheckpointConverter`` under ``converters/`` (the default ``"qwen2"`` is Qwen2-specific).
 """
+
 from __future__ import annotations
 
 from alphaapollo.learning.off_policy.pretrain.base import BaseModelBuilder, Registry
@@ -35,7 +36,13 @@ def get_model_builder(name: str) -> BaseModelBuilder:
 
 
 # Side-effect registration — MUST follow the ARCHS definition above.
-from alphaapollo.learning.off_policy.pretrain.archs import bert, causal_mlp, example_custom, gpt, myarch  # noqa: E402,F401
+from alphaapollo.learning.off_policy.pretrain.archs import (  # noqa: E402,F401
+    bert,
+    causal_mlp,
+    example_custom,
+    gpt,
+    myarch,
+)
 
 # Backward-compat alias for the old module-global name (now a ``Registry``, not a dict).
 ARCH_REGISTRY = ARCHS

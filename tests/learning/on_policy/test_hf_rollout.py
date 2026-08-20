@@ -8,6 +8,7 @@ No verl/Ray/GPU exercised — these pin the pieces that are pure or mockable:
   all_gather collective in lockstep) and MUST NOT push; rank0 pushes. Returning early without
   draining is exactly the bug that deadlocked rank0 (the Part-B fix).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -18,9 +19,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from alphaapollo.learning.on_policy.hf_rollout_worker import (
+    HFReplica,
     HFServerActor,
     HFServerAdapter,
-    HFReplica,
     _hf_server_name,
     _Req,
 )
@@ -39,22 +40,29 @@ def test_replica_and_adapter_use_the_same_name():
     # HFReplica.launch_servers and HFServerAdapter.__init__ both hardcode node_rank=0; a mismatch
     # silently breaks the named-actor handshake (adapter's ray.get_actor would miss the server).
     name = "hf"
-    assert _hf_server_name(name, 0, node_rank=0) == _hf_server_name(name, 0, node_rank=0) == "hf_server_0_0"
+    assert (
+        _hf_server_name(name, 0, node_rank=0)
+        == _hf_server_name(name, 0, node_rank=0)
+        == "hf_server_0_0"
+    )
 
 
 # --------------------------------------------------------------------------- #
 # Stage 3 device_map config resolution
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("ek,expected", [
-    ({}, None),
-    ({"device_map": None}, None),
-    ({"device_map": "null"}, None),
-    ({"device_map": ""}, None),
-    ({"device_map": "none"}, None),
-    ({"device_map": True}, "auto"),
-    ({"device_map": "auto"}, "auto"),
-    ({"device_map": "0,1"}, "0,1"),   # explicit passthrough
-])
+@pytest.mark.parametrize(
+    "ek,expected",
+    [
+        ({}, None),
+        ({"device_map": None}, None),
+        ({"device_map": "null"}, None),
+        ({"device_map": ""}, None),
+        ({"device_map": "none"}, None),
+        ({"device_map": True}, "auto"),
+        ({"device_map": "auto"}, "auto"),
+        ({"device_map": "0,1"}, "0,1"),  # explicit passthrough
+    ],
+)
 def test_resolve_device_map(ek, expected):
     # _resolve_device_map reads only engine_kwargs (not self), so a bare object stands in.
     assert HFReplica._resolve_device_map(object(), ek) == expected
@@ -73,8 +81,15 @@ def _mock_actor(response_length=64, eos=99):
 
 def test_normalize_sp_defaults():
     sp = HFServerActor._normalize_sp(_mock_actor(), None, {})
-    assert sp == {"temperature": 1.0, "top_p": 1.0, "top_k": -1, "max_tokens": 64,
-                  "do_sample": True, "eos": 99, "pad": 99}
+    assert sp == {
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "top_k": -1,
+        "max_tokens": 64,
+        "do_sample": True,
+        "eos": 99,
+        "pad": 99,
+    }
 
 
 def test_normalize_sp_temperature_zero_is_greedy():
@@ -84,7 +99,8 @@ def test_normalize_sp_temperature_zero_is_greedy():
 
 def test_normalize_sp_max_tokens_and_eos_pad_override():
     sp = HFServerActor._normalize_sp(
-        _mock_actor(), {"max_tokens": 10, "eos_token_id": 5, "pad_token_id": 7}, {})
+        _mock_actor(), {"max_tokens": 10, "eos_token_id": 5, "pad_token_id": 7}, {}
+    )
     assert sp["max_tokens"] == 10 and sp["eos"] == 5 and sp["pad"] == 7
 
 
@@ -120,14 +136,15 @@ def test_update_weights_non_rank0_drains_generator_and_does_not_push():
 
     result = asyncio.run(adapter.update_weights(weights()))
     assert result == {}
-    assert consumed == [0, 1, 2, 3, 4]                  # generator fully drained (collective driven)
-    adapter._ensure_server_handle.assert_not_called()   # did NOT touch the server
+    assert consumed == [0, 1, 2, 3, 4]  # generator fully drained (collective driven)
+    adapter._ensure_server_handle.assert_not_called()  # did NOT touch the server
 
 
 def test_update_weights_rank0_pushes_handles_to_server(monkeypatch):
     """rank0: consumes the generator into CUDA-IPC handles and pushes them to the server via Ray."""
     import torch
     import torch.multiprocessing.reductions as reductions
+
     from alphaapollo.learning.on_policy import hf_rollout_worker as mod
 
     adapter = _adapter_with_rank(0)
@@ -139,7 +156,8 @@ def test_update_weights_rank0_pushes_handles_to_server(monkeypatch):
     monkeypatch.setattr(reductions, "reduce_tensor", lambda t: ("handle", t))
     monkeypatch.setattr(mod.ray, "get", lambda *_a, **_k: True)
 
-    # Real tensors (not MagicMock): the chunked push reads .numel()/.element_size()/.detach()/.clone()
+    # Real tensors (not MagicMock): the chunked push reads
+    # .numel()/.element_size()/.detach()/.clone()
     # on each tensor. Default 1 GiB chunk -> both tiny tensors go in ONE chunk (called once).
     weights = [("t0", torch.zeros(1)), ("t1", torch.zeros(1))]
     result = asyncio.run(adapter.update_weights(iter(weights)))
@@ -153,11 +171,13 @@ def test_update_weights_rank0_pushes_in_byte_bounded_chunks(monkeypatch):
     """Teeth-check for round-4 #3. rank0 pushes params in byte-bounded chunks so peak clone memory
     stays ~= one chunk (not the whole model). Every param must still be pushed EXACTLY ONCE, in
     order, across the chunks; and each chunk's byte size must respect the threshold (<= threshold +
-    one tensor, since the tensor that crosses the boundary is included before the flush). Without the
+    one tensor, since the tensor that crosses the boundary is included before the
+    flush). Without the
     chunking (all-at-once), there is a single call holding all params -> the >=2-chunks assertion
     fails."""
     import torch
     import torch.multiprocessing.reductions as reductions
+
     from alphaapollo.learning.on_policy import hf_rollout_worker as mod
 
     adapter = _adapter_with_rank(0)
@@ -198,25 +218,36 @@ def test_generate_sync_slices_response_at_max_p_not_prompt_len():
     actor.model = MagicMock()
     actor.model.get_input_embeddings.return_value.weight.device = torch.device("cpu")
 
-    # req0 prompt_len=2, req1 prompt_len=4 -> max_p=4, gen=3, pad_id=0; generated sentinels 100/101/102.
-    seqs = torch.tensor([
-        [10, 20, 0, 0, 100, 101, 102],   # req0: 2 pad tokens, then 3 generated
-        [10, 20, 30, 40, 100, 101, 102],  # req1: no pad, then 3 generated
-    ])
+    # req0 prompt_len=2, req1 prompt_len=4 -> max_p=4, gen=3, pad_id=0; generated
+    # sentinels 100/101/102.
+    seqs = torch.tensor(
+        [
+            [10, 20, 0, 0, 100, 101, 102],  # req0: 2 pad tokens, then 3 generated
+            [10, 20, 30, 40, 100, 101, 102],  # req1: no pad, then 3 generated
+        ]
+    )
     fake_out = MagicMock()
     fake_out.sequences = seqs
     actor.model.generate.return_value = fake_out
 
-    sp = {"temperature": 0.0, "top_p": 1.0, "top_k": 50, "max_tokens": 3,
-          "do_sample": False, "eos": 99, "pad": 0}
+    sp = {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 50,
+        "max_tokens": 3,
+        "do_sample": False,
+        "eos": 99,
+        "pad": 0,
+    }
     batch = [
         _Req(request_id="0", prompt_ids=[10, 20], sp=sp, prompt_len=2, future=None),
         _Req(request_id="1", prompt_ids=[10, 20, 30, 40], sp=sp, prompt_len=4, future=None),
     ]
     results = actor._generate_sync(batch)
     # Both responses must be exactly the 3 generated sentinels — req0 must NOT be prefixed by pad.
-    assert results[0].token_ids == [100, 101, 102], \
+    assert results[0].token_ids == [100, 101, 102], (
         "req0 response grabbed pad tokens (the old prompt_len-slice bug)"
+    )
     assert results[1].token_ids == [100, 101, 102]
 
 
@@ -227,36 +258,48 @@ def test_generate_sync_trims_pad_tail_at_first_eos():
     (incl. EOS) and report stop_reason. Without the trim, results[0].token_ids == [50, 99, 0, 0, 0]
     (pads) and the assertion fails."""
     import torch
+
     from alphaapollo.learning.on_policy.hf_rollout_worker import _first_eos_index
 
     # _first_eos_index: int eos, list eos, None.
     assert _first_eos_index([50, 99, 0, 0], 99) == 1
-    assert _first_eos_index([50, 2, 3, 4], [2, 3]) == 1          # first of the multi-eos set
-    assert _first_eos_index([50, 51, 52], 99) is None            # no eos -> None
-    assert _first_eos_index([50, 51], None) is None              # eos disabled
+    assert _first_eos_index([50, 2, 3, 4], [2, 3]) == 1  # first of the multi-eos set
+    assert _first_eos_index([50, 51, 52], 99) is None  # no eos -> None
+    assert _first_eos_index([50, 51], None) is None  # eos disabled
 
     actor = HFServerActor.__new__(HFServerActor)  # skip __init__ (no model load)
     actor.model = MagicMock()
     actor.model.get_input_embeddings.return_value.weight.device = torch.device("cpu")
     # max_p=2, max_tokens=5, eos=99, pad=0.
-    #   row0: [prompt, prompt, 50, 99, 0, 0, 0]   -> early EOS at resp idx 1 -> [50, 99], pads trimmed
+    #   row0: [prompt, prompt, 50, 99, 0, 0, 0] -> early EOS at resp idx 1
+    #   -> [50, 99], pads trimmed
     #   row1: [prompt, prompt, 50, 51, 52, 53, 54] -> no eos -> full 5 tokens, stop=length
-    seqs = torch.tensor([
-        [7, 7, 50, 99, 0, 0, 0],
-        [7, 7, 50, 51, 52, 53, 54],
-    ])
+    seqs = torch.tensor(
+        [
+            [7, 7, 50, 99, 0, 0, 0],
+            [7, 7, 50, 51, 52, 53, 54],
+        ]
+    )
     fake_out = MagicMock()
     fake_out.sequences = seqs
     actor.model.generate.return_value = fake_out
-    sp = {"temperature": 0.0, "top_p": 1.0, "top_k": 50, "max_tokens": 5,
-          "do_sample": False, "eos": 99, "pad": 0}
+    sp = {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 50,
+        "max_tokens": 5,
+        "do_sample": False,
+        "eos": 99,
+        "pad": 0,
+    }
     batch = [
         _Req(request_id="0", prompt_ids=[7, 7], sp=sp, prompt_len=2, future=None),
         _Req(request_id="1", prompt_ids=[7, 7], sp=sp, prompt_len=2, future=None),
     ]
     results = actor._generate_sync(batch)
-    assert results[0].token_ids == [50, 99], \
+    assert results[0].token_ids == [50, 99], (
         f"early-EOS row not trimmed at EOS (round-5 F3): {results[0].token_ids}"
+    )
     assert results[0].stop_reason == "eos"
     assert results[1].token_ids == [50, 51, 52, 53, 54], "full-length row should be untrimmed"
     assert results[1].stop_reason == "length"
@@ -270,12 +313,14 @@ def _replica_for_launch(node_ids):
     fake ray.remote so launch_servers' scheduling_strategy can be inspected without Ray/GPU."""
     replica = HFReplica.__new__(HFReplica)  # skip __init__
     replica.config = SimpleNamespace(
-        name="hf", response_length=16, engine_kwargs={}, max_num_seqs=16)
+        name="hf", response_length=16, engine_kwargs={}, max_num_seqs=16
+    )
     replica.model_config = {"path": "m", "trust_remote_code": True}
     replica.replica_rank = 0
     replica.gpus_per_replica_node = 1
     replica.gpus_per_node = 1
-    async def _ret_node(nid):           # coroutine (loop-agnostic), not a pre-bound Future
+
+    async def _ret_node(nid):  # coroutine (loop-agnostic), not a pre-bound Future
         return nid
 
     workers = []
@@ -295,8 +340,11 @@ def test_hf_launch_rejects_multi_node_workers(monkeypatch):
     from alphaapollo.learning.on_policy import hf_rollout_worker as mod
 
     fake_server = MagicMock()
-    monkeypatch.setattr(mod.ray, "remote", lambda cls: MagicMock(
-        options=lambda **kw: MagicMock(remote=lambda **a: fake_server)))
+    monkeypatch.setattr(
+        mod.ray,
+        "remote",
+        lambda cls: MagicMock(options=lambda **kw: MagicMock(remote=lambda **a: fake_server)),
+    )
     replica = _replica_for_launch(["a" * 56, "a" * 56, "b" * 56])  # 2 distinct nodes
 
     with pytest.raises(NotImplementedError, match="multi-node"):
@@ -307,6 +355,7 @@ def test_hf_launch_pins_server_to_workers_node(monkeypatch):
     """round-5 F4: single-node workers -> the server actor is created with
     NodeAffinitySchedulingStrategy(node_id=<the workers' node>, soft=False)."""
     from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
+
     from alphaapollo.learning.on_policy import hf_rollout_worker as mod
 
     captured = {}
@@ -321,8 +370,9 @@ def test_hf_launch_pins_server_to_workers_node(monkeypatch):
 
     asyncio.run(replica.launch_servers())
     strat = captured["opts"].get("scheduling_strategy")
-    assert isinstance(strat, NodeAffinitySchedulingStrategy), \
+    assert isinstance(strat, NodeAffinitySchedulingStrategy), (
         "server actor must use NodeAffinitySchedulingStrategy (round-5 F4)"
+    )
     assert strat.node_id == "a" * 56 and strat.soft is False
 
 
@@ -330,28 +380,45 @@ def test_hf_launch_pins_server_to_workers_node(monkeypatch):
 # Stage-2 bucketing by full sampling-param signature (review issue #5)
 # --------------------------------------------------------------------------- #
 def test_bucket_key_distinguishes_different_sampling_params():
-    base = {"do_sample": True, "temperature": 0.7, "top_p": 0.9, "top_k": 50,
-            "eos": 1, "pad": 0, "max_tokens": 16}
+    base = {
+        "do_sample": True,
+        "temperature": 0.7,
+        "top_p": 0.9,
+        "top_k": 50,
+        "eos": 1,
+        "pad": 0,
+        "max_tokens": 16,
+    }
     k0 = HFServerActor._bucket_key(base)
-    assert HFServerActor._bucket_key(dict(base)) == k0                      # identical -> same bucket
-    assert HFServerActor._bucket_key({**base, "temperature": 0.8}) != k0    # diff temp -> diff bucket
-    assert HFServerActor._bucket_key({**base, "top_p": 0.95}) != k0         # diff top_p -> diff bucket
-    assert HFServerActor._bucket_key({**base, "max_tokens": 8}) != k0       # diff max_tokens -> diff bucket
-    assert HFServerActor._bucket_key({**base, "do_sample": False}) != k0    # diff do_sample -> diff bucket
+    assert HFServerActor._bucket_key(dict(base)) == k0  # identical -> same bucket
+    assert HFServerActor._bucket_key({**base, "temperature": 0.8}) != k0  # diff temp -> diff bucket
+    assert HFServerActor._bucket_key({**base, "top_p": 0.95}) != k0  # diff top_p -> diff bucket
+    assert (
+        HFServerActor._bucket_key({**base, "max_tokens": 8}) != k0
+    )  # diff max_tokens -> diff bucket
+    assert (
+        HFServerActor._bucket_key({**base, "do_sample": False}) != k0
+    )  # diff do_sample -> diff bucket
 
 
 def test_bucket_key_handles_list_valued_eos_without_crashing():
     # HF configs with multiple eos tokens give eos_token_id as a LIST (e.g. some Qwen/Gemma).
     # A list inside the tuple key is unhashable -> TypeError swallowed by the scheduler -> every
     # future unresolved -> rollout deadlock. _bucket_key must coerce list/tuple -> tuple.
-    base = {"do_sample": True, "temperature": 0.7, "top_p": 0.9, "top_k": 50,
-            "pad": 0, "max_tokens": 16}
+    base = {
+        "do_sample": True,
+        "temperature": 0.7,
+        "top_p": 0.9,
+        "top_k": 50,
+        "pad": 0,
+        "max_tokens": 16,
+    }
     sp = {**base, "eos": [1, 2]}
     k0 = HFServerActor._bucket_key(sp)
     hash(k0)  # must not raise TypeError: unhashable type: 'list'
-    assert HFServerActor._bucket_key({**base, "eos": [1, 2]}) == k0          # same eos set -> same
-    assert HFServerActor._bucket_key({**base, "eos": [3, 4]}) != k0          # diff eos set -> diff
-    assert HFServerActor._bucket_key({**base, "eos": 1}) != k0               # scalar != list
+    assert HFServerActor._bucket_key({**base, "eos": [1, 2]}) == k0  # same eos set -> same
+    assert HFServerActor._bucket_key({**base, "eos": [3, 4]}) != k0  # diff eos set -> diff
+    assert HFServerActor._bucket_key({**base, "eos": 1}) != k0  # scalar != list
 
 
 # --------------------------------------------------------------------------- #
@@ -359,7 +426,7 @@ def test_bucket_key_handles_list_valued_eos_without_crashing():
 # --------------------------------------------------------------------------- #
 def test_normalize_sp_eos_token_id_zero_is_preserved():
     sp = HFServerActor._normalize_sp(_mock_actor(), {"eos_token_id": 0}, {})
-    assert sp["eos"] == 0   # 0 is a legitimate eos id; the `is not None` chain keeps it
+    assert sp["eos"] == 0  # 0 is a legitimate eos id; the `is not None` chain keeps it
 
 
 def test_normalize_sp_max_tokens_zero_falls_through():
@@ -367,7 +434,7 @@ def test_normalize_sp_max_tokens_zero_falls_through():
     # so it is treated as unset and falls through to response_length (default 64) — unlike
     # eos/pad where 0 is a legitimate token id.
     sp = HFServerActor._normalize_sp(_mock_actor(), {"max_tokens": 0}, {})
-    assert sp["max_tokens"] == 64   # falls through to _mock_actor's response_length
+    assert sp["max_tokens"] == 64  # falls through to _mock_actor's response_length
 
 
 # --------------------------------------------------------------------------- #
@@ -386,10 +453,17 @@ def test_generate_sync_left_pads_prompts():
     fake_out.sequences = torch.zeros((2, 7), dtype=torch.long)
     actor.model.generate.return_value = fake_out
 
-    sp = {"temperature": 0.0, "top_p": 1.0, "top_k": 50, "max_tokens": 3,
-          "do_sample": False, "eos": 99, "pad": 0}
+    sp = {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 50,
+        "max_tokens": 3,
+        "do_sample": False,
+        "eos": 99,
+        "pad": 0,
+    }
     batch = [
-        _Req(request_id="0", prompt_ids=[10, 20], sp=sp, prompt_len=2, future=None),        # short
+        _Req(request_id="0", prompt_ids=[10, 20], sp=sp, prompt_len=2, future=None),  # short
         _Req(request_id="1", prompt_ids=[10, 20, 30, 40], sp=sp, prompt_len=4, future=None),  # long
     ]
     actor._generate_sync(batch)
@@ -410,20 +484,20 @@ def test_derive_ranks_multi_replica_mapping():
     case that the round-1 version got wrong (it omitted dp, using tp*pp)."""
     D = HFServerAdapter._derive_ranks
     # 2 replicas, TP=1, DP=1, PP=1: rollout_world_size=1 -> each rank IS its replica's rank-0.
-    assert D(0, 1, 1, 1) == (1, 0, 0)   # rank0 -> replica 0 rank-0 -> pushes server_0_0
-    assert D(1, 1, 1, 1) == (1, 1, 0)   # rank1 -> replica 1 rank-0 -> pushes server_1_0
+    assert D(0, 1, 1, 1) == (1, 0, 0)  # rank0 -> replica 0 rank-0 -> pushes server_0_0
+    assert D(1, 1, 1, 1) == (1, 1, 0)  # rank1 -> replica 1 rank-0 -> pushes server_1_0
     # TP=2 (rollout_world_size=2): ranks 0,1 = replica 0; ranks 2,3 = replica 1.
     assert D(0, 2, 1, 1) == (2, 0, 0)
-    assert D(1, 2, 1, 1) == (2, 0, 1)   # drains
-    assert D(2, 2, 1, 1) == (2, 1, 0)   # replica 1 rank-0 -> pushes
-    assert D(3, 2, 1, 1) == (2, 1, 1)   # drains
+    assert D(1, 2, 1, 1) == (2, 0, 1)  # drains
+    assert D(2, 2, 1, 1) == (2, 1, 0)  # replica 1 rank-0 -> pushes
+    assert D(3, 2, 1, 1) == (2, 1, 1)  # drains
     # DP=2 (rollout_world_size=2): each replica has 2 dp ranks; replica's rank-0 pushes.
     # (This is the case the round-1 _derive_ranks got WRONG — it used tp*pp=1, mapping rank2/3 to
     # non-existent server_2_0/server_3_0.)
-    assert D(0, 1, 2, 1) == (2, 0, 0)   # rank0 -> replica 0 rank-0 -> pushes server_0_0
-    assert D(1, 1, 2, 1) == (2, 0, 1)   # rank1 -> replica 0 rank-1 -> drains
-    assert D(2, 1, 2, 1) == (2, 1, 0)   # rank2 -> replica 1 rank-0 -> pushes server_1_0
-    assert D(3, 1, 2, 1) == (2, 1, 1)   # rank3 -> replica 1 rank-1 -> drains
+    assert D(0, 1, 2, 1) == (2, 0, 0)  # rank0 -> replica 0 rank-0 -> pushes server_0_0
+    assert D(1, 1, 2, 1) == (2, 0, 1)  # rank1 -> replica 0 rank-1 -> drains
+    assert D(2, 1, 2, 1) == (2, 1, 0)  # rank2 -> replica 1 rank-0 -> pushes server_1_0
+    assert D(3, 1, 2, 1) == (2, 1, 1)  # rank3 -> replica 1 rank-1 -> drains
 
 
 # --------------------------------------------------------------------------- #
@@ -436,31 +510,42 @@ def test_scheduler_loop_fails_futures_on_bucketing_error():
     forever (verl's ``await fut`` hangs the rollout silently). The fix sets the exception on every
     collected future in the except branch. Without the fix, ``fut`` never resolves and this test's
     done-assertion fails after the poll window (instead of hanging forever)."""
+
     async def run():
         loop = asyncio.get_running_loop()
         # SimpleNamespace stand-in: _scheduler_loop only touches these attrs before _run_batch
         # (which is never reached — bucketing throws first). No model load.
         actor = SimpleNamespace(
-            max_batch_size=8, max_wait_ms=5.0,
-            _aborted=set(), _in_flight=set(),
+            max_batch_size=8,
+            max_wait_ms=5.0,
+            _aborted=set(),
+            _in_flight=set(),
             _queue=asyncio.Queue(),
-            _bucket_key=HFServerActor._bucket_key,   # real: returns a tuple containing the dict
+            _bucket_key=HFServerActor._bucket_key,  # real: returns a tuple containing the dict
         )
         fut = loop.create_future()
         # dict eos -> the key tuple contains a dict -> unhashable -> TypeError at setdefault.
-        bad_sp = {"do_sample": True, "temperature": 1.0, "top_p": 1.0, "top_k": -1,
-                  "eos": {"x": 1}, "pad": 0, "max_tokens": 4}
+        bad_sp = {
+            "do_sample": True,
+            "temperature": 1.0,
+            "top_p": 1.0,
+            "top_k": -1,
+            "eos": {"x": 1},
+            "pad": 0,
+            "max_tokens": 4,
+        }
         await actor._queue.put(_Req("r1", [1, 2], bad_sp, 2, fut))
         task = asyncio.ensure_future(HFServerActor._scheduler_loop(actor))
         try:
-            for _ in range(200):           # poll up to ~2s
+            for _ in range(200):  # poll up to ~2s
                 if fut.done():
                     break
                 await asyncio.sleep(0.01)
             assert fut.done(), "future left unresolved — round-4 #1 dead-future regression"
             assert fut.exception() is not None, "expected set_exception, not set_result"
-            assert isinstance(fut.exception(), TypeError), \
+            assert isinstance(fut.exception(), TypeError), (
                 f"expected TypeError from bucketing, got {type(fut.exception())}"
+            )
             assert "r1" not in actor._in_flight, "in-flight id should be discarded in the except"
         finally:
             task.cancel()
