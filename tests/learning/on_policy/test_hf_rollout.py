@@ -168,7 +168,7 @@ def test_update_weights_rank0_pushes_handles_to_server(monkeypatch):
 
 
 def test_update_weights_rank0_pushes_in_byte_bounded_chunks(monkeypatch):
-    """Teeth-check for round-4 #3. rank0 pushes params in byte-bounded chunks so peak clone memory
+    """Teeth-check: rank0 pushes params in byte-bounded chunks so peak clone memory
     stays ~= one chunk (not the whole model). Every param must still be pushed EXACTLY ONCE, in
     order, across the chunks; and each chunk's byte size must respect the threshold (<= threshold +
     one tensor, since the tensor that crosses the boundary is included before the
@@ -252,7 +252,7 @@ def test_generate_sync_slices_response_at_max_p_not_prompt_len():
 
 
 def test_generate_sync_trims_pad_tail_at_first_eos():
-    """Teeth-check for round-5 F3. HF pads early-stopped rows to max_new_tokens, so a fixed-width
+    """Teeth-check: HF pads early-stopped rows to max_new_tokens, so a fixed-width
     slice returns [tok, eos, pad, pad, ...]; verl then builds an all-ones response_mask, so the pad
     tail would contaminate loss/reward/length. _generate_sync must trim each row at its first EOS
     (incl. EOS) and report stop_reason. Without the trim, results[0].token_ids == [50, 99, 0, 0, 0]
@@ -298,7 +298,7 @@ def test_generate_sync_trims_pad_tail_at_first_eos():
     ]
     results = actor._generate_sync(batch)
     assert results[0].token_ids == [50, 99], (
-        f"early-EOS row not trimmed at EOS (round-5 F3): {results[0].token_ids}"
+        f"early-EOS row not trimmed at EOS: {results[0].token_ids}"
     )
     assert results[0].stop_reason == "eos"
     assert results[1].token_ids == [50, 51, 52, 53, 54], "full-length row should be untrimmed"
@@ -306,7 +306,7 @@ def test_generate_sync_trims_pad_tail_at_first_eos():
 
 
 # --------------------------------------------------------------------------- #
-# round-5 F4: real multi-node detection + node affinity for the HF server actor
+# Multi-node detection + node affinity for the HF server actor
 # --------------------------------------------------------------------------- #
 def _replica_for_launch(node_ids):
     """Build an HFReplica whose mock workers report the given Ray node ids, plus a captured-options
@@ -335,7 +335,7 @@ def _replica_for_launch(node_ids):
 
 
 def test_hf_launch_rejects_multi_node_workers(monkeypatch):
-    """round-5 F4: workers spanning >1 distinct Ray node must raise (CUDA-IPC weight push is
+    """Workers spanning >1 distinct Ray node must raise (CUDA-IPC weight push is
     node-local). The old ``nnodes>1`` guard never fired because nnodes is per-replica logical."""
     from alphaapollo.learning.on_policy import hf_rollout_worker as mod
 
@@ -352,7 +352,7 @@ def test_hf_launch_rejects_multi_node_workers(monkeypatch):
 
 
 def test_hf_launch_pins_server_to_workers_node(monkeypatch):
-    """round-5 F4: single-node workers -> the server actor is created with
+    """Single-node workers -> the server actor is created with
     NodeAffinitySchedulingStrategy(node_id=<the workers' node>, soft=False)."""
     from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
@@ -371,7 +371,7 @@ def test_hf_launch_pins_server_to_workers_node(monkeypatch):
     asyncio.run(replica.launch_servers())
     strat = captured["opts"].get("scheduling_strategy")
     assert isinstance(strat, NodeAffinitySchedulingStrategy), (
-        "server actor must use NodeAffinitySchedulingStrategy (round-5 F4)"
+        "server actor must use NodeAffinitySchedulingStrategy"
     )
     assert strat.node_id == "a" * 56 and strat.soft is False
 
@@ -476,12 +476,12 @@ def test_generate_sync_left_pads_prompts():
 
 
 # --------------------------------------------------------------------------- #
-# Multi-replica rank derivation (review #1): every replica's rank-0 pushes
+# Multi-replica rank derivation: every replica's rank-0 pushes
 # --------------------------------------------------------------------------- #
 def test_derive_ranks_multi_replica_mapping():
-    """review #1 + round-2 #2: rank -> (replica_rank, rollout_rank) must match verl's ServerAdapter
-    (world_size = tp*dp*pp) so EVERY replica's rank-0 pushes to its OWN server. Includes the dp>1
-    case that the round-1 version got wrong (it omitted dp, using tp*pp)."""
+    """rank -> (replica_rank, rollout_rank) must match verl's ServerAdapter
+    (world_size = tp*dp*pp) so EVERY replica's rank-0 pushes to its OWN server. Includes
+    the dp>1 case, where omitting dp from the world size resolves non-existent servers."""
     D = HFServerAdapter._derive_ranks
     # 2 replicas, TP=1, DP=1, PP=1: rollout_world_size=1 -> each rank IS its replica's rank-0.
     assert D(0, 1, 1, 1) == (1, 0, 0)  # rank0 -> replica 0 rank-0 -> pushes server_0_0
@@ -492,8 +492,8 @@ def test_derive_ranks_multi_replica_mapping():
     assert D(2, 2, 1, 1) == (2, 1, 0)  # replica 1 rank-0 -> pushes
     assert D(3, 2, 1, 1) == (2, 1, 1)  # drains
     # DP=2 (rollout_world_size=2): each replica has 2 dp ranks; replica's rank-0 pushes.
-    # (This is the case the round-1 _derive_ranks got WRONG — it used tp*pp=1, mapping rank2/3 to
-    # non-existent server_2_0/server_3_0.)
+    # Omitting dp from the world size would map rank2/3 to non-existent
+    # server_2_0/server_3_0.
     assert D(0, 1, 2, 1) == (2, 0, 0)  # rank0 -> replica 0 rank-0 -> pushes server_0_0
     assert D(1, 1, 2, 1) == (2, 0, 1)  # rank1 -> replica 0 rank-1 -> drains
     assert D(2, 1, 2, 1) == (2, 1, 0)  # rank2 -> replica 1 rank-0 -> pushes server_1_0
@@ -501,10 +501,10 @@ def test_derive_ranks_multi_replica_mapping():
 
 
 # --------------------------------------------------------------------------- #
-# round-4 #1: scheduler must fail out collected futures if a tick throws pre-_run_batch
+# scheduler must fail out collected futures if a tick throws pre-_run_batch
 # --------------------------------------------------------------------------- #
 def test_scheduler_loop_fails_futures_on_bucketing_error():
-    """Teeth-check for round-4 #1. _bucket_key coerces only list/tuple eos|pad to tuple — a dict
+    """Teeth-check: _bucket_key coerces only list/tuple eos|pad to tuple — a dict
     value is still unhashable, so ``buckets.setdefault(_bucket_key(sp), [])`` throws TypeError. The
     broad ``except Exception: continue`` used to leave the dequeued request's future UNRESOLVED
     forever (verl's ``await fut`` hangs the rollout silently). The fix sets the exception on every
@@ -541,7 +541,7 @@ def test_scheduler_loop_fails_futures_on_bucketing_error():
                 if fut.done():
                     break
                 await asyncio.sleep(0.01)
-            assert fut.done(), "future left unresolved — round-4 #1 dead-future regression"
+            assert fut.done(), "future left unresolved — dead-future regression"
             assert fut.exception() is not None, "expected set_exception, not set_result"
             assert isinstance(fut.exception(), TypeError), (
                 f"expected TypeError from bucketing, got {type(fut.exception())}"

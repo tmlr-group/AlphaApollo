@@ -1,7 +1,8 @@
 """AlphaApollo HF-rollout PPO entry — RL for custom architectures vLLM can't load.
 
 Thin hydra @main that invokes verl's `run_ppo` with an injected `AlphaApolloHFTaskRunner`
-(which registers `AAHFRolloutWorker` → verl's `HFRollout` for generation). The trainer is verl's
+(which registers `AAHFRolloutWorker` — an `ActorRolloutRefWorker` whose rollout is the in-repo
+`HFServerAdapter` driving a standalone `HFServerActor` over Ray). The trainer is verl's
 native `RayPPOTrainer` (single-turn GRPO) — no env block, no trainer swap.
 
 Launch (custom HF model, e.g. the CausalMLP conv LM):

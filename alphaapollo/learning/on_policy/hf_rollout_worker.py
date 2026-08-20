@@ -86,7 +86,7 @@ def _first_eos_index(tokens, eos_ids):
     ``eos_ids`` may be an int, a list/tuple of ints (HF configs with multiple eos tokens,
     e.g. some Qwen/Gemma), or ``None`` (no eos configured -> never stops on eos). Used by
     ``_generate_sync`` to trim each generated row at its first EOS so HF's per-row pad tail
-    does not leak into the response (round-5 review F3)."""
+    does not leak into the response."""
     if eos_ids is None:
         return None
     if isinstance(eos_ids, (list, tuple)):
@@ -135,7 +135,7 @@ class HFServerActor:
         )
         if device_map in (None, False):
             # Fast path: single GPU, no pipeline bubble (default for small models). Pin to a
-            # SPECIFIC GPU when `device` is given (review #2): without the pin every replica's
+            # SPECIFIC GPU when `device` is given: without the pin every replica's
             # server lands on cuda:0 — RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES lets the actor
             # see all GPUs and .cuda() defaults to cuda:0.
             self.model = AutoModelForCausalLM.from_pretrained(
@@ -167,7 +167,7 @@ class HFServerActor:
         self._queue: asyncio.Queue = asyncio.Queue()
         self._gen_lock = asyncio.Lock()  # serialize model.generate vs load_state_dict
         self._aborted: set = set()
-        self._in_flight: set = set()  # request IDs currently in a running _run_batch (review #7)
+        self._in_flight: set = set()  # request IDs currently in a running _run_batch
         self._exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hf-gen")
         self._scheduler_task = None
         logger.info(
@@ -188,8 +188,8 @@ class HFServerActor:
         # max_tokens=0 is NOT a valid generation length (transformers raises on
         # max_new_tokens<=0), so treat 0/falsy as unset and fall through to response_length —
         # this differs from eos/pad below, where 0 IS a legitimate token id (those use
-        # `is not None`). [review #6 was right to flag eos/pad=0, but max_tokens=0 must fall
-        # through, not be preserved, or GenerationConfig(max_new_tokens=0) crashes generate.]
+        # `is not None`). max_tokens=0 must fall through, not be preserved, or
+        # GenerationConfig(max_new_tokens=0) crashes generate.
         max_tokens = (
             sp.get("max_tokens")
             or sp.get("max_new_tokens")
@@ -197,7 +197,7 @@ class HFServerActor:
             or self.response_length
         )
         do_sample = temperature > 0
-        # `is not None` (not `or`): an explicit eos_token_id of 0 must be preserved (review #6).
+        # `is not None` (not `or`): an explicit eos_token_id of 0 must be preserved.
         eos = sp.get("eos_token_id")
         if eos is None:
             eos = kwargs.get("eos_token_id")
@@ -264,13 +264,13 @@ class HFServerActor:
         while True:
             # Requests collected this tick. None until the first dequeue succeeds; tracked so the
             # except branch can fail out any requests it holds — otherwise a throw between dequeue
-            # and _run_batch leaves their futures UNRESOLVED forever (round-4 review #1).
+            # and _run_batch leaves their futures UNRESOLVED forever.
             batch = None
             try:
                 first = await self._queue.get()
                 self._in_flight.add(first.request_id)
                 batch = [first]
-                # loop.time() is SECONDS, so convert ms->s (review #5): a bare `+ max_wait_ms`
+                # loop.time() is SECONDS, so convert ms->s: a bare `+ max_wait_ms`
                 # made the default 5.0 wait 5 SECONDS to fill a batch, not 5 ms.
                 deadline = loop.time() + self.max_wait_ms / 1000.0
                 # Greedily collect more up to max_batch_size OR max_wait_ms.
@@ -285,7 +285,7 @@ class HFServerActor:
                     except asyncio.TimeoutError:
                         break
                 # Drop anything aborted while queued/collecting; resolve + untrack them. (Tracking
-                # from DEQUEUE — round-2 self-review #4 — closes the window where abort during batch
+                # from DEQUEUE closes the window where abort during batch
                 # collection missed the dequeued-but-not-yet-running requests.)
                 kept = []
                 for r in batch:
@@ -300,7 +300,7 @@ class HFServerActor:
                     continue
                 # Bucket by the FULL sampling-param signature (not just do_sample) so every request
                 # in a bucket shares ONE GenerationConfig. Otherwise batch[0]'s
-                # temp/top_p/top_k/eos/pad/max_tokens silently override the others (review #5).
+                # temp/top_p/top_k/eos/pad/max_tokens silently override the others.
                 buckets = {}
                 for r in batch:
                     buckets.setdefault(self._bucket_key(r.sp), []).append(r)
@@ -314,7 +314,6 @@ class HFServerActor:
                 # UNRESOLVED forever and verl's ``await fut`` would hang the rollout silently.
                 # (_run_batch handles its OWN failures with set_exception; this closes the pre-batch
                 # window.) Fail them out so the client sees the error instead of an infinite hang.
-                # (round-4 review #1)
                 if batch is not None:
                     for r in batch:
                         if not r.future.done():
@@ -324,7 +323,7 @@ class HFServerActor:
 
     async def _run_batch(self, batch, loop):
         # _in_flight is populated at DEQUEUE in _scheduler_loop (so abort catches the batch during
-        # the collection window too — round-2 #4); here we just run, resolve, and untrack.
+        # the collection window too); here we just run, resolve, and untrack.
         try:
             try:
                 async with self._gen_lock:
@@ -349,7 +348,7 @@ class HFServerActor:
     def _bucket_key(sp):
         """Sampling-param signature for Stage-2 batching: requests sharing a key share ONE
         GenerationConfig. Keying on the full signature (not just do_sample) prevents batch[0]'s
-        temp/top_p/top_k/eos/pad/max_tokens from silently overriding the others (review #5).
+        temp/top_p/top_k/eos/pad/max_tokens from silently overriding the others.
 
         eos/pad may be a Python list (HF configs with multiple eos tokens, e.g. some Qwen/Gemma) —
         coerce list/tuple values to tuple so the key stays HASHABLE (a list in the tuple raised
@@ -424,7 +423,7 @@ class HFServerActor:
             # fixed-width slice would return [tok, eos, pad, pad, ...]. verl's agent loop builds an
             # all-ones response_mask over the returned tokens (single_turn_agent_loop.py:71), so pad
             # tail tokens would contaminate log-probs/loss/reward/response_length. Trim so only the
-            # real response remains; report eos vs length. (round-5 review F3)
+            # real response remains; report eos vs length.
             eos_idx = _first_eos_index(resp, sp["eos"])
             if eos_idx is not None:
                 resp = resp[: eos_idx + 1]
@@ -485,7 +484,7 @@ class HFServerActor:
             self._aborted.add(r.request_id)
             if not r.future.done():
                 r.future.set_result(TokenOutput(token_ids=[], stop_reason="aborted"))
-        # Also mark the currently-running batch's requests aborted (review #7): they already left
+        # Also mark the currently-running batch's requests aborted: they already left
         # the queue so the drain loop above can't reach them. Adding them to _aborted makes the
         # in-flight _run_batch return aborted results once its generate finishes (HF generate has no
         # mid-step cancellation hook).
@@ -494,7 +493,7 @@ class HFServerActor:
 
     async def resume_generation(self, *args, **kwargs):
         # verl pairs abort_all_requests -> resume_generation each step (replica.py:277-279). Trim
-        # _aborted to only the still-in-flight ids (round-2 #5): a plain .clear() would UN-ABORT an
+        # _aborted to only the still-in-flight ids: a plain .clear() would UN-ABORT an
         # in-flight batch if its generate (running in the executor thread) hasn't finished by resume
         # time — the event loop processes resume before the executor completes, so _run_batch's
         # post-generate check would find _aborted empty and return a normal completion instead of
@@ -545,13 +544,12 @@ class HFReplica(RolloutReplica):
         device_map = self._resolve_device_map(ek)
         max_batch = int(ek.get("max_batch_size", 16))
         max_wait = float(ek.get("max_wait_ms", 5.0))
-        # Multi-node detection via the replica's workers' REAL Ray node ids (round-5 review F4).
-        # The old ``self.nnodes > 1`` guard never fired: RolloutReplica.nnodes = world_size //
-        # gpus_per_replica_node is a PER-REPLICA logical count (always 1 when TP=DP=PP=1), NOT the
-        # number of physical Ray nodes — so a multi-node trainer slipped past it, and the server
-        # actor (no node affinity) could land on a different node than the worker that
-        # pushes weights
-        # -> CUDA-IPC hang/failure. Query the workers' node ids (as sglang/vLLM do): if they span
+        # Multi-node detection via the replica's workers' REAL Ray node ids.
+        # RolloutReplica.nnodes (world_size // gpus_per_replica_node) is a PER-REPLICA logical
+        # count — always 1 when TP=DP=PP=1 — NOT the number of physical Ray nodes, so it can
+        # never detect a multi-node trainer. If the server actor (no node affinity) landed on
+        # a different node than the worker that pushes weights, the CUDA-IPC push would hang
+        # or fail. Query the workers' node ids (as sglang/vLLM do): if they span
         # >1 node, the HF path can't safely do node-local CUDA-IPC weight push -> reject; otherwise
         # pin the server actor to that single node (NodeAffinitySchedulingStrategy below) so Ray
         # co-locates it with the workers.
@@ -568,8 +566,7 @@ class HFReplica(RolloutReplica):
                 raise NotImplementedError(
                     "HF-rollout multi-node replicas are not supported: CUDA-IPC weight push is "
                     f"node-local, but this replica's workers span {len(distinct_nodes)} Ray nodes. "
-                    "Use single-node replicas, or implement cross-node weight transfer. "
-                    "(round-5 F4)"
+                    "Use single-node replicas, or implement cross-node weight transfer."
                 )
             server_node_id = node_ids[0]
         else:
@@ -583,7 +580,7 @@ class HFReplica(RolloutReplica):
             )
         # Stage-3 device_map + multi-replica: accelerate's "auto" does NOT know replica boundaries,
         # so multiple replicas would each span ALL visible GPUs → OOM pile-on. Reject clearly until
-        # CUDA_VISIBLE_DEVICES is restricted per replica (round-2 correctness #1).
+        # CUDA_VISIBLE_DEVICES is restricted per replica.
         if device_map not in (None, False) and int(getattr(self, "gpus_per_node", 1)) > int(
             getattr(self, "gpus_per_replica_node", 1)
         ):
@@ -603,7 +600,7 @@ class HFReplica(RolloutReplica):
             ray.remote(HFServerActor)
             .options(
                 name=name,
-                # Pin the server actor to the replica's node (round-5 F4): without
+                # Pin the server actor to the replica's node: without
                 # affinity, Ray could schedule it on a different node than the worker
                 # that pushes weights, and the CUDA-IPC weight push
                 # (load_weights_from_ipc) would fail/hang across nodes. soft=False so Ray
@@ -665,7 +662,7 @@ class HFServerAdapter(BaseRollout):
     def __init__(self, config=None, model_config=None, device_mesh=None, replica_rank=0, **kwargs):
         super().__init__(config=config, model_config=model_config, device_mesh=device_mesh)
         rollout_name = getattr(config, "name", "hf") if config is not None else "hf"
-        # Derive replica/rank the way verl's ServerAdapter does (review #1): the rollout engine's
+        # Derive replica/rank the way verl's ServerAdapter does: the rollout engine's
         # per-replica world size is tp*pp; replica_rank = RANK // rollout_world_size
         # (which replica),
         # rollout_rank = RANK % rollout_world_size (rank within it). The server name uses
@@ -684,12 +681,12 @@ class HFServerAdapter(BaseRollout):
 
     @staticmethod
     def _derive_ranks(rank, tp, dp, pp):
-        """verl ServerAdapter rank derivation (review #1 + #2): the rollout engine's per-replica
+        """verl ServerAdapter rank derivation: the rollout engine's per-replica
         world size is tp*dp*pp (mcore/verl RolloutReplica.world_size = tp*dp*pp, layout
         workers[r*world_size:(r+1)*world_size] — replica.py:107-111,139). replica_rank = rank //
         rollout_world_size (which replica), rollout_rank = rank % rollout_world_size (rank within
-        it). Each replica's rank-0 pushes to its OWN server. (Round-2 self-review #2: the prior
-        version omitted dp → wrong for dp>1, resolving non-existent server names.)
+        it). Each replica's rank-0 pushes to its OWN server. The world size MUST include
+        dp: omitting it resolves non-existent server names for dp>1.
 
         Returns ``(rollout_world_size, replica_rank, rollout_rank)``."""
         rollout_world_size = max(1, tp * dp * pp)
@@ -720,8 +717,8 @@ class HFServerAdapter(BaseRollout):
         # load_state_dict has copied it (load_state_dict does param.copy_ — an in-place copy, so the
         # IPC-mapped source is safe to release after ray.get returns).
         #
-        # Chunked push (round-4 review #3): the prior all-at-once listcomp materialized EVERY param
-        # as a clone simultaneously and held them until the RPC returned -> a FULL model copy on
+        # Chunked push: pushing every param at once materializes EVERY param as a clone
+        # simultaneously and holds them until the RPC returns -> a FULL model copy on
         # rank0's GPU on top of the resident model (~2x peak — the OOM point as models
         # grow). Push in byte-bounded chunks instead: each chunk's clones drop (handles
         # go out of scope) before the next chunk is built, so peak clone memory ~= one

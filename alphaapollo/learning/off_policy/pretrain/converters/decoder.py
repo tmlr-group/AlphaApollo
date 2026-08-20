@@ -182,11 +182,11 @@ class DecoderConverter(BaseCheckpointConverter):
         if num_layers != actual_layers:
             print(
                 f"[decoder] WARNING: num_layers={num_layers} but checkpoint has {actual_layers} "
-                f"layers; using the checkpoint's count (round-4 #2 — prevents silent truncation)."
+                f"layers; using the checkpoint's count (prevents silent truncation)."
             )
         has_bias = "decoder.layers.self_attention.linear_qkv.bias" in sd
         tied = "output_layer.weight" not in sd  # no separate output layer -> embeddings tied
-        # RMSNorm eps must match the training eps or HF logits drift (round-5 review F1). Prefer the
+        # RMSNorm eps must match the training eps or HF logits drift. Prefer the
         # caller's explicit value; else the ckpt's saved args; else the mcore default 1e-5 (NOT the
         # old hard-coded 1e-6, which was wrong for the documented training path).
         actual_eps = (

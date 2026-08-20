@@ -86,7 +86,6 @@ class CausalMLPLayer(nn.Module):
         # tokens -> batched (left-padded) generation differs from unbatched. Re-masking each layer
         # keeps pad at 0 at every conv input, so a real token's conv window sees only real tokens
         # (pad neighbours contribute 0) == unbatched (causal left-pad is also 0).
-        # (round-5 review F2)
         if attention_mask is not None:
             x = x * attention_mask.unsqueeze(-1).to(x.dtype)
         return x
@@ -167,7 +166,6 @@ class CausalMLPForCausalLM(PreTrainedModel, GenerationMixin):
         # Propagate attention_mask into forward during generation. Dropping it here (the prior
         # version returned only input_ids) meant generate() forwarded with attention_mask=None, so
         # the pad-zeroing in forward never ran -> padded batch generation leaked across samples.
-        # (round-5 review F2)
         return {"input_ids": input_ids, "attention_mask": attention_mask}
 
     def _reorder_cache(self, past, beam_idx):
@@ -177,8 +175,8 @@ class CausalMLPForCausalLM(PreTrainedModel, GenerationMixin):
 # Register with the Auto* system so trust_remote_code loading (and vLLM's
 # TransformersForCausalLM fallback, which uses AutoModel.from_config) can resolve us.
 #
-# Why config.json's `architectures: ["TransformersForCausalLM"]` is NOT CausalMLPForCausalLM
-# (round-4 review #5): this is intentional, not a mismatch with auto_map. The path we actually use
+# Why config.json's `architectures: ["TransformersForCausalLM"]` is NOT CausalMLPForCausalLM:
+# this is intentional, not a mismatch with auto_map. The path we actually use
 # (HF-rollout) loads via AutoModelForCausalLM(trust_remote_code=True), which follows auto_map and
 # IGNORES `architectures` — so the value is irrelevant there. But a loader that consults
 # `architectures` directly (e.g. vLLM's generic TransformersForCausalLM wrapper, which internally

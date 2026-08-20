@@ -1,12 +1,13 @@
-"""CausalMLP Megatron -> HuggingFace converter (round-5 review F5).
+"""CausalMLP Megatron -> HuggingFace converter.
 
 ``CausalMLPModel`` (``archs/causal_mlp.py``) is a fully-custom causal LM — causal depthwise-conv
 token mixing + GLU channel mixing, residual pre-norm blocks. Its module tree
 (``embed`` / ``layers.{i}.{norm1,conv,norm2,mlp}`` / ``final_norm`` / ``lm_head``) is IDENTICAL to
 the HF mirror at ``tests/fixtures/causal_mlp_hf/modeling_causal_mlp.py`` (same names, including the
 double ``conv.conv`` — ``CausalDepthwiseConv.conv`` is an ``nn.Conv1d``). So this converter is a
-near-identity copy: it reads the ``torch_dist`` checkpoint via ``_load_mcore_state_dict`` (the SAME
-real read path the qwen2/decoder converters use — NOT the in-memory bypass the old parity gate did),
+near-identity copy: it reads the ``torch_dist`` checkpoint via ``_load_mcore_state_dict`` —
+the same real read path the qwen2/decoder converters use, so the export is proven on the path
+production checkpoints take —
 strips any common top-level prefix Megatron may have prepended, and writes HF safetensors + a
 CausalMLP ``config.json`` whose ``auto_map`` points at the modeling file.
 

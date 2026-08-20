@@ -102,7 +102,7 @@ def _grouped_reinterleave(q, k, v, q_dim, kv_dim, num_kv_groups):
 
 
 def _num_layers_from_ckpt(sd) -> int:
-    """Layer count from the checkpoint's per-layer tensor leading dim (round-4 review #2).
+    """Layer count from the checkpoint's per-layer tensor leading dim.
 
     ``num_layers`` historically came from the caller (default 28), and ``range(num_layers)``
     silently exported a TRUNCATED model when it was smaller than the checkpoint's real layer count
@@ -114,7 +114,7 @@ def _num_layers_from_ckpt(sd) -> int:
 
 def _layernorm_epsilon_from_ckpt(mcore_ckpt_dir):
     """Best-effort: read the training ``layernorm_epsilon`` from the checkpoint's saved Megatron
-    args (round-5 review F1). The HF config's ``rms_norm_eps`` MUST equal the eps the model trained
+    args. The HF config's ``rms_norm_eps`` MUST equal the eps the model trained
     with — RMSNorm eps is NOT weight-preserved, so a mismatch (e.g. converter hard-coded 1e-6 while
     mcore trained with its default 1e-5) silently shifts HF logits even when every weight matches.
     Returns the float eps, or ``None`` if the args can't be read (the caller then falls back to its
@@ -250,16 +250,16 @@ class Qwen2Converter(BaseCheckpointConverter):
         # actual vocab (overriding --vocab-size); the HF config MUST match the real embedding
         # size in the checkpoint or the HF load shape-mismatches.
         actual_vocab = int(sd["embedding.word_embeddings.weight"].shape[0])
-        # Derive the layer count from the checkpoint too (round-4 review #2): a caller-supplied
+        # Derive the layer count from the checkpoint too: a caller-supplied
         # num_layers smaller than the real count silently truncated the export. Warn (don't silently
         # override without trace) when the caller's value conflicts; always use the real count.
         actual_layers = _num_layers_from_ckpt(sd)
         if num_layers != actual_layers:
             print(
                 f"[qwen2] WARNING: num_layers={num_layers} but checkpoint has {actual_layers} "
-                f"layers; using the checkpoint's count (round-4 #2 — prevents silent truncation)."
+                f"layers; using the checkpoint's count (prevents silent truncation)."
             )
-        # RMSNorm eps must match the training eps or HF logits drift (round-5 review F1). Prefer the
+        # RMSNorm eps must match the training eps or HF logits drift. Prefer the
         # caller's explicit value; else try to read it from the ckpt's saved args; else the mcore
         # default 1e-5 (NOT 1e-6 — the old hard-code was wrong for the documented training path).
         actual_eps = (

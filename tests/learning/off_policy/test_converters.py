@@ -83,8 +83,8 @@ def test_chunks_qkv_grouped_rule_produces_grouped_layout():
 
 
 def test_chunks_qkv_grouped_differs_from_flat_rule():
-    # The qkv_grouped rule must NOT equal a flat split for GQA (>1 group) — that is the review #1
-    # bug class the mapping converter must avoid.
+    # The qkv_grouped rule must NOT equal a flat split for GQA (>1 group): a flat split
+    # silently permutes heads, which is exactly the bug class the converter must avoid.
     w = torch.arange(16, dtype=torch.float).view(16, 1).expand(16, 3).clone()
     grouped_q = _chunks(
         w, {"split": "qkv_grouped", "q_dim": 8, "kv_dim": 4, "num_query_groups": 2}
@@ -148,7 +148,7 @@ def test_grouped_reinterleave_catches_k_v_swap():
 
 
 # --------------------------------------------------------------------------- #
-# round-4 #2: export derives num_layers from the checkpoint (no silent truncation)
+# export derives num_layers from the checkpoint (no silent truncation)
 # --------------------------------------------------------------------------- #
 def _synth_decoder_sd(num_layers, hidden=4, heads=2, kv_groups=1, ffn=3, vocab=5):
     """Minimal flat-Megatron-GPT state dict with ``num_layers`` layers (tiny dims; kv_groups=1 so
@@ -188,7 +188,7 @@ def _exported_layer_ids(out_dir):
 
 
 def test_decoder_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
-    """Teeth-check for round-4 #2: export must derive num_layers from the checkpoint (like vocab),
+    """Teeth-check: export must derive num_layers from the checkpoint (like vocab),
     not trust the caller's value. A too-small value used to silently export a TRUNCATED model; a
     too-large value used to IndexError. Build a 3-layer synthetic ckpt, pass num_layers=99, assert
     exactly 3 layers come out in BOTH the config and the safetensors."""
@@ -210,9 +210,7 @@ def test_decoder_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
     )
 
     cfg = json.load(open(tmp_path / "config.json"))
-    assert cfg["num_hidden_layers"] == 3, (
-        "export used the caller's num_layers (round-4 #2 truncation)"
-    )
+    assert cfg["num_hidden_layers"] == 3, "export used the caller's num_layers (silent truncation)"
     assert _exported_layer_ids(out) == {0, 1, 2}, "exported the wrong layer count"
 
 
@@ -237,15 +235,15 @@ def test_qwen2_export_derives_num_layers_from_ckpt(tmp_path, monkeypatch):
     )  # num_layers=1 is WRONG (would truncate to 1 layer)
 
     cfg = json.load(open(tmp_path / "config.json"))
-    assert cfg["num_hidden_layers"] == 3, "qwen2 export used the caller's num_layers (round-4 #2)"
+    assert cfg["num_hidden_layers"] == 3, "qwen2 export used the caller's num_layers (truncation)"
     assert _exported_layer_ids(out) == {0, 1, 2}
 
 
 # --------------------------------------------------------------------------- #
-# round-5 F2: CausalMLP generation must be padding-isolated (batched == unbatched)
+# CausalMLP generation must be padding-isolated (batched == unbatched)
 # --------------------------------------------------------------------------- #
 def test_causal_mlp_generation_is_padding_independent():
-    """Teeth-check for round-5 F2. The causal Conv1d has a bias, so pad positions become non-zero
+    """Teeth-check: the causal Conv1d has a bias, so pad positions become non-zero
     after a conv layer and leak into neighbouring real tokens' causal conv windows -> the same
     prompt yields a different greedy decode when run alone vs left-padded in a batch. Per-layer
     re-masking (pad -> 0 at every conv input) makes batched == unbatched. Without the fix, the
@@ -304,16 +302,15 @@ def test_causal_mlp_generation_is_padding_independent():
     resp_batched = batch[0].tolist()[max_p:]
 
     assert resp_solo == resp_batched, (
-        f"CausalMLP generation is NOT padding-isolated (round-5 F2): "
-        f"solo={resp_solo} batched={resp_batched}"
+        f"CausalMLP generation is NOT padding-isolated: solo={resp_solo} batched={resp_batched}"
     )
 
 
 # --------------------------------------------------------------------------- #
-# round-5 F1: RMSNorm eps must default to the mcore training default (1e-5), not 1e-6
+# RMSNorm eps must default to the mcore training default (1e-5), not 1e-6
 # --------------------------------------------------------------------------- #
 def test_decoder_export_default_eps_is_mcore_default(tmp_path, monkeypatch):
-    """round-5 F1: the exported ``rms_norm_eps`` must default to 1e-5 (mcore ``layernorm_epsilon``
+    """The exported ``rms_norm_eps`` must default to 1e-5 (mcore ``layernorm_epsilon``
     default), NOT the stale hard-coded 1e-6 — and an explicit value must be honored. Without this,
     a ckpt trained via the documented command (mcore default 1e-5) is exported
     with 1e-6 -> HF logits
@@ -359,7 +356,7 @@ def test_decoder_export_default_eps_is_mcore_default(tmp_path, monkeypatch):
 
 
 def test_normalization_eps_materially_changes_logits():
-    """round-5 F1 demonstration: normalization eps is NOT weight-preserved — identical weights with
+    """Demonstration: normalization eps is NOT weight-preserved — identical weights with
     eps=1e-5 vs 1e-6 yield DIFFERENT logits. Hence the converter must emit the TRAINING eps, not a
     hard-coded constant. (Uses the CausalMLP fixture's LayerNorm; the principle is identical for the
     RMSNorm in the qwen2/decoder targets.)"""
@@ -396,10 +393,10 @@ def test_normalization_eps_materially_changes_logits():
 
 
 # --------------------------------------------------------------------------- #
-# round-5 F5: CausalMLP converter exists + export path round-trips
+# CausalMLP converter exists + export path round-trips
 # --------------------------------------------------------------------------- #
 def test_causal_mlp_converter_round_trip(tmp_path, monkeypatch):
-    """round-5 F5: the CausalMLP converter must (a) be registered, and (b) export a torch_dist
+    """The CausalMLP converter must (a) be registered, and (b) export a torch_dist
     checkpoint to an HF dir whose weights reload cleanly and reproduce logits. The old parity gate
     loaded an in-memory mcore state_dict DIRECTLY into the HF fixture, bypassing the export path
     entirely; this drives the converter's real read->map->write (``_load_mcore_state_dict`` is fed a
@@ -453,12 +450,12 @@ def test_causal_mlp_converter_round_trip(tmp_path, monkeypatch):
         src_logits = src(ids).logits.float()
         fresh_logits = fresh(ids).logits.float()
     assert torch.allclose(src_logits, fresh_logits, atol=1e-2), (
-        "CausalMLP converter export did not round-trip logits (round-5 F5)"
+        "CausalMLP converter export did not round-trip logits"
     )
 
 
 def test_causal_mlp_converter_strips_prefix(tmp_path, monkeypatch):
-    """round-5 F5: if Megatron saved the CausalMLP tensors under a top-level prefix (e.g.
+    """If Megatron saved the CausalMLP tensors under a top-level prefix (e.g.
     ``model.``), the converter must strip it so the keys match the HF mirror."""
     import os
 
@@ -483,6 +480,6 @@ def test_causal_mlp_converter_strips_prefix(tmp_path, monkeypatch):
 
     keys = set(load_file(os.path.join(out, "model.safetensors")).keys())
     assert "embed.weight" in keys and "layers.0.norm1.weight" in keys, (
-        f"prefix not stripped (round-5 F5): {sorted(keys)}"
+        f"prefix not stripped: {sorted(keys)}"
     )
     assert all(not k.startswith("model.") for k in keys), "model. prefix leaked into export"

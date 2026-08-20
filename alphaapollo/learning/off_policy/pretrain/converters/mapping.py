@@ -87,7 +87,7 @@ def _chunks(src: torch.Tensor, rule: dict) -> list[torch.Tensor]:
     - ``"split": "qkv_grouped"`` (GQA-correct): regroup mcore's per-query-group fused QKV into HF
       q/k/v via :func:`_split_qkv_grouped` (needs ``num_query_groups``, ``q_dim``, ``kv_dim``).
       Returns 3 chunks. Correct for any MHA/MQA/GQA; a flat ``split_sizes`` here would silently
-      permute heads for >1 kv group (the review #1 bug class).
+      permute heads for >1 kv group.
     - default (flat): ``torch.split(src, split_sizes, dim=split_dim)`` (gate|up, etc.).
     """
     if rule.get("split") == "qkv_grouped":

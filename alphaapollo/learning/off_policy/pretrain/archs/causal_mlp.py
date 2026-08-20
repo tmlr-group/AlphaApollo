@@ -110,7 +110,7 @@ class CausalMLPModel(MegatronModule):
         # Megatron GPTDataset PRE-SHIFTS the data (gpt_dataset.py: tokens=text[:-1],
         # labels=text[1:], already next-token aligned), and GPTModel.compute_language_model_loss
         # compares logits vs labels POSITION-BY-POSITION (no extra shift). So we must NOT shift
-        # again — a logits[:,:-1]/labels[:,1:] here trains token t to predict t+2 (review #3).
+        # again — a logits[:,:-1]/labels[:,1:] here trains token t to predict t+2.
         b, s, v = logits.shape
         ce = F.cross_entropy(
             logits.reshape(-1, v), labels.reshape(-1), reduction="none", ignore_index=-100

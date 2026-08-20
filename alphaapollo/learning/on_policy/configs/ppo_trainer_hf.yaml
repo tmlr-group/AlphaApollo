@@ -25,14 +25,11 @@ actor_rollout_ref:
     name: hf
     # GRPO group size (no environment manager on this path).
     n: 8
-    # HF-rollout (Stage 2/3) knobs — read by AAHFRolloutWorker only when
-    # rollout.name=hf; harmless declarations otherwise. Sub-keys ARE
-    # struct-validated by OmegaConf — declare new knobs here, or override with `+`.
+    # Read by AAHFRolloutWorker's HFServerActor only when rollout.name=hf;
+    # harmless declarations otherwise. Sub-keys ARE struct-validated by
+    # OmegaConf — declare new knobs here, or override with `+`.
     engine_kwargs:
-      max_batch_size: 16      # Stage 2: batch cap per scheduler tick
-      max_wait_ms: 5.0        # Stage 2: wait window to fill a batch
-      device_map: null        # Stage 3: null=single .cuda(); "auto"/"0,1"=HF model parallel
+      max_batch_size: 16      # requests merged into one model.generate() call
+      max_wait_ms: 5.0        # wait window to fill a batch, in milliseconds
+      device_map: null        # null=single .cuda(); "auto"/"0,1"=HF model parallel
       weight_push_chunk_bytes: 1073741824  # update_weights chunk size (peak-mem bound)
-
-algorithm:
-  adv_estimator: grpo

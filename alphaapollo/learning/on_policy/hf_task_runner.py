@@ -1,6 +1,7 @@
 """AlphaApolloHFTaskRunner: verl TaskRunner that registers AAHFRolloutWorker.
 
-For custom architectures that need verl's HF-generate rollout (`rollout.name='hf'`). Mirrors the
+For custom architectures vLLM can't load; generation runs on the in-repo HF rollout
+(`rollout.name='hf'`, see `hf_rollout_worker.py`). Mirrors the
 parent `add_actor_rollout_worker` (`verl/trainer/main_ppo.py:126-146`) exactly, except it swaps
 `ActorRolloutRefWorker` -> `AAHFRolloutWorker`.
 

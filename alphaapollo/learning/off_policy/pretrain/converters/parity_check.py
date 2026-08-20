@@ -1,4 +1,4 @@
-"""Numerical parity checks for the mcore -> HuggingFace converters (design-doc review follow-up).
+"""Numerical parity checks for the mcore -> HuggingFace converters.
 
 The converters (`decoder`, `mapping`, `qwen2`) were previously validated only behaviorally —
 "loads in transformers + verl SFT/RL trains" — which does NOT catch a weight-mapping bug (wrong
@@ -152,12 +152,12 @@ def causal_mlp_logit_parity(
 
     Returns True/False when the gate RUNS; returns None (SKIP) if the HF modeling fixture is
     missing — the caller (_main) reports SKIP distinctly so a missing artifact can never count as
-    PASS (review #6)."""
+    PASS."""
     import importlib
     import os
 
     if hf_modeling_dir is None:
-        # Default to the checked-in fixture (round-3 #1) — NOT /tmp (disappears on reboot).
+        # Default to the checked-in fixture — NOT /tmp (disappears on reboot).
         hf_modeling_dir = os.path.join(
             os.path.dirname(__file__),
             "..",
@@ -259,7 +259,7 @@ def _main():
         )
     if not a.skip_causal_mlp:
         r = causal_mlp_logit_parity(a.hf_modeling_dir)
-        if r is None:  # SKIP (fixture missing) — must NOT be counted as PASS (review #6)
+        if r is None:  # SKIP (fixture missing) — must NOT be counted as PASS
             skipped.append("causal_mlp")
         else:
             ran["causal_mlp"] = r
