@@ -25,6 +25,9 @@ actor_rollout_ref:
     name: hf
     # GRPO group size (no environment manager on this path).
     n: 8
+    # verl struct-validates that one of log_prob_micro_batch_size[_per_gpu] is set;
+    # the base leaves both unset.
+    log_prob_micro_batch_size_per_gpu: 4
     # Read by AAHFRolloutWorker's HFServerActor only when rollout.name=hf;
     # harmless declarations otherwise. Sub-keys ARE struct-validated by
     # OmegaConf — declare new knobs here, or override with `+`.
