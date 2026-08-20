@@ -2,8 +2,8 @@
 
 > 怎么用 AlphaApollo 的 pretrain 能力:从语料到 RL 的完整流程,带可复制命令。
 > 配套:设计见 `docs/design/pretrain-extension.md`;工作总结见 `<repo>/myjob/pretrain-summary.md`。
-> 核心 5 步:**语料 → 预处理(mmap)→ 多卡 from-scratch 训练 → 转 HF → 喂 RL(alphaapollo-v3)**。
-> 两 env:pretrain 在 `alphaapollo-pretrain`(torch 2.12+cu13+TE+mcore0.18+bridge);RL 在 `alphaapollo-v3`(torch 2.9+verl,未动)。HF checkpoint 是唯一跨界接口。
+> 核心 5 步:**语料 → 预处理(mmap)→ 多卡 from-scratch 训练 → 转 HF → 喂 RL(verl)**。
+> 两 env:pretrain 在 `alphaapollo-pretrain`(torch 2.12+cu13+TE+mcore0.18+bridge);RL 在装了 verl 的环境(本机为 `alphaapollo-unify`)。HF checkpoint 是唯一跨界接口。
 
 ---
 
@@ -83,21 +83,21 @@ export_mcore_to_hf('/tmp/code_pretrain_ckpt', '/tmp/code_hf',
 cp "$QDIR"/tokenizer.json "$QDIR"/tokenizer_config.json "$QDIR"/vocab.json "$QDIR"/merges.txt /tmp/code_hf/
 ```
 
-### 5. 喂 RL(alphaapollo-v3 的 verl SFT/RL)
+### 5. 喂 RL(verl SFT / RL)
 
 ```bash
-conda activate alphaapollo-v3   # 切到 RL env(未动)
-CUDA_VISIBLE_DEVICES=1 torchrun --standalone --nnodes 1 --nproc_per_node 1 \
-  -m alphaapollo.trainer.main_sft \
+conda activate alphaapollo-unify   # 切到含 verl 的 RL env
+CUDA_VISIBLE_DEVICES=6 torchrun --standalone --nnodes 1 --nproc_per_node 1 \
+  -m alphaapollo.learning.off_policy.main_off_policy \
+    data.train_files=<你的SFT数据.parquet> \
     model.path=/tmp/code_hf \
     +model.override_config.attn_implementation=sdpa \
-    data.train_files=<你的SFT数据.parquet> \
-    trainer.total_training_steps=... \
-    data.train_batch_size=8 data.micro_batch_size_per_gpu=2 data.max_length=2048 \
+    data.train_batch_size=2 data.micro_batch_size_per_gpu=2 \
+    trainer.total_epochs=1 \
     trainer.project_name=... trainer.experiment_name=...
 ```
 
-RL 这侧和原 AA 用法完全一致,只是 `model.path` 指向预训练产出的 HF 目录。PPO/RL 同理(用 `main_ppo`)。
+SFT parquet 需要 `messages` 列(list of `{role, content}`,见 `configs/sft_trainer_informal_math.yaml`)。RL 这侧和原 AA 用法完全一致,只是 `model.path` 指向预训练产出的 HF 目录;环境类 RL 用 `main_on_policy`,自定义架构 RL 见下方 HF-rollout 段。
 
 ---
 
@@ -175,33 +175,30 @@ CUDA_VISIBLE_DEVICES=5 torchrun --nproc_per_node 1 --master_port 29595 \
 
 **前置**:模型已 pretrain + 转 HF(trust_remote_code,`modeling_xxx.py` + config `auto_map`)。
 
-**RL 命令**(alphaapollo-v3 env,Ray 管 GPU):
+**RL 命令**(verl env,Ray 管 GPU;`rollout.name=hf`、`n=8`、`use_remove_padding=false`、`engine_kwargs` 等已由 `ppo_trainer_hf` overlay 默认):
 ```bash
-SMOKE_MODEL_PATH=<hf_dir> SMOKE_TRAIN_FILES=<prompts.parquet> SMOKE_VAL_FILES=<同> \
-CUDA_VISIBLE_DEVICES=6,7 HF_HUB_OFFLINE=1 NCCL_P2P_DISABLE=1 \
+CUDA_VISIBLE_DEVICES=6,7 \
 python -m alphaapollo.learning.on_policy.main_on_policy_hf \
-  actor_rollout_ref.rollout.name=hf actor_rollout_ref.rollout.n=8 \
-  actor_rollout_ref.rollout.checkpoint_engine.backend=naive \
+  actor_rollout_ref.model.path=<hf_dir> \
   actor_rollout_ref.model.trust_remote_code=true \
-  actor_rollout_ref.model.use_remove_padding=false \
-  actor_rollout_ref.model.enable_gradient_checkpointing=false \
   +actor_rollout_ref.model.override_config.attn_implementation=eager \
-  reward.custom_reward_function.path=<reward.py> \
-  trainer.total_training_steps=2
+  reward.custom_reward_function.path=<reward.py> reward.custom_reward_function.name=compute_score \
+  data.train_files=<prompts.parquet> data.val_files=<同> \
+  trainer.total_training_steps=2 trainer.total_epochs=2 trainer.n_gpus_per_node=2
 ```
 
 **关键 flag**:
-- `rollout.name=hf`:用 HF `model.generate`(独立 `HFServerActor` server),**绕过 vLLM**(vLLM 不认非-transformer 架构)。
-- `use_remove_padding=false`:engine 把序列还原成 padded `[bs,seq]+attention_mask` 再喂模型(verl 默认的 nested/jagged packed 路径对非-attention 架构会跨样本混)。
+- `rollout.name=hf`(overlay 默认):用 HF `model.generate`(独立 `HFServerActor` server),**绕过 vLLM**(vLLM 不认非-transformer 架构)。
+- `use_remove_padding=false`(overlay 默认):engine 把序列还原成 padded `[bs,seq]+attention_mask` 再喂模型(verl 默认的 nested/jagged packed 路径对非-attention 架构会跨样本混)。
 - `enable_gradient_checkpointing=false`:自定义模型通常不支持 grad checkpoint(小模型不需要)。
 - `attn_implementation=eager`:无 attention 的架构用 eager(sdpa/flash 要求模型有 attention 实现)。
-- `checkpoint_engine.backend=naive`:weight 同步走 in-process 路径(`HFServerAdapter` 用 Ray RPC 把 actor 权重推到 `HFServerActor`)。
-- **多卡(≥2 GPU)必加 `NCCL_P2P_DISABLE=1`**(env 变量,非 hydra flag):verl 全局 PG init(`engine_workers.py:88`,且 `timeout_second=None` 永不超时)在 NCCL 2.27 的 P2P transport probe 上会卡死(一个 rank 卡在 transport 协商)。关掉 P2P 改走 SHM 即可绕过。单卡无需。2-GPU 已端到端验证(CausalMLP GRPO,exit 0,2 步)。
+- `total_epochs` 要 ≥ 预期步数对应的 epoch 数:verl 在 dataloader 耗尽(每 epoch 步数 = 样本数/train_batch_size)时正常收尾,不会为凑 `total_training_steps` 续跑。
+- **多卡(≥2 GPU)无需手动设 `NCCL_P2P_DISABLE=1`**:入口对 >1 GPU 自动开启(verl 全局 PG init 在 NCCL 2.27 的 P2P transport probe 上会卡死,关 P2P 走 SHM 绕过;单卡不涉及)。
 
 **加新自定义架构**(只需 HF 端,适配层不动):
 1. 写 `modeling_xxx.py`:`forward(input_ids, attention_mask, position_ids, labels=None, use_cache=False) → CausalLMOutputWithPast(logits)`,**用 `attention_mask` 屏蔽 padding**(非-attention 架构如 conv 否则把 pad token 卷进真实 token)。config 加占位 `num_attention_heads`/`num_key_value_heads` + `text_config` property 返回 self(verl 的 MFU/flops 探测会读)。
 2. `config.json` 的 `auto_map` 指向 `modeling_xxx.{Config,ForCausalLM}`。
-3. 用上面命令(`SMOKE_MODEL_PATH` 指向你的 HF 目录)。
+3. 用上面命令(`actor_rollout_ref.model.path` 指向你的 HF 目录)。
 
 **机制简述**:verl 0.9 `RayPPOTrainer` → `LLMServerClient` → `server.generate.remote()`(Ray actor)。`HFReplica` 起一个独立 `HFServerActor`(普通 `ray.remote`,`generate` Ray 可见),用确定性 named-actor 名字;`HFServerAdapter`(= worker.self.rollout)用 `ray.get_actor(name)` 找到它,每 step 把 actor 权重 Ray-RPC 推过去(`load_weights`)。生成各样本带 padding 独立(不混样本);log-prob/actor 走 padded(`use_remove_padding=false`)。
 
