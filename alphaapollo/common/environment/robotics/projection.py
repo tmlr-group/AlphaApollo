@@ -3,13 +3,13 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Projection between planner output and robot tool calls, plus multimodal views.
+"""Agent-visible robotics projection and multimodal view assembly.
 
-Tool-call normalization and tool-result formatting are shared with the coding
-environment. What is robot-specific here is the observation payload: it always
-carries the environment's authoritative ``environment_terminated``,
-``environment_success``, and ``next_action_required`` fields, plus the updated
-backend observation, so a planner can recover inside the episode.
+``RobotObservation`` and robotics tool responses are rich internal records. This
+module owns the narrower, fail-closed projection sent to a planner: resolved RGB
+content, public view labels, normalized tool outcomes, authoritative episode
+truth, and budget counters. Backend state and provenance remain available to the
+execution and trajectory layers without becoming model-visible by default.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from typing import Any
 
 from alphaapollo.common.environment.default.projection import (
@@ -28,6 +29,8 @@ from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.common.execution.robotics import RobotObservation
 
 __all__ = [
+    "agent_observation_payload",
+    "agent_tool_response_payload",
     "format_observation",
     "load_observation_image_blocks",
     "observation_payload",
@@ -36,6 +39,54 @@ __all__ = [
     "robot_continuation_messages",
     "tool_call_payload",
 ]
+
+_PUBLIC_IMAGE_ROLES = frozenset({"fixed_camera", "wrist_camera"})
+_VLA_TOOL_ID = "vla_act"
+_PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
+_PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
+_PUBLIC_PROPRIO_FIELDS = frozenset(
+    {
+        "robot0_joint_pos",
+        "robot0_gripper_qpos",
+        "robot0_eef_pos",
+        "robot0_eef_quat",
+        "joint_pos",
+        "gripper_qpos",
+        "eef_pos",
+        "eef_quat",
+    }
+)
+_PERCEPTION_ITEM_FIELDS = frozenset(
+    {
+        "label",
+        "score",
+        "box",
+        "bbox",
+        "camera",
+        "centroid",
+        "centroid_pixel",
+        "world_xyz",
+        "depth_m",
+        "grounding_valid",
+        "grounding_steps_used",
+    }
+)
+_CAMERA_FIELDS = frozenset({"width", "height", "intrinsics", "extrinsics"})
+_PRIMITIVE_RESULT_FIELDS = frozenset(
+    {
+        "primitive",
+        "reached",
+        "error",
+        "steps_used",
+        "gripper",
+        "target",
+        "final_eef_pos",
+        "final_yaw_rad",
+    }
+)
+_BACK_PROJECT_FIELDS = frozenset(
+    {"camera", "pixel", "image_size", "depth_m", "world_xyz", "frame", "steps_used"}
+)
 
 
 def project_model_action(action: Any) -> ToolRequest | ToolError | None:
@@ -46,10 +97,54 @@ def project_model_action(action: Any) -> ToolRequest | ToolError | None:
     return normalize(_without_text_tool_syntax(action))
 
 
-def observation_to_payload(observation: RobotObservation) -> dict[str, Any]:
-    """Serialize one observation to a JSON-safe, transport-independent record."""
+def agent_observation_payload(observation: RobotObservation) -> dict[str, Any]:
+    """Return the complete allowlist for an implicitly model-visible observation.
 
-    return observation.to_dict()
+    Image bytes are attached as separate content blocks. The JSON record names
+    those blocks without exposing artifact identifiers or any generic Backend
+    state, timestamp, or metadata.
+    """
+
+    if not isinstance(observation, RobotObservation):
+        raise TypeError("observation must be a RobotObservation")
+    return {"visible_views": _agent_image_labels(observation)}
+
+
+def observation_to_payload(observation: RobotObservation) -> dict[str, Any]:
+    """Compatibility name for the Agent-visible observation projection."""
+
+    return agent_observation_payload(observation)
+
+
+def agent_tool_response_payload(
+    result: ToolResponse | ToolError,
+    *,
+    request: ToolRequest | None = None,
+    feedback_mode: FeedbackMode = "differentiated",
+) -> dict[str, Any]:
+    """Project a raw robotics result into the planner's explicit allowlist.
+
+    The shared projection remains the authority for success/failure semantics.
+    Its untrusted streams, artifact references, and error messages are internal;
+    only stable envelope fields and tool-specific public data cross this boundary.
+    """
+
+    raw = tool_response_payload(result, request=request, feedback_mode=feedback_mode)
+    payload = {
+        key: deepcopy(raw[key])
+        for key in ("ok", "call_id", "tool_id", "status", "exit_code", "attempted")
+        if key in raw
+    }
+    error = raw.get("error")
+    if isinstance(error, Mapping):
+        payload["error"] = {
+            key: deepcopy(error[key]) for key in ("stage", "code", "attempted") if key in error
+        }
+    if isinstance(result, ToolResponse) and result.exit_code == 0:
+        public_result = _agent_tool_result(result)
+        if public_result:
+            payload["result"] = public_result
+    return payload
 
 
 def observation_payload(
@@ -75,7 +170,7 @@ def observation_payload(
         "next_action_required": bool(next_action_required),
     }
     if result is not None:
-        payload["tool"] = tool_response_payload(
+        payload["tool"] = agent_tool_response_payload(
             result,
             request=request,
             feedback_mode=feedback_mode,
@@ -85,7 +180,6 @@ def observation_payload(
             "ok": True,
             "call_id": request.call_id,
             "tool_id": request.tool_id,
-            "arguments": request.arguments,
             "advisory": True,
         }
     if observation is not None:
@@ -146,28 +240,15 @@ def _image_blocks(
     load_artifact: Callable[[Any], bytes],
 ) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
-    roles = observation.backend_metadata.get("artifact_roles", {})
-    role_by_id = (
-        {
-            artifact_id: role
-            for role, artifact_id in roles.items()
-            if isinstance(role, str) and isinstance(artifact_id, str)
-        }
-        if isinstance(roles, Mapping)
-        else {}
-    )
-    for ref in observation.artifact_refs:
+    image_refs = [ref for ref in observation.artifact_refs if (ref.type or "").startswith("image/")]
+    for ref, role in zip(image_refs, _agent_image_labels(observation), strict=True):
         media_type = ref.type or ""
-        if not media_type.startswith("image/"):
-            continue
         data = load_artifact(ref)
         if not isinstance(data, bytes):
             raise TypeError(f"image artifact {ref.id!r} loader must return bytes")
         if not data:
             raise ValueError(f"image artifact {ref.id!r} is empty")
-        role = role_by_id.get(ref.id)
-        if role is not None:
-            blocks.append({"type": "text", "text": role.upper()})
+        blocks.append({"type": "text", "text": role.upper()})
         encoded = base64.b64encode(data).decode("ascii")
         blocks.append(
             {
@@ -176,6 +257,100 @@ def _image_blocks(
             }
         )
     return blocks
+
+
+def _agent_image_labels(observation: RobotObservation) -> list[str]:
+    """Name image artifacts without publishing Backend-controlled role text."""
+
+    roles = observation.backend_metadata.get("artifact_roles", {})
+    public_role_by_id = (
+        {
+            artifact_id: role
+            for role, artifact_id in roles.items()
+            if role in _PUBLIC_IMAGE_ROLES and isinstance(artifact_id, str)
+        }
+        if isinstance(roles, Mapping)
+        else {}
+    )
+    labels: list[str] = []
+    generic_index = 0
+    for ref in observation.artifact_refs:
+        if not (ref.type or "").startswith("image/"):
+            continue
+        role = public_role_by_id.get(ref.id)
+        if role is None:
+            generic_index += 1
+            role = f"camera_view_{generic_index}"
+        labels.append(role)
+    return labels
+
+
+def _agent_tool_result(response: ToolResponse) -> dict[str, Any]:
+    try:
+        raw = json.loads(response.stdout)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    if not isinstance(raw, Mapping):
+        return {}
+
+    tool_id = response.tool_id
+    if tool_id == _VLA_TOOL_ID:
+        return _copy_fields(raw, {"actions_requested", "actions_executed", "steps_used"})
+    if tool_id in _PERCEPTION_TOOL_IDS:
+        items = raw.get("items")
+        public_items = (
+            [
+                _copy_fields(item, _PERCEPTION_ITEM_FIELDS)
+                for item in items
+                if isinstance(item, Mapping)
+            ]
+            if isinstance(items, list)
+            else []
+        )
+        return {
+            "operation": tool_id,
+            "items": public_items,
+            "count": len(public_items),
+        }
+    if tool_id in _PRIMITIVE_TOOL_IDS:
+        return _copy_fields(raw, _PRIMITIVE_RESULT_FIELDS)
+    if tool_id == "view_env_state":
+        proprio = raw.get("proprio")
+        return {
+            "proprio": (
+                _copy_fields(proprio, _PUBLIC_PROPRIO_FIELDS)
+                if isinstance(proprio, Mapping)
+                else {}
+            ),
+            **_copy_fields(raw, {"steps_used"}),
+        }
+    if tool_id == "view_camera_meta":
+        cameras = raw.get("cameras")
+        return {"cameras": _agent_camera_views(cameras) if isinstance(cameras, Mapping) else []}
+    if tool_id == "back_project":
+        return _copy_fields(raw, _BACK_PROJECT_FIELDS)
+    return {}
+
+
+def _agent_camera_views(cameras: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Project camera calibration while replacing Backend-owned camera names."""
+
+    views: list[dict[str, Any]] = []
+    generic_index = 0
+    for name, value in cameras.items():
+        if not isinstance(value, Mapping):
+            continue
+        if name in _PUBLIC_IMAGE_ROLES:
+            role = name
+        else:
+            generic_index += 1
+            role = f"camera_view_{generic_index}"
+        views.append({"view": role, **_copy_fields(value, _CAMERA_FIELDS)})
+    return views
+
+
+def _copy_fields(value: Mapping[str, Any], fields: set[str] | frozenset[str]) -> dict[str, Any]:
+    return {key: deepcopy(value[key]) for key in fields if key in value}
 
 
 def _without_text_tool_syntax(action: Any) -> Any:

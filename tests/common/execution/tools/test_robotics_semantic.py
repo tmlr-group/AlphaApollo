@@ -318,6 +318,8 @@ def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> No
     ]
     assert payload["actions_executed"] == 4
     assert payload["steps_used"] == 12
+    assert payload["vla_inference_calls"] == 2
+    assert payload["action_chunks"] == 2
     assert payload["provider"] == "fake-vla"
     assert payload["observation"]["state"]["camera"]["artifact_id"] == "sha256:frame-5"
     assert payload["environment_terminated"] is False
@@ -348,6 +350,8 @@ def test_vla_act_timeout_budget_spans_re_predictions(monkeypatch) -> None:
     # another provider round trip.
     assert response.exit_code == 0
     assert len(provider.requests) == 1
+    assert payload["vla_inference_calls"] == 1
+    assert payload["action_chunks"] == 1
     assert payload["actions_executed"] == len(backend.calls)
     assert payload["actions_executed"] < 10
 
@@ -414,6 +418,8 @@ def test_vla_act_stops_chunk_on_backend_terminal_success() -> None:
     assert len(backend.calls) == 1
     assert payload["actions_requested"] == 2
     assert payload["actions_executed"] == 1
+    assert payload["vla_inference_calls"] == 1
+    assert payload["action_chunks"] == 1
     assert payload["environment_terminated"] is True
     assert payload["environment_success"] is True
     assert payload["next_action_required"] is False

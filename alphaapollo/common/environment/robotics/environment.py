@@ -23,6 +23,7 @@ import logging
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from inspect import getattr_static
 from typing import Any
 
 from alphaapollo.common.environment.base import (
@@ -78,6 +79,33 @@ _TERMINATION_INTERNAL = "internal_error"
 _ROBOT_TASK_ENVELOPE_FIELDS = frozenset(
     {"instruction", "benchmark", "environment_version", "backend_metadata"}
 )
+_ROBOT_BACKEND_MEMBERS = (
+    "reset",
+    "observe",
+    "execute",
+    "close",
+    "terminated",
+    "truncated",
+    "success",
+    "termination_reason",
+    "steps_used",
+)
+_MISSING = object()
+
+
+def _implements_robot_backend(value: object) -> bool:
+    """Check the structural contract without evaluating backend properties.
+
+    Python 3.10's runtime-checkable Protocol implementation uses ``hasattr``
+    for data members. That evaluates properties such as ``success`` during
+    construction and can consume or fail a simulator-backed verdict before the
+    episode starts. Static lookup preserves the structural check without
+    reading live backend state.
+    """
+
+    return all(
+        getattr_static(value, name, _MISSING) is not _MISSING for name in _ROBOT_BACKEND_MEMBERS
+    )
 
 
 def _positive_int_or_none(value: object, *, name: str) -> int | None:
@@ -149,8 +177,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     """One backend-owned episode between an agent runtime and robotics tools.
 
     Two budgets are enforced because one tool call can span many simulator
-    steps: ``max_turns`` bounds primitive calls and ``max_episode_steps`` bounds
-    the simulator steps they consume in total.
+    steps. ``max_turns`` counts structured Agent decisions, including rejected
+    requests; planner prose does not consume it. ``max_episode_steps`` is the
+    Backend's authoritative count of low-level simulator actions.
     """
 
     def __init__(
@@ -167,7 +196,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         load_artifact: ArtifactLoader | None = None,
         catalog: ToolCatalog | None = None,
     ) -> None:
-        if not isinstance(backend, RobotBackend):
+        if not _implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
         if not isinstance(tool_bridge, ToolBridge):
             raise TypeError("tool_bridge must implement ToolBridge")
@@ -736,7 +765,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         payload["error"] = {
             "stage": "internal",
             "code": "environment_internal_error",
-            "message": str(exc),
+            # Exception text can contain Backend paths, task metadata, or
+            # provider details. The type is retained in the internal event;
+            # model-visible terminal feedback stays stable and non-sensitive.
+            "message": "Robot environment failed internally",
         }
         self._last_observation_str = format_observation(payload)
         self._emit(

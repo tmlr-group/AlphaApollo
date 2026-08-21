@@ -187,6 +187,8 @@ class VLAActTool:
             actions_requested = 0
             actions_executed = 0
             steps_used = 0
+            vla_inference_calls = 0
+            action_chunks = 0
             while actions_executed < max_actions:
                 remaining_s: float | None = None
                 if deadline is not None:
@@ -197,6 +199,7 @@ class VLAActTool:
                                 "vla_act timeout budget exhausted before any action executed"
                             )
                         break
+                vla_inference_calls += 1
                 prediction = self.provider.predict(
                     VLARequest(
                         instruction=instruction,
@@ -214,6 +217,7 @@ class VLAActTool:
                     # A duck-typed provider can return an empty sequence on any
                     # iteration; without progress the loop would spin forever.
                     raise RuntimeError("VLA provider returned no executable actions")
+                action_chunks += 1
                 actions_requested += len(prediction.actions)
                 for action in prediction.actions:
                     transition = self.backend.execute(action)
@@ -229,6 +233,10 @@ class VLAActTool:
                 "actions_requested": actions_requested,
                 "actions_executed": actions_executed,
                 "steps_used": steps_used,
+                # Internal accounting: the Agent projection deliberately omits
+                # these provider/runtime metrics from model-visible feedback.
+                "vla_inference_calls": vla_inference_calls,
+                "action_chunks": action_chunks,
                 "provider": prediction.provider,
                 "model": prediction.model,
                 "provider_metadata": thaw_json(prediction.metadata),
