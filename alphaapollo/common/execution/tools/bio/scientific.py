@@ -30,7 +30,6 @@ from alphaapollo.common.execution.tools.bio.analysis import (
     QualityControl,
     ResponseMatrix,
     ToolUnavailableError,
-    read_response_matrix,
 )
 
 BIO_TOOL_SOURCE = "apollo-bio"
@@ -243,6 +242,77 @@ def _ensure_no_host_paths(value: Any, *, path: str = "$") -> None:
             _ensure_no_host_paths(item, path=f"{path}[{index}]")
 
 
+@runtime_checkable
+class ResponseMatrixSource(Protocol):
+    """Turn granted predicted-cell bytes into the normalized matrix analysis consumes.
+
+    `BIO-PR-11` owns this boundary. Until its sandboxed response-matrix operation lands,
+    composition injects an adapter here; afterwards the same seam routes through
+    `BioToolSandbox.execute` without changing any analysis algorithm.
+    """
+
+    def __call__(self, payload: bytes) -> ResponseMatrix: ...
+
+
+@dataclass(frozen=True, slots=True)
+class AnnDataResponseMatrix:
+    """Read one task's STATE H5AD using the obs columns that task actually bound.
+
+    Real STATE output names its perturbation and cell-type columns per dataset and keeps
+    the control population in the same file, so none of that can be hard-coded. This
+    adapter is the temporary host-side stand-in for the sandboxed normalization in
+    `BIO-PR-11`; it holds no policy beyond the column binding it is given.
+    """
+
+    candidate_column: str = "candidate_id"
+    cell_context_column: str = "cell_context_id"
+    control_label: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.candidate_column.strip() or not self.cell_context_column.strip():
+            raise ValueError("response-matrix obs column names must be non-empty")
+        if self.control_label is not None and not self.control_label.strip():
+            raise ValueError("control_label must be non-empty when bound")
+
+    def __call__(self, payload: bytes) -> ResponseMatrix:
+        import io
+
+        try:
+            import anndata
+        except ImportError as exc:  # absent or half-installed `bio` extra
+            raise ToolUnavailableError("reading H5AD needs the optional bio extra") from exc
+
+        adata = anndata.read_h5ad(io.BytesIO(payload))
+        candidates = self._column(adata, self.candidate_column)
+        contexts = self._column(adata, self.cell_context_column)
+        matrix = adata.X
+        dense = matrix.toarray() if hasattr(matrix, "toarray") else matrix
+        rows = tuple(tuple(float(value) for value in row) for row in dense)
+
+        if self.control_label is not None:
+            # The control population travels with the response; it is a reference, not a
+            # candidate, so it must not reach a per-candidate analysis result.
+            kept = [index for index, name in enumerate(candidates) if name != self.control_label]
+            if not kept:
+                raise ValueError("response matrix contains only control cells")
+            candidates = tuple(candidates[index] for index in kept)
+            contexts = tuple(contexts[index] for index in kept)
+            rows = tuple(rows[index] for index in kept)
+
+        return ResponseMatrix(
+            gene_ids=tuple(str(name) for name in adata.var_names),
+            candidate_ids=candidates,
+            cell_context_ids=contexts,
+            values=rows,
+        )
+
+    @staticmethod
+    def _column(adata: Any, column: str) -> tuple[str, ...]:
+        if column not in adata.obs:
+            raise ValueError(f"response matrix is missing obs column {column!r}")
+        return tuple(str(value) for value in adata.obs[column])
+
+
 def _manifest_candidates(data: Mapping[str, Any]) -> tuple[str, ...]:
     """The ordered candidates a STATE manifest claims its matrix covers."""
 
@@ -297,6 +367,9 @@ class BioScientificToolExecutor:
         allowed_tool_ids: Iterable[str] | None = None,
         pathway_enricher: PathwayEnricher | None = None,
         differential_expression_analyzer: DifferentialExpressionAnalyzer | None = None,
+        response_matrix_source: ResponseMatrixSource
+        | Callable[[bytes], ResponseMatrix]
+        | None = None,
     ) -> None:
         if not callable(state_predictor) or not callable(benchmark_validator):
             raise TypeError("state_predictor and benchmark_validator must be callable")
@@ -321,6 +394,15 @@ class BioScientificToolExecutor:
             raise ValueError(
                 "a differential-expression analyzer was supplied but the tool is not allowed"
             )
+        matrix_readers = allowed.intersection(
+            {"feature_lookup", "anndata_qc", "differential_expression"}
+        )
+        if matrix_readers and response_matrix_source is None:
+            raise ValueError(
+                f"{sorted(matrix_readers)!r} require a task-bound response_matrix_source"
+            )
+        if response_matrix_source is not None and not matrix_readers:
+            raise ValueError("a response-matrix source was supplied but no tool reads a matrix")
         candidates = tuple(frozen_candidate_ids)
         if (
             not candidates
@@ -336,6 +418,7 @@ class BioScientificToolExecutor:
         self._benchmark_revision = benchmark_revision
         self._pathway_enricher = pathway_enricher
         self._differential_expression = differential_expression_analyzer
+        self._response_matrix_source = response_matrix_source
         self._quality_control = QualityControl()
         self._feature_catalog = FeatureCatalog()
         self._allowed = allowed
@@ -444,11 +527,13 @@ class BioScientificToolExecutor:
         an analysis result claims per-candidate coverage, so the manifest must state which
         candidates it covers before any of them is interpreted.
 
-        `BIO-PR-11` blocker: once the canonical sandbox binding and its receipt land,
-        decoding and analysis move behind that runner and the receipt joins the stored
-        evidence. Defining either here would fork the contract.
+        `BIO-PR-11` blocker: normalization runs through the injected source and analysis
+        runs in process. Once the canonical sandbox binding and its receipt land, this seam
+        routes through it and the receipt joins the stored evidence.
         """
 
+        if self._response_matrix_source is None:  # guarded at construction
+            raise RuntimeError("response-matrix source is unavailable")
         ref, payload = self._lookup(manifest_artifact_id)
         if ref.type != STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE:
             raise ValueError("artifact has the wrong STATE response manifest media type")
@@ -463,7 +548,9 @@ class BioScientificToolExecutor:
 
         matrix_ref = self._granted_matrix(data.get("predicted_cells_artifact_id"))
         # `ArtifactStore.get` rehashes on read, so this decode is already digest-checked.
-        matrix = read_response_matrix(self._store.get(matrix_ref))
+        matrix = self._response_matrix_source(self._store.get(matrix_ref))
+        if not isinstance(matrix, ResponseMatrix):
+            raise TypeError("response-matrix source must return a ResponseMatrix")
         if set(matrix.candidate_ids) != set(candidates):
             raise ValueError("response matrix candidates differ from the STATE response manifest")
         return matrix_ref, matrix, candidates
@@ -830,6 +917,7 @@ __all__ = [
     "CORE_BIO_TOOL_IDS",
     "BIO_TOOL_SOURCE",
     "BIO_TOOL_SPECS",
+    "AnnDataResponseMatrix",
     "ArtifactGetInput",
     "BenchmarkValidateInput",
     "BenchmarkValidator",
@@ -838,6 +926,7 @@ __all__ = [
     "PREDICTED_CELLS_ARTIFACT_TYPE",
     "ResponseAnalyzeInput",
     "ResponseMatrixInspectInput",
+    "ResponseMatrixSource",
     "StatePredictInput",
     "StatePrediction",
     "StatePredictor",

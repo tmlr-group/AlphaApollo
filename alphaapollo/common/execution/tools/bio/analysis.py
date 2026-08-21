@@ -1,13 +1,14 @@
 """Deterministic feature lookup, QC, differential expression, and pathway enrichment.
 
-Pure domain algorithms over an in-memory :class:`ResponseMatrix`.  Artifact resolution,
-sandbox policy, receipts, and host paths belong to the trusted runner and never appear
-here; the only value a model supplies is an artifact ID the runner already resolved.
+Pure domain algorithms over a normalized :class:`ResponseMatrix`.  Reading a raw STATE
+H5AD is deliberately not here: its obs columns and control label are task bindings that
+belong behind the shared response-matrix boundary (`BIO-PR-11`), so these algorithms
+consume the normalized representation instead of defining a competing file schema.
+Artifact resolution, sandbox policy, receipts, and host paths never appear here either.
 """
 
 from __future__ import annotations
 
-import io
 import math
 import statistics
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -247,7 +248,7 @@ class PathwayEnrichResult(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class ResponseMatrix:
-    """Cells by genes, as decoded.
+    """Normalized cells by genes: candidate and cell-context labels already resolved.
 
     Structural faults fail closed here, but numerically unusable values do not: deciding
     whether predicted cells are usable is exactly what ``anndata_qc`` is for, so a matrix
@@ -293,31 +294,6 @@ class ResponseMatrix:
             for row, owner in zip(self.values, self.candidate_ids, strict=True)
             if owner == candidate_id
         )
-
-
-def read_response_matrix(payload: bytes) -> ResponseMatrix:
-    """Decode H5AD bytes. The only place ``anndata`` is touched, and it needs no path."""
-
-    try:
-        import anndata
-    except ImportError as exc:  # absent or half-installed `bio` extra
-        raise ToolUnavailableError("reading H5AD needs the optional bio extra") from exc
-
-    adata = anndata.read_h5ad(io.BytesIO(payload))
-    matrix = adata.X
-    dense = matrix.toarray() if hasattr(matrix, "toarray") else matrix
-    return ResponseMatrix(
-        gene_ids=tuple(str(name) for name in adata.var_names),
-        candidate_ids=_obs_column(adata, "candidate_id"),
-        cell_context_ids=_obs_column(adata, "cell_context_id"),
-        values=tuple(tuple(float(value) for value in row) for row in dense),
-    )
-
-
-def _obs_column(adata: Any, column: str) -> tuple[str, ...]:
-    if column not in adata.obs:
-        raise ValueError(f"response matrix is missing obs column {column!r}")
-    return tuple(str(value) for value in adata.obs[column])
 
 
 # --- feature lookup -----------------------------------------------------------------
@@ -925,5 +901,4 @@ __all__ = [
     "QualityControl",
     "ResponseMatrix",
     "ToolUnavailableError",
-    "read_response_matrix",
 ]

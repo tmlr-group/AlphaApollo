@@ -30,6 +30,7 @@ from alphaapollo.common.execution.tools.bio import (
     PREDICTED_CELLS_ARTIFACT_TYPE,
     STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
     AnndataQcInput,
+    AnnDataResponseMatrix,
     BioScientificToolExecutor,
     DifferentialExpressionAnalyzer,
     DifferentialExpressionInput,
@@ -41,7 +42,6 @@ from alphaapollo.common.execution.tools.bio import (
     QualityControl,
     ResponseMatrix,
     ToolUnavailableError,
-    read_response_matrix,
 )
 
 # Result models stay internal to the analysis module; only its tests pin their shape.
@@ -914,7 +914,14 @@ class _Fixture(NamedTuple):
     context: ExecutionContext
 
 
-def _write_h5ad(tmp_path: Path, matrix: ResponseMatrix, *, revision: str) -> bytes:
+def _write_h5ad(
+    tmp_path: Path,
+    matrix: ResponseMatrix,
+    *,
+    revision: str,
+    candidate_column: str = "candidate_id",
+    cell_context_column: str = "cell_context_id",
+) -> bytes:
     """A real, readable H5AD built at runtime; no binary fixture is committed."""
 
     anndata = pytest.importorskip("anndata", reason="needs the optional bio extra")
@@ -925,8 +932,8 @@ def _write_h5ad(tmp_path: Path, matrix: ResponseMatrix, *, revision: str) -> byt
     adata = anndata.AnnData(
         X=sparse.csr_matrix(numpy.array(matrix.values, dtype=numpy.float32)),
         obs={
-            "candidate_id": list(matrix.candidate_ids),
-            "cell_context_id": list(matrix.cell_context_ids),
+            candidate_column: list(matrix.candidate_ids),
+            cell_context_column: list(matrix.cell_context_ids),
         },
         var={"feature_id": list(matrix.gene_ids)},
     )
@@ -975,7 +982,9 @@ def _model_setup(tmp_path: Path) -> _Fixture:
         )
     )
     # The basal reference is task-bound: decoded from its own H5AD, never requested.
-    basal = read_response_matrix(_write_h5ad(tmp_path, _basal(), revision="constructed-basal-v1"))
+    basal = AnnDataResponseMatrix()(
+        _write_h5ad(tmp_path, _basal(), revision="constructed-basal-v1")
+    )
     executor = BioScientificToolExecutor(
         artifact_store=store,
         state_predictor=lambda **_: {},
@@ -987,6 +996,7 @@ def _model_setup(tmp_path: Path) -> _Fixture:
         allowed_tool_ids=(*ANALYSIS_TOOL_IDS, "pathway_enrich"),
         differential_expression_analyzer=DifferentialExpressionAnalyzer(basal=basal),
         pathway_enricher=PathwayEnricher(_profile()),
+        response_matrix_source=AnnDataResponseMatrix(),
     )
     return _Fixture(store, matrix_ref, manifest_ref, executor, ExecutionContext("model-session"))
 
@@ -1014,11 +1024,85 @@ def _error_code(response: ToolResponse) -> str:
 def test_h5ad_round_trips_into_the_matrix_the_algorithms_use(tmp_path: Path) -> None:
     payload = _write_h5ad(tmp_path, _response(), revision="constructed-response-v1")
 
-    decoded = read_response_matrix(payload)
+    decoded = AnnDataResponseMatrix()(payload)
 
     assert decoded.gene_ids == GENES
     assert decoded.ordered_candidate_ids == ("PERT_A", "PERT_B")
     assert QualityControl().summarize(decoded) == QualityControl().summarize(_response())
+
+
+def test_the_bound_obs_columns_are_read_rather_than_a_fixed_pair(tmp_path: Path) -> None:
+    """Real STATE output names these per dataset, so the binding must carry them."""
+
+    payload = _write_h5ad(
+        tmp_path,
+        _response(),
+        revision="state-columns-v1",
+        candidate_column="gene",
+        cell_context_column="cell_line",
+    )
+
+    decoded = AnnDataResponseMatrix(candidate_column="gene", cell_context_column="cell_line")(
+        payload
+    )
+
+    assert decoded.ordered_candidate_ids == ("PERT_A", "PERT_B")
+    assert decoded.cell_context_ids == ("K562",) * 12
+    with pytest.raises(ValueError, match="missing obs column 'candidate_id'"):
+        AnnDataResponseMatrix()(payload)
+
+
+def test_the_bound_control_population_is_separated_from_the_candidates(tmp_path: Path) -> None:
+    """STATE keeps `non-targeting` cells in the same file; they are a reference, not a hit."""
+
+    response = _response()
+    with_control = ResponseMatrix(
+        gene_ids=response.gene_ids,
+        candidate_ids=response.candidate_ids + ("non-targeting",) * 6,
+        cell_context_ids=response.cell_context_ids + ("K562",) * 6,
+        values=response.values
+        + tuple(_cell(frozenset(), base=1.0 + index * 0.05) for index in range(6)),
+    )
+    payload = _write_h5ad(tmp_path, with_control, revision="with-control-v1")
+
+    decoded = AnnDataResponseMatrix(control_label="non-targeting")(payload)
+
+    assert decoded.ordered_candidate_ids == ("PERT_A", "PERT_B")
+    assert len(decoded.values) == 12
+    # Without the binding the control cells would be scored as a candidate.
+    assert AnnDataResponseMatrix()(payload).ordered_candidate_ids == (
+        "PERT_A",
+        "PERT_B",
+        "non-targeting",
+    )
+
+
+def test_a_response_of_only_control_cells_is_refused(tmp_path: Path) -> None:
+    control_only = ResponseMatrix(
+        gene_ids=GENES,
+        candidate_ids=("non-targeting",) * 6,
+        cell_context_ids=("K562",) * 6,
+        values=tuple(_cell(frozenset(), base=1.0 + index * 0.05) for index in range(6)),
+    )
+    payload = _write_h5ad(tmp_path, control_only, revision="control-only-v1")
+
+    with pytest.raises(ValueError, match="only control cells"):
+        AnnDataResponseMatrix(control_label="non-targeting")(payload)
+
+
+def test_an_analysis_tool_cannot_be_allowed_without_a_response_matrix_source(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="require a task-bound response_matrix_source"):
+        BioScientificToolExecutor(
+            artifact_store=ArtifactStore(tmp_path / "artifacts"),
+            state_predictor=lambda **_: {},
+            benchmark_validator=lambda **_: {},
+            state_revision="unused-state",
+            benchmark_revision="unused-benchmark",
+            frozen_candidate_ids=("PERT_A",),
+            allowed_tool_ids=("anndata_qc",),
+        )
 
 
 @pytest.mark.parametrize("tool_id", ["anndata_qc", "differential_expression"])
@@ -1335,7 +1419,7 @@ def test_the_decoder_reports_an_absent_extra_rather_than_a_wrong_answer(monkeypa
     monkeypatch.setitem(sys.modules, "anndata", None)
 
     with pytest.raises(ToolUnavailableError):
-        read_response_matrix(b"whatever")
+        AnnDataResponseMatrix()(b"whatever")
 
 
 def test_a_backend_exception_is_typed_separately_from_a_valid_no_match(tmp_path: Path) -> None:
@@ -1358,6 +1442,7 @@ def test_a_backend_exception_is_typed_separately_from_a_valid_no_match(tmp_path:
         granted_artifacts=(fixture.matrix_ref, fixture.manifest_ref),
         allowed_tool_ids=("differential_expression",),
         differential_expression_analyzer=FailingAnalyzer(),
+        response_matrix_source=AnnDataResponseMatrix(),
     )
 
     response = executor.execute(
@@ -1525,6 +1610,7 @@ def test_an_analysis_that_skips_a_manifest_candidate_is_refused(tmp_path: Path) 
         granted_artifacts=(fixture.matrix_ref, fixture.manifest_ref),
         allowed_tool_ids=("differential_expression",),
         differential_expression_analyzer=HalfCoveringAnalyzer(),
+        response_matrix_source=AnnDataResponseMatrix(),
     )
 
     response = executor.execute(
@@ -1584,6 +1670,7 @@ def test_a_matrix_covering_more_candidates_than_its_manifest_is_refused(tmp_path
         granted_artifacts=(matrix_ref, manifest_ref),
         allowed_tool_ids=("differential_expression",),
         differential_expression_analyzer=ManifestEchoingAnalyzer(),
+        response_matrix_source=AnnDataResponseMatrix(),
     )
 
     response = executor.execute(
