@@ -274,9 +274,9 @@ if __name__ == "__main__":
 
 def test_backend_forwards_profile_cpu_and_nofile_caps_to_run() -> None:
     r = _ScriptedRunner()
-    prof = dataclasses.replace(PODMAN_DEFAULT, cpu_seconds=5, max_open_files=128, cpus=0.5)
+    prof = dataclasses.replace(PODMAN_DEFAULT, cpu_seconds=5, max_open_files=5000, cpus=0.5)
     PodmanBackend(profile=prof, instance_id="caps", runner=r)
     run_argv = r.argvs_for("run")[0]
     assert "cpu=5" in run_argv  # RLIMIT_CPU wired (Yiming P1)
-    assert "nofile=128" in run_argv  # RLIMIT_NOFILE wired (Yiming P1)
+    assert "nofile=5000" in run_argv  # RLIMIT_NOFILE wired (Yiming P1)
     assert "--cpus" in run_argv and "0.5" in run_argv  # rate cap wired (Yiming P2)

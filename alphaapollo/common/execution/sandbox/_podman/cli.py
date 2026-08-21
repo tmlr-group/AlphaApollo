@@ -68,10 +68,12 @@ def _build_run_argv(
     if max_open_files is not None:
         if max_open_files <= 0:
             raise PodmanCliError("max_open_files must be positive when provided")
-        # Floor at 64: crun needs a handful of fds to create /dev/pts, so a tiny
-        # nofile (e.g. 16, which SandboxProfile accepts) makes the container fail
-        # to start. 64 is the profile default and the safe minimum here.
-        argv += ["--ulimit", f"nofile={max(int(max_open_files), 64)}"]
+        # Floor at 4096: crun opens one /sys/devices/system/cpu/<n>/thermal_throttle
+        # file per logical CPU while bringing the container up, so on a many-core
+        # host a 64-fd limit makes the container fail to *start* (EMFILE), not just
+        # constrain the sandboxed process. 4096 leaves headroom for 96+ cores plus
+        # the CDI GPU device nodes. The profile default and this floor agree.
+        argv += ["--ulimit", f"nofile={max(int(max_open_files), 4096)}"]
     if pids_limit is not None:
         if pids_limit <= 0:
             raise PodmanCliError("pids_limit must be positive when provided")
