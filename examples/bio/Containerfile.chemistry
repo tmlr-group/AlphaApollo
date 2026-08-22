@@ -10,6 +10,9 @@ ENV NUMEXPR_NUM_THREADS=1
 
 ARG RDKIT_VERSION=2025.9.6
 ARG PYDANTIC_VERSION=2.12.4
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends libexpat1 libxext6 libxrender1 \
+    && rm -rf /var/lib/apt/lists/*
 RUN python -m pip install --no-cache-dir \
     "annotated-types==0.8.0" \
     "numpy==2.5.2" \

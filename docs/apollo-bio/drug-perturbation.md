@@ -41,8 +41,9 @@ order are frozen before labels are attached.
 
 Two label-free tools are available through the canonical `BioToolSandbox`:
 
-- `compound_profile`: canonical SMILES, molecular weight, LogP, TPSA, hydrogen-bond counts,
-  rotatable bonds, rings, fraction Csp3, and Morgan fingerprint bit count.
+- `compound_profile`: canonical SMILES, molecular formula, a bounded RDKit 2D SVG, molecular
+  weight, LogP, TPSA, hydrogen-bond counts, rotatable bonds, rings, fraction Csp3, and Morgan
+  fingerprint bit count.
 - `compound_similarity`: Morgan radius-2, 2,048-bit Tanimoto similarity between task-visible
   candidates.
 
@@ -58,6 +59,19 @@ Build the fixed RDKit image with `examples/bio/build_chemistry_image.sh`, then r
 metadata, released model artifact, and the digest-pinned image printed by the build. The smoke test
 fails unless task preparation and both sandboxed RDKit operations succeed.
 
+## Recorded evolution run
+
+`examples/bio/drug_evolution.py` runs the frozen task through the repository's external-Agent
+ranking loop. The recorded `apollo-bio-drug-gpt56-high-15r-20260822` bundle used
+`gpt-5.6-sol`, high reasoning, and 15 proposal rounds. The Agent received public STATE summaries,
+task-bound RDKit tools, and aggregate Recall@5% feedback; candidate-level failure labels remained
+inside a digest-pinned, network-disabled evaluator.
+
+Under the same top-37 budget, the VC-only effect-RMS ranking recovered 3 of 11 hidden failures
+(Recall@5% 0.273). The accepted AlphaApollo head recovered 6 of 11 (0.545): +0.273 absolute and
++100% relative. Rejected rounds were rolled back. This is measured model-failure retrieval, not a
+claim about therapeutic activity.
+
 ## Acceptance
 
 1. The public task contains the complete selected context and no measured losses or labels.
@@ -66,3 +80,5 @@ fails unless task preparation and both sandboxed RDKit operations succeed.
    explicitly.
 4. RDKit runs in a network-disabled, read-only, non-root canonical sandbox and returns receipts.
 5. The real-data smoke reports candidate/compound/failure counts and a reproducible baseline.
+6. A claimed AlphaApollo lift requires a complete recorded trajectory whose accepted score is
+   strictly greater than the matched VC-only baseline.

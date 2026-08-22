@@ -985,9 +985,16 @@ def bio_drug_workflow(view: dict) -> str:
             ("Score privately", "Recall@5% reveals only aggregate ranking quality."),
         ),
     )
-    branches = """<div class=workflow-branches>
-  <div class=workflow-branch><b>TARGET ALPHAAPOLLO LOOP</b> · propose → score →
-    retain best or revise; drug-loop result is not recorded yet</div>
+    evolution = view.get("evolution")
+    loop_copy = (
+        f"15 rounds recorded · accepted head {evolution['recall_at_5pct']:.3f} · "
+        "rejected proposals rolled back"
+        if evolution
+        else "propose → score → retain best or revise; drug-loop result is not recorded yet"
+    )
+    loop_label = "ALPHAAPOLLO LOOP" if evolution else "TARGET ALPHAAPOLLO LOOP"
+    branches = f"""<div class=workflow-branches>
+  <div class=workflow-branch><b>{loop_label}</b> · {loop_copy}</div>
   <div class="workflow-branch direct"><b>CURRENT GPU4 ACCEPTANCE PATH</b> · run STATE →
     inspect six conditions → verify tool, receipt, and UI composition</div>
 </div>"""
@@ -999,13 +1006,37 @@ def bio_drug_run_summary(view: dict) -> str:
 
     baseline = view["baseline"]
     inference = view["inference"]
+    evolution = view.get("evolution")
     panel_failures = sum(row["released_state"]["model_failure"] for row in view["candidates"])
+    if evolution:
+        apollo_score = evolution["recall_at_5pct"]
+        delta = evolution["delta"]
+        relative = delta / baseline["recall_at_5pct"] if baseline["recall_at_5pct"] else 0.0
+        apollo_hits = round(apollo_score * baseline["failure_count"])
+        apollo_result = (
+            f"<strong>{apollo_score:.3f}</strong><p>"
+            f"{apollo_hits}/{baseline['failure_count']} failures "
+            f"recovered in the same top {baseline['budget_count']}; "
+            f"{relative:+.0%} relative lift.</p>"
+        )
+        badge = "MEASURED LIFT"
+        delta_label = f"Δ +{delta:.3f}"
+        trajectory = _drug_evolution_trajectory(evolution)
+    else:
+        apollo_result = (
+            "<strong>NOT RUN</strong><p>No optimized ranking or measured lift is available. "
+            "The architecture is richer; superiority becomes factual only when its recorded "
+            f"Recall@5% exceeds {baseline['recall_at_5pct']:.3f}.</p>"
+        )
+        badge = "MEASURED LIFT PENDING"
+        delta_label = "Δ PENDING"
+        trajectory = ""
     return f"""<section class="domain-section drug-method-comparison" data-section=comparison>
   <header class=section-head><div><span class=section-kicker>METHOD COMPARISON</span>
     <h3>Why AlphaApollo can improve over the VC-only baseline</h3>
     <p>Both methods use STATE. The difference is whether its signal becomes a fixed
       one-pass ranking or evidence inside an evaluated revision loop.</p></div>
-    <b>MEASURED LIFT PENDING</b></header>
+    <b>{badge}</b></header>
   <div class=drug-method-grid>
     <article class=drug-method-card><span>VC-ONLY · FIXED BASELINE</span>
       <h4>Rank once by STATE effect RMS</h4>
@@ -1015,16 +1046,15 @@ def bio_drug_run_summary(view: dict) -> str:
       <strong>{baseline["recall_at_5pct"]:.3f}</strong>
       <p>{baseline["hits_at_budget"]}/{baseline["failure_count"]} failures recovered in
         the top {baseline["budget_count"]}.</p></article>
-    <div class=drug-versus><span>VS</span><i>→</i><b>Δ PENDING</b></div>
+    <div class=drug-versus><span>VS</span><i>→</i><b>{delta_label}</b></div>
     <article class="drug-method-card apollo"><span>ALPHAAPOLLO · ADAPTIVE RANKER</span>
       <h4>Combine evidence, score, retain, and revise</h4>
       <dl><div><dt>Evidence</dt><dd>STATE response + RDKit profile/similarity</dd></div>
         <div><dt>Search</dt><dd>iterative ranking proposals</dd></div>
         <div><dt>Feedback</dt><dd>aggregate Recall@5% · accept or rollback</dd></div></dl>
-      <strong>NOT RUN</strong><p>No optimized ranking or measured lift is available.
-        The architecture is richer; superiority becomes factual only when its recorded
-        Recall@5% exceeds {baseline["recall_at_5pct"]:.3f}.</p></article>
+      {apollo_result}</article>
   </div>
+  {trajectory}
   <div class=drug-advantage-grid>
     <article><b>01 · OBJECTIVE-ALIGNED</b><p>Optimizes the fixed-budget retrieval metric,
       instead of assuming response magnitude is the right proxy.</p></article>
@@ -1039,6 +1069,24 @@ def bio_drug_run_summary(view: dict) -> str:
       {inference["duration_s"]:.2f}s · {esc(inference["gpu"]["name"])}</span>
     <small>Proves model + tools + UI composition, not AlphaApollo metric lift.</small></div>
 </section>"""
+
+
+def _drug_evolution_trajectory(evolution: dict) -> str:
+    bars = []
+    for row in evolution["rounds"]:
+        score = float(row["recall_at_5pct"])
+        status = row["status"]
+        bars.append(
+            f'<i class="{esc(status)}" style="--score:{score:.6f}" '
+            f'title="round {row["round"]} · Recall@5% {score:.3f} · {esc(status)}">'
+            f"<span>{row['round']}</span></i>"
+        )
+    return f"""<div class=drug-trajectory>
+  <div><span>RECORDED SEARCH TRAJECTORY</span><b>GPT-5.6 SOL · HIGH · 15 ROUNDS</b></div>
+  <section aria-label="Recall at 5 percent by drug evolution round">{"".join(bars)}</section>
+  <footer><span>purple · tested proposal</span><span>green · accepted improvement</span>
+    <strong>best {evolution["recall_at_5pct"]:.3f}</strong></footer>
+</div>"""
 
 
 def bio_drug_replay(view: dict) -> str:
@@ -1059,10 +1107,11 @@ def bio_drug_replay(view: dict) -> str:
       value=0 aria-label="Choose GPU-tested drug condition"></div>
   <div class=drug-story>
     <article class=drug-stage-card><span>01 · APPLY COMPOUND + DOSE</span>
-      <svg class=drug-molecule data-drug-molecule viewBox="0 0 260 170" role=img
-        aria-label="RDKit descriptor profile normalized within the six-condition panel"></svg>
-      <small class=drug-profile-note>RDKIT DESCRIPTOR PROFILE · PANEL-RELATIVE</small>
+      <div class=drug-molecule data-drug-molecule role=img
+        aria-label="RDKit two-dimensional molecular structure"></div>
+      <small class=drug-profile-note>RDKIT 2D STRUCTURE · FROM CANONICAL SMILES</small>
       <strong data-drug-field=compound>—</strong><b data-drug-field=dose>—</b>
+      <em data-drug-field=formula>—</em>
       <code data-drug-field=smiles>—</code>
       <div class=drug-descriptors><span data-drug-field=weight>MW —</span>
         <span data-drug-field=logp>LOGP —</span>
@@ -1115,6 +1164,12 @@ def bio_drug_details(view: dict) -> str:
         )
     inference = view["inference"]
     receipt = view["chemistry"]["sandbox_receipt"]
+    evolution = view.get("evolution")
+    result_copy = (
+        f"AlphaApollo {evolution['recall_at_5pct']:.3f} · Δ +{evolution['delta']:.3f}"
+        if evolution
+        else "AlphaApollo pending."
+    )
     return f"""<section class=drug-detail>
   <header class=section-head><div><span class=section-kicker>RECORDED EVIDENCE</span>
     <h3>Why each condition is—or is not—a review priority</h3>
@@ -1124,7 +1179,7 @@ def bio_drug_details(view: dict) -> str:
     <strong>{view["baseline"]["recall_at_5pct"]:.3f}</strong>
     <span>{view["baseline"]["hits_at_budget"]} / {view["baseline"]["failure_count"]}
       failures recovered in the top {view["baseline"]["budget_count"]};
-      AlphaApollo pending.</span></div>
+      {result_copy}</span></div>
   <div class=drug-table-wrap><table class=drug-table><thead><tr><th>condition</th>
     <th>fresh GPU RMS</th><th>released RMS</th><th>STATE / no-change MSE</th>
     <th>review priority</th>

@@ -38,6 +38,8 @@ class CompoundProfileRow(BaseModel):
     candidate_id: str = Field(min_length=1)
     status: Literal["resolved", "missing_structure", "invalid_structure"]
     canonical_smiles: str | None = None
+    molecular_formula: str | None = Field(default=None, min_length=1)
+    structure_svg: str | None = Field(default=None, min_length=1, max_length=100_000)
     molecular_weight: float | None = Field(default=None, ge=0.0)
     logp: float | None = None
     tpsa: float | None = Field(default=None, ge=0.0)
@@ -52,6 +54,8 @@ class CompoundProfileRow(BaseModel):
     def resolved_rows_are_complete(self) -> CompoundProfileRow:
         values = (
             self.canonical_smiles,
+            self.molecular_formula,
+            self.structure_svg,
             self.molecular_weight,
             self.logp,
             self.tpsa,
@@ -281,6 +285,8 @@ def _profile_row(candidate_id: str, status: str, molecule: object | None) -> Com
 
     values = {
         "canonical_smiles": Chem.MolToSmiles(molecule, canonical=True),
+        "molecular_formula": rdMolDescriptors.CalcMolFormula(molecule),
+        "structure_svg": _structure_svg(molecule),
         "molecular_weight": float(Descriptors.MolWt(molecule)),
         "logp": float(Crippen.MolLogP(molecule)),
         "tpsa": float(rdMolDescriptors.CalcTPSA(molecule)),
@@ -294,6 +300,29 @@ def _profile_row(candidate_id: str, status: str, molecule: object | None) -> Com
     if any(isinstance(value, float) and not math.isfinite(value) for value in values.values()):
         raise ValueError("RDKit produced a non-finite descriptor")
     return CompoundProfileRow(candidate_id=candidate_id, status="resolved", **values)
+
+
+def _structure_svg(molecule: object) -> str:
+    """Return a bounded RDKit 2D depiction with no external resources."""
+
+    from rdkit.Chem import Draw, rdDepictor
+
+    depicted = Draw.PrepareMolForDrawing(molecule)
+    rdDepictor.Compute2DCoords(depicted)
+    drawer = Draw.MolDraw2DSVG(420, 240)
+    drawer.drawOptions().clearBackground = False
+    drawer.DrawMolecule(depicted)
+    drawer.FinishDrawing()
+    svg = drawer.GetDrawingText().strip()
+    lowered = svg.lower()
+    if (
+        not svg.startswith("<?xml")
+        or "<svg" not in lowered
+        or len(svg.encode("utf-8")) > 100_000
+        or any(token in lowered for token in ("<script", "javascript:", "href=", "url("))
+    ):
+        raise ValueError("RDKit produced an unsafe or oversized SVG depiction")
+    return svg
 
 
 def _rdkit_revision() -> str:

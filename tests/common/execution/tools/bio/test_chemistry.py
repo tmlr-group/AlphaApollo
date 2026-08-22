@@ -88,9 +88,15 @@ def test_profile_returns_bounded_descriptors_in_requested_order() -> None:
     ]
     assert result.rows[0].status == "resolved"
     assert result.rows[0].molecular_weight == pytest.approx(194.194, rel=1e-4)
+    assert result.rows[0].molecular_formula == "C8H10N4O2"
+    assert result.rows[0].structure_svg is not None
+    assert "<svg" in result.rows[0].structure_svg
+    assert "<script" not in result.rows[0].structure_svg.lower()
     assert result.rows[0].fingerprint_on_bits > 0
     assert result.rows[1].status == "missing_structure"
     assert result.rows[1].molecular_weight is None
+    assert result.rows[1].molecular_formula is None
+    assert result.rows[1].structure_svg is None
 
 
 def test_similarity_uses_morgan_tanimoto_and_reports_missing_structures() -> None:

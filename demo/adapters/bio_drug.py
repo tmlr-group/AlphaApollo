@@ -15,7 +15,8 @@ def build_drug_view(run_dir: Path) -> dict:
 
     path = run_dir / "demo_run.json"
     payload = json.loads(path.read_text(encoding="utf-8"))
-    if payload.get("schema_version") != 2 or payload.get("kind") != KIND:
+    schema_version = payload.get("schema_version")
+    if schema_version not in {2, 3} or payload.get("kind") != KIND:
         raise ValueError(f"unsupported drug GPU manifest at {path}")
     for field in ("run_id", "task", "baseline", "inference", "chemistry", "candidates"):
         if field not in payload:
@@ -52,7 +53,68 @@ def build_drug_view(run_dir: Path) -> dict:
         raise ValueError("drug GPU manifest candidates must be a non-empty list")
     for index, candidate in enumerate(candidates):
         _validate_candidate(candidate, index)
+    if schema_version == 3:
+        _validate_evolution(payload.get("evolution"), baseline)
     return payload
+
+
+def _validate_evolution(value: object, baseline: Mapping[str, object]) -> None:
+    evolution = _mapping(value, "evolution")
+    required = {
+        "agent",
+        "model",
+        "reasoning_effort",
+        "rounds_requested",
+        "rounds_completed",
+        "hidden_labels_visible_to_agent",
+        "evaluator",
+        "accepted_head",
+        "recall_at_5pct",
+        "baseline_recall_at_5pct",
+        "delta",
+        "rounds",
+        "completed_at",
+    }
+    if not required.issubset(evolution):
+        raise ValueError("drug evolution manifest is incomplete")
+    if (
+        evolution["model"] != "gpt-5.6-sol"
+        or evolution["reasoning_effort"] != "high"
+        or evolution["rounds_requested"] != 15
+        or evolution["rounds_completed"] != 15
+        or evolution["hidden_labels_visible_to_agent"] is not False
+    ):
+        raise ValueError("drug evolution runtime contract is not the recorded 15-round run")
+    evaluator = evolution["evaluator"]
+    if not isinstance(evaluator, str) or "@sha256:" not in evaluator:
+        raise ValueError("drug evolution evaluator is not digest-pinned")
+    rounds = evolution["rounds"]
+    if not isinstance(rounds, list) or len(rounds) != 16:
+        raise ValueError("drug evolution must contain its seed and 15 rounds")
+    scores = []
+    for index, row_value in enumerate(rounds):
+        row = _mapping(row_value, f"evolution.rounds[{index}]")
+        if row.get("round") != index or row.get("status") not in {"accepted", "rejected"}:
+            raise ValueError("drug evolution round identity or status is invalid")
+        scores.append(_finite(row.get("recall_at_5pct"), f"evolution.rounds[{index}].score"))
+    baseline_score = _finite(baseline["recall_at_5pct"], "baseline.recall_at_5pct")
+    recorded_baseline = _finite(
+        evolution["baseline_recall_at_5pct"], "evolution.baseline_recall_at_5pct"
+    )
+    score = _finite(evolution["recall_at_5pct"], "evolution.recall_at_5pct")
+    delta = _finite(evolution["delta"], "evolution.delta")
+    accepted_scores = [
+        score_value
+        for score_value, row in zip(scores, rounds, strict=True)
+        if row["status"] == "accepted"
+    ]
+    if (
+        not math.isclose(recorded_baseline, baseline_score)
+        or not math.isclose(score, max(accepted_scores))
+        or not math.isclose(delta, score - baseline_score)
+        or score <= baseline_score
+    ):
+        raise ValueError("drug evolution does not prove a strict lift over its baseline")
 
 
 def _validate_candidate(value: object, index: int) -> None:
@@ -67,6 +129,11 @@ def _validate_candidate(value: object, index: int) -> None:
     ):
         if field not in candidate:
             raise ValueError(f"candidates[{index}] is missing {field!r}")
+    chemistry = _mapping(candidate["chemistry"], f"candidates[{index}].chemistry")
+    formula = chemistry.get("molecular_formula")
+    if not isinstance(formula, str) or not formula.strip():
+        raise ValueError(f"candidates[{index}] chemistry has no molecular formula")
+    _validate_rdkit_svg(chemistry.get("structure_svg"), index)
     forward = _mapping(candidate["gpu_forward"], f"candidates[{index}].gpu_forward")
     matrix = _mapping(forward.get("response_matrix"), f"candidates[{index}].response_matrix")
     values = matrix.get("values")
@@ -79,6 +146,18 @@ def _validate_candidate(value: object, index: int) -> None:
     for row in values:
         for cell in row:
             _finite(cell, f"candidates[{index}].response_matrix.values")
+
+
+def _validate_rdkit_svg(value: object, index: int) -> None:
+    if not isinstance(value, str) or len(value.encode("utf-8")) > 100_000:
+        raise ValueError(f"candidates[{index}] chemistry has no bounded RDKit SVG")
+    lowered = value.lower()
+    if (
+        not value.startswith("<?xml")
+        or "<svg" not in lowered
+        or any(token in lowered for token in ("<script", "javascript:", "href=", "url("))
+    ):
+        raise ValueError(f"candidates[{index}] chemistry has an unsafe RDKit SVG")
 
 
 def _mapping(value: object, field: str) -> Mapping[str, object]:

@@ -180,8 +180,11 @@ reference projected to the checkpoint's 2,000 features; repeated pseudobulk
 rows validate execution and provenance but do not represent single-cell
 variation or an independent biological benchmark. Hidden failure labels are
 joined only by the offline renderer and are never part of STATE or Agent input.
-The UI therefore reports the released STATE-signal baseline and deliberately
-does not claim AlphaApollo improvement before a search loop is run.
+The GPU-only bundle reports the released STATE-signal baseline without claiming
+AlphaApollo improvement. The separate `apollo-bio-drug-gpt56-high-15r-20260822`
+bundle records a 15-round `gpt-5.6-sol` high-reasoning loop: the matched top-37
+Recall@5% improves from 3/11 (0.273) to 6/11 (0.545). Candidate-level labels stay
+inside the protected evaluator; rejected proposals roll back.
 
 ```text
 run_gene_discovery.py

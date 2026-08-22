@@ -58,6 +58,7 @@ _CURRENT_LAYOUT = {
     "examples/bio/build_tool_image.sh",
     "examples/bio/build_chemistry_image.sh",
     "examples/bio/gene_discovery.py",
+    "examples/bio/drug_evolution.py",
     "examples/bio/drug_perturbation_smoke.py",
     "examples/bio/render_drug_gpu_run.py",
     "examples/bio/run_tahoe_gpu_smoke.py",

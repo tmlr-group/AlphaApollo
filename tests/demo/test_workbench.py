@@ -15,6 +15,7 @@ BUNDLES = ROOT / "demo" / "bundles"
 BIO = BUNDLES / "bio"
 BIO_GENE_RUN = BIO / "apollo-bio-gene-demo-gpt56-issue252-aligned"
 BIO_DRUG_RUN = BIO / "apollo-bio-drug-state-gpu4-20260822"
+BIO_DRUG_EVOLUTION_RUN = BIO / "apollo-bio-drug-gpt56-high-15r-20260822"
 VLA = BUNDLES / "vla" / "exp002"
 MATH = BUNDLES / "math" / "steiner-scale" / "run-data.js"
 MATH_RUNS = bundled_math_runs()
@@ -226,6 +227,37 @@ def test_real_gpu4_drug_bundle_renders_response_and_receipts() -> None:
     assert "STATE VERIFIED" not in page
     assert "GPU-934b" not in page
     assert "/data2/" not in (BIO_DRUG_RUN / "demo_run.json").read_text()
+
+
+def test_real_drug_evolution_renders_strict_lift_and_rdkit_structure() -> None:
+    page = render(
+        BIO,
+        f"view=bio&run={BIO_DRUG_EVOLUTION_RUN}",
+        math_data=MATH,
+        vla_bundle=VLA,
+    )
+
+    assert "RDKIT 2D STRUCTURE · FROM CANONICAL SMILES" in page
+    assert "data-drug-field=formula" in page
+    assert "GPT-5.6 SOL · HIGH · 15 ROUNDS" in page
+    assert "MEASURED LIFT" in page
+    assert "Δ +0.273" in page
+    assert "6/11 failures recovered" in page
+    assert "best 0.545" in page
+    assert "NOT RUN" not in page
+
+
+def test_drug_adapter_rejects_evolution_without_strict_lift(tmp_path: Path) -> None:
+    from demo.adapters.bio_drug import build_drug_view
+
+    payload = json.loads((BIO_DRUG_EVOLUTION_RUN / "demo_run.json").read_text())
+    payload["evolution"]["recall_at_5pct"] = payload["baseline"]["recall_at_5pct"]
+    (tmp_path / "demo_run.json").write_text(json.dumps(payload))
+
+    import pytest
+
+    with pytest.raises(ValueError, match="strict lift"):
+        build_drug_view(tmp_path)
 
 
 def test_drug_adapter_rejects_a_malformed_response_matrix(tmp_path: Path) -> None:
