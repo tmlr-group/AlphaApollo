@@ -1,5 +1,9 @@
 {
   "baseline": {
+    "budget_count": 37,
+    "failure_count": 11,
+    "hits_at_budget": 3,
+    "metric": "recall_at_5pct",
     "name": "released STATE-signal ranking",
     "recall_at_5pct": 0.2727272727272727
   },
@@ -1013,7 +1017,7 @@
     "sandbox_receipt": {
       "cost_unavailable": true,
       "cost_usd": null,
-      "duration_ms": 1147,
+      "duration_ms": 1282,
       "exit_code": 0,
       "image_digest": "sha256:2ffa13043d2e050594e4e1e070c1769e13ecd4ad7ff8fb1a589e284ca1d2aa07",
       "output_digest": "sha256:dc796c986d48e4c7ac115f70eb39023d3e7c156b8a439f6e90eb0c576105def3",
@@ -1042,12 +1046,13 @@
   },
   "kind": "state_drug_perturbation_gpu_smoke",
   "run_id": "apollo-bio-drug-state-gpu4-20260822",
-  "schema_version": 1,
+  "schema_version": 2,
   "task": {
     "candidate_count": 735,
     "compound_count": 268,
     "context": "C32",
     "dataset": "Tahoe-100M / ST-HVG-Tahoe",
+    "gpu_panel_note": "Six preselected conditions exercise success and failure display paths; they are not a representative sample of the task.",
     "hidden_model_failure_count": 11,
     "name": "Tahoe drug-perturbation reliability triage",
     "scope_note": "Rank compound-dose conditions for secondary-model or wet-lab verification; this GPU panel is an acceptance smoke, not an independent hit benchmark.",

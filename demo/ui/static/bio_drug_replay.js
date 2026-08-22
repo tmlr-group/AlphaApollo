@@ -7,6 +7,15 @@
   const candidates = JSON.parse(source.textContent).candidates;
   const slider = root.querySelector("[data-drug-slider]");
   const matrixCells = Array.from(root.querySelectorAll("[data-drug-matrix] i"));
+  const descriptorKeys = [
+    ["molecular_weight", "MW"], ["logp", "LOGP"], ["tpsa", "TPSA"],
+    ["hydrogen_bond_donors", "HBD"], ["ring_count", "RINGS"],
+    ["rotatable_bonds", "ROTORS"],
+  ];
+  const descriptorRanges = Object.fromEntries(descriptorKeys.map(([key]) => {
+    const values = candidates.map((candidate) => Number(candidate.chemistry[key]));
+    return [key, [Math.min(...values), Math.max(...values)]];
+  }));
   let current = 0;
   let timer = null;
 
@@ -14,23 +23,25 @@
   const text = (name, value) => { field(name).textContent = value; };
   const finite = (value, digits = 3) => Number(value).toFixed(digits);
 
-  function structure(smiles) {
+  function descriptorProfile(chemistry) {
     const svg = root.querySelector("[data-drug-molecule]");
-    const atoms = (smiles.match(/Cl|Br|[BCNOPSF]/g) || ["C"]).slice(0, 11);
-    const count = Math.max(6, atoms.length);
-    const points = Array.from({ length: count }, (_, index) => {
-      const angle = (Math.PI * 2 * index) / count;
-      const radius = index % 2 ? 48 : 58;
-      return [130 + Math.cos(angle) * radius, 76 + Math.sin(angle) * radius];
+    const center = [130, 84];
+    const axes = descriptorKeys.map(([key, label], index) => {
+      const angle = -Math.PI / 2 + (Math.PI * 2 * index) / descriptorKeys.length;
+      const outer = [center[0] + Math.cos(angle) * 58, center[1] + Math.sin(angle) * 58];
+      const labelPoint = [center[0] + Math.cos(angle) * 76, center[1] + Math.sin(angle) * 76];
+      const [minimum, maximum] = descriptorRanges[key];
+      const normalized = maximum === minimum ? 0.5 : (Number(chemistry[key]) - minimum) / (maximum - minimum);
+      const point = [center[0] + Math.cos(angle) * (16 + normalized * 42), center[1] + Math.sin(angle) * (16 + normalized * 42)];
+      return { label, outer, labelPoint, point };
     });
-    const bonds = points.map((point, index) => {
-      const next = points[(index + 1) % points.length];
-      return `<line x1="${point[0]}" y1="${point[1]}" x2="${next[0]}" y2="${next[1]}"/>`;
-    }).join("");
-    const nodes = points.map((point, index) =>
-      `<g><circle cx="${point[0]}" cy="${point[1]}" r="7"/><text x="${point[0]}" y="${point[1] + 3}">${atoms[index % atoms.length]}</text></g>`
+    const rings = [0.33, 0.66, 1].map((scale) =>
+      `<polygon class="profile-grid" points="${axes.map(({ outer }) => `${center[0] + (outer[0] - center[0]) * scale},${center[1] + (outer[1] - center[1]) * scale}`).join(" ")}"/>`
     ).join("");
-    svg.innerHTML = `${bonds}${nodes}`;
+    const lines = axes.map(({ outer }) => `<line class="profile-axis" x1="${center[0]}" y1="${center[1]}" x2="${outer[0]}" y2="${outer[1]}"/>`).join("");
+    const labels = axes.map(({ label, labelPoint }) => `<text x="${labelPoint[0]}" y="${labelPoint[1] + 3}">${label}</text>`).join("");
+    const value = `<polygon class="profile-value" points="${axes.map(({ point }) => point.join(",")).join(" ")}"/>`;
+    svg.innerHTML = `${rings}${lines}${value}${labels}`;
   }
 
   function render(index) {
@@ -50,7 +61,7 @@
     text("tpsa", `TPSA ${finite(chemistry.tpsa, 1)}`);
     text("effect", finite(forward.effect_rms, 4));
     text("features", response.feature_ids.join(" · "));
-    structure(chemistry.canonical_smiles);
+    descriptorProfile(chemistry);
 
     const values = response.values.flat();
     const scale = Math.max(Number(response.scale), 0.000001);
@@ -65,11 +76,11 @@
 
     const failed = Boolean(released.model_failure);
     const evaluator = root.querySelector("[data-drug-evaluator]");
-    evaluator.dataset.outcome = failed ? "failed" : "verified";
-    text("verdict", failed ? "MODEL FAILURE" : "STATE VERIFIED");
+    evaluator.dataset.outcome = failed ? "high" : "lower";
+    text("verdict", failed ? "HIGH REVIEW PRIORITY" : "LOWER REVIEW PRIORITY");
     text("verdictCopy", failed
-      ? "Released evaluator: STATE underperforms the no-change floor."
-      : "Released evaluator: STATE beats the no-change floor.");
+      ? "STATE MSE does not beat the no-change MSE on measured response."
+      : "STATE MSE is lower than the no-change MSE on measured response.");
     text("stateLoss", finite(released.state_mse_delta, 4));
     text("floorLoss", finite(released.no_change_mse_delta, 4));
     const maximum = Math.max(Math.abs(released.state_mse_delta), Math.abs(released.no_change_mse_delta), 0.001);

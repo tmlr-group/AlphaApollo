@@ -25,9 +25,14 @@ def test_bundled_domains_render_the_shared_three_block_interface() -> None:
         page = render(BIO, f"view={domain}", math_data=MATH, vla_bundle=VLA)
 
         assert page.count("data-workbench-block=") == 3
-        assert "Task, workflow, and loop summary" in page
-        assert "Media and LLM trajectory" in page
-        assert "Proposals and statistics" in page
+        if domain == "bio":
+            assert "Problem, metric, and optimization loop" in page
+            assert "Compound → STATE response → review priority" in page
+            assert "Recorded outcomes and receipts" in page
+        else:
+            assert "Task, workflow, and loop summary" in page
+            assert "Media and LLM trajectory" in page
+            assert "Proposals and statistics" in page
         assert f"data-run-domain={domain}" in page
         assert sum(f"data-run-domain={other}" in page for other in ("bio", "vla", "math")) == 1
 
@@ -194,15 +199,23 @@ def test_real_gpu4_drug_bundle_renders_response_and_receipts() -> None:
     page = render(BIO, f"view=bio&run={BIO_DRUG_RUN}", math_data=MATH, vla_bundle=VLA)
 
     assert "data-bio-drug-replay" in page
-    assert "01 · COMPOUND" in page
-    assert "02 · VIRTUAL CELL RESPONSE" in page
-    assert "03 · RELEASED EVALUATOR" in page
+    assert "01 · APPLY COMPOUND + DOSE" in page
+    assert "02 · STATE PREDICTS RESPONSE" in page
+    assert "03 · SHOULD WE REVIEW IT?" in page
     assert "NVIDIA A800-SXM4-80GB" in page
-    assert "REAL GPU4 RUN" in page
+    assert "REAL TAHOE TASK" in page
     assert "Bortezomib" in page
     assert "STATE-SIGNAL BASELINE" in page
     assert "0.273" in page
-    assert "AlphaApollo loop result is pending" in page
+    assert "3 of 11 hidden failures" in page
+    assert "top 5% · 37 conditions" in page
+    assert "Which predictions should we verify first?" in page
+    assert "NOT DRUG HIT DISCOVERY" in page
+    assert "TARGET ALPHAAPOLLO LOOP" in page
+    assert "CURRENT GPU4 ACCEPTANCE PATH" in page
+    assert "No optimized ranking or measured lift is available" in page
+    assert "no AlphaApollo drug trajectory is claimed" in page
+    assert "STATE VERIFIED" not in page
     assert "GPU-934b" not in page
     assert "/data2/" not in (BIO_DRUG_RUN / "demo_run.json").read_text()
 

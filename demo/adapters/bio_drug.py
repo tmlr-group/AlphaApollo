@@ -15,7 +15,7 @@ def build_drug_view(run_dir: Path) -> dict:
 
     path = run_dir / "demo_run.json"
     payload = json.loads(path.read_text(encoding="utf-8"))
-    if payload.get("schema_version") != 1 or payload.get("kind") != KIND:
+    if payload.get("schema_version") != 2 or payload.get("kind") != KIND:
         raise ValueError(f"unsupported drug GPU manifest at {path}")
     for field in ("run_id", "task", "baseline", "inference", "chemistry", "candidates"):
         if field not in payload:
@@ -31,6 +31,21 @@ def build_drug_view(run_dir: Path) -> dict:
     receipt = _mapping(chemistry.get("sandbox_receipt"), "chemistry.sandbox_receipt")
     if receipt.get("exit_code") != 0:
         raise ValueError("drug chemistry sandbox receipt is not successful")
+    baseline = _mapping(payload["baseline"], "baseline")
+    if baseline.get("metric") != "recall_at_5pct":
+        raise ValueError("drug GPU manifest must declare Recall@5% as its metric")
+    for field in ("budget_count", "failure_count", "hits_at_budget"):
+        value = baseline.get(field)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"baseline.{field} must be a non-negative integer")
+    expected_recall = (
+        baseline["hits_at_budget"] / baseline["failure_count"] if baseline["failure_count"] else 0.0
+    )
+    if not math.isclose(
+        _finite(baseline.get("recall_at_5pct"), "baseline.recall_at_5pct"),
+        expected_recall,
+    ):
+        raise ValueError("drug baseline counts do not reproduce Recall@5%")
 
     candidates = payload["candidates"]
     if not isinstance(candidates, list) or not candidates:

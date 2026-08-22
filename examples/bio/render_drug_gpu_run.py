@@ -23,11 +23,21 @@ from alphaapollo.data_preprocess.bio import prepare_drug_perturbation_task
 CONTROL = "[('DMSO_TF', 0.0, 'uM')]"
 
 
-def _recall_at_budget(labels: tuple[bool, ...], scores: tuple[float, ...], budget: float) -> float:
-    take = math.ceil(len(labels) * budget)
+def _baseline_summary(
+    labels: tuple[bool, ...], scores: tuple[float, ...], budget: float
+) -> dict[str, object]:
+    budget_count = math.ceil(len(labels) * budget)
     ranked = sorted(range(len(scores)), key=lambda index: (-scores[index], index))
-    positives = sum(labels)
-    return sum(labels[index] for index in ranked[:take]) / positives if positives else 0.0
+    failure_count = sum(labels)
+    hits = sum(labels[index] for index in ranked[:budget_count])
+    return {
+        "name": "released STATE-signal ranking",
+        "metric": "recall_at_5pct",
+        "budget_count": budget_count,
+        "failure_count": failure_count,
+        "hits_at_budget": hits,
+        "recall_at_5pct": hits / failure_count if failure_count else 0.0,
+    }
 
 
 def _matrix_projection(values: np.ndarray, control_mean: np.ndarray) -> dict[str, object]:
@@ -161,7 +171,7 @@ def main() -> None:
 
     baseline_scores = tuple(row.predicted_effect_rms for row in task.state_evidence)
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "kind": "state_drug_perturbation_gpu_smoke",
         "run_id": args.output.parent.name,
         "generated_at": datetime.fromtimestamp(
@@ -179,13 +189,14 @@ def main() -> None:
                 "Rank compound-dose conditions for secondary-model or wet-lab verification; "
                 "this GPU panel is an acceptance smoke, not an independent hit benchmark."
             ),
-        },
-        "baseline": {
-            "name": "released STATE-signal ranking",
-            "recall_at_5pct": _recall_at_budget(
-                labels.model_failure, baseline_scores, task.verification_budget_fraction
+            "gpu_panel_note": (
+                "Six preselected conditions exercise success and failure display paths; "
+                "they are not a representative sample of the task."
             ),
         },
+        "baseline": _baseline_summary(
+            labels.model_failure, baseline_scores, task.verification_budget_fraction
+        ),
         "inference": {
             "gpu": {
                 field: receipt["gpu"][field]

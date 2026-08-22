@@ -61,8 +61,12 @@ def render(
         page_run_id = view["run_id"]
         left = components.bio_run_sidebar(runs, selection.run)
         if view.get("kind") == "state_drug_perturbation_gpu_smoke":
-            content = components.workbench_blocks(
-                overview=components.bio_drug_task_summary(view),
+            content = components.bio_drug_workbench_blocks(
+                overview=(
+                    components.bio_drug_task_summary(view)
+                    + components.bio_drug_workflow(view)
+                    + components.bio_drug_run_summary(view)
+                ),
                 replay=components.bio_drug_replay(view),
                 details=components.bio_drug_details(view),
             )
