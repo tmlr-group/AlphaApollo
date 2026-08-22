@@ -10,6 +10,15 @@ from .analysis import (
     ToolUnavailableError,
 )
 from .analysis_sandbox import BioAnalysisSandboxSuite, create_analysis_sandbox_suite
+from .chemistry import (
+    ChemistryCatalog,
+    CompoundProfileInput,
+    CompoundProfileResult,
+    CompoundRecord,
+    CompoundSimilarityInput,
+    CompoundSimilarityResult,
+)
+from .chemistry_sandbox import BioChemistrySandboxSuite, create_chemistry_sandbox_suite
 from .evidence import BioSandboxReceipt, EvidenceArtifact, EvidenceEnvelope
 from .response_matrix import ResponseMatrixInspectResult, create_response_matrix_sandbox
 from .sandbox import BioSandboxRequest, BioSandboxToolBinding, BioToolSandbox, StagedInput
@@ -48,10 +57,17 @@ __all__ = [
     "BenchmarkValidator",
     "BioScientificToolExecutor",
     "BioAnalysisSandboxSuite",
+    "BioChemistrySandboxSuite",
     "BioSandboxReceipt",
     "BioSandboxRequest",
     "BioSandboxToolBinding",
     "BioToolSandbox",
+    "ChemistryCatalog",
+    "CompoundProfileInput",
+    "CompoundProfileResult",
+    "CompoundRecord",
+    "CompoundSimilarityInput",
+    "CompoundSimilarityResult",
     "DifferentialExpressionAnalyzer",
     "DifferentialExpressionInput",
     "FeatureCatalog",
@@ -77,4 +93,5 @@ __all__ = [
     "bio_tool_catalog",
     "create_response_matrix_sandbox",
     "create_analysis_sandbox_suite",
+    "create_chemistry_sandbox_suite",
 ]

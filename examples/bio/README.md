@@ -155,6 +155,13 @@ fixture, so this validates model/MCP/tool callability but is not captured VC
 evidence and does not replace Ruiqiu's sandbox receipt or the full BIO-PR-21
 acceptance trace.
 
+## Drug perturbation reliability smoke
+
+`drug_perturbation_smoke.py` prepares a real Tahoe compound-dose verification task from released
+`ST-HVG-Tahoe` outputs, then runs `compound_profile` and `compound_similarity` through the canonical
+Bio sandbox. See `docs/apollo-bio/drug-perturbation.md` for the task, label boundary, and exact
+inputs.
+
 ```text
 run_gene_discovery.py
 → prepare_gene_discovery_inputs
