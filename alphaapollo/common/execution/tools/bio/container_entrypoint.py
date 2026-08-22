@@ -166,6 +166,14 @@ def _op_echo(request: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _register_packaged_operations() -> None:
     try:
+        from chemistry_operation import OPERATIONS as chemistry_operations
+    except ImportError:
+        pass
+    else:
+        for operation_id, operation in chemistry_operations.items():
+            register(operation_id)(operation)
+
+    try:
         from analysis_operation import OPERATIONS as analysis_operations
     except ImportError:
         pass

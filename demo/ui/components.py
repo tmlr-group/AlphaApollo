@@ -826,6 +826,7 @@ def workbench_blocks(*, overview: str, replay: str, details: str) -> str:
             "Task, workflow, and loop summary",
             "Understand the objective and evolution contract before inspecting execution.",
             overview,
+            "SHARED VIEW",
         ),
         (
             "02",
@@ -833,6 +834,7 @@ def workbench_blocks(*, overview: str, replay: str, details: str) -> str:
             "Media and LLM trajectory",
             "Replay each step while keeping model reasoning and tool activity synchronized.",
             replay,
+            "SHARED VIEW",
         ),
         (
             "03",
@@ -840,16 +842,55 @@ def workbench_blocks(*, overview: str, replay: str, details: str) -> str:
             "Proposals and statistics",
             "Audit the complete proposal text, status, timing, and measured outcome per step.",
             details,
+            "SHARED VIEW",
         ),
     )
+    return _workbench_blocks(blocks)
+
+
+def bio_drug_workbench_blocks(*, overview: str, replay: str, details: str) -> str:
+    """Three honest blocks for a GPU acceptance run without an LLM drug trajectory."""
+
+    blocks = (
+        (
+            "01",
+            "TASK & PIPELINE",
+            "Problem, metric, and optimization loop",
+            "Understand what is ranked, how success is measured, and what remains unrun.",
+            overview,
+            "RELIABILITY TASK",
+        ),
+        (
+            "02",
+            "GPU EVIDENCE REPLAY",
+            "Compound → STATE response → review priority",
+            "Scrub six acceptance conditions; no AlphaApollo drug trajectory is claimed.",
+            replay,
+            "REAL GPU4 OUTPUT",
+        ),
+        (
+            "03",
+            "CANDIDATE AUDIT",
+            "Recorded outcomes and receipts",
+            "Compare losses and trace the exact checkpoint, output, and chemistry sandbox.",
+            details,
+            "EVALUATOR-ONLY LABELS",
+        ),
+    )
+    return _workbench_blocks(blocks)
+
+
+def _workbench_blocks(blocks: tuple[tuple[str, str, str, str, str, str], ...]) -> str:
+    """Render one three-block Workbench while callers own domain wording."""
+
     return "".join(
         f"""<section class=workbench-block data-workbench-block={index}>
   <header class=workbench-block-head><span class=workbench-block-index>{index}</span>
     <div class=workbench-block-title><span>{esc(kicker)}</span><h2>{esc(title)}</h2>
-      <p>{esc(copy)}</p></div><b>SHARED VIEW</b></header>
+      <p>{esc(copy)}</p></div><b>{esc(badge)}</b></header>
   <div class=workbench-block-body>{body}</div>
 </section>"""
-        for index, kicker, title, copy, body in blocks
+        for index, kicker, title, copy, body, badge in blocks
     )
 
 
@@ -882,6 +923,272 @@ def unified_navigation(page: str, run: Path | None) -> str:
   <div class=unified-brand><i>A</i><span>ALPHAAPOLLO · EVOLUTION WORKBENCH</span></div>
   <div class=domain-links>{"".join(links)}</div><span class=page-position>PAGE {page.upper()}</span>
 </nav>"""
+
+
+def bio_drug_task_summary(view: dict) -> str:
+    """Explain the drug ranking problem before showing execution evidence."""
+
+    task = view["task"]
+    baseline = view["baseline"]
+    extension = f"""<div class=drug-task-contract>
+  <article><span>REQUIREMENT</span><b>Which predictions should we verify first?</b>
+    <p>Return one ranking of all {task["candidate_count"]} compound-dose conditions.
+    Conditions where STATE is no better than predicting no change should rise to
+    the top.</p></article>
+  <article><span>METRIC · HIGHER IS BETTER</span><b>Recall @ top 5% budget</b>
+    <p>Inspect only {baseline["budget_count"]} conditions. Score the fraction of all
+    {baseline["failure_count"]} held-out STATE failures recovered there.</p>
+    <code>recovered failures / {baseline["failure_count"]}</code></article>
+  <article><span>OPTIMIZATION TARGET</span><b>Improve the verification order</b>
+    <p>AlphaApollo may combine label-free STATE response and sandboxed chemistry
+    evidence, then retain a ranking only when hidden evaluation improves.</p></article>
+  <aside><b>NOT DRUG HIT DISCOVERY</b><span>This task measures virtual-cell reliability.
+    It does not measure therapeutic benefit, toxicity, or clinical efficacy.</span></aside>
+</div>"""
+    return _domain_task_summary(
+        index=DOMAIN_INDEX["bio"],
+        domain="BIO",
+        heading="Find virtual-cell predictions that need review",
+        intro="Budgeted model-failure retrieval over real Tahoe compound-dose conditions.",
+        task_title="Prioritize unreliable STATE predictions",
+        task_copy=(
+            "Given one C32 cell context and a fixed drug library, rank every compound-dose "
+            "condition so limited secondary-model or wet-lab checks are spent where STATE "
+            "is most likely to mislead."
+        ),
+        facts=(
+            ("query", f"{task['context']} cell context"),
+            ("gallery", f"{task['candidate_count']} conditions"),
+            ("hidden positives", f"{baseline['failure_count']} model failures"),
+            ("verification budget", f"top 5% · {baseline['budget_count']} conditions"),
+        ),
+        source_label="REAL TAHOE TASK",
+        extension=extension,
+    )
+
+
+def bio_drug_workflow(view: dict) -> str:
+    """Show the measured target and the intended optimization loop."""
+
+    workflow = _domain_workflow(
+        title="Compound → virtual response → priority ranking → hidden evaluation",
+        copy=(
+            "Public evidence is available while ranking; measured Tahoe response losses "
+            "join only inside the evaluator."
+        ),
+        badge="5% FIXED BUDGET",
+        nodes=(
+            ("Choose condition", "A frozen compound and dose in the C32 cell context."),
+            ("Predict response", "STATE produces a 64 × 2,000 expression response."),
+            ("Read evidence", "RDKit descriptors and STATE summaries remain label-free."),
+            ("Rank for review", "AlphaApollo proposes which conditions to verify first."),
+            ("Score privately", "Recall@5% reveals only aggregate ranking quality."),
+        ),
+    )
+    evolution = view.get("evolution")
+    loop_copy = (
+        f"15 rounds recorded · accepted head {evolution['recall_at_5pct']:.3f} · "
+        "rejected proposals rolled back"
+        if evolution
+        else "propose → score → retain best or revise; drug-loop result is not recorded yet"
+    )
+    loop_label = "ALPHAAPOLLO LOOP" if evolution else "TARGET ALPHAAPOLLO LOOP"
+    branches = f"""<div class=workflow-branches>
+  <div class=workflow-branch><b>{loop_label}</b> · {loop_copy}</div>
+  <div class="workflow-branch direct"><b>CURRENT GPU4 ACCEPTANCE PATH</b> · run STATE →
+    inspect six conditions → verify tool, receipt, and UI composition</div>
+</div>"""
+    return workflow.replace("</section>", branches + "</section>")
+
+
+def bio_drug_run_summary(view: dict) -> str:
+    """Contrast VC-only and AlphaApollo without inventing an unmeasured lift."""
+
+    baseline = view["baseline"]
+    inference = view["inference"]
+    evolution = view.get("evolution")
+    panel_failures = sum(row["released_state"]["model_failure"] for row in view["candidates"])
+    if evolution:
+        apollo_score = evolution["recall_at_5pct"]
+        delta = evolution["delta"]
+        relative = delta / baseline["recall_at_5pct"] if baseline["recall_at_5pct"] else 0.0
+        apollo_hits = round(apollo_score * baseline["failure_count"])
+        apollo_result = (
+            f"<strong>{apollo_score:.3f}</strong><p>"
+            f"{apollo_hits}/{baseline['failure_count']} failures "
+            f"recovered in the same top {baseline['budget_count']}; "
+            f"{relative:+.0%} relative lift.</p>"
+        )
+        badge = "MEASURED LIFT"
+        delta_label = f"Δ +{delta:.3f}"
+        trajectory = _drug_evolution_trajectory(evolution)
+    else:
+        apollo_result = (
+            "<strong>NOT RUN</strong><p>No optimized ranking or measured lift is available. "
+            "The architecture is richer; superiority becomes factual only when its recorded "
+            f"Recall@5% exceeds {baseline['recall_at_5pct']:.3f}.</p>"
+        )
+        badge = "MEASURED LIFT PENDING"
+        delta_label = "Δ PENDING"
+        trajectory = ""
+    return f"""<section class="domain-section drug-method-comparison" data-section=comparison>
+  <header class=section-head><div><span class=section-kicker>METHOD COMPARISON</span>
+    <h3>Why AlphaApollo can improve over the VC-only baseline</h3>
+    <p>Both methods use STATE. The difference is whether its signal becomes a fixed
+      one-pass ranking or evidence inside an evaluated revision loop.</p></div>
+    <b>{badge}</b></header>
+  <div class=drug-method-grid>
+    <article class=drug-method-card><span>VC-ONLY · FIXED BASELINE</span>
+      <h4>Rank once by STATE effect RMS</h4>
+      <dl><div><dt>Evidence</dt><dd>one released VC response-strength scalar</dd></div>
+        <div><dt>Search</dt><dd>none · fixed descending order</dd></div>
+        <div><dt>Feedback</dt><dd>none</dd></div></dl>
+      <strong>{baseline["recall_at_5pct"]:.3f}</strong>
+      <p>{baseline["hits_at_budget"]}/{baseline["failure_count"]} failures recovered in
+        the top {baseline["budget_count"]}.</p></article>
+    <div class=drug-versus><span>VS</span><i>→</i><b>{delta_label}</b></div>
+    <article class="drug-method-card apollo"><span>ALPHAAPOLLO · ADAPTIVE RANKER</span>
+      <h4>Combine evidence, score, retain, and revise</h4>
+      <dl><div><dt>Evidence</dt><dd>STATE response + RDKit profile/similarity</dd></div>
+        <div><dt>Search</dt><dd>iterative ranking proposals</dd></div>
+        <div><dt>Feedback</dt><dd>aggregate Recall@5% · accept or rollback</dd></div></dl>
+      {apollo_result}</article>
+  </div>
+  {trajectory}
+  <div class=drug-advantage-grid>
+    <article><b>01 · OBJECTIVE-ALIGNED</b><p>Optimizes the fixed-budget retrieval metric,
+      instead of assuming response magnitude is the right proxy.</p></article>
+    <article><b>02 · MULTI-EVIDENCE</b><p>Can distinguish compounds with similar VC magnitude
+      using task-bound chemical descriptors and similarity.</p></article>
+    <article><b>03 · ADAPTIVE & AUDITABLE</b><p>Each proposal is scored; improvements are
+      retained, regressions roll back, and sandbox receipts preserve the evidence
+      trail.</p></article>
+  </div>
+  <div class=drug-acceptance-strip><b>CURRENT GPU4 EVIDENCE</b>
+    <span>{len(view["candidates"])} preselected conditions · {panel_failures} failures ·
+      {inference["duration_s"]:.2f}s · {esc(inference["gpu"]["name"])}</span>
+    <small>Proves model + tools + UI composition, not AlphaApollo metric lift.</small></div>
+</section>"""
+
+
+def _drug_evolution_trajectory(evolution: dict) -> str:
+    bars = []
+    for row in evolution["rounds"]:
+        score = float(row["recall_at_5pct"])
+        status = row["status"]
+        bars.append(
+            f'<i class="{esc(status)}" style="--score:{score:.6f}" '
+            f'title="round {row["round"]} · Recall@5% {score:.3f} · {esc(status)}">'
+            f"<span>{row['round']}</span></i>"
+        )
+    return f"""<div class=drug-trajectory>
+  <div><span>RECORDED SEARCH TRAJECTORY</span><b>GPT-5.6 SOL · HIGH · 15 ROUNDS</b></div>
+  <section aria-label="Recall at 5 percent by drug evolution round">{"".join(bars)}</section>
+  <footer><span>purple · tested proposal</span><span>green · accepted improvement</span>
+    <strong>best {evolution["recall_at_5pct"]:.3f}</strong></footer>
+</div>"""
+
+
+def bio_drug_replay(view: dict) -> str:
+    """Interactive compound → STATE matrix → evaluator replay."""
+
+    payload = json.dumps({"candidates": view["candidates"]}, separators=(",", ":")).replace(
+        "<", "\\u003c"
+    )
+    cells = "".join("<i></i>" for _ in range(8 * 12))
+    return f"""<section class="bio-live bio-drug-live" data-bio-drug-replay>
+  <div class=bio-live-controls><div class=bio-run-chip>GPU4 ACCEPTANCE · SIX CONDITIONS</div>
+    <div class=bio-play-controls><button type=button data-drug-previous>←</button>
+      <button type=button data-drug-play>▶ PLAY</button>
+      <button type=button data-drug-next>→</button></div></div>
+  <div class=bio-replay-scrubber><div><span>COMPOUND-DOSE SCRUBBER</span>
+    <b data-drug-field=position>01 / {len(view["candidates"]):02d}</b></div>
+    <input class=bio-slider data-drug-slider type=range min=0 max={len(view["candidates"]) - 1}
+      value=0 aria-label="Choose GPU-tested drug condition"></div>
+  <div class=drug-story>
+    <article class=drug-stage-card><span>01 · APPLY COMPOUND + DOSE</span>
+      <img class=drug-molecule data-drug-molecule
+        alt="RDKit two-dimensional molecular structure">
+      <small class=drug-profile-note>RDKIT 2D STRUCTURE · FROM CANONICAL SMILES</small>
+      <strong data-drug-field=compound>—</strong><b data-drug-field=dose>—</b>
+      <em data-drug-field=formula>—</em>
+      <code data-drug-field=smiles>—</code>
+      <div class=drug-descriptors><span data-drug-field=weight>MW —</span>
+        <span data-drug-field=logp>LOGP —</span>
+        <span data-drug-field=tpsa>TPSA —</span></div></article>
+    <div class=bio-story-arrow><i></i><span>STATE</span></div>
+    <article class=drug-stage-card><span>02 · STATE PREDICTS RESPONSE</span>
+      <div class=bio-response-matrix data-drug-matrix
+        aria-label="Fresh GPU4 STATE response matrix">{cells}</div>
+      <div class=bio-matrix-axis><span>8 DISPLAYED / 64 OUTPUT ROWS</span>
+        <span>12 TOP |Δ| FEATURES</span></div>
+      <strong data-drug-field=effect>—</strong><b>GPU FORWARD EFFECT RMS</b>
+      <p data-drug-field=features>—</p></article>
+    <div class=bio-story-arrow><i></i><span>EVALUATE</span></div>
+    <article class=drug-stage-card data-drug-evaluator><span>03 · SHOULD WE REVIEW IT?</span>
+      <strong data-drug-field=verdict>—</strong><p data-drug-field=verdictCopy>—</p>
+      <div class=drug-loss-head><span>RESPONSE MSE · LOWER IS BETTER</span></div>
+      <div class=drug-loss><label>STATE MSE <i data-drug-state-bar></i>
+        <b data-drug-field=stateLoss>—</b></label>
+        <label>No-change MSE <i data-drug-floor-bar></i>
+        <b data-drug-field=floorLoss>—</b></label></div>
+      <small>If STATE MSE ≥ no-change MSE, the condition is a hidden failure and receives
+        high review priority. Labels join only after inference.</small></article>
+  </div>
+  <div class=drug-panel-caveat><b>DISPLAY NOTE</b><span>The acceptance input repeats the
+    official C32 control-reference pseudobulk. Matrix rows validate the checkpoint path;
+    they do not show biological single-cell variation.</span></div>
+  <footer class=bio-canvas-footer><span>ACTUAL CHECKPOINT OUTPUT · 64 ROWS × 2,000 HVGS</span>
+    <span>RDKit {esc(view["chemistry"]["rdkit_revision"])} · SANDBOX EXIT 0</span></footer>
+</section>
+<script id=bio-drug-data type=application/json>{payload}</script>
+<script src="/ui-assets/bio_drug_replay.js"></script>"""
+
+
+def bio_drug_details(view: dict) -> str:
+    """Recorded candidate outcomes and immutable run receipts."""
+
+    rows = []
+    for candidate in view["candidates"]:
+        released = candidate["released_state"]
+        forward = candidate["gpu_forward"]
+        outcome = "HIGH PRIORITY" if released["model_failure"] else "LOWER PRIORITY"
+        rows.append(
+            f"""<tr><td><b>{esc(candidate["compound"])}</b>
+    <small>{candidate["dose_um"]:g} µM</small></td>
+  <td class=num>{forward["effect_rms"]:.4f}</td>
+  <td class=num>{released["predicted_effect_rms"]:.4f}</td>
+  <td class=num>{released["state_mse_delta"]:.4f} / {released["no_change_mse_delta"]:.4f}</td>
+  <td><span class="drug-outcome
+    {"high" if released["model_failure"] else "lower"}">{outcome}</span></td></tr>"""
+        )
+    inference = view["inference"]
+    receipt = view["chemistry"]["sandbox_receipt"]
+    evolution = view.get("evolution")
+    result_copy = (
+        f"AlphaApollo {evolution['recall_at_5pct']:.3f} · Δ +{evolution['delta']:.3f}"
+        if evolution
+        else "AlphaApollo pending."
+    )
+    return f"""<section class=drug-detail>
+  <header class=section-head><div><span class=section-kicker>RECORDED EVIDENCE</span>
+    <h3>Why each condition is—or is not—a review priority</h3>
+    <p>The evaluator compares STATE response MSE with the no-change MSE floor.</p>
+    </div><b>6 / 6 COMPLETE</b></header>
+  <div class=drug-baseline-note><b>STATE-SIGNAL BASELINE</b>
+    <strong>{view["baseline"]["recall_at_5pct"]:.3f}</strong>
+    <span>{view["baseline"]["hits_at_budget"]} / {view["baseline"]["failure_count"]}
+      failures recovered in the top {view["baseline"]["budget_count"]};
+      {result_copy}</span></div>
+  <div class=drug-table-wrap><table class=drug-table><thead><tr><th>condition</th>
+    <th>fresh GPU RMS</th><th>released RMS</th><th>STATE / no-change MSE</th>
+    <th>review priority</th>
+    </tr></thead><tbody>{"".join(rows)}</tbody></table></div>
+  <div class=drug-receipts><span>CHECKPOINT
+    <code>{esc(inference["checkpoint_sha256"][:16])}…</code></span>
+    <span>OUTPUT <code>{esc(inference["output_sha256"][:16])}…</code></span>
+    <span>CHEMISTRY IMAGE <code>{esc(receipt["image_digest"][:23])}…</code></span></div>
+</section>"""
 
 
 def bio_task_summary(view: dict) -> str:

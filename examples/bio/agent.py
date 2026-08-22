@@ -111,6 +111,7 @@ class ExternalAgentRankingProposer:
         task_context: Mapping[str, Any] | None = None,
         trace_sink: Callable[[AgentProposalTrace], None] | None = None,
         proposal_top_k: int | None = None,
+        candidate_label: str = "genes",
     ) -> None:
         if not isinstance(runtime, ExternalAgentRuntime):
             raise TypeError("runtime must be an ExternalAgentRuntime")
@@ -145,6 +146,9 @@ class ExternalAgentRankingProposer:
             raise ValueError("task_context must contain plain finite JSON values") from exc
         self._trace_sink = trace_sink
         self._proposal_top_k = proposal_top_k
+        if not isinstance(candidate_label, str) or not candidate_label.strip():
+            raise ValueError("candidate_label must be non-empty")
+        self._candidate_label = candidate_label.strip()
         self._workflow = Workflow.from_config(
             WorkflowConfig(
                 version=1,
@@ -188,6 +192,7 @@ class ExternalAgentRankingProposer:
                     self._candidates,
                     self._task_context,
                     self._proposal_top_k,
+                    self._candidate_label,
                 ),
                 metadata={
                     "bio_task": "gene_hit_ranking",
@@ -297,6 +302,7 @@ def _proposal_prompt(
     candidates: tuple[str, ...],
     task_context: Mapping[str, Any],
     proposal_top_k: int | None,
+    candidate_label: str,
 ) -> str:
     payload = {
         "accepted_head": context.accepted_head.model_dump(mode="json"),
@@ -307,7 +313,8 @@ def _proposal_prompt(
         "task_context": dict(task_context),
     }
     output_contract = (
-        f"Return exactly {proposal_top_k} unique priority genes in ranking; the trusted "
+        f"Return exactly {proposal_top_k} unique priority {candidate_label} in ranking; "
+        "the trusted "
         "coordinator will preserve the accepted order for all remaining candidates."
         if proposal_top_k is not None
         else "Return the complete frozen ranking exactly once."
@@ -404,7 +411,7 @@ def _parse_proposal(text: str) -> _AgentProposal:
 
 
 _SYSTEM_PROMPT = """You are an Apollo-Bio discovery agent.
-Your job is to improve a ranking over the frozen gene candidates.
+Your job is to improve a ranking over the frozen biological candidates.
 Call the granted STATE and scientific tools, inspect their returned artifacts and aggregate
 validation feedback, and revise the proposal. Hidden labels and final-test tools are unavailable.
 Do not change the task, candidate set, split, evaluator, or metric."""

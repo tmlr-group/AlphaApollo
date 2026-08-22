@@ -61,6 +61,7 @@ The model never receives or submits `path`, `adata_id`, `model_id`, `checkpoint_
 | Bundle | Purpose | Tools | Delivery |
 | --- | --- | --- | --- |
 | Foundation | prove a VC response is readable and obtain first biological evidence | `response_matrix_inspect`, `feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich` | current `BIO-PR-11/21` scope |
+| Drug chemistry | inspect task-visible structures without response labels | `compound_profile`, `compound_similarity` | current canonical sandbox implementation |
 | State structure | reveal response substructure and perturbation similarity | `cell_state_embed`, `cell_state_cluster`, `marker_genes`, `gene_set_score`, `response_similarity` | `BIO-PR-24`, after foundation acceptance |
 | Biological interpretation | turn state structure into cell-level mechanisms | `cell_type_annotate`, `cell_composition_compare`, `trajectory_infer`, `gene_program_discover`, `cell_cell_communication`, `regulatory_network_infer` | `BIO-PR-25`, selectively granted per task |
 | Probabilistic model | use one pinned scvi-tools model where deterministic analysis is insufficient | `latent_state_encode`, plus a task-bound `scvi_bayes` backend for `differential_expression` | `BIO-PR-23` concrete specialist adapter |
@@ -84,6 +85,8 @@ All request objects are strict and reject unknown fields. Defaults shown below a
 | `anndata_qc` | decide whether predicted cells are numerically usable | `response_manifest_artifact_id: str` | per-candidate cell counts/dispositions, gene count, library-size and detected-gene summaries, missing/non-finite fractions, failed checks and warnings |
 | `differential_expression` | compare each perturbation with the bound basal/reference cells | `response_manifest_artifact_id: str`; `top_n: int = 100` in 1–500 | ordered gene rows with candidate, effect, statistic, adjusted p-value/posterior probability, direction and method revision; complete candidate dispositions; DE artifact ref |
 | `pathway_enrich` | convert DE genes into pathway-level evidence | `differential_expression_artifact_id: str`; `top_n: int = 10` in 1–100 | ordered pathway rows with candidate, direction, score, adjusted p-value, leading-edge genes and dispositions; pathway artifact ref |
+| `compound_profile` | derive label-free chemical evidence for frozen candidates | unique `candidate_ids: list[str]` of length 1–100 | ordered resolved/missing/invalid dispositions plus bounded RDKit descriptors and fixed fingerprint metadata |
+| `compound_similarity` | compare a query compound with frozen references | `query_candidate_id: str`; unique `reference_candidate_ids: list[str]` of length 1–100 | ordered dispositions and Morgan radius-2, 2,048-bit Tanimoto similarities |
 
 `differential_expression` has one task-bound backend per run. The initial production backend is
 `scanpy_wilcoxon`; constructed DE fixtures are test inputs, not another backend. A future

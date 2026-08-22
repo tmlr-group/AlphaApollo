@@ -109,7 +109,7 @@ def test_real_environment_gateway_podman_round_trip_is_captured(tmp_path: Path) 
             "cpu_seconds": 30,
             "memory_bytes": 2 * 1024 * 1024 * 1024,
             "max_processes": 64,
-            "max_open_files": 64,
+            "max_open_files": 4096,
             "cpus": None,
         },
         "session_id": "real-podman-environment-smoke",

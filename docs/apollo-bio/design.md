@@ -492,6 +492,8 @@ environment transition. Results must be typed artifacts, not prose-only conclusi
 | `anndata_qc` | validate response-cell coverage and numerical integrity | `BIO-PR-21`; not implemented |
 | `differential_expression` | derive per-candidate gene effects against a granted public reference | `BIO-PR-21`; not implemented |
 | `pathway_enrich` | derive Hallmark/pathway evidence from a DE artifact | experimental deterministic ORA implementation and real-model MCP smoke exist; the production `BIO-PR-21` sandbox receipt and captured-VC integration still depend on `BIO-PR-11` |
+| `compound_profile` | derive label-free RDKit descriptors for frozen drug candidates | implemented through the canonical Bio sandbox; task-bound chemical catalog |
+| `compound_similarity` | compare frozen drug candidates with Morgan/Tanimoto similarity | implemented through the canonical Bio sandbox; fixed radius and bit count |
 | `feature_lookup` | resolve task-visible genes/features against the VC response gene space | expanded foundation catalog; planned `BIO-PR-21` |
 | `cell_state_embed` / `cell_state_cluster` | expose response geometry and subpopulations | expanded state-structure catalog; planned `BIO-PR-24` |
 | `marker_genes` / `gene_set_score` / `response_similarity` | explain clusters, score pathway activity, and compare perturbations | expanded state-structure catalog; planned `BIO-PR-24` |

@@ -155,6 +155,37 @@ fixture, so this validates model/MCP/tool callability but is not captured VC
 evidence and does not replace Ruiqiu's sandbox receipt or the full BIO-PR-21
 acceptance trace.
 
+## Drug perturbation reliability smoke
+
+`drug_perturbation_smoke.py` prepares a real Tahoe compound-dose verification
+task from released `ST-HVG-Tahoe` outputs, then runs `compound_profile` and
+`compound_similarity` through the canonical Bio sandbox. See
+`docs/apollo-bio/drug-perturbation.md` for the task, label boundary, and exact
+inputs.
+
+For a bounded hardware acceptance check, `run_tahoe_gpu_smoke.py` runs the full
+Tahoe checkpoint on one explicitly selected host GPU and writes a receipt only
+after the STATE log confirms CUDA placement. `render_drug_gpu_run.py` then joins
+that fresh output to the frozen task and the sandboxed RDKit profiles. Both are
+module entry points so repository imports resolve consistently:
+
+```bash
+python -m examples.bio.run_tahoe_gpu_smoke --help
+python -m examples.bio.render_drug_gpu_run --help
+```
+
+The checked-in `apollo-bio-drug-state-gpu4-20260822` bundle records a six-
+condition GPU acceptance panel. Its basal input is the official C32 control
+reference projected to the checkpoint's 2,000 features; repeated pseudobulk
+rows validate execution and provenance but do not represent single-cell
+variation or an independent biological benchmark. Hidden failure labels are
+joined only by the offline renderer and are never part of STATE or Agent input.
+The GPU-only bundle reports the released STATE-signal baseline without claiming
+AlphaApollo improvement. The separate `apollo-bio-drug-gpt56-high-15r-20260822`
+bundle records a 15-round `gpt-5.6-sol` high-reasoning loop: the matched top-37
+Recall@5% improves from 3/11 (0.273) to 6/11 (0.545). Candidate-level labels stay
+inside the protected evaluator; rejected proposals roll back.
+
 ```text
 run_gene_discovery.py
 → prepare_gene_discovery_inputs

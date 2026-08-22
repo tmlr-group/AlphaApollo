@@ -276,6 +276,10 @@ LEAN_DEFAULT = SandboxProfile(
 PODMAN_DEFAULT = SandboxProfile(
     name="podman_default",
     kind="podman",
+    # Rootless crun opens host CPU sysfs descriptors before entering the
+    # container. The local-subprocess default of 64 can therefore fail during
+    # OCI startup on many-core hosts before a sandboxed command ever runs.
+    max_open_files=4096,
     network=False,
     allow_host_mounts=False,
     image="python:3.11-slim",

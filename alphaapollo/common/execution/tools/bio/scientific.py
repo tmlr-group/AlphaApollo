@@ -29,6 +29,14 @@ from alphaapollo.common.execution.tools.bio.analysis_sandbox import (
     ANALYSIS_TOOL_IDS,
     BioAnalysisSandboxSuite,
 )
+from alphaapollo.common.execution.tools.bio.chemistry import (
+    CompoundProfileInput,
+    CompoundSimilarityInput,
+)
+from alphaapollo.common.execution.tools.bio.chemistry_sandbox import (
+    CHEMISTRY_TOOL_IDS,
+    BioChemistrySandboxSuite,
+)
 from alphaapollo.common.execution.tools.bio.evidence import BioSandboxReceipt
 from alphaapollo.common.execution.tools.bio.sandbox import BioToolSandbox
 
@@ -185,6 +193,16 @@ _TOOL_DEFINITIONS = (
         PathwayEnrichInput,
     ),
     (
+        "compound_profile",
+        "Compute bounded RDKit descriptors for task-visible compound-dose candidates.",
+        CompoundProfileInput,
+    ),
+    (
+        "compound_similarity",
+        "Compare task-visible compounds with a fixed Morgan-fingerprint Tanimoto metric.",
+        CompoundSimilarityInput,
+    ),
+    (
         "benchmark_validate",
         "Validate a ranking in a sandbox and return aggregate metrics only.",
         BenchmarkValidateInput,
@@ -212,6 +230,8 @@ _TASK_BOUND_TOOL_IDS = frozenset(
         "differential_expression",
         "pathway_enrich",
         "response_matrix_inspect",
+        "compound_profile",
+        "compound_similarity",
     }
 )
 CORE_BIO_TOOL_IDS = tuple(
@@ -304,6 +324,7 @@ class BioScientificToolExecutor:
         granted_artifacts: Iterable[ArtifactRef] = (),
         allowed_tool_ids: Iterable[str] | None = None,
         analysis_sandbox_suite: BioAnalysisSandboxSuite | None = None,
+        chemistry_sandbox_suite: BioChemistrySandboxSuite | None = None,
         response_matrix_sandbox: BioToolSandbox | None = None,
     ) -> None:
         if not callable(state_predictor) or not callable(benchmark_validator):
@@ -320,6 +341,13 @@ class BioScientificToolExecutor:
         if analysis_sandbox_suite is not None and not enabled_analysis:
             raise ValueError(
                 "an analysis sandbox suite was supplied but no analysis tool is allowed"
+            )
+        enabled_chemistry = allowed.intersection(CHEMISTRY_TOOL_IDS)
+        if enabled_chemistry and chemistry_sandbox_suite is None:
+            raise ValueError(f"{sorted(enabled_chemistry)!r} require a chemistry sandbox suite")
+        if chemistry_sandbox_suite is not None and not enabled_chemistry:
+            raise ValueError(
+                "a chemistry sandbox suite was supplied but no chemistry tool is allowed"
             )
         if "response_matrix_inspect" in allowed and response_matrix_sandbox is None:
             raise ValueError("response_matrix_inspect requires a canonical BioToolSandbox")
@@ -347,6 +375,7 @@ class BioScientificToolExecutor:
         self._state_revision = state_revision
         self._benchmark_revision = benchmark_revision
         self._analysis_sandboxes = analysis_sandbox_suite
+        self._chemistry_sandboxes = chemistry_sandbox_suite
         self._response_matrix_sandbox = response_matrix_sandbox
         self._allowed = allowed
         self._frozen_candidates = frozenset(candidates)
@@ -402,6 +431,10 @@ class BioScientificToolExecutor:
                 return self._differential_expression_run(request, context, arguments)
             if request.tool_id == "pathway_enrich":
                 return self._pathway_enrich(request, context, arguments)
+            if request.tool_id == "compound_profile":
+                return self._compound_profile(request, context, arguments)
+            if request.tool_id == "compound_similarity":
+                return self._compound_similarity(request, context, arguments)
             if request.tool_id == "response_matrix_inspect":
                 return self._response_matrix_inspect(request, context, arguments)
             return self._benchmark_validate(request, context, arguments)
@@ -628,6 +661,64 @@ class BioScientificToolExecutor:
             ),
             sandbox_receipt=receipt,
         )
+
+    def _chemistry_result(
+        self,
+        *,
+        request: ToolRequest,
+        context: ExecutionContext,
+    ) -> ToolResponse:
+        suite = self._chemistry_sandboxes
+        if suite is None:  # guarded at construction
+            raise RuntimeError("chemistry sandbox suite is unavailable")
+        response = suite.execute(tool_id=request.tool_id, request=request, context=context)
+        if response.exit_code != 0:
+            return response
+        body = json.loads(response.stdout)
+        result = body.get("result")
+        if not isinstance(result, Mapping):
+            raise ValueError("chemistry sandbox response has no typed result")
+        _ensure_no_host_paths(result, path=f"$.{request.tool_id}")
+        revision = result.get("catalog_revision")
+        if not isinstance(revision, str) or not revision:
+            raise ValueError("chemistry sandbox result has no catalog revision")
+        receipt = BioSandboxReceipt.model_validate(body.get("sandbox_receipt"))
+        evidence_id = body.get("evidence_artifact_id")
+        evidence_ref = next((ref for ref in response.artifacts if ref.id == evidence_id), None)
+        if evidence_ref is None:
+            raise ValueError("chemistry sandbox response omitted its evidence artifact")
+        return self._store_result(
+            request,
+            context,
+            kind=f"{request.tool_id}_evidence",
+            revision=revision,
+            input_ids=(suite.catalog_artifact.id,),
+            data=result,
+            additional_artifacts=(evidence_ref,),
+            sandbox_receipt=receipt,
+        )
+
+    def _compound_profile(
+        self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
+    ) -> ToolResponse:
+        parsed = CompoundProfileInput.model_validate(arguments)
+        if len(parsed.candidate_ids) != len(set(parsed.candidate_ids)):
+            raise ValueError("candidate IDs must be unique")
+        if not set(parsed.candidate_ids).issubset(self._frozen_candidates):
+            raise ValueError("candidate ID is outside the frozen vocabulary")
+        return self._chemistry_result(request=request, context=context)
+
+    def _compound_similarity(
+        self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
+    ) -> ToolResponse:
+        parsed = CompoundSimilarityInput.model_validate(arguments)
+        references = parsed.reference_candidate_ids
+        if len(references) != len(set(references)):
+            raise ValueError("reference candidate IDs must be unique")
+        requested = {parsed.query_candidate_id, *references}
+        if not requested.issubset(self._frozen_candidates):
+            raise ValueError("candidate ID is outside the frozen vocabulary")
+        return self._chemistry_result(request=request, context=context)
 
     def _response_matrix_inspect(
         self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
@@ -890,6 +981,8 @@ __all__ = [
     "BenchmarkValidateInput",
     "BenchmarkValidator",
     "BioScientificToolExecutor",
+    "CompoundProfileInput",
+    "CompoundSimilarityInput",
     "DifferentialExpressionInput",
     "EffectToHitRankInput",
     "FeatureLookupInput",
