@@ -116,9 +116,42 @@
   border-left:2px solid var(--amber); border-radius:8px; background:rgba(255,180,84,.05); }
 .drug-task-contract aside b { color:var(--amber); font:700 8px ui-monospace,monospace; }
 .drug-task-contract aside span { color:var(--muted); font-size:10px; }
-.drug-run-summary { margin-bottom:16px; }
-.drug-run-summary .loop-summary-card:nth-child(2) { border-color:rgba(255,180,84,.3); }
-.drug-run-summary .loop-summary-card:nth-child(3) { border-color:rgba(66,216,255,.3); }
+.drug-method-grid { display:grid; grid-template-columns:minmax(0,1fr) 72px minmax(0,1fr);
+  align-items:stretch; gap:10px; }
+.drug-method-card { padding:16px; border:1px solid rgba(148,163,184,.22); border-radius:14px;
+  background:linear-gradient(145deg,rgba(15,23,38,.88),rgba(7,13,24,.72)); }
+.drug-method-card.apollo { border-color:rgba(66,216,255,.38);
+  box-shadow:inset 0 0 32px rgba(66,216,255,.045); }
+.drug-method-card > span { color:var(--muted-light); font:700 8px ui-monospace,monospace;
+  letter-spacing:.1em; }
+.drug-method-card.apollo > span { color:var(--cyan); }
+.drug-method-card h4 { margin:8px 0 12px; color:var(--text); font-size:15px; }
+.drug-method-card dl { display:block; margin:0; }
+.drug-method-card dl div { display:grid; grid-template-columns:66px minmax(0,1fr); gap:8px;
+  padding:6px 0; border-bottom:1px solid var(--line); font-size:9px; }
+.drug-method-card dt { color:var(--muted-light); font:700 8px ui-monospace,monospace; }
+.drug-method-card dd { color:var(--text-2); }
+.drug-method-card > strong { display:block; margin-top:15px; color:var(--purple);
+  font:750 28px ui-monospace,monospace; }
+.drug-method-card.apollo > strong { color:var(--amber); font-size:20px; }
+.drug-method-card > p { margin:3px 0 0; color:var(--muted); font-size:9px; line-height:1.5; }
+.drug-versus { display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:8px; color:var(--muted); font:700 8px ui-monospace,monospace; text-align:center; }
+.drug-versus span { display:grid; width:32px; height:32px; place-items:center; border:1px solid var(--line);
+  border-radius:50%; }
+.drug-versus i { color:var(--cyan); font-size:18px; font-style:normal; }
+.drug-versus b { color:var(--amber); }
+.drug-advantage-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px;
+  margin-top:10px; }
+.drug-advantage-grid article { padding:12px; border-left:2px solid var(--cyan); border-radius:8px;
+  background:rgba(66,216,255,.045); }
+.drug-advantage-grid b { color:var(--cyan); font:700 8px ui-monospace,monospace; }
+.drug-advantage-grid p { margin:5px 0 0; color:var(--muted); font-size:9px; line-height:1.5; }
+.drug-acceptance-strip { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 12px;
+  margin-top:10px; padding:10px 12px; border:1px dashed var(--line-bright); border-radius:9px;
+  color:var(--muted); font-size:9px; }
+.drug-acceptance-strip b { color:var(--green); font:700 8px ui-monospace,monospace; }
+.drug-acceptance-strip small { grid-column:2; color:var(--muted-light); }
 .drug-panel-caveat { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px;
   padding:10px 14px; border-top:1px solid var(--line); color:var(--muted); font-size:9px; }
 .drug-panel-caveat b { color:var(--amber); font:700 8px ui-monospace,monospace; }
@@ -128,7 +161,11 @@
   .drug-story > .bio-story-arrow { transform:rotate(90deg); width:36px; margin:auto; }
   .drug-stage-card { min-height:330px; } }
 @media (max-width:920px) { .drug-task-contract { grid-template-columns:1fr; }
-  .drug-task-contract aside { grid-column:auto; grid-template-columns:1fr; } }
+  .drug-task-contract aside { grid-column:auto; grid-template-columns:1fr; }
+  .drug-method-grid,.drug-advantage-grid { grid-template-columns:1fr; }
+  .drug-versus { flex-direction:row; min-height:44px; }
+  .drug-acceptance-strip { grid-template-columns:1fr; }
+  .drug-acceptance-strip small { grid-column:auto; } }
 .bio-live-controls { display:flex; align-items:center; justify-content:space-between; gap:12px;
   padding:11px 13px; border-bottom:1px solid var(--line); }
 .bio-run-chip { padding:7px 10px; border:1px solid rgba(66,216,255,.25); border-radius:7px;

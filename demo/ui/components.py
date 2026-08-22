@@ -995,29 +995,50 @@ def bio_drug_workflow(view: dict) -> str:
 
 
 def bio_drug_run_summary(view: dict) -> str:
-    """Keep baseline, GPU evidence, and the missing loop result visibly distinct."""
+    """Contrast VC-only and AlphaApollo without inventing an unmeasured lift."""
 
     baseline = view["baseline"]
     inference = view["inference"]
     panel_failures = sum(row["released_state"]["model_failure"] for row in view["candidates"])
-    return f"""<div class="drug-run-summary loop-summary-grid">
-  <article class=loop-summary-card><span>STATE-SIGNAL BASELINE</span>
-    <b>{baseline["recall_at_5pct"]:.3f} Recall@5%</b>
-    <p>{baseline["hits_at_budget"]} of {baseline["failure_count"]} hidden failures occur in
-      the baseline top {baseline["budget_count"]}.</p>
-    <div><small>HIGHER IS BETTER</small></div></article>
-  <article class=loop-summary-card><span>ALPHAAPOLLO DRUG LOOP</span>
-    <b>NOT RUN YET</b><p>No optimized ranking or measured lift is available.</p>
-    <div><small>NO IMPROVEMENT CLAIM</small></div></article>
-  <article class=loop-summary-card><span>GPU4 ACCEPTANCE PANEL</span>
-    <b>{len(view["candidates"])} conditions · {panel_failures} failures</b>
-    <p>{esc(view["task"]["gpu_panel_note"])}</p>
-    <div><small>{inference["duration_s"]:.2f}s</small><small>seed {inference["seed"]}</small>
-      <small>host GPU 4 · {esc(inference["gpu"]["name"])}</small></div></article>
-  <article class=loop-summary-card><span>WHAT THIS RUN PROVES</span>
-    <b>Model + tools + UI compose</b><p>Checkpoint execution and sandbox receipts are real;
-      biological benchmark improvement remains unmeasured.</p></article>
-</div>"""
+    return f"""<section class="domain-section drug-method-comparison" data-section=comparison>
+  <header class=section-head><div><span class=section-kicker>METHOD COMPARISON</span>
+    <h3>Why AlphaApollo can improve over the VC-only baseline</h3>
+    <p>Both methods use STATE. The difference is whether its signal becomes a fixed
+      one-pass ranking or evidence inside an evaluated revision loop.</p></div>
+    <b>MEASURED LIFT PENDING</b></header>
+  <div class=drug-method-grid>
+    <article class=drug-method-card><span>VC-ONLY · FIXED BASELINE</span>
+      <h4>Rank once by STATE effect RMS</h4>
+      <dl><div><dt>Evidence</dt><dd>one released VC response-strength scalar</dd></div>
+        <div><dt>Search</dt><dd>none · fixed descending order</dd></div>
+        <div><dt>Feedback</dt><dd>none</dd></div></dl>
+      <strong>{baseline["recall_at_5pct"]:.3f}</strong>
+      <p>{baseline["hits_at_budget"]}/{baseline["failure_count"]} failures recovered in
+        the top {baseline["budget_count"]}.</p></article>
+    <div class=drug-versus><span>VS</span><i>→</i><b>Δ PENDING</b></div>
+    <article class="drug-method-card apollo"><span>ALPHAAPOLLO · ADAPTIVE RANKER</span>
+      <h4>Combine evidence, score, retain, and revise</h4>
+      <dl><div><dt>Evidence</dt><dd>STATE response + RDKit profile/similarity</dd></div>
+        <div><dt>Search</dt><dd>iterative ranking proposals</dd></div>
+        <div><dt>Feedback</dt><dd>aggregate Recall@5% · accept or rollback</dd></div></dl>
+      <strong>NOT RUN</strong><p>No optimized ranking or measured lift is available.
+        The architecture is richer; superiority becomes factual only when its recorded
+        Recall@5% exceeds {baseline["recall_at_5pct"]:.3f}.</p></article>
+  </div>
+  <div class=drug-advantage-grid>
+    <article><b>01 · OBJECTIVE-ALIGNED</b><p>Optimizes the fixed-budget retrieval metric,
+      instead of assuming response magnitude is the right proxy.</p></article>
+    <article><b>02 · MULTI-EVIDENCE</b><p>Can distinguish compounds with similar VC magnitude
+      using task-bound chemical descriptors and similarity.</p></article>
+    <article><b>03 · ADAPTIVE & AUDITABLE</b><p>Each proposal is scored; improvements are
+      retained, regressions roll back, and sandbox receipts preserve the evidence
+      trail.</p></article>
+  </div>
+  <div class=drug-acceptance-strip><b>CURRENT GPU4 EVIDENCE</b>
+    <span>{len(view["candidates"])} preselected conditions · {panel_failures} failures ·
+      {inference["duration_s"]:.2f}s · {esc(inference["gpu"]["name"])}</span>
+    <small>Proves model + tools + UI composition, not AlphaApollo metric lift.</small></div>
+</section>"""
 
 
 def bio_drug_replay(view: dict) -> str:

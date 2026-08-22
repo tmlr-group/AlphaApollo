@@ -207,7 +207,7 @@ def test_real_gpu4_drug_bundle_renders_response_and_receipts() -> None:
     assert "Bortezomib" in page
     assert "STATE-SIGNAL BASELINE" in page
     assert "0.273" in page
-    assert "3 of 11 hidden failures" in page
+    assert "3/11 failures recovered" in page
     assert "top 5% · 37 conditions" in page
     assert "Which predictions should we verify first?" in page
     assert "NOT DRUG HIT DISCOVERY" in page
@@ -215,6 +215,14 @@ def test_real_gpu4_drug_bundle_renders_response_and_receipts() -> None:
     assert "CURRENT GPU4 ACCEPTANCE PATH" in page
     assert "No optimized ranking or measured lift is available" in page
     assert "no AlphaApollo drug trajectory is claimed" in page
+    assert "Why AlphaApollo can improve over the VC-only baseline" in page
+    assert "Rank once by STATE effect RMS" in page
+    assert "Combine evidence, score, retain, and revise" in page
+    assert "OBJECTIVE-ALIGNED" in page
+    assert "MULTI-EVIDENCE" in page
+    assert "ADAPTIVE & AUDITABLE" in page
+    assert "superiority becomes factual" in page
+    assert "MEASURED LIFT PENDING" in page
     assert "STATE VERIFIED" not in page
     assert "GPU-934b" not in page
     assert "/data2/" not in (BIO_DRUG_RUN / "demo_run.json").read_text()
