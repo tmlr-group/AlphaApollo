@@ -142,11 +142,13 @@ The experimental pathway slice can be exercised with one real model call:
 ```bash
 python -m examples.bio.pathway_enrich_smoke \
   --out /tmp/apollo-bio-pathway-smoke \
+  --image localhost/alphaapollo-bio-tools@sha256:<digest> \
   --model gpt-5.6-sol
 ```
 
 The model receives only the ID of a preceding differential-expression artifact
-and `top_n`; gene sets and analysis policy remain task-bound on the trusted side.
+and `top_n`; gene sets and analysis policy remain task-bound and are staged into
+the canonical network-disabled analysis sandbox.
 The command writes `model_result.json`, including the exact tool-call arguments
 and final interpretation. Its input is a deliberately constructed gene-level DE
 fixture, so this validates model/MCP/tool callability but is not captured VC

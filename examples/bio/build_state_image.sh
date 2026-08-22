@@ -60,6 +60,8 @@ cp -a \
   "${context}/model/"
 cp -a "${model_dir}/checkpoints/best.ckpt" "${context}/model/checkpoints/"
 cp -a \
+  "${repo_root}/alphaapollo/common/execution/tools/bio/analysis.py" \
+  "${repo_root}/alphaapollo/common/execution/tools/bio/analysis_operation.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/container_entrypoint.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/response_matrix.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_operation.py" \

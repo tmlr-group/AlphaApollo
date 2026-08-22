@@ -1,6 +1,15 @@
 """Scientific tool contracts and executor for Apollo-Bio."""
 
-from .analysis import PathwayEnrichmentProfile
+from .analysis import (
+    DifferentialExpressionAnalyzer,
+    FeatureCatalog,
+    PathwayEnricher,
+    PathwayEnrichmentProfile,
+    QualityControl,
+    ResponseMatrix,
+    ToolUnavailableError,
+)
+from .analysis_sandbox import BioAnalysisSandboxSuite, create_analysis_sandbox_suite
 from .evidence import BioSandboxReceipt, EvidenceArtifact, EvidenceEnvelope
 from .response_matrix import ResponseMatrixInspectResult, create_response_matrix_sandbox
 from .sandbox import BioSandboxRequest, BioSandboxToolBinding, BioToolSandbox, StagedInput
@@ -11,12 +20,14 @@ from .scientific import (
     CORE_BIO_TOOL_IDS,
     PREDICTED_CELLS_ARTIFACT_TYPE,
     STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
+    AnndataQcInput,
     ArtifactGetInput,
     BenchmarkValidateInput,
     BenchmarkValidator,
     BioScientificToolExecutor,
+    DifferentialExpressionInput,
     EffectToHitRankInput,
-    PathwayEnricher,
+    FeatureLookupInput,
     PathwayEnrichInput,
     ResponseAnalyzeInput,
     ResponseMatrixInspectInput,
@@ -31,14 +42,20 @@ __all__ = [
     "BIO_TOOL_SOURCE",
     "BIO_TOOL_SPECS",
     "CORE_BIO_TOOL_IDS",
+    "AnndataQcInput",
     "ArtifactGetInput",
     "BenchmarkValidateInput",
     "BenchmarkValidator",
     "BioScientificToolExecutor",
+    "BioAnalysisSandboxSuite",
     "BioSandboxReceipt",
     "BioSandboxRequest",
     "BioSandboxToolBinding",
     "BioToolSandbox",
+    "DifferentialExpressionAnalyzer",
+    "DifferentialExpressionInput",
+    "FeatureCatalog",
+    "FeatureLookupInput",
     "EffectToHitRankInput",
     "EvidenceArtifact",
     "EvidenceEnvelope",
@@ -46,14 +63,18 @@ __all__ = [
     "PathwayEnricher",
     "PathwayEnrichmentProfile",
     "PREDICTED_CELLS_ARTIFACT_TYPE",
+    "QualityControl",
     "ResponseAnalyzeInput",
+    "ResponseMatrix",
     "ResponseMatrixInspectInput",
     "ResponseMatrixInspectResult",
     "STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE",
     "StatePredictInput",
     "StatePrediction",
     "StatePredictor",
+    "ToolUnavailableError",
     "StagedInput",
     "bio_tool_catalog",
     "create_response_matrix_sandbox",
+    "create_analysis_sandbox_suite",
 ]

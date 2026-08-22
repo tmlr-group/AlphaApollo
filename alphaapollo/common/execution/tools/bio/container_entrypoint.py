@@ -166,6 +166,14 @@ def _op_echo(request: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _register_packaged_operations() -> None:
     try:
+        from analysis_operation import OPERATIONS as analysis_operations
+    except ImportError:
+        pass
+    else:
+        for operation_id, operation in analysis_operations.items():
+            register(operation_id)(operation)
+
+    try:
         from response_matrix import inspect_matrix
     except ImportError:
         pass

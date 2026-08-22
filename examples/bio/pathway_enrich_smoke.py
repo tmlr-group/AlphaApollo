@@ -18,8 +18,8 @@ from typing import Any
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.execution.tools.bio import (
     BioScientificToolExecutor,
-    PathwayEnricher,
     PathwayEnrichmentProfile,
+    create_analysis_sandbox_suite,
 )
 from alphaapollo.common.execution.tools.bio.mcp import bio_external_bridge
 from alphaapollo.reasoning.runtime import AgentTask
@@ -38,7 +38,8 @@ _DE_FIXTURE = {
             {"candidate_id": "PERT_A", "gene_id": "MKI67", "effect_size": -4.0},
             {"candidate_id": "PERT_A", "gene_id": "PCNA", "effect_size": -3.0},
             {"candidate_id": "PERT_A", "gene_id": "ACTB", "effect_size": 0.1},
-        ]
+        ],
+        "candidate_dispositions": [{"candidate_id": "PERT_A", "status": "analyzed"}],
     },
 }
 _GENE_SETS = {
@@ -91,13 +92,22 @@ def create_pathway_enrich_executor(config: Mapping[str, Any]) -> BioScientificTo
         frozen_candidate_ids=("PERT_A",),
         granted_artifacts=(differential_ref,),
         allowed_tool_ids=("pathway_enrich",),
-        pathway_enricher=PathwayEnricher(profile),
+        analysis_sandbox_suite=create_analysis_sandbox_suite(
+            image=str(config["analysis_image"]),
+            artifact_store=store,
+            pathway_profile=profile,
+            candidate_column="gene",
+            cell_context_column="cell_line",
+            control_label="non-targeting",
+            captured=False,
+        ),
     )
 
 
 def run_pathway_enrich_smoke(
     *,
     run_dir: Path,
+    analysis_image: str,
     model: str = "gpt-5.6-sol",
 ) -> dict[str, Any]:
     """Ask a real external model to call the tool and summarize its observation."""
@@ -121,6 +131,7 @@ def run_pathway_enrich_smoke(
         ),
         "gene_set_revision": "constructed-hallmark-subset-v1",
         "genes_per_direction": 3,
+        "analysis_image": analysis_image,
     }
     config_path = run_dir / "pathway-tool.json"
     config_path.write_bytes(_json_bytes(config))
@@ -192,8 +203,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--model", default="gpt-5.6-sol")
+    parser.add_argument("--image", required=True, help="digest-pinned Bio analysis image")
     args = parser.parse_args(argv)
-    summary = run_pathway_enrich_smoke(run_dir=args.out, model=args.model)
+    summary = run_pathway_enrich_smoke(
+        run_dir=args.out,
+        analysis_image=args.image,
+        model=args.model,
+    )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0 if summary["termination_reason"] == "final" else 1
 

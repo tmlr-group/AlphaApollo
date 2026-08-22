@@ -19,7 +19,16 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef, require_json_value
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
-from alphaapollo.common.execution.tools.bio.analysis import PathwayEnricher, PathwayEnrichInput
+from alphaapollo.common.execution.tools.bio.analysis import (
+    AnndataQcInput,
+    DifferentialExpressionInput,
+    FeatureLookupInput,
+    PathwayEnrichInput,
+)
+from alphaapollo.common.execution.tools.bio.analysis_sandbox import (
+    ANALYSIS_TOOL_IDS,
+    BioAnalysisSandboxSuite,
+)
 from alphaapollo.common.execution.tools.bio.evidence import BioSandboxReceipt
 from alphaapollo.common.execution.tools.bio.sandbox import BioToolSandbox
 
@@ -156,6 +165,21 @@ _TOOL_DEFINITIONS = (
         ArtifactGetInput,
     ),
     (
+        "feature_lookup",
+        "Check whether task-visible features exist in a response matrix before using them.",
+        FeatureLookupInput,
+    ),
+    (
+        "anndata_qc",
+        "Summarize per-candidate cell quality from a visible STATE response manifest.",
+        AnndataQcInput,
+    ),
+    (
+        "differential_expression",
+        "Rank genes per candidate against the task-bound basal reference.",
+        DifferentialExpressionInput,
+    ),
+    (
         "pathway_enrich",
         "Enrich task-bound pathways from a visible differential-expression artifact.",
         PathwayEnrichInput,
@@ -180,9 +204,18 @@ BIO_TOOL_SPECS = tuple(
     for tool_id, description, model in _TOOL_DEFINITIONS
 )
 BIO_TOOL_IDS = tuple(spec.tool_id for spec in BIO_TOOL_SPECS)
-_COMPOSITION_BOUND_TOOL_IDS = frozenset({"pathway_enrich", "response_matrix_inspect"})
+# Each of these needs a composition-bound profile, reference, or gene set before it can run.
+_TASK_BOUND_TOOL_IDS = frozenset(
+    {
+        "feature_lookup",
+        "anndata_qc",
+        "differential_expression",
+        "pathway_enrich",
+        "response_matrix_inspect",
+    }
+)
 CORE_BIO_TOOL_IDS = tuple(
-    tool_id for tool_id in BIO_TOOL_IDS if tool_id not in _COMPOSITION_BOUND_TOOL_IDS
+    tool_id for tool_id in BIO_TOOL_IDS if tool_id not in _TASK_BOUND_TOOL_IDS
 )
 
 
@@ -215,6 +248,25 @@ def _ensure_no_host_paths(value: Any, *, path: str = "$") -> None:
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         for index, item in enumerate(value):
             _ensure_no_host_paths(item, path=f"{path}[{index}]")
+
+
+def _manifest_candidates(data: Mapping[str, Any]) -> tuple[str, ...]:
+    """The ordered candidates a STATE manifest claims its matrix covers."""
+
+    raw = data.get("candidate_ids")
+    if (
+        not isinstance(raw, Sequence)
+        or isinstance(raw, (str, bytes))
+        or not raw
+        or any(not isinstance(item, str) or not item.strip() for item in raw)
+    ):
+        raise ValueError("STATE response manifest has no valid candidate_ids")
+    candidates = tuple(raw)
+    if len(set(candidates)) != len(candidates):
+        raise ValueError("STATE response manifest candidate_ids must be unique")
+    if data.get("candidate_count") != len(candidates):
+        raise ValueError("STATE response manifest candidate_count is inconsistent")
+    return candidates
 
 
 def _artifact_ref_payload(ref: ArtifactRef) -> dict[str, Any]:
@@ -251,7 +303,7 @@ class BioScientificToolExecutor:
         state_basal_artifact: ArtifactRef | None = None,
         granted_artifacts: Iterable[ArtifactRef] = (),
         allowed_tool_ids: Iterable[str] | None = None,
-        pathway_enricher: PathwayEnricher | None = None,
+        analysis_sandbox_suite: BioAnalysisSandboxSuite | None = None,
         response_matrix_sandbox: BioToolSandbox | None = None,
     ) -> None:
         if not callable(state_predictor) or not callable(benchmark_validator):
@@ -262,10 +314,13 @@ class BioScientificToolExecutor:
         unknown = allowed.difference(BIO_TOOL_IDS)
         if unknown:
             raise ValueError(f"unknown Apollo-Bio tool ids: {sorted(unknown)!r}")
-        if "pathway_enrich" in allowed and pathway_enricher is None:
-            raise ValueError("pathway_enrich requires a task-bound PathwayEnricher")
-        if pathway_enricher is not None and "pathway_enrich" not in allowed:
-            raise ValueError("pathway_enricher was supplied but pathway_enrich is not allowed")
+        enabled_analysis = allowed.intersection(ANALYSIS_TOOL_IDS)
+        if enabled_analysis and analysis_sandbox_suite is None:
+            raise ValueError(f"{sorted(enabled_analysis)!r} require an analysis sandbox suite")
+        if analysis_sandbox_suite is not None and not enabled_analysis:
+            raise ValueError(
+                "an analysis sandbox suite was supplied but no analysis tool is allowed"
+            )
         if "response_matrix_inspect" in allowed and response_matrix_sandbox is None:
             raise ValueError("response_matrix_inspect requires a canonical BioToolSandbox")
         if response_matrix_sandbox is not None:
@@ -291,7 +346,7 @@ class BioScientificToolExecutor:
         self._benchmark_validator = benchmark_validator
         self._state_revision = state_revision
         self._benchmark_revision = benchmark_revision
-        self._pathway_enricher = pathway_enricher
+        self._analysis_sandboxes = analysis_sandbox_suite
         self._response_matrix_sandbox = response_matrix_sandbox
         self._allowed = allowed
         self._frozen_candidates = frozenset(candidates)
@@ -339,6 +394,12 @@ class BioScientificToolExecutor:
                 return self._effect_to_hit_rank(request, context, arguments)
             if request.tool_id == "artifact_get":
                 return self._artifact_get(request, arguments)
+            if request.tool_id == "feature_lookup":
+                return self._feature_lookup(request, context, arguments)
+            if request.tool_id == "anndata_qc":
+                return self._anndata_qc(request, context, arguments)
+            if request.tool_id == "differential_expression":
+                return self._differential_expression_run(request, context, arguments)
             if request.tool_id == "pathway_enrich":
                 return self._pathway_enrich(request, context, arguments)
             if request.tool_id == "response_matrix_inspect":
@@ -370,6 +431,11 @@ class BioScientificToolExecutor:
             raise ValueError("artifact is not a STATE response manifest")
         data = payload.get("data")
         matrix_id = data.get("predicted_cells_artifact_id") if isinstance(data, Mapping) else None
+        matrix_ref = self._granted_matrix(matrix_id)
+        self._store.verify(matrix_ref)
+        return matrix_ref
+
+    def _granted_matrix(self, matrix_id: Any) -> ArtifactRef:
         if not isinstance(matrix_id, str) or not matrix_id:
             raise ValueError("STATE response manifest has no predicted-cell matrix")
         matrix_ref = self._refs.get(matrix_id)
@@ -377,8 +443,129 @@ class BioScientificToolExecutor:
             raise ValueError("predicted-cell matrix is not granted")
         if matrix_ref.type != PREDICTED_CELLS_ARTIFACT_TYPE:
             raise ValueError("predicted-cell matrix has the wrong media type")
-        self._store.verify(matrix_ref)
         return matrix_ref
+
+    def _analysis_matrix(self, manifest_artifact_id: str) -> tuple[ArtifactRef, tuple[str, ...]]:
+        """Resolve a verified matrix and ordered manifest coverage without decoding H5AD."""
+
+        ref, payload = self._lookup(manifest_artifact_id)
+        if ref.type != STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE:
+            raise ValueError("artifact has the wrong STATE response manifest media type")
+        if not isinstance(payload, Mapping) or payload.get("kind") != "state_response":
+            raise ValueError("artifact is not a STATE response manifest")
+        data = payload.get("data")
+        if not isinstance(data, Mapping):
+            raise ValueError("STATE response manifest data must be an object")
+        candidates = _manifest_candidates(data)
+        if not set(candidates).issubset(self._frozen_candidates):
+            raise ValueError("STATE response manifest names candidates outside the frozen set")
+
+        matrix_ref = self._granted_matrix(data.get("predicted_cells_artifact_id"))
+        self._store.verify(matrix_ref)
+        return matrix_ref, candidates
+
+    @staticmethod
+    def _require_candidate_coverage(
+        result: Mapping[str, Any], *, candidates: Sequence[str]
+    ) -> None:
+        reported = tuple(row["candidate_id"] for row in result["candidate_dispositions"])
+        if reported != tuple(candidates):
+            raise ValueError("analysis dispositions must preserve complete manifest order")
+
+    def _analysis_result(
+        self,
+        *,
+        request: ToolRequest,
+        context: ExecutionContext,
+        primary_artifact: ArtifactRef,
+        candidates: tuple[str, ...],
+        model_arguments: Mapping[str, Any],
+        kind: str,
+        revision_field: str,
+    ) -> ToolResponse:
+        suite = self._analysis_sandboxes
+        if suite is None:  # guarded at construction
+            raise RuntimeError("analysis sandbox suite is unavailable")
+        response = suite.execute(
+            tool_id=request.tool_id,
+            request=request,
+            context=context,
+            primary_artifact=primary_artifact,
+            candidate_ids=candidates,
+            model_arguments=model_arguments,
+        )
+        if response.exit_code != 0:
+            return response
+        body = json.loads(response.stdout)
+        result = body.get("result")
+        if not isinstance(result, Mapping):
+            raise ValueError("analysis sandbox response has no typed result")
+        _ensure_no_host_paths(result, path=f"$.{request.tool_id}")
+        if request.tool_id != "feature_lookup":
+            self._require_candidate_coverage(result, candidates=candidates)
+        revision = result.get(revision_field)
+        if not isinstance(revision, str) or not revision:
+            raise ValueError("analysis sandbox result has no method revision")
+        receipt = BioSandboxReceipt.model_validate(body.get("sandbox_receipt"))
+        evidence_id = body.get("evidence_artifact_id")
+        evidence_ref = next((ref for ref in response.artifacts if ref.id == evidence_id), None)
+        if evidence_ref is None:
+            raise ValueError("analysis sandbox response omitted its evidence artifact")
+        return self._store_result(
+            request,
+            context,
+            kind=kind,
+            revision=revision,
+            input_ids=(primary_artifact.id,),
+            data=result,
+            additional_artifacts=(evidence_ref,),
+            sandbox_receipt=receipt,
+        )
+
+    def _feature_lookup(
+        self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
+    ) -> ToolResponse:
+        parsed = FeatureLookupInput.model_validate(arguments)
+        matrix_ref, candidates = self._analysis_matrix(parsed.response_manifest_artifact_id)
+        return self._analysis_result(
+            request=request,
+            context=context,
+            primary_artifact=matrix_ref,
+            candidates=candidates,
+            model_arguments={"feature_ids": parsed.feature_ids},
+            kind="feature_lookup_evidence",
+            revision_field="catalog_revision",
+        )
+
+    def _anndata_qc(
+        self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
+    ) -> ToolResponse:
+        parsed = AnndataQcInput.model_validate(arguments)
+        matrix_ref, candidates = self._analysis_matrix(parsed.response_manifest_artifact_id)
+        return self._analysis_result(
+            request=request,
+            context=context,
+            primary_artifact=matrix_ref,
+            candidates=candidates,
+            model_arguments={},
+            kind="anndata_qc_evidence",
+            revision_field="profile_revision",
+        )
+
+    def _differential_expression_run(
+        self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
+    ) -> ToolResponse:
+        parsed = DifferentialExpressionInput.model_validate(arguments)
+        matrix_ref, candidates = self._analysis_matrix(parsed.response_manifest_artifact_id)
+        return self._analysis_result(
+            request=request,
+            context=context,
+            primary_artifact=matrix_ref,
+            candidates=candidates,
+            model_arguments={"top_n": parsed.top_n},
+            kind="differential_expression_evidence",
+            revision_field="method_revision",
+        )
 
     def _state_predict(
         self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
@@ -558,23 +745,28 @@ class BioScientificToolExecutor:
     ) -> ToolResponse:
         parsed = PathwayEnrichInput.model_validate(arguments)
         differential_ref, payload = self._lookup(parsed.differential_expression_artifact_id)
-        if self._pathway_enricher is None:  # guarded at construction; keeps dispatch fail-loud
-            raise RuntimeError("pathway enricher is unavailable")
-        result = self._pathway_enricher.enrich(payload, top_n=parsed.top_n)
-        candidate_ids = {
-            row.get("candidate_id")
-            for row in result.get("candidate_dispositions", ())
-            if isinstance(row, Mapping)
-        }
-        if not candidate_ids or not candidate_ids.issubset(self._frozen_candidates):
-            raise ValueError("pathway enrichment contains candidates outside the frozen vocabulary")
-        return self._store_result(
-            request,
-            context,
+        data = payload.get("data") if isinstance(payload, Mapping) else None
+        dispositions = data.get("candidate_dispositions") if isinstance(data, Mapping) else None
+        if not isinstance(dispositions, Sequence) or isinstance(dispositions, (str, bytes)):
+            raise ValueError("differential-expression artifact has no candidate dispositions")
+        candidates = tuple(
+            row.get("candidate_id") if isinstance(row, Mapping) else None for row in dispositions
+        )
+        if (
+            not candidates
+            or any(not isinstance(candidate_id, str) for candidate_id in candidates)
+            or len(set(candidates)) != len(candidates)
+            or not set(candidates).issubset(self._frozen_candidates)
+        ):
+            raise ValueError("differential-expression coverage is invalid")
+        return self._analysis_result(
+            request=request,
+            context=context,
+            primary_artifact=differential_ref,
+            candidates=candidates,
+            model_arguments={"top_n": parsed.top_n},
             kind="pathway_evidence",
-            revision=self._pathway_enricher.revision,
-            input_ids=(differential_ref.id,),
-            data=result,
+            revision_field="gene_set_revision",
         )
 
     def _benchmark_validate(
@@ -662,6 +854,8 @@ class BioScientificToolExecutor:
         for additional_ref in additional_artifacts:
             self.grant_artifact(additional_ref)
         result = dict(data)
+        if sandbox_receipt is not None:
+            result["sandbox_receipt"] = sandbox_receipt.model_dump(mode="json")
         if result_artifact_id_field is not None:
             result[result_artifact_id_field] = ref.id
         stdout = json.dumps(
@@ -691,13 +885,15 @@ __all__ = [
     "CORE_BIO_TOOL_IDS",
     "BIO_TOOL_SOURCE",
     "BIO_TOOL_SPECS",
+    "AnndataQcInput",
     "ArtifactGetInput",
     "BenchmarkValidateInput",
     "BenchmarkValidator",
     "BioScientificToolExecutor",
+    "DifferentialExpressionInput",
     "EffectToHitRankInput",
+    "FeatureLookupInput",
     "PathwayEnrichInput",
-    "PathwayEnricher",
     "PREDICTED_CELLS_ARTIFACT_TYPE",
     "ResponseAnalyzeInput",
     "ResponseMatrixInspectInput",

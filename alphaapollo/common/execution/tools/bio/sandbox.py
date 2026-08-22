@@ -417,7 +417,11 @@ class BioToolSandbox:
             if result.tool_id != request.tool_id or result.call_id != request.call_id:
                 raise ValueError("sandbox result identity does not match the request")
             require_json_value(result.data, path="$.data")
-            data = self._binding.result_model.model_validate(result.data).model_dump(mode="json")
+            # Validate through JSON so strict tuple fields accept JSON arrays while still
+            # rejecting Python-side coercions the container could never have encoded.
+            data = self._binding.result_model.model_validate_json(
+                _canonical_json(result.data)
+            ).model_dump(mode="json")
 
             declared = self._binding.outputs
             output_rows = {row.logical_name: row for row in result.outputs}
