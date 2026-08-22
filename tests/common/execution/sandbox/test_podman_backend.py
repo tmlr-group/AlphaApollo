@@ -115,10 +115,12 @@ def test_bio_profile_emits_the_complete_container_hardening_set() -> None:
     assert any(value.startswith("/tmp:rw,size=") for value in tmpfs)
 
 
-def test_backend_raises_when_container_start_fails() -> None:
+def test_backend_removes_partial_container_when_start_fails() -> None:
     r = _ScriptedRunner(run_exit=125)
     with pytest.raises(PodmanBackendError, match="failed to start"):
-        PodmanBackend(profile=PODMAN_DEFAULT, runner=r)
+        PodmanBackend(profile=PODMAN_DEFAULT, instance_id="failed", runner=r)
+
+    assert r.argvs_for("rm") == [["podman", "rm", "-f", "apollo_pod_failed"]]
 
 
 # --- exec mapping -------------------------------------------------------------

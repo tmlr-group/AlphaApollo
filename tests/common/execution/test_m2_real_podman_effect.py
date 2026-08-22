@@ -92,7 +92,7 @@ def test_real_rootless_podman_effect_sample() -> None:
             "cpu_seconds": 30,
             "memory_bytes": 2 * 1024 * 1024 * 1024,
             "max_processes": 64,
-            "max_open_files": 64,
+            "max_open_files": 4096,
             "cpus": None,
         },
         "effective_timeout_s": 30,

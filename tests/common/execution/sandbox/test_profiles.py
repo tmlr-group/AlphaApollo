@@ -48,6 +48,7 @@ def test_lean_default_is_container_with_image_no_network() -> None:
 def test_podman_default_is_container_with_workspace_image() -> None:
     assert PODMAN_DEFAULT.kind == "podman"
     assert PODMAN_DEFAULT.image == "python:3.11-slim"
+    assert PODMAN_DEFAULT.max_open_files == 4096
     assert PODMAN_DEFAULT.network is False
 
 

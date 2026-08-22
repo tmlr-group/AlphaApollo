@@ -124,7 +124,7 @@ def test_runtime_runs_bash_in_rootless_podman_and_canonicalizes_record() -> None
             "cpu_seconds": 30,
             "memory_bytes": 2 * 1024 * 1024 * 1024,
             "max_processes": 64,
-            "max_open_files": 64,
+            "max_open_files": 4096,
             "cpus": None,
         },
         "effective_timeout_s": 30,
@@ -167,7 +167,7 @@ def test_runtime_honours_an_injected_no_network_podman_profile() -> None:
         "cpu_seconds": 30,
         "memory_bytes": 2 * 1024 * 1024 * 1024,
         "max_processes": 64,
-        "max_open_files": 64,
+        "max_open_files": 4096,
         "cpus": None,
     }
 

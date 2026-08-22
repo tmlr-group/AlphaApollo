@@ -160,6 +160,23 @@ class PodmanBackend:
             runner=runner,
         )
         if result.exit_code != 0:
+            # ``podman run`` can create the named container before crun fails to
+            # start it. Remove that partial resource here because construction
+            # never returns an object whose ordinary ``release`` can own cleanup.
+            try:
+                cleanup = remove_container(self._name, runner=self._runner)
+                if cleanup.exit_code != 0:
+                    logger.warning(
+                        "failed to clean up Podman container %s after startup failure (exit=%s)",
+                        self._name,
+                        cleanup.exit_code,
+                    )
+            except Exception as exc:  # noqa: BLE001 — preserve the startup failure
+                logger.warning(
+                    "error cleaning up Podman container %s after startup failure with %s",
+                    self._name,
+                    type(exc).__name__,
+                )
             raise PodmanBackendError(
                 f"failed to start Podman container {self._name!r} from image "
                 f"{profile.image!r}: exit={result.exit_code} stderr={result.stderr!r}"
