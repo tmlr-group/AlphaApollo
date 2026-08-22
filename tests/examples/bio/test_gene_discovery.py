@@ -125,9 +125,6 @@ def test_state_factory_exposes_only_state_and_exact_frozen_candidates(tmp_path: 
             call_id="state-call",
             tool_id="state_predict",
             arguments={
-                "basal_artifact_id": hashlib.sha256(
-                    json.dumps(basal, sort_keys=True, separators=(",", ":")).encode()
-                ).hexdigest(),
                 "candidate_ids": ["G1", "G2"],
             },
             source="test",
@@ -172,7 +169,6 @@ def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Pat
             reasoning="Inspect STATE, then update the complete ranking.",
             tool_id="state_predict",
             tool_arguments={
-                "basal_artifact_id": "basal-id",
                 "candidate_ids": ["G1", "G2", "G3"],
             },
             tool_result=json.dumps(
@@ -198,7 +194,6 @@ def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Pat
             run_dir=run_dir,
             runtime=runtime,
             evaluator=_HitFirstEvaluator(),
-            basal_id="basal-id",
             rounds=5,
             model="gpt-5.4",
         )
@@ -478,7 +473,6 @@ def test_demo_fails_loudly_when_every_external_proposal_fails(tmp_path: Path) ->
                 run_dir=run_dir,
                 runtime=runtime,
                 evaluator=_HitFirstEvaluator(),
-                basal_id="basal-id",
                 rounds=5,
                 model="broken-model",
             )

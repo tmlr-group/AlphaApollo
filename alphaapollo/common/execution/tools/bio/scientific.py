@@ -20,6 +20,8 @@ from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef, req
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
 from alphaapollo.common.execution.tools.bio.analysis import PathwayEnricher, PathwayEnrichInput
+from alphaapollo.common.execution.tools.bio.evidence import BioSandboxReceipt
+from alphaapollo.common.execution.tools.bio.sandbox import BioToolSandbox
 
 BIO_TOOL_SOURCE = "apollo-bio"
 
@@ -37,11 +39,10 @@ _CATALOG_UNENFORCED_SCHEMA_KEYS = frozenset({"default", "minLength", "title"})
 
 
 class StatePredictInput(BaseModel):
-    """The predictor never receives a host path or hidden response artifact."""
+    """The basal state is composition-bound; the model selects candidates only."""
 
     model_config = _STRICT
 
-    basal_artifact_id: str = Field(min_length=1)
     candidate_ids: list[str] = Field(min_length=1)
 
 
@@ -83,8 +84,9 @@ class StatePredictor(Protocol):
         self,
         *,
         basal_artifact: ArtifactRef,
-        basal_payload: Any,
         candidate_ids: tuple[str, ...],
+        request: ToolRequest,
+        context: ExecutionContext,
     ) -> StatePrediction: ...
 
 
@@ -94,6 +96,8 @@ class StatePrediction:
 
     data: Mapping[str, Any]
     predicted_cells: ArtifactRef
+    sandbox_receipt: Mapping[str, Any] | None = None
+    sandbox_evidence_artifact: ArtifactRef | None = None
 
 
 @runtime_checkable
@@ -176,7 +180,10 @@ BIO_TOOL_SPECS = tuple(
     for tool_id, description, model in _TOOL_DEFINITIONS
 )
 BIO_TOOL_IDS = tuple(spec.tool_id for spec in BIO_TOOL_SPECS)
-CORE_BIO_TOOL_IDS = tuple(tool_id for tool_id in BIO_TOOL_IDS if tool_id != "pathway_enrich")
+_COMPOSITION_BOUND_TOOL_IDS = frozenset({"pathway_enrich", "response_matrix_inspect"})
+CORE_BIO_TOOL_IDS = tuple(
+    tool_id for tool_id in BIO_TOOL_IDS if tool_id not in _COMPOSITION_BOUND_TOOL_IDS
+)
 
 
 def bio_tool_catalog() -> ToolCatalog:
@@ -241,9 +248,11 @@ class BioScientificToolExecutor:
         state_revision: str,
         benchmark_revision: str,
         frozen_candidate_ids: Iterable[str],
+        state_basal_artifact: ArtifactRef | None = None,
         granted_artifacts: Iterable[ArtifactRef] = (),
         allowed_tool_ids: Iterable[str] | None = None,
         pathway_enricher: PathwayEnricher | None = None,
+        response_matrix_sandbox: BioToolSandbox | None = None,
     ) -> None:
         if not callable(state_predictor) or not callable(benchmark_validator):
             raise TypeError("state_predictor and benchmark_validator must be callable")
@@ -257,6 +266,17 @@ class BioScientificToolExecutor:
             raise ValueError("pathway_enrich requires a task-bound PathwayEnricher")
         if pathway_enricher is not None and "pathway_enrich" not in allowed:
             raise ValueError("pathway_enricher was supplied but pathway_enrich is not allowed")
+        if "response_matrix_inspect" in allowed and response_matrix_sandbox is None:
+            raise ValueError("response_matrix_inspect requires a canonical BioToolSandbox")
+        if response_matrix_sandbox is not None:
+            if response_matrix_sandbox.tool_id != "response_matrix_inspect":
+                raise ValueError("response_matrix_sandbox has the wrong tool binding")
+            if "response_matrix_inspect" not in allowed:
+                raise ValueError("response_matrix_sandbox was supplied but the tool is not allowed")
+        if "state_predict" in allowed and state_basal_artifact is None:
+            raise ValueError("state_predict requires a composition-bound basal artifact")
+        if state_basal_artifact is not None and "state_predict" not in allowed:
+            raise ValueError("state_basal_artifact was supplied but state_predict is not allowed")
         candidates = tuple(frozen_candidate_ids)
         if (
             not candidates
@@ -267,15 +287,19 @@ class BioScientificToolExecutor:
 
         self._store = artifact_store
         self._state_predictor = state_predictor
+        self._state_basal_artifact = state_basal_artifact
         self._benchmark_validator = benchmark_validator
         self._state_revision = state_revision
         self._benchmark_revision = benchmark_revision
         self._pathway_enricher = pathway_enricher
+        self._response_matrix_sandbox = response_matrix_sandbox
         self._allowed = allowed
         self._frozen_candidates = frozenset(candidates)
         self._refs: dict[str, ArtifactRef] = {}
         for ref in granted_artifacts:
             self.grant_artifact(ref)
+        if state_basal_artifact is not None:
+            self.grant_artifact(state_basal_artifact)
 
     @property
     def allowed_tool_ids(self) -> frozenset[str]:
@@ -318,7 +342,7 @@ class BioScientificToolExecutor:
             if request.tool_id == "pathway_enrich":
                 return self._pathway_enrich(request, context, arguments)
             if request.tool_id == "response_matrix_inspect":
-                return self._response_matrix_inspect(request, arguments)
+                return self._response_matrix_inspect(request, context, arguments)
             return self._benchmark_validate(request, context, arguments)
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return self._error(request, "invalid_tool_input", exit_code=2)
@@ -364,11 +388,15 @@ class BioScientificToolExecutor:
             raise ValueError("candidate ids must be unique")
         if not set(parsed.candidate_ids).issubset(self._frozen_candidates):
             raise ValueError("candidate id is outside the frozen vocabulary")
-        basal_ref, basal_payload = self._lookup(parsed.basal_artifact_id)
+        if self._state_basal_artifact is None:  # guarded at construction
+            raise RuntimeError("state basal artifact is unavailable")
+        basal_ref = self._state_basal_artifact
+        self._store.verify(basal_ref)
         prediction = self._state_predictor(
             basal_artifact=basal_ref,
-            basal_payload=basal_payload,
             candidate_ids=tuple(parsed.candidate_ids),
+            request=request,
+            context=context,
         )
         if not isinstance(prediction, StatePrediction):
             raise TypeError("state predictor must return StatePrediction")
@@ -383,6 +411,7 @@ class BioScientificToolExecutor:
             "predicted_cells_artifact_id",
             "predicted_cells_media_type",
             "response_manifest_artifact_id",
+            "sandbox_receipt",
         }
         if reserved.intersection(result):
             raise ValueError("state predictor data contains executor-owned fields")
@@ -392,6 +421,10 @@ class BioScientificToolExecutor:
             predicted_cells_artifact_id=matrix_ref.id,
             predicted_cells_media_type=PREDICTED_CELLS_ARTIFACT_TYPE,
         )
+        receipt = None
+        if prediction.sandbox_receipt is not None:
+            receipt = BioSandboxReceipt.model_validate(prediction.sandbox_receipt)
+            result["sandbox_receipt"] = receipt.model_dump(mode="json")
         require_json_value(result, path="$.state_result")
         _ensure_no_host_paths(result, path="$.state_result")
         return self._store_result(
@@ -403,37 +436,18 @@ class BioScientificToolExecutor:
             data=result,
             artifact_type=STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
             result_artifact_id_field="response_manifest_artifact_id",
-            additional_artifacts=(matrix_ref,),
+            additional_artifacts=tuple(
+                ref for ref in (matrix_ref, prediction.sandbox_evidence_artifact) if ref is not None
+            ),
+            sandbox_receipt=receipt,
         )
 
-    def _response_matrix_inspect(self, request: ToolRequest, arguments: BaseModel) -> ToolResponse:
-        """Return matrix dimensions only; never values, identifiers, obs/var, or paths."""
-        import io
-
-        import anndata as ad
-
+    def _response_matrix_inspect(
+        self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
+    ) -> ToolResponse:
+        """Read matrix dimensions inside the sandbox; never values, identifiers, or paths."""
         parsed = ResponseMatrixInspectInput.model_validate(arguments)
         matrix_ref = self.resolve_response_matrix(parsed.response_manifest_artifact_id)
-
-        # Read the matrix bytes and extract only structural metadata.
-        raw = self._store.get(matrix_ref)
-        adata = ad.read_h5ad(io.BytesIO(raw), backed=False)
-        # h5ad is always 2-dimensional (obs x var); guard against an unexpected
-        # shape rather than reading a non-existent .ndim attribute.
-        if len(adata.shape) != 2:
-            raise ValueError("predicted-cell matrix must be 2-dimensional")
-        rows, cols = int(adata.shape[0]), int(adata.shape[1])
-        if rows <= 0 or cols <= 0:
-            raise ValueError("predicted-cell matrix has a non-positive dimension")
-
-        import scipy.sparse as sp
-
-        if sp.isspmatrix_csr(adata.X):
-            storage = "csr"
-        elif sp.isspmatrix_csc(adata.X):
-            storage = "csc"
-        else:
-            storage = "dense"
 
         # candidate_count comes from the verified manifest, not from the matrix.
         _, payload = self._lookup(parsed.response_manifest_artifact_id)
@@ -442,19 +456,37 @@ class BioScientificToolExecutor:
         if not isinstance(candidate_count, int) or candidate_count <= 0:
             raise ValueError("STATE response manifest has no positive candidate_count")
 
-        result = {
-            "ndim": 2,
-            "shape": [rows, cols],
-            "axes": [
-                {"name": "cell", "size": rows},
-                {"name": "gene", "size": cols},
-            ],
-            "dtype": str(adata.X.dtype),
-            "storage": storage,
-            "candidate_count": int(candidate_count),
-        }
-        stdout = json.dumps(result, sort_keys=True, separators=(",", ":"))
-        return ToolResponse(call_id=request.call_id, tool_id=request.tool_id, stdout=stdout)
+        sandbox = self._response_matrix_sandbox
+        if sandbox is None:
+            raise RuntimeError("response_matrix_inspect sandbox is unavailable")
+        sandbox_request = ToolRequest(
+            call_id=request.call_id,
+            tool_id="response_matrix_inspect",
+            arguments={"candidate_count": candidate_count},
+        )
+        response = sandbox.execute(
+            request=sandbox_request,
+            context=context,
+            input_artifacts={"matrix": matrix_ref},
+        )
+        if response.exit_code != 0:
+            return response
+        body = json.loads(response.stdout)
+        result = body.get("result")
+        if not isinstance(result, Mapping):
+            raise ValueError("sandbox response has no typed result")
+        stdout = dict(result)
+        stdout.update(
+            sandbox_receipt=body.get("sandbox_receipt"),
+            evidence_artifact_id=body.get("evidence_artifact_id"),
+            artifacts=body.get("artifacts", []),
+        )
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout=json.dumps(stdout, sort_keys=True, separators=(",", ":")),
+            artifacts=response.artifacts,
+        )
 
     def _response_analyze(
         self, request: ToolRequest, context: ExecutionContext, arguments: BaseModel
@@ -596,6 +628,7 @@ class BioScientificToolExecutor:
         artifact_type: str = _JSON_ARTIFACT_TYPE,
         result_artifact_id_field: str | None = None,
         additional_artifacts: tuple[ArtifactRef, ...] = (),
+        sandbox_receipt: BioSandboxReceipt | None = None,
     ) -> ToolResponse:
         payload = {
             "schema_version": 1,
@@ -611,6 +644,8 @@ class BioScientificToolExecutor:
             },
             "data": dict(data),
         }
+        if sandbox_receipt is not None:
+            payload["sandbox_receipt"] = sandbox_receipt.model_dump(mode="json")
         require_json_value(payload)
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         provenance = ProvenanceRef(

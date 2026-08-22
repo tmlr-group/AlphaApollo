@@ -168,6 +168,7 @@ def test_list_profiles_sorted_and_complete() -> None:
         "lean_default",
         "verifier_default",
         "podman_default",
+        "bio_tool_sandbox",
         "vc_sandbox",
     }
 

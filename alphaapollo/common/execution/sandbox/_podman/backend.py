@@ -150,6 +150,12 @@ class PodmanBackend:
             max_open_files=profile.max_open_files,
             pids_limit=profile.max_processes,
             gpus=profile.gpus,
+            read_only_root=profile.read_only_root,
+            drop_all_capabilities=profile.drop_all_capabilities,
+            no_new_privileges=profile.no_new_privileges,
+            run_as_user=profile.run_as_user,
+            workspace_tmpfs_bytes=profile.workspace_tmpfs_bytes,
+            tmp_tmpfs_bytes=profile.tmp_tmpfs_bytes,
             timeout_seconds=profile.timeout_seconds,
             runner=runner,
         )

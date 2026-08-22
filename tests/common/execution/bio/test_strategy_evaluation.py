@@ -74,12 +74,11 @@ def setup_client(tmp_path, metrics, *, state_backend=None):
         state_revision="state@frozen",
         benchmark_revision="benchmark@frozen",
         frozen_candidate_ids=("a", "b", "c"),
-        granted_artifacts=(store.ref(basal),),
+        state_basal_artifact=store.ref(basal),
     )
     client = StateScientificToolClient(
         executor=executor,
         artifact_store=store,
-        basal_artifact_id=basal.id,
         candidate_ids=("a", "b", "c"),
         session_id="run-1",
     )

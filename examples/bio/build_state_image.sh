@@ -47,6 +47,7 @@ mkdir -p "${build_tmp_root}"
 context="$(mktemp -d "${build_tmp_root%/}/apollo-state-build.XXXXXX")"
 trap 'rm -rf "${context}"' EXIT
 mkdir -p "${context}/runtime" "${context}/model/checkpoints"
+mkdir -p "${context}/bio_tool"
 
 cp -a "${runtime_dir}/." "${context}/runtime/"
 cp -a \
@@ -58,6 +59,11 @@ cp -a \
   "${model_dir}/data_module.torch" \
   "${context}/model/"
 cp -a "${model_dir}/checkpoints/best.ckpt" "${context}/model/checkpoints/"
+cp -a \
+  "${repo_root}/alphaapollo/common/execution/tools/bio/container_entrypoint.py" \
+  "${repo_root}/alphaapollo/common/execution/tools/bio/response_matrix.py" \
+  "${repo_root}/alphaapollo/common/execution/tools/bio/state_operation.py" \
+  "${context}/bio_tool/"
 
 "${podman[@]}" build \
   --pull=false \

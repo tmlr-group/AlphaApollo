@@ -78,7 +78,7 @@ def _setup(tmp_path):
         benchmark_validator=validator,
         state_revision="state@frozen",
         benchmark_revision="perturbhd@frozen",
-        granted_artifacts=(basal_ref,),
+        state_basal_artifact=basal_ref,
         frozen_candidate_ids=("G1", "G2"),
     )
     context = ExecutionContext(session_id="bio-run")
@@ -108,7 +108,7 @@ def test_state_analysis_ranking_and_validation_are_artifact_backed(tmp_path) -> 
     predicted = executor.execute(
         _request(
             "state_predict",
-            {"basal_artifact_id": basal_ref.id, "candidate_ids": ["G1", "G2"]},
+            {"candidate_ids": ["G1", "G2"]},
         ),
         context,
     )
@@ -180,7 +180,6 @@ def test_strict_inputs_allowlist_grants_and_backend_failure_are_typed(tmp_path) 
         _request(
             "state_predict",
             {
-                "basal_artifact_id": basal_ref.id,
                 "candidate_ids": ["G1"],
                 "adata_path": "/host/hidden.h5ad",
             },
@@ -193,18 +192,18 @@ def test_strict_inputs_allowlist_grants_and_backend_failure_are_typed(tmp_path) 
     ungranted = executor.execute(
         _request(
             "state_predict",
-            {"basal_artifact_id": "0" * 64, "candidate_ids": ["G1"]},
+            {"candidate_ids": ["G1"], "basal_artifact_id": "0" * 64},
             2,
         ),
         context,
     )
     assert ungranted.exit_code == 2
-    assert json.loads(ungranted.stderr)["error"]["code"] == "invalid_tool_input"
+    assert json.loads(ungranted.stderr)["error"]["code"] == "invalid_arguments"
 
     forbidden_candidate = executor.execute(
         _request(
             "state_predict",
-            {"basal_artifact_id": basal_ref.id, "candidate_ids": ["NOT_FROZEN"]},
+            {"candidate_ids": ["NOT_FROZEN"]},
             3,
         ),
         context,
@@ -217,13 +216,13 @@ def test_strict_inputs_allowlist_grants_and_backend_failure_are_typed(tmp_path) 
         benchmark_validator=lambda **_: {},
         state_revision="state@frozen",
         benchmark_revision="benchmark@frozen",
-        granted_artifacts=(basal_ref,),
+        state_basal_artifact=basal_ref,
         frozen_candidate_ids=("G1",),
     )
     response = failing.execute(
         _request(
             "state_predict",
-            {"basal_artifact_id": basal_ref.id, "candidate_ids": ["G1"]},
+            {"candidate_ids": ["G1"]},
             4,
         ),
         context,

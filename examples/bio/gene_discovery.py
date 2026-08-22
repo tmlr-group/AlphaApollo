@@ -171,7 +171,7 @@ def create_state_only_executor(config: Mapping[str, Any]) -> BioScientificToolEx
         state_revision=str(config["state_revision"]),
         benchmark_revision=PERTURBHD_REVISION,
         frozen_candidate_ids=candidates,
-        granted_artifacts=(basal,),
+        state_basal_artifact=basal,
         allowed_tool_ids=("state_predict",),
     )
 
@@ -290,7 +290,7 @@ def run_gene_discovery(
             control_perturbation=CONTROL,
         )
     prepared = load_gene_discovery_evidence(prepared_inputs)
-    bridge_config, basal_id = write_state_bridge_config(prepared, paths.run_dir)
+    bridge_config, _ = write_state_bridge_config(prepared, paths.run_dir)
     bridge = bio_external_bridge(
         factory="examples.bio.gene_discovery:create_state_only_executor",
         config=bridge_config,
@@ -317,7 +317,6 @@ def run_gene_discovery(
             run_dir=paths.run_dir,
             runtime=runtime,
             evaluator=evaluator,
-            basal_id=basal_id,
             rounds=rounds,
             model=model,
             thinking=thinking,
@@ -333,7 +332,6 @@ def _run_prepared_demo(
     run_dir: Path,
     runtime: ExternalAgentRuntime,
     evaluator: AggregateRunner,
-    basal_id: str,
     rounds: int,
     model: str,
     thinking: str = DEFAULT_THINKING,
@@ -370,9 +368,7 @@ def _run_prepared_demo(
                 "Call state_predict exactly once per revision, with all frozen candidates. "
                 "Use the returned effects and prior aggregate feedback to produce the ranking."
             ),
-            "required_basal_artifact_id": basal_id,
             "tool_call_example": {
-                "basal_artifact_id": basal_id,
                 "candidate_ids": list(prepared.candidates),
             },
             "effect_direction": "larger predicted pathway change is stronger evidence",

@@ -1,31 +1,43 @@
-"""Sandboxed STATE predictor for Apollo-Bio.
-
-Runs ``state tx infer`` inside the pinned ``alphaapollo-state`` image through the
-canonical rootless-Podman sandbox. Inputs are staged via digest-checked ``copy_in``
-(no bind mounts, no shell command construction); the checkpoint and arc-state
-environment live inside the image.
-"""
+"""Sandboxed STATE predictor for Apollo-Bio."""
 
 from __future__ import annotations
 
+import csv
 import hashlib
-import tempfile
-import time
-from collections.abc import Mapping
+import io
+import json
 from pathlib import Path
-from typing import Any
 
-from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.execution.bio.state import (
-    STATE_CHECKPOINT_SHA256,
-    load_state_inference_receipt,
-    run_state_sandbox_inference,
-)
+from pydantic import BaseModel, ConfigDict
+
+from alphaapollo.common.artifacts.schemas import ArtifactRef
+from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
+from alphaapollo.common.execution.bio.state import STATE_CHECKPOINT_SHA256
 from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE, SandboxProfile
+from alphaapollo.common.execution.tools.bio.evidence import BioSandboxReceipt
+from alphaapollo.common.execution.tools.bio.sandbox import (
+    BioSandboxToolBinding,
+    BioToolSandbox,
+    StagedInput,
+)
 from alphaapollo.common.execution.tools.bio.scientific import (
     PREDICTED_CELLS_ARTIFACT_TYPE,
     StatePrediction,
 )
+
+_BASAL_MEDIA_TYPE = "application/x-anndata+h5ad"
+_CANDIDATES_MEDIA_TYPE = "text/tab-separated-values"
+_MAX_H5AD_BYTES = 16 * 1024 * 1024 * 1024
+_MAX_TSV_BYTES = 1024 * 1024
+_ENTRYPOINT = "/opt/alphaapollo-bio/container_entrypoint.py"
+
+
+class StateOperationResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
+    effects: dict[str, float]
+    effect_semantics: str
+    calibration: str
 
 
 def _sha256(path: Path) -> str:
@@ -36,40 +48,8 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _mean_effect(
-    h5ad_path: Path, pert_col: str, control: str, candidate_ids: tuple[str, ...]
-) -> Mapping[str, float]:
-    """Label-free mean absolute change from control, per candidate (uncalibrated)."""
-    import anndata as ad
-    import numpy as np
-
-    adata = ad.read_h5ad(h5ad_path, backed="r")
-    try:
-        labels = adata.obs[pert_col].astype(str).to_numpy()
-        means = {
-            label: np.asarray(adata.X[np.flatnonzero(labels == label)]).mean(axis=0)
-            for label in np.unique(labels)
-        }
-        if control not in means:
-            raise ValueError(f"STATE output has no control label {control!r}")
-        control_mean = means[control]
-        effects: dict[str, float] = {}
-        for gene in candidate_ids:
-            if gene not in means:
-                raise ValueError(f"STATE output has no candidate {gene!r}")
-            effects[gene] = float(np.abs(means[gene] - control_mean).mean())
-        return effects
-    finally:
-        adata.file.close()
-
-
 class SandboxedVCPredictor:
-    """Run STATE in the sandbox image and return a content-addressed h5ad artifact.
-
-    ``basal_path`` and ``candidate_tsv`` are trusted host files. Their sha256 is
-    recorded at construction and re-verified before every ``copy_in``, so a staged
-    input can never be silently swapped.
-    """
+    """Run STATE through the canonical per-call sandbox and preserve its receipt."""
 
     def __init__(
         self,
@@ -81,24 +61,32 @@ class SandboxedVCPredictor:
         control_perturbation: str,
         gpus: tuple[str, ...],
         state_revision: str,
+        image: str,
         profile: SandboxProfile = VC_SANDBOX_PROFILE,
+        celltype_col: str = "cell_line",
+        batch_col: str = "gem_group",
     ) -> None:
         if not basal_path.is_file() or basal_path.is_symlink():
             raise FileNotFoundError(f"basal h5ad is missing or a symlink: {basal_path}")
         if not candidate_tsv.is_file() or candidate_tsv.is_symlink():
             raise FileNotFoundError(f"candidate tsv is missing or a symlink: {candidate_tsv}")
-        if not pert_col.strip():
-            raise ValueError("pert_col must be non-empty")
-        if not control_perturbation.strip():
-            raise ValueError("control_perturbation must be non-empty")
+        for name, value in (
+            ("pert_col", pert_col),
+            ("control_perturbation", control_perturbation),
+            ("celltype_col", celltype_col),
+            ("batch_col", batch_col),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty")
         if (
             not isinstance(gpus, tuple)
             or not gpus
-            or any(not isinstance(g, str) or not g.strip() for g in gpus)
+            or any(not isinstance(gpu, str) or not gpu.strip() for gpu in gpus)
         ):
             raise ValueError("gpus must be a non-empty tuple of device selectors")
         if state_revision != STATE_CHECKPOINT_SHA256:
             raise ValueError("state_revision does not match the STATE sandbox checkpoint")
+
         self._store = artifact_store
         self._basal_path = basal_path
         self._candidate_tsv = candidate_tsv
@@ -106,61 +94,145 @@ class SandboxedVCPredictor:
         self._candidate_sha256 = _sha256(candidate_tsv)
         self._pert_col = pert_col
         self._control = control_perturbation
-        self._gpus = gpus
+        self._celltype_col = celltype_col
+        self._batch_col = batch_col
         self._state_revision = state_revision
-        self._profile = profile
+        self._gpus = gpus
+
+        with candidate_tsv.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle, delimiter="\t")
+            fieldnames = tuple(reader.fieldnames or ())
+            rows = tuple(dict(row) for row in reader)
+        if "perturbation" not in fieldnames or not rows:
+            raise ValueError("candidate TSV must contain perturbation rows")
+        candidate_rows = {row["perturbation"]: row for row in rows}
+        if len(candidate_rows) != len(rows) or any(
+            not candidate_id.strip() for candidate_id in candidate_rows
+        ):
+            raise ValueError("candidate TSV perturbations must be unique non-empty strings")
+        self._candidate_fieldnames = fieldnames
+        self._candidate_rows = candidate_rows
+
+        self._basal_ref = self._store.ref(
+            self._store.put_file(basal_path, type_=_BASAL_MEDIA_TYPE, created_by="apollo-bio-state")
+        )
+        binding = BioSandboxToolBinding(
+            tool_id="state_predict",
+            image=image,
+            entrypoint=("/opt/arc-state/bin/python", _ENTRYPOINT, "{request}", "{result}"),
+            inputs={
+                "basal": StagedInput(
+                    "basal", "inputs/basal.h5ad", _BASAL_MEDIA_TYPE, _MAX_H5AD_BYTES
+                ),
+                "candidates": StagedInput(
+                    "candidates", "inputs/candidates.tsv", _CANDIDATES_MEDIA_TYPE, _MAX_TSV_BYTES
+                ),
+            },
+            outputs={
+                "predicted": StagedInput(
+                    "predicted",
+                    "outputs/state-predicted.h5ad",
+                    PREDICTED_CELLS_ARTIFACT_TYPE,
+                    _MAX_H5AD_BYTES,
+                )
+            },
+            profile=profile,
+            result_model=StateOperationResult,
+            gpus=gpus,
+            captured=True,
+        )
+        self._sandbox = BioToolSandbox(binding, artifact_store=artifact_store)
+
+    @property
+    def basal_artifact(self) -> ArtifactRef:
+        """The frozen basal input the composition root must bind to state_predict."""
+
+        return self._basal_ref
 
     def _verify_inputs(self) -> None:
-        """Fail closed if either prepared input has changed since construction."""
         if _sha256(self._basal_path) != self._basal_sha256:
             raise RuntimeError("basal h5ad digest changed since construction")
         if _sha256(self._candidate_tsv) != self._candidate_sha256:
             raise RuntimeError("candidate tsv digest changed since construction")
 
+    def _candidate_manifest(self, candidate_ids: tuple[str, ...]) -> ArtifactRef:
+        if any(candidate_id not in self._candidate_rows for candidate_id in candidate_ids):
+            raise RuntimeError("requested candidate is absent from the frozen VC manifest")
+        output = io.StringIO(newline="")
+        writer = csv.DictWriter(
+            output,
+            fieldnames=self._candidate_fieldnames,
+            delimiter="\t",
+            lineterminator="\n",
+        )
+        writer.writeheader()
+        writer.writerows(self._candidate_rows[candidate_id] for candidate_id in candidate_ids)
+        return self._store.ref(
+            self._store.put(
+                output.getvalue().encode(),
+                type_=_CANDIDATES_MEDIA_TYPE,
+                created_by="apollo-bio-state",
+            )
+        )
+
     def __call__(
         self,
         *,
-        basal_artifact: Any,
-        basal_payload: Any,
+        basal_artifact: ArtifactRef,
         candidate_ids: tuple[str, ...],
+        request: ToolRequest,
+        context: ExecutionContext,
     ) -> StatePrediction:
-        del basal_artifact, basal_payload  # the sandbox reads the prepared h5ad, not these
+        if (
+            basal_artifact.id != self._basal_ref.id
+            or basal_artifact.hash != self._basal_ref.hash
+            or basal_artifact.type != self._basal_ref.type
+        ):
+            raise RuntimeError("composition-bound basal artifact does not match the VC binding")
         self._verify_inputs()
-
-        started = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="apollo-state-predictor-") as staging_dir:
-            output_path = Path(staging_dir) / "state-predicted.h5ad"
-            run_state_sandbox_inference(
-                basal_path=self._basal_path,
-                candidate_tsv=self._candidate_tsv,
-                output=output_path,
-                gpus=self._gpus,
-                control_perturbation=self._control,
-                pert_col=self._pert_col,
-                profile=self._profile,
-            )
-            receipt = load_state_inference_receipt(output_path)
-            elapsed_ms = round((time.monotonic() - started) * 1000)
-            artifact = self._store.put_file(
-                output_path,
-                type_=PREDICTED_CELLS_ARTIFACT_TYPE,
-                created_by="apollo-bio-state-sandbox",
-            )
-            predicted_cells = self._store.ref(artifact)
-            effects = _mean_effect(output_path, self._pert_col, self._control, candidate_ids)
-            return StatePrediction(
-                data={
-                    "effects": effects,
-                    "effect_semantics": "mean absolute predicted change from control",
-                    "calibration": "uncalibrated",
-                    "checkpoint_sha256": self._state_revision,
-                    "provenance": {
-                        "image_reference": receipt.image_reference,
-                        "image_digest": receipt.image_digest,
-                        "gpus": list(self._gpus),
-                        "elapsed_ms": elapsed_ms,
-                        "predicted_cells_sha256": predicted_cells.hash,
-                    },
-                },
-                predicted_cells=predicted_cells,
-            )
+        candidate_ref = self._candidate_manifest(candidate_ids)
+        internal_request = ToolRequest(
+            call_id=request.call_id,
+            tool_id="state_predict",
+            source=request.source,
+            arguments={
+                "pert_col": self._pert_col,
+                "control_perturbation": self._control,
+                "celltype_col": self._celltype_col,
+                "batch_col": self._batch_col,
+                "candidate_ids": list(candidate_ids),
+            },
+        )
+        response = self._sandbox.execute(
+            request=internal_request,
+            context=context,
+            input_artifacts={"basal": self._basal_ref, "candidates": candidate_ref},
+        )
+        if response.exit_code != 0:
+            raise RuntimeError("STATE sandbox inference failed")
+        body = json.loads(response.stdout)
+        result = StateOperationResult.model_validate(body.get("result"))
+        if set(result.effects) != set(candidate_ids):
+            raise RuntimeError("STATE sandbox result does not cover the requested candidates")
+        receipt = BioSandboxReceipt.model_validate(body.get("sandbox_receipt"))
+        predicted_ref = next(
+            ref for ref in response.artifacts if ref.type == PREDICTED_CELLS_ARTIFACT_TYPE
+        )
+        evidence_id = body.get("evidence_artifact_id")
+        evidence_ref = next((ref for ref in response.artifacts if ref.id == evidence_id), None)
+        if evidence_ref is None:
+            raise RuntimeError("STATE sandbox response omitted its evidence artifact")
+        data = result.model_dump(mode="json")
+        data["checkpoint_sha256"] = self._state_revision
+        data["provenance"] = {
+            "image_digest": receipt.image_digest,
+            "gpus": list(self._gpus),
+            "elapsed_ms": receipt.duration_ms,
+            "predicted_cells_sha256": predicted_ref.hash,
+        }
+        return StatePrediction(
+            data=data,
+            predicted_cells=predicted_ref,
+            sandbox_receipt=receipt.model_dump(mode="json"),
+            sandbox_evidence_artifact=evidence_ref,
+        )

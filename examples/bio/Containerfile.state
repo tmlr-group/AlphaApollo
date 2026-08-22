@@ -14,9 +14,14 @@ ENV HOME=/tmp
 ENV XDG_CACHE_HOME=/tmp/.cache
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV WANDB_MODE=disabled
+ENV OMP_NUM_THREADS=1
+ENV OPENBLAS_NUM_THREADS=1
+ENV MKL_NUM_THREADS=1
+ENV NUMEXPR_NUM_THREADS=1
 
 COPY runtime/ /opt/arc-state/
 COPY model/ /models/fewshot/k562/
+COPY bio_tool/ /opt/alphaapollo-bio/
 
 # The staged uv tool uses its host interpreter through an absolute symlink.
 # Bind it to the pinned base image's Python while retaining the tool packages.
@@ -28,6 +33,7 @@ RUN rm -f /opt/arc-state/bin/python /opt/arc-state/bin/python3 /opt/arc-state/bi
     && test "$(python -c 'import importlib.metadata as m; print(m.version("arc-state"))')" = "${STATE_VERSION}" \
     && echo "${STATE_CHECKPOINT_SHA256}  /models/fewshot/k562/checkpoints/best.ckpt" | sha256sum -c - \
     && state --help >/dev/null \
+    && python -m py_compile /opt/alphaapollo-bio/*.py \
     && mkdir -p /workspace/inputs /workspace/outputs \
     && chown -R 65532:65532 /workspace
 
