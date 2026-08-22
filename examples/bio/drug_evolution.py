@@ -28,7 +28,11 @@ from alphaapollo.common.execution.tools.bio import (
     create_chemistry_sandbox_suite,
 )
 from alphaapollo.common.execution.tools.bio.mcp import bio_external_bridge
-from alphaapollo.data_preprocess.bio import prepare_drug_perturbation_task
+from alphaapollo.data_preprocess.bio import (
+    DrugPerturbationLabels,
+    DrugPerturbationTask,
+    prepare_drug_perturbation_task,
+)
 
 from .agent import (
     AgentProposalTrace,
@@ -45,6 +49,131 @@ DEFAULT_ROUNDS = 15
 
 def _json_bytes(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _baseline_summary(
+    task: DrugPerturbationTask, hidden: DrugPerturbationLabels
+) -> dict[str, object]:
+    """Derive the only valid VC baseline from this task's seed ranking and labels."""
+
+    if hidden.task_id != task.task_id or len(hidden.model_failure) != len(task.candidates):
+        raise ValueError("drug baseline labels do not match the prepared task")
+    budget_count = math.ceil(len(task.candidates) * task.verification_budget_fraction)
+    ranked = sorted(
+        range(len(task.candidates)),
+        key=lambda index: (-task.state_evidence[index].predicted_effect_rms, index),
+    )
+    failure_count = sum(hidden.model_failure)
+    if failure_count == 0:
+        raise ValueError("drug task has no hidden failures, so Recall@5% is undefined")
+    hits = sum(hidden.model_failure[index] for index in ranked[:budget_count])
+    return {
+        "name": "released STATE-signal ranking",
+        "metric": "recall_at_5pct",
+        "budget_count": budget_count,
+        "failure_count": failure_count,
+        "hits_at_budget": hits,
+        "recall_at_5pct": hits / failure_count,
+    }
+
+
+def _load_bound_base_manifest(
+    path: Path,
+    task: DrugPerturbationTask,
+    hidden: DrugPerturbationLabels,
+) -> tuple[dict[str, Any], dict[str, object]]:
+    """Validate the GPU panel against this task before any model or sandbox starts."""
+
+    base = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(base, dict) or base.get("schema_version") != 2:
+        raise ValueError("drug evolution requires a schema-2 GPU acceptance manifest")
+    if base.get("kind") != "state_drug_perturbation_gpu_smoke":
+        raise ValueError("base manifest is not a Tahoe drug GPU acceptance run")
+
+    task_view = base.get("task")
+    if not isinstance(task_view, Mapping):
+        raise ValueError("base manifest has no task binding")
+    expected_task = {
+        "context": task.context,
+        "candidate_count": len(task.candidates),
+        "compound_count": len({row.compound for row in task.candidates}),
+        "hidden_model_failure_count": sum(hidden.model_failure),
+    }
+    if any(task_view.get(field) != expected for field, expected in expected_task.items()):
+        raise ValueError("base manifest task does not match the prepared Tahoe task")
+    budget = task_view.get("verification_budget_fraction")
+    if (
+        isinstance(budget, bool)
+        or not isinstance(budget, (int, float))
+        or not math.isclose(float(budget), task.verification_budget_fraction)
+    ):
+        raise ValueError("base manifest verification budget does not match the prepared task")
+
+    expected_baseline = _baseline_summary(task, hidden)
+    recorded_baseline = base.get("baseline")
+    if not isinstance(recorded_baseline, Mapping) or any(
+        not _same_manifest_value(recorded_baseline.get(field), expected)
+        for field, expected in expected_baseline.items()
+    ):
+        raise ValueError("base manifest baseline was not derived from this task")
+
+    inference = base.get("inference")
+    if (
+        not isinstance(inference, Mapping)
+        or inference.get("checkpoint_sha256") != task.model_artifact_sha256
+    ):
+        raise ValueError("base manifest checkpoint does not match the prepared task")
+    panel = base.get("candidates")
+    if not isinstance(panel, list) or not panel:
+        raise ValueError("base manifest has no GPU candidate panel")
+    task_candidates = {row.candidate_id: row for row in task.candidates}
+    task_evidence = {row.candidate_id: row for row in task.state_evidence}
+    task_labels = {
+        row.candidate_id: (
+            hidden.model_failure[index],
+            hidden.state_mse_delta[index],
+            hidden.no_change_mse_delta[index],
+        )
+        for index, row in enumerate(task.candidates)
+    }
+    panel_ids = [row.get("candidate_id") for row in panel if isinstance(row, Mapping)]
+    if len(panel_ids) != len(panel) or len(set(panel_ids)) != len(panel_ids):
+        raise ValueError("base manifest GPU candidate identities are invalid")
+    for row in panel:
+        assert isinstance(row, Mapping)
+        candidate = task_candidates.get(row["candidate_id"])
+        evidence = task_evidence.get(row["candidate_id"])
+        labels = task_labels.get(row["candidate_id"])
+        released = row.get("released_state")
+        if (
+            candidate is None
+            or evidence is None
+            or labels is None
+            or not isinstance(released, Mapping)
+            or row.get("compound") != candidate.compound
+            or not _same_manifest_value(row.get("dose_um"), candidate.dose_um)
+            or row.get("canonical_smiles") != candidate.canonical_smiles
+            or not _same_manifest_value(
+                released.get("predicted_effect_rms"), evidence.predicted_effect_rms
+            )
+            or released.get("model_failure") is not labels[0]
+            or not _same_manifest_value(released.get("state_mse_delta"), labels[1])
+            or not _same_manifest_value(released.get("no_change_mse_delta"), labels[2])
+        ):
+            raise ValueError("base manifest GPU panel does not match the prepared task")
+
+    base["baseline"] = expected_baseline
+    return base, expected_baseline
+
+
+def _same_manifest_value(recorded: object, expected: object) -> bool:
+    if isinstance(expected, float):
+        return (
+            not isinstance(recorded, bool)
+            and isinstance(recorded, (int, float))
+            and math.isclose(float(recorded), expected)
+        )
+    return recorded == expected
 
 
 def create_drug_chemistry_executor(config: Mapping[str, Any]) -> BioScientificToolExecutor:
@@ -166,6 +295,7 @@ def run(args: argparse.Namespace) -> Path:
     )
     if args.rounds != 15 or args.model != DEFAULT_MODEL or args.thinking != DEFAULT_THINKING:
         raise ValueError("recorded drug experiment requires gpt-5.6-sol, high, and 15 rounds")
+    base, baseline = _load_bound_base_manifest(args.base_manifest, task, hidden)
     candidates = tuple(row.candidate_id for row in task.candidates)
     config = _write_bridge_config(task, args.run_dir, args.chemistry_image)
     bridge = bio_external_bridge(
@@ -297,8 +427,14 @@ def run(args: argparse.Namespace) -> Path:
                 ),
             }
         )
-    base = json.loads(args.base_manifest.read_text(encoding="utf-8"))
+    seed_evaluation = results[0].evaluation
     best = evolution.state.head_evaluation
+    if seed_evaluation is None or not math.isclose(
+        seed_evaluation.recall_at_budget, float(baseline["recall_at_5pct"])
+    ):
+        raise RuntimeError("VC seed evaluation does not reproduce the derived baseline")
+    if best.recall_at_budget <= seed_evaluation.recall_at_budget:
+        raise RuntimeError("AlphaApollo did not beat the matched VC-only baseline")
     base["schema_version"] = 3
     base["run_id"] = args.run_dir.name
     base["evolution"] = {
@@ -311,8 +447,8 @@ def run(args: argparse.Namespace) -> Path:
         "evaluator": evaluator.image,
         "accepted_head": evolution.state.head.strategy_id,
         "recall_at_5pct": best.recall_at_budget,
-        "baseline_recall_at_5pct": base["baseline"]["recall_at_5pct"],
-        "delta": best.recall_at_budget - base["baseline"]["recall_at_5pct"],
+        "baseline_recall_at_5pct": seed_evaluation.recall_at_budget,
+        "delta": best.recall_at_budget - seed_evaluation.recall_at_budget,
         "rounds": rounds,
         "completed_at": time.time(),
     }

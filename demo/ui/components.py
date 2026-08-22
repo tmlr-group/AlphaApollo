@@ -1107,8 +1107,8 @@ def bio_drug_replay(view: dict) -> str:
       value=0 aria-label="Choose GPU-tested drug condition"></div>
   <div class=drug-story>
     <article class=drug-stage-card><span>01 · APPLY COMPOUND + DOSE</span>
-      <div class=drug-molecule data-drug-molecule role=img
-        aria-label="RDKit two-dimensional molecular structure"></div>
+      <img class=drug-molecule data-drug-molecule
+        alt="RDKit two-dimensional molecular structure">
       <small class=drug-profile-note>RDKIT 2D STRUCTURE · FROM CANONICAL SMILES</small>
       <strong data-drug-field=compound>—</strong><b data-drug-field=dose>—</b>
       <em data-drug-field=formula>—</em>

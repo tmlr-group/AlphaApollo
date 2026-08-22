@@ -22,6 +22,7 @@ from alphaapollo.common.execution.tools.bio.chemistry import (  # noqa: E402
     CompoundProfileResult,
     CompoundRecord,
     CompoundSimilarityResult,
+    validate_structure_svg,
 )
 
 
@@ -128,6 +129,19 @@ def test_invalid_smiles_is_an_explicit_disposition() -> None:
     result = CompoundProfileResult.model_validate_json(json.dumps(catalog.profile(["broken"])))
 
     assert result.rows[0].status == "invalid_structure"
+
+
+@pytest.mark.parametrize(
+    "active_markup",
+    (
+        "<svg onload='alert(1)'></svg>",
+        "<svg><foreignObject>active HTML</foreignObject></svg>",
+        "<svg><image href='https://example.invalid/x'></image></svg>",
+    ),
+)
+def test_structure_svg_rejects_active_or_external_markup(active_markup: str) -> None:
+    with pytest.raises(ValueError, match="active or external"):
+        validate_structure_svg(f"<?xml version='1.0'?>{active_markup}")
 
 
 def test_scientific_executor_grants_chemistry_tools_only_for_frozen_candidates(

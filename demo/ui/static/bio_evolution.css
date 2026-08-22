@@ -55,10 +55,9 @@
   padding:7px; overflow:hidden; border:1px solid var(--line); border-radius:7px;
   color:var(--muted-light); background:rgba(2,6,12,.7); font-size:7px; overflow-wrap:anywhere; }
 .drug-molecule { display:grid; place-items:center; width:300px; max-width:100%; height:190px;
-  margin-top:4px; overflow:hidden; }
-.drug-molecule svg { width:100%; height:100%; filter:invert(.93) hue-rotate(165deg) saturate(1.15);
-  mix-blend-mode:screen; }
-.animate-step .drug-molecule svg { animation:drug-profile .65s ease both; }
+  margin-top:4px; overflow:hidden; object-fit:contain;
+  filter:invert(.93) hue-rotate(165deg) saturate(1.15); mix-blend-mode:screen; }
+.animate-step .drug-molecule { animation:drug-profile .65s ease both; }
 .drug-stage-card > em { margin:4px 0 0; color:var(--text-2);
   font:700 13px ui-monospace,monospace; font-style:normal; letter-spacing:.04em; }
 .drug-profile-note { margin:-5px 0 5px; color:var(--muted-light)!important;

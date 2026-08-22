@@ -245,6 +245,10 @@ def test_real_drug_evolution_renders_strict_lift_and_rdkit_structure() -> None:
     assert "6/11 failures recovered" in page
     assert "best 0.545" in page
     assert "NOT RUN" not in page
+    assert "<img class=drug-molecule" in page
+    script = (ROOT / "demo" / "ui" / "static" / "bio_drug_replay.js").read_text()
+    assert ".innerHTML" not in script
+    assert "data:image/svg+xml" in script
 
 
 def test_drug_adapter_rejects_evolution_without_strict_lift(tmp_path: Path) -> None:
@@ -257,6 +261,38 @@ def test_drug_adapter_rejects_evolution_without_strict_lift(tmp_path: Path) -> N
     import pytest
 
     with pytest.raises(ValueError, match="strict lift"):
+        build_drug_view(tmp_path)
+
+
+def test_drug_adapter_rejects_baseline_that_disagrees_with_seed(tmp_path: Path) -> None:
+    from demo.adapters.bio_drug import build_drug_view
+
+    payload = json.loads((BIO_DRUG_EVOLUTION_RUN / "demo_run.json").read_text())
+    payload["baseline"].update(hits_at_budget=0, recall_at_5pct=0.0)
+    payload["evolution"].update(
+        baseline_recall_at_5pct=0.0,
+        delta=payload["evolution"]["recall_at_5pct"],
+    )
+    (tmp_path / "demo_run.json").write_text(json.dumps(payload))
+
+    import pytest
+
+    with pytest.raises(ValueError, match="strict lift"):
+        build_drug_view(tmp_path)
+
+
+def test_drug_adapter_rejects_active_svg_markup(tmp_path: Path) -> None:
+    from demo.adapters.bio_drug import build_drug_view
+
+    payload = json.loads((BIO_DRUG_EVOLUTION_RUN / "demo_run.json").read_text())
+    payload["candidates"][0]["chemistry"]["structure_svg"] = (
+        "<?xml version='1.0'?><svg onload='alert(1)'></svg>"
+    )
+    (tmp_path / "demo_run.json").write_text(json.dumps(payload))
+
+    import pytest
+
+    with pytest.raises(ValueError, match="unsafe RDKit SVG"):
         build_drug_view(tmp_path)
 
 

@@ -7,6 +7,8 @@ import math
 from collections.abc import Mapping
 from pathlib import Path
 
+from alphaapollo.common.execution.tools.bio.chemistry import validate_structure_svg
+
 KIND = "state_drug_perturbation_gpu_smoke"
 
 
@@ -92,10 +94,26 @@ def _validate_evolution(value: object, baseline: Mapping[str, object]) -> None:
     if not isinstance(rounds, list) or len(rounds) != 16:
         raise ValueError("drug evolution must contain its seed and 15 rounds")
     scores = []
+    accepted_head = evolution["accepted_head"]
+    if not isinstance(accepted_head, str) or not accepted_head:
+        raise ValueError("drug evolution accepted head must be non-empty")
     for index, row_value in enumerate(rounds):
         row = _mapping(row_value, f"evolution.rounds[{index}]")
         if row.get("round") != index or row.get("status") not in {"accepted", "rejected"}:
             raise ValueError("drug evolution round identity or status is invalid")
+        strategy_id = row.get("strategy_id")
+        ranking = row.get("ranking_top37")
+        if not isinstance(strategy_id, str) or not strategy_id:
+            raise ValueError("drug evolution strategy identity is invalid")
+        if (
+            not isinstance(ranking, list)
+            or len(ranking) != baseline["budget_count"]
+            or len(set(ranking)) != len(ranking)
+            or any(
+                not isinstance(candidate_id, str) or not candidate_id for candidate_id in ranking
+            )
+        ):
+            raise ValueError("drug evolution ranking prefix does not match the fixed budget")
         scores.append(_finite(row.get("recall_at_5pct"), f"evolution.rounds[{index}].score"))
     baseline_score = _finite(baseline["recall_at_5pct"], "baseline.recall_at_5pct")
     recorded_baseline = _finite(
@@ -108,8 +126,19 @@ def _validate_evolution(value: object, baseline: Mapping[str, object]) -> None:
         for score_value, row in zip(scores, rounds, strict=True)
         if row["status"] == "accepted"
     ]
+    head_rows = [
+        (row, score_value)
+        for row, score_value in zip(rounds, scores, strict=True)
+        if row["strategy_id"] == accepted_head
+    ]
     if (
         not math.isclose(recorded_baseline, baseline_score)
+        or rounds[0]["status"] != "accepted"
+        or rounds[0]["strategy_id"] != "vc-effect-rms-seed"
+        or not math.isclose(scores[0], baseline_score)
+        or len(head_rows) != 1
+        or head_rows[0][0]["status"] != "accepted"
+        or not math.isclose(head_rows[0][1], score)
         or not math.isclose(score, max(accepted_scores))
         or not math.isclose(delta, score - baseline_score)
         or score <= baseline_score
@@ -149,15 +178,10 @@ def _validate_candidate(value: object, index: int) -> None:
 
 
 def _validate_rdkit_svg(value: object, index: int) -> None:
-    if not isinstance(value, str) or len(value.encode("utf-8")) > 100_000:
-        raise ValueError(f"candidates[{index}] chemistry has no bounded RDKit SVG")
-    lowered = value.lower()
-    if (
-        not value.startswith("<?xml")
-        or "<svg" not in lowered
-        or any(token in lowered for token in ("<script", "javascript:", "href=", "url("))
-    ):
-        raise ValueError(f"candidates[{index}] chemistry has an unsafe RDKit SVG")
+    try:
+        validate_structure_svg(value)
+    except ValueError as error:
+        raise ValueError(f"candidates[{index}] chemistry has an unsafe RDKit SVG") from error
 
 
 def _mapping(value: object, field: str) -> Mapping[str, object]:

@@ -32,7 +32,8 @@
     text("tpsa", `TPSA ${finite(chemistry.tpsa, 1)}`);
     text("effect", finite(forward.effect_rms, 4));
     text("features", response.feature_ids.join(" · "));
-    root.querySelector("[data-drug-molecule]").innerHTML = chemistry.structure_svg;
+    root.querySelector("[data-drug-molecule]").src =
+      `data:image/svg+xml;charset=utf-8,${encodeURIComponent(chemistry.structure_svg)}`;
 
     const values = response.values.flat();
     const scale = Math.max(Number(response.scale), 0.000001);

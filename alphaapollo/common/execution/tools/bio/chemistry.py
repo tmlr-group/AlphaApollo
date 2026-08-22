@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -13,6 +14,20 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 _STRICT = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
 _FINGERPRINT_BITS = 2048
 _FINGERPRINT_RADIUS = 2
+_SVG_EVENT_ATTRIBUTE = re.compile(r"\bon[a-z][a-z0-9:_-]*\s*=", re.IGNORECASE)
+_UNSAFE_SVG_TOKENS = (
+    "<script",
+    "<foreignobject",
+    "<iframe",
+    "<object",
+    "<embed",
+    "<!doctype",
+    "<!entity",
+    "javascript:",
+    "data:text/html",
+    "href=",
+    "url(",
+)
 
 
 class CompoundProfileInput(BaseModel):
@@ -313,16 +328,23 @@ def _structure_svg(molecule: object) -> str:
     drawer.drawOptions().clearBackground = False
     drawer.DrawMolecule(depicted)
     drawer.FinishDrawing()
-    svg = drawer.GetDrawingText().strip()
-    lowered = svg.lower()
+    return validate_structure_svg(drawer.GetDrawingText().strip())
+
+
+def validate_structure_svg(value: object) -> str:
+    """Accept only bounded, self-contained SVG markup suitable for image rendering."""
+
+    if not isinstance(value, str) or len(value.encode("utf-8")) > 100_000:
+        raise ValueError("molecular structure is not a bounded SVG")
+    lowered = value.lower()
     if (
-        not svg.startswith("<?xml")
+        not value.startswith("<?xml")
         or "<svg" not in lowered
-        or len(svg.encode("utf-8")) > 100_000
-        or any(token in lowered for token in ("<script", "javascript:", "href=", "url("))
+        or any(token in lowered for token in _UNSAFE_SVG_TOKENS)
+        or _SVG_EVENT_ATTRIBUTE.search(value) is not None
     ):
-        raise ValueError("RDKit produced an unsafe or oversized SVG depiction")
-    return svg
+        raise ValueError("molecular structure contains active or external SVG content")
+    return value
 
 
 def _rdkit_revision() -> str:
@@ -338,4 +360,5 @@ __all__ = [
     "CompoundRecord",
     "CompoundSimilarityInput",
     "CompoundSimilarityResult",
+    "validate_structure_svg",
 ]
