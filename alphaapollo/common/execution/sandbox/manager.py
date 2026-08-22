@@ -132,6 +132,12 @@ class SandboxManager:
                 "cpus",
                 "allow_host_mounts",
                 "gpus",
+                "read_only_root",
+                "drop_all_capabilities",
+                "no_new_privileges",
+                "run_as_user",
+                "workspace_tmpfs_bytes",
+                "tmp_tmpfs_bytes",
             }
             for field_name in tuple(kwargs):
                 if field_name in profile_fields:

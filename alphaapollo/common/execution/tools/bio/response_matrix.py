@@ -102,3 +102,44 @@ def inspect_matrix(request: Mapping[str, Any]) -> Mapping[str, Any]:
     # fails closed rather than leaking a half-shaped result.
     ResponseMatrixInspectResult.model_validate(result)
     return result
+
+
+def create_response_matrix_sandbox(
+    *, image: str, artifact_store: Any, manager: Any = None, captured: bool = False
+):
+    """Compose the canonical matrix-inspection sandbox from a pinned image.
+
+    Imports stay local so this operation module remains directly importable inside
+    the minimal container image, where the host AlphaApollo package is absent.
+    """
+
+    from alphaapollo.common.execution.sandbox.base import BIO_TOOL_SANDBOX_PROFILE
+    from alphaapollo.common.execution.tools.bio.sandbox import (
+        BioSandboxToolBinding,
+        BioToolSandbox,
+        StagedInput,
+    )
+
+    binding = BioSandboxToolBinding(
+        tool_id="response_matrix_inspect",
+        image=image,
+        entrypoint=(
+            "/opt/arc-state/bin/python",
+            "/opt/alphaapollo-bio/container_entrypoint.py",
+            "{request}",
+            "{result}",
+        ),
+        inputs={
+            "matrix": StagedInput(
+                "matrix",
+                "inputs/response.h5ad",
+                "application/x-anndata+h5ad",
+                16 * 1024 * 1024 * 1024,
+            )
+        },
+        outputs={},
+        profile=BIO_TOOL_SANDBOX_PROFILE,
+        result_model=ResponseMatrixInspectResult,
+        captured=captured,
+    )
+    return BioToolSandbox(binding, artifact_store=artifact_store, manager=manager)

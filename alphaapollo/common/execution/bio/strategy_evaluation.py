@@ -41,7 +41,6 @@ class StateScientificToolClient:
         *,
         executor: BioScientificToolExecutor,
         artifact_store: ArtifactStore,
-        basal_artifact_id: str,
         candidate_ids: Sequence[str],
         state_candidate_ids: Sequence[str] | None = None,
         session_id: str = "bio-state-evolve",
@@ -54,8 +53,6 @@ class StateScientificToolClient:
             or any(not isinstance(item, str) or not item.strip() for item in candidates)
         ):
             raise ValueError("candidate_ids must be unique non-empty strings")
-        if not isinstance(basal_artifact_id, str) or not basal_artifact_id.strip():
-            raise ValueError("basal_artifact_id must be non-empty")
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("session_id must be non-empty")
         state_candidates = (
@@ -80,7 +77,6 @@ class StateScientificToolClient:
 
         self._executor = executor
         self._store = artifact_store
-        self._basal_id = basal_artifact_id
         self._candidates = candidates
         self._state_candidates = state_candidates
         self._session_id = session_id
@@ -168,7 +164,6 @@ class StateScientificToolClient:
         predicted_body, predicted = self._call(
             "state_predict",
             {
-                "basal_artifact_id": self._basal_id,
                 # STATE evidence covers the frozen scientific candidates. The
                 # proposal order is evaluated separately and must not alter
                 # model batching semantics or evidence identity.

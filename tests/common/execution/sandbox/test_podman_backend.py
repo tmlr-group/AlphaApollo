@@ -18,6 +18,7 @@ import dataclasses
 import pytest
 
 from alphaapollo.common.execution.sandbox.base import (
+    BIO_TOOL_SANDBOX_PROFILE,
     LEAN_DEFAULT,
     PODMAN_DEFAULT,
     PYTHON_DEFAULT,
@@ -98,6 +99,20 @@ def test_backend_starts_container_from_profile_image_no_network_no_mount() -> No
     assert "--network" in run_argv and run_argv[run_argv.index("--network") + 1] == "none"
     assert "-v" not in run_argv and "--volume" not in run_argv
     assert backend.image_digest == f"sha256:{'a' * 64}"
+
+
+def test_bio_profile_emits_the_complete_container_hardening_set() -> None:
+    runner = _ScriptedRunner()
+    PodmanBackend(profile=BIO_TOOL_SANDBOX_PROFILE, instance_id="bio", runner=runner)
+
+    argv = runner.argvs_for("run")[0]
+    assert "--read-only" in argv
+    assert argv[argv.index("--user") + 1] == "65532:65532"
+    assert argv[argv.index("--cap-drop") + 1] == "all"
+    assert argv[argv.index("--security-opt") + 1] == "no-new-privileges"
+    tmpfs = [argv[index + 1] for index, value in enumerate(argv) if value == "--tmpfs"]
+    assert any(value.startswith("/workspace:rw,size=") for value in tmpfs)
+    assert any(value.startswith("/tmp:rw,size=") for value in tmpfs)
 
 
 def test_backend_raises_when_container_start_fails() -> None:

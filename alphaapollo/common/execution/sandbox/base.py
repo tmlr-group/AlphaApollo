@@ -81,6 +81,12 @@ class SandboxProfile:
     # Security policy (the execution-substrate boundary).
     network: bool = False
     allow_host_mounts: bool = False
+    read_only_root: bool = False
+    drop_all_capabilities: bool = False
+    no_new_privileges: bool = False
+    run_as_user: str | None = None
+    workspace_tmpfs_bytes: int | None = None
+    tmp_tmpfs_bytes: int | None = None
     # Container-only: the OCI image to run (None for local_subprocess).
     image: str | None = None
     # Container-only: --cpus rate cap (cores, e.g. 0.5). None = no rate limit.
@@ -131,6 +137,29 @@ class SandboxProfile:
             raise SandboxProfileError("SandboxProfile.network must be a bool")
         if not isinstance(self.allow_host_mounts, bool):
             raise SandboxProfileError("SandboxProfile.allow_host_mounts must be a bool")
+        for field_name in ("read_only_root", "drop_all_capabilities", "no_new_privileges"):
+            if not isinstance(getattr(self, field_name), bool):
+                raise SandboxProfileError(f"SandboxProfile.{field_name} must be a bool")
+        if self.run_as_user is not None and (
+            not isinstance(self.run_as_user, str) or not self.run_as_user.strip()
+        ):
+            raise SandboxProfileError(
+                "SandboxProfile.run_as_user must be None or a non-empty user[:group] string"
+            )
+        for field_name in ("workspace_tmpfs_bytes", "tmp_tmpfs_bytes"):
+            value = getattr(self, field_name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value <= 0
+            ):
+                raise SandboxProfileError(
+                    f"SandboxProfile.{field_name} must be None or a positive int"
+                )
+        if not self.read_only_root and (
+            self.workspace_tmpfs_bytes is not None or self.tmp_tmpfs_bytes is not None
+        ):
+            raise SandboxProfileError(
+                "writable tmpfs bounds require SandboxProfile.read_only_root=True"
+            )
         if self.image is not None and (not isinstance(self.image, str) or not self.image.strip()):
             raise SandboxProfileError("SandboxProfile.image must be None or a non-empty string")
         if self.cpus is not None:
@@ -252,6 +281,30 @@ PODMAN_DEFAULT = SandboxProfile(
     image="python:3.11-slim",
 )
 
+#: Lightweight Apollo-Bio operations. The image is supplied as a digest-pinned
+#: binding at composition time; this preset owns only the isolation policy.
+BIO_TOOL_SANDBOX_PROFILE = SandboxProfile(
+    name="bio_tool_sandbox",
+    kind="podman",
+    timeout_seconds=30,
+    cpu_seconds=30,
+    memory_bytes=2 * 1024 * 1024 * 1024,
+    max_processes=64,
+    # Rootless crun opens host CPU sysfs descriptors before entering the container;
+    # 64 fails during OCI startup on the captured host ("Too many open files").
+    # Keep this explicit so the receipt's policy digest records the reviewed cap.
+    max_open_files=4096,
+    network=False,
+    allow_host_mounts=False,
+    read_only_root=True,
+    drop_all_capabilities=True,
+    no_new_privileges=True,
+    run_as_user="65532:65532",
+    workspace_tmpfs_bytes=1536 * 1024 * 1024,
+    tmp_tmpfs_bytes=256 * 1024 * 1024,
+    image="python:3.11-slim",
+)
+
 #: Virtual Cell inference (STATE et al.) — rootless Podman + CDI GPU passthrough.
 #: Long wall-clock and memory for model load + inference; no network; no host
 #: mounts (verified artifact staging is the only input channel, added at call time).
@@ -265,6 +318,12 @@ VC_SANDBOX_PROFILE = SandboxProfile(
     max_processes=1024,  # torch/numpy fork many worker processes; 64 is too small
     network=False,
     allow_host_mounts=False,
+    read_only_root=True,
+    drop_all_capabilities=True,
+    no_new_privileges=True,
+    run_as_user="65532:65532",
+    workspace_tmpfs_bytes=12 * 1024 * 1024 * 1024,
+    tmp_tmpfs_bytes=2 * 1024 * 1024 * 1024,
     image="localhost/alphaapollo-state:v1",
     gpus=(),
 )
@@ -287,6 +346,7 @@ _PRESETS: dict[str, SandboxProfile] = {
         LEAN_DEFAULT,
         VERIFIER_DEFAULT,
         PODMAN_DEFAULT,
+        BIO_TOOL_SANDBOX_PROFILE,
         VC_SANDBOX_PROFILE,
     )
 }
