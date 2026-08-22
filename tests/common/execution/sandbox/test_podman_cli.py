@@ -434,19 +434,18 @@ def test_run_container_emits_ulimit_cpu_and_nofile() -> None:
         "img",
         network=False,
         cpu_seconds=3,
-        max_open_files=128,
+        max_open_files=5000,
         runner=r,
     )
     assert "--ulimit" in r.last
     assert "cpu=3" in r.last
-    assert "nofile=128" in r.last
+    assert "nofile=5000" in r.last
 
 
-def test_nofile_is_floored_at_64() -> None:
+def test_nofile_uses_the_profile_value_without_a_hidden_override() -> None:
     r = _FakeRunner()
     run_container("box", "img", max_open_files=16, runner=r)
-    # a tiny nofile would stop the container from starting; floored to 64
-    assert "nofile=64" in r.last
+    assert "nofile=16" in r.last
 
 
 def test_cpus_rate_cap_still_emitted() -> None:

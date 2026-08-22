@@ -36,6 +36,12 @@ def _build_run_argv(
     max_open_files: int | None,
     pids_limit: int | None,
     gpus: tuple[str, ...] = (),
+    read_only_root: bool = False,
+    drop_all_capabilities: bool = False,
+    no_new_privileges: bool = False,
+    run_as_user: str | None = None,
+    workspace_tmpfs_bytes: int | None = None,
+    tmp_tmpfs_bytes: int | None = None,
 ) -> list[str]:
     """Build the ``podman run`` argv for a long-lived container.
 
@@ -49,6 +55,28 @@ def _build_run_argv(
     if not name or not name.strip():
         raise PodmanCliError("run_container requires a non-empty container name")
     argv: list[str] = [PODMAN, "run", "-d", "--name", name]
+    if read_only_root:
+        argv.append("--read-only")
+    if drop_all_capabilities:
+        argv += ["--cap-drop", "all"]
+    if no_new_privileges:
+        argv += ["--security-opt", "no-new-privileges"]
+    if run_as_user is not None:
+        if not run_as_user.strip():
+            raise PodmanCliError("run_as_user must be non-empty when provided")
+        argv += ["--user", run_as_user]
+    for destination, size, mode, label in (
+        (WORKSPACE, workspace_tmpfs_bytes, "0777", "workspace_tmpfs_bytes"),
+        ("/tmp", tmp_tmpfs_bytes, "1777", "tmp_tmpfs_bytes"),
+    ):
+        if size is None:
+            continue
+        if size <= 0:
+            raise PodmanCliError(f"{label} must be positive when provided")
+        argv += [
+            "--tmpfs",
+            f"{destination}:rw,size={int(size)},mode={mode}",
+        ]
     if not network:
         argv += ["--network", "none"]
     if memory_bytes is not None:
@@ -68,10 +96,7 @@ def _build_run_argv(
     if max_open_files is not None:
         if max_open_files <= 0:
             raise PodmanCliError("max_open_files must be positive when provided")
-        # Floor at 64: crun needs a handful of fds to create /dev/pts, so a tiny
-        # nofile (e.g. 16, which SandboxProfile accepts) makes the container fail
-        # to start. 64 is the profile default and the safe minimum here.
-        argv += ["--ulimit", f"nofile={max(int(max_open_files), 64)}"]
+        argv += ["--ulimit", f"nofile={int(max_open_files)}"]
     if pids_limit is not None:
         if pids_limit <= 0:
             raise PodmanCliError("pids_limit must be positive when provided")
@@ -107,6 +132,12 @@ def run_container(
     max_open_files: int | None = None,
     pids_limit: int | None = None,
     gpus: tuple[str, ...] = (),
+    read_only_root: bool = False,
+    drop_all_capabilities: bool = False,
+    no_new_privileges: bool = False,
+    run_as_user: str | None = None,
+    workspace_tmpfs_bytes: int | None = None,
+    tmp_tmpfs_bytes: int | None = None,
     timeout_seconds: float | None = None,
     runner: Runner = default_runner,
 ) -> PodmanResult:
@@ -126,6 +157,12 @@ def run_container(
         max_open_files=max_open_files,
         pids_limit=pids_limit,
         gpus=gpus,
+        read_only_root=read_only_root,
+        drop_all_capabilities=drop_all_capabilities,
+        no_new_privileges=no_new_privileges,
+        run_as_user=run_as_user,
+        workspace_tmpfs_bytes=workspace_tmpfs_bytes,
+        tmp_tmpfs_bytes=tmp_tmpfs_bytes,
     )
     logger.debug("podman run: %s", argv)
     return _invoke_runner(runner, argv, timeout_seconds=timeout_seconds)

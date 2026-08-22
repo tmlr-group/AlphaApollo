@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.execution import ArtifactStore
+from alphaapollo.common.artifacts.schemas import ArtifactRef
+from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.common.execution.bio import STATE_CHECKPOINT_SHA256
 from alphaapollo.common.execution.tools.bio.vc import SandboxedVCPredictor
 
 anndata = pytest.importorskip("anndata", reason="needs the optional bio extra")
+_IMAGE = f"localhost/alphaapollo-state@sha256:{'a' * 64}"
 
 
 def _write_h5ad(path: Path) -> Path:
@@ -43,6 +47,7 @@ def _make(tmp_path, *, basal=None, candidate=None, **kwargs):
         control_perturbation="non-targeting",
         gpus=("1",),
         state_revision=STATE_CHECKPOINT_SHA256,
+        image=_IMAGE,
     )
     defaults.update(kwargs)
     return SandboxedVCPredictor(**defaults)
@@ -87,3 +92,31 @@ def test_verify_inputs_fails_closed_after_tamper(tmp_path):
     basal.write_bytes(b"tampered")
     with pytest.raises(RuntimeError):
         predictor._verify_inputs()
+
+
+def test_call_rejects_a_different_composition_basal(tmp_path):
+    predictor = _make(tmp_path)
+    with pytest.raises(RuntimeError, match="does not match"):
+        predictor(
+            basal_artifact=ArtifactRef(
+                id="b" * 64,
+                hash="b" * 64,
+                type="application/x-anndata+h5ad",
+            ),
+            candidate_ids=("G1",),
+            request=ToolRequest(call_id="state-1", tool_id="state_predict"),
+            context=ExecutionContext(session_id="state-test"),
+        )
+
+
+def test_candidate_manifest_contains_only_the_requested_order(tmp_path):
+    predictor = _make(tmp_path)
+    ref = predictor._candidate_manifest(("G3", "G1"))
+    rows = list(
+        csv.DictReader(
+            io.StringIO(ArtifactStore(tmp_path / "artifacts").get(ref).decode()),
+            delimiter="\t",
+        )
+    )
+
+    assert [row["perturbation"] for row in rows] == ["G3", "G1"]

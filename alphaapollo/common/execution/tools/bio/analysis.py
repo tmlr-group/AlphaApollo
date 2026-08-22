@@ -128,7 +128,7 @@ class AnndataQcRow(BaseModel):
     model_config = _STRICT
 
     candidate_id: str = Field(min_length=1)
-    cell_count: int = Field(ge=1)
+    cell_count: int = Field(ge=0)
     mean_library_size: float | None = None
     median_library_size: float | None = None
     min_library_size: float | None = None
@@ -145,9 +145,9 @@ class AnndataQcResult(BaseModel):
 
     rows: tuple[AnndataQcRow, ...] = Field(min_length=1)
     candidate_dispositions: tuple[CandidateDisposition, ...] = Field(min_length=1)
-    cell_count: int = Field(ge=1)
+    cell_count: int = Field(ge=0)
     gene_count: int = Field(ge=1)
-    cell_context_ids: tuple[str, ...] = Field(min_length=1)
+    cell_context_ids: tuple[str, ...]
     missing_value_count: int = Field(ge=0)
     nonfinite_value_count: int = Field(ge=0)
     negative_value_count: int = Field(ge=0)
@@ -234,7 +234,10 @@ class PathwayEnrichResult(BaseModel):
 
     @model_validator(mode="after")
     def rows_have_dispositions(self) -> PathwayEnrichResult:
-        known = _dispositioned_candidates(self.candidate_dispositions, {"matched", "no_match"})
+        known = _dispositioned_candidates(
+            self.candidate_dispositions,
+            {"matched", "no_match", "insufficient_cells", "backend_unusable"},
+        )
         if not {row.candidate_id for row in self.rows}.issubset(known):
             raise ValueError("every pathway row needs a candidate disposition")
         keys = {(row.candidate_id, row.pathway_id, row.direction) for row in self.rows}
@@ -259,6 +262,7 @@ class ResponseMatrix:
     candidate_ids: tuple[str, ...]
     cell_context_ids: tuple[str, ...]
     values: tuple[tuple[float, ...], ...]
+    candidate_order: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not self.gene_ids:
@@ -268,12 +272,23 @@ class ResponseMatrix:
         if any(not isinstance(gene, str) or not gene.strip() for gene in self.gene_ids):
             raise ValueError("gene IDs must be non-empty strings")
         cells = len(self.values)
-        if cells == 0:
+        if cells == 0 and self.candidate_order is None:
             raise ValueError("response matrix must have at least one cell")
         if len(self.candidate_ids) != cells or len(self.cell_context_ids) != cells:
             raise ValueError("per-cell labels must match the number of rows")
         if any(not isinstance(name, str) or not name.strip() for name in self.candidate_ids):
             raise ValueError("candidate IDs must be non-empty strings")
+        if self.candidate_order is not None:
+            if (
+                not self.candidate_order
+                or len(set(self.candidate_order)) != len(self.candidate_order)
+                or any(
+                    not isinstance(name, str) or not name.strip() for name in self.candidate_order
+                )
+            ):
+                raise ValueError("candidate_order must contain unique non-empty strings")
+            if set(self.candidate_ids).difference(self.candidate_order):
+                raise ValueError("matrix rows contain candidates outside candidate_order")
         width = len(self.gene_ids)
         if any(len(row) != width for row in self.values):
             raise ValueError("every cell row must span the full gene space")
@@ -284,9 +299,11 @@ class ResponseMatrix:
 
     @property
     def ordered_candidate_ids(self) -> tuple[str, ...]:
-        """Sorted, so a shuffled input produces the same output order."""
+        """Use manifest order when supplied, otherwise stable first occurrence."""
 
-        return tuple(sorted(set(self.candidate_ids)))
+        if self.candidate_order is not None:
+            return self.candidate_order
+        return tuple(dict.fromkeys(self.candidate_ids))
 
     def rows_for(self, candidate_id: str) -> tuple[tuple[float, ...], ...]:
         return tuple(
@@ -366,6 +383,27 @@ class QualityControl:
         total_missing = total_nonfinite = total_negative = 0
         for candidate_id in matrix.ordered_candidate_ids:
             cells = matrix.rows_for(candidate_id)
+            if not cells:
+                rows.append(
+                    AnndataQcRow(
+                        candidate_id=candidate_id,
+                        cell_count=0,
+                        mean_library_size=None,
+                        median_library_size=None,
+                        min_library_size=None,
+                        mean_detected_genes=0.0,
+                        empty_cell_count=0,
+                        missing_fraction=0.0,
+                        nonfinite_fraction=0.0,
+                        negative_fraction=0.0,
+                        failed_checks=("empty_cells",),
+                    )
+                )
+                dispositions.append(
+                    CandidateDisposition(candidate_id=candidate_id, status="failed")
+                )
+                warnings.append(f"{candidate_id}: no predicted cells")
+                continue
             finite = [[value for value in cell if math.isfinite(value)] for cell in cells]
             nonfinite = sum(len(cell) - len(kept) for cell, kept in zip(cells, finite, strict=True))
             missing = sum(1 for cell in cells for value in cell if math.isnan(value))
@@ -479,7 +517,7 @@ class DifferentialExpressionAnalyzer:
             raise TypeError("matrix must be a ResponseMatrix")
         if matrix.gene_ids != self.basal.gene_ids:
             raise ValueError("response and basal gene spaces differ")
-        if set(matrix.cell_context_ids) != set(self.basal.cell_context_ids):
+        if matrix.values and set(matrix.cell_context_ids) != set(self.basal.cell_context_ids):
             raise ValueError("response and basal cell contexts differ")
         if not matrix.is_finite:
             # QC exists to report this; testing on it would publish a meaningless statistic.
@@ -489,6 +527,12 @@ class DifferentialExpressionAnalyzer:
 
         rows: list[DifferentialExpressionRow] = []
         dispositions: list[CandidateDisposition] = []
+        analyzable = tuple(
+            candidate_id
+            for candidate_id in matrix.ordered_candidate_ids
+            if len(matrix.rows_for(candidate_id)) >= self.min_cells
+        )
+        ranked = self._rank_all(matrix, analyzable) if analyzable else {}
         excluded = 0
         for candidate_id in matrix.ordered_candidate_ids:
             cells = matrix.rows_for(candidate_id)
@@ -497,7 +541,7 @@ class DifferentialExpressionAnalyzer:
                     CandidateDisposition(candidate_id=candidate_id, status="insufficient_cells")
                 )
                 continue
-            scored, dropped = self._rank(candidate_id, cells)
+            scored, dropped = ranked[candidate_id]
             excluded += dropped
             selected = scored[:top_n]
             rows.extend(selected)
@@ -520,18 +564,25 @@ class DifferentialExpressionAnalyzer:
             excluded_nonfinite_row_count=excluded,
         ).model_dump(mode="json")
 
-    def _rank(
-        self, candidate_id: str, cells: Sequence[Sequence[float]]
-    ) -> tuple[list[DifferentialExpressionRow], int]:
-        """One Scanpy call against the bound basal cells, then a deterministic order."""
+    def _rank_all(
+        self, matrix: ResponseMatrix, candidate_ids: tuple[str, ...]
+    ) -> dict[str, tuple[list[DifferentialExpressionRow], int]]:
+        """Rank every eligible candidate against control in one Scanpy invocation."""
 
         numpy, anndata, scanpy = _scanpy_stack()
-
-        treated = numpy.asarray(cells, dtype=numpy.float32)
+        allowed = set(candidate_ids)
+        positions = [
+            index
+            for index, candidate_id in enumerate(matrix.candidate_ids)
+            if candidate_id in allowed
+        ]
+        treated = numpy.asarray([matrix.values[index] for index in positions], dtype=numpy.float32)
         control = numpy.asarray(self.basal.values, dtype=numpy.float32)
         adata = anndata.AnnData(X=numpy.vstack([treated, control]))
         adata.var_names = list(self.basal.gene_ids)
-        adata.obs["group"] = ["treated"] * len(treated) + ["control"] * len(control)
+        adata.obs["group"] = [matrix.candidate_ids[index] for index in positions] + [
+            "__apollo_control__"
+        ] * len(control)
         adata.obs["group"] = adata.obs["group"].astype("category")
 
         scanpy.pp.normalize_total(adata, target_sum=_TARGET_SUM)
@@ -539,20 +590,26 @@ class DifferentialExpressionAnalyzer:
         scanpy.tl.rank_genes_groups(
             adata,
             groupby="group",
-            groups=["treated"],
-            reference="control",
+            groups=list(candidate_ids),
+            reference="__apollo_control__",
             method="wilcoxon",
             tie_correct=False,
         )
 
         ranked = adata.uns["rank_genes_groups"]
+        return {candidate_id: self._records(candidate_id, ranked) for candidate_id in candidate_ids}
+
+    @staticmethod
+    def _records(
+        candidate_id: str, ranked: Mapping[str, Any]
+    ) -> tuple[list[DifferentialExpressionRow], int]:
         records: list[DifferentialExpressionRow] = []
         dropped = 0
         for gene_id, statistic, effect, adjusted in zip(
-            ranked["names"]["treated"],
-            ranked["scores"]["treated"],
-            ranked["logfoldchanges"]["treated"],
-            ranked["pvals_adj"]["treated"],
+            ranked["names"][candidate_id],
+            ranked["scores"][candidate_id],
+            ranked["logfoldchanges"][candidate_id],
+            ranked["pvals_adj"][candidate_id],
             strict=True,
         ):
             effect_size, statistic_value = float(effect), float(statistic)
@@ -668,6 +725,19 @@ class PathwayEnrichmentProfile:
         object.__setattr__(self, "genes_per_direction", genes_per_direction)
         object.__setattr__(self, "min_overlap", min_overlap)
 
+    def to_payload(self) -> dict[str, Any]:
+        """Return the strict JSON profile staged into the analysis sandbox."""
+
+        return {
+            "revision": self.revision,
+            "gene_sets": {
+                pathway_id: sorted(genes) for pathway_id, genes in self.gene_sets.items()
+            },
+            "universe_gene_ids": sorted(self.universe_gene_ids),
+            "genes_per_direction": self.genes_per_direction,
+            "min_overlap": self.min_overlap,
+        }
+
 
 class PathwayEnricher:
     """Run task-bound over-representation analysis without hidden model inputs."""
@@ -682,20 +752,25 @@ class PathwayEnricher:
         return self._profile.revision
 
     def enrich(self, payload: Any, *, top_n: int) -> Mapping[str, Any]:
-        candidate_order, rows = _differential_expression_input(payload)
+        candidate_dispositions, rows = _differential_expression_input(payload)
         universe = self._profile.universe_gene_ids
         if {row[1] for row in rows}.difference(universe):
             raise ValueError("differential-expression genes are outside the task universe")
 
         by_candidate: dict[str, list[tuple[str, float]]] = {
-            candidate_id: [] for candidate_id in candidate_order
+            candidate_id: [] for candidate_id in candidate_dispositions
         }
         for candidate_id, gene_id, effect_size in rows:
             by_candidate[candidate_id].append((gene_id, effect_size))
 
         output_rows: list[PathwayEnrichRow] = []
         dispositions: list[CandidateDisposition] = []
-        for candidate_id in candidate_order:
+        for candidate_id, upstream_status in candidate_dispositions.items():
+            if upstream_status in {"insufficient_cells", "backend_unusable"}:
+                dispositions.append(
+                    CandidateDisposition(candidate_id=candidate_id, status=upstream_status)
+                )
+                continue
             candidate_rows = self._candidate_rows(
                 candidate_id,
                 by_candidate[candidate_id],
@@ -790,7 +865,7 @@ class PathwayEnricher:
 
 def _differential_expression_input(
     payload: Any,
-) -> tuple[tuple[str, ...], tuple[tuple[str, str, float], ...]]:
+) -> tuple[dict[str, str], tuple[tuple[str, str, float], ...]]:
     """Read the ordered candidate coverage and effect rows a DE artifact must carry."""
 
     if (
@@ -809,16 +884,19 @@ def _differential_expression_input(
         or not raw_dispositions
     ):
         raise ValueError("differential-expression artifact must carry candidate dispositions")
-    candidate_ids: list[str] = []
+    candidate_dispositions: dict[str, str] = {}
     for raw in raw_dispositions:
         if not isinstance(raw, Mapping):
             raise ValueError("candidate dispositions must be objects")
         candidate_id = raw.get("candidate_id")
         if not isinstance(candidate_id, str) or not candidate_id.strip():
             raise ValueError("disposition candidate_id must be a non-empty string")
-        candidate_ids.append(candidate_id)
-    if len(set(candidate_ids)) != len(candidate_ids):
-        raise ValueError("candidate dispositions must be unique")
+        status = raw.get("status")
+        if status not in {"analyzed", "no_match", "insufficient_cells", "backend_unusable"}:
+            raise ValueError("candidate disposition status is invalid")
+        if candidate_id in candidate_dispositions:
+            raise ValueError("candidate dispositions must be unique")
+        candidate_dispositions[candidate_id] = status
 
     raw_rows = data.get("rows")
     if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes)):
@@ -848,9 +926,9 @@ def _differential_expression_input(
         seen.add(key)
         parsed.append((candidate_id, gene_id, float(effect_size)))
 
-    if not {candidate_id for candidate_id, _, _ in parsed}.issubset(candidate_ids):
+    if not {candidate_id for candidate_id, _, _ in parsed}.issubset(candidate_dispositions):
         raise ValueError("a differential-expression row has no candidate disposition")
-    return tuple(sorted(candidate_ids)), tuple(parsed)
+    return candidate_dispositions, tuple(parsed)
 
 
 def _log_combination(total: int, selected: int) -> float:

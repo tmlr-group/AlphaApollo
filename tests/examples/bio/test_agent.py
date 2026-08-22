@@ -35,7 +35,7 @@ from examples.bio.agent import (
 )
 
 
-def _executor(tmp_path: Path) -> tuple[BioScientificToolExecutor, str]:
+def _executor(tmp_path: Path) -> BioScientificToolExecutor:
     store = ArtifactStore(tmp_path / "artifacts")
     basal = store.ref(store.put(b"{}", type_="application/json", created_by="test"))
     predicted_cells = store.ref(
@@ -65,14 +65,14 @@ def _executor(tmp_path: Path) -> tuple[BioScientificToolExecutor, str]:
         state_revision="state@frozen",
         benchmark_revision="perturbhd@frozen",
         frozen_candidate_ids=("G1", "G2"),
-        granted_artifacts=(basal,),
+        state_basal_artifact=basal,
     )
-    return executor, basal.id
+    return executor
 
 
 def test_bio_mcp_server_advertises_and_executes_injected_tools(tmp_path: Path) -> None:
     memory = pytest.importorskip("mcp.shared.memory")
-    executor, basal_id = _executor(tmp_path)
+    executor = _executor(tmp_path)
     server, bridge = build_bio_mcp_server(
         executor,
         tool_ids=("state_predict", "response_analyze"),
@@ -86,7 +86,7 @@ def test_bio_mcp_server_advertises_and_executes_injected_tools(tmp_path: Path) -
             listed = await client.list_tools()
             result = await client.call_tool(
                 "state_predict",
-                {"basal_artifact_id": basal_id, "candidate_ids": ["G1", "G2"]},
+                {"candidate_ids": ["G1", "G2"]},
             )
             hidden = await client.call_tool("benchmark_validate", {"ranking_artifact_id": "x"})
             return listed, result, hidden

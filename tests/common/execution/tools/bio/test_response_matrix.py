@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
+from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
 from alphaapollo.common.execution.tools.bio import (
     PREDICTED_CELLS_ARTIFACT_TYPE,
     BioScientificToolExecutor,
@@ -27,6 +27,70 @@ class FakeState:
         return StatePrediction(
             data={"effects": {"G1": 0.5, "G2": -0.2}},
             predicted_cells=self.predicted_cells,
+        )
+
+
+class FakeResponseMatrixSandbox:
+    """Test-only operation double; BioToolSandbox itself is covered separately."""
+
+    tool_id = "response_matrix_inspect"
+
+    def __init__(self, store: ArtifactStore) -> None:
+        self._store = store
+
+    def execute(self, *, request, context, input_artifacts) -> ToolResponse:
+        del context
+        import io
+
+        import scipy.sparse as sp
+
+        adata = anndata.read_h5ad(io.BytesIO(self._store.get(input_artifacts["matrix"])))
+        storage = (
+            "csr"
+            if sp.isspmatrix_csr(adata.X)
+            else "csc"
+            if sp.isspmatrix_csc(adata.X)
+            else "dense"
+        )
+        evidence_ref = self._store.ref(
+            self._store.put(
+                b"{}", type_="application/vnd.alphaapollo.bio.evidence+json", created_by="test"
+            )
+        )
+        receipt = {
+            "image_digest": f"sha256:{'a' * 64}",
+            "policy_digest": f"sha256:{'b' * 64}",
+            "request_digest": f"sha256:{'c' * 64}",
+            "output_digest": f"sha256:{'d' * 64}",
+            "exit_code": 0,
+            "timed_out": False,
+            "duration_ms": 1,
+            "cost_usd": None,
+            "cost_unavailable": True,
+        }
+        result = {
+            "ndim": 2,
+            "shape": list(adata.shape),
+            "axes": [
+                {"name": "cell", "size": int(adata.shape[0])},
+                {"name": "gene", "size": int(adata.shape[1])},
+            ],
+            "dtype": str(adata.X.dtype),
+            "storage": storage,
+            "candidate_count": request.arguments["candidate_count"],
+        }
+        return ToolResponse(
+            call_id=request.call_id,
+            tool_id=request.tool_id,
+            stdout=json.dumps(
+                {
+                    "result": result,
+                    "artifacts": [],
+                    "sandbox_receipt": receipt,
+                    "evidence_artifact_id": evidence_ref.id,
+                }
+            ),
+            artifacts=(evidence_ref,),
         )
 
 
@@ -55,6 +119,9 @@ def _setup(tmp_path, *, sparse: bool):
         store.put_file(matrix_path, type_=PREDICTED_CELLS_ARTIFACT_TYPE, created_by="fixture")
     )
     state = FakeState(predicted_cells)
+    basal = store.ref(
+        store.put(b'{"cells":[[0.0,1.0]]}', type_="application/json", created_by="fixture")
+    )
     executor = BioScientificToolExecutor(
         artifact_store=store,
         state_predictor=state,
@@ -62,17 +129,19 @@ def _setup(tmp_path, *, sparse: bool):
         state_revision="state@frozen",
         benchmark_revision="perturbhd@frozen",
         frozen_candidate_ids=("G1", "G2"),
+        state_basal_artifact=basal,
         allowed_tool_ids=("state_predict", "response_matrix_inspect"),
+        response_matrix_sandbox=FakeResponseMatrixSandbox(store),
     )
     context = ExecutionContext(session_id="bio-run")
     return store, executor, context
 
 
-def _run_state_predict(executor, context, basal_artifact_id: str) -> dict:
+def _run_state_predict(executor, context) -> dict:
     req = ToolRequest(
         call_id="c1",
         tool_id="state_predict",
-        arguments={"basal_artifact_id": basal_artifact_id, "candidate_ids": ["G1", "G2"]},
+        arguments={"candidate_ids": ["G1", "G2"]},
     )
     resp = executor.execute(req, context)
     assert resp.exit_code == 0, resp.stderr
@@ -83,10 +152,7 @@ def test_response_matrix_inspect_returns_dimensions_only(tmp_path):
     store, executor, context = _setup(tmp_path, sparse=False)
 
     # First produce a manifest via state_predict.
-    basal = store.put(b"{}", type_="application/json", created_by="fixture")
-    basal_ref = store.ref(basal)
-    executor.grant_artifact(basal_ref)
-    predicted = _run_state_predict(executor, context, basal_ref.id)
+    predicted = _run_state_predict(executor, context)
     manifest_id = predicted["result"]["response_manifest_artifact_id"]
 
     req = ToolRequest(
@@ -107,6 +173,8 @@ def test_response_matrix_inspect_returns_dimensions_only(tmp_path):
     assert data["dtype"] == "float32"
     assert data["storage"] == "dense"
     assert data["candidate_count"] == 2
+    assert data["sandbox_receipt"]["image_digest"] == f"sha256:{'a' * 64}"
+    assert resp.artifacts
     # Never expose values, candidate identifiers, obs/var contents, or paths.
     text = resp.stdout
     assert "G1" not in text
@@ -116,10 +184,7 @@ def test_response_matrix_inspect_returns_dimensions_only(tmp_path):
 
 def test_response_matrix_inspect_detects_sparse_storage(tmp_path):
     store, executor, context = _setup(tmp_path, sparse=True)
-    basal = store.put(b"{}", type_="application/json", created_by="fixture")
-    basal_ref = store.ref(basal)
-    executor.grant_artifact(basal_ref)
-    predicted = _run_state_predict(executor, context, basal_ref.id)
+    predicted = _run_state_predict(executor, context)
     manifest_id = predicted["result"]["response_manifest_artifact_id"]
 
     req = ToolRequest(

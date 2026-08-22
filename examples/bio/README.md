@@ -36,7 +36,28 @@ It also verifies that the staged Python distribution is `arc-state==0.11.1`.
 The resulting image is `localhost/alphaapollo-state:v1` and runs as UID/GID
 `65532` with `/workspace` as its only prepared writable area.
 
-Both the Apollo loop and VC-only baseline run STATE through this image. Inputs
+Build the separate scientific-tool image after the STATE image. The builder
+resolves the base to its immutable image ID, bakes the fixed Bio entrypoint and
+allowlisted operations into the derived image, and prints the resulting digest:
+
+```bash
+BIO_TOOL_BASE_IMAGE=localhost/alphaapollo-state:v1 \
+  bash examples/bio/build_tool_image.sh
+```
+
+Composition must pass the printed `name@sha256:<digest>` reference to
+`create_response_matrix_sandbox`; mutable tags are rejected before Podman starts.
+Both images run with a read-only root, network disabled, UID/GID `65532`, all
+capabilities dropped, `no-new-privileges`, and size-bounded writable tmpfs paths.
+
+Verify the resulting image with both dense and sparse H5AD representations:
+
+```bash
+python -m examples.bio.response_matrix_sandbox_smoke \
+  --image localhost/alphaapollo-bio-tools@sha256:<digest>
+```
+
+Both the Apollo loop and VC-only baseline run STATE through the STATE sandbox image. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
 and the baked checkpoint is rehashed inside the container before every inference.
 The predicted h5ad is copied out only after all checks and inference succeed. An
@@ -121,11 +142,13 @@ The experimental pathway slice can be exercised with one real model call:
 ```bash
 python -m examples.bio.pathway_enrich_smoke \
   --out /tmp/apollo-bio-pathway-smoke \
+  --image localhost/alphaapollo-bio-tools@sha256:<digest> \
   --model gpt-5.6-sol
 ```
 
 The model receives only the ID of a preceding differential-expression artifact
-and `top_n`; gene sets and analysis policy remain task-bound on the trusted side.
+and `top_n`; gene sets and analysis policy remain task-bound and are staged into
+the canonical network-disabled analysis sandbox.
 The command writes `model_result.json`, including the exact tool-call arguments
 and final interpretation. Its input is a deliberately constructed gene-level DE
 fixture, so this validates model/MCP/tool callability but is not captured VC
@@ -135,7 +158,7 @@ acceptance trace.
 ```text
 run_gene_discovery.py
 → prepare_gene_discovery_inputs
-→ run_state_inference on host, once
+→ run_state_inference through the rootless-Podman compatibility adapter, once
 → load and cache gene-discovery evidence
 → WorkflowExecutor / ExternalAgentRuntime / Bio MCP state_predict
 → return cached effects to each ranking-proposal round
@@ -146,9 +169,9 @@ run_gene_discovery.py
 ## Interpretation
 
 The current 76-candidate compatibility-filtered run proves that the real model,
-model/tool transport, 15-round ranking loop, sandboxed aggregate evaluation,
-rollback, provenance, and UI compose. It does not prove sandboxed VC or an
-observation-driven perturbation loop, and it is not a PerturbHD leaderboard result. Formal G1
+model/tool transport, 15-round ranking loop, sandboxed VC, sandboxed aggregate evaluation,
+rollback, provenance, and UI compose. It does not prove an observation-driven loop that chooses a
+new perturbation and reruns VC each round, and it is not a PerturbHD leaderboard result. Formal G1
 claims require the frozen official task units, checkpoint-leakage audit, pinned
 evaluator reproduction, and registered baselines documented in
 `docs/apollo-bio/plan.md`.
