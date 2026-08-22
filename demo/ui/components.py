@@ -884,6 +884,139 @@ def unified_navigation(page: str, run: Path | None) -> str:
 </nav>"""
 
 
+def bio_drug_task_summary(view: dict) -> str:
+    """Describe the drug reliability-triage task and its acceptance-run boundary."""
+
+    task = view["task"]
+    inference = view["inference"]
+    gpu = inference["gpu"]
+    baseline = view["baseline"]
+    extension = f"""<div class="bio-task-brief bio-task-brief-overview">
+  <div class=bio-task-intro><h4>LABEL-EFFICIENT DRUG RELIABILITY TRIAGE</h4>
+    <p>Rank <b>{task["candidate_count"]} compound-dose conditions</b> for scarce
+    secondary-model or wet-lab verification. STATE response strength supplies the
+    label-free baseline; held-out model-failure labels are evaluator-only.</p></div>
+  <dl>
+    <div><dt>INPUT</dt><dd>Compound, dose, and basal {esc(task["context"])} cell state</dd></div>
+    <div><dt>SIMULATOR</dt><dd>STATE checkpoint → 64 × 2,000 predicted-cell matrix</dd></div>
+    <div><dt>TOOLS</dt><dd>Network-disabled RDKit descriptor sandbox</dd></div>
+    <div><dt>OUTPUT</dt><dd>Priority list for the top
+      {task["verification_budget_fraction"]:.0%} verification budget</dd></div>
+  </dl>
+  <div class=bio-task-loop><span>COMPOUND</span><i>→</i><span>STATE RESPONSE</span><i>→</i>
+    <span>CHEMISTRY EVIDENCE</span><i>→</i><span>VERIFY</span></div>
+  <aside><b>RUN BOUNDARY</b><span>GPU4 acceptance smoke with six real conditions.
+    AlphaApollo search has not run, so no improvement over the {baseline["recall_at_5pct"]:.3f}
+    STATE-signal baseline is claimed.</span></aside>
+</div>"""
+    return _domain_task_summary(
+        index=DOMAIN_INDEX["bio"],
+        domain="BIO",
+        heading="Drug perturbation reliability triage",
+        intro="A real Tahoe STATE forward pass with sandboxed molecular analysis.",
+        task_title=task["name"],
+        task_copy=task["scope_note"],
+        facts=(
+            ("dataset", task["dataset"]),
+            (
+                "task scale",
+                f"{task['candidate_count']} conditions · {task['compound_count']} compounds",
+            ),
+            ("GPU", f"host 4 · {gpu['name']}"),
+            ("runtime", f"{inference['duration_s']:.2f}s · seed {inference['seed']}"),
+        ),
+        source_label="REAL GPU4 RUN",
+        extension=extension,
+    )
+
+
+def bio_drug_replay(view: dict) -> str:
+    """Interactive compound → STATE matrix → evaluator replay."""
+
+    payload = json.dumps({"candidates": view["candidates"]}, separators=(",", ":")).replace(
+        "<", "\\u003c"
+    )
+    cells = "".join("<i></i>" for _ in range(8 * 12))
+    return f"""<section class="bio-live bio-drug-live" data-bio-drug-replay>
+  <div class=bio-live-controls><div class=bio-run-chip>TAHOE · DRUG PERTURBATION · GPU4</div>
+    <div class=bio-play-controls><button type=button data-drug-previous>←</button>
+      <button type=button data-drug-play>▶ PLAY</button>
+      <button type=button data-drug-next>→</button></div></div>
+  <div class=bio-replay-scrubber><div><span>COMPOUND-DOSE SCRUBBER</span>
+    <b data-drug-field=position>01 / {len(view["candidates"]):02d}</b></div>
+    <input class=bio-slider data-drug-slider type=range min=0 max={len(view["candidates"]) - 1}
+      value=0 aria-label="Choose GPU-tested drug condition"></div>
+  <div class=drug-story>
+    <article class=drug-stage-card><span>01 · COMPOUND</span>
+      <svg class=drug-molecule data-drug-molecule viewBox="0 0 260 150" role=img
+        aria-label="Structure schematic derived from canonical SMILES"></svg>
+      <strong data-drug-field=compound>—</strong><b data-drug-field=dose>—</b>
+      <code data-drug-field=smiles>—</code>
+      <div class=drug-descriptors><span data-drug-field=weight>MW —</span>
+        <span data-drug-field=logp>LOGP —</span>
+        <span data-drug-field=tpsa>TPSA —</span></div></article>
+    <div class=bio-story-arrow><i></i><span>STATE</span></div>
+    <article class=drug-stage-card><span>02 · VIRTUAL CELL RESPONSE</span>
+      <div class=bio-response-matrix data-drug-matrix
+        aria-label="Fresh GPU4 STATE response matrix">{cells}</div>
+      <div class=bio-matrix-axis><span>8 PREDICTED CELLS</span>
+        <span>12 TOP |Δ| FEATURES</span></div>
+      <strong data-drug-field=effect>—</strong><b>GPU FORWARD EFFECT RMS</b>
+      <p data-drug-field=features>—</p></article>
+    <div class=bio-story-arrow><i></i><span>EVALUATE</span></div>
+    <article class=drug-stage-card data-drug-evaluator><span>03 · RELEASED EVALUATOR</span>
+      <strong data-drug-field=verdict>—</strong><p data-drug-field=verdictCopy>—</p>
+      <div class=drug-loss><label>STATE loss Δ <i data-drug-state-bar></i>
+        <b data-drug-field=stateLoss>—</b></label>
+        <label>No-change loss Δ <i data-drug-floor-bar></i>
+        <b data-drug-field=floorLoss>—</b></label></div>
+      <small>Hidden labels were exposed only after inference for this acceptance
+        display.</small></article>
+  </div>
+  <footer class=bio-canvas-footer><span>ACTUAL CHECKPOINT OUTPUT · 64 CELLS × 2,000 HVGS</span>
+    <span>RDKit {esc(view["chemistry"]["rdkit_revision"])} · SANDBOX EXIT 0</span></footer>
+</section>
+<script id=bio-drug-data type=application/json>{payload}</script>
+<script src="/ui-assets/bio_drug_replay.js"></script>"""
+
+
+def bio_drug_details(view: dict) -> str:
+    """Recorded candidate outcomes and immutable run receipts."""
+
+    rows = []
+    for candidate in view["candidates"]:
+        released = candidate["released_state"]
+        forward = candidate["gpu_forward"]
+        outcome = "MODEL FAILURE" if released["model_failure"] else "VERIFIED"
+        rows.append(
+            f"""<tr><td><b>{esc(candidate["compound"])}</b>
+    <small>{candidate["dose_um"]:g} µM</small></td>
+  <td class=num>{forward["effect_rms"]:.4f}</td>
+  <td class=num>{released["predicted_effect_rms"]:.4f}</td>
+  <td class=num>{released["state_mse_delta"]:.4f}</td>
+  <td><span class="drug-outcome
+    {"failed" if released["model_failure"] else "verified"}">{outcome}</span></td></tr>"""
+        )
+    inference = view["inference"]
+    receipt = view["chemistry"]["sandbox_receipt"]
+    return f"""<section class=drug-detail>
+  <header class=section-head><div><span class=section-kicker>RECORDED EVIDENCE</span>
+    <h3>GPU4 candidate panel</h3>
+    <p>Fresh inference is compared with the released Tahoe evaluator.</p>
+    </div><b>6 / 6 COMPLETE</b></header>
+  <div class=drug-baseline-note><b>STATE-SIGNAL BASELINE</b>
+    <strong>{view["baseline"]["recall_at_5pct"]:.3f}</strong>
+    <span>Recall@5%; AlphaApollo loop result is pending and deliberately omitted.</span></div>
+  <div class=drug-table-wrap><table class=drug-table><thead><tr><th>condition</th>
+    <th>fresh GPU RMS</th><th>released RMS</th><th>STATE loss Δ</th><th>evaluator</th>
+    </tr></thead><tbody>{"".join(rows)}</tbody></table></div>
+  <div class=drug-receipts><span>CHECKPOINT
+    <code>{esc(inference["checkpoint_sha256"][:16])}…</code></span>
+    <span>OUTPUT <code>{esc(inference["output_sha256"][:16])}…</code></span>
+    <span>CHEMISTRY IMAGE <code>{esc(receipt["image_digest"][:23])}…</code></span></div>
+</section>"""
+
+
 def bio_task_summary(view: dict) -> str:
     """The BIO task description before its workflow and loop summary."""
 

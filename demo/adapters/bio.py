@@ -31,7 +31,13 @@ def find_baseline_runs(runs_dir: Path) -> list[Path]:
 def build_view(run_dir: Path, *, baseline_runs: Iterable[Path] = ()) -> dict:
     """Project one ``demo_run.json`` manifest."""
 
-    if (run_dir / "demo_run.json").is_file():
+    manifest = run_dir / "demo_run.json"
+    if manifest.is_file():
+        kind = json.loads(manifest.read_text(encoding="utf-8")).get("kind")
+        if kind == "state_drug_perturbation_gpu_smoke":
+            from demo.adapters.bio_drug import build_drug_view
+
+            return build_drug_view(run_dir)
         from demo.adapters.bio_discovery import build_discovery_view
 
         view = build_discovery_view(run_dir)

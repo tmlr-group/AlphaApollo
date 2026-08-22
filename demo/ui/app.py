@@ -18,6 +18,7 @@ TITLE = "AlphaApollo Evolution Workbench"
 PAGES = frozenset({"bio", "vla", "math"})
 UI_ASSETS = {
     "/ui-assets/bio_evolution.css": ("bio_evolution.css", "text/css; charset=utf-8"),
+    "/ui-assets/bio_drug_replay.js": ("bio_drug_replay.js", "text/javascript; charset=utf-8"),
     "/ui-assets/bio_replay.js": ("bio_replay.js", "text/javascript; charset=utf-8"),
     "/ui-assets/math_replay.css": ("math_replay.css", "text/css; charset=utf-8"),
     "/ui-assets/math_replay.js": ("math_replay.js", "text/javascript; charset=utf-8"),
@@ -59,15 +60,22 @@ def render(
         view = build_view(selection.run, baseline_runs=find_baseline_runs(runs_dir))
         page_run_id = view["run_id"]
         left = components.bio_run_sidebar(runs, selection.run)
-        content = components.workbench_blocks(
-            overview=(
-                components.bio_task_summary(view)
-                + components.bio_baseline_comparison(view)
-                + components.demo_overview(view)
-            ),
-            replay=components.bio_step_replay(view),
-            details=components.bio_step_details(view),
-        )
+        if view.get("kind") == "state_drug_perturbation_gpu_smoke":
+            content = components.workbench_blocks(
+                overview=components.bio_drug_task_summary(view),
+                replay=components.bio_drug_replay(view),
+                details=components.bio_drug_details(view),
+            )
+        else:
+            content = components.workbench_blocks(
+                overview=(
+                    components.bio_task_summary(view)
+                    + components.bio_baseline_comparison(view)
+                    + components.demo_overview(view)
+                ),
+                replay=components.bio_step_replay(view),
+                details=components.bio_step_details(view),
+            )
     elif page_name == "vla":
         case_id = parse_qs(query).get("case", [None])[0]
         vla_view = build_vla_view(vla_bundle, case_id) if vla_bundle is not None else None

@@ -59,9 +59,12 @@ _CURRENT_LAYOUT = {
     "examples/bio/build_chemistry_image.sh",
     "examples/bio/gene_discovery.py",
     "examples/bio/drug_perturbation_smoke.py",
+    "examples/bio/render_drug_gpu_run.py",
+    "examples/bio/run_tahoe_gpu_smoke.py",
     "examples/bio/vc_baseline.py",
     "demo/adapters/bio.py",
     "demo/adapters/bio_discovery.py",
+    "demo/adapters/bio_drug.py",
     "demo/ui/app.py",
     "demo/ui/components.py",
     "demo/ui/state.py",
@@ -73,6 +76,7 @@ _CURRENT_LAYOUT = {
     "examples/bio/state_sandbox_smoke.py",
     "examples/bio/run_ui.py",
     "examples/bio/run_vc_baseline.py",
+    "examples/bio/README.md",
 }
 _LEGACY_PATHS = {
     "examples/bio/ui",
