@@ -26,14 +26,9 @@ def test_bundled_domains_render_the_shared_three_block_interface() -> None:
         page = render(BIO, f"view={domain}", math_data=MATH, vla_bundle=VLA)
 
         assert page.count("data-workbench-block=") == 3
-        if domain == "bio":
-            assert "Problem, metric, and optimization loop" in page
-            assert "Compound → STATE response → review priority" in page
-            assert "Recorded outcomes and receipts" in page
-        else:
-            assert "Task, workflow, and loop summary" in page
-            assert "Media and LLM trajectory" in page
-            assert "Proposals and statistics" in page
+        assert "Task, workflow, and loop summary" in page
+        assert "Media and LLM trajectory" in page
+        assert "Proposals and statistics" in page
         assert f"data-run-domain={domain}" in page
         assert sum(f"data-run-domain={other}" in page for other in ("bio", "vla", "math")) == 1
 
@@ -104,6 +99,41 @@ def test_bio_replay_matches_the_shared_live_console_contract() -> None:
     assert "LABEL-EFFICIENT GENE RANKING" not in replay
 
 
+def test_bundled_gene_run_beats_its_matched_vc_baseline() -> None:
+    page = render(BIO, f"view=bio&run={BIO_GENE_RUN}", math_data=MATH, vla_bundle=VLA)
+
+    assert "15× EVOLUTION LOOP" in page
+    assert "MATCHED CONTROL" in page
+    assert "VC-Ridge · vc-ridge-b1f94b18f109" in page
+    assert "1.000" in page
+    assert "0.667" in page
+    assert "+0.333" in page
+
+
+def test_gene_and_drug_runs_share_one_bio_interface() -> None:
+    pages = [
+        render(BIO, f"view=bio&run={run}", math_data=MATH, vla_bundle=VLA)
+        for run in (BIO_GENE_RUN, BIO_DRUG_EVOLUTION_RUN)
+    ]
+
+    for page in pages:
+        assert page.count("data-workbench-block=") == 3
+        assert "Task, workflow, and loop summary" in page
+        assert "Media and LLM trajectory" in page
+        assert "Proposals and statistics" in page
+        assert "data-bio-replay-shell" in page
+        assert "LIVE VIRTUAL CELL RESPONSE" in page
+        assert "bio-live-grid" in page
+        assert "bio-replay-media" in page
+        assert "bio-live-stats" in page
+        assert "vc-only baseline" in page.lower()
+        assert "LLM OUTPUT TRAJECTORY" in page
+
+    gene, drug = pages
+    assert "CURRENT TOP-RANKED GENE" in gene
+    assert "RDKIT 2D STRUCTURE" in drug
+
+
 def test_bundle_excludes_private_and_machine_specific_artifacts() -> None:
     files = [path for path in BUNDLES.rglob("*") if path.is_file()]
 
@@ -125,7 +155,7 @@ def test_bio_compares_accepted_head_with_strictly_matched_vc_baseline(
     agent_dir.mkdir()
     baseline_dir.mkdir()
     agent = json.loads((BIO_GENE_RUN / "demo_run.json").read_text())
-    agent["rounds"][-1]["metrics"] = {"recall_at_budget": 0.9, "recall_at_fdr": 0.9}
+    agent["rounds"][-1]["metrics"] = {"recall_at_budget": 0.123, "recall_at_fdr": 0.123}
     (agent_dir / "demo_run.json").write_text(json.dumps(agent))
     baseline = {
         "schema_version": 1,
@@ -155,10 +185,10 @@ def test_bio_compares_accepted_head_with_strictly_matched_vc_baseline(
     assert '"baseline_recall_at_budget":0.1' in page
     assert "MATCHED CONTROL" in page
     assert "VC-Ridge · vc-ridge-fixture" in page
-    assert "+0.233" in page
-    assert "+0.133" in page
-    assert "0.333" in comparison
-    assert "0.900" not in comparison
+    assert "+0.900" in page
+    assert "+0.467" in page
+    assert "1.000" in comparison
+    assert "0.123" not in comparison
 
 
 def test_bio_does_not_compare_a_baseline_from_another_checkpoint(tmp_path: Path) -> None:
@@ -200,9 +230,17 @@ def test_real_gpu4_drug_bundle_renders_response_and_receipts() -> None:
     page = render(BIO, f"view=bio&run={BIO_DRUG_RUN}", math_data=MATH, vla_bundle=VLA)
 
     assert "data-bio-drug-replay" in page
-    assert "01 · APPLY COMPOUND + DOSE" in page
-    assert "02 · STATE PREDICTS RESPONSE" in page
-    assert "03 · SHOULD WE REVIEW IT?" in page
+    assert "01 · PERTURB" in page
+    assert "02 · VIRTUAL CELL" in page
+    assert "03 · RESPONSE QUALITY" in page
+    assert "LIVE VIRTUAL CELL RESPONSE" in page
+    assert "CONDITION SCRUBBER" in page
+    assert "VC FEATURE-RESPONSE PROFILE" in page
+    assert "data-drug-profile-line" in page
+    assert "data-drug-profile-point" in page
+    assert "data-drug-matrix" not in page
+    assert "VC-ONLY BASELINE" in page
+    assert "LLM OUTPUT TRAJECTORY" in page
     assert "NVIDIA A800-SXM4-80GB" in page
     assert "REAL TAHOE TASK" in page
     assert "Bortezomib" in page
@@ -215,7 +253,6 @@ def test_real_gpu4_drug_bundle_renders_response_and_receipts() -> None:
     assert "TARGET ALPHAAPOLLO LOOP" in page
     assert "CURRENT GPU4 ACCEPTANCE PATH" in page
     assert "No optimized ranking or measured lift is available" in page
-    assert "no AlphaApollo drug trajectory is claimed" in page
     assert "Why AlphaApollo can improve over the VC-only baseline" in page
     assert "Rank once by STATE effect RMS" in page
     assert "Combine evidence, score, retain, and revise" in page
@@ -237,13 +274,16 @@ def test_real_drug_evolution_renders_strict_lift_and_rdkit_structure() -> None:
         vla_bundle=VLA,
     )
 
-    assert "RDKIT 2D STRUCTURE · FROM CANONICAL SMILES" in page
+    assert "RDKIT 2D STRUCTURE · CANONICAL SMILES" in page
     assert "data-drug-field=formula" in page
     assert "GPT-5.6 SOL · HIGH · 15 ROUNDS" in page
     assert "MEASURED LIFT" in page
     assert "Δ +0.273" in page
     assert "6/11 failures recovered" in page
     assert "best 0.545" in page
+    assert "drug-proposal-line" in page
+    assert "drug-head-line" in page
+    assert "--score:" not in page
     assert "NOT RUN" not in page
     assert "<img class=drug-molecule" in page
     script = (ROOT / "demo" / "ui" / "static" / "bio_drug_replay.js").read_text()

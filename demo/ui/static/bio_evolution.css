@@ -38,9 +38,12 @@
 .bio-live { overflow:hidden; border:1px solid rgba(66,216,255,.2); border-radius:17px;
   background:rgba(6,11,19,.72); }
 .bio-drug-live { background:linear-gradient(145deg,rgba(6,11,19,.94),rgba(12,12,27,.88)); }
+.bio-drug-live .bio-live-grid { grid-template-columns:minmax(0,1.7fr) minmax(300px,.5fr); }
 .drug-story { display:grid; grid-template-columns:minmax(220px,1fr) 38px minmax(260px,1.15fr)
   38px minmax(220px,1fr); align-items:stretch; gap:8px; padding:24px;
   background:radial-gradient(circle at 50% 45%,rgba(178,120,255,.12),transparent 38%),#050a12; }
+.bio-drug-live .drug-story { grid-template-columns:minmax(150px,1fr) 24px minmax(180px,1.08fr)
+  24px minmax(150px,1fr); gap:6px; padding:16px; }
 .drug-stage-card { min-width:0; min-height:390px; display:flex; flex-direction:column;
   align-items:center; justify-content:center; padding:20px; border:1px solid var(--line-bright);
   border-radius:18px; background:linear-gradient(145deg,rgba(14,25,43,.92),rgba(7,13,24,.86)); }
@@ -58,6 +61,8 @@
   margin-top:4px; overflow:hidden; object-fit:contain;
   filter:invert(.93) hue-rotate(165deg) saturate(1.15); mix-blend-mode:screen; }
 .animate-step .drug-molecule { animation:drug-profile .65s ease both; }
+.bio-drug-live .drug-molecule { width:220px; height:150px; }
+.bio-drug-live .drug-stage-card { min-height:430px; padding:14px; }
 .drug-stage-card > em { margin:4px 0 0; color:var(--text-2);
   font:700 13px ui-monospace,monospace; font-style:normal; letter-spacing:.04em; }
 .drug-profile-note { margin:-5px 0 5px; color:var(--muted-light)!important;
@@ -66,7 +71,19 @@
 .drug-descriptors span { padding:3px 6px; border:1px solid rgba(66,216,255,.2);
   border-radius:5px; color:var(--text-2); font:700 7px ui-monospace,monospace; }
 .drug-stage-card .bio-response-matrix { height:190px; margin-top:18px; }
-.animate-step [data-drug-matrix] i { animation:bio-matrix-reveal .55s ease both; }
+.drug-response-profile { display:block; width:100%; height:190px; margin-top:12px;
+  overflow:visible; border:1px solid var(--line-bright); border-radius:8px;
+  background:linear-gradient(180deg,rgba(67,245,166,.035),transparent 50%,
+    rgba(178,120,255,.045)); }
+.drug-response-profile .drug-profile-zero { stroke:var(--line-bright); stroke-width:1;
+  stroke-dasharray:4 4; }
+.drug-response-profile polyline { fill:none; stroke:var(--cyan); stroke-width:3;
+  stroke-linecap:round; stroke-linejoin:round; transition:points .48s ease;
+  filter:drop-shadow(0 0 5px rgba(66,216,255,.22)); }
+.drug-response-profile circle { fill:var(--green); stroke:#07101a; stroke-width:2;
+  transition:cx .48s ease,cy .48s ease; }
+.drug-response-profile circle[data-direction=down] { fill:var(--purple); }
+.animate-step .drug-response-profile polyline { animation:bio-line .65s ease both; }
 .drug-loss { width:100%; margin:18px 0; }
 .drug-loss-head { width:100%; margin:18px 0 -12px; color:var(--muted-light);
   font:700 7px ui-monospace,monospace; letter-spacing:.08em; }
@@ -145,18 +162,23 @@
   justify-content:space-between; gap:12px; color:var(--muted-light);
   font:700 8px ui-monospace,monospace; }
 .drug-trajectory > div b,.drug-trajectory footer strong { color:var(--cyan); }
-.drug-trajectory section { display:grid; grid-template-columns:repeat(16,minmax(8px,1fr));
-  align-items:end; gap:5px; height:112px; margin:12px 0 8px; padding-top:6px;
-  border-bottom:1px solid var(--line); }
-.drug-trajectory section i { position:relative; display:block; height:calc(8px + var(--score)*150px);
-  min-height:8px; max-height:100px; border-radius:3px 3px 0 0;
-  background:linear-gradient(180deg,var(--purple),rgba(125,79,255,.25)); }
-.drug-trajectory section i.accepted { background:linear-gradient(180deg,var(--green),rgba(67,245,166,.25));
-  box-shadow:0 0 14px rgba(67,245,166,.16); }
-.drug-trajectory section i span { position:absolute; inset:auto 0 -13px; color:var(--muted);
-  font:700 6px ui-monospace,monospace; text-align:center; }
+.drug-trajectory svg { display:block; width:100%; height:auto; min-height:150px;
+  margin:8px 0 2px; overflow:visible; }
+.drug-trajectory svg line { stroke:var(--line); stroke-width:1; }
+.drug-trajectory svg text { fill:var(--muted-light); font:8px ui-monospace,monospace; }
+.drug-trajectory svg polyline { fill:none; stroke-linecap:round; stroke-linejoin:round; }
+.drug-trajectory .drug-proposal-line { stroke:var(--muted-light); stroke-width:1.5;
+  stroke-dasharray:5 5; opacity:.72; }
+.drug-trajectory .drug-head-line { stroke:var(--cyan); stroke-width:3; }
+.drug-trajectory svg circle { fill:var(--panel-2); stroke:var(--muted-light); stroke-width:2; }
+.drug-trajectory svg circle.accepted { fill:var(--green); stroke:#d9fff0; }
 .drug-trajectory footer { justify-content:flex-start; gap:14px; padding-top:8px; }
 .drug-trajectory footer strong { margin-left:auto; }
+.bio-live-stats .drug-trajectory { margin-top:12px; padding:10px; }
+.bio-live-stats .drug-trajectory > div,.bio-live-stats .drug-trajectory footer {
+  align-items:flex-start; flex-direction:column; gap:4px; }
+.bio-live-stats .drug-trajectory svg { min-height:105px; }
+.bio-live-stats .drug-trajectory footer strong { margin-left:0; }
 .drug-advantage-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px;
   margin-top:10px; }
 .drug-advantage-grid article { padding:12px; border-left:2px solid var(--cyan); border-radius:8px;
@@ -377,6 +399,8 @@
   text-transform:uppercase; }
 .bio-live-status[data-status=accepted] { color:var(--green); border-color:rgba(67,245,166,.4); }
 .bio-live-status[data-status=rejected] { color:var(--amber); border-color:rgba(255,180,84,.4); }
+.bio-live-status[data-priority=high] { color:var(--amber); border-color:rgba(255,180,84,.4); }
+.bio-live-status[data-priority=lower] { color:var(--green); border-color:rgba(67,245,166,.4); }
 .bio-primary-score { padding:19px 0; border-bottom:1px solid var(--line); }
 .bio-primary-score > span { display:block; color:var(--muted); font-size:9px; }
 .bio-primary-score strong { display:block; margin:6px 0; color:var(--text);

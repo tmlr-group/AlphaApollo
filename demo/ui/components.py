@@ -848,38 +848,6 @@ def workbench_blocks(*, overview: str, replay: str, details: str) -> str:
     return _workbench_blocks(blocks)
 
 
-def bio_drug_workbench_blocks(*, overview: str, replay: str, details: str) -> str:
-    """Three honest blocks for a GPU acceptance run without an LLM drug trajectory."""
-
-    blocks = (
-        (
-            "01",
-            "TASK & PIPELINE",
-            "Problem, metric, and optimization loop",
-            "Understand what is ranked, how success is measured, and what remains unrun.",
-            overview,
-            "RELIABILITY TASK",
-        ),
-        (
-            "02",
-            "GPU EVIDENCE REPLAY",
-            "Compound → STATE response → review priority",
-            "Scrub six acceptance conditions; no AlphaApollo drug trajectory is claimed.",
-            replay,
-            "REAL GPU4 OUTPUT",
-        ),
-        (
-            "03",
-            "CANDIDATE AUDIT",
-            "Recorded outcomes and receipts",
-            "Compare losses and trace the exact checkpoint, output, and chemistry sandbox.",
-            details,
-            "EVALUATOR-ONLY LABELS",
-        ),
-    )
-    return _workbench_blocks(blocks)
-
-
 def _workbench_blocks(blocks: tuple[tuple[str, str, str, str, str, str], ...]) -> str:
     """Render one three-block Workbench while callers own domain wording."""
 
@@ -1072,74 +1040,156 @@ def bio_drug_run_summary(view: dict) -> str:
 
 
 def _drug_evolution_trajectory(evolution: dict) -> str:
-    bars = []
-    for row in evolution["rounds"]:
+    """Draw candidate scores and the retained head as an honest search trajectory."""
+
+    rounds = evolution["rounds"]
+    width, height = 680, 190
+    left, top, plot_width, plot_height = 42, 18, 620, 125
+    step = plot_width / max(1, len(rounds) - 1)
+
+    proposal_points = []
+    head_points = []
+    dots = []
+    head_score = float(rounds[0]["recall_at_5pct"])
+    for index, row in enumerate(rounds):
         score = float(row["recall_at_5pct"])
-        status = row["status"]
-        bars.append(
-            f'<i class="{esc(status)}" style="--score:{score:.6f}" '
-            f'title="round {row["round"]} · Recall@5% {score:.3f} · {esc(status)}">'
-            f"<span>{row['round']}</span></i>"
+        if row["status"] == "accepted":
+            head_score = score
+        x = left + index * step
+        proposal_y = top + (1 - score) * plot_height
+        head_y = top + (1 - head_score) * plot_height
+        proposal_points.append(f"{x:.2f},{proposal_y:.2f}")
+        head_points.append(f"{x:.2f},{head_y:.2f}")
+        dots.append(
+            f'<circle class="{esc(row["status"])}" cx="{x:.2f}" cy="{proposal_y:.2f}" '
+            f'r="4"><title>round {row["round"]} · Recall@5% {score:.3f} · '
+            f"{esc(row['status'])}</title></circle>"
         )
-    return f"""<div class=drug-trajectory>
+    grid = "".join(
+        f'<line x1="{left}" x2="{left + plot_width}" y1="{y}" y2="{y}"/>'
+        f'<text x="8" y="{y + 3}">{label}</text>'
+        for label, y in (("1.0", top), ("0.5", top + plot_height / 2), ("0.0", top + plot_height))
+    )
+    labels = "".join(
+        f'<text x="{left + index * step:.2f}" y="{height - 15}" text-anchor="middle">'
+        f"{'S' if index == 0 else index}</text>"
+        for index in range(len(rounds))
+        if index == 0 or index % 3 == 0 or index == len(rounds) - 1
+    )
+    return f"""<div class="drug-trajectory drug-trajectory-line">
   <div><span>RECORDED SEARCH TRAJECTORY</span><b>GPT-5.6 SOL · HIGH · 15 ROUNDS</b></div>
-  <section aria-label="Recall at 5 percent by drug evolution round">{"".join(bars)}</section>
-  <footer><span>purple · tested proposal</span><span>green · accepted improvement</span>
+  <svg viewBox="0 0 {width} {height}" role=img
+    aria-label="Recall at 5 percent by drug evolution round">{grid}
+    <polyline class=drug-proposal-line points="{" ".join(proposal_points)}"/>
+    <polyline class=drug-head-line points="{" ".join(head_points)}"/>
+    {"".join(dots)}{labels}</svg>
+  <footer><span>gray · tested proposal</span><span>cyan · retained head</span>
     <strong>best {evolution["recall_at_5pct"]:.3f}</strong></footer>
 </div>"""
 
 
 def bio_drug_replay(view: dict) -> str:
-    """Interactive compound → STATE matrix → evaluator replay."""
+    """Replay drug evidence inside the same media-and-trajectory shell as gene runs."""
 
     payload = json.dumps({"candidates": view["candidates"]}, separators=(",", ":")).replace(
         "<", "\\u003c"
     )
-    cells = "".join("<i></i>" for _ in range(8 * 12))
-    return f"""<section class="bio-live bio-drug-live" data-bio-drug-replay>
+    baseline = view["baseline"]
+    evolution = view.get("evolution")
+    if evolution:
+        score = f"{evolution['recall_at_5pct']:.3f}"
+        recovered = round(evolution["recall_at_5pct"] * baseline["failure_count"])
+        result = (
+            f"+{evolution['delta']:.3f} vs VC-only · "
+            f"{recovered}/{baseline['failure_count']} failures recovered"
+        )
+        loop_status = f"{evolution['rounds_completed']} ROUNDS"
+        strategy = evolution["accepted_head"]
+        trajectory = _drug_evolution_trajectory(evolution)
+    else:
+        score = "NOT RUN"
+        result = "No optimized ranking or measured lift is recorded"
+        loop_status = "LOOP PENDING"
+        strategy = "GPU acceptance only"
+        trajectory = ""
+    return f"""<section class="bio-live bio-drug-live" data-bio-drug-replay
+  data-bio-replay-shell>
   <div class=bio-live-controls><div class=bio-run-chip>GPU4 ACCEPTANCE · SIX CONDITIONS</div>
     <div class=bio-play-controls><button type=button data-drug-previous>←</button>
       <button type=button data-drug-play>▶ PLAY</button>
       <button type=button data-drug-next>→</button></div></div>
-  <div class=bio-replay-scrubber><div><span>COMPOUND-DOSE SCRUBBER</span>
-    <b data-drug-field=position>01 / {len(view["candidates"]):02d}</b></div>
-    <input class=bio-slider data-drug-slider type=range min=0 max={len(view["candidates"]) - 1}
-      value=0 aria-label="Choose GPU-tested drug condition"></div>
-  <div class=drug-story>
-    <article class=drug-stage-card><span>01 · APPLY COMPOUND + DOSE</span>
-      <img class=drug-molecule data-drug-molecule
-        alt="RDKit two-dimensional molecular structure">
-      <small class=drug-profile-note>RDKIT 2D STRUCTURE · FROM CANONICAL SMILES</small>
-      <strong data-drug-field=compound>—</strong><b data-drug-field=dose>—</b>
-      <em data-drug-field=formula>—</em>
-      <code data-drug-field=smiles>—</code>
-      <div class=drug-descriptors><span data-drug-field=weight>MW —</span>
-        <span data-drug-field=logp>LOGP —</span>
-        <span data-drug-field=tpsa>TPSA —</span></div></article>
-    <div class=bio-story-arrow><i></i><span>STATE</span></div>
-    <article class=drug-stage-card><span>02 · STATE PREDICTS RESPONSE</span>
-      <div class=bio-response-matrix data-drug-matrix
-        aria-label="Fresh GPU4 STATE response matrix">{cells}</div>
-      <div class=bio-matrix-axis><span>8 DISPLAYED / 64 OUTPUT ROWS</span>
-        <span>12 TOP |Δ| FEATURES</span></div>
-      <strong data-drug-field=effect>—</strong><b>GPU FORWARD EFFECT RMS</b>
-      <p data-drug-field=features>—</p></article>
-    <div class=bio-story-arrow><i></i><span>EVALUATE</span></div>
-    <article class=drug-stage-card data-drug-evaluator><span>03 · SHOULD WE REVIEW IT?</span>
-      <strong data-drug-field=verdict>—</strong><p data-drug-field=verdictCopy>—</p>
-      <div class=drug-loss-head><span>RESPONSE MSE · LOWER IS BETTER</span></div>
-      <div class=drug-loss><label>STATE MSE <i data-drug-state-bar></i>
-        <b data-drug-field=stateLoss>—</b></label>
-        <label>No-change MSE <i data-drug-floor-bar></i>
-        <b data-drug-field=floorLoss>—</b></label></div>
-      <small>If STATE MSE ≥ no-change MSE, the condition is a hidden failure and receives
-        high review priority. Labels join only after inference.</small></article>
-  </div>
-  <div class=drug-panel-caveat><b>DISPLAY NOTE</b><span>The acceptance input repeats the
-    official C32 control-reference pseudobulk. Matrix rows validate the checkpoint path;
-    they do not show biological single-cell variation.</span></div>
-  <footer class=bio-canvas-footer><span>ACTUAL CHECKPOINT OUTPUT · 64 ROWS × 2,000 HVGS</span>
-    <span>RDKit {esc(view["chemistry"]["rdkit_revision"])} · SANDBOX EXIT 0</span></footer>
+  <div class=bio-live-grid><article class=bio-replay-media>
+    <header><b>LIVE VIRTUAL CELL RESPONSE</b>
+      <span>Compound + dose → predicted response → review priority</span></header>
+    <div class=bio-replay-scrubber><div><span>CONDITION SCRUBBER</span>
+      <b data-drug-field=position>01 / {len(view["candidates"]):02d}</b></div>
+      <input class=bio-slider data-drug-slider type=range min=0
+        max={len(view["candidates"]) - 1} value=0
+        aria-label="Choose GPU-tested drug condition"></div>
+    <div class=drug-story>
+      <article class=drug-stage-card><span>01 · PERTURB</span>
+        <img class=drug-molecule data-drug-molecule
+          alt="RDKit two-dimensional molecular structure">
+        <small class=drug-profile-note>RDKIT 2D STRUCTURE · CANONICAL SMILES</small>
+        <strong data-drug-field=compound>—</strong><b data-drug-field=dose>—</b>
+        <em data-drug-field=formula>—</em><code data-drug-field=smiles>—</code>
+        <div class=drug-descriptors><span data-drug-field=weight>MW —</span>
+          <span data-drug-field=logp>LOGP —</span>
+          <span data-drug-field=tpsa>TPSA —</span></div></article>
+      <div class=bio-story-arrow><i></i><span>STATE</span></div>
+      <article class=drug-stage-card><span>02 · VIRTUAL CELL</span>
+        <div class=bio-matrix-head><b>VC FEATURE-RESPONSE PROFILE</b><i>Δ VS CONTROL</i></div>
+        <svg class=drug-response-profile data-drug-profile viewBox="0 0 420 190" role=img
+          aria-label="Mean STATE feature response across displayed pseudobulk outputs">
+          <line class=drug-profile-zero x1=18 x2=402 y1=95 y2=95/>
+          <polyline data-drug-profile-line points=""/>
+          {"".join('<circle data-drug-profile-point r="4"/>' for _ in range(12))}</svg>
+        <div class=bio-matrix-axis><span>MEAN OF 8 DISPLAYED OUTPUT ROWS</span>
+          <span>12 TOP |Δ| FEATURES</span></div>
+        <strong data-drug-field=effect>—</strong><b>GPU FORWARD EFFECT RMS</b>
+        <p data-drug-field=features>—</p></article>
+      <div class=bio-story-arrow><i></i><span>READOUT</span></div>
+      <article class=drug-stage-card data-drug-evaluator><span>03 · RESPONSE QUALITY</span>
+        <strong data-drug-field=verdict>—</strong><p data-drug-field=verdictCopy>—</p>
+        <div class=drug-loss-head><span>RESPONSE MSE · LOWER IS BETTER</span></div>
+        <div class=drug-loss><label>STATE MSE <i data-drug-state-bar></i>
+          <b data-drug-field=stateLoss>—</b></label>
+          <label>No-change MSE <i data-drug-floor-bar></i>
+          <b data-drug-field=floorLoss>—</b></label></div>
+        <small>Labels join only after inference. A STATE loss no better than the
+          no-change control marks a high-priority review condition.</small></article>
+    </div>
+    <div class=drug-panel-caveat><b>DISPLAY NOTE</b><span>The acceptance input repeats the
+      official C32 control-reference pseudobulk. Matrix rows validate the checkpoint path;
+      they do not show biological single-cell variation.</span></div>
+    <footer class=bio-canvas-footer><span>ACTUAL CHECKPOINT OUTPUT · 64 ROWS × 2,000 HVGS</span>
+      <span>RDKit {esc(view["chemistry"]["rdkit_revision"])} · SANDBOX EXIT 0</span></footer>
+  </article><aside class=bio-live-stats>
+    <div class=bio-round-readout><div><strong data-drug-field=sidePosition>01</strong>
+      <span> / {len(view["candidates"]):02d} CONDITIONS</span></div>
+      <span class=bio-live-status data-drug-field=sideStatus>RECORDED</span></div>
+    <div class=bio-primary-score><span>ALPHAAPOLLO RECALL @ FIXED 5% BUDGET</span>
+      <strong>{score}</strong><b>{result}</b></div>
+    <div class=bio-replay-baseline><span>VC-ONLY BASELINE</span>
+      <strong>{baseline["recall_at_5pct"]:.3f}</strong>
+      <b>{baseline["hits_at_budget"]}/{baseline["failure_count"]} failures ·
+        top {baseline["budget_count"]}</b></div>
+    <div class=bio-live-metrics>
+      <div><span>Loop status</span><b>{loop_status}</b></div>
+      <div><span>Task conditions</span><b>{view["task"]["candidate_count"]}</b></div>
+      <div><span>Review budget</span><b>{baseline["budget_count"]}</b></div>
+      <div><span>GPU forward</span><b>{view["inference"]["duration_s"]:.2f}s</b></div></div>
+    {trajectory}
+    <article class=bio-llm-output><span>LLM OUTPUT TRAJECTORY</span>
+      <b>{esc(strategy)}</b><p>{esc(result)}</p></article>
+    <div class=bio-evidence-tray>
+      <article><span>STATE TOOL CALL</span>
+        <p data-drug-field=sideEvidence>GPU response</p></article>
+      <article><span>RDKIT EVIDENCE</span>
+        <p>Structure · formula · descriptors · similarity</p></article>
+      <article><span>SANDBOX DECISION</span><p>Aggregate metric accepts improvement;
+        regressions roll back.</p></article></div>
+  </aside></div>
 </section>
 <script id=bio-drug-data type=application/json>{payload}</script>
 <script src="/ui-assets/bio_drug_replay.js"></script>"""
@@ -1651,7 +1701,7 @@ def bio_step_replay(view: dict) -> str:
         if baseline_budget is not None
         else ""
     )
-    return f"""<section class=bio-live data-bio-replay>
+    return f"""<section class=bio-live data-bio-replay data-bio-replay-shell>
   <div class=bio-live-controls><div class=bio-run-chip>STATE · GENE RANKING EVOLUTION</div>
     <div class=bio-play-controls><button type=button data-bio-previous>←</button>
       <button type=button data-bio-play>▶ PLAY</button>
@@ -2181,7 +2231,7 @@ def demo_overview(view: dict) -> str:
 <header class=section-head><div><span class=section-kicker>WORKFLOW</span>
   <h3>Evidence → proposal → verification</h3>
   <p>The agent calls one scientific tool, reads its result, and revises the accepted head.</p>
-  </div><b>5× EVOLUTION LOOP</b></header>
+  </div><b>{len(evaluated) - 1}× EVOLUTION LOOP</b></header>
 <div class=workflow-shell>
   {_virtual_cell_visual(view)}
   <div class=dag>{dag}</div>

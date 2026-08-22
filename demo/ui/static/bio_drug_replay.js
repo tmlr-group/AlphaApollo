@@ -6,7 +6,8 @@
   if (!root || !source) return;
   const candidates = JSON.parse(source.textContent).candidates;
   const slider = root.querySelector("[data-drug-slider]");
-  const matrixCells = Array.from(root.querySelectorAll("[data-drug-matrix] i"));
+  const profileLine = root.querySelector("[data-drug-profile-line]");
+  const profilePoints = Array.from(root.querySelectorAll("[data-drug-profile-point]"));
   let current = 0;
   let timer = null;
 
@@ -23,6 +24,7 @@
     const released = item.released_state;
     const response = forward.response_matrix;
     text("position", `${String(current + 1).padStart(2, "0")} / ${String(candidates.length).padStart(2, "0")}`);
+    text("sidePosition", String(current + 1).padStart(2, "0"));
     text("compound", item.compound);
     text("dose", `${item.dose_um} µM`);
     text("formula", chemistry.molecular_formula);
@@ -35,20 +37,34 @@
     root.querySelector("[data-drug-molecule]").src =
       `data:image/svg+xml;charset=utf-8,${encodeURIComponent(chemistry.structure_svg)}`;
 
-    const values = response.values.flat();
+    const values = response.values;
+    const featureMeans = response.feature_ids.map((_, featureIndex) =>
+      values.reduce((total, row) => total + Number(row[featureIndex]), 0) / values.length);
     const scale = Math.max(Number(response.scale), 0.000001);
-    matrixCells.forEach((cell, cellIndex) => {
-      const value = Number(values[cellIndex]);
-      const strength = Math.min(Math.abs(value) / scale, 1);
-      const hue = value >= 0 ? "185, 235, 255" : "195, 127, 255";
-      cell.style.background = `rgba(${hue}, ${0.12 + strength * 0.88})`;
-      cell.style.transform = `scale(${0.82 + strength * 0.18})`;
-      cell.title = `${value >= 0 ? "+" : ""}${finite(value, 4)}`;
+    const coordinates = featureMeans.map((value, featureIndex) => {
+      const normalized = Math.max(-1, Math.min(1, value / scale));
+      return [18 + featureIndex * (384 / Math.max(1, featureMeans.length - 1)), 95 - normalized * 72];
+    });
+    profileLine.setAttribute("points", coordinates.map(([x, y]) => `${x},${y}`).join(" "));
+    profilePoints.forEach((point, featureIndex) => {
+      const [x, y] = coordinates[featureIndex];
+      const value = featureMeans[featureIndex];
+      point.setAttribute("cx", x);
+      point.setAttribute("cy", y);
+      point.dataset.direction = value < 0 ? "down" : "up";
+      point.querySelector("title")?.remove();
+      const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+      title.textContent = `${response.feature_ids[featureIndex]} ${value >= 0 ? "+" : ""}${finite(value, 4)}`;
+      point.appendChild(title);
     });
 
     const failed = Boolean(released.model_failure);
     const evaluator = root.querySelector("[data-drug-evaluator]");
+    const sideStatus = field("sideStatus");
     evaluator.dataset.outcome = failed ? "high" : "lower";
+    sideStatus.dataset.priority = failed ? "high" : "lower";
+    text("sideStatus", failed ? "HIGH REVIEW" : "LOWER REVIEW");
+    text("sideEvidence", `${item.compound} ${item.dose_um} µM · effect RMS ${finite(forward.effect_rms, 4)}`);
     text("verdict", failed ? "HIGH REVIEW PRIORITY" : "LOWER REVIEW PRIORITY");
     text("verdictCopy", failed
       ? "STATE MSE does not beat the no-change MSE on measured response."
