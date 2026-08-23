@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import socket
 import sys
+import time
 import types
 from typing import Any
 
@@ -26,14 +27,17 @@ class _FakeConnection:
 
 
 class _FakeWebsocketClientPolicy:
-    """Records calls; optionally stalls in infer to exercise the deadline."""
+    """Records calls; optionally stalls in construct or infer for deadline tests."""
 
     constructed: list[dict[str, Any]] = []
     infer_inputs: list[dict[str, Any]] = []
     infer_calls: list[None] = []
+    construct_stall_s: float | None = None
     stall_s: float | None = None
 
     def __init__(self, *, host: str, port: int, api_key: str | None = None) -> None:
+        if type(self).construct_stall_s is not None:
+            time.sleep(type(self).construct_stall_s)
         self._uri = f"ws://{host}:{port}"
         self._ws = _FakeConnection()
         type(self).constructed.append({"host": host, "port": port, "api_key": api_key})
@@ -45,8 +49,6 @@ class _FakeWebsocketClientPolicy:
         type(self).infer_inputs.append(obs)
         type(self).infer_calls.append(None)
         if type(self).stall_s is not None:
-            import time
-
             time.sleep(type(self).stall_s)
         return {"actions": [[0.0] * 7 for _ in range(10)]}
 
@@ -61,6 +63,7 @@ def fake_client(monkeypatch: pytest.MonkeyPatch) -> type[_FakeWebsocketClientPol
     _FakeWebsocketClientPolicy.constructed.clear()
     _FakeWebsocketClientPolicy.infer_inputs.clear()
     _FakeWebsocketClientPolicy.infer_calls.clear()
+    _FakeWebsocketClientPolicy.construct_stall_s = None
     _FakeWebsocketClientPolicy.stall_s = None
     return _FakeWebsocketClientPolicy
 
@@ -149,3 +152,32 @@ def test_nonpositive_deadlines_are_refused(fake_client, reachable_port) -> None:
         _policy(reachable_port, startup_timeout_s=0)
     with pytest.raises(ValueError):
         _policy(reachable_port, infer_timeout_s=0)
+
+
+def test_tcp_attempt_timeout_is_capped_to_the_remaining_budget(fake_client, monkeypatch) -> None:
+    # A stalled connect must end at its own timeout, and that timeout must be
+    # the budget still on the clock — not the fixed 5s slice the review found.
+    attempt_timeouts: list[float] = []
+
+    def stalling_create_connection(address, timeout=None):
+        attempt_timeouts.append(timeout)
+        time.sleep(timeout)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(socket, "create_connection", stalling_create_connection)
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        _policy(8000, startup_timeout_s=0.5)
+    elapsed = time.monotonic() - start
+    assert attempt_timeouts[0] == pytest.approx(0.5, abs=0.05)
+    assert len(attempt_timeouts) == 1  # the exhausted budget starts no new attempt
+    assert elapsed < 0.9  # the old uncapped attempt alone could burn 5s
+
+
+def test_handshake_stall_times_out_within_the_startup_budget(fake_client, reachable_port) -> None:
+    fake_client.construct_stall_s = 3.0
+    start = time.monotonic()
+    with pytest.raises(TimeoutError, match="handshake"):
+        _policy(reachable_port, startup_timeout_s=0.4)
+    elapsed = time.monotonic() - start
+    assert elapsed < 0.9  # the removed 1.0s floor would push this to >= 1.0s

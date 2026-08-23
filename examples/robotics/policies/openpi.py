@@ -80,30 +80,39 @@ class OpenPIClientPolicy:
         self._closed = False
         self._client = None
 
+        # startup_timeout_s is the whole startup bound: it covers every TCP
+        # attempt and the metadata handshake together, so each attempt gets
+        # only the budget still on the clock, never a fixed slice.
+        not_ready = (
+            f"OpenPI policy server at {host}:{port} was not ready within {startup_timeout_s}s"
+        )
         deadline = time.monotonic() + startup_timeout_s
         while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(not_ready) from None
             try:
-                with socket.create_connection((host, port), timeout=5.0):
+                with socket.create_connection((host, port), timeout=min(5.0, remaining)):
                     pass
                 break
             except OSError:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(
-                        f"OpenPI policy server at {host}:{port} did not accept a "
-                        f"connection within {startup_timeout_s}s"
-                    ) from None
+                # The deadline is re-checked before the next attempt, so an
+                # exhausted budget never starts a new connection.
                 time.sleep(min(5.0, max(0.0, deadline - time.monotonic())))
 
         # The server is up, so the official constructor's own wait loop ends
-        # immediately; the deadline still bounds its metadata handshake.
+        # immediately; the handshake gets exactly the budget still remaining.
         def construct() -> Any:
             return websocket_client_policy.WebsocketClientPolicy(
                 host=host, port=port, api_key=api_key
             )
 
+        handshake_budget = deadline - time.monotonic()
+        if handshake_budget <= 0:
+            raise TimeoutError(not_ready) from None
         self._client = _call_with_deadline(
             construct,
-            max(1.0, deadline - time.monotonic()),
+            handshake_budget,
             "OpenPI policy server handshake",
         )
 
