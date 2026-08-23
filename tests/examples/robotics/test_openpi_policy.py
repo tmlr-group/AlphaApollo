@@ -1,0 +1,134 @@
+"""CPU tests for ``OpenPIPolicy`` (#294 policy-layer slice).
+
+No ``openpi_client`` install is required: the websocket client module is
+stubbed via ``sys.modules`` (the pattern established by the robocasa snapshot
+tests). The constructor's reachability pre-check runs against a real local
+listening socket so the code path under test is the production one.
+"""
+
+from __future__ import annotations
+
+import socket
+import sys
+import types
+from typing import Any
+
+import pytest
+
+
+class _FakeConnection:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeWebsocketClientPolicy:
+    """Records calls; optionally stalls in infer to exercise the deadline."""
+
+    constructed: list[dict[str, Any]] = []
+    infer_inputs: list[dict[str, Any]] = []
+    infer_calls: list[None] = []
+    stall_s: float | None = None
+
+    def __init__(self, *, host: str, port: int, api_key: str | None = None) -> None:
+        self._uri = f"ws://{host}:{port}"
+        self._ws = _FakeConnection()
+        type(self).constructed.append({"host": host, "port": port, "api_key": api_key})
+
+    def get_server_metadata(self) -> dict[str, Any]:
+        return {"config": "pi05_libero", "checkpoint": "gs://openpi-assets/checkpoints/pi05_libero"}
+
+    def infer(self, obs: dict) -> dict:
+        type(self).infer_inputs.append(obs)
+        type(self).infer_calls.append(None)
+        if type(self).stall_s is not None:
+            import time
+
+            time.sleep(type(self).stall_s)
+        return {"actions": [[0.0] * 7 for _ in range(10)]}
+
+
+@pytest.fixture()
+def fake_client(monkeypatch: pytest.MonkeyPatch) -> type[_FakeWebsocketClientPolicy]:
+    module = types.ModuleType("openpi_client.websocket_client_policy")
+    module.WebsocketClientPolicy = _FakeWebsocketClientPolicy  # type: ignore[attr-defined]
+    package = types.ModuleType("openpi_client")
+    monkeypatch.setitem(sys.modules, "openpi_client", package)
+    monkeypatch.setitem(sys.modules, "openpi_client.websocket_client_policy", module)
+    _FakeWebsocketClientPolicy.constructed.clear()
+    _FakeWebsocketClientPolicy.infer_inputs.clear()
+    _FakeWebsocketClientPolicy.infer_calls.clear()
+    _FakeWebsocketClientPolicy.stall_s = None
+    return _FakeWebsocketClientPolicy
+
+
+@pytest.fixture()
+def reachable_port() -> int:
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    yield listener.getsockname()[1]
+    listener.close()
+
+
+def _policy(port: int, **overrides: Any):
+    from examples.robotics.policies.openpi import OpenPIPolicy
+
+    kwargs: dict[str, Any] = {
+        "host": "127.0.0.1",
+        "port": port,
+        "startup_timeout_s": 2.0,
+        "infer_timeout_s": 5.0,
+    }
+    kwargs.update(overrides)
+    return OpenPIPolicy(**kwargs)
+
+
+def test_infer_delegates_exactly_once(fake_client, reachable_port) -> None:
+    policy = _policy(reachable_port)
+    out = policy.infer({"observation/state": [0.0] * 8})
+    assert len(out["actions"]) == 10
+    assert len(fake_client.infer_calls) == 1  # a failure would surface, never re-call
+
+
+def test_provenance_records_server_metadata(fake_client, reachable_port) -> None:
+    provenance = _policy(reachable_port).provenance
+    assert provenance["server_metadata"]["config"] == "pi05_libero"
+    assert provenance["endpoint"] == f"ws://127.0.0.1:{reachable_port}"
+
+
+def test_infer_deadline_closes_the_policy(fake_client, reachable_port) -> None:
+    fake_client.stall_s = 5.0
+    policy = _policy(reachable_port, infer_timeout_s=0.2)
+    with pytest.raises(TimeoutError):
+        policy.infer({})
+    with pytest.raises(RuntimeError):  # unusable after the abandoned call
+        policy.infer({})
+
+
+def test_close_is_idempotent_and_blocks_later_inference(fake_client, reachable_port) -> None:
+    policy = _policy(reachable_port)
+    connection = policy._client._ws
+    policy.close()
+    policy.close()
+    assert connection.closed
+    with pytest.raises(RuntimeError):
+        policy.infer({})
+
+
+def test_startup_deadline_when_no_server_listens(fake_client) -> None:
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    listener.close()  # nothing listens here anymore
+    with pytest.raises(TimeoutError):
+        _policy(port, startup_timeout_s=0.5)
+
+
+def test_nonpositive_deadlines_are_refused(fake_client, reachable_port) -> None:
+    with pytest.raises(ValueError):
+        _policy(reachable_port, startup_timeout_s=0)
+    with pytest.raises(ValueError):
+        _policy(reachable_port, infer_timeout_s=0)
