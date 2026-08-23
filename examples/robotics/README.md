@@ -13,8 +13,6 @@ the data and services they need:
   `*_env.jsonl` the `env_payload` JSON string the environment rebuilds the
   scene from);
 - `services/` — the MCP services the LIBERO demo talks to, in two tiers.
-- `configs/issue269/` plus `run_issue269_*.sh` — the matched four-case
-  Direct Pi0.5 versus bounded Codex + Pi0.5-only launch package from #269.
 
 All commands below are written to run from the repository root. That matters,
 because the two path families anchor differently: `dataset.path` and
@@ -24,22 +22,6 @@ examples do), while `environment.options.artifact_root` is a resource option
 and resolves against the working directory. From the repository root both land
 under `runs/<demo>/`; started elsewhere the outputs stay put and only the
 artifacts follow the working directory.
-
-## Matched Issue 269 four-case launchers
-
-The Issue 269 package is intentionally separate from the general-purpose demo:
-it pins the exact LIBERO-Pro cases and matched Direct/Codex conditions instead
-of showcasing the full robotics tool surface. Build and checksum the prepared
-bundle, set the three runtime environment variables, then use:
-
-```bash
-./examples/robotics/run_issue269_direct.sh
-./examples/robotics/run_issue269_codex_pi05_only.sh
-```
-
-See `configs/issue269/README.md` for the exact data-build, service, single-case,
-and artifact commands. The launchers verify prepared data but never generate it
-implicitly.
 
 ## Fixture tier: a dependency-free protocol demo
 

@@ -293,7 +293,7 @@ payload directly: it resolves the `liberopro` label to the `rpent-liberopro`
 package, refuses a LIBERO-Pro suite under `benchmark="libero"` and the reverse,
 and cross-checks the declared package distribution and version at reset. An optional positive
 `max_episode_steps` is accepted only when the caller states it. The preparer
-does not infer Issue 269's 300/520 evaluation budgets, copy BDDL or initial-state
+does not infer caller-specific evaluation budgets, copy BDDL or initial-state
 assets, generate checksums, or include case ids, evaluation seeds, Pi0.5 model
 identity, Agent configuration, backend code, or runnable examples.
 
