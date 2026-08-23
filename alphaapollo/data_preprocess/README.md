@@ -6,6 +6,7 @@ sources by benchmark:
 - `prepare_aime.py` owns AIME-specific row normalization.
 - `prepare_custom_data.py` maps user-selected columns from local or Hub data.
 - `robotics/prepare_libero.py` normalizes metadata-only LIBERO task records.
+- `robotics/check_libero_dataset.py` checks full pinned LIBERO Dataset coverage.
 - `robotics/prepare_liberopro.py` prepares the pinned LIBERO-Pro perturbation suites.
 - `robotics/prepare_robocasa.py` builds the vendored RoboCasa365 task-suite
   snapshot into a prepared dataset with the scene triplet in `env_payload`.
@@ -99,8 +100,8 @@ Rule of thumb: reach for `prepare_aime` for an AIME-shaped, integer-answer math
 dataset from a known layout. Reach for `prepare_custom_data` for anything else,
 including AIME-like data whose answers are not integers in `[0, 999]` or whose
 columns you want to select explicitly. Reach for `robotics.prepare_libero` for
-metadata exported from one of the five official LIBERO suites. Reach for
-`robotics.prepare_liberopro` for the packaged LIBERO-Pro perturbation
+metadata exported from one of the five supported LIBERO registry partitions.
+Reach for `robotics.prepare_liberopro` for the packaged LIBERO-Pro perturbation
 suites; it deliberately excludes base LIBERO, historical experiment suites,
 and dynamic `*_temp` registries.
 `prepare_robocasa` is not a choice you make -- it builds the one vendored
@@ -157,6 +158,25 @@ prepared = prepare_from_checkout(
     output_root="./data",
 )
 ```
+
+Before using a new checkout for formal evaluation, run the full pinned Dataset
+check and keep its machine-readable report:
+
+```bash
+python -m alphaapollo.data_preprocess.robotics.check_libero_dataset \
+  --checkout-path /opt/LIBERO \
+  --report ./libero-dataset-conformance.json
+```
+
+The default pin is official LIBERO
+`8f1084e3132a39270c3a13ebe37270a43ece2a01`. The command requires that exact
+clean Git checkout and checks all five prepared partitions: 130 Tasks and all
+6,500 committed Initial States (50 per Task). It verifies Task metadata, BDDL
+and Initial-State files and content, prepared row identity and coverage,
+manifest integrity, and equality between two independent canonical builds. A
+passing or failing JSON report is written without local checkout or temporary
+build paths. The check does not start the Simulator or load Demonstration
+trajectories; Backend, evaluator, and VLA parity are separate contracts.
 
 `source_revision` identifies the metadata checkout; it is distinct from
 `environment_version`, which identifies the simulator/runtime contract. If

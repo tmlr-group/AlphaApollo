@@ -62,6 +62,21 @@ initial-state, and asset directories are not Python packages and ship no
 this preparer reads. Clone the official repository and pass `checkout_path`
 (`--checkout-path`) instead.
 
+`check_libero_dataset.py` is the full conformance path for the official pin
+`8f1084e3132a39270c3a13ebe37270a43ece2a01`. It requires a clean checkout,
+loads all 130 Tasks and 6,500 committed Initial States across AlphaApollo's five
+prepared partitions, checks the referenced BDDL and Initial-State assets, and
+compares two complete canonical prepared builds and their integrity-checked
+manifests. Its report records content evidence but not the local checkout or
+temporary output paths. It deliberately excludes Simulator execution and
+Demonstration HDF5 contents.
+
+The pinned checkout calls `torch.load()` without `weights_only`. PyTorch 2.6+
+changed that default while the committed Initial-State files contain NumPy
+arrays. AlphaApollo keeps the safer loader enabled and scopes a NumPy-only
+`safe_globals` allowance to the serialized checkout import session; it neither
+sets `weights_only=False` globally nor modifies the official checkout.
+
 ## LIBERO-Pro distribution boundary
 
 `prepare_liberopro.py` targets the RLinf distribution `rpent-liberopro==0.1.1`

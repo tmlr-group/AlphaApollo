@@ -311,15 +311,22 @@ def _checkout_config(import_root: Path) -> Iterator[None]:
     """Give one LIBERO checkout a deterministic, non-interactive config."""
 
     package_root = import_root / "libero" / "libero"
-    config = {
-        "benchmark_root": str(package_root),
-        "bddl_files": str(package_root / "bddl_files"),
-        "init_states": str(package_root / "init_files"),
-        "datasets": str(package_root.parent / "datasets"),
-        "assets": str(package_root / "assets"),
-    }
     previous = os.environ.get("LIBERO_CONFIG_PATH")
     with tempfile.TemporaryDirectory(prefix=".alphaapollo-libero-config-") as config_root:
+        # Demonstration HDF5s are a separate optional download. LIBERO warns on
+        # every get_libero_path() call when their configured directory is
+        # absent, even when only BDDL and Initial States are requested. Point
+        # that optional key at an existing empty directory so a full metadata
+        # conformance run does not emit one misleading warning per Task.
+        datasets_root = Path(config_root) / "datasets"
+        datasets_root.mkdir()
+        config = {
+            "benchmark_root": str(package_root),
+            "bddl_files": str(package_root / "bddl_files"),
+            "init_states": str(package_root / "init_files"),
+            "datasets": str(datasets_root),
+            "assets": str(package_root / "assets"),
+        }
         config_path = Path(config_root) / "config.yaml"
         config_path.write_text(canonical_json(config) + "\n", encoding="utf-8")
         os.environ["LIBERO_CONFIG_PATH"] = config_root
@@ -330,6 +337,52 @@ def _checkout_config(import_root: Path) -> Iterator[None]:
                 os.environ.pop("LIBERO_CONFIG_PATH", None)
             else:
                 os.environ["LIBERO_CONFIG_PATH"] = previous
+
+
+@contextmanager
+def _initial_state_load_compat(benchmark_module: Any) -> Iterator[None]:
+    """Allow the pinned official NumPy state files under PyTorch 2.6+.
+
+    LIBERO's benchmark API calls ``torch.load(path)`` without an explicit
+    ``weights_only`` argument. PyTorch 2.6 changed that default to ``True``,
+    while LIBERO's committed ``*.pruned_init`` files contain plain NumPy
+    arrays. Keep the safer loader enabled and allow only the NumPy globals
+    needed to reconstruct those arrays. The allowance is scoped to the
+    serialized LIBERO import session and is restored before returning.
+
+    Older PyTorch versions and lightweight benchmark stubs may expose no
+    ``safe_globals`` context manager. Their historical loader behavior is
+    left untouched.
+    """
+
+    torch_module = getattr(benchmark_module, "torch", None)
+    serialization = getattr(torch_module, "serialization", None)
+    safe_globals = getattr(serialization, "safe_globals", None)
+    if not callable(safe_globals):
+        yield
+        return
+
+    import numpy as np
+
+    try:
+        numpy_multiarray = importlib.import_module("numpy._core.multiarray")
+    except ImportError:  # NumPy 1.x
+        numpy_multiarray = importlib.import_module("numpy.core.multiarray")
+    reconstruct = numpy_multiarray._reconstruct
+    reconstruct_entry: Any = reconstruct
+    if getattr(reconstruct, "__module__", None) != "numpy.core.multiarray":
+        # NumPy 2 moved the implementation to numpy._core, but the pinned
+        # checkpoint records the historical module name. PyTorch accepts an
+        # explicit serialized name for exactly this compatibility case.
+        reconstruct_entry = (reconstruct, "numpy.core.multiarray._reconstruct")
+    allowed = [
+        reconstruct_entry,
+        np.ndarray,
+        np.dtype,
+        type(np.dtype(np.float64)),
+    ]
+    with safe_globals(allowed):
+        yield
 
 
 @contextmanager
@@ -376,7 +429,8 @@ def _benchmark_api_locked(
         get_benchmark_dict = getattr(module, "get_benchmark_dict", None)
         if not callable(get_benchmark_dict):
             raise RuntimeError("the installed LIBERO checkout exposes no get_benchmark_dict API")
-        yield get_benchmark_dict
+        with _initial_state_load_compat(module):
+            yield get_benchmark_dict
         return
 
     root = Path(checkout_path).expanduser().resolve()
@@ -415,7 +469,8 @@ def _benchmark_api_locked(
                 get_benchmark_dict = getattr(module, "get_benchmark_dict", None)
                 if not callable(get_benchmark_dict):
                     raise RuntimeError("the LIBERO checkout exposes no get_benchmark_dict API")
-                yield get_benchmark_dict
+                with _initial_state_load_compat(module):
+                    yield get_benchmark_dict
         finally:
             for name in list(sys.modules):
                 if name == "libero" or name.startswith("libero."):

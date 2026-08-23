@@ -17,6 +17,7 @@ from alphaapollo.data_preprocess import read_prepared, read_records
 from alphaapollo.data_preprocess.robotics.prepare_libero import (
     LIBERO_SUITES,
     _benchmark_api,
+    _initial_state_load_compat,
     main,
     prepare,
     prepare_from_checkout,
@@ -852,6 +853,35 @@ def get_benchmark_dict():
         encoding="utf-8",
     )
     return root
+
+
+def test_libero_initial_state_safe_globals_are_scoped_to_the_import_session() -> None:
+    active = False
+    captured: list[object] = []
+
+    class _SafeGlobals:
+        def __init__(self, allowed: list[object]) -> None:
+            captured.extend(allowed)
+
+        def __enter__(self) -> None:
+            nonlocal active
+            active = True
+
+        def __exit__(self, *_args: object) -> None:
+            nonlocal active
+            active = False
+
+    module = SimpleNamespace(
+        torch=SimpleNamespace(
+            serialization=SimpleNamespace(safe_globals=_SafeGlobals),
+        )
+    )
+
+    with _initial_state_load_compat(module):
+        assert active
+        assert captured
+
+    assert not active
 
 
 def test_libero_checkout_validation_accepts_a_matching_row(
