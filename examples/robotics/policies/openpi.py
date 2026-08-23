@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any, TypeVar
 
-__all__ = ["OpenPIPolicy"]
+__all__ = ["OpenPIClientPolicy"]
 
 _T = TypeVar("_T")
 
@@ -52,7 +52,7 @@ def _call_with_deadline(fn: Callable[[], _T], timeout_s: float, failure: str) ->
     return outcome[0]
 
 
-class OpenPIPolicy:
+class OpenPIClientPolicy:
     """``VLAPolicy`` implementation delegating to an OpenPI policy server.
 
     Connects once at construction and reuses the connection for the whole
@@ -152,5 +152,5 @@ class OpenPIPolicy:
 
     def _open_client(self) -> Any:
         if self._closed or self._client is None:
-            raise RuntimeError("OpenPIPolicy is closed")
+            raise RuntimeError("OpenPIClientPolicy is closed")
         return self._client

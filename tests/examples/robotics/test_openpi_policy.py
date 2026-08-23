@@ -1,4 +1,4 @@
-"""CPU tests for ``OpenPIPolicy`` (#294 policy-layer slice).
+"""CPU tests for ``OpenPIClientPolicy`` (#294 policy-layer slice).
 
 No ``openpi_client`` install is required: the websocket client module is
 stubbed via ``sys.modules`` (the pattern established by the robocasa snapshot
@@ -13,6 +13,7 @@ import sys
 import types
 from typing import Any
 
+import numpy as np
 import pytest
 
 
@@ -74,7 +75,7 @@ def reachable_port() -> int:
 
 
 def _policy(port: int, **overrides: Any):
-    from examples.robotics.policies.openpi import OpenPIPolicy
+    from examples.robotics.policies.openpi import OpenPIClientPolicy
 
     kwargs: dict[str, Any] = {
         "host": "127.0.0.1",
@@ -83,7 +84,7 @@ def _policy(port: int, **overrides: Any):
         "infer_timeout_s": 5.0,
     }
     kwargs.update(overrides)
-    return OpenPIPolicy(**kwargs)
+    return OpenPIClientPolicy(**kwargs)
 
 
 def test_infer_delegates_exactly_once(fake_client, reachable_port) -> None:
@@ -91,6 +92,22 @@ def test_infer_delegates_exactly_once(fake_client, reachable_port) -> None:
     out = policy.infer({"observation/state": [0.0] * 8})
     assert len(out["actions"]) == 10
     assert len(fake_client.infer_calls) == 1  # a failure would surface, never re-call
+
+
+def test_infer_forwards_the_request_without_rewriting(fake_client, reachable_port) -> None:
+    # Case 1's contract: every key, value, shape, and dtype reaches the client
+    # unchanged; this class never branches on benchmark-specific content.
+    request = {
+        "observation/image": np.zeros((224, 224, 3), dtype=np.uint8),
+        "observation/wrist_image": np.zeros((224, 224, 3), dtype=np.uint8),
+        "observation/state": np.zeros(8, dtype=np.float32),
+        "prompt": "put the bowl on the plate",
+    }
+    _policy(reachable_port).infer(request)
+    forwarded = fake_client.infer_inputs[0]
+    assert forwarded.keys() == request.keys()
+    for key, value in request.items():
+        np.testing.assert_array_equal(forwarded[key], value)
 
 
 def test_provenance_records_server_metadata(fake_client, reachable_port) -> None:

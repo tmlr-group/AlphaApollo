@@ -1,12 +1,12 @@
 """VLA policy implementations for the robotics examples.
 
 The supported import surface is this package: ``VLAPolicy`` from
-:mod:`examples.robotics.policies.protocol` and the concrete
-:class:`~examples.robotics.policies.openpi.OpenPIPolicy`. Benchmark-specific
-input/output conversion lives beside the consumers, not here.
+:mod:`examples.robotics.policies.base` and the concrete
+:class:`~examples.robotics.policies.openpi.OpenPIClientPolicy`. Benchmark-specific
+input/output conversion is the shared adapter owned by #304, not this package.
 """
 
-from examples.robotics.policies.openpi import OpenPIPolicy
-from examples.robotics.policies.protocol import VLAPolicy
+from examples.robotics.policies.base import VLAPolicy
+from examples.robotics.policies.openpi import OpenPIClientPolicy
 
-__all__ = ["OpenPIPolicy", "VLAPolicy"]
+__all__ = ["OpenPIClientPolicy", "VLAPolicy"]
