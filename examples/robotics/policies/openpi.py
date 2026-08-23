@@ -6,12 +6,12 @@ module speaks only the official WebSocket client protocol from the
 lightweight ``openpi_client`` package, so the AlphaApollo process never
 imports the OpenPI JAX runtime.
 
-The pinned ``WebsocketClientPolicy`` has two gaps this class closes: its
-constructor waits for the server forever, and it exposes no ``close()``.
-Both get explicit, bounded behavior here. A third gap — ``infer`` accepting
-no timeout — is closed by running each delegated call on a daemon thread
-with a deadline; a call that misses the deadline is abandoned, never
-retried, and the connection is marked unusable.
+The pinned ``WebsocketClientPolicy`` leaves three lifecycle gaps this class
+closes. Its constructor waits for the server forever, so startup gets a
+reachability deadline. It exposes no ``close()``, so cleanup is explicit and
+idempotent here. And ``infer`` accepts no timeout, so each delegated call
+runs on a daemon thread with a deadline; a call that misses it is abandoned,
+never retried, and the connection is marked unusable.
 """
 
 from __future__ import annotations
@@ -126,7 +126,11 @@ class OpenPIClientPolicy:
         client = self._open_client()
         try:
             return _call_with_deadline(
-                lambda: client.infer(dict(inputs)), self._infer_timeout_s, "OpenPI inference"
+                # Snapshot before crossing to the worker thread, so a caller
+                # mutating the mapping mid-call cannot change what is packed.
+                lambda: client.infer(dict(inputs)),
+                self._infer_timeout_s,
+                "OpenPI inference",
             )
         except TimeoutError:
             # The abandoned call may have left a half-read response on the
