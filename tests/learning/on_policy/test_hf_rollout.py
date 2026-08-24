@@ -518,6 +518,8 @@ def test_scheduler_loop_fails_futures_on_bucketing_error():
         actor = SimpleNamespace(
             max_batch_size=8,
             max_wait_ms=5.0,
+            _updating=False,
+            _updating_deadline=0.0,
             _aborted=set(),
             _in_flight=set(),
             _queue=asyncio.Queue(),
@@ -553,3 +555,85 @@ def test_scheduler_loop_fails_futures_on_bucketing_error():
                 await task
 
     asyncio.run(run())
+
+
+# --------------------------------------------------------------------------- #
+# Weight-load mismatch visibility + whole-push update bracket
+# --------------------------------------------------------------------------- #
+def test_load_checked_raises_when_no_param_names_match():
+    """Teeth-check: an actor/server param-name drift (easy with trust_remote_code arches)
+    must FAIL the push — silently, rollout would serve the initial weights forever while
+    training moves on."""
+    import torch
+
+    from alphaapollo.learning.on_policy.hf_rollout_worker import _load_checked
+
+    model = torch.nn.Linear(4, 4)
+    with pytest.raises(RuntimeError, match="ZERO"):
+        _load_checked(model, {"totally.wrong.name": torch.zeros(4, 4)})
+
+
+def test_load_checked_warns_on_unexpected_keys_but_loads_matches(caplog):
+    """Partial mismatch (some keys valid, some unknown) warns naming the unknowns and
+    still loads the valid ones — chunked pushes legitimately carry partial dicts."""
+    import torch
+
+    from alphaapollo.learning.on_policy.hf_rollout_worker import _load_checked
+
+    model = torch.nn.Linear(4, 4)
+    with caplog.at_level("WARNING"):
+        _load_checked(model, {"weight": torch.ones(4, 4), "stray.key": torch.zeros(1)})
+    assert "stray.key" in caplog.text
+    assert torch.equal(model.weight, torch.ones(4, 4))
+
+
+def test_update_weights_brackets_whole_push_with_update_pause(monkeypatch):
+    """The chunk sequence must run between set_updating(True) and set_updating(False):
+    each chunk's load takes the gen lock individually, so an unbracketed push lets a batch
+    scheduled between chunks sample half-old/half-new weights."""
+    import torch
+    import torch.multiprocessing.reductions as reductions
+
+    from alphaapollo.learning.on_policy import hf_rollout_worker as mod
+
+    adapter = _adapter_with_rank(0)
+    server = MagicMock()
+    adapter._ensure_server_handle = MagicMock(return_value=server)
+    monkeypatch.setattr(reductions, "reduce_tensor", lambda t: ("handle", t))
+    monkeypatch.setattr(mod.ray, "get", lambda *_a, **_k: True)
+
+    asyncio.run(adapter.update_weights(iter([("t0", torch.zeros(1)), ("t1", torch.zeros(1))])))
+
+    order = [name for name, _args, _kw in server.method_calls]
+    first, last = server.method_calls[0], server.method_calls[-1]
+    assert first[0] == "set_updating.remote" and first[1] == (True,), order
+    assert last[0] == "set_updating.remote" and last[1] == (False,), order
+    assert "load_weights_from_ipc.remote" in order, order
+
+
+def test_update_weights_releases_pause_even_when_push_fails(monkeypatch):
+    """A pusher that dies mid-update must not leave the server paused forever: the finally
+    clause still sends set_updating(False)."""
+    import torch
+    import torch.multiprocessing.reductions as reductions
+
+    from alphaapollo.learning.on_policy import hf_rollout_worker as mod
+
+    adapter = _adapter_with_rank(0)
+    server = MagicMock()
+    adapter._ensure_server_handle = MagicMock(return_value=server)
+    monkeypatch.setattr(reductions, "reduce_tensor", lambda t: ("handle", t))
+
+    calls = {"n": 0}
+
+    def flaky_get(_obj):
+        calls["n"] += 1
+        if calls["n"] == 2:  # first load_weights_from_ipc RPC fails
+            raise RuntimeError("RPC died")
+        return True
+
+    monkeypatch.setattr(mod.ray, "get", flaky_get)
+    with pytest.raises(RuntimeError, match="RPC died"):
+        asyncio.run(adapter.update_weights(iter([("t0", torch.zeros(1))])))
+    last = server.method_calls[-1]
+    assert last[0] == "set_updating.remote" and last[1] == (False,)

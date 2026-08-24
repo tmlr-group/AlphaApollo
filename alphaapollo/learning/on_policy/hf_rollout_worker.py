@@ -45,6 +45,7 @@ import logging
 import os
 import signal as _signal
 import sys as _sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -99,6 +100,41 @@ def _first_eos_index(tokens, eos_ids):
             if t == eos_ids:
                 return i
     return None
+
+
+# A weight update pauses generation for at most this long before the server resumes on its
+# own: a pusher that died between set_updating(True) and set_updating(False) must not freeze
+# rollout forever. Late resume is recoverable; a stuck server is not.
+_UPDATE_PAUSE_TIMEOUT_S = 300.0
+
+
+def _load_checked(model, state_dict) -> None:
+    """``load_state_dict(strict=False)`` with name mismatches made visible.
+
+    strict=False is required — chunked pushes carry partial dicts, and the server model holds
+    buffers no push includes. But a FULLY unmatched dict means the actor's param names and the
+    HF server's have drifted apart (easy with trust_remote_code custom arches): silently, the
+    server would keep serving the initial weights while training moves on — RL that "runs"
+    while the rollout policy never tracks the actor. Zero matches therefore raise; partially
+    unexpected keys warn, naming a sample.
+    """
+    model_keys = {n for n, _ in model.named_parameters()} | {n for n, _ in model.named_buffers()}
+    incoming = set(state_dict)
+    unexpected = sorted(incoming - model_keys)
+    if unexpected:
+        logger.warning(
+            "weight push carries %d keys the model does not define (first: %s); "
+            "check the actor/server param naming.",
+            len(unexpected),
+            unexpected[:5],
+        )
+    if not (incoming & model_keys):
+        raise RuntimeError(
+            f"weight push matched ZERO of the model's {len(model_keys)} params "
+            f"({len(incoming)} incoming, first: {sorted(incoming)[:5]}): the actor and the "
+            "HF server model disagree on parameter names, so rollout would never see updates."
+        )
+    model.load_state_dict(state_dict, strict=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -168,6 +204,8 @@ class HFServerActor:
         self._gen_lock = asyncio.Lock()  # serialize model.generate vs load_state_dict
         self._aborted: set = set()
         self._in_flight: set = set()  # request IDs currently in a running _run_batch
+        self._updating = False  # weight update in flight: scheduler pauses dequeuing
+        self._updating_deadline = 0.0
         self._exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hf-gen")
         self._scheduler_task = None
         logger.info(
@@ -262,6 +300,20 @@ class HFServerActor:
     async def _scheduler_loop(self):
         loop = asyncio.get_running_loop()
         while True:
+            # A multi-chunk weight update is in flight: dequeuing now would batch on
+            # half-old/half-new weights. Requests stay queued (they are NOT aborted). A
+            # deadline guards against a pusher that died between set_updating(True/False).
+            if self._updating:
+                if time.monotonic() > self._updating_deadline:
+                    logger.error(
+                        "weight-update pause exceeded %.0fs — resuming generation; "
+                        "a pusher likely died mid-update",
+                        _UPDATE_PAUSE_TIMEOUT_S,
+                    )
+                    self._updating = False
+                else:
+                    await asyncio.sleep(0.002)
+                    continue
             # Requests collected this tick. None until the first dequeue succeeds; tracked so the
             # except branch can fail out any requests it holds — otherwise a throw between dequeue
             # and _run_batch leaves their futures UNRESOLVED forever.
@@ -433,9 +485,21 @@ class HFServerActor:
             results.append(TokenOutput(token_ids=resp, stop_reason=stop_reason))
         return results
 
+    async def set_updating(self, flag: bool):
+        """Bracket a multi-chunk weight update: pause the scheduler for the WHOLE push.
+
+        Each chunk's load takes the gen lock individually, so without this bracket a batch
+        scheduled between chunks samples half-old/half-new weights. A deadline bounds a lost
+        resume (pusher died mid-update): the scheduler resumes and logs loudly rather than
+        freezing rollout forever.
+        """
+        self._updating = flag
+        self._updating_deadline = time.monotonic() + _UPDATE_PAUSE_TIMEOUT_S if flag else 0.0
+        return True
+
     async def load_weights(self, state_dict, global_steps=None):
         async with self._gen_lock:
-            self.model.load_state_dict(state_dict, strict=False)
+            _load_checked(self.model, state_dict)
         if global_steps is not None:
             self.global_steps = global_steps
         return True
@@ -454,7 +518,7 @@ class HFServerActor:
                 a = list(args)
                 a[6] = self._param_device.get(name, default_dev)
                 state_dict[name] = func(*a)
-            self.model.load_state_dict(state_dict, strict=False)
+            _load_checked(self.model, state_dict)
         if global_steps is not None:
             self.global_steps = global_steps
         return True
@@ -737,19 +801,25 @@ class HFServerAdapter(BaseRollout):
         ek = getattr(cfg, "engine_kwargs", None) or {}
         chunk_bytes = int(ek.get("weight_push_chunk_bytes") or (1024**3))
         server = self._ensure_server_handle()
-        chunk = []
-        used = 0
-        for name, t in weights:
-            chunk.append((name, t))
-            used += t.numel() * t.element_size()
-            if used >= chunk_bytes:
+        # Pause generation for the WHOLE chunk sequence (each chunk's load takes the gen lock
+        # individually — without the bracket, a batch between chunks sees torn weights).
+        ray.get(server.set_updating.remote(True))
+        try:
+            chunk = []
+            used = 0
+            for name, t in weights:
+                chunk.append((name, t))
+                used += t.numel() * t.element_size()
+                if used >= chunk_bytes:
+                    handles = [(n, reduce_tensor(x.detach().clone())) for n, x in chunk]
+                    ray.get(server.load_weights_from_ipc.remote(handles, global_steps=global_steps))
+                    chunk = []
+                    used = 0
+            if chunk:
                 handles = [(n, reduce_tensor(x.detach().clone())) for n, x in chunk]
                 ray.get(server.load_weights_from_ipc.remote(handles, global_steps=global_steps))
-                chunk = []
-                used = 0
-        if chunk:
-            handles = [(n, reduce_tensor(x.detach().clone())) for n, x in chunk]
-            ray.get(server.load_weights_from_ipc.remote(handles, global_steps=global_steps))
+        finally:
+            ray.get(server.set_updating.remote(False))
         return {}
 
     async def resume(self, tags=None, *args, **kwargs):
