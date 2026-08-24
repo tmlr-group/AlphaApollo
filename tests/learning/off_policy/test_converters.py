@@ -724,3 +724,119 @@ def test_mapping_export_refuses_empty_result(tmp_path, monkeypatch):
         _mp.MappingConverter().export(
             str(tmp_path), str(tmp_path), mapping=mapping, config=cfg, num_layers=2
         )
+
+
+# --------------------------------------------------------------------------- #
+# Round-4: real tokenizer shapes and per-target bias metadata
+# --------------------------------------------------------------------------- #
+def test_qwen2_export_resolves_eos_from_real_shaped_tokenizer(tmp_path, monkeypatch):
+    """Real Qwen-family tokenizer_config.json carries NO eos_token_id key — only the
+    eos_token STRING with the id in added_tokens_decoder (verified against the actual
+    Qwen2.5-0.5B files). The fallback must resolve that shape, and a LIST-valued
+    eos_token_id (multi-eos, a transformers-supported shape) must not crash the export."""
+    import json
+    import os
+
+    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
+
+    monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
+    kwargs = dict(
+        num_layers=2, hidden_size=4, num_attention_heads=2, num_query_groups=1, ffn_hidden_size=3
+    )
+
+    # real Qwen2.5 shape: string eos_token, id only in added_tokens_decoder
+    out = str(tmp_path / "real")
+    os.makedirs(out, exist_ok=True)
+    with open(out + "/tokenizer_config.json", "w") as f:
+        json.dump(
+            {
+                "eos_token": "<|endoftext|>",
+                "added_tokens_decoder": {
+                    "151643": {"content": "<|endoftext|>"},
+                    "151644": {"content": "<|im_end|>"},
+                },
+            },
+            f,
+        )
+    _q.Qwen2Converter().export(out, out, **kwargs)
+    assert json.load(open(out + "/config.json"))["eos_token_id"] == 151643, (
+        "real-shaped Qwen tokenizer failed to yield eos"
+    )
+
+    # multi-eos list: primary stop is the first id, and the export must not crash
+    out = str(tmp_path / "list")
+    os.makedirs(out, exist_ok=True)
+    with open(out + "/tokenizer_config.json", "w") as f:
+        json.dump({"eos_token_id": [128001, 128009]}, f)
+    _q.Qwen2Converter().export(out, out, **kwargs)
+    assert json.load(open(out + "/config.json"))["eos_token_id"] == 128001
+
+
+def test_causal_mlp_export_normalizes_string_eos(tmp_path, monkeypatch):
+    """The eos param flows through _resolve_eos's int() normalization — a string "63" must
+    land in config.json as the int 63, not as a string that breaks GenerationConfig at
+    generate time."""
+    import importlib
+    import json
+    import os
+    import sys
+
+    from alphaapollo.learning.off_policy.pretrain.converters import causal_mlp as _cm
+
+    fixture_dir = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+    )
+    if fixture_dir not in sys.path:
+        sys.path.insert(0, fixture_dir)
+    modeling = importlib.import_module("modeling_causal_mlp")
+    cfg = modeling.CausalMLPConfig(
+        vocab_size=64, hidden_size=24, num_hidden_layers=2, intermediate_size=48, conv_kernel=4
+    )
+    synth_sd = {
+        k: v.detach().clone() for k, v in modeling.CausalMLPForCausalLM(cfg).state_dict().items()
+    }
+    monkeypatch.setattr(_cm, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_cm, "_load_mcore_state_dict", lambda d: synth_sd)
+
+    out = str(tmp_path)
+    _cm.CausalMLPConverter().export(
+        out, out, hidden_size=24, ffn_size=48, conv_kernel=4, eos_token_id="63"
+    )
+    assert json.load(open(out + "/config.json"))["eos_token_id"] == 63
+
+
+def test_decoder_attention_bias_follows_target_capability(tmp_path, monkeypatch):
+    """attention_bias is target capability, not checkpoint state: Qwen2 slots are hardcoded
+    on (and a bias-free ckpt zero-fills them so the load report stays clean); Mistral's are
+    off; Llama's follow the trained flag."""
+    import json
+
+    from safetensors import safe_open
+
+    from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
+
+    monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
+    kwargs = dict(
+        num_layers=2, hidden_size=4, num_attention_heads=2, num_query_groups=1, ffn_hidden_size=3
+    )
+
+    # qwen2 target, bias-FREE checkpoint: flag True + zero-filled bias tensors
+    sd = _synth_decoder_sd(num_layers=2)
+    del sd["decoder.layers.self_attention.linear_qkv.bias"]
+    monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: sd)
+    out = str(tmp_path / "q2")
+    _dec.DecoderConverter().export(out, out, hf_model_type="qwen2", **kwargs)
+    cfg = json.load(open(out + "/config.json"))
+    assert cfg["attention_bias"] is True
+    with safe_open(out + "/model.safetensors", framework="pt") as f:
+        assert f.get_tensor("model.layers.0.self_attn.q_proj.bias") is not None
+
+    # mistral target, biased checkpoint: flag False, no bias tensors
+    monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
+    out = str(tmp_path / "ms")
+    _dec.DecoderConverter().export(out, out, hf_model_type="mistral", **kwargs)
+    cfg = json.load(open(out + "/config.json"))
+    assert cfg["attention_bias"] is False
+    with safe_open(out + "/model.safetensors", framework="pt") as f:
+        assert not [k for k in f.keys() if k.endswith("_proj.bias")]

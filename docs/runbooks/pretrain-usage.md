@@ -73,17 +73,19 @@ CUDA_VISIBLE_DEVICES=1,7 torchrun --nproc_per_node 2 --nnodes 1 --master_port 29
 
 ```bash
 cd ${REPO_ROOT:-$(pwd)}
+# 先拷 tokenizer(转换器只写 config.json + model.safetensors;且会从输出目录的
+# tokenizer_config.json 解析 eos_token_id 写进 config——Qwen 系真实文件没有
+# eos_token_id 键,转换器会经 eos_token 字符串 + added_tokens_decoder 反查)。
+# 没有它,HF-rollout 生成永不早停(转换器会对缺失打 WARNING;也可显式传
+# eos_token_id=<训练 eod>,NullTokenizer 冒烟即用此参数)。
+mkdir -p /tmp/code_hf
+cp "$QDIR"/tokenizer.json "$QDIR"/tokenizer_config.json "$QDIR"/vocab.json "$QDIR"/merges.txt /tmp/code_hf/
 python -c "
 from alphaapollo.learning.off_policy.pretrain.checkpoint_bridge import export_mcore_to_hf
 export_mcore_to_hf('/tmp/code_pretrain_ckpt', '/tmp/code_hf',
     num_layers=24, hidden_size=896, num_attention_heads=14, num_query_groups=2,
     ffn_hidden_size=4864, vocab_size=151936)   # vocab 会自动从 ckpt 的 embedding 实际 shape 推断
 "
-# ⚠️ checkpoint_bridge 只写 config.json + model.safetensors;tokenizer 文件要手动补。
-# 建议在 export 之前先 cp(见上):转换器会从输出目录的 tokenizer_config.json 读取
-# eos_token_id 写进 config——没有它,HF-rollout 生成永不早停(转换器会对缺失打 WARNING;
-# 也可显式传 eos_token_id=<训练 eod>,NullTokenizer 冒烟即用此参数)。
-cp "$QDIR"/tokenizer.json "$QDIR"/tokenizer_config.json "$QDIR"/vocab.json "$QDIR"/merges.txt /tmp/code_hf/
 ```
 
 ### 5. 喂 RL(verl SFT / RL)

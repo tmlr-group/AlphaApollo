@@ -139,13 +139,28 @@ def _eos_from_tokenizer_dir(hf_out_dir):
 
     The checkpoint's saved Megatron args carry neither the eps nor the eod (verified against
     mcore 0.18 torch_dist saves), so the tokenizer the run will actually load is the only
-    in-band source. Returns ``None`` when no tokenizer_config.json is there yet.
+    in-band source. Real tokenizer configs (Qwen family included) often carry NO
+    ``eos_token_id`` key — only the ``eos_token`` STRING, with the id recoverable from
+    ``added_tokens_decoder``; some carry a LIST of eos ids (transformers supports multi-eos).
+    Returns the primary (first) id, or ``None`` when nothing is staged/resolvable.
     """
     try:
         with open(os.path.join(hf_out_dir, "tokenizer_config.json")) as f:
-            v = json.load(f).get("eos_token_id")
-        return int(v) if v is not None else None
-    except (FileNotFoundError, ValueError, json.JSONDecodeError):
+            cfg = json.load(f)
+        v = cfg.get("eos_token_id")
+        if isinstance(v, (list, tuple)):
+            v = v[0] if v else None  # multi-eos config: the primary stop is the first id
+        if v is not None:
+            return int(v)
+        token = cfg.get("eos_token")
+        if isinstance(token, dict):  # AddedToken-serialized form
+            token = token.get("content")
+        if isinstance(token, str):
+            for sid, spec in cfg.get("added_tokens_decoder", {}).items():
+                if isinstance(spec, dict) and spec.get("content") == token:
+                    return int(sid)
+        return None
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
         return None
 
 

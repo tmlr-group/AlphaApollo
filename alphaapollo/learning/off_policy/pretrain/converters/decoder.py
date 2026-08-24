@@ -105,6 +105,13 @@ def _mcore_to_decoder(
             out[p + "self_attn.q_proj.bias"] = bq
             out[p + "self_attn.k_proj.bias"] = bk
             out[p + "self_attn.v_proj.bias"] = bv
+        elif hf_model_type == "qwen2":
+            # Qwen2Attention hardcodes q/k/v bias=True: a bias-free checkpoint must still
+            # ship zero biases or the load reports missing keys (zero bias == the trained
+            # bias-free math, exactly like the dedicated qwen2 converter).
+            out[p + "self_attn.q_proj.bias"] = torch.zeros(q_dim)
+            out[p + "self_attn.k_proj.bias"] = torch.zeros(kv_dim)
+            out[p + "self_attn.v_proj.bias"] = torch.zeros(kv_dim)
         if emit_o_bias and proj_b is not None:
             out[p + "self_attn.o_proj.bias"] = proj_b[i].contiguous()
         out[p + "self_attn.o_proj.weight"] = proj_w[i].contiguous()
@@ -232,7 +239,11 @@ class DecoderConverter(BaseCheckpointConverter):
                     actual_vocab,
                     rope_theta,
                     max_position_embeddings,
-                    attention_bias=has_bias,
+                    # Per-target capability, not the checkpoint: Qwen2 slots are hardcoded
+                    # on, Mistral's are off (and inert), Llama's follow the trained flag.
+                    attention_bias=(
+                        has_bias if hf_model_type == "llama" else hf_model_type == "qwen2"
+                    ),
                     tie_word_embeddings=tied,
                     rms_norm_eps=actual_eps,
                     eos_token_id=eos,

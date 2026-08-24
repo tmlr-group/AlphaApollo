@@ -135,8 +135,6 @@ class CausalMLPConverter(BaseCheckpointConverter):
             "dtype": "bfloat16",
             "use_cache": True,
         }
-        if eos_token_id is not None:
-            cfg["eos_token_id"] = eos_token_id
         if bos_token_id is not None:
             cfg["bos_token_id"] = bos_token_id
         with open(os.path.join(hf_out_dir, "config.json"), "w") as f:
