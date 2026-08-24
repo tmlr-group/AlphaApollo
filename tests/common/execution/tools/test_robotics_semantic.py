@@ -15,12 +15,14 @@ import pytest
 
 from alphaapollo.common.environment.default import ExecutorToolBridge
 from alphaapollo.common.execution.robotics import (
+    PublicRobotObservation,
     RobotAction,
     RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
     RobotTask,
     RobotTransition,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.tools import (
     ExecutionContext,
@@ -51,10 +53,14 @@ from alphaapollo.common.execution.tools.robotics import mcp as mcp_adapters
 def _observation(*, frame: str = "frame-1") -> RobotObservation:
     return RobotObservation(
         state={"camera": {"artifact_id": f"sha256:{frame}", "media_type": "image/png"}},
-        artifact_refs=({"id": frame, "location": f"artifact://{frame}"},),
+        artifact_refs=({"id": frame, "location": f"artifact://{frame}", "type": "image/png"},),
         timestamp="2026-08-16T00:00:00Z",
         backend_metadata={"backend": "fake"},
     )
+
+
+def _public_observation(*, frame: str = "frame-1") -> PublicRobotObservation:
+    return to_public_robot_observation(_observation(frame=frame))
 
 
 @dataclass
@@ -311,7 +317,9 @@ def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> No
     payload = json.loads(response.stdout)
 
     assert response.exit_code == 0
-    assert provider.requests[0].observation.state["camera"]["artifact_id"] == "sha256:frame-1"
+    first_view = provider.requests[0].observation.rgb_views[0]
+    assert first_view.name == "camera_view_1"
+    assert first_view.artifact_ref.id == "frame-1"
     # The call-level timeout is one budget shared across re-predictions, so
     # each request sees the remaining allowance, never a fresh 12s.
     assert 0 < provider.requests[0].timeout_s <= 12
@@ -528,6 +536,7 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
         backend=backend,
         tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
         catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        load_artifact=lambda _ref: b"camera-frame",
     )
     environment.init(
         EnvironmentContext(
@@ -615,7 +624,7 @@ def test_mcp_vla_adapter_hides_transport_and_normalizes_structured_result() -> N
     result = provider.predict(
         VLARequest(
             instruction="move left",
-            observation=_observation(),
+            observation=_public_observation(),
             max_actions=3,
             timeout_s=5,
         )
@@ -629,6 +638,19 @@ def test_mcp_vla_adapter_hides_transport_and_normalizes_structured_result() -> N
     assert result.actions[0].provenance["provider"] == "remote-vla"
     assert result.actions[0].provenance["transport"] == "mcp"
     assert client.calls[0][0] == "vla_act"
+    provider_observation = client.calls[0][1]["observation"]
+    assert set(provider_observation) == {"rgb_views", "proprioception"}
+    assert provider_observation["rgb_views"] == [
+        {
+            "name": "camera_view_1",
+            "role": "auxiliary_camera",
+            "image_handle": {"artifact_id": "frame-1", "media_type": "image/png"},
+        }
+    ]
+    assert all(
+        key not in provider_observation
+        for key in ("state", "artifact_refs", "timestamp", "backend_metadata")
+    )
     assert client.calls[0][2] == 5
 
 
@@ -660,7 +682,7 @@ def test_mcp_perception_adapter_normalizes_json_text_content() -> None:
     result = provider.inspect(
         PerceptionRequest(
             operation="segment",
-            observation=_observation(),
+            observation=_public_observation(),
             query="cup",
             timeout_s=7,
         )
@@ -681,7 +703,7 @@ def test_mcp_vla_adapter_surfaces_server_error_text() -> None:
         provider.predict(
             VLARequest(
                 instruction="move left",
-                observation=_observation(),
+                observation=_public_observation(),
                 max_actions=3,
                 timeout_s=5,
             )
@@ -951,7 +973,8 @@ def test_view_env_state_reports_proprio_and_episode_accounting() -> None:
     payload = json.loads(response.stdout)
 
     assert response.exit_code == 0
-    assert payload["proprio"]["robot0_eef_pos"] == [0.0, 0.0, 0.8]
+    assert payload["proprio"]["end_effector_position_m"] == [0.0, 0.0, 0.8]
+    assert payload["proprio"]["end_effector_frame"] == "world"
     assert payload["steps_used"] == 0
     assert payload["terminated"] is False
 

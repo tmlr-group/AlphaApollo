@@ -48,10 +48,12 @@ from alphaapollo.common.environment.robotics.projection import (
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.common.execution.robotics import (
+    PublicRobotObservation,
     RobotBackend,
     RobotObservation,
     RobotResetResult,
     RobotTask,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.tools import ToolCatalog
 from alphaapollo.common.execution.tools.robotics import (
@@ -306,11 +308,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             if not isinstance(reset, RobotResetResult):
                 raise TypeError("backend.reset() must return RobotResetResult")
             self._steps = int(self._backend.steps_used)
-            image_blocks = self._continuation_images(reset.observation)
-            reset_payload = reset.to_dict()
+            public_observation = to_public_robot_observation(reset.observation)
+            image_blocks = self._continuation_images(public_observation)
             initial_observation = observation_payload(
                 None,
-                observation=reset.observation,
+                observation=public_observation,
                 environment_terminated=False,
                 environment_success=None,
                 next_action_required=True,
@@ -348,7 +350,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 "session": session.snapshot(),
                 "task_id": task.task_id,
                 "benchmark": task.benchmark,
-                "reset_info": reset_payload["info"],
+                "reset_info": _plain_json(reset.info),
                 "max_turns": self._max_turns,
                 "max_episode_steps": self._max_episode_steps,
             },
@@ -571,19 +573,19 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             backend_metadata=dict(backend_metadata),
         )
 
-    def _refresh_oracle(self) -> RobotObservation:
+    def _refresh_oracle(self) -> PublicRobotObservation:
         observation = self._backend.observe()
         if not isinstance(observation, RobotObservation):
             raise TypeError("backend.observe() must return RobotObservation")
         self._steps = int(self._backend.steps_used)
-        return observation
+        return to_public_robot_observation(observation)
 
     def _continuation_images(
         self,
-        observation: RobotObservation,
+        observation: PublicRobotObservation,
     ) -> tuple[Mapping[str, Any], ...]:
         if self._load_artifact is None:
-            if any((ref.type or "").startswith("image/") for ref in observation.artifact_refs):
+            if observation.rgb_views:
                 raise RuntimeError(
                     "robot observation contains image artifacts, but no artifact "
                     "loader is configured"
@@ -949,6 +951,16 @@ def _terminal_payload(turns_used: int, steps_used: int) -> dict[str, Any]:
         "turns_used": turns_used,
         "episode_steps_used": steps_used,
     }
+
+
+def _plain_json(value: Any) -> Any:
+    """Thaw recursively frozen Backend data without serializing its observation."""
+
+    if isinstance(value, Mapping):
+        return {str(key): _plain_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_json(item) for item in value]
+    return value
 
 
 def _initial_model_content(

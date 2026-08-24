@@ -15,9 +15,10 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics import (
+    PublicRobotObservation,
     RobotBackend,
     RobotGeometryBackend,
-    RobotObservation,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -28,6 +29,7 @@ from alphaapollo.common.execution.tools.base import (
 from alphaapollo.common.execution.tools.robotics._shared import (
     json_mapping,
     object_schema,
+    public_observation_payload,
     runtime_failure,
 )
 
@@ -99,7 +101,7 @@ PerceptionOperation = Literal["segment", "detect_objects"]
 @dataclass(frozen=True, slots=True)
 class PerceptionRequest:
     operation: PerceptionOperation
-    observation: RobotObservation
+    observation: PublicRobotObservation
     query: str | None = None
     point: tuple[float, float] | None = None
     min_score: float = 0.2
@@ -108,8 +110,8 @@ class PerceptionRequest:
     def __post_init__(self) -> None:
         if self.operation not in ("segment", "detect_objects"):
             raise ValueError("unsupported perception operation")
-        if not isinstance(self.observation, RobotObservation):
-            raise TypeError("observation must be a RobotObservation")
+        if not isinstance(self.observation, PublicRobotObservation):
+            raise TypeError("observation must be a PublicRobotObservation")
         if self.query is not None and (not isinstance(self.query, str) or not self.query.strip()):
             raise ValueError("query must be non-empty when provided")
         if self.operation == "segment" and self.query is None:
@@ -141,7 +143,7 @@ class PerceptionRequest:
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
-            "observation": self.observation.to_dict(),
+            "observation": public_observation_payload(self.observation),
             "min_score": self.min_score,
         }
         if self.query is not None:
@@ -257,7 +259,7 @@ class PerceptionTools:
         raw_point = request.arguments.get("point")
         point = None if raw_point is None else tuple(raw_point)
         try:
-            observation = self.backend.observe()
+            observation = to_public_robot_observation(self.backend.observe())
             result = self.provider.inspect(
                 PerceptionRequest(
                     operation=request.tool_id,

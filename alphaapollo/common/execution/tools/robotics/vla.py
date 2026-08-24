@@ -15,9 +15,10 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics import (
+    PublicRobotObservation,
     RobotAction,
     RobotBackend,
-    RobotObservation,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -28,6 +29,7 @@ from alphaapollo.common.execution.tools.base import (
 from alphaapollo.common.execution.tools.robotics._shared import (
     json_mapping,
     object_schema,
+    public_observation_payload,
     runtime_failure,
 )
 
@@ -88,15 +90,15 @@ def _positive_int(value: object, *, name: str) -> int:
 @dataclass(frozen=True, slots=True)
 class VLARequest:
     instruction: str
-    observation: RobotObservation
+    observation: PublicRobotObservation
     max_actions: int
     timeout_s: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.instruction, str) or not self.instruction.strip():
             raise ValueError("instruction must be non-empty")
-        if not isinstance(self.observation, RobotObservation):
-            raise TypeError("observation must be a RobotObservation")
+        if not isinstance(self.observation, PublicRobotObservation):
+            raise TypeError("observation must be a PublicRobotObservation")
         object.__setattr__(self, "max_actions", _positive_int(self.max_actions, name="max_actions"))
         if self.timeout_s is not None and (
             isinstance(self.timeout_s, bool)
@@ -109,7 +111,7 @@ class VLARequest:
     def to_payload(self) -> dict[str, Any]:
         return {
             "instruction": self.instruction,
-            "observation": self.observation.to_dict(),
+            "observation": public_observation_payload(self.observation),
             "max_actions": self.max_actions,
         }
 
@@ -198,7 +200,7 @@ class VLAActTool:
                                 "vla_act timeout budget exhausted before any action executed"
                             )
                         break
-                observation = self.backend.observe()
+                observation = to_public_robot_observation(self.backend.observe())
                 vla_inference_calls += 1
                 prediction = self.provider.predict(
                     VLARequest(

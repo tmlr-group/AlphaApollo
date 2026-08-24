@@ -5,12 +5,16 @@ from __future__ import annotations
 import pytest
 
 from alphaapollo.common.execution.robotics import (
+    PublicRobotObservation,
+    PublicRobotProprioception,
     RobotAction,
+    RobotCameraRole,
     RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
     RobotTask,
     RobotTransition,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
 
@@ -56,6 +60,46 @@ def test_observation_is_json_only_and_copied_at_the_boundary() -> None:
             state={"camera": b"raw image bytes"},
             timestamp="2026-08-16T00:00:00Z",
         )
+
+
+def test_public_observation_has_typed_views_and_selected_proprioception() -> None:
+    fixed_id = "1" * 64
+    observation = RobotObservation(
+        state={
+            "proprio": {
+                "robot0_joint_pos": [0.1, 0.2],
+                "robot0_gripper_qpos": [0.04, -0.04],
+                "robot0_eef_pos": [0.3, -0.1, 0.8],
+                "robot0_eef_quat": [0.0, 0.0, 0.0, 1.0],
+                "oracle_success": True,
+            }
+        },
+        artifact_refs=({"id": fixed_id, "type": "image/png", "created_by": "test"},),
+        timestamp="PRIVATE-TIMESTAMP",
+        backend_metadata={
+            "artifact_roles": {"fixed_camera": fixed_id},
+            "task_id": "PRIVATE-TASK",
+        },
+    )
+
+    public = to_public_robot_observation(observation)
+
+    assert isinstance(public, PublicRobotObservation)
+    assert public.rgb_views[0].name == "fixed_camera"
+    assert public.rgb_views[0].role is RobotCameraRole.FIXED
+    assert public.rgb_views[0].artifact_ref.id == fixed_id
+    assert public.proprioception == PublicRobotProprioception(
+        joint_positions_rad=(0.1, 0.2),
+        gripper_joint_positions_m=(0.04, -0.04),
+        end_effector_position_m=(0.3, -0.1, 0.8),
+        end_effector_quaternion_xyzw=(0.0, 0.0, 0.0, 1.0),
+    )
+    assert not hasattr(public, "to_dict")
+
+
+def test_public_proprioception_enforces_documented_shapes() -> None:
+    with pytest.raises(ValueError, match="exactly 3"):
+        PublicRobotProprioception(end_effector_position_m=(0.0, 0.1))
 
 
 def test_grounded_point_is_validated_and_json_auditable() -> None:

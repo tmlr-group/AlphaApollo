@@ -18,17 +18,71 @@ from copy import deepcopy
 from typing import Any
 
 from alphaapollo.common.artifacts.schemas import require_json_value
-from alphaapollo.common.execution.robotics import RobotObservation
+from alphaapollo.common.execution.robotics import (
+    PublicRobotObservation,
+    PublicRobotProprioception,
+    RobotObservation,
+)
 from alphaapollo.common.execution.tools.base import ToolRequest, ToolResponse
 
 __all__ = [
     "json_mapping",
     "object_schema",
+    "public_observation_payload",
+    "public_proprioception_payload",
     "proprio_value",
     "proprio_view",
     "runtime_failure",
     "thaw_json",
 ]
+
+
+def public_observation_payload(observation: PublicRobotObservation) -> dict[str, Any]:
+    """Serialize only the public semantic-provider contract.
+
+    Image handles are consumed by the provider-side artifact resolver. The
+    actual model receives decoded RGB arrays, never this transport record.
+    """
+
+    if not isinstance(observation, PublicRobotObservation):
+        raise TypeError("observation must be a PublicRobotObservation")
+    return {
+        "rgb_views": [
+            {
+                "name": view.name,
+                "role": view.role.value,
+                "image_handle": {
+                    "artifact_id": view.artifact_ref.id,
+                    "media_type": view.artifact_ref.type,
+                },
+            }
+            for view in observation.rgb_views
+        ],
+        "proprioception": public_proprioception_payload(observation.proprioception),
+    }
+
+
+def public_proprioception_payload(
+    proprioception: PublicRobotProprioception | None,
+) -> dict[str, Any] | None:
+    """Serialize the selected public proprioception without Backend field names."""
+
+    if proprioception is None:
+        return None
+    if not isinstance(proprioception, PublicRobotProprioception):
+        raise TypeError("proprioception must be PublicRobotProprioception or None")
+    payload = {
+        name: list(value)
+        for name in (
+            "joint_positions_rad",
+            "gripper_joint_positions_m",
+            "end_effector_position_m",
+            "end_effector_quaternion_xyzw",
+        )
+        if (value := getattr(proprioception, name)) is not None
+    }
+    payload["end_effector_frame"] = proprioception.end_effector_frame
+    return payload
 
 
 def object_schema(

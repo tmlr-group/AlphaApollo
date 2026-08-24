@@ -72,9 +72,18 @@ def build_server(
 
     def _inspect(observation: dict | None, query: str, min_score: float) -> dict:
         if not isinstance(observation, dict):
-            raise ValueError("SAM3 requires the full observation payload")
-        roles = (observation.get("backend_metadata") or {}).get("artifact_roles") or {}
-        fixed_id = roles.get("fixed_camera")
+            raise ValueError("SAM3 requires a public observation payload")
+        views = observation.get("rgb_views") or []
+        if not isinstance(views, list):
+            raise ValueError("observation rgb_views must be a list")
+        fixed_id = next(
+            (
+                (view.get("image_handle") or {}).get("artifact_id")
+                for view in views
+                if isinstance(view, dict) and view.get("role") == "fixed_camera"
+            ),
+            None,
+        )
         if not fixed_id:
             raise ValueError("observation has no fixed_camera artifact")
         frame = _load_frame(fixed_id)

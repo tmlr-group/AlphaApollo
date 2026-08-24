@@ -18,7 +18,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from alphaapollo.common.execution.robotics import RobotBackend, RobotGeometryBackend
+from alphaapollo.common.execution.robotics import (
+    RobotBackend,
+    RobotGeometryBackend,
+    to_public_robot_observation,
+)
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolRequest,
@@ -27,7 +31,7 @@ from alphaapollo.common.execution.tools.base import (
 )
 from alphaapollo.common.execution.tools.robotics._shared import (
     object_schema,
-    proprio_view,
+    public_proprioception_payload,
     runtime_failure,
     thaw_json,
 )
@@ -124,10 +128,10 @@ class InspectionTools:
         try:
             observation = self.backend.observe()
             if request.tool_id == VIEW_ENV_STATE_SPEC.tool_id:
+                public_observation = to_public_robot_observation(observation)
                 payload: dict[str, Any] = {
-                    # Observation state is recursively frozen; thaw nested
-                    # mappings before json.dumps.
-                    "proprio": thaw_json(proprio_view(observation)),
+                    "proprio": public_proprioception_payload(public_observation.proprioception)
+                    or {},
                     "steps_used": self.backend.steps_used,
                     "terminated": self.backend.terminated,
                     "truncated": self.backend.truncated,
@@ -135,7 +139,7 @@ class InspectionTools:
                     "termination_reason": self.backend.termination_reason,
                 }
             elif request.tool_id == VIEW_CAMERA_META_SPEC.tool_id:
-                cameras = _camera_view(observation.to_dict()["backend_metadata"])
+                cameras = _camera_view(thaw_json(observation.backend_metadata))
                 if not cameras:
                     raise RuntimeError(
                         "this backend does not publish camera metadata for the current scene"

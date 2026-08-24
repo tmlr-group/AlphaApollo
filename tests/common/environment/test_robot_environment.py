@@ -33,6 +33,7 @@ from alphaapollo.common.execution.robotics import (
 from alphaapollo.common.execution.robotics import (
     RobotResetResult,
     RobotTransition,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.robotics import (
     RobotTask as CanonicalRobotTask,
@@ -1440,7 +1441,12 @@ def test_agent_observation_payload_is_a_fail_closed_allowlist() -> None:
         "role": "PRIVATE-ROLE-CANARY",
     }
     observation = RobotObservation(
-        state={"oracle": canaries["state"]},
+        state={
+            "proprio": {
+                "robot0_eef_pos": [0.1, 0.2, 0.3],
+                "oracle": canaries["state"],
+            }
+        },
         artifact_refs=(ArtifactRef(id=digest, type="image/png", created_by="test"),),
         timestamp=canaries["timestamp"],
         backend_metadata={
@@ -1449,7 +1455,9 @@ def test_agent_observation_payload_is_a_fail_closed_allowlist() -> None:
         },
     )
 
-    payload = observation_to_payload(observation)
+    public_observation = to_public_robot_observation(observation)
+    assert public_observation.proprioception is not None
+    payload = observation_to_payload(public_observation)
 
     assert payload == {"visible_views": ["camera_view_1"]}
     encoded = json.dumps(payload, sort_keys=True)
