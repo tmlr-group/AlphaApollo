@@ -58,7 +58,9 @@ from alphaapollo.data_preprocess.bio import (
     load_gene_discovery_evidence,
     prepare_gene_discovery_inputs,
 )
+from alphaapollo.evolving.memory import MemoryMode
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+from alphaapollo.workflows.bio_memory import BioMemoryConfig, BioMemorySession
 
 from .agent import AgentProposalTrace, ExternalAgentRankingProposer
 from .gene_loci import load_gene_locus_view
@@ -265,6 +267,9 @@ def run_gene_discovery(
     rounds: int = DEFAULT_ROUNDS,
     model: str = DEFAULT_MODEL,
     thinking: str = DEFAULT_THINKING,
+    memory_mode: MemoryMode | str = MemoryMode.OFF,
+    memory_backend: str | None = None,
+    memory_backend_config: Mapping[str, Any] | None = None,
 ) -> Path:
     """Prepare and execute a real codex-via-pi, STATE-only evolution run."""
 
@@ -320,6 +325,9 @@ def run_gene_discovery(
             rounds=rounds,
             model=model,
             thinking=thinking,
+            memory_mode=memory_mode,
+            memory_backend=memory_backend,
+            memory_backend_config=memory_backend_config,
         )
     finally:
         runtime.close()
@@ -335,6 +343,9 @@ def _run_prepared_demo(
     rounds: int,
     model: str,
     thinking: str = DEFAULT_THINKING,
+    memory_mode: MemoryMode | str = MemoryMode.OFF,
+    memory_backend: str | None = None,
+    memory_backend_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     run_dir.mkdir(parents=True, exist_ok=True)
     artifacts = ArtifactStore(run_dir / "artifacts")
@@ -352,6 +363,22 @@ def _run_prepared_demo(
         )
     )
     traces: list[AgentProposalTrace] = []
+    run_id = f"gene-state-{uuid.uuid4().hex[:10]}"
+    budget_count = math.ceil(DEFAULT_BUDGET * len(prepared.candidates))
+    mode = MemoryMode(memory_mode)
+    memory_session = BioMemorySession(
+        BioMemoryConfig(
+            task_id=_memory_task_id("gene", prepared.candidates, PHENOTYPE),
+            run_id=run_id,
+            journal_path=run_dir / "reasoning-memory.jsonl",
+            discovery_budget_count=budget_count,
+            mode=mode,
+            persistent_backend=(memory_backend or "mem0")
+            if mode is MemoryMode.PERSISTENT
+            else memory_backend,
+            persistent_config=memory_backend_config,
+        )
+    )
     proposer = ExternalAgentRankingProposer(
         runtime,
         candidates=prepared.candidates,
@@ -362,7 +389,7 @@ def _run_prepared_demo(
             "phenotype": PHENOTYPE,
             "objective": "rank genes likely to be PerturbHD hits",
             "metric": "Recall@Budget=5%, with Recall@FDR=20% as guardrail",
-            "discovery_budget_count": math.ceil(DEFAULT_BUDGET * len(prepared.candidates)),
+            "discovery_budget_count": budget_count,
             "only_tool": "state_predict",
             "tool_policy": (
                 "Call state_predict exactly once per revision, with all frozen candidates. "
@@ -378,6 +405,10 @@ def _run_prepared_demo(
         },
         trace_sink=traces.append,
         proposal_top_k=min(10, len(prepared.candidates)),
+        reasoning_context_provider=(memory_session.recall if mode is not MemoryMode.OFF else None),
+        aggregate_history_window=(
+            memory_session.config.history_window if mode is not MemoryMode.OFF else None
+        ),
     )
     client = SandboxedRankingClient(
         runner=evaluator,
@@ -392,7 +423,8 @@ def _run_prepared_demo(
         scientific_client=client,
         event_log=run_dir / "trajectory.jsonl",
         artifact_store=artifacts,
-        run_id=f"gene-state-{uuid.uuid4().hex[:10]}",
+        run_id=run_id,
+        result_observer=(memory_session.observe if mode is not MemoryMode.OFF else None),
     )
     vc_seed = rank_vc_effects(prepared.candidates, prepared.effects)
     seed = RankingStrategy(
@@ -417,6 +449,13 @@ def _run_prepared_demo(
         )
     evolution.lock()
     return _write_demo_view(run_dir, prepared, evolution, results, traces, model, thinking)
+
+
+def _memory_task_id(domain: str, candidates: Sequence[str], phenotype: str) -> str:
+    identity = _json_bytes(
+        {"domain": domain, "candidates": sorted(candidates), "phenotype": phenotype}
+    )
+    return f"{domain}-{hashlib.sha256(identity).hexdigest()[:16]}"
 
 
 def _write_demo_view(

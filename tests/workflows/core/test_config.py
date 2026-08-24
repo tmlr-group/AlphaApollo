@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import importlib.resources
 import json
 from dataclasses import replace
@@ -286,6 +287,7 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
         "environment",
         "output",
         "execution",
+        "memory",
         "scoring",
     }
     assert config.workflow == load_workflow_config(PRESETS / "python_code_reasoning.yaml")
@@ -294,6 +296,7 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
     # defaults (4096 tokens, the `served-model` placeholder) winning.
     assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 6000
     assert config.runtimes["solver"].options["model"] == "qwen3.5-27b"
+    assert config.memory is None
 
 
 def test_every_tool_granting_example_tells_its_solver_roles_about_the_tool() -> None:
@@ -985,8 +988,70 @@ transitions: []
     assert config.dataset.metadata_keys == ("source", "difficulty")
     assert config.output.directory == (tmp_path / "runs" / "test").resolve()
     assert config.runtimes["primary"].options["seed"] == 7
+    assert config.memory is None
     with pytest.raises(TypeError):
         config.runtimes["primary"].options["seed"] = 9  # type: ignore[index]
+
+
+def test_run_config_accepts_opt_in_working_memory(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": {"mode": "working", "top_k": 4},
+    }
+
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert config.memory is not None
+    assert config.memory.mode == "working"
+    assert config.memory.top_k == 4
+
+
+def test_memory_off_keeps_the_pre_memory_config_digest_shape(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+    }
+    config = parse_run_config(raw, base_dir=tmp_path)
+    payload = workflow_config._jsonable(config)
+    payload.pop("memory")
+    payload.pop("output")
+    payload["dataset"].pop("path")
+    payload["dataset"].pop("task_payload_path")
+    for key in ("concurrency", "limit", "resume"):
+        payload["execution"].pop(key)
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    assert (
+        workflow_config.config_digest(config)
+        == hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+    )
+
+
+def test_run_config_rejects_unimplemented_persistent_workflow_memory(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": {"mode": "persistent"},
+    }
+
+    with pytest.raises(ConfigError, match="memory.mode must be 'working'"):
+        parse_run_config(raw, base_dir=tmp_path)
 
 
 def test_run_config_does_not_accept_resource_fields_in_topology() -> None:

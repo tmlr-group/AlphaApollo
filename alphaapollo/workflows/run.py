@@ -21,6 +21,7 @@ import asyncio
 import json
 import sys
 import threading
+import uuid
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -47,6 +48,7 @@ from alphaapollo.workflows.data import (
 )
 from alphaapollo.workflows.data import validate_inputs as _validate_injected_inputs
 from alphaapollo.workflows.executor import WorkflowExecutor
+from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.records import (
     RunRecord,
     ScoredTask,
@@ -251,10 +253,21 @@ def run_workflow(
         load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
     with compose_resources(config) as resources:
+        memory = (
+            WorkflowMemorySession(
+                config.memory,
+                workflow_name=resources.workflow.name,
+                run_id=uuid.uuid4().hex,
+                journal_path=config.output.directory / "workflow-memory.jsonl",
+            )
+            if config.memory is not None
+            else None
+        )
         executor = WorkflowExecutor(  # type: ignore[arg-type]
             resources.workflow,
             resources.runtimes,
             resources.verifiers,
+            memory=memory,
         )
         results = executor.run_batch(materialized_inputs)
         persist_results(config, results)

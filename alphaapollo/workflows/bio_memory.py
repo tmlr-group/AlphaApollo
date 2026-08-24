@@ -1,0 +1,281 @@
+"""Reasoning-oriented memory for verified Apollo-Bio ranking experiments.
+
+The external model may propose a hypothesis, but only this coordinator writes
+memory after the sandbox evaluator has returned an aggregate result. Raw model
+turns, tool logs, hidden labels, and telemetry are deliberately excluded.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from alphaapollo.common.execution.bio.evolution import EvolutionResult, ProposalContext
+from alphaapollo.evolving.memory import (
+    DEFAULT_MEMORY_BACKENDS,
+    MemoryBackendRegistry,
+    MemoryEntry,
+    MemoryKind,
+    MemoryLifetime,
+    MemoryMode,
+    MemoryProvenance,
+    MemoryScope,
+    SharedMemory,
+    TieredMemory,
+    canonical_entry_id,
+)
+
+_FROZEN = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
+
+class BioMemoryConfig(BaseModel):
+    """Explicit opt-in settings; default Bio runs remain memory-free."""
+
+    model_config = _FROZEN
+
+    namespace_id: str = "alphaapollo-bio"
+    task_id: str
+    run_id: str
+    journal_path: Path
+    top_k: int = Field(default=5, ge=1, le=20)
+    history_window: int = Field(default=2, ge=0, le=15)
+    discovery_budget_count: int = Field(ge=1)
+    mode: MemoryMode = MemoryMode.OFF
+    persistent_backend: str | None = None
+    persistent_config: Mapping[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _mode_owns_backend_configuration(self) -> BioMemoryConfig:
+        configured = self.persistent_backend is not None or self.persistent_config is not None
+        if self.mode is not MemoryMode.PERSISTENT and configured:
+            raise ValueError("persistent backend configuration requires mode='persistent'")
+        if self.mode is MemoryMode.PERSISTENT:
+            if not self.persistent_backend or not self.persistent_backend.strip():
+                raise ValueError("mode='persistent' requires persistent_backend")
+            if self.persistent_config is None:
+                raise ValueError("mode='persistent' requires persistent_config")
+        return self
+
+
+class BioReasoningRecord(BaseModel):
+    """Compact unit selected for future reasoning rather than replay/debugging."""
+
+    model_config = _FROZEN
+
+    schema_version: Literal[1] = 1
+    domain: Literal["bio_ranking"] = "bio_ranking"
+    objective: str
+    round: int = Field(ge=0)
+    model_hypothesis: str
+    tested_budget_prefix: tuple[str, ...]
+    moved_into_budget: tuple[str, ...]
+    moved_out_of_budget: tuple[str, ...]
+    verified_observation: Mapping[str, float]
+    decision: Literal["accepted", "rejected"]
+    decision_reason: str
+    implication: str
+    artifact_refs: tuple[str, ...]
+
+
+class BioMemorySession:
+    """Recall scoped evidence and persist only coordinator-verified outcomes."""
+
+    def __init__(
+        self,
+        config: BioMemoryConfig,
+        *,
+        memory: SharedMemory | None = None,
+        backends: MemoryBackendRegistry = DEFAULT_MEMORY_BACKENDS,
+    ) -> None:
+        self.config = config
+        self.scope = MemoryScope(
+            namespace_id=config.namespace_id,
+            task_id=config.task_id,
+            run_id=config.run_id,
+        )
+        if config.mode is MemoryMode.OFF:
+            if memory is not None:
+                raise ValueError("mode='off' cannot accept a memory backend")
+            self._memory: SharedMemory | None = None
+            return
+        if config.mode is MemoryMode.PERSISTENT:
+            if memory is not None:
+                raise ValueError("mode='persistent' must resolve its backend through the registry")
+            if config.persistent_backend is None or config.persistent_config is None:
+                raise RuntimeError("validated persistent memory configuration is incomplete")
+            persistent = backends.build(config.persistent_backend, config.persistent_config)
+            self._memory = TieredMemory(persistent=persistent)
+        else:
+            self._memory = memory if memory is not None else TieredMemory()
+        self._recover_uncommitted_writes()
+
+    def recall(self, context: ProposalContext) -> tuple[Mapping[str, Any], ...]:
+        """Return structured evidence for ephemeral prompt transformation."""
+
+        if self._memory is None:
+            return ()
+        head = context.accepted_head
+        prefix = head.ranking[: self.config.discovery_budget_count]
+        query = (
+            f"improve {self.config.task_id} after round {head.revision}; "
+            f"accepted discovery prefix {' '.join(prefix)}"
+        )
+        entries = self._memory.query(query, reader=self.scope, top_k=self.config.top_k)
+        recalled: list[Mapping[str, Any]] = []
+        for entry in entries:
+            try:
+                value = json.loads(entry.content)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, Mapping):
+                recalled.append(dict(value))
+        return tuple(recalled)
+
+    def observe(self, result: EvolutionResult) -> None:
+        """Write a result only after the sandbox evaluation is durably recorded."""
+
+        if self._memory is None:
+            return
+        candidate = result.candidate
+        evaluation = result.evaluation
+        if candidate is None or evaluation is None:
+            return
+        budget = self.config.discovery_budget_count
+        history = result.state.aggregate_history
+        prior = next((item for item in reversed(history[:-1]) if item.accepted), None)
+        prior_prefix = () if prior is None else prior.ranking[:budget]
+        tested_prefix = candidate.ranking[:budget]
+        delta_budget = (
+            0.0 if prior is None else evaluation.recall_at_budget - prior.recall_at_budget
+        )
+        delta_fdr = 0.0 if prior is None else evaluation.recall_at_fdr - prior.recall_at_fdr
+        record = BioReasoningRecord(
+            objective=(
+                "Improve Recall@Budget while preserving Recall@FDR using only "
+                "gold-free virtual-cell evidence."
+            ),
+            round=candidate.revision,
+            model_hypothesis=candidate.rationale[:2_000],
+            tested_budget_prefix=tested_prefix,
+            moved_into_budget=tuple(item for item in tested_prefix if item not in prior_prefix),
+            moved_out_of_budget=tuple(item for item in prior_prefix if item not in tested_prefix),
+            verified_observation={
+                "recall_at_budget": evaluation.recall_at_budget,
+                "recall_at_fdr": evaluation.recall_at_fdr,
+                "cost": evaluation.cost,
+                "delta_recall_at_budget": delta_budget,
+                "delta_recall_at_fdr": delta_fdr,
+            },
+            decision="accepted" if result.accepted else "rejected",
+            decision_reason=result.reason,
+            implication=_implication(result.accepted, delta_budget, delta_fdr),
+            artifact_refs=tuple(
+                dict.fromkeys(
+                    (
+                        evaluation.ranking_ref,
+                        *evaluation.state_evidence_refs,
+                        *result.event_artifact_refs,
+                    )
+                )
+            ),
+        )
+        entry = MemoryEntry(
+            kind=MemoryKind.RESULT,
+            content=record.model_dump_json(),
+            scope=self.scope,
+            provenance=MemoryProvenance(
+                actor_id="bio-evolution-coordinator",
+                source_event_id=result.event_artifact_refs[0],
+                artifact_ids=record.artifact_refs,
+            ),
+            # Evaluation aggregates are benchmark-run evidence, not general facts.
+            lifetime=MemoryLifetime.RUN,
+        )
+        self._durable_write(entry)
+
+    def _durable_write(self, entry: MemoryEntry) -> None:
+        if self._memory is None:  # defensive; observe exits before constructing an entry
+            raise RuntimeError("memory is disabled")
+        entry_id = canonical_entry_id(entry)
+        self._append_journal(
+            {
+                "version": 1,
+                "kind": "write_intent",
+                "entry_id": entry_id,
+                "entry": entry.model_dump(mode="json"),
+            }
+        )
+        stored_id = self._memory.write(entry)
+        if stored_id != entry_id:
+            raise RuntimeError("memory backend returned a non-canonical entry id")
+        self._append_journal({"version": 1, "kind": "write_committed", "entry_id": entry_id})
+
+    def _recover_uncommitted_writes(self) -> None:
+        if self._memory is None:
+            return
+        path = self.config.journal_path
+        if not path.exists() or not path.stat().st_size:
+            return
+        intents: dict[str, MemoryEntry] = {}
+        committed: set[str] = set()
+        for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            try:
+                item = json.loads(line)
+                if item["version"] != 1:
+                    raise ValueError
+                if item["kind"] == "write_intent":
+                    entry = MemoryEntry.model_validate_json(json.dumps(item["entry"]))
+                    if canonical_entry_id(entry) != item["entry_id"]:
+                        raise ValueError
+                    intents[item["entry_id"]] = entry
+                elif item["kind"] == "write_committed":
+                    committed.add(item["entry_id"])
+                else:
+                    raise ValueError
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise ValueError(f"invalid Bio memory journal at line {line_number}") from exc
+        for entry_id, entry in intents.items():
+            if entry_id in committed:
+                # Warm process-local memory from the durable journal as well.
+                warm = getattr(self._memory, "warm", None)
+                if callable(warm):
+                    warm(entry)
+                continue
+            already_stored = self._memory.dedup(entry)
+            stored_id = entry_id if already_stored else self._memory.write(entry)
+            if already_stored:
+                warm = getattr(self._memory, "warm", None)
+                if callable(warm):
+                    warm(entry)
+            if stored_id != entry_id:
+                raise RuntimeError("memory recovery returned a non-canonical entry id")
+            self._append_journal({"version": 1, "kind": "write_committed", "entry_id": entry_id})
+
+    def _append_journal(self, record: Mapping[str, Any]) -> None:
+        path = self.config.journal_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(dict(record), sort_keys=True, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
+
+def _implication(accepted: bool, delta_budget: float, delta_fdr: float) -> str:
+    if accepted:
+        return (
+            "Retain this tested prefix as the new head; use its verified gains as the "
+            "baseline for the next controlled revision."
+        )
+    if delta_fdr < 0:
+        return "Do not repeat this prefix; it weakened the Recall@FDR guardrail."
+    if delta_budget <= 0:
+        return "Do not repeat this prefix; it did not improve Recall@Budget."
+    return "Do not repeat this prefix; the coordinator rejected it under the fixed policy."
+
+
+__all__ = ["BioMemoryConfig", "BioMemorySession", "BioReasoningRecord"]

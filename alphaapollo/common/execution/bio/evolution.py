@@ -186,6 +186,7 @@ class StateEvolutionRunner:
         artifact_store: ArtifactStore,
         fdr_guardrail_tolerance: float = 0.0,
         run_id: str | None = None,
+        result_observer: Callable[[EvolutionResult], None] | None = None,
     ) -> None:
         canonical = tuple(candidates)
         if not canonical or len(canonical) != len(set(canonical)):
@@ -207,6 +208,7 @@ class StateEvolutionRunner:
         self._artifacts = artifact_store
         self._tolerance = fdr_guardrail_tolerance
         self._run_id = run_id or uuid.uuid4().hex
+        self._result_observer = result_observer
         self._state = EvolutionRunState(run_id=self._run_id, candidates=canonical)
         if self._event_log.exists() and self._event_log.stat().st_size:
             replayed = self.replay(self._event_log)
@@ -220,6 +222,13 @@ class StateEvolutionRunner:
     @property
     def state(self) -> EvolutionRunState:
         return self._state
+
+    def _observed(self, result: EvolutionResult) -> EvolutionResult:
+        """Notify after the evolution event and state transition are durable."""
+
+        if self._result_observer is not None:
+            self._result_observer(result)
+        return result
 
     def _validate_complete(self, strategy: RankingStrategy) -> None:
         if len(strategy.ranking) != len(self._candidates) or set(strategy.ranking) != set(
@@ -302,13 +311,15 @@ class StateEvolutionRunner:
             aggregate_history=(observation,),
             attempted_revisions=0,
         )
-        return EvolutionResult(
-            state=self._state,
-            accepted=True,
-            candidate=strategy,
-            evaluation=evaluation,
-            reason="seed accepted",
-            event_artifact_refs=(ref,),
+        return self._observed(
+            EvolutionResult(
+                state=self._state,
+                accepted=True,
+                candidate=strategy,
+                evaluation=evaluation,
+                reason="seed accepted",
+                event_artifact_refs=(ref,),
+            )
         )
 
     def evolve(self, *, gold_free_artifact_refs: Sequence[str] = ()) -> EvolutionResult:
@@ -425,13 +436,15 @@ class StateEvolutionRunner:
         if accepted:
             updates.update(head=candidate, head_evaluation=evaluation)
         self._state = self._state.model_copy(update=updates)
-        return EvolutionResult(
-            state=self._state,
-            accepted=accepted,
-            candidate=candidate,
-            evaluation=evaluation,
-            reason=reason,
-            event_artifact_refs=(ref,),
+        return self._observed(
+            EvolutionResult(
+                state=self._state,
+                accepted=accepted,
+                candidate=candidate,
+                evaluation=evaluation,
+                reason=reason,
+                event_artifact_refs=(ref,),
+            )
         )
 
     def lock(self) -> EvolutionRunState:

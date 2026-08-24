@@ -1,0 +1,260 @@
+"""Bio memory records preserve reasoning evidence without storing logs."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from alphaapollo.common.execution.bio.evolution import (
+    AggregateObservation,
+    EvolutionResult,
+    EvolutionRunState,
+    ProposalContext,
+    RankingStrategy,
+    RevisionEvaluation,
+)
+from alphaapollo.evolving.memory import (
+    MemoryBackendRegistry,
+    MemoryEntry,
+    MemoryKind,
+    MemoryMode,
+    MemoryProvenance,
+    MemoryScope,
+    WorkingMemory,
+    canonical_entry_id,
+)
+from alphaapollo.workflows.bio_memory import BioMemoryConfig, BioMemorySession
+
+
+def _strategy(name: str, ranking: tuple[str, ...], revision: int = 0) -> RankingStrategy:
+    return RankingStrategy(
+        strategy_id=name,
+        ranking=ranking,
+        parent_id=None if revision == 0 else "seed",
+        revision=revision,
+        rationale="Move G2 into the fixed budget to test stronger VC evidence.",
+        state_evidence_refs=("state-artifact",),
+    )
+
+
+def _evaluation(budget: float, fdr: float) -> RevisionEvaluation:
+    return RevisionEvaluation(
+        recall_at_budget=budget,
+        recall_at_fdr=fdr,
+        cost=1.0,
+        ranking_ref="ranking-artifact",
+        state_evidence_refs=("state-artifact",),
+    )
+
+
+def _accepted_result() -> tuple[EvolutionResult, RankingStrategy]:
+    seed = _strategy("seed", ("G1", "G2"))
+    candidate = _strategy("revision", ("G2", "G1"), revision=1)
+    observations = (
+        AggregateObservation(
+            strategy_id="seed",
+            recall_at_budget=0.4,
+            recall_at_fdr=0.7,
+            cost=1.0,
+            accepted=True,
+            ranking=seed.ranking,
+        ),
+        AggregateObservation(
+            strategy_id="revision",
+            recall_at_budget=0.6,
+            recall_at_fdr=0.7,
+            cost=1.0,
+            accepted=True,
+            ranking=candidate.ranking,
+        ),
+    )
+    state = EvolutionRunState(
+        run_id="run-1",
+        candidates=("G1", "G2"),
+        head=candidate,
+        head_evaluation=_evaluation(0.6, 0.7),
+        aggregate_history=observations,
+        attempted_revisions=1,
+    )
+    return (
+        EvolutionResult(
+            state=state,
+            accepted=True,
+            candidate=candidate,
+            evaluation=_evaluation(0.6, 0.7),
+            reason="accepted",
+            event_artifact_refs=("event-artifact",),
+        ),
+        candidate,
+    )
+
+
+def test_off_mode_has_no_recall_or_side_effects(tmp_path) -> None:
+    config = BioMemoryConfig(
+        task_id="gene-task",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+        discovery_budget_count=1,
+        mode=MemoryMode.OFF,
+    )
+    session = BioMemorySession(config)
+    result, candidate = _accepted_result()
+
+    session.observe(result)
+
+    assert session.recall(ProposalContext(accepted_head=candidate)) == ()
+    assert not config.journal_path.exists()
+
+
+def test_bio_session_stores_verified_reasoning_and_recalls_after_restart(tmp_path) -> None:
+    config = BioMemoryConfig(
+        task_id="gene-task",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+        discovery_budget_count=1,
+        mode=MemoryMode.WORKING,
+    )
+    session = BioMemorySession(config)
+    result, candidate = _accepted_result()
+    session.observe(result)
+
+    records = BioMemorySession(config).recall(
+        ProposalContext(accepted_head=candidate, aggregate_history=result.state.aggregate_history)
+    )
+
+    assert len(records) == 1
+    record = records[0]
+    assert record["model_hypothesis"].startswith("Move G2")
+    assert record["verified_observation"]["delta_recall_at_budget"] == pytest.approx(0.2)
+    assert record["tested_budget_prefix"] == ["G2"]
+    assert record["decision"] == "accepted"
+    serialized = config.journal_path.read_text(encoding="utf-8")
+    assert "write_intent" in serialized and "write_committed" in serialized
+    assert "tool_calls" not in serialized
+    assert "provider_telemetry" not in serialized
+
+
+def test_persistent_mode_uses_a_registered_non_mem0_provider(tmp_path) -> None:
+    captured: dict[str, object] = {}
+    registry = MemoryBackendRegistry()
+
+    def build_example(config):
+        captured["config"] = dict(config)
+        backend = WorkingMemory()
+        captured["backend"] = backend
+        return backend
+
+    registry.register("example-framework", build_example)
+    config = BioMemoryConfig(
+        task_id="gene-task",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+        discovery_budget_count=1,
+        mode=MemoryMode.PERSISTENT,
+        persistent_backend="example-framework",
+        persistent_config={"endpoint": "memory.example"},
+    )
+    session = BioMemorySession(config, backends=registry)
+    result, candidate = _accepted_result()
+
+    session.observe(result)
+
+    assert captured["config"] == {"endpoint": "memory.example"}
+    assert session.recall(ProposalContext(accepted_head=candidate))[0]["decision"] == "accepted"
+
+
+@pytest.mark.parametrize("mode", [MemoryMode.OFF, MemoryMode.WORKING])
+def test_nonpersistent_modes_reject_backend_configuration(tmp_path, mode) -> None:
+    with pytest.raises(ValueError, match="requires mode='persistent'"):
+        BioMemoryConfig(
+            task_id="gene-task",
+            run_id="run-1",
+            journal_path=tmp_path / "memory.jsonl",
+            discovery_budget_count=1,
+            mode=mode,
+            persistent_backend="mem0",
+            persistent_config={},
+        )
+
+
+def test_persistent_mode_requires_provider_and_config(tmp_path) -> None:
+    with pytest.raises(ValueError, match="requires persistent_backend"):
+        BioMemoryConfig(
+            task_id="gene-task",
+            run_id="run-1",
+            journal_path=tmp_path / "memory.jsonl",
+            discovery_budget_count=1,
+            mode=MemoryMode.PERSISTENT,
+        )
+
+
+def test_bio_session_does_not_store_failed_unverified_attempt(tmp_path) -> None:
+    session = BioMemorySession(
+        BioMemoryConfig(
+            task_id="gene-task",
+            run_id="run-1",
+            journal_path=tmp_path / "memory.jsonl",
+            discovery_budget_count=1,
+            mode=MemoryMode.WORKING,
+        )
+    )
+    empty = EvolutionRunState(run_id="run-1", candidates=("G1",))
+
+    session.observe(
+        EvolutionResult(
+            state=empty,
+            accepted=False,
+            reason="revision evaluation failed",
+            event_artifact_refs=("failed-event",),
+        )
+    )
+
+    assert not (tmp_path / "memory.jsonl").exists()
+
+
+def test_bio_session_recovers_effect_without_repeating_write(tmp_path) -> None:
+    class CountingMemory(WorkingMemory):
+        writes = 0
+
+        def write(self, entry: MemoryEntry) -> str:
+            self.writes += 1
+            return super().write(entry)
+
+    memory = CountingMemory()
+    entry = MemoryEntry(
+        kind=MemoryKind.RESULT,
+        content='{"decision":"rejected"}',
+        scope=MemoryScope(namespace_id="alphaapollo-bio", task_id="gene-task", run_id="run-1"),
+        provenance=MemoryProvenance(actor_id="coordinator", source_event_id="event-1"),
+    )
+    memory.write(entry)  # Simulate an effect completed before commit was journaled.
+    entry_id = canonical_entry_id(entry)
+    journal = tmp_path / "memory.jsonl"
+    journal.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "kind": "write_intent",
+                "entry_id": entry_id,
+                "entry": entry.model_dump(mode="json"),
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    before = memory.writes
+
+    BioMemorySession(
+        BioMemoryConfig(
+            task_id="gene-task",
+            run_id="run-1",
+            journal_path=journal,
+            discovery_budget_count=1,
+            mode=MemoryMode.WORKING,
+        ),
+        memory=memory,
+    )
+
+    assert memory.writes == before
+    assert "write_committed" in journal.read_text(encoding="utf-8")

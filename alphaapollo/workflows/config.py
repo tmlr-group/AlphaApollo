@@ -61,6 +61,7 @@ __all__ = [
     "DatasetConfig",
     "ExecutionConfig",
     "EnsembleConfig",
+    "MemoryConfig",
     "OutputConfig",
     "ResourceConfig",
     "RoleConfig",
@@ -541,6 +542,19 @@ class ExecutionConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class MemoryConfig:
+    """Opt-in verifier-aware working memory for one Workflow execution."""
+
+    mode: str = "working"
+    top_k: int = 3
+
+    def __post_init__(self) -> None:
+        if self.mode != "working":
+            raise ConfigError("memory.mode must be 'working'; omit memory to disable it")
+        _require_int(self.top_k, "memory.top_k", minimum=1, maximum=20)
+
+
+@dataclass(frozen=True, slots=True)
 class ScoringConfig:
     """Optional out-of-loop scoring against a private prepared-data projection."""
 
@@ -572,6 +586,7 @@ class RunConfig:
     output: OutputConfig
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     scoring: ScoringConfig | None = None
+    memory: MemoryConfig | None = None
 
     def __post_init__(self) -> None:
         if self.version != CONFIG_VERSION:
@@ -590,6 +605,8 @@ class RunConfig:
             raise ConfigError("run.execution must be an ExecutionConfig")
         if self.scoring is not None and not isinstance(self.scoring, ScoringConfig):
             raise ConfigError("run.scoring must be a ScoringConfig")
+        if self.memory is not None and not isinstance(self.memory, MemoryConfig):
+            raise ConfigError("run.memory must be a MemoryConfig")
         runtimes = _resource_mapping(self.runtimes, "runtimes")
         verifiers = _resource_mapping(self.verifiers, "verifiers")
         object.__setattr__(self, "runtimes", runtimes)
@@ -754,6 +771,7 @@ def parse_run_config(
             "output",
             "execution",
             "scoring",
+            "memory",
         },
         "run config",
     )
@@ -788,6 +806,7 @@ def parse_run_config(
         output=_parse_output(top["output"], root),
         execution=_parse_execution(top.get("execution")),
         scoring=_parse_scoring(scoring_raw, root) if scoring_raw is not None else None,
+        memory=_parse_memory(top.get("memory")),
     )
 
 
@@ -985,6 +1004,18 @@ def _parse_execution(value: Any) -> ExecutionConfig:
         limit=(_raw_int(raw["limit"], f"{where}.limit") if raw.get("limit") is not None else None),
         concurrency=_raw_int(raw.get("concurrency", 1), f"{where}.concurrency"),
         resume=raw.get("resume", True),
+    )
+
+
+def _parse_memory(value: Any) -> MemoryConfig | None:
+    if value is None:
+        return None
+    where = "run.memory"
+    raw = _mapping(value, where)
+    _reject_unknown(raw, {"mode", "top_k"}, where)
+    return MemoryConfig(
+        mode=_raw_string(raw.get("mode", "working"), f"{where}.mode"),
+        top_k=_raw_int(raw.get("top_k", 3), f"{where}.top_k"),
     )
 
 
@@ -1513,6 +1544,10 @@ def config_digest(config: RunConfig | object) -> str:
 
     payload = _jsonable(coerce_config(config))
     payload.pop("output", None)
+    # Adding an opt-in capability must not invalidate every existing memory-off
+    # resume key. Before this field existed, its absent representation was no key.
+    if payload.get("memory") is None:
+        payload.pop("memory", None)
     payload.get("dataset", {}).pop("path", None)
     payload.get("dataset", {}).pop("task_payload_path", None)
     scoring = payload.get("scoring")

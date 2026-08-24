@@ -71,6 +71,14 @@ environments = ["omegaconf>=2.3", "requests>=2.31"]
 # expression matrices that preparation/calibration read and STATE writes;
 # scanpy joins at S2 for the mini-subset preparation scripts.
 bio = ["anndata>=0.10", "scanpy>=1.10"]
+# Optional deterministic persistent reasoning memory. The adapter always uses
+# infer=False and accepts a caller-owned Memory.from_config document, so model
+# and vector-store choices do not leak into the base runtime.
+memory = [
+    "mem0ai>=2.0.11,<2.1",
+    "chromadb>=1.5.9,<2",
+    "sentence-transformers>=5.6,<6",
+]
 # Dataset preparation is optional for runtime-only installations.
 #
 # Both upper bounds are the next major after the one the suite is run against,

@@ -100,6 +100,24 @@ def test_seed_accept_and_revision_lineage(tmp_path):
     assert not hasattr(seen[0], "candidate_labels")
 
 
+def test_result_observer_sees_only_durable_evaluated_results(tmp_path):
+    observed = []
+    seed = strategy("s0", ("a", "b", "c"))
+    revision = strategy("s1", ("b", "a", "c"), "s0", 1)
+    run, _ = runner(
+        tmp_path,
+        [revision],
+        [evaluation(0.4, 0.6), evaluation(0.5, 0.6)],
+        result_observer=observed.append,
+    )
+
+    run.seed(seed)
+    run.evolve()
+
+    assert [item.candidate.strategy_id for item in observed] == ["s0", "s1"]
+    assert len((tmp_path / "events.jsonl").read_text().splitlines()) == 2
+
+
 def test_reject_and_failure_do_not_move_head(tmp_path):
     seed = strategy("s0", ("a", "b", "c"))
     rejected = strategy("s1", ("b", "a", "c"), "s0", 1)

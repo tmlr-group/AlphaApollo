@@ -35,6 +35,9 @@ prompts unchanged so it stays the baseline the tool arms are measured against.
 `configs/external_*.yaml` are single-problem smoke recipes for the external agent
 runtimes (Claude Code, Codex, and a fake stand-in). They reuse one AIME problem
 from `data/aime2024_smoke1/` as their fixture, which is why they live here.
+`external_codex_terra_memory_smoke.yaml` additionally enables verifier-aware
+working memory and records exact writes and recalls in `workflow-memory.jsonl`;
+see `docs/design/reasoning-memory.md`.
 
 ## `robotics/`
 

@@ -20,6 +20,10 @@ execution:
   concurrency: 1
   resume: true
 
+# Omit or leave null for byte-for-byte memory-off behavior. Runnable recipes
+# opt in with `memory: {mode: working, top_k: 3}`.
+memory: null
+
 # Gold is optional and remains outside the model-facing WorkflowInput. Runnable
 # benchmark configs may select a private prepared-data build for post-run grading.
 scoring: null

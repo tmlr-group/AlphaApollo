@@ -20,6 +20,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification import (
@@ -38,6 +39,9 @@ from alphaapollo.workflows.records import (
     WorkflowStepOutput,
 )
 from alphaapollo.workflows.selection import select_result
+
+if TYPE_CHECKING:
+    from alphaapollo.workflows.memory import WorkflowMemorySession
 
 __all__ = ["WorkflowExecutionError", "WorkflowExecutor"]
 
@@ -86,12 +90,14 @@ class WorkflowExecutor:
         workflow: Workflow,
         runtimes: Mapping[str, AgentRuntime],
         verifiers: Mapping[str, Verifier],
+        memory: WorkflowMemorySession | None = None,
     ) -> None:
         if not isinstance(workflow, Workflow):
             raise TypeError("workflow must be a Workflow")
         self.workflow = workflow
         self._runtimes = _validate_registry(runtimes, "runtimes", "run_batch")
         self._verifiers = _validate_registry(verifiers, "verifiers", "verify_batch")
+        self._memory = memory
         self._validate_targets()
 
     def run(self, workflow_input: WorkflowInput) -> WorkflowResult:
@@ -224,6 +230,13 @@ class WorkflowExecutor:
             model=role.model,
             tools=role.tools,
         )
+        if self._memory is not None:
+            rendered_prompt = self._memory.augment_prompt(
+                slot.workflow_input,
+                branch_index=slot.branch_index,
+                step_id=step.id,
+                prompt=rendered_prompt,
+            )
         if role.prompt_ref is not None:
             from alphaapollo.common.prompts import prompt_digest, resolve_prompt
 
@@ -298,6 +311,13 @@ class WorkflowExecutor:
                 output=output,
             )
         )
+        if self._memory is not None and isinstance(output, VerificationResult):
+            self._memory.observe_verification(
+                slot.workflow_input,
+                branch_index=slot.branch_index,
+                step_id=step.id,
+                result=output,
+            )
 
         if step.output:
             slot.output = output
