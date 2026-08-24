@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from types import SimpleNamespace
 
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification import (
@@ -13,7 +14,11 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.workflows.config import MemoryConfig, parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutor
-from alphaapollo.workflows.memory import WORKFLOW_MEMORY_HEADER, WorkflowMemorySession
+from alphaapollo.workflows.memory import (
+    WORKFLOW_MEMORY_HEADER,
+    WORKFLOW_SCRATCHPAD_HEADER,
+    WorkflowMemorySession,
+)
 from alphaapollo.workflows.records import Workflow, WorkflowInput
 
 
@@ -149,3 +154,91 @@ def test_workflow_memory_skips_a_verifier_without_a_bound_candidate(tmp_path) ->
         is None
     )
     assert not session.journal_path.exists()
+
+
+def test_full_profile_recovers_memory_and_branch_scratchpad(tmp_path) -> None:
+    journal = tmp_path / "memory.jsonl"
+    config = MemoryConfig(profile="full")
+    workflow_input = WorkflowInput(input_id="aime-one", problem="problem ERR42")
+    session = WorkflowMemorySession(
+        config,
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=journal,
+    )
+    result = VerificationResult(
+        request_id="verify-1",
+        verdict="fail",
+        candidate="candidate ERR42",
+        candidate_ref="candidate-ref",
+        feedback="repair ERR42 exactly",
+    )
+    session.observe_verification(
+        workflow_input,
+        branch_index=0,
+        step_id="verify",
+        result=result,
+    )
+    session.sync_scratchpad(
+        input_id="aime-one",
+        branch_index=0,
+        step_id="revise",
+        content="## Failed approach\nDo not repeat ERR42",
+    )
+
+    recovered = WorkflowMemorySession(
+        config,
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=journal,
+    )
+    prompt = recovered.augment_prompt(
+        workflow_input,
+        branch_index=0,
+        step_id="finalize",
+        prompt="fix ERR42",
+    )
+
+    assert WORKFLOW_MEMORY_HEADER in prompt
+    assert WORKFLOW_SCRATCHPAD_HEADER in prompt
+    assert "repair ERR42 exactly" in prompt
+    assert "Do not repeat ERR42" in prompt
+    retrieves = [
+        json.loads(line)
+        for line in journal.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["kind"] == "memory_retrieve"
+    ]
+    assert retrieves[-1]["tiers"] == ["semantic", "lexical"]
+
+
+def test_full_profile_mirrors_external_agent_workspace(tmp_path) -> None:
+    session = WorkflowMemorySession(
+        MemoryConfig(profile="full"),
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+    )
+    session.sync_scratchpad(
+        input_id="aime-one",
+        branch_index=0,
+        step_id="propose",
+        content="## Facts\nx=7",
+    )
+    task = SimpleNamespace(
+        metadata={
+            "actor": "solver",
+            "workflow_input_id": "aime-one",
+            "workflow_step_id": "revise",
+            "branch_index": 0,
+        }
+    )
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    session.prepare_agent_workspace(task, workspace)
+    scratchpad = workspace / ".alphaapollo" / "scratchpad.md"
+    assert scratchpad.read_text(encoding="utf-8") == "## Facts\nx=7"
+    scratchpad.write_text("## Facts\nx=8", encoding="utf-8")
+    session.observe_agent_workspace(task, workspace)
+
+    assert session.scratchpad_content(input_id="aime-one", branch_index=0).endswith("x=8")

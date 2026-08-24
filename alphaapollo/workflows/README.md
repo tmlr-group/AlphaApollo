@@ -139,8 +139,10 @@ samples, concurrency, limits, and resume policy, while optional `scoring` joins
 private gold only after execution. Repeated runs write isolated per-cell
 trajectories/results plus aggregate JSON and Markdown reports.
 
-Optional `memory: {mode: working, top_k: 3}` stores normalized verifier
-judgments and injects same-input, same-branch recalls into later agent steps.
+Optional `memory: {mode: working, profile: full, top_k: 3}` stores normalized
+verifier judgments and injects same-input, same-branch recalls into later agent
+steps. Profiles independently enable semantic recall, lexical grep recall, and
+the per-branch scratchpad; `semantic` preserves the original thin-memory path.
 Omitting the block preserves the existing execution and config digest. The
 contract, journal, Bio modes, and live AIME recipe are documented in
 `docs/design/reasoning-memory.md`.

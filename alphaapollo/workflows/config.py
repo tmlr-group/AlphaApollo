@@ -547,11 +547,19 @@ class MemoryConfig:
 
     mode: str = "working"
     top_k: int = 3
+    profile: str = "semantic"
 
     def __post_init__(self) -> None:
         if self.mode != "working":
             raise ConfigError("memory.mode must be 'working'; omit memory to disable it")
         _require_int(self.top_k, "memory.top_k", minimum=1, maximum=20)
+        from alphaapollo.evolving.memory_profile import NAMED_PROFILES
+
+        if self.profile not in NAMED_PROFILES or self.profile == "off":
+            raise ConfigError(
+                "memory.profile must be one of "
+                f"{sorted(name for name in NAMED_PROFILES if name != 'off')}"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1012,10 +1020,11 @@ def _parse_memory(value: Any) -> MemoryConfig | None:
         return None
     where = "run.memory"
     raw = _mapping(value, where)
-    _reject_unknown(raw, {"mode", "top_k"}, where)
+    _reject_unknown(raw, {"mode", "profile", "top_k"}, where)
     return MemoryConfig(
         mode=_raw_string(raw.get("mode", "working"), f"{where}.mode"),
         top_k=_raw_int(raw.get("top_k", 3), f"{where}.top_k"),
+        profile=_raw_string(raw.get("profile", "semantic"), f"{where}.profile"),
     )
 
 

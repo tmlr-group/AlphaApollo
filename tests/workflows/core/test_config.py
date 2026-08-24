@@ -1012,6 +1012,40 @@ def test_run_config_accepts_opt_in_working_memory(tmp_path: Path) -> None:
     assert config.memory.top_k == 4
 
 
+def test_run_config_accepts_independent_full_memory_profile(tmp_path: Path) -> None:
+    payload = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+    }
+    payload["memory"] = {"mode": "working", "profile": "full", "top_k": 5}
+
+    config = parse_run_config(payload, base_dir=tmp_path)
+
+    assert config.memory is not None
+    assert config.memory.profile == "full"
+
+
+def test_run_config_rejects_memory_off_profile_inside_enabled_block(tmp_path: Path) -> None:
+    payload = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+    }
+    payload["memory"] = {"profile": "off"}
+
+    with pytest.raises(ConfigError, match="memory.profile"):
+        parse_run_config(payload, base_dir=tmp_path)
+
+
 def test_memory_off_keeps_the_pre_memory_config_digest_shape(tmp_path: Path) -> None:
     raw = {
         "version": 1,

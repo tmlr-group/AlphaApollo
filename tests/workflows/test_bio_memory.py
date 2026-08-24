@@ -131,6 +131,8 @@ def test_bio_session_stores_verified_reasoning_and_recalls_after_restart(tmp_pat
     assert record["decision"] == "accepted"
     serialized = config.journal_path.read_text(encoding="utf-8")
     assert "write_intent" in serialized and "write_committed" in serialized
+    assert '"kind":"memory_retrieve"' in serialized
+    assert '"tiers":["semantic"]' in serialized
     assert "tool_calls" not in serialized
     assert "provider_telemetry" not in serialized
 
@@ -258,3 +260,31 @@ def test_bio_session_recovers_effect_without_repeating_write(tmp_path) -> None:
 
     assert memory.writes == before
     assert "write_committed" in journal.read_text(encoding="utf-8")
+
+
+def test_bio_full_profile_recalls_lexical_result_and_scratchpad_after_restart(tmp_path) -> None:
+    config = BioMemoryConfig(
+        task_id="gene-task",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+        discovery_budget_count=1,
+        mode=MemoryMode.WORKING,
+        profile="full",
+    )
+    session = BioMemorySession(config)
+    result, candidate = _accepted_result()
+    session.observe(result)
+    session.sync_scratchpad(
+        "## Next experiment\nKeep G2 and test disjoint candidates",
+        source_event_id="proposal-1",
+    )
+
+    recalled = BioMemorySession(config).recall(
+        ProposalContext(accepted_head=candidate, aggregate_history=result.state.aggregate_history)
+    )
+
+    result_records = [item for item in recalled if item.get("domain") == "bio_ranking"]
+    scratchpads = [item for item in recalled if item.get("domain") == "branch_scratchpad"]
+    assert result_records[0]["tested_budget_prefix"] == ["G2"]
+    assert scratchpads[0]["content"].endswith("test disjoint candidates")
+    assert "scratchpad_update" in config.journal_path.read_text(encoding="utf-8")

@@ -72,6 +72,8 @@ content categories.
 python examples/bio/run_gene_discovery.py ... --memory-mode off
 python examples/bio/run_gene_discovery.py ... --memory-mode working
 python examples/bio/run_gene_discovery.py ... \
+  --memory-mode working --memory-profile full
+python examples/bio/run_gene_discovery.py ... \
   --memory-mode persistent \
   --memory-backend mem0 \
   --memory-backend-config /path/to/mem0.json
@@ -85,10 +87,42 @@ configuration is absent. Install the bundled Mem0 provider with:
 python -m pip install -e ".[memory]"
 ```
 
+`--memory-profile` independently selects `semantic`, `semantic_lexical`,
+`scratchpad`, or `full`. Under `full`, Bio asks the proposal model to return a
+bounded branch scratchpad alongside the ranking. The coordinator journals and
+replays it separately from verifier-derived entries: scratchpad text is trusted
+only as the model's own notes, while Recall metrics and accept/reject decisions
+remain coordinator-verified evidence.
+
 The proposer receives the most relevant structured records and only the last
 two aggregate-history observations. It is instructed to treat hypotheses as
 untrusted, observations as measured, and rejected tested prefixes as actions
 not to repeat.
+
+### Measured Terra smoke
+
+The five-round gene-discovery recipe was run on 2026-08-24 with
+`codex-via-pi`, `gpt-5.6-terra`, medium thinking, working mode, and the `full`
+profile. The run used provenance-bound real STATE evidence: 76 frozen
+candidates, checkpoint SHA-256
+`c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41`,
+and response-matrix SHA-256
+`a5f4823691ea0065954724e86ae601e07f8a956b9ff14025d070072818999515`.
+
+All five proposals completed, each called only `state_predict` exactly once,
+and each inspected all 76 candidates. The model returned and updated the
+required scratchpad in every round (225, 205, 219, 236, and 246 characters).
+The coordinator committed six verifier-derived records: the accepted seed plus
+five rejected controlled prefixes. The seed remained the accepted head at
+Recall@Budget and Recall@FDR of 2/3; all five tested disjoint prefixes scored
+zero and were rejected by the FDR guardrail. This is execution and memory-path
+evidence, not evidence that memory improved scientific accuracy.
+
+Legacy real STATE runs created before adjacent inference receipts can be reused
+with `--precomputed-state-evidence /path/to/state-tool.json`. This path does not
+forge a current receipt: it verifies the source demo provenance, candidate
+vocabulary, checkpoint, image identity, finite effects, source-run containment,
+and complete response-matrix digest before starting any external model call.
 
 ## Provider interface
 

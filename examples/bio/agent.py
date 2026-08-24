@@ -37,6 +37,7 @@ class _AgentProposal(BaseModel):
 
     ranking: tuple[str, ...]
     rationale: str
+    scratchpad: str | None = None
 
     @field_validator("ranking")
     @classmethod
@@ -115,6 +116,7 @@ class ExternalAgentRankingProposer:
         reasoning_context_provider: (
             Callable[[ProposalContext], Sequence[Mapping[str, Any]]] | None
         ) = None,
+        scratchpad_sink: Callable[[str, str], None] | None = None,
         aggregate_history_window: int | None = None,
     ) -> None:
         if not isinstance(runtime, ExternalAgentRuntime):
@@ -160,6 +162,7 @@ class ExternalAgentRankingProposer:
         ):
             raise ValueError("aggregate_history_window must be a non-negative integer")
         self._reasoning_context_provider = reasoning_context_provider
+        self._scratchpad_sink = scratchpad_sink
         self._aggregate_history_window = aggregate_history_window
         self._workflow = Workflow.from_config(
             WorkflowConfig(
@@ -225,6 +228,10 @@ class ExternalAgentRankingProposer:
         if result.termination_reason != "final":
             raise RuntimeError("external agent did not complete a proposal")
         proposal = _parse_proposal(result.final_text)
+        if self._scratchpad_sink is not None:
+            if proposal.scratchpad is None:
+                raise ValueError("full memory profile requires a scratchpad in the proposal")
+            self._scratchpad_sink(proposal.scratchpad, result.task_id)
         if self._proposal_top_k is None:
             if len(proposal.ranking) != len(self._candidates) or set(proposal.ranking) != set(
                 self._candidates
@@ -366,13 +373,19 @@ def _proposal_prompt(
         if reasoning_memory is not None
         else ""
     )
+    scratchpad_contract = (
+        "Update the branch_scratchpad record into a concise scratchpad string and include it "
+        "in the output JSON under key scratchpad. "
+        if reasoning_memory is not None
+        and any(item.get("domain") == "branch_scratchpad" for item in reasoning_memory)
+        else ""
+    )
     return (
         "Use the granted scientific tools to inspect STATE evidence and improve the accepted "
         "gene ranking. Analyze tool results before changing the proposal. Never infer hidden "
-        f"labels. {memory_contract}{exploration_contract}{output_contract} Return exactly one "
-        "JSON object with "
-        "keys ranking and "
-        "rationale.\n\n" + json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        f"labels. {memory_contract}{scratchpad_contract}{exploration_contract}{output_contract} "
+        "Return exactly one JSON object with keys ranking and rationale, plus scratchpad when "
+        "requested.\n\n" + json.dumps(payload, sort_keys=True, separators=(",", ":"))
     )
 
 

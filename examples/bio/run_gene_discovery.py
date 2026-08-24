@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from alphaapollo.data_preprocess.bio import GeneDiscoveryInputs
 from alphaapollo.evolving.memory import MemoryMode
+from alphaapollo.evolving.memory_profile import NAMED_PROFILES
 from examples.bio.gene_discovery import (
     DEFAULT_MODEL,
     DEFAULT_ROUNDS,
@@ -24,6 +25,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-model-dir", type=Path, required=True)
     parser.add_argument("--perturbhd-parquet", type=Path, required=True)
+    parser.add_argument(
+        "--precomputed-state-output",
+        type=Path,
+        help="reuse a real, previously generated STATE output after compatibility validation",
+    )
+    parser.add_argument(
+        "--precomputed-state-evidence",
+        type=Path,
+        help="reuse a provenance-bound state-tool.json from a completed real STATE run",
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument(
         "--state-cli",
@@ -39,6 +50,11 @@ def main() -> None:
         "--memory-mode",
         choices=tuple(mode.value for mode in MemoryMode),
         default=MemoryMode.OFF.value,
+    )
+    parser.add_argument(
+        "--memory-profile",
+        choices=tuple(name for name in NAMED_PROFILES if name != "off"),
+        default="semantic",
     )
     parser.add_argument("--memory-backend")
     parser.add_argument(
@@ -59,12 +75,15 @@ def main() -> None:
         model=args.model,
         thinking=args.thinking,
         memory_mode=args.memory_mode,
+        memory_profile=args.memory_profile,
         memory_backend=args.memory_backend,
         memory_backend_config=(
             json.loads(args.memory_backend_config.read_text(encoding="utf-8"))
             if args.memory_backend_config
             else None
         ),
+        precomputed_state_output=args.precomputed_state_output,
+        precomputed_state_evidence=args.precomputed_state_evidence,
     )
     print(result)
 

@@ -29,8 +29,33 @@ verifier-aware memory in a RunConfig with:
 ```yaml
 memory:
   mode: working
+  profile: full
   top_k: 3
 ```
+
+Profiles independently select the two recall channels and the branch scratchpad:
+
+| Profile | Semantic | Lexical grep | Scratchpad |
+| --- | --- | --- | --- |
+| `semantic` | yes | no | no |
+| `semantic_lexical` | yes | yes | no |
+| `scratchpad` | no | no | yes |
+| `full` | yes | yes | yes |
+
+The memory store exposes three retrieval tiers: semantic, lexical, and
+procedural. Semantic and lexical share the same scoped `MemoryEntry` snapshot;
+the former ranks normalized embeddings and the latter performs deterministic
+bounded grep before reciprocal-rank fusion. Procedural is a read-only seam for
+a future skill registry and currently returns no entries by default. The
+scratchpad is deliberately separate: it is branch-local model-authored working
+state, not verifier evidence and not a fourth shared-memory tier.
+
+Lexical recall runs deterministic bounded regex matching over the same
+scope-filtered working-memory snapshot; it is fused with semantic ranking by
+reciprocal rank, with later corrections winning an exact tie. `full` also
+mirrors `.alphaapollo/scratchpad.md` into each external solver workspace and
+commits the model-authored notes back to the Workflow journal after a successful
+call. Verifier workspaces never receive or update the scratchpad.
 
 After a verifier result has passed candidate-binding validation, the executor
 stores this record:
@@ -65,7 +90,7 @@ python - <<'PY'
 import json
 from pathlib import Path
 
-path = Path("runs/external_codex_terra_memory_smoke/workflow-memory.jsonl")
+path = Path("runs/external_codex_terra_memory_full_smoke/workflow-memory.jsonl")
 for line in path.read_text(encoding="utf-8").splitlines():
     event = json.loads(line)
     print(event["kind"], event.get("entry_id"), event.get("entry_ids"))
@@ -93,13 +118,16 @@ The proposer answered 204 minutes. The first verifier returned `PASS` with the
 feedback that the equations, positive solution `s=5/2`, 24-minute coffee time,
 and 204-minute total were correct. Memory committed that candidate, its
 SHA-256, the normalized verdict, and feedback under entry ID
-`4ac854cf7349d4ea1cfb1a3366f3215fd6bbd4eb9fd926ca8ef09bfdfd908df9`.
-The finalizer then recalled exactly that entry. Because the first proposal
-passed, the Workflow did not take its revise branch.
+`416e64e54de2850bacf9dc89b667eb62923f48618a57b749d079a18a93956216`.
+The finalizer then recalled exactly that entry through both `semantic` and
+`lexical` tiers. The problem analyst also read the initially empty branch
+scratchpad and updated it through a real Codex file-change operation with 452
+characters of reusable equations, constraints, and checks. Because the first
+proposal passed, the Workflow did not take its revise branch.
 
 The certification verifier also returned `PASS`, and the final judgment was
 committed as entry
-`015544724f255e717b77a4cec1d1455c8bb5b89de2b49bfdc289f1f18febcbef`.
+`dff17b06524340f7c9fd96537cd493be56a8b3a9a501758472c95e66e1d1cdf3`.
 The command exited zero and the Workflow result was `completed`, selected at
 the `certify` step. External Codex trajectories do not expose provider token
 usage, so this run provides no token-cost measurement.
@@ -111,6 +139,8 @@ Bio ranking workflows additionally support three CLI modes:
 ```bash
 python examples/bio/run_gene_discovery.py ... --memory-mode off
 python examples/bio/run_gene_discovery.py ... --memory-mode working
+python examples/bio/run_gene_discovery.py ... \
+  --memory-mode working --memory-profile full
 python examples/bio/run_gene_discovery.py ... \
   --memory-mode persistent \
   --memory-backend mem0 \

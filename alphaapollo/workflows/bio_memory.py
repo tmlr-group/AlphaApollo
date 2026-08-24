@@ -29,6 +29,8 @@ from alphaapollo.evolving.memory import (
     TieredMemory,
     canonical_entry_id,
 )
+from alphaapollo.evolving.memory.scratchpad import SCRATCHPAD_FILE_CAP, bounded_scratchpad
+from alphaapollo.evolving.memory_profile import NAMED_PROFILES, MemoryProfile
 
 _FROZEN = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
@@ -46,6 +48,7 @@ class BioMemoryConfig(BaseModel):
     history_window: int = Field(default=2, ge=0, le=15)
     discovery_budget_count: int = Field(ge=1)
     mode: MemoryMode = MemoryMode.OFF
+    profile: str = "semantic"
     persistent_backend: str | None = None
     persistent_config: Mapping[str, Any] | None = None
 
@@ -59,7 +62,15 @@ class BioMemoryConfig(BaseModel):
                 raise ValueError("mode='persistent' requires persistent_backend")
             if self.persistent_config is None:
                 raise ValueError("mode='persistent' requires persistent_config")
+        if self.profile not in NAMED_PROFILES or self.profile == "off":
+            raise ValueError(
+                f"profile must be one of {sorted(name for name in NAMED_PROFILES if name != 'off')}"
+            )
         return self
+
+    @property
+    def resolved_profile(self) -> MemoryProfile:
+        return NAMED_PROFILES[self.profile]
 
 
 class BioReasoningRecord(BaseModel):
@@ -102,6 +113,7 @@ class BioMemorySession:
             if memory is not None:
                 raise ValueError("mode='off' cannot accept a memory backend")
             self._memory: SharedMemory | None = None
+            self._scratchpad = ""
             return
         if config.mode is MemoryMode.PERSISTENT:
             if memory is not None:
@@ -109,9 +121,17 @@ class BioMemorySession:
             if config.persistent_backend is None or config.persistent_config is None:
                 raise RuntimeError("validated persistent memory configuration is incomplete")
             persistent = backends.build(config.persistent_backend, config.persistent_config)
-            self._memory = TieredMemory(persistent=persistent)
+            self._memory = TieredMemory(
+                persistent=persistent,
+                default_tiers=self.config.resolved_profile.tier_names,
+            )
         else:
-            self._memory = memory if memory is not None else TieredMemory()
+            self._memory = (
+                memory
+                if memory is not None
+                else TieredMemory(default_tiers=self.config.resolved_profile.tier_names)
+            )
+        self._scratchpad = ""
         self._recover_uncommitted_writes()
 
     def recall(self, context: ProposalContext) -> tuple[Mapping[str, Any], ...]:
@@ -134,7 +154,54 @@ class BioMemorySession:
                 continue
             if isinstance(value, Mapping):
                 recalled.append(dict(value))
+        self._append_journal(
+            {
+                "version": 1,
+                "kind": "memory_retrieve",
+                "tiers": list(self.config.resolved_profile.tier_names),
+                "entry_ids": [canonical_entry_id(entry) for entry in entries],
+                "records": recalled,
+            }
+        )
+        if self.config.resolved_profile.scratchpad:
+            scratchpad, truncated = bounded_scratchpad(self._scratchpad)
+            record = {
+                "schema_version": 1,
+                "domain": "branch_scratchpad",
+                "content": scratchpad,
+                "truncated": truncated,
+                "trust": "model-authored own notes; not verified evidence",
+            }
+            recalled.append(record)
+            self._append_journal(
+                {
+                    "version": 1,
+                    "kind": "scratchpad_retrieve",
+                    "record": record,
+                }
+            )
         return tuple(recalled)
+
+    def sync_scratchpad(self, content: str, *, source_event_id: str) -> None:
+        """Commit a complete model-authored scratchpad after one proposal succeeds."""
+
+        if not self.config.resolved_profile.scratchpad:
+            return
+        if len(content) > SCRATCHPAD_FILE_CAP:
+            raise ValueError(f"scratchpad exceeds {SCRATCHPAD_FILE_CAP} characters")
+        if not source_event_id.strip():
+            raise ValueError("source_event_id must be non-empty")
+        if content == self._scratchpad:
+            return
+        self._scratchpad = content
+        self._append_journal(
+            {
+                "version": 1,
+                "kind": "scratchpad_update",
+                "source_event_id": source_event_id,
+                "content": content,
+            }
+        )
 
     def observe(self, result: EvolutionResult) -> None:
         """Write a result only after the sandbox evaluation is durably recorded."""
@@ -235,6 +302,13 @@ class BioMemorySession:
                     intents[item["entry_id"]] = entry
                 elif item["kind"] == "write_committed":
                     committed.add(item["entry_id"])
+                elif item["kind"] == "scratchpad_update":
+                    content = str(item["content"])
+                    if len(content) > SCRATCHPAD_FILE_CAP:
+                        raise ValueError
+                    self._scratchpad = content
+                elif item["kind"] in {"memory_retrieve", "scratchpad_retrieve"}:
+                    continue
                 else:
                     raise ValueError
             except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:

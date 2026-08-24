@@ -574,6 +574,30 @@ class TestRunBatchContract:
         with pytest.raises(RuntimeError, match="did not match"):
             runtime.run(_task(tools=("bash",)))
 
+    def test_workspace_hooks_wrap_a_successful_external_session(self) -> None:
+        observed: list[str] = []
+
+        def prepare(task: AgentTask, workspace: Path) -> None:
+            assert task.task_id == "hooked"
+            (workspace / "scratchpad.md").write_text("before", encoding="utf-8")
+
+        def observe(task: AgentTask, workspace: Path) -> None:
+            assert task.task_id == "hooked"
+            observed.append((workspace / "scratchpad.md").read_text(encoding="utf-8"))
+
+        runtime = ExternalAgentRuntime(
+            session_factory("fake"),
+            agent="fake",
+            model="m",
+            workspace_prepare=prepare,
+            workspace_observe=observe,
+        )
+
+        result = runtime.run(_task("hooked"))
+
+        assert result.termination_reason == "final"
+        assert observed == ["before"]
+
     def test_environment_budget_stops_later_calls_without_losing_the_answer(self) -> None:
         environments: list[_RecordingEnvironment] = []
 

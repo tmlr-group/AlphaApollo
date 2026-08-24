@@ -34,6 +34,7 @@ from alphaapollo.data_preprocess.bio import (
     prepare_drug_perturbation_task,
 )
 from alphaapollo.evolving.memory import MemoryMode
+from alphaapollo.evolving.memory_profile import NAMED_PROFILES
 from alphaapollo.workflows.bio_memory import BioMemoryConfig, BioMemorySession
 
 from .agent import (
@@ -345,6 +346,7 @@ def run(args: argparse.Namespace) -> Path:
             journal_path=args.run_dir / "reasoning-memory.jsonl",
             discovery_budget_count=budget_count,
             mode=mode,
+            profile=getattr(args, "memory_profile", "semantic"),
             persistent_backend=(backend_name or "mem0")
             if mode is MemoryMode.PERSISTENT
             else backend_name,
@@ -384,6 +386,14 @@ def run(args: argparse.Namespace) -> Path:
         proposal_top_k=math.ceil(len(candidates) * task.verification_budget_fraction),
         candidate_label="compound-dose conditions",
         reasoning_context_provider=(memory_session.recall if mode is not MemoryMode.OFF else None),
+        scratchpad_sink=(
+            lambda content, source_event_id: memory_session.sync_scratchpad(
+                content,
+                source_event_id=source_event_id,
+            )
+        )
+        if mode is not MemoryMode.OFF and memory_session.config.resolved_profile.scratchpad
+        else None,
         aggregate_history_window=(
             memory_session.config.history_window if mode is not MemoryMode.OFF else None
         ),
@@ -504,6 +514,11 @@ def _parser() -> argparse.ArgumentParser:
         "--memory-mode",
         choices=tuple(mode.value for mode in MemoryMode),
         default=MemoryMode.OFF.value,
+    )
+    parser.add_argument(
+        "--memory-profile",
+        choices=tuple(name for name in NAMED_PROFILES if name != "off"),
+        default="semantic",
     )
     parser.add_argument("--memory-backend")
     parser.add_argument(

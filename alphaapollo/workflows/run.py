@@ -263,6 +263,14 @@ def run_workflow(
             if config.memory is not None
             else None
         )
+        if memory is not None and memory.profile.scratchpad:
+            for runtime in resources.runtimes.values():
+                configure = getattr(runtime, "configure_workspace_hooks", None)
+                if callable(configure):
+                    configure(
+                        prepare=memory.prepare_agent_workspace,
+                        observe=memory.observe_agent_workspace,
+                    )
         executor = WorkflowExecutor(  # type: ignore[arg-type]
             resources.workflow,
             resources.runtimes,
