@@ -637,3 +637,64 @@ def test_update_weights_releases_pause_even_when_push_fails(monkeypatch):
         asyncio.run(adapter.update_weights(iter([("t0", torch.zeros(1))])))
     last = server.method_calls[-1]
     assert last[0] == "set_updating.remote" and last[1] == (False,)
+
+
+def test_scheduler_holds_requests_arriving_during_weight_update():
+    """Regression: the update pause used to be checked only at loop top, so a request
+    put() while the scheduler was parked in queue.get() (or one collected as the bracket
+    opened) bypassed it and ran a batch on half-old/half-new weights mid-push. The tick
+    must requeue and hold; on bracket close the request runs."""
+    import time as _time
+
+    good_sp = {
+        "do_sample": True,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "top_k": -1,
+        "eos": 1,
+        "pad": 0,
+        "max_tokens": 4,
+    }
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        ran = []
+
+        async def fake_run_batch(batch, _loop):
+            ran.append([r.request_id for r in batch])
+            for r in batch:
+                r.future.set_result("done")
+
+        actor = SimpleNamespace(
+            max_batch_size=8,
+            max_wait_ms=5.0,
+            _updating=False,
+            _updating_deadline=0.0,
+            _aborted=set(),
+            _in_flight=set(),
+            _queue=asyncio.Queue(),
+            _bucket_key=HFServerActor._bucket_key,
+            _run_batch=fake_run_batch,
+        )
+        task = asyncio.ensure_future(HFServerActor._scheduler_loop(actor))
+        try:
+            await asyncio.sleep(0.05)  # let the loop park in queue.get()
+            actor._updating = True
+            actor._updating_deadline = _time.monotonic() + 30
+            fut = loop.create_future()
+            await actor._queue.put(_Req("r1", [1, 2], dict(good_sp), 2, fut))
+            await asyncio.sleep(0.25)
+            assert ran == [], f"batch ran mid-update: {ran}"
+            assert not fut.done(), "future resolved from a mid-update batch"
+
+            actor._updating = False  # bracket closes
+            for _ in range(200):
+                if fut.done():
+                    break
+                await asyncio.sleep(0.01)
+            assert fut.done(), "request never ran after the update finished"
+            assert ran == [["r1"]]
+        finally:
+            task.cancel()
+
+    asyncio.run(run())

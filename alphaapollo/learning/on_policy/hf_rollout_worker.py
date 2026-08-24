@@ -300,9 +300,10 @@ class HFServerActor:
     async def _scheduler_loop(self):
         loop = asyncio.get_running_loop()
         while True:
-            # A multi-chunk weight update is in flight: dequeuing now would batch on
-            # half-old/half-new weights. Requests stay queued (they are NOT aborted). A
-            # deadline guards against a pusher that died between set_updating(True/False).
+            # A multi-chunk weight update is in flight: hold off dequeuing (the pre-_run_batch
+            # recheck below is the definitive gate; this one avoids dequeue/requeue churn).
+            # Requests stay queued (they are NOT aborted). A deadline guards against a pusher
+            # that died between set_updating(True/False).
             if self._updating:
                 if time.monotonic() > self._updating_deadline:
                     logger.error(
@@ -349,6 +350,16 @@ class HFServerActor:
                         kept.append(r)
                 batch = kept
                 if not batch:
+                    continue
+                # A weight-update bracket may have opened while this tick was parked in
+                # queue.get() or collecting — the loop-top check cannot see those. Running now
+                # would batch on half-updated weights, so requeue the whole tick and wait.
+                # Requeueing (not holding locally) keeps abort's queue drain able to resolve them.
+                if self._updating:
+                    for r in batch:
+                        self._queue.put_nowait(r)
+                        self._in_flight.discard(r.request_id)
+                    await asyncio.sleep(0.002)
                     continue
                 # Bucket by the FULL sampling-param signature (not just do_sample) so every request
                 # in a bucket shares ONE GenerationConfig. Otherwise batch[0]'s
