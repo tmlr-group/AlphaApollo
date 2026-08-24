@@ -22,6 +22,11 @@
 # The env's conda activate.d hooks already set LD_LIBRARY_PATH (nccl/cudnn) and
 # PYTHONPATH (Megatron-LM-bridge clone root, for the full megatron namespace).
 #
+# NOTE on bias layout: --disable-bias-linear --add-qkv-bias reproduces Qwen2.5 exactly
+# (q/k/v bias only). mcore's default add_bias_linear also trains o_proj/MLP biases, which
+# HF Qwen2 has no slot for — the converter would have to DROP them, so the exported model
+# would not be the trained one.
+#
 # USAGE:  CUDA_VISIBLE_DEVICES=1 bash examples/pretrain/run_pretrain_qwen_smoke.sh
 set -euo pipefail
 
@@ -41,6 +46,7 @@ torchrun --nproc_per_node 1 --nnodes 1 --master_port 29540 \
   --tokenizer-type NullTokenizer --null-tokenizer-eod-id 151915 \
   --swiglu --normalization RMSNorm --position-embedding-type rope --rotary-base 1000000 \
   --use-rotary-position-embeddings --group-query-attention \
+  --add-qkv-bias --disable-bias-linear \
   --transformer-impl transformer_engine --attention-backend flash --bf16 --distributed-backend nccl \
   --no-persist-layer-norm --no-gradient-accumulation-fusion \
   --lr 1.0e-4 --lr-decay-style constant --min-lr 1.0e-5 --weight-decay 0.01 --clip-grad 1.0 \

@@ -34,6 +34,7 @@ from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (
     _load_mcore_state_dict,
     _num_layers_from_ckpt,
     _split_qkv_grouped,
+    _warn_unrepresentable_biases,
 )
 
 _HF_PRESETS = {
@@ -58,6 +59,11 @@ def _mcore_to_decoder(
     q_dim = num_heads * head_dim
     kv_dim = num_kv_groups * head_dim
     has_bias = "decoder.layers.self_attention.linear_qkv.bias" in sd
+    # Llama with attention_bias=True is the only target here whose o_proj carries a bias slot.
+    representable = {"decoder.layers.self_attention.linear_qkv.bias"}
+    if hf_model_type == "llama" and has_bias:
+        representable.add("decoder.layers.self_attention.linear_proj.bias")
+    _warn_unrepresentable_biases(sd, representable)
     out = {}
 
     emb = sd["embedding.word_embeddings.weight"].float()

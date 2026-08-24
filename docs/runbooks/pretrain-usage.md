@@ -55,7 +55,7 @@ CUDA_VISIBLE_DEVICES=1,7 torchrun --nproc_per_node 2 --nnodes 1 --master_port 29
   --tokenizer-type HuggingFaceTokenizer --tokenizer-model "$QDIR" \
   --data-path /tmp/code_mmap_text_document --split 980,10,10 --vocab-size 151936 \
   --swiglu --normalization RMSNorm --position-embedding-type rope --rotary-base 1000000 \
-  --use-rotary-position-embeddings --group-query-attention --add-qkv-bias \
+  --use-rotary-position-embeddings --group-query-attention --add-qkv-bias --disable-bias-linear \
   --transformer-impl transformer_engine --attention-backend flash --bf16 --distributed-backend nccl \
   --no-persist-layer-norm --no-gradient-accumulation-fusion \
   --lr 1.0e-4 --lr-decay-style constant --weight-decay 0.1 --clip-grad 1.0 --initial-loss-scale 65536 \
@@ -63,7 +63,7 @@ CUDA_VISIBLE_DEVICES=1,7 torchrun --nproc_per_node 2 --nnodes 1 --master_port 29
 ```
 
 **关键参数说明:**
-- **架构**:改 `--num-layers/--hidden-size/--num-attention-heads/--num-query-groups/--ffn-hidden-size` 换模型尺寸;`--add-qkv-bias` 对齐 Qwen2.5(它的权重有 q/k/v bias);`--rotary-base 1000000` 是 Qwen2.5 的 rope theta。
+- **架构**:改 `--num-layers/--hidden-size/--num-attention-heads/--num-query-groups/--ffn-hidden-size` 换模型尺寸;`--add-qkv-bias --disable-bias-linear` 对齐 Qwen2.5 布局(仅 q/k/v 带 bias,mcore 默认的 add_bias_linear 会训出 o_proj/MLP bias,HF Qwen2 没有槽位、导出只能丢弃);`--rotary-base 1000000` 是 Qwen2.5 的 rope theta。
 - **并行**:`--tensor/pipeline-model-parallel-size` 配 TP/PP,余下 GPU 为 DP。0.5B 用 DP 即可(TP=PP=1);大模型再上 TP/PP。
 - **数据**:`--data-path <mmap前缀>_text_document`;⚠️ **`--eval-interval` 不能是 0**(Megatron 内部 `train_iters // eval_interval` 会除零)。
 - **加速**:TE 内核(`--transformer-impl transformer_engine`)+ flash attention(`--attention-backend flash`,需 flash-attn 已装)。

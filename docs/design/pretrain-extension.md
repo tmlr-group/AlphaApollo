@@ -47,10 +47,9 @@ A single shared env was attempted (install TE + megatron-bridge into `alphaapoll
 │  + megatron-bridge 0.5.0 · transformers 5.8.1                          │
 │                                                                        │
 │  alphaapollo/learning/off_policy/pretrain/   ← verl-FREE leaf package                      │
-│    main_pretrain.py     (0.18 pretrain() + model_provider + TE impl)   │
-│    model_provider.py    (dense GPTModel, TE/local layer spec)          │
-│    forward_step.py · data.py                                           │
-│    checkpoint_bridge.py (mcore 0.18 → HuggingFace Qwen2)               │
+│    main_pretrain.py (entry) · adapters.py (args→builders)               │
+│    archs/ forward/ datasets/ tokenizers/ (registry components)          │
+│    converters/ (mcore→HF) · checkpoint_bridge.py (export facade)        │
 │  produces →  HuggingFace-format checkpoint dir on disk        ──────┐   │
 └──────────────────────────────────────────────────────────────────── │ ─ ┘
                                                                       ▼
@@ -70,7 +69,7 @@ For **pretrain**, verl is not on the path at all (pretrain runs in a verl-free e
 |---|---|---|
 | Custom arch, RL/SFT on **FSDP** (AA default) | HF `trust_remote_code` model | none |
 | Custom arch, RL/SFT on **Megatron** engine | a model provider in megatron-bridge | none (work is in megatron-bridge) |
-| Custom arch, **pretrain only** | `model_provider` in `alphaapollo/learning/off_policy/pretrain/` | none |
+| Custom arch, **pretrain only** | an arch module in `alphaapollo/learning/off_policy/pretrain/archs/` | none |
 
 The often-cited blocker — *"a novel Megatron architecture must enter verl's `SupportedModel` registry; needs an upstream PR"* — is **outdated for verl 0.9**: the enum + its 5 registries sit under the in-tree `# below is the deprecated code` marker, off the engine's model-build path (which uses `AutoBridge`).
 
@@ -104,11 +103,15 @@ A verl-free leaf package, runnable in the `alphaapollo-pretrain` env (Python 3.1
 ```
 alphaapollo/learning/off_policy/pretrain/
   __init__.py            # leaf: NO verl / verl-coupled imports
-  main_pretrain.py       # 0.18 pretrain(cfg, ds_provider, model_provider, ModelType, fwd_step)
-  model_provider.py      # dense GPTModel; TE or local layer spec from --transformer-impl
-  forward_step.py        # forward + loss (version-stable)
-  data.py                # raw/mock corpus → Megatron GPTDataset
-  checkpoint_bridge.py   # mcore 0.18 (TE) checkpoint → HuggingFace Qwen2
+  main_pretrain.py       # entry: 0.18 pretrain() wired from the registries below
+  adapters.py            # parsed Megatron args → registry lookups (arch/dataset/tokenizer/forward)
+  base/                  # ABCs + Registry (model/dataset/tokenizer/forward/converter)
+  archs/                 # model builders: gpt (Qwen-arch TE/local), bert, causal_mlp, examples
+  forward/               # forward+loss steps: causal_lm, masked_diffusion
+  datasets/              # corpus providers: gpt_mmap, mock
+  tokenizers/            # HuggingFaceTokenizer, NullTokenizer
+  converters/            # mcore→HF export: qwen2 (default), decoder, bridge, mapping, causal_mlp
+  checkpoint_bridge.py   # export facade used by the runbook
 examples/pretrain/run_pretrain_qwen_smoke.sh   # alphaapollo-pretrain env + TE + --attention-backend unfused
 ```
 

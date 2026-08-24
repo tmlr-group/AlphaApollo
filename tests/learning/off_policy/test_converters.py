@@ -483,3 +483,106 @@ def test_causal_mlp_converter_strips_prefix(tmp_path, monkeypatch):
         f"prefix not stripped: {sorted(keys)}"
     )
     assert all(not k.startswith("model.") for k in keys), "model. prefix leaked into export"
+
+
+# --------------------------------------------------------------------------- #
+# Unrepresentable-bias warning + tie derivation (the exported model must BE
+# the trained model)
+# --------------------------------------------------------------------------- #
+def test_qwen2_export_warns_when_ckpt_trains_unrepresentable_biases(tmp_path, monkeypatch, capsys):
+    """Teeth-check: HF Qwen2 hardcodes o_proj/MLP bias=False, so a checkpoint trained
+    without --disable-bias-linear carries biases the export must DROP — the exported
+    model then differs from the trained one, which must be LOUD (naming the tensors and
+    the retrain flag), not silent."""
+    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
+
+    sd = dict(_synth_decoder_sd(num_layers=2))
+    sd["decoder.layers.self_attention.linear_proj.bias"] = torch.full((2, 4), 0.5)
+    sd["decoder.layers.mlp.linear_fc1.bias"] = torch.full((2, 6), 0.5)
+    monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: sd)
+    out = str(tmp_path)
+    _q.Qwen2Converter().export(
+        out,
+        out,
+        num_layers=2,
+        hidden_size=4,
+        num_attention_heads=2,
+        num_query_groups=1,
+        ffn_hidden_size=3,
+    )
+    printed = capsys.readouterr().out
+    assert "linear_proj.bias" in printed, "warning must name a dropped tensor"
+    assert "--disable-bias-linear" in printed, "warning must name the retrain fix"
+
+    # Qwen2.5 layout (qkv bias only) exports clean — no warning.
+    capsys.readouterr()
+    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
+    _q.Qwen2Converter().export(
+        out,
+        out,
+        num_layers=2,
+        hidden_size=4,
+        num_attention_heads=2,
+        num_query_groups=1,
+        ffn_hidden_size=3,
+    )
+    assert "cannot represent" not in capsys.readouterr().out
+
+
+def test_decoder_export_warns_when_ckpt_trains_unrepresentable_biases(
+    tmp_path, monkeypatch, capsys
+):
+    """Same warning on the generic decoder converter (qwen2 target drops o_proj bias too)."""
+    from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
+
+    sd = dict(_synth_decoder_sd(num_layers=2))
+    sd["decoder.layers.mlp.linear_fc2.bias"] = torch.full((2, 4), 0.5)
+    monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: sd)
+    out = str(tmp_path)
+    _dec.DecoderConverter().export(
+        out,
+        out,
+        num_layers=2,
+        hidden_size=4,
+        num_attention_heads=2,
+        num_query_groups=1,
+        ffn_hidden_size=3,
+    )
+    assert "linear_fc2.bias" in capsys.readouterr().out
+
+
+def test_qwen2_export_tie_follows_checkpoint(tmp_path, monkeypatch):
+    """Untied checkpoint (output_layer.weight present) must export lm_head.weight and set
+    tie_word_embeddings=False; tied checkpoint must emit no lm_head.weight and tie=True.
+    The old converter hard-coded tie=True, silently discarding a trained output layer."""
+    import json
+
+    from safetensors import safe_open
+
+    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
+
+    monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
+    kwargs = dict(
+        num_layers=2, hidden_size=4, num_attention_heads=2, num_query_groups=1, ffn_hidden_size=3
+    )
+
+    def keys_and_cfg(sd):
+        monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: sd)
+        out = str(tmp_path / ("untied" if "output_layer.weight" in sd else "tied"))
+        _q.Qwen2Converter().export(out, out, **kwargs)
+        with safe_open(out + "/model.safetensors", framework="pt") as f:
+            keys = set(f.keys())
+        return keys, json.load(open(out + "/config.json"))
+
+    untied_sd = _synth_decoder_sd(num_layers=2)  # fixture carries output_layer.weight
+    keys, cfg = keys_and_cfg(untied_sd)
+    assert "lm_head.weight" in keys, "trained output layer silently dropped"
+    assert cfg["tie_word_embeddings"] is False
+
+    tied_sd = dict(untied_sd)
+    del tied_sd["output_layer.weight"]
+    keys, cfg = keys_and_cfg(tied_sd)
+    assert "lm_head.weight" not in keys, "tied ckpt double-stores embed as lm_head"
+    assert cfg["tie_word_embeddings"] is True

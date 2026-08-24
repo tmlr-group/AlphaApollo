@@ -8,7 +8,8 @@ HuggingFace ``Qwen2ForCausalLM`` format, which verl/vLLM consume via ``model.pat
 Hand-written converter — the validated primary mcore->HF path. megatron-bridge's
 ``AutoBridge`` is installed in the pretrain env and could replace this for standard
 families, but this hand path is kept because it explicitly handles the Qwen2.5 nuances
-(tied lm_head, q/k/v bias) that a generic auto-export can silently get wrong. NOTE: writes
+(tied-vs-untied lm_head and q/k/v bias derived from the checkpoint, unrepresentable-bias
+warning) that a generic auto-export can silently get wrong. NOTE: writes
 only config.json + model.safetensors — copy tokenizer files into ``hf_out_dir`` separately.
 """
 
@@ -112,6 +113,27 @@ def _num_layers_from_ckpt(sd) -> int:
     return int(sd["decoder.layers.self_attention.linear_qkv.weight"].shape[0])
 
 
+def _warn_unrepresentable_biases(sd, representable_bias_keys) -> None:
+    """Warn when the checkpoint carries bias tensors the HF target cannot represent.
+
+    HF decoder targets (Qwen2/Mistral/Llama) give ``o_proj`` and the MLP projections no bias
+    slot — those are hard-coded ``bias=False`` in their modeling code. A checkpoint trained
+    WITHOUT ``--disable-bias-linear`` (mcore's default ``add_bias_linear=True``) therefore holds
+    trained ``linear_proj.bias`` / ``mlp.linear_fc1.bias`` / ``mlp.linear_fc2.bias`` values that
+    the export must drop: the exported model is then NOT the trained model. That drop is
+    silent in the safetensors output, so it must be loud here. ``representable_bias_keys`` is
+    the set of mcore bias suffixes the target DOES carry (e.g. the fused qkv bias).
+    """
+    dropped = sorted(k for k in sd if k.endswith(".bias") and k not in representable_bias_keys)
+    if dropped:
+        print(
+            "[mcore->hf] WARNING: checkpoint trains bias tensors the HF target cannot represent "
+            f"({len(dropped)} tensors, e.g. {dropped[:3]}); they are DROPPED, so the export "
+            "differs from the trained model. Retrain with --disable-bias-linear "
+            "(keep --add-qkv-bias for Qwen2.5's q/k/v bias) to match the HF layout."
+        )
+
+
 def _layernorm_epsilon_from_ckpt(mcore_ckpt_dir):
     """Best-effort: read the training ``layernorm_epsilon`` from the checkpoint's saved Megatron
     args. The HF config's ``rms_norm_eps`` MUST equal the eps the model trained
@@ -141,16 +163,26 @@ def _layernorm_epsilon_from_ckpt(mcore_ckpt_dir):
 
 
 def _mcore_to_qwen2(
-    sd: dict, num_layers=28, hidden=896, num_heads=14, num_kv_groups=2, ffn_hidden=4864
+    sd: dict,
+    num_layers=28,
+    hidden=896,
+    num_heads=14,
+    num_kv_groups=2,
+    ffn_hidden=4864,
+    untied: bool = False,
 ) -> dict:
     head_dim = hidden // num_heads
     q_dim = num_heads * head_dim  # 896
     kv_dim = num_kv_groups * head_dim  # 128
+    _warn_unrepresentable_biases(sd, {"decoder.layers.self_attention.linear_qkv.bias"})
     out: dict[str, torch.Tensor] = {}
     emb = sd["embedding.word_embeddings.weight"].float()
     out["model.embed_tokens.weight"] = emb
-    # lm_head is TIED to embed_tokens (Qwen2.5-0.5B tie_word_embeddings=True) — do NOT
-    # emit a separate lm_head.weight; transformers re-ties it from config.
+    # untied: the checkpoint trained a separate output layer (mcore
+    # --untie-embeddings-and-output-weights). When tied, transformers re-ties lm_head from
+    # embed_tokens via config — emitting a duplicate would double-store the same weights.
+    if untied:
+        out["lm_head.weight"] = sd["output_layer.weight"].float()
     out["model.norm.weight"] = sd["decoder.final_layernorm.weight"].float()
     qkv_w = sd["decoder.layers.self_attention.linear_qkv.weight"]
     qkv_b = sd.get("decoder.layers.self_attention.linear_qkv.bias")  # (L,1152) or None
@@ -199,6 +231,7 @@ def _qwen2_config(
     rope_theta=1_000_000,
     max_position_embeddings=32_768,
     rms_norm_eps=1e-5,
+    tie_word_embeddings=True,
 ) -> dict:
     return {
         "architectures": ["Qwen2ForCausalLM"],
@@ -213,7 +246,7 @@ def _qwen2_config(
         "rms_norm_eps": rms_norm_eps,
         "rope_theta": rope_theta,
         "max_position_embeddings": max_position_embeddings,
-        "tie_word_embeddings": True,
+        "tie_word_embeddings": tie_word_embeddings,
         "attention_bias": True,
         "torch_dtype": "bfloat16",
         "use_cache": True,
@@ -267,8 +300,18 @@ class Qwen2Converter(BaseCheckpointConverter):
             if rms_norm_eps is not None
             else _layernorm_epsilon_from_ckpt(mcore_ckpt_dir) or 1e-5
         )
+        # Tie derives from the checkpoint, not the Qwen2.5 default: a checkpoint trained with
+        # --untie-embeddings-and-output-weights carries output_layer.weight, which the export
+        # emits as lm_head.weight — tying it anyway would silently discard the trained head.
+        untied = "output_layer.weight" in sd
         qwen2 = _mcore_to_qwen2(
-            sd, actual_layers, hidden_size, num_attention_heads, num_query_groups, ffn_hidden_size
+            sd,
+            actual_layers,
+            hidden_size,
+            num_attention_heads,
+            num_query_groups,
+            ffn_hidden_size,
+            untied=untied,
         )
         # Save bf16 to match config torch_dtype=bfloat16 (lossless: the model trains bf16, the
         # ckpt loads as float32, so casting back is exact) and halve disk vs fp32.
@@ -287,6 +330,7 @@ class Qwen2Converter(BaseCheckpointConverter):
                     rope_theta,
                     max_position_embeddings,
                     rms_norm_eps=actual_eps,
+                    tie_word_embeddings=not untied,
                 ),
                 f,
                 indent=2,
