@@ -11,6 +11,8 @@ downstream slices copy whatever is here, so there is exactly one version.
 
 from __future__ import annotations
 
+import json
+import traceback
 from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
@@ -51,14 +53,28 @@ def runtime_failure(request: ToolRequest, exc: Exception) -> ToolResponse:
 
     A flaky provider service or a refused robot action is episode data the
     planner must see and react to within the same episode (#252 demonstration
-    point 4), not an environment-internal error that kills the episode.
+    point 4), not an environment-internal error that kills the episode.  The
+    payload deliberately follows RPent's debugging contract: argument failures
+    echo the rejected public tool arguments, while execution failures include
+    the exception message and traceback.  Backend observations and provider
+    responses are never attached here.
     """
 
+    if isinstance(exc, TypeError):
+        payload = {
+            "error": f"bad arguments for {request.tool_id}: {exc}",
+            "got": deepcopy(request.arguments),
+        }
+    else:
+        payload = {
+            "error": str(exc),
+            "traceback": traceback.format_exc(),
+        }
     return ToolResponse(
         call_id=request.call_id,
         tool_id=request.tool_id,
-        stdout="",
-        stderr=f"{type(exc).__name__}: {exc}",
+        stdout=json.dumps(payload, sort_keys=True),
+        stderr="",
         exit_code=1,
     )
 

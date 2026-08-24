@@ -277,12 +277,9 @@ class PerceptionTools:
         )
         payload: dict[str, Any] = {
             "operation": request.tool_id,
+            "query": request.arguments.get("query"),
             "items": items,
             "count": len(result.items),
-            "provider": result.provider,
-            "model": result.model,
-            "provider_metadata": deepcopy(dict(result.metadata)),
-            "observation": observation.to_dict(),
         }
         return ToolResponse(
             call_id=request.call_id,

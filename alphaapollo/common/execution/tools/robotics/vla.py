@@ -29,7 +29,6 @@ from alphaapollo.common.execution.tools.robotics._shared import (
     json_mapping,
     object_schema,
     runtime_failure,
-    thaw_json,
 )
 
 VLA_TOOL_SOURCE = "AlphaApollo robotics semantic VLA tool"
@@ -186,7 +185,7 @@ class VLAActTool:
             prediction = None
             actions_requested = 0
             actions_executed = 0
-            steps_used = 0
+            episode_steps_before = self.backend.steps_used
             vla_inference_calls = 0
             action_chunks = 0
             while actions_executed < max_actions:
@@ -199,11 +198,12 @@ class VLAActTool:
                                 "vla_act timeout budget exhausted before any action executed"
                             )
                         break
+                observation = self.backend.observe()
                 vla_inference_calls += 1
                 prediction = self.provider.predict(
                     VLARequest(
                         instruction=instruction,
-                        observation=self.backend.observe(),
+                        observation=observation,
                         max_actions=max_actions - actions_executed,
                         timeout_s=remaining_s,
                     )
@@ -222,35 +222,23 @@ class VLAActTool:
                 for action in prediction.actions:
                     transition = self.backend.execute(action)
                     actions_executed += 1
-                    steps_used += transition.steps_used
                     if transition.done:
                         break
                 assert transition is not None
                 if transition.done:
                     break
             assert transition is not None and prediction is not None
+            simulator_steps_executed = self.backend.steps_used - episode_steps_before
+            if simulator_steps_executed < 0:
+                raise RuntimeError("backend cumulative episode steps moved backwards")
             payload = {
                 "actions_requested": actions_requested,
                 "actions_executed": actions_executed,
-                "steps_used": steps_used,
+                "simulator_steps_executed": simulator_steps_executed,
                 # Internal accounting: the Agent projection deliberately omits
                 # these provider/runtime metrics from model-visible feedback.
                 "vla_inference_calls": vla_inference_calls,
                 "action_chunks": action_chunks,
-                "provider": prediction.provider,
-                "model": prediction.model,
-                "provider_metadata": thaw_json(prediction.metadata),
-                # transition.info is recursively frozen; thaw before json.dumps.
-                "backend_info": thaw_json(transition.info),
-                "observation": transition.observation.to_dict(),
-                "environment_terminated": transition.done,
-                # Three-valued on purpose: null means the environment has not
-                # decided yet, which the planner must not read as failure.
-                "environment_success": transition.success,
-                "next_action_required": not transition.done,
-                "terminated": transition.terminated,
-                "truncated": transition.truncated,
-                "termination_reason": transition.termination_reason,
             }
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data

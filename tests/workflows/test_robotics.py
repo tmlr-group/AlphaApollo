@@ -458,12 +458,9 @@ def test_robotics_episode_recovers_from_a_provider_failure(
 
     failed = json.loads(turns[0].environment_transition.observation)
     assert failed["tool"]["ok"] is False
-    assert failed["tool"]["error"] == {
-        "stage": "execute",
-        "code": "nonzero_exit",
-        "attempted": True,
-    }
-    assert "VLA service unreachable" not in json.dumps(failed["tool"])
+    assert failed["tool"]["error"] == "VLA service unreachable"
+    assert "VLA service unreachable" in failed["tool"]["traceback"]
+    assert failed["tool"]["isError"] is True
     assert turns[0].environment_transition.done is False
     assert failed["environment_terminated"] is False
     assert failed["next_action_required"] is True

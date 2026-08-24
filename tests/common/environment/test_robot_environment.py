@@ -289,14 +289,13 @@ def _initial_payload(result: Any) -> dict[str, Any]:
     return value
 
 
-def _assert_internal_error_redacted(transition: Any, private_message: str) -> None:
+def _assert_internal_error_visible(transition: Any, private_message: str) -> None:
     payload = _payload(transition)
-    assert payload["error"] == {
-        "stage": "internal",
-        "code": "environment_internal_error",
-        "message": "Robot environment failed internally",
-    }
-    assert private_message not in json.dumps(payload, sort_keys=True)
+    error = payload["error"]
+    assert error["stage"] == "internal"
+    assert error["code"] == "environment_internal_error"
+    assert private_message in error["message"]
+    assert private_message in error["traceback"]
 
 
 def test_planner_text_does_not_terminate() -> None:
@@ -428,7 +427,9 @@ def test_custom_finish_tool_still_rejects_invalid_arguments() -> None:
     transition = env.step(_tool_call("stop_episode", json.dumps({"status": "success"})))
 
     payload = _payload(transition)
-    assert payload["tool"]["error"]["code"] == "invalid_arguments"
+    assert "bad arguments for stop_episode:" in payload["tool"]["error"]
+    assert payload["tool"]["got"] == {"status": "success"}
+    assert payload["tool"]["isError"] is True
     assert "agent_claim" not in payload
     assert bridge.dispatched == []
 
@@ -601,7 +602,8 @@ def test_bridge_error_is_nonterminal() -> None:
     assert transition.env_action_valid is False
     assert transition.action_valid is False
     payload = _payload(transition)
-    assert payload["tool"]["error"]["code"] == "unknown_tool"
+    assert payload["tool"]["error"] == "unknown tool"
+    assert payload["tool"]["isError"] is True
 
 
 def test_bridge_refusal_marks_the_action_unavailable() -> None:
@@ -620,7 +622,9 @@ def test_bridge_refusal_marks_the_action_unavailable() -> None:
     assert transition.done is False
     assert transition.response_format_valid is True
     assert transition.env_action_valid is False
-    assert _payload(transition)["tool"]["error"]["code"] == "tool_not_granted"
+    payload = _payload(transition)
+    assert payload["tool"]["error"] == "tool is not granted"
+    assert payload["tool"]["isError"] is True
 
 
 def test_bridge_result_without_an_outcome_is_never_reported_as_advisory() -> None:
@@ -637,7 +641,7 @@ def test_bridge_result_without_an_outcome_is_never_reported_as_advisory() -> Non
     assert transition.termination_reason == "internal_error"
     payload = _payload(transition)
     assert "tool" not in payload
-    _assert_internal_error_redacted(transition, "no outcome for 'vla_act'")
+    _assert_internal_error_visible(transition, "no outcome for 'vla_act'")
 
 
 def test_text_only_bridge_cannot_report_an_unexecuted_call_as_successful() -> None:
@@ -661,7 +665,7 @@ def test_bridge_exception_is_an_episode_local_failure() -> None:
     assert transition.done is True
     assert transition.termination_reason == "internal_error"
     assert transition.action_valid is True
-    _assert_internal_error_redacted(transition, "executor unavailable")
+    _assert_internal_error_visible(transition, "executor unavailable")
 
 
 def test_close_is_idempotent() -> None:
@@ -1065,7 +1069,9 @@ def test_catalog_rejects_invalid_arguments_without_dispatching() -> None:
     assert transition.response_format_valid is True
     assert transition.env_action_valid is False
     payload = _payload(transition)
-    assert payload["tool"]["error"]["code"] == "invalid_arguments"
+    assert "bad arguments for vla_act:" in payload["tool"]["error"]
+    assert payload["tool"]["got"] == {}
+    assert payload["tool"]["isError"] is True
     assert bridge.dispatched == []
 
 
@@ -1083,7 +1089,7 @@ def test_observation_fault_is_an_episode_local_failure(action: Any) -> None:
     assert transition.success is False
     assert transition.termination_reason == "internal_error"
     payload = _payload(transition)
-    _assert_internal_error_redacted(transition, "camera offline")
+    _assert_internal_error_visible(transition, "camera offline")
     assert payload["environment_terminated"] is True
     assert payload["next_action_required"] is False
 
@@ -1108,7 +1114,7 @@ def test_backend_status_fault_is_an_episode_local_failure(action: Any, field: st
 
     assert transition.done is True
     assert transition.termination_reason == "internal_error"
-    _assert_internal_error_redacted(transition, "simulator handle is gone")
+    _assert_internal_error_visible(transition, "simulator handle is gone")
 
 
 def test_planner_text_uses_the_snapshotted_backend_terminal_state() -> None:
@@ -1139,7 +1145,7 @@ def test_backend_verdict_read_after_the_snapshot_stays_episode_local() -> None:
 
     assert transition.done is True
     assert transition.termination_reason == "internal_error"
-    _assert_internal_error_redacted(transition, "backend success is readable once per step")
+    _assert_internal_error_visible(transition, "backend success is readable once per step")
 
 
 @pytest.mark.parametrize("success", [1, 0, "yes"])
@@ -1260,7 +1266,7 @@ def test_artifact_load_fault_is_an_episode_local_failure() -> None:
     assert transition.done is True
     assert transition.success is False
     assert transition.termination_reason == "internal_error"
-    _assert_internal_error_redacted(transition, "artifact content is missing")
+    _assert_internal_error_visible(transition, "artifact content is missing")
 
 
 @pytest.mark.parametrize(
@@ -1291,7 +1297,7 @@ def test_invalid_image_artifact_is_an_episode_local_failure(
 
     assert transition.done is True
     assert transition.termination_reason == "internal_error"
-    _assert_internal_error_redacted(transition, message)
+    _assert_internal_error_visible(transition, message)
 
 
 def test_continuation_uses_images_preloaded_during_the_environment_step() -> None:
@@ -1463,7 +1469,7 @@ def test_agent_tool_result_exposes_only_the_vla_outcome_allowlist() -> None:
             {
                 "actions_requested": 5,
                 "actions_executed": 4,
-                "steps_used": 4,
+                "simulator_steps_executed": 4,
                 "provider": canary,
                 "provider_metadata": {"secret": canary},
                 "backend_info": {"oracle": canary},
@@ -1480,33 +1486,44 @@ def test_agent_tool_result_exposes_only_the_vla_outcome_allowlist() -> None:
         "tool_id": "vla_act",
         "exit_code": 0,
         "result": {
-            "actions_requested": 5,
             "actions_executed": 4,
-            "steps_used": 4,
+            "simulator_steps_executed": 4,
         },
     }
     assert canary not in json.dumps(payload, sort_keys=True)
 
 
-def test_agent_tool_failures_redact_streams_and_error_messages() -> None:
+def test_agent_tool_failures_follow_rpent_debug_contract() -> None:
     from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
 
     canary = "PRIVATE-TOOL-ERROR-CANARY"
     failed = agent_tool_response_payload(
-        ToolResponse(call_id="c1", tool_id="vla_act", stderr=canary, exit_code=1)
+        ToolResponse(
+            call_id="c1",
+            tool_id="vla_act",
+            stdout=json.dumps({"error": canary, "traceback": f"trace: {canary}"}),
+            exit_code=1,
+        )
+    )
+    raw_stream_canary = "PRIVATE-RAW-STREAM-CANARY"
+    unstructured = agent_tool_response_payload(
+        ToolResponse(
+            call_id="c3",
+            tool_id="vla_act",
+            stdout=raw_stream_canary,
+            stderr=raw_stream_canary,
+            exit_code=1,
+        )
     )
     rejected = agent_tool_response_payload(
         ToolError(stage="catalog", code="unknown_tool", message=canary, call_id="c2")
     )
 
-    assert canary not in json.dumps({"failed": failed, "rejected": rejected}, sort_keys=True)
-    assert failed["error"] == {
-        "stage": "execute",
-        "code": "nonzero_exit",
-        "attempted": True,
-    }
-    assert rejected["error"] == {
-        "stage": "catalog",
-        "code": "unknown_tool",
-        "attempted": False,
-    }
+    assert canary in json.dumps({"failed": failed, "rejected": rejected}, sort_keys=True)
+    assert failed["error"] == canary
+    assert failed["traceback"] == f"trace: {canary}"
+    assert failed["isError"] is True
+    assert unstructured["error"] == "robotics tool failed"
+    assert raw_stream_canary not in json.dumps(unstructured, sort_keys=True)
+    assert rejected["error"] == canary
+    assert rejected["isError"] is True

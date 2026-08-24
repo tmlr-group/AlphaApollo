@@ -124,9 +124,11 @@ def agent_tool_response_payload(
 ) -> dict[str, Any]:
     """Project a raw robotics result into the planner's explicit allowlist.
 
-    The shared projection remains the authority for success/failure semantics.
-    Its untrusted streams, artifact references, and error messages are internal;
-    only stable envelope fields and tool-specific public data cross this boundary.
+    Successful results expose only tool-specific public fields.  Failures use
+    the RPent-style debugging payload produced by the robotics handlers: the
+    exception text and traceback are intentionally model-visible, but raw
+    observations, artifacts, provider responses, and successful stdout remain
+    outside the planner boundary.
     """
 
     raw = tool_response_payload(result, request=request, feedback_mode=feedback_mode)
@@ -135,15 +137,24 @@ def agent_tool_response_payload(
         for key in ("ok", "call_id", "tool_id", "status", "exit_code", "attempted")
         if key in raw
     }
+    if isinstance(result, ToolResponse):
+        if result.exit_code == 0:
+            public_result = _agent_tool_result(result)
+            if public_result:
+                payload["result"] = public_result
+        else:
+            payload.update(_agent_runtime_failure(result))
+            payload["isError"] = True
+        return payload
+
     error = raw.get("error")
-    if isinstance(error, Mapping):
-        payload["error"] = {
-            key: deepcopy(error[key]) for key in ("stage", "code", "attempted") if key in error
-        }
-    if isinstance(result, ToolResponse) and result.exit_code == 0:
-        public_result = _agent_tool_result(result)
-        if public_result:
-            payload["result"] = public_result
+    message = error.get("message") if isinstance(error, Mapping) else result.message
+    if result.code == "invalid_arguments" and request is not None:
+        payload["error"] = f"bad arguments for {request.tool_id}: {message}"
+        payload["got"] = deepcopy(request.arguments)
+    else:
+        payload["error"] = message
+    payload["isError"] = True
     return payload
 
 
@@ -295,7 +306,10 @@ def _agent_tool_result(response: ToolResponse) -> dict[str, Any]:
 
     tool_id = response.tool_id
     if tool_id == _VLA_TOOL_ID:
-        return _copy_fields(raw, {"actions_requested", "actions_executed", "steps_used"})
+        return _copy_fields(
+            raw,
+            {"actions_executed", "simulator_steps_executed"},
+        )
     if tool_id in _PERCEPTION_TOOL_IDS:
         items = raw.get("items")
         public_items = (
@@ -309,6 +323,7 @@ def _agent_tool_result(response: ToolResponse) -> dict[str, Any]:
         )
         return {
             "operation": tool_id,
+            "query": deepcopy(raw.get("query")),
             "items": public_items,
             "count": len(public_items),
         }
@@ -330,6 +345,27 @@ def _agent_tool_result(response: ToolResponse) -> dict[str, Any]:
     if tool_id == "back_project":
         return _copy_fields(raw, _BACK_PROJECT_FIELDS)
     return {}
+
+
+def _agent_runtime_failure(response: ToolResponse) -> dict[str, Any]:
+    """Return only the explicit RPent error envelope from failed stdout."""
+
+    try:
+        raw = json.loads(response.stdout)
+    except (json.JSONDecodeError, TypeError):
+        raw = {}
+    if not isinstance(raw, Mapping):
+        raw = {}
+    failure = {
+        key: deepcopy(raw[key])
+        for key in ("error", "got", "traceback", "state_capture_error")
+        if key in raw
+    }
+    if "error" not in failure:
+        # Arbitrary stdout/stderr are logs, not an Agent-facing contract. Only
+        # the structured RPent envelope above may cross the projection boundary.
+        failure["error"] = "robotics tool failed"
+    return failure
 
 
 def _agent_camera_views(cameras: Mapping[str, Any]) -> list[dict[str, Any]]:

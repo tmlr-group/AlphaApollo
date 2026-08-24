@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from inspect import getattr_static
@@ -765,10 +766,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         payload["error"] = {
             "stage": "internal",
             "code": "environment_internal_error",
-            # Exception text can contain Backend paths, task metadata, or
-            # provider details. The type is retained in the internal event;
-            # model-visible terminal feedback stays stable and non-sensitive.
-            "message": "Robot environment failed internally",
+            "message": str(exc),
+            "traceback": "".join(traceback.TracebackException.from_exception(exc).format()),
         }
         self._last_observation_str = format_observation(payload)
         self._emit(

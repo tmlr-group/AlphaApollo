@@ -190,6 +190,16 @@ def _invoke(
     return handlers[request.tool_id].execute(request, context)
 
 
+def _failure_payload(response: ToolResponse) -> dict[str, Any]:
+    assert response.exit_code == 1
+    assert response.stderr == ""
+    payload = json.loads(response.stdout)
+    assert isinstance(payload["error"], str)
+    if "traceback" in payload:
+        assert isinstance(payload["traceback"], str)
+    return payload
+
+
 def test_specs_are_semantic_provider_neutral_and_catalog_compatible() -> None:
     expected = [
         "finish",
@@ -317,14 +327,16 @@ def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> No
         "set_gripper",
     ]
     assert payload["actions_executed"] == 4
-    assert payload["steps_used"] == 12
+    assert payload["simulator_steps_executed"] == 12
     assert payload["vla_inference_calls"] == 2
     assert payload["action_chunks"] == 2
-    assert payload["provider"] == "fake-vla"
-    assert payload["observation"]["state"]["camera"]["artifact_id"] == "sha256:frame-5"
-    assert payload["environment_terminated"] is False
-    assert payload["environment_success"] is None
-    assert payload["next_action_required"] is True
+    assert set(payload) == {
+        "actions_requested",
+        "actions_executed",
+        "simulator_steps_executed",
+        "vla_inference_calls",
+        "action_chunks",
+    }
 
 
 def test_vla_act_timeout_budget_spans_re_predictions(monkeypatch) -> None:
@@ -375,8 +387,9 @@ def test_vla_act_fails_recoverably_when_budget_expires_before_any_action(
         ExecutionContext(session_id="episode-1", timeout_s=10),
     )
 
-    assert response.exit_code == 1
-    assert "timeout budget exhausted" in response.stderr
+    payload = _failure_payload(response)
+    assert "timeout budget exhausted" in payload["error"]
+    assert "timeout budget exhausted" in payload["traceback"]
     assert provider.requests == []
 
 
@@ -394,8 +407,9 @@ def test_vla_act_refuses_terminal_episode_without_provider_round_trip() -> None:
         ExecutionContext(session_id="episode-1", timeout_s=10),
     )
 
-    assert response.exit_code == 1
-    assert "already terminal" in response.stderr
+    payload = _failure_payload(response)
+    assert "already terminal" in payload["error"]
+    assert "already terminal" in payload["traceback"]
     assert provider.requests == []
 
 
@@ -418,12 +432,16 @@ def test_vla_act_stops_chunk_on_backend_terminal_success() -> None:
     assert len(backend.calls) == 1
     assert payload["actions_requested"] == 2
     assert payload["actions_executed"] == 1
+    assert payload["simulator_steps_executed"] == 3
     assert payload["vla_inference_calls"] == 1
     assert payload["action_chunks"] == 1
-    assert payload["environment_terminated"] is True
-    assert payload["environment_success"] is True
-    assert payload["next_action_required"] is False
-    assert payload["termination_reason"] == "task_success"
+    assert set(payload) == {
+        "actions_requested",
+        "actions_executed",
+        "simulator_steps_executed",
+        "vla_inference_calls",
+        "action_chunks",
+    }
 
 
 def test_perception_tools_read_observation_without_executing_backend() -> None:
@@ -457,8 +475,10 @@ def test_perception_tools_read_observation_without_executing_backend() -> None:
     assert segment_payload["items"][0]["mask_ref"] == "artifact://mask/1"
     assert segment_payload["items"][0]["world_xyz"] is None
     assert segment_payload["items"][0]["grounding_valid"] is False
-    assert segment_payload["observation"]["state"]["camera"]["artifact_id"] == ("sha256:frame-1")
+    assert segment_payload["query"] == "red cup"
+    assert set(segment_payload) == {"operation", "query", "items", "count"}
     assert detection_payload["items"][0]["label"] == "cup"
+    assert set(detection_payload) == {"operation", "query", "items", "count"}
     assert backend.calls == []
 
 
@@ -536,7 +556,9 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
 
     payload = json.loads(transition.observation)
     assert transition.done is False
-    assert payload["tool"]["error"]["stage"] == "catalog"
+    assert "bad arguments for vla_act:" in payload["tool"]["error"]
+    assert payload["tool"]["got"] == {"instruction": "move", "provider": "not-allowed"}
+    assert payload["tool"]["isError"] is True
     assert backend.calls == []
 
 
@@ -777,9 +799,31 @@ def test_vla_act_converts_provider_failure_into_recoverable_response() -> None:
         ExecutionContext(session_id="episode-1", timeout_s=12),
     )
 
-    assert response.exit_code == 1
-    assert "VLA service unreachable" in response.stderr
-    assert response.stdout == ""
+    payload = _failure_payload(response)
+    assert payload["error"] == "VLA service unreachable"
+    assert "VLA service unreachable" in payload["traceback"]
+    assert backend.calls == []
+
+
+def test_vla_act_type_error_uses_rpent_bad_arguments_payload() -> None:
+    handlers, provider, _, backend = _handlers()
+
+    def boom(request: Any) -> Any:
+        raise TypeError("unsupported instruction shape")
+
+    provider.predict = boom  # type: ignore[method-assign]
+    arguments = {"instruction": "pick up the cup"}
+    response = _invoke(
+        handlers,
+        ToolRequest(call_id="vla-type-1", tool_id="vla_act", arguments=arguments),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload == {
+        "error": "bad arguments for vla_act: unsupported instruction shape",
+        "got": arguments,
+    }
     assert backend.calls == []
 
 
@@ -800,8 +844,9 @@ def test_perception_converts_provider_failure_into_recoverable_response() -> Non
         ExecutionContext(session_id="episode-1", timeout_s=12),
     )
 
-    assert response.exit_code == 1
-    assert "segmentation service timed out" in response.stderr
+    payload = _failure_payload(response)
+    assert payload["error"] == "segmentation service timed out"
+    assert "segmentation service timed out" in payload["traceback"]
     assert backend.calls == []
 
 
@@ -928,8 +973,9 @@ def test_view_camera_meta_selects_and_rejects_cameras() -> None:
         ToolRequest(call_id="cam-2", tool_id="view_camera_meta", arguments={"camera": "nope"}),
         ExecutionContext(session_id="episode-1", timeout_s=5),
     )
-    assert unknown.exit_code == 1
-    assert "available" in unknown.stderr
+    unknown_payload = _failure_payload(unknown)
+    assert "available" in unknown_payload["error"]
+    assert "available" in unknown_payload["traceback"]
 
     no_meta_handlers, _, _, _ = _handlers()
     missing = _invoke(
@@ -937,8 +983,9 @@ def test_view_camera_meta_selects_and_rejects_cameras() -> None:
         ToolRequest(call_id="cam-3", tool_id="view_camera_meta", arguments={}),
         ExecutionContext(session_id="episode-1", timeout_s=5),
     )
-    assert missing.exit_code == 1
-    assert "camera metadata" in missing.stderr
+    missing_payload = _failure_payload(missing)
+    assert "camera metadata" in missing_payload["error"]
+    assert "camera metadata" in missing_payload["traceback"]
 
 
 def test_back_project_returns_auditable_world_coordinates() -> None:
@@ -973,8 +1020,9 @@ def test_back_project_fails_recoverably_without_geometry_capability() -> None:
         ExecutionContext(session_id="episode-1", timeout_s=5),
     )
 
-    assert response.exit_code == 1
-    assert "live metric depth" in response.stderr
+    payload = _failure_payload(response)
+    assert "live metric depth" in payload["error"]
+    assert "live metric depth" in payload["traceback"]
 
 
 def test_segment_returns_world_xyz_verifiable_by_back_project() -> None:
@@ -1093,8 +1141,9 @@ def test_primitives_fail_recoverably_without_proprioception() -> None:
         ExecutionContext(session_id="episode-1", timeout_s=5),
     )
 
-    assert response.exit_code == 1
-    assert "robot0_eef_pos" in response.stderr
+    payload = _failure_payload(response)
+    assert "robot0_eef_pos" in payload["error"]
+    assert "robot0_eef_pos" in payload["traceback"]
 
 
 def _live_client_threads() -> list[threading.Thread]:
