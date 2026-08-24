@@ -134,32 +134,38 @@ def _warn_unrepresentable_biases(sd, representable_bias_keys) -> None:
         )
 
 
-def _layernorm_epsilon_from_ckpt(mcore_ckpt_dir):
-    """Best-effort: read the training ``layernorm_epsilon`` from the checkpoint's saved Megatron
-    args. The HF config's ``rms_norm_eps`` MUST equal the eps the model trained
-    with — RMSNorm eps is NOT weight-preserved, so a mismatch (e.g. converter hard-coded 1e-6 while
-    mcore trained with its default 1e-5) silently shifts HF logits even when every weight matches.
-    Returns the float eps, or ``None`` if the args can't be read (the caller then falls back to its
-    explicit parameter / the mcore default 1e-5). Lazy + fully defensive: never raises — args
-    loading is heavy and may be unavailable for some ckpt formats."""
+def _eos_from_tokenizer_dir(hf_out_dir):
+    """eos_token_id from the tokenizer files already copied into the HF output dir.
+
+    The checkpoint's saved Megatron args carry neither the eps nor the eod (verified against
+    mcore 0.18 torch_dist saves), so the tokenizer the run will actually load is the only
+    in-band source. Returns ``None`` when no tokenizer_config.json is there yet.
+    """
     try:
-        from types import SimpleNamespace
-
-        from megatron.training.checkpointing import load_args_from_checkpoint
-
-        fake_args = SimpleNamespace(
-            load=mcore_ckpt_dir,
-            ckpt_format="torch_dist",
-            rank0=True,
-            no_load_optim=True,
-            finetune=False,
-            use_checkpoint_args=False,
-        )
-        loaded = load_args_from_checkpoint(fake_args)
-        eps = getattr(loaded, "layernorm_epsilon", None)
-        return float(eps) if eps is not None else None
-    except Exception:
+        with open(os.path.join(hf_out_dir, "tokenizer_config.json")) as f:
+            v = json.load(f).get("eos_token_id")
+        return int(v) if v is not None else None
+    except (FileNotFoundError, ValueError, json.JSONDecodeError):
         return None
+
+
+def _resolve_eos(eos_token_id, hf_out_dir, converter_name):
+    """Explicit param wins; else the tokenizer already staged in the output dir; else warn.
+
+    A config without eos_token_id disables EOS early-stop everywhere downstream (the HF
+    rollout server resolves eos from model.config only), so an underivable value must be loud.
+    """
+    if eos_token_id is not None:
+        return int(eos_token_id)
+    eos = _eos_from_tokenizer_dir(hf_out_dir)
+    if eos is None:
+        print(
+            f"[{converter_name}] WARNING: no eos_token_id (none passed, no tokenizer files in "
+            f"{hf_out_dir}); the exported config will have none, so HF-rollout generation "
+            "NEVER early-stops on EOS. Pass eos_token_id=<trained eod> or copy the tokenizer "
+            "files into the output dir before exporting."
+        )
+    return eos
 
 
 def _mcore_to_qwen2(
@@ -232,6 +238,7 @@ def _qwen2_config(
     max_position_embeddings=32_768,
     rms_norm_eps=1e-5,
     tie_word_embeddings=True,
+    eos_token_id=None,
 ) -> dict:
     return {
         "architectures": ["Qwen2ForCausalLM"],
@@ -248,6 +255,7 @@ def _qwen2_config(
         "max_position_embeddings": max_position_embeddings,
         "tie_word_embeddings": tie_word_embeddings,
         "attention_bias": True,
+        **({"eos_token_id": eos_token_id} if eos_token_id is not None else {}),
         "torch_dtype": "bfloat16",
         "use_cache": True,
     }
@@ -273,6 +281,7 @@ class Qwen2Converter(BaseCheckpointConverter):
         rope_theta: float = 1_000_000,
         max_position_embeddings: int = 32_768,
         rms_norm_eps: float = None,
+        eos_token_id: int = None,
     ) -> str:
         """Convert a Megatron-LM Qwen-arch dist-checkpoint to HuggingFace Qwen2."""
         from safetensors.torch import save_file
@@ -292,14 +301,11 @@ class Qwen2Converter(BaseCheckpointConverter):
                 f"[qwen2] WARNING: num_layers={num_layers} but checkpoint has {actual_layers} "
                 f"layers; using the checkpoint's count (prevents silent truncation)."
             )
-        # RMSNorm eps must match the training eps or HF logits drift. Prefer the
-        # caller's explicit value; else try to read it from the ckpt's saved args; else the mcore
-        # default 1e-5 (NOT 1e-6 — the old hard-code was wrong for the documented training path).
-        actual_eps = (
-            rms_norm_eps
-            if rms_norm_eps is not None
-            else _layernorm_epsilon_from_ckpt(mcore_ckpt_dir) or 1e-5
-        )
+        # RMSNorm eps must match the training eps or HF logits drift. The caller's explicit
+        # value; else the mcore training default 1e-5 (the checkpoint's saved args do not carry
+        # the eps, and 1e-6 — an old hard-code — was wrong for the documented training path).
+        actual_eps = rms_norm_eps if rms_norm_eps is not None else 1e-5
+        eos = _resolve_eos(eos_token_id, hf_out_dir, "qwen2")
         # Tie derives from the checkpoint, not the Qwen2.5 default: a checkpoint trained with
         # --untie-embeddings-and-output-weights carries output_layer.weight, which the export
         # emits as lm_head.weight — tying it anyway would silently discard the trained head.
@@ -331,6 +337,7 @@ class Qwen2Converter(BaseCheckpointConverter):
                     max_position_embeddings,
                     rms_norm_eps=actual_eps,
                     tie_word_embeddings=not untied,
+                    eos_token_id=eos,
                 ),
                 f,
                 indent=2,

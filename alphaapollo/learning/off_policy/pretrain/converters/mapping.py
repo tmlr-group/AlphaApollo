@@ -182,6 +182,12 @@ class MappingConverter(BaseCheckpointConverter):
         hf: dict[str, torch.Tensor] = {}
         for rule in rules:
             _apply_rule(hf, sd, rule, nl)
+        if not hf:
+            raise ValueError(
+                f"the mapping produced 0 tensors from {mcore_ckpt_dir} "
+                f"({len(rules)} rules, {len(sd)} ckpt tensors): every rule must have missed. "
+                "Refusing to write an empty model."
+            )
         # Save bf16 (the user's config.json is expected to declare torch_dtype=bfloat16; lossless
         # if the source trained bf16) and halve disk vs fp32.
         hf = {k: v.to(torch.bfloat16).contiguous() for k, v in hf.items()}

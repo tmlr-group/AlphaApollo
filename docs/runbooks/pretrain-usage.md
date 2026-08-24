@@ -79,7 +79,10 @@ export_mcore_to_hf('/tmp/code_pretrain_ckpt', '/tmp/code_hf',
     num_layers=24, hidden_size=896, num_attention_heads=14, num_query_groups=2,
     ffn_hidden_size=4864, vocab_size=151936)   # vocab 会自动从 ckpt 的 embedding 实际 shape 推断
 "
-# ⚠️ checkpoint_bridge 只写 config.json + model.safetensors;tokenizer 文件要手动补:
+# ⚠️ checkpoint_bridge 只写 config.json + model.safetensors;tokenizer 文件要手动补。
+# 建议在 export 之前先 cp(见上):转换器会从输出目录的 tokenizer_config.json 读取
+# eos_token_id 写进 config——没有它,HF-rollout 生成永不早停(转换器会对缺失打 WARNING;
+# 也可显式传 eos_token_id=<训练 eod>,NullTokenizer 冒烟即用此参数)。
 cp "$QDIR"/tokenizer.json "$QDIR"/tokenizer_config.json "$QDIR"/vocab.json "$QDIR"/merges.txt /tmp/code_hf/
 ```
 

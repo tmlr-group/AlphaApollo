@@ -30,9 +30,9 @@ from alphaapollo.learning.off_policy.pretrain.base import BaseCheckpointConverte
 from alphaapollo.learning.off_policy.pretrain.converters import CONVERTERS
 from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (
     _latest_iter_dir,
-    _layernorm_epsilon_from_ckpt,
     _load_mcore_state_dict,
     _num_layers_from_ckpt,
+    _resolve_eos,
     _split_qkv_grouped,
     _warn_unrepresentable_biases,
 )
@@ -59,8 +59,13 @@ def _mcore_to_decoder(
     q_dim = num_heads * head_dim
     kv_dim = num_kv_groups * head_dim
     has_bias = "decoder.layers.self_attention.linear_qkv.bias" in sd
-    # Llama with attention_bias=True is the only target here whose o_proj carries a bias slot.
-    representable = {"decoder.layers.self_attention.linear_qkv.bias"}
+    # Bias slots differ per target (transformers 5.8.1): Qwen2 hardcodes q/k/v bias on;
+    # Llama follows attention_bias (q/k/v and o_proj); Mistral hardcodes everything off.
+    # Emitting a bias the target drops at load would make the export differ from what
+    # survives, so emission and the warning set share one decision.
+    representable = set()
+    if hf_model_type in ("qwen2", "llama"):
+        representable.add("decoder.layers.self_attention.linear_qkv.bias")
     if hf_model_type == "llama" and has_bias:
         representable.add("decoder.layers.self_attention.linear_proj.bias")
     _warn_unrepresentable_biases(sd, representable)
@@ -93,9 +98,9 @@ def _mcore_to_decoder(
         out[p + "self_attn.q_proj.weight"] = q
         out[p + "self_attn.k_proj.weight"] = k
         out[p + "self_attn.v_proj.weight"] = v
-        if (
-            qkv_b is not None
-        ):  # arch has q/k/v bias (mcore fused bias uses the same per-group layout)
+        if qkv_b is not None and hf_model_type != "mistral":
+            # arch has q/k/v bias (mcore fused bias uses the same per-group layout);
+            # mistral targets drop them at load (no bias slot), so they are not emitted
             bq, bk, bv = _split_qkv_grouped(qkv_b[i], q_dim, kv_dim, num_kv_groups)
             out[p + "self_attn.q_proj.bias"] = bq
             out[p + "self_attn.k_proj.bias"] = bk
@@ -125,6 +130,7 @@ def _decoder_config(
     attention_bias,
     tie_word_embeddings,
     rms_norm_eps=1e-5,
+    eos_token_id=None,
 ):
     arch, model_type = _HF_PRESETS.get(
         hf_model_type, (f"{hf_model_type.title()}ForCausalLM", hf_model_type)
@@ -144,6 +150,7 @@ def _decoder_config(
         "max_position_embeddings": max_position_embeddings,
         "tie_word_embeddings": tie_word_embeddings,
         "attention_bias": attention_bias,
+        **({"eos_token_id": eos_token_id} if eos_token_id is not None else {}),
         "torch_dtype": "bfloat16",
         "use_cache": True,
     }
@@ -171,6 +178,7 @@ class DecoderConverter(BaseCheckpointConverter):
         max_position_embeddings: int = 32_768,
         hf_model_type: str = "qwen2",
         rms_norm_eps: float = None,
+        eos_token_id: int = None,
     ) -> str:
         """Convert a Megatron-LM decoder dist-checkpoint to a HuggingFace decoder-only LM dir.
 
@@ -192,14 +200,11 @@ class DecoderConverter(BaseCheckpointConverter):
             )
         has_bias = "decoder.layers.self_attention.linear_qkv.bias" in sd
         tied = "output_layer.weight" not in sd  # no separate output layer -> embeddings tied
-        # RMSNorm eps must match the training eps or HF logits drift. Prefer the
-        # caller's explicit value; else the ckpt's saved args; else the mcore default 1e-5 (NOT the
-        # old hard-coded 1e-6, which was wrong for the documented training path).
-        actual_eps = (
-            rms_norm_eps
-            if rms_norm_eps is not None
-            else _layernorm_epsilon_from_ckpt(mcore_ckpt_dir) or 1e-5
-        )
+        # RMSNorm eps must match the training eps or HF logits drift. The caller's explicit
+        # value; else the mcore training default 1e-5 (the checkpoint's saved args do not carry
+        # the eps; 1e-6 — an old hard-code — was wrong for the documented training path).
+        actual_eps = rms_norm_eps if rms_norm_eps is not None else 1e-5
+        eos = _resolve_eos(eos_token_id, hf_out_dir, "decoder")
 
         hf = _mcore_to_decoder(
             sd,
@@ -230,6 +235,7 @@ class DecoderConverter(BaseCheckpointConverter):
                     attention_bias=has_bias,
                     tie_word_embeddings=tied,
                     rms_norm_eps=actual_eps,
+                    eos_token_id=eos,
                 ),
                 f,
                 indent=2,

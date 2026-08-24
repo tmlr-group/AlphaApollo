@@ -321,9 +321,6 @@ def test_decoder_export_default_eps_is_mcore_default(tmp_path, monkeypatch):
 
     monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
     monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=3))
-    monkeypatch.setattr(
-        _dec, "_layernorm_epsilon_from_ckpt", lambda d: None
-    )  # synth ckpt has no args
 
     out = str(tmp_path)
     _dec.DecoderConverter().export(
@@ -586,3 +583,144 @@ def test_qwen2_export_tie_follows_checkpoint(tmp_path, monkeypatch):
     keys, cfg = keys_and_cfg(tied_sd)
     assert "lm_head.weight" not in keys, "tied ckpt double-stores embed as lm_head"
     assert cfg["tie_word_embeddings"] is True
+
+
+# --------------------------------------------------------------------------- #
+# EOS in the exported config (without it, HF rollout never early-stops)
+# --------------------------------------------------------------------------- #
+def test_qwen2_export_writes_eos_param_tokenizer_or_warns(tmp_path, monkeypatch, capsys):
+    """The exported config must carry eos_token_id when it is knowable: explicit param wins;
+    else the tokenizer already staged in the output dir; when neither exists the export must
+    WARN (a config without eos silently disables early-stop in the HF rollout server)."""
+    import json
+    import os
+
+    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
+
+    monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
+    kwargs = dict(
+        num_layers=2, hidden_size=4, num_attention_heads=2, num_query_groups=1, ffn_hidden_size=3
+    )
+
+    # explicit param
+    out = str(tmp_path / "a")
+    _q.Qwen2Converter().export(out, out, eos_token_id=151915, **kwargs)
+    assert json.load(open(out + "/config.json"))["eos_token_id"] == 151915
+
+    # tokenizer staged in the output dir
+    out = str(tmp_path / "b")
+    os.makedirs(out, exist_ok=True)
+    with open(out + "/tokenizer_config.json", "w") as f:
+        json.dump({"eos_token_id": 151643}, f)
+    _q.Qwen2Converter().export(out, out, **kwargs)
+    assert json.load(open(out + "/config.json"))["eos_token_id"] == 151643
+
+    # underivable: loud warning, key omitted
+    capsys.readouterr()
+    out = str(tmp_path / "c")
+    os.makedirs(out, exist_ok=True)
+    _q.Qwen2Converter().export(out, out, **kwargs)
+    printed = capsys.readouterr().out
+    assert "NEVER early-stops" in printed
+    assert "eos_token_id" not in json.load(open(out + "/config.json"))
+
+
+def test_causal_mlp_export_ships_modeling_file_and_fixture_config_shape(tmp_path, monkeypatch):
+    """auto_map names modeling_causal_mlp.py — the converter must ship it (from the package,
+    not tests/) so trust_remote_code resolves at RL load. The config must mirror the validated
+    fixture: architectures TransformersForCausalLM (vLLM generic-wrapper fallback) and the
+    transformers-5 `dtype` key."""
+    import importlib
+    import json
+    import os
+    import sys
+
+    from alphaapollo.learning.off_policy.pretrain.converters import causal_mlp as _cm
+
+    fixture_dir = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "causal_mlp_hf")
+    )
+    if fixture_dir not in sys.path:
+        sys.path.insert(0, fixture_dir)
+    modeling = importlib.import_module("modeling_causal_mlp")
+    cfg = modeling.CausalMLPConfig(
+        vocab_size=64, hidden_size=24, num_hidden_layers=2, intermediate_size=48, conv_kernel=4
+    )
+    synth_sd = {
+        k: v.detach().clone() for k, v in modeling.CausalMLPForCausalLM(cfg).state_dict().items()
+    }
+    monkeypatch.setattr(_cm, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_cm, "_load_mcore_state_dict", lambda d: synth_sd)
+
+    out = str(tmp_path)
+    _cm.CausalMLPConverter().export(
+        out, out, hidden_size=24, ffn_size=48, conv_kernel=4, eos_token_id=63
+    )
+
+    assert os.path.exists(os.path.join(out, "modeling_causal_mlp.py")), (
+        "converter wrote an auto_map it does not satisfy"
+    )
+    shipped = open(os.path.join(out, "modeling_causal_mlp.py")).read()
+    fixture = open(os.path.join(fixture_dir, "modeling_causal_mlp.py")).read()
+    assert shipped == fixture, "shipped modeling file drifted from the validated fixture"
+
+    exported_cfg = json.load(open(out + "/config.json"))
+    assert exported_cfg["architectures"] == ["TransformersForCausalLM"]
+    assert "dtype" in exported_cfg and "torch_dtype" not in exported_cfg
+    assert exported_cfg["eos_token_id"] == 63
+
+
+def test_mistral_target_skips_qkv_bias_and_warns(tmp_path, monkeypatch, capsys):
+    """MistralAttention hardcodes bias=False on q/k/v too: a biased checkpoint exported to
+    mistral must not emit q/k/v biases HF would drop, and the unrepresentable-bias warning
+    must fire for them."""
+
+    from safetensors import safe_open
+
+    from alphaapollo.learning.off_policy.pretrain.converters import decoder as _dec
+
+    monkeypatch.setattr(_dec, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_dec, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
+    out = str(tmp_path)
+    _dec.DecoderConverter().export(
+        out,
+        out,
+        num_layers=2,
+        hidden_size=4,
+        num_attention_heads=2,
+        num_query_groups=1,
+        ffn_hidden_size=3,
+        hf_model_type="mistral",
+    )
+    assert "linear_qkv.bias" in capsys.readouterr().out
+    with safe_open(out + "/model.safetensors", framework="pt") as f:
+        assert not [k for k in f.keys() if k.endswith("_proj.bias")], (
+            "mistral export emitted bias tensors the target drops at load"
+        )
+
+
+def test_mapping_export_refuses_empty_result(tmp_path, monkeypatch):
+    """An all-optional mapping that matches nothing must fail loudly, not write an empty
+    safetensors and exit 0."""
+    import pytest
+
+    from alphaapollo.learning.off_policy.pretrain.converters import mapping as _mp
+
+    monkeypatch.setattr(_mp, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_mp, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
+    mapping = {"rules": [{"from": "absent.key", "to": "x", "optional": True}]}
+    cfg = {
+        "architectures": ["Qwen2ForCausalLM"],
+        "model_type": "qwen2",
+        "hidden_size": 4,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "intermediate_size": 3,
+        "vocab_size": 5,
+    }
+    with pytest.raises(ValueError, match="0 tensors"):
+        _mp.MappingConverter().export(
+            str(tmp_path), str(tmp_path), mapping=mapping, config=cfg, num_layers=2
+        )

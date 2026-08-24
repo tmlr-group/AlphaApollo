@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 
 import torch
 
@@ -34,6 +35,7 @@ from alphaapollo.learning.off_policy.pretrain.converters import CONVERTERS
 from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (
     _latest_iter_dir,
     _load_mcore_state_dict,
+    _resolve_eos,
 )
 
 # Canonical CausalMLP top-level keys (mcore model == HF mirror, identical tree).
@@ -78,7 +80,8 @@ class CausalMLPConverter(BaseCheckpointConverter):
         bos_token_id: int = None,
     ) -> str:
         """Read the CausalMLP torch_dist checkpoint and write an HF CausalMLP dir (safetensors +
-        config.json). ``num_layers``/``vocab_size`` are derived from the checkpoint when present."""
+        config.json + the modeling file the config's auto_map names). ``num_layers``/``vocab_size``
+        are derived from the checkpoint when present."""
         from safetensors.torch import save_file
 
         iter_dir = _latest_iter_dir(mcore_ckpt_dir)
@@ -98,16 +101,24 @@ class CausalMLPConverter(BaseCheckpointConverter):
         actual_vocab = int(hf["embed.weight"].shape[0]) if "embed.weight" in hf else vocab_size
         if actual_vocab is None:
             raise ValueError("vocab_size not derivable (no embed.weight) and none passed.")
+        eos = _resolve_eos(eos_token_id, hf_out_dir, "causal_mlp")
 
         os.makedirs(hf_out_dir, exist_ok=True)
-        # bf16 to match config torch_dtype=bfloat16 (lossless if trained bf16; ckpt loads fp32).
+        # auto_map names modeling_causal_mlp.py; without it in the dir, trust_remote_code
+        # cannot resolve the arch at RL load time. Ship it from the package copy.
+        src = os.path.join(os.path.dirname(__file__), "hf_models", "modeling_causal_mlp.py")
+        shutil.copyfile(src, os.path.join(hf_out_dir, "modeling_causal_mlp.py"))
+        # bf16 to match config dtype=bfloat16 (lossless if trained bf16; ckpt loads fp32).
         save_file(
             {k: v.to(torch.bfloat16).contiguous() for k, v in hf.items()},
             os.path.join(hf_out_dir, "model.safetensors"),
             metadata={"format": "pt"},
         )
         cfg = {
-            "architectures": ["CausalMLPForCausalLM"],
+            # TransformersForCausalLM (NOT CausalMLPForCausalLM) keeps the vLLM generic-wrapper
+            # fallback loadable; auto_map is what the HF-rollout path follows. Mirrors the
+            # checked-in fixture config.
+            "architectures": ["TransformersForCausalLM"],
             "model_type": "causal_mlp",
             "auto_map": {
                 "AutoConfig": "modeling_causal_mlp.CausalMLPConfig",
@@ -118,9 +129,10 @@ class CausalMLPConverter(BaseCheckpointConverter):
             "intermediate_size": ffn_size,
             "vocab_size": actual_vocab,
             "conv_kernel": conv_kernel,
+            **({"eos_token_id": eos} if eos is not None else {}),
             "layer_norm_eps": layer_norm_eps,
             "tie_word_embeddings": False,
-            "torch_dtype": "bfloat16",
+            "dtype": "bfloat16",
             "use_cache": True,
         }
         if eos_token_id is not None:
