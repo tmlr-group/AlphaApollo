@@ -698,3 +698,68 @@ def test_scheduler_holds_requests_arriving_during_weight_update():
             task.cancel()
 
     asyncio.run(run())
+
+
+def test_scheduler_holds_later_buckets_when_update_opens_mid_tick():
+    """Regression: the update bracket opening while bucket 1's generate ran let bucket 2
+    take the gen lock after a partial chunk load — a batch on torn weights. Buckets not yet
+    run when the flag is observed must be requeued and held until the bracket closes."""
+    import time as _time
+
+    base_sp = {
+        "do_sample": True,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "top_k": -1,
+        "eos": 1,
+        "pad": 0,
+    }
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        ran = []
+
+        async def fake_run_batch(bucket, _loop):
+            for r in bucket:
+                r.future.set_result("done")
+            ran.append([r.request_id for r in bucket])
+            if len(ran) == 1:  # the update bracket opens DURING bucket 1
+                actor._updating = True
+                actor._updating_deadline = _time.monotonic() + 30
+
+        actor = SimpleNamespace(
+            max_batch_size=8,
+            max_wait_ms=5.0,
+            _updating=False,
+            _updating_deadline=0.0,
+            _aborted=set(),
+            _in_flight=set(),
+            _queue=asyncio.Queue(),
+            _bucket_key=HFServerActor._bucket_key,
+            _run_batch=fake_run_batch,
+        )
+        task = asyncio.ensure_future(HFServerActor._scheduler_loop(actor))
+        try:
+            fut_a, fut_b = loop.create_future(), loop.create_future()
+            await actor._queue.put(_Req("a", [1], {**base_sp, "max_tokens": 4}, 1, fut_a))
+            await actor._queue.put(_Req("b", [2], {**base_sp, "max_tokens": 8}, 1, fut_b))
+            for _ in range(200):
+                if fut_a.done():
+                    break
+                await asyncio.sleep(0.01)
+            assert fut_a.done(), "first bucket never ran"
+            await asyncio.sleep(0.25)
+            assert not fut_b.done(), f"second bucket ran mid-update: {ran}"
+            assert all("b" not in b for b in ran)
+
+            actor._updating = False  # bracket closes
+            for _ in range(200):
+                if fut_b.done():
+                    break
+                await asyncio.sleep(0.01)
+            assert fut_b.done(), "held bucket never ran after the update finished"
+            assert ["b"] in ran
+        finally:
+            task.cancel()
+
+    asyncio.run(run())

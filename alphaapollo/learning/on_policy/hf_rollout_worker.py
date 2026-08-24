@@ -351,14 +351,19 @@ class HFServerActor:
                 batch = kept
                 if not batch:
                     continue
+
+                def requeue(reqs):
+                    """Return requests to the queue (not aborted, not held locally) so abort's
+                    get_nowait drain can still reach them and the pause can re-examine them."""
+                    for r in reqs:
+                        self._queue.put_nowait(r)
+                        self._in_flight.discard(r.request_id)
+
                 # A weight-update bracket may have opened while this tick was parked in
                 # queue.get() or collecting — the loop-top check cannot see those. Running now
                 # would batch on half-updated weights, so requeue the whole tick and wait.
-                # Requeueing (not holding locally) keeps abort's queue drain able to resolve them.
                 if self._updating:
-                    for r in batch:
-                        self._queue.put_nowait(r)
-                        self._in_flight.discard(r.request_id)
+                    requeue(batch)
                     await asyncio.sleep(0.002)
                     continue
                 # Bucket by the FULL sampling-param signature (not just do_sample) so every request
@@ -367,7 +372,15 @@ class HFServerActor:
                 buckets = {}
                 for r in batch:
                     buckets.setdefault(self._bucket_key(r.sp), []).append(r)
-                for bucket in buckets.values():
+                pending = list(buckets.values())
+                for i, bucket in enumerate(pending):
+                    # Same window BETWEEN buckets: bucket i-1's generate released the gen lock,
+                    # a chunk may have loaded, and bucket i would run on torn weights.
+                    if self._updating:
+                        for b in pending[i:]:
+                            requeue(b)
+                        await asyncio.sleep(0.002)
+                        break
                     await self._run_batch(bucket, loop)
             except Exception as e:
                 logger.exception("HFServerActor scheduler tick failed; failing collected requests")
