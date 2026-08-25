@@ -8,6 +8,7 @@
   const replay = JSON.parse(payload.textContent);
   const {task_type: taskType, display, cases, steps = []} = replay;
   if (!Array.isArray(cases) || cases.length === 0) return;
+  const exportMode = new URLSearchParams(window.location.search).get("export") === "1";
 
   const canvas = root.querySelector("canvas");
   const context = canvas.getContext("2d", {alpha: false});
@@ -34,7 +35,11 @@
   let drag = null;
   let motionTick = 0;
   let mapfCache = null;
+  let steinerCache = null;
+  let treeReveal = 1;
+  let preferRetainedBest = false;
   const view = {zoom: 1, panX: 0, panY: 0, yaw: -0.62, pitch: 0.42};
+  const exportSteinerStartYaw = view.yaw;
 
   const statusLabels = {
     unanswered: "START",
@@ -49,7 +54,7 @@
   }
 
   function visibleSolution(item = frame()) {
-    return item.candidate || item.best;
+    return preferRetainedBest ? item.best || item.candidate : item.candidate || item.best;
   }
 
   function statusLabel(item) {
@@ -72,7 +77,9 @@
 
   function steinerPoint(point) {
     if (currentCase.dimension !== 3) return normalizedPoint(point);
-    const span = Math.max(1, Math.min(width, height) - 44) * view.zoom;
+    const exportScale = exportMode ? 0.74 : 1;
+    const exportOffsetY = exportMode ? -height * 0.049 : 0;
+    const span = Math.max(1, Math.min(width, height) - 44) * view.zoom * exportScale;
     const sourceX = point[0] - 0.5;
     const sourceY = point[1] - 0.5;
     const sourceZ = point[2] - 0.5;
@@ -83,15 +90,44 @@
     const perspective = 1 / (1.18 - depth * 0.3);
     return [
       width / 2 + view.panX + rotatedX * span * perspective,
-      height / 2 + view.panY - rotatedY * span * perspective,
+      height / 2 + view.panY + exportOffsetY - rotatedY * span * perspective,
       depth,
     ];
+  }
+
+  function resetSteinerCache(solution) {
+    if (!solution) {
+      steinerCache = {solution: null, edges: []};
+      return;
+    }
+    const nodeCount = currentCase.terminals.length + (solution.steiner_points?.length || 0);
+    const adjacency = Array.from({length: nodeCount}, () => []);
+    (solution.edges || []).forEach(([from, to]) => {
+      adjacency[from].push(to);
+      adjacency[to].push(from);
+    });
+    adjacency.forEach((neighbors) => neighbors.sort((left, right) => left - right));
+    const queue = [0];
+    const seen = new Uint8Array(nodeCount);
+    const edges = [];
+    seen[0] = 1;
+    for (let index = 0; index < queue.length; index += 1) {
+      const from = queue[index];
+      for (const to of adjacency[from]) {
+        if (seen[to]) continue;
+        seen[to] = 1;
+        queue.push(to);
+        edges.push([from, to]);
+      }
+    }
+    steinerCache = {solution, edges};
   }
 
   function drawSteiner() {
     clearCanvas();
     const item = frame();
-    const displayed = item.iteration === 0 ? null : visibleSolution(item);
+    const displayed = exportMode || item.iteration !== 0 ? visibleSolution(item) : null;
+    if (steinerCache?.solution !== displayed) resetSteinerCache(displayed);
     const junctions = displayed?.steiner_points || [];
     const points = [...currentCase.terminals, ...junctions];
     const dense = currentCase.terminal_count >= 1000;
@@ -108,8 +144,9 @@
         [0, 1], [0, 2], [1, 3], [2, 3], [4, 5], [4, 6],
         [5, 7], [6, 7], [0, 4], [1, 5], [2, 6], [3, 7],
       ];
-      context.strokeStyle = "rgba(141,157,173,.17)";
-      context.lineWidth = 0.8;
+      context.strokeStyle = exportMode
+        ? "rgba(125,177,211,.62)" : "rgba(141,157,173,.17)";
+      context.lineWidth = exportMode ? 1.7 : 0.8;
       context.beginPath();
       for (const [from, to] of cubeEdges) {
         const a = steinerPoint(corners[from]);
@@ -120,13 +157,24 @@
       context.stroke();
     }
 
-    const projectedEdges = (displayed?.edges || []).map(([from, to]) => {
-      const a = steinerPoint(points[from]);
-      const b = steinerPoint(points[to]);
-      return {a, b, depth: (a[2] + b[2]) / 2};
-    }).sort((left, right) => left.depth - right.depth);
-    context.strokeStyle = `rgba(66,216,255,${dense ? 0.25 : 0.44})`;
-    context.lineWidth = (dense ? 0.58 : 0.86) * Math.max(0.72, Math.sqrt(view.zoom));
+    const revealPosition = Math.max(0, Math.min(1, treeReveal)) * steinerCache.edges.length;
+    const completeEdges = Math.floor(revealPosition);
+    const partialEdge = revealPosition - completeEdges;
+    const revealedNodes = new Set([0]);
+    const projectedEdges = steinerCache.edges.slice(0, Math.ceil(revealPosition))
+      .map(([from, to], index) => {
+        const edgeProgress = index < completeEdges ? 1 : partialEdge;
+        revealedNodes.add(from);
+        if (edgeProgress > 0.9) revealedNodes.add(to);
+        const a = steinerPoint(points[from]);
+        const target = steinerPoint(points[to]);
+        const b = target.map((value, axis) => a[axis] + (value - a[axis]) * edgeProgress);
+        return {a, b, depth: (a[2] + b[2]) / 2};
+      }).sort((left, right) => left.depth - right.depth);
+    const edgeOpacity = exportMode ? 0.82 : dense ? 0.25 : 0.44;
+    const edgeWidth = exportMode ? 1.45 : dense ? 0.58 : 0.86;
+    context.strokeStyle = `rgba(66,216,255,${edgeOpacity})`;
+    context.lineWidth = edgeWidth * Math.max(0.72, Math.sqrt(view.zoom));
     context.beginPath();
     for (const {a, b} of projectedEdges) {
       context.moveTo(a[0], a[1]);
@@ -146,12 +194,19 @@
 
     context.fillStyle = item.status === "regressed" ? "#ff6f78" : "#ff9d52";
     context.beginPath();
-    for (const point of junctions) {
+    junctions.forEach((point, index) => {
+      if (!revealedNodes.has(currentCase.terminals.length + index)) return;
       const [x, y] = steinerPoint(point);
       const radius = junctionRadius * radiusScale;
       context.moveTo(x + radius, y);
       context.arc(x, y, radius, 0, Math.PI * 2);
-    }
+    });
+    context.fill();
+
+    const [rootX, rootY] = steinerPoint(currentCase.terminals[0]);
+    context.fillStyle = "#43f5a6";
+    context.beginPath();
+    context.arc(rootX, rootY, terminalRadius * radiusScale * 2.2, 0, Math.PI * 2);
     context.fill();
   }
 
@@ -370,11 +425,13 @@
 
   const renderers = {steiner: drawSteiner, mapf: drawMapf, mesh: drawMesh, jobshop: drawJobshop};
 
+  function drawNow() {
+    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    renderers[taskType]();
+  }
+
   function requestDraw() {
-    window.requestAnimationFrame(() => {
-      context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-      renderers[taskType]();
-    });
+    window.requestAnimationFrame(drawNow);
   }
 
   function resizeCanvas() {
@@ -410,7 +467,9 @@
       : (value) => value;
     const candidate = rawCandidate.map(transform);
     const best = rawBest.map(transform);
-    const numeric = [...candidate, ...best].filter(Number.isFinite);
+    const rawBaseline = currentCase.benchmark?.baseline_score;
+    const baseline = transform(rawBaseline);
+    const numeric = [...candidate, ...best, baseline].filter(Number.isFinite);
     if (numeric.length === 0) {
       curve.innerHTML = "";
       return;
@@ -430,9 +489,13 @@
       const active = index + 1 === frameIndex;
       return `<circle data-math-curve-frame="${index + 1}" cx="${x}" cy="${yFor(value)}" r="${active ? 5.5 : 3}" class="${active ? "active" : ""}"/>`;
     }).join("");
-    const rawNumeric = [...rawCandidate, ...rawBest].filter(Number.isFinite);
+    const rawNumeric = [...rawCandidate, ...rawBest, rawBaseline].filter(Number.isFinite);
+    const baselineLine = Number.isFinite(baseline)
+      ? `<line x1="28" y1="${yFor(baseline)}" x2="392" y2="${yFor(baseline)}" class="baseline-line"/>`
+      : "";
     curve.innerHTML = `
       <line x1="28" y1="126" x2="392" y2="126" class="axis"/>
+      ${baselineLine}
       <path d="${curvePath(candidate, xFor, yFor)}" class="candidate-line"/>
       <path d="${curvePath(best, xFor, yFor)}" class="best-line"/>${marks}
       <text x="28" y="15">${formatScore(Math.max(...rawNumeric))}</text>
@@ -540,6 +603,7 @@
     const card = snapshot(item);
     motionTick = 0;
     mapfCache = null;
+    steinerCache = null;
     fields.round.textContent = item.iteration === 0 ? "START" : String(item.iteration).padStart(2, "0");
     fields.total.textContent = String(currentCase.solutions.length - 1).padStart(2, "0");
     fields.status.textContent = statusLabel(item);
@@ -556,7 +620,7 @@
       fields[`metric${index}`].textContent = value === null || value === undefined
         ? "—" : typeof value === "number" ? formatScore(value) : value;
     });
-    if (taskType !== "mapf") fields.animation.textContent = "REAL EVALUATOR OUTPUT";
+    if (taskType !== "mapf") fields.animation.textContent = "REAL VERIFIER OUTPUT";
     const proposal = steps.find((step) => step.iteration === item.iteration);
     fields.algorithm.textContent = proposal?.algorithm || "Starting reference";
     fields.proposal.textContent = proposal?.summary || "No proposal recorded before round one.";
@@ -578,12 +642,27 @@
     requestDraw();
   }
 
+  function updateBenchmark() {
+    const benchmark = currentCase.benchmark || {};
+    fields.benchmarkCase.textContent = currentCase.label;
+    fields.benchmarkStatus.textContent = benchmark.status || "NO COMPARISON";
+    fields.benchmarkStatus.dataset.state = benchmark.state || "incomplete";
+    fields.baselineName.textContent = benchmark.baseline_name || display.baseline?.name || "Baseline";
+    fields.baselineScore.textContent = formatScore(benchmark.baseline_score);
+    fields.baselineOrigin.textContent = benchmark.baseline_origin || "Reference";
+    fields.bestBenchmarkScore.textContent = formatScore(benchmark.best_score);
+    fields.baselineImprovement.textContent = Number.isFinite(benchmark.improvement_percent)
+      ? `${benchmark.improvement_percent.toFixed(2)}%` : "—";
+    fields.benchmarkDetail.textContent = benchmark.detail || "No comparison detail recorded.";
+  }
+
   function selectCase(caseId) {
     currentCase = cases.find((item) => item.id === caseId) || cases.at(-1);
     caseButtons.forEach((button) => button.classList.toggle(
       "active", button.dataset.mathCase === currentCase.id,
     ));
     frameIndex = 0;
+    updateBenchmark();
     buildTimeline();
     resetView();
     showFrame(0);
@@ -671,7 +750,53 @@
 
   new ResizeObserver(resizeCanvas).observe(canvas);
   selectCase(currentCase.id);
-  if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (exportMode) {
+    window.__alphaApolloMathReplay = {
+      load(caseId, iteration, retainedBest = true) {
+        setPlaying(false);
+        preferRetainedBest = retainedBest;
+        selectCase(caseId);
+        const index = currentCase.solutions.findIndex((item) => item.iteration === iteration);
+        if (index < 0) throw new Error(`No iteration ${iteration} for ${caseId}`);
+        showFrame(index);
+        treeReveal = 0;
+        steinerCache = null;
+        mapfCache = null;
+        if (taskType === "mapf") resetMapfCache();
+        drawNow();
+        const solution = visibleSolution();
+        return {
+          taskType,
+          caseId: currentCase.id,
+          iteration,
+          score: frame().best_score,
+          edgeCount: solution?.edges?.length || 0,
+          horizon: mapfCache?.horizon || 0,
+        };
+      },
+      render(progress) {
+        const normalized = Math.max(0, Math.min(1, Number(progress) || 0));
+        if (taskType === "steiner") {
+          treeReveal = normalized;
+          if (currentCase.dimension === 3) {
+            view.yaw = exportSteinerStartYaw + normalized * Math.PI;
+          }
+        }
+        if (taskType === "mapf") {
+          if (!mapfCache) resetMapfCache();
+          motionTick = Math.round(mapfCache.horizon * normalized);
+        }
+        drawNow();
+        return {
+          progress: normalized,
+          tick: motionTick,
+          horizon: mapfCache?.horizon || 0,
+          revealedEdges: steinerCache
+            ? Math.round(steinerCache.edges.length * treeReveal) : 0,
+        };
+      },
+    };
+  } else if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     window.setTimeout(() => setPlaying(true), 700);
   }
 })();

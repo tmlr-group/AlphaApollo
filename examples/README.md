@@ -59,6 +59,22 @@ can succeed with them. `examples/robotics/README.md` documents that boundary
 and the exact launch commands for the real Pi0.5 and SAM3 services, including
 which of their flags must mirror which config keys.
 
+## `math/`
+
+Four iterative algorithm-design Workflows run Codex against stateful,
+programmatic Verifiers: 3D Steiner tree, robot routing, non-obtuse mesh repair,
+and flexible job-shop scheduling. Each recipe uses the native Workflow runner,
+retains the same per-input workspace across rounds, saves standard trajectories,
+and can publish replay data to the unified demo.
+
+```bash
+python -m pip install -e ".[math-demo]"
+python -m examples.math.main steiner --validate-only --no-publish
+```
+
+See `examples/math/README.md` for all task names, live-run commands, output
+artifacts, and the boundary between generic Workflow support and task code.
+
 ## Environment tasks
 
 Environment examples follow the same task-owned layout as `aime/`: configuration,

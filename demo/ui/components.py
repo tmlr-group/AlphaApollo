@@ -513,6 +513,15 @@ body::before { content:""; position:fixed; inset:0; pointer-events:none; opacity
   letter-spacing:.1em; text-transform:uppercase; }
 .task-fact b { display:block; margin-top:5px; color:var(--text-2); font-size:12px;
   word-break:break-word; }
+.math-application-grid { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(320px,.8fr);
+  gap:12px; margin-bottom:12px; }
+.math-impact { display:flex; flex-direction:column; justify-content:center; padding:18px;
+  border:1px solid rgba(67,245,166,.2); border-radius:16px;
+  background:linear-gradient(145deg,rgba(67,245,166,.07),rgba(7,12,22,.52)); }
+.math-impact span { color:var(--green); font:700 9px ui-monospace,monospace;
+  letter-spacing:.12em; }
+.math-impact p { margin:9px 0 0; color:var(--text-2); font-size:13px; line-height:1.65; }
+.math-application-facts { grid-template-columns:repeat(4,minmax(0,1fr)); }
 .domain-section,.domain-workflow { margin:0 0 16px; padding:18px; overflow:hidden;
   border:1px solid var(--line);
   border-radius:16px; background:linear-gradient(145deg,rgba(12,22,38,.82),rgba(6,11,20,.72)); }
@@ -730,7 +739,8 @@ body::before { content:""; position:fixed; inset:0; pointer-events:none; opacity
 @media (max-width:920px) {
   .domain-heading,.unified-nav,.section-head,.domain-workflow-head {
     align-items:flex-start; flex-direction:column; }
-  .bio-task-grid,.vla-shell,.math-run-head,.math-step-body { grid-template-columns:1fr; }
+  .bio-task-grid,.math-application-grid,.vla-shell,.math-run-head,.math-step-body {
+    grid-template-columns:1fr; }
   .vla-media { border-right:0; border-bottom:1px solid var(--line); }
   .vla-run-body { grid-template-columns:1fr; }
   .vla-video-column { border-right:0; border-bottom:1px solid var(--line); }
@@ -743,7 +753,7 @@ body::before { content:""; position:fixed; inset:0; pointer-events:none; opacity
 }
 @media (max-width:620px) {
   .domain-links { width:100%; overflow-x:auto; }
-  .task-facts,.math-kpis,.math-stats { grid-template-columns:1fr 1fr; }
+  .task-facts,.math-application-facts,.math-kpis,.math-stats { grid-template-columns:1fr 1fr; }
   .math-step > summary { grid-template-columns:46px minmax(0,1fr); }
   .math-step-status { grid-column:2; justify-self:start; }
   .loop-summary-grid { grid-template-columns:1fr; }
@@ -1473,27 +1483,30 @@ def math_task_summary(view: dict | None) -> str:
     if view is None:
         return ""
     display = view["display"]
-    dimensions = sorted(
-        {case["dimension"] for case in view["replay_cases"] if case["dimension"] is not None}
+    application = display["application"]
+    facts = (
+        ("mathematical model", display["technical_name"]),
+        ("largest problem", view["representative_case"]["label"]),
+        ("success target", application["success"]),
+        ("measured cases", view["evaluation_case_count"]),
     )
-    geometry = " / ".join(f"{value}D" for value in dimensions)
-    if not geometry:
-        geometry = f"up to {view['representative_case']['label']}"
-    return _domain_task_summary(
-        index=DOMAIN_INDEX["math"],
-        domain="MATH",
-        heading=display["heading"],
-        intro=display["intro"],
-        task_title=display["title"],
-        task_copy=display["description"],
-        facts=(
-            ("suite", view["task_id"]),
-            ("objective", view["objective"]),
-            ("evaluation cases", view["evaluation_case_count"]),
-            ("largest replay", geometry),
-        ),
-        source_label=f"REAL REPLAY · SCHEMA {view['schema_version']}",
+    fact_cards = "".join(
+        f"<div class=task-fact><span>{esc(label)}</span><b>{esc(value)}</b></div>"
+        for label, value in facts
     )
+    return f"""<section class="domain-task math-application" data-section=task>
+<div class=domain-heading><div><span class=index>{DOMAIN_INDEX["math"]} · MATH</span>
+  <h2>{esc(display["heading"])}</h2><p>{esc(display["intro"])}</p></div>
+  <span class="source-chip ready">ALPHAAPOLLO MATH DEMO</span></div>
+<div class=math-application-grid>
+  <article class=task-brief><span class=kicker>
+    REAL-WORLD MISSION · {esc(application["sector"])}</span>
+    <h3>{esc(application["mission"])}</h3><p>{esc(application["story"])}</p></article>
+  <article class=math-impact><span>WHY ITERATION MATTERS</span>
+    <p>{esc(application["impact"])}</p></article>
+</div>
+<div class="task-facts math-application-facts">{fact_cards}</div>
+</section>"""
 
 
 def math_workflow(view: dict | None) -> str:
@@ -1991,6 +2004,13 @@ def _math_stat(label: str, value: object, *, suffix: str = "", good: bool = Fals
     )
 
 
+def _math_score(value: object) -> str:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return "—"
+    number = float(value)
+    return f"{number:,.0f}" if abs(number) >= 1_000 else f"{number:.3f}"
+
+
 def math_evolution(math_view: dict | None) -> str:
     """Render every Math proposal beside the score recorded for that step."""
 
@@ -2011,22 +2031,25 @@ def math_loop_summary(math_view: dict) -> str:
 
     representative = math_view["representative_case"]
     case_label = representative["label"]
+    display = math_view["display"]
+    improved = sum(step["status"] == "improved" for step in math_view["steps"])
     kpis = (
-        ("rounds", math_view["agent_invocations"]),
-        ("tool calls", math_view["tool_calls"]),
-        ("eval cases", math_view["evaluation_case_count"]),
-        ("input tokens", math_view["input_tokens"]),
-        ("output tokens", math_view["output_tokens"]),
-        ("largest replay", case_label),
+        ("evolution rounds", math_view["agent_invocations"]),
+        ("measured cases", math_view["evaluation_case_count"]),
+        ("new best rounds", improved),
+        ("largest problem", case_label),
+        ("reference baseline", display["baseline"]["name"]),
+        ("primary score", display["score_label"]),
     )
     kpi_cards = "".join(
         f"<div><span>{esc(label)}</span><b>{esc(value if value is not None else '—')}</b></div>"
         for label, value in kpis
     )
     return f"""<div class=math-run-head>
-  <article class=math-identity><span class=hero-kicker>RECORDED OPTIMIZATION RUN</span>
-    <h3>{esc(math_view["display"]["title"])}</h3>
-    <p>{esc(math_view["objective"])} · final method: {esc(math_view["algorithm"])}</p></article>
+  <article class=math-identity><span class=hero-kicker>RECORDED ALPHAAPOLLO EVOLUTION</span>
+    <h3>{esc(display["title"])}</h3>
+    <p>AlphaApollo revises one general solution, then the Verifier measures every
+      round.</p></article>
   <div class=math-kpis>{kpi_cards}</div>
 </div>"""
 
@@ -2076,12 +2099,40 @@ def _math_replay(math_view: dict) -> str:
     visual_heading = esc(display["heading"])
     visual_footer = esc(display["visual_footer"])
     score_label = esc(display["score_label"])
+    baseline = display["baseline"]
+    benchmark = cases[-1]["benchmark"]
+    improvement = benchmark["improvement_percent"]
+    improvement_display = "—" if improvement is None else f"{improvement:.2f}%"
     return f"""<section class=math-live data-math-replay data-math-task={task_type}>
   <div class=math-live-controls><div class=math-case-switch>{case_buttons}</div>
     <div class=math-play-controls><button type=button data-math-previous>←</button>
       <button type=button data-math-play>▶ PLAY</button>
       <button type=button data-math-next>→</button>
       <button type=button data-math-reset>RESET VIEW</button></div></div>
+  <section class=math-benchmark aria-label="Baseline comparison">
+    <header><span>BASELINE COMPARISON ·
+      <b data-math-field=benchmarkCase>{esc(cases[-1]["label"])}</b></span>
+      <strong data-math-field=benchmarkStatus data-state={esc(benchmark["state"])}>
+        {esc(benchmark["status"])}</strong></header>
+    <div class=math-benchmark-grid>
+      <article><span>REFERENCE BASELINE</span>
+        <b data-math-field=baselineName>{esc(baseline["name"])}</b>
+        <strong data-math-field=baselineScore>
+          {esc(_math_score(benchmark["baseline_score"]))}</strong>
+        <small data-math-field=baselineOrigin>{esc(benchmark["baseline_origin"])}</small></article>
+      <i aria-hidden=true>→</i>
+      <article><span>ALPHAAPOLLO BEST</span><b>{score_label}</b>
+        <strong data-math-field=bestBenchmarkScore>
+          {esc(_math_score(benchmark["best_score"]))}</strong>
+        <small>best retained solution</small></article>
+      <i aria-hidden=true>→</i>
+      <article><span>IMPROVEMENT</span><b>versus baseline</b>
+        <strong data-math-field=baselineImprovement>{esc(improvement_display)}</strong>
+        <small>lower is better</small></article>
+    </div>
+    <footer><p>{esc(baseline["note"])}</p>
+      <b data-math-field=benchmarkDetail>{esc(benchmark["detail"])}</b></footer>
+  </section>
   <div class=math-live-grid><article class=math-canvas-panel>
     <header class=math-canvas-head><b>{visual_title}</b>
       <span data-math-field=hint>{visual_hint}</span></header>
@@ -2090,17 +2141,18 @@ def _math_replay(math_view: dict) -> str:
       <div class=math-canvas-overlay><span data-math-field=context>—</span>
         <span data-math-field=zoom>1.0×</span></div></div>
     <footer class=math-canvas-footer><span>{visual_footer}</span>
-      <span data-math-field=animation>REAL EVALUATOR OUTPUT</span></footer>
+      <span data-math-field=animation>REAL VERIFIER OUTPUT</span></footer>
   </article><aside class=math-live-stats>
     <div class=math-round-readout><div><strong data-math-field=round>START</strong>
       <span> / <b data-math-field=total>10</b> ROUNDS</span></div>
       <span class=math-live-status data-math-field=status>NO SOLUTION</span></div>
     <div class=math-primary-score><span data-math-field=scoreLabel>{score_label}</span>
       <strong data-math-field=score>—</strong>
-      <b><span data-math-field=improvement>—</span> improvement this round ·
+      <b><span data-math-field=improvement>—</span> versus baseline ·
       <span data-math-field=best>—</span> best score</b></div>
     <div class=math-live-metrics>{metric_slots}</div>
-    <div class=math-curve-head><span><i></i>Candidate <i></i>Best so far</span>
+    <div class=math-curve-head><span><i class=candidate></i>Candidate
+      <i class=best></i>Best so far <i class=baseline></i>Baseline</span>
       <b>{score_label} · LOWER IS BETTER</b></div>
     <svg data-math-curve viewBox="0 0 420 150" role=img
       aria-label="Candidate and best score by round"></svg>

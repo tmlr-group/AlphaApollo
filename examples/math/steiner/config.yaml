@@ -1,0 +1,38 @@
+version: 1
+workflow: workflow.yaml
+dataset:
+  path: instances/tasks.jsonl
+  format: jsonl
+  input_key: question
+  id_key: task_id
+  metadata_keys: [task]
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: Codex CLI default
+      concurrency: 1
+      reuse_workspace: true
+      keep_workspaces: true
+      workspace_root: runs/math/steiner/workspaces
+      session:
+        timeout_s: 900
+        sandbox: workspace-write
+verifiers:
+  steiner_verifier:
+    type: custom
+    options:
+      name: math.steiner
+      config:
+        suite: examples/math/steiner/instances/suite.json
+        workspace: runs/math/steiner/workspace
+        algorithm_versions: runs/math/steiner/algorithm-versions
+        evidence_path: runs/math/steiner/replay.json
+        round_budget: 10
+        timeout_s: 180
+environment:
+  type: none
+output:
+  directory: runs/math/steiner/apollo
+  format: jsonl

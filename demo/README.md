@@ -11,6 +11,10 @@ The checked-in bundles are curated, read-only demonstration artifacts. They do
 not include model weights, private preparation data, hidden labels, or raw
 training outputs.
 
+Each MATH task opens with a real-world use case and compares the retained
+AlphaApollo solution with a Verifier-scored reference baseline. Baselines are
+identified as references rather than presented as exact global optima.
+
 ## Run
 
 From the repository root:
