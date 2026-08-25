@@ -5,6 +5,12 @@ sources by benchmark:
 
 - `prepare_aime.py` owns AIME-specific row normalization.
 - `prepare_custom_data.py` maps user-selected columns from local or Hub data.
+- `preference_dataset.py` owns offline preference rows, pair-preserving collation,
+  and validation of frozen-reference cache metadata.
+- `prepare_dpo_reference.py` computes the reference log-probability columns and
+  writes the content-bound `*.refmeta.json` sidecar consumed by DPO training.
+  The tokenizer fingerprint follows vocabulary, special-token, and chat-template
+  semantics but ignores the local or Hub path from which equivalent files load.
 - `robotics/prepare_libero.py` normalizes metadata-only LIBERO task records.
 - `robotics/prepare_liberopro.py` prepares the pinned LIBERO-Pro perturbation suites.
 - `robotics/prepare_robocasa.py` builds the vendored RoboCasa365 task-suite

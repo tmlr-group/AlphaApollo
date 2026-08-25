@@ -17,12 +17,12 @@
 
 No sampling loop. Two off-policy *engines* live here:
 
-- **verl engine** — entry ``main_off_policy`` (hydra) -> verl-native
-  ``verl.trainer.sft_trainer.run_sft`` as a pure passthrough (no trainer subclass).
-  Preference-optimization algorithms (DPO / SimPO / KTO) live one-file-each under
-  ``algorithms``. Their distinguishing feature is the loss, attached through a custom
-  loss function and a thin ``SFTTrainer`` subclass. The verl-native baseline (SFT) has
-  no algorithm file, mirroring GRPO on the on-policy side.
+- **verl engine** — entry ``main_off_policy`` (hydra) dispatches the verl-native SFT
+  passthrough or an AlphaApollo preference trainer selected by
+  ``alphaapollo.off_policy_algo``. Preference-optimization algorithms (DPO / SimPO /
+  KTO) live one-file-each under ``algorithms`` and attach their loss through a thin
+  ``SFTTrainer`` subclass. The verl-native baseline (SFT) has no algorithm file,
+  mirroring GRPO on the on-policy side.
 - **Megatron engine** — the ``pretrain`` subpackage: from-scratch pretraining on
   standalone Megatron-LM (megatron-core 0.18 + Transformer Engine), a **verl-free**
   leaf with its own entry ``alphaapollo.learning.off_policy.pretrain.main_pretrain``
