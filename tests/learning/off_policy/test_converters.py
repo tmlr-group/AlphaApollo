@@ -10,9 +10,16 @@ mcore/transformers/GPU needed.
 
 from __future__ import annotations
 
-import torch
+import pytest
 
-from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (
+# The base CI job installs only [dev] (no torch); these tests are meaningless without it,
+# and a module-level import error would fail COLLECTION and redden CI for the whole repo.
+pytest.importorskip("torch")
+pytest.importorskip("safetensors")
+
+import torch  # noqa: E402
+
+from alphaapollo.learning.off_policy.pretrain.converters.qwen2 import (  # noqa: E402
     _grouped_reinterleave,
     _split_qkv_grouped,
 )

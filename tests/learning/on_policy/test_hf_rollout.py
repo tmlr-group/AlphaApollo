@@ -18,7 +18,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from alphaapollo.learning.on_policy.hf_rollout_worker import (
+# The base CI job installs only [dev] (no ray/verl/torch): hf_rollout_worker imports ray and
+# verl at module level, so without these guards the file fails COLLECTION and reddens CI.
+pytest.importorskip("ray")
+pytest.importorskip("verl")
+pytest.importorskip("torch")
+
+from alphaapollo.learning.on_policy.hf_rollout_worker import (  # noqa: E402
     HFReplica,
     HFServerActor,
     HFServerAdapter,
