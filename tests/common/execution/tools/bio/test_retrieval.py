@@ -41,6 +41,7 @@ from alphaapollo.common.execution.tools.bio import (
 )
 from alphaapollo.common.execution.tools.bio.mcp import build_bio_mcp_server
 from alphaapollo.common.execution.tools.bio.retrieval import BioRetrieveResult
+from alphaapollo.common.execution.tools.bio.retrieval_sandbox import _RETRIEVAL_INTERPRETER
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 CAPTURED_SNAPSHOT = Path(__file__).parent / "fixtures" / "pubmed-evidence-snapshot.jsonl"
@@ -487,6 +488,7 @@ class _RetrievalBackend:
         self.files: dict[str, bytes] = {}
         self.fail = fail
         self.requests: list[dict[str, Any]] = []
+        self.operation_argv: list[list[str]] = []
 
     def copy_in(self, host_src: str, container_path: str) -> None:
         self.files[container_path] = Path(host_src).read_bytes()
@@ -503,6 +505,7 @@ class _RetrievalBackend:
                 tool_id="retrieval-test", stdout=f"{digest}  {argv[1]}\n", exit_code=0
             )
         request = json.loads(self.files["/workspace/request.json"])
+        self.operation_argv.append(list(argv))
         self.requests.append(request)
         if self.fail:
             return ToolCallRecord(tool_id="retrieval-test", exit_code=1)
@@ -566,7 +569,7 @@ def _model_setup(tmp_path: Path, *, payload: bytes | None = None, fail: bool = F
     store = ArtifactStore(tmp_path / "artifacts")
     backend = _RetrievalBackend(fail=fail)
     sandbox = create_retrieval_sandbox(
-        image=f"localhost/alphaapollo-bio-tools@sha256:{'a' * 64}",
+        image=f"localhost/alphaapollo-bio-retrieval@sha256:{'a' * 64}",
         artifact_store=store,
         snapshot_payload=_payload() if payload is None else payload,
         provider=PROVIDER,
@@ -757,7 +760,7 @@ def test_a_snapshot_that_lost_records_is_refused_before_any_query(tmp_path: Path
 
     with pytest.raises(ValueError, match="does not match the digest preparation recorded"):
         create_retrieval_sandbox(
-            image=f"localhost/alphaapollo-bio-tools@sha256:{'a' * 64}",
+            image=f"localhost/alphaapollo-bio-retrieval@sha256:{'a' * 64}",
             artifact_store=ArtifactStore(tmp_path / "artifacts"),
             snapshot_payload=truncated,
             provider=PROVIDER,
@@ -773,7 +776,7 @@ def test_a_snapshot_with_the_wrong_record_count_is_refused(tmp_path: Path) -> No
 
     with pytest.raises(ValueError, match="recorded number of records"):
         create_retrieval_sandbox(
-            image=f"localhost/alphaapollo-bio-tools@sha256:{'a' * 64}",
+            image=f"localhost/alphaapollo-bio-retrieval@sha256:{'a' * 64}",
             artifact_store=ArtifactStore(tmp_path / "artifacts"),
             snapshot_payload=payload,
             provider=PROVIDER,
@@ -823,7 +826,7 @@ def test_a_backend_that_drops_a_requested_pair_is_refused(tmp_path: Path) -> Non
         frozen_candidate_ids=CANDIDATES,
         allowed_tool_ids=(RETRIEVAL_TOOL_ID,),
         retrieval_sandbox=create_retrieval_sandbox(
-            image=f"localhost/alphaapollo-bio-tools@sha256:{'a' * 64}",
+            image=f"localhost/alphaapollo-bio-retrieval@sha256:{'a' * 64}",
             artifact_store=fixture.store,
             snapshot_payload=payload,
             provider=PROVIDER,
@@ -870,7 +873,7 @@ def test_a_backend_that_times_out_is_reported_as_a_timeout(tmp_path: Path) -> No
         frozen_candidate_ids=CANDIDATES,
         allowed_tool_ids=(RETRIEVAL_TOOL_ID,),
         retrieval_sandbox=create_retrieval_sandbox(
-            image=f"localhost/alphaapollo-bio-tools@sha256:{'a' * 64}",
+            image=f"localhost/alphaapollo-bio-retrieval@sha256:{'a' * 64}",
             artifact_store=fixture.store,
             snapshot_payload=payload,
             provider=PROVIDER,
@@ -926,14 +929,48 @@ def test_the_captured_fixture_still_holds_the_records_that_were_fetched() -> Non
     assert len([line for line in payload.splitlines() if line.strip()]) == 6
 
 
-def test_the_tool_image_packages_the_operation_it_dispatches() -> None:
+def test_the_retrieval_image_packages_the_operation_it_dispatches() -> None:
     """A tool absent from the image fails as `unknown operation` on every real call."""
 
-    script = Path(__file__).resolve().parents[5] / "examples" / "bio" / "build_tool_image.sh"
-    packaged = script.read_text()
+    examples = Path(__file__).resolve().parents[5] / "examples" / "bio"
+    packaged = (examples / "build_retrieval_image.sh").read_text()
+    staged = {
+        line.rsplit("/", 1)[1].rstrip('" \\')
+        for line in packaged.splitlines()
+        if "tools/bio/" in line
+    }
 
-    for module in ("retrieval.py", "retrieval_operation.py"):
-        assert f"tools/bio/{module}" in packaged, module
+    assert staged == {"container_entrypoint.py", "retrieval.py", "retrieval_operation.py"}
+    assert "Containerfile.retrieval" in packaged
+
+
+def test_the_retrieval_image_carries_no_analysis_or_chemistry_dependency() -> None:
+    """Retrieval reads staged JSONL, so it must not inherit the STATE or RDKit stack."""
+
+    examples = Path(__file__).resolve().parents[5] / "examples" / "bio"
+    containerfile = (examples / "Containerfile.retrieval").read_text()
+
+    assert "FROM docker.io/library/python:3.12-slim@sha256:" in containerfile
+    for absent in ("rdkit", "scanpy", "anndata", "numpy", "BASE_IMAGE"):
+        assert absent not in containerfile, absent
+    for absent in ("retrieval.py", "retrieval_operation.py"):
+        assert absent not in (examples / "build_tool_image.sh").read_text(), absent
+
+
+def test_the_bound_interpreter_is_the_one_the_retrieval_image_ships(tmp_path: Path) -> None:
+    """The slim image keeps Python where the STATE-derived image does not."""
+
+    containerfile = (
+        Path(__file__).resolve().parents[5] / "examples" / "bio" / "Containerfile.retrieval"
+    ).read_text()
+    command = next(line for line in containerfile.splitlines() if line.startswith("CMD "))
+    assert f'"{_RETRIEVAL_INTERPRETER}"' in command
+
+    fixture = _model_setup(tmp_path)
+    response = _call(fixture, {"candidate_ids": ["PERT_A"], "evidence_kinds": ["gene"]})
+
+    assert response.exit_code == 0, response.stderr
+    assert [argv[0] for argv in fixture.backend.operation_argv] == [_RETRIEVAL_INTERPRETER]
 
 
 def test_the_container_entrypoint_registers_the_retrieval_operation(tmp_path: Path) -> None:
@@ -1077,7 +1114,7 @@ def test_the_tool_cannot_be_allowed_without_its_snapshot_binding(tmp_path: Path)
 def test_a_binding_without_its_tool_is_refused_before_execution(tmp_path: Path) -> None:
     store = ArtifactStore(tmp_path / "artifacts")
     sandbox = create_retrieval_sandbox(
-        image=f"localhost/alphaapollo-bio-tools@sha256:{'a' * 64}",
+        image=f"localhost/alphaapollo-bio-retrieval@sha256:{'a' * 64}",
         artifact_store=store,
         snapshot_payload=_payload(),
         provider=PROVIDER,
@@ -1103,7 +1140,7 @@ def test_a_binding_without_its_tool_is_refused_before_execution(tmp_path: Path) 
 def test_the_snapshot_must_be_staged_under_its_own_media_type(tmp_path: Path) -> None:
     store = ArtifactStore(tmp_path / "artifacts")
     sandbox = create_retrieval_sandbox(
-        image=f"localhost/alphaapollo-bio-tools@sha256:{'a' * 64}",
+        image=f"localhost/alphaapollo-bio-retrieval@sha256:{'a' * 64}",
         artifact_store=store,
         snapshot_payload=_payload(),
         provider=PROVIDER,
@@ -1217,7 +1254,7 @@ def test_the_captured_snapshot_is_served_through_the_model_path(tmp_path: Path) 
         frozen_candidate_ids=("STAT1", "IRF1"),
         allowed_tool_ids=(RETRIEVAL_TOOL_ID,),
         retrieval_sandbox=create_retrieval_sandbox(
-            image=f"localhost/alphaapollo-bio-tools@sha256:{'a' * 64}",
+            image=f"localhost/alphaapollo-bio-retrieval@sha256:{'a' * 64}",
             artifact_store=fixture.store,
             snapshot_payload=CAPTURED_SNAPSHOT.read_bytes(),
             provider="pubmed-eutils",
@@ -1283,6 +1320,8 @@ def test_the_ingestion_script_is_not_reachable_from_the_tool_surface() -> None:
 def test_the_ingestion_script_never_runs_at_agent_time() -> None:
     from alphaapollo.data_preprocess.bio import build_evidence_snapshot
 
+    # The package exports `build_snapshot`, so this name must stay the module.
+    assert inspect.ismodule(build_evidence_snapshot)
     # It is the only place that may reach a public source, and nothing in the tool
     # package imports it.
     assert "urllib" in inspect.getsource(build_evidence_snapshot)

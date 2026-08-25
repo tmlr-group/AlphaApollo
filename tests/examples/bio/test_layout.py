@@ -56,6 +56,7 @@ _CURRENT_LAYOUT = {
     "alphaapollo/common/execution/tools/bio/state_image_identity.py",
     "alphaapollo/common/execution/tools/bio/vc.py",
     "alphaapollo/data_preprocess/bio/__init__.py",
+    "alphaapollo/data_preprocess/bio/build_evidence_snapshot.py",
     "alphaapollo/data_preprocess/bio/prepare_gene_discovery.py",
     "alphaapollo/data_preprocess/bio/prepare_drug_perturbation.py",
     "alphaapollo/data_preprocess/bio/perturbhd/__init__.py",
@@ -76,7 +77,9 @@ _CURRENT_LAYOUT = {
     "examples/bio/Containerfile.vc",
     "examples/bio/Containerfile.chemistry",
     "examples/bio/build_vc_image.sh",
+    "examples/bio/Containerfile.retrieval",
     "examples/bio/build_chemistry_image.sh",
+    "examples/bio/build_retrieval_image.sh",
     "examples/bio/gene_discovery.py",
     # Stable facades delegate execution, rendering, and acquisition to these owners.
     "examples/bio/_gene_discovery/run.py",

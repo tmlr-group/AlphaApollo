@@ -20,6 +20,8 @@ from alphaapollo.common.execution.tools.bio.sandbox import (
 
 RETRIEVAL_TOOL_ID = "bio_retrieve"
 SNAPSHOT_MEDIA_TYPE = "application/vnd.alphaapollo.bio.evidence-snapshot+jsonl"
+# Retrieval ships in its own slim image, not the STATE-derived one.
+_RETRIEVAL_INTERPRETER = "/usr/local/bin/python"
 _ENTRYPOINT = "/opt/alphaapollo-bio/container_entrypoint.py"
 _MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024
 
@@ -122,7 +124,7 @@ def create_retrieval_sandbox(
     binding = BioSandboxToolBinding(
         tool_id=RETRIEVAL_TOOL_ID,
         image=image,
-        entrypoint=("/opt/arc-state/bin/python", _ENTRYPOINT, "{request}", "{result}"),
+        entrypoint=(_RETRIEVAL_INTERPRETER, _ENTRYPOINT, "{request}", "{result}"),
         inputs={
             "evidence_snapshot": StagedInput(
                 "evidence_snapshot",

@@ -116,6 +116,20 @@ must use the immutable digest printed by the build script. On A100-2, the
 reviewed K562 runtime is rebuilt with `build_vc_image_a100.sh` and
 `PODMAN5_BIN` set to the installed Podman 5 binary.
 
+`bio_retrieve` reads a staged JSONL snapshot rather than a predicted matrix, so it
+ships in its own slim image instead of the STATE-derived one. That image needs no
+STATE base and is built independently:
+
+```bash
+bash examples/bio/build_retrieval_image.sh
+```
+
+The result is `localhost/alphaapollo-bio-retrieval:v1`; set `BIO_RETRIEVAL_IMAGE_TAG`
+to change it. Pass the printed `name@sha256:<digest>` reference to
+`create_retrieval_sandbox`, which rejects mutable tags. Prepare the snapshot it reads
+with `python -m alphaapollo.data_preprocess.bio.build_evidence_snapshot`; that step
+reaches the network once during preparation and never at Agent time.
+
 Both the Apollo loop and VC-only baseline run STATE through the Bio VC runtime. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
 and the complete baked model identity is reverified inside the container before

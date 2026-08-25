@@ -182,7 +182,9 @@ def to_jsonl(records: Iterable[Mapping[str, Any]]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def build(request: SnapshotRequest, *, timeout: float = 30.0) -> tuple[bytes, dict[str, str]]:
+def build_snapshot(
+    request: SnapshotRequest, *, timeout: float = 30.0
+) -> tuple[bytes, dict[str, str]]:
     payload = to_jsonl(fetch_records(request, timeout=timeout))
     return payload, {
         "provider": SNAPSHOT_PROVIDER,
@@ -200,7 +202,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=30.0)
     args = parser.parse_args(argv)
 
-    payload, provenance = build(
+    payload, provenance = build_snapshot(
         SnapshotRequest(
             candidate_ids=tuple(args.candidates),
             records_per_candidate=args.records_per_candidate,
