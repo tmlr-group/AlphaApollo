@@ -248,8 +248,8 @@ class ExternalAgentRankingProposer:
                 *proposal.ranking,
                 *(gene for gene in context.accepted_head.ranking if gene not in prioritized),
             )
-        evidence = _tool_evidence(result)
-        if not evidence or not any(item.tool_id in self._tools for item in evidence):
+        evidence = tuple(item for item in _tool_evidence(result) if item.tool_id in self._tools)
+        if not evidence:
             raise RuntimeError("external agent proposal did not use a granted scientific tool")
         evidence_refs = tuple(
             dict.fromkeys(

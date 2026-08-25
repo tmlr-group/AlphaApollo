@@ -1072,7 +1072,7 @@ def test_memory_off_keeps_the_pre_memory_config_digest_shape(tmp_path: Path) -> 
     )
 
 
-def test_run_config_rejects_unimplemented_persistent_workflow_memory(tmp_path: Path) -> None:
+def test_run_config_accepts_persistent_workflow_memory(tmp_path: Path) -> None:
     raw = {
         "version": 1,
         "workflow": _linear_config(),
@@ -1081,10 +1081,56 @@ def test_run_config_rejects_unimplemented_persistent_workflow_memory(tmp_path: P
         "verifiers": {},
         "environment": {"type": "default"},
         "output": {"directory": "runs"},
-        "memory": {"mode": "persistent"},
+        "memory": {
+            "mode": "persistent",
+            "persistent_backend": "mem0",
+            "persistent_config": {
+                "vector_store": {"provider": "chroma", "config": {"path": "memory"}}
+            },
+        },
     }
 
-    with pytest.raises(ConfigError, match="memory.mode must be 'working'"):
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert config.memory is not None
+    assert config.memory.mode == "persistent"
+    assert config.memory.persistent_backend == "mem0"
+    assert config.memory.persistent_config == {
+        "vector_store": {"provider": "chroma", "config": {"path": "memory"}}
+    }
+    with pytest.raises(TypeError):
+        config.memory.persistent_config["vector_store"] = {}  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("memory", "message"),
+    [
+        ({"mode": "persistent"}, "persistent_backend"),
+        (
+            {"mode": "persistent", "persistent_backend": "mem0"},
+            "persistent_config",
+        ),
+        (
+            {"mode": "working", "persistent_backend": "mem0", "persistent_config": {}},
+            "requires memory.mode='persistent'",
+        ),
+    ],
+)
+def test_run_config_rejects_incomplete_persistent_workflow_memory(
+    tmp_path: Path, memory: dict[str, object], message: str
+) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": memory,
+    }
+
+    with pytest.raises(ConfigError, match=message):
         parse_run_config(raw, base_dir=tmp_path)
 
 

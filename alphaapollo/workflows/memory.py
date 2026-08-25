@@ -13,6 +13,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from alphaapollo.evolving.memory import (
+    DEFAULT_MEMORY_BACKENDS,
+    MemoryBackendRegistry,
     MemoryEntry,
     MemoryKind,
     MemoryLifetime,
@@ -46,6 +48,7 @@ class WorkflowMemorySession:
         run_id: str,
         journal_path: Path,
         memory: TieredMemory | None = None,
+        backends: MemoryBackendRegistry = DEFAULT_MEMORY_BACKENDS,
     ) -> None:
         if not isinstance(config, MemoryConfig):
             raise TypeError("config must be a MemoryConfig")
@@ -56,7 +59,20 @@ class WorkflowMemorySession:
         self.run_id = run_id
         self.journal_path = Path(journal_path)
         self.profile = NAMED_PROFILES[config.profile]
-        self._memory = memory or TieredMemory(default_tiers=self.profile.tier_names)
+        if config.mode == "persistent":
+            if memory is not None:
+                raise ValueError(
+                    "persistent Workflow memory must resolve its backend through the registry"
+                )
+            if config.persistent_backend is None or config.persistent_config is None:
+                raise RuntimeError("validated persistent memory configuration is incomplete")
+            persistent = backends.build(config.persistent_backend, config.persistent_config)
+            self._memory = TieredMemory(
+                persistent=persistent,
+                default_tiers=self.profile.tier_names,
+            )
+        else:
+            self._memory = memory or TieredMemory(default_tiers=self.profile.tier_names)
         self._scratchpads: dict[tuple[str, int], str] = {}
         self._sequence = 0
         self._lock = threading.RLock()
@@ -280,9 +296,16 @@ class WorkflowMemorySession:
                 self._scratchpads[(str(event["input_id"]), int(event["branch_index"]))] = content
         self._sequence = max_sequence
         for entry_id, entry in intents.items():
-            self._memory.warm(entry)
-            if entry_id not in committed:
-                self._append_journal({"kind": "write_committed", "entry_id": entry_id})
+            if entry_id in committed:
+                self._memory.warm(entry)
+                continue
+            already_stored = self._memory.dedup(entry)
+            stored_id = entry_id if already_stored else self._memory.write(entry)
+            if already_stored:
+                self._memory.warm(entry)
+            if stored_id != entry_id:
+                raise RuntimeError("workflow memory recovery returned a non-canonical entry id")
+            self._append_journal({"kind": "write_committed", "entry_id": entry_id})
 
     def _append_journal(self, record: Mapping[str, object]) -> None:
         with self._lock:

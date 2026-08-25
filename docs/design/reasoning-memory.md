@@ -33,6 +33,32 @@ memory:
   top_k: 3
 ```
 
+Use the same Workflow path with Mem0 and local Chroma by setting:
+
+```yaml
+memory:
+  mode: persistent
+  profile: full
+  top_k: 3
+  persistent_backend: mem0
+  persistent_config:
+    llm:
+      provider: openai
+      config: {model: unused-infer-false, api_key: unused-infer-false}
+    embedder:
+      provider: huggingface
+      config: {model: /path/to/embedding-model}
+    vector_store:
+      provider: chroma
+      config: {collection_name: alphaapollo_memory, path: runs/memory/chroma}
+    history_db_path: runs/memory/history.db
+    version: v1.1
+```
+
+The placeholder LLM is constructed by Mem0 but is not called: AlphaApollo
+always writes exact records with `infer=False`. Install the provider with
+`python -m pip install -e ".[memory]"`.
+
 Profiles independently select the two recall channels and the branch scratchpad:
 
 | Profile | Semantic | Lexical grep | Scratchpad |
@@ -132,6 +158,19 @@ The command exited zero and the Workflow result was `completed`, selected at
 the `certify` step. External Codex trajectories do not expose provider token
 usage, so this run provides no token-cost measurement.
 
+The persistent recipe
+`examples/aime/configs/external_codex_terra_mem0_smoke.yaml` was also run on
+2026-08-25. All five real Codex calls completed with
+`external.model=gpt-5.6-terra`; the selected answer was 204. Mem0/Chroma stored
+two exact verifier records (the first verification and final certification,
+both `PASS`). The finalizer retrieved the first record through semantic and
+lexical recall. The journal recorded two write intents, two commits, one
+non-empty memory retrieval, three scratchpad reads, and one scratchpad update.
+A fresh Mem0 instance reopened the on-disk Chroma collection and returned both
+records for the same namespace/task/run, while a different run ID returned
+none. This verifies provider persistence and scope isolation, not an accuracy
+gain over memory-off.
+
 ## Apollo-Bio
 
 Bio ranking workflows additionally support three CLI modes:
@@ -147,10 +186,10 @@ python examples/bio/run_gene_discovery.py ... \
   --memory-backend-config /path/to/mem0.json
 ```
 
-Install the persistent provider dependencies with
-`python -m pip install -e ".[memory]"`. Bio writes only after sandbox evaluation
-and the evolution event are durable. Its reasoning record separates the model's
-untrusted hypothesis from measured Recall@Budget/Recall@FDR observations,
-accept/reject policy, and artifact references. See
+Install the persistent Bio and MCP provider dependencies with
+`python -m pip install -e ".[bio,mcp,memory]"`. Bio writes only after sandbox
+evaluation and the evolution event are durable. Its reasoning record separates
+the model's untrusted hypothesis from measured Recall@Budget/Recall@FDR
+observations, accept/reject policy, and artifact references. See
 [`bio-reasoning-memory.md`](bio-reasoning-memory.md) for the domain-specific
 record and benchmark-safety rules.

@@ -543,15 +543,19 @@ class ExecutionConfig:
 
 @dataclass(frozen=True, slots=True)
 class MemoryConfig:
-    """Opt-in verifier-aware working memory for one Workflow execution."""
+    """Opt-in verifier-aware memory for one Workflow execution."""
 
     mode: str = "working"
     top_k: int = 3
     profile: str = "semantic"
+    persistent_backend: str | None = None
+    persistent_config: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
-        if self.mode != "working":
-            raise ConfigError("memory.mode must be 'working'; omit memory to disable it")
+        if self.mode not in {"working", "persistent"}:
+            raise ConfigError(
+                "memory.mode must be 'working' or 'persistent'; omit memory to disable it"
+            )
         _require_int(self.top_k, "memory.top_k", minimum=1, maximum=20)
         from alphaapollo.evolving.memory_profile import NAMED_PROFILES
 
@@ -559,6 +563,20 @@ class MemoryConfig:
             raise ConfigError(
                 "memory.profile must be one of "
                 f"{sorted(name for name in NAMED_PROFILES if name != 'off')}"
+            )
+        configured = self.persistent_backend is not None or self.persistent_config is not None
+        if self.mode != "persistent" and configured:
+            raise ConfigError("persistent backend configuration requires memory.mode='persistent'")
+        if self.mode == "persistent":
+            if self.persistent_backend is None or not self.persistent_backend.strip():
+                raise ConfigError("memory.mode='persistent' requires memory.persistent_backend")
+            if self.persistent_config is None:
+                raise ConfigError("memory.mode='persistent' requires memory.persistent_config")
+        if self.persistent_config is not None:
+            object.__setattr__(
+                self,
+                "persistent_config",
+                _freeze_json_mapping(self.persistent_config, "memory.persistent_config"),
             )
 
 
@@ -1020,11 +1038,22 @@ def _parse_memory(value: Any) -> MemoryConfig | None:
         return None
     where = "run.memory"
     raw = _mapping(value, where)
-    _reject_unknown(raw, {"mode", "profile", "top_k"}, where)
+    _reject_unknown(
+        raw,
+        {"mode", "profile", "top_k", "persistent_backend", "persistent_config"},
+        where,
+    )
+    persistent_config = raw.get("persistent_config")
+    if persistent_config is not None:
+        persistent_config = _mapping(persistent_config, f"{where}.persistent_config")
     return MemoryConfig(
         mode=_raw_string(raw.get("mode", "working"), f"{where}.mode"),
         top_k=_raw_int(raw.get("top_k", 3), f"{where}.top_k"),
         profile=_raw_string(raw.get("profile", "semantic"), f"{where}.profile"),
+        persistent_backend=_optional_string(
+            raw.get("persistent_backend"), f"{where}.persistent_backend"
+        ),
+        persistent_config=persistent_config,
     )
 
 

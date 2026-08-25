@@ -6,6 +6,7 @@ import json
 from collections.abc import Sequence
 from types import SimpleNamespace
 
+from alphaapollo.evolving.memory import MemoryBackendRegistry, MemoryScope, WorkingMemory
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification import (
     VerificationRequest,
@@ -127,6 +128,61 @@ def test_workflow_memory_injects_only_same_task_verified_judgments(tmp_path) -> 
     retrieves = [event for event in events if event["kind"] == "memory_retrieve"]
     assert len(retrieves) == 2
     assert all(WORKFLOW_MEMORY_HEADER in event["rendered_context"] for event in retrieves)
+
+
+def test_persistent_workflow_memory_uses_registered_backend(tmp_path) -> None:
+    captured: dict[str, object] = {}
+    registry = MemoryBackendRegistry()
+
+    def build_example(config):
+        captured["config"] = dict(config)
+        backend = WorkingMemory()
+        captured["backend"] = backend
+        return backend
+
+    registry.register("example-framework", build_example)
+    session = WorkflowMemorySession(
+        MemoryConfig(
+            mode="persistent",
+            persistent_backend="example-framework",
+            persistent_config={"endpoint": "memory.example"},
+        ),
+        workflow_name="aime_memory_smoke",
+        run_id="run-1",
+        journal_path=tmp_path / "workflow-memory.jsonl",
+        backends=registry,
+    )
+    workflow_input = WorkflowInput(input_id="aime-one", problem="problem ERR42")
+    session.observe_verification(
+        workflow_input,
+        branch_index=0,
+        step_id="verify",
+        result=VerificationResult(
+            request_id="verify-1",
+            verdict="fail",
+            candidate="candidate ERR42",
+            candidate_ref="candidate-ref",
+            feedback="repair ERR42 exactly",
+        ),
+    )
+
+    prompt = session.augment_prompt(
+        workflow_input,
+        branch_index=0,
+        step_id="revise",
+        prompt="fix ERR42",
+    )
+
+    assert captured["config"] == {"endpoint": "memory.example"}
+    assert "repair ERR42 exactly" in prompt
+    backend = captured["backend"]
+    assert isinstance(backend, WorkingMemory)
+    scope = MemoryScope(
+        namespace_id="workflow:aime_memory_smoke",
+        task_id="aime-one:branch-0",
+        run_id="run-1",
+    )
+    assert len(backend.snapshot(reader=scope)) == 1
 
 
 def test_workflow_memory_skips_a_verifier_without_a_bound_candidate(tmp_path) -> None:

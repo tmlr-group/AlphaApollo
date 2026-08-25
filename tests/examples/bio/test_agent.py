@@ -30,6 +30,7 @@ from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSessi
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 from examples.bio import agent as agent_runtime
 from examples.bio.agent import (
+    AgentToolEvidence,
     ExternalAgentRankingProposer,
     build_bio_external_agent_runtime,
 )
@@ -290,6 +291,44 @@ def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Pa
     assert proposal.state_evidence_refs == ("state-artifact",)
     assert ":propose-ranking:iteration-1" in sessions[0].calls[0]
     assert sessions[0].calls and sessions[0].closed is True
+
+
+def test_external_agent_proposer_records_only_granted_tool_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = json.dumps({"ranking": ["G2", "G1"], "rationale": "STATE favors G2"})
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(answer=answer, tool_id="state_predict"),
+        agent="fake-scientist",
+        model="fake-model",
+        workspace_root=tmp_path,
+    )
+    traces = []
+    proposer = ExternalAgentRankingProposer(
+        runtime,
+        candidates=("G1", "G2"),
+        tool_ids=("state_predict",),
+        trace_sink=traces.append,
+    )
+    monkeypatch.setattr(
+        agent_runtime,
+        "_tool_evidence",
+        lambda _: (
+            AgentToolEvidence("state-call", "state_predict", {}, "state result"),
+            AgentToolEvidence("internal-call", "research_tracker", {}, "internal result"),
+        ),
+    )
+    context = ProposalContext(
+        accepted_head=RankingStrategy(
+            strategy_id="seed",
+            ranking=("G1", "G2"),
+            revision=0,
+        )
+    )
+
+    proposer(context)
+
+    assert [item.tool_id for item in traces[0].tool_evidence] == ["state_predict"]
 
 
 def test_external_agent_top_k_is_completed_from_the_accepted_head(tmp_path: Path) -> None:

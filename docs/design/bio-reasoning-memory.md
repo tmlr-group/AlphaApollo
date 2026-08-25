@@ -81,10 +81,11 @@ python examples/bio/run_gene_discovery.py ... \
 
 The Drug CLI accepts the same three flags. Persistent mode requires a backend
 configuration and fails before a run starts if the provider is unknown or the
-configuration is absent. Install the bundled Mem0 provider with:
+configuration is absent. Install the bundled Mem0 provider and the Bio MCP
+bridge with:
 
 ```bash
-python -m pip install -e ".[memory]"
+python -m pip install -e ".[bio,mcp,memory]"
 ```
 
 `--memory-profile` independently selects `semantic`, `semantic_lexical`,
@@ -117,6 +118,24 @@ five rejected controlled prefixes. The seed remained the accepted head at
 Recall@Budget and Recall@FDR of 2/3; all five tested disjoint prefixes scored
 zero and were rejected by the FDR guardrail. This is execution and memory-path
 evidence, not evidence that memory improved scientific accuracy.
+
+The same five-round recipe was run in persistent/full mode on 2026-08-25 with
+Mem0 2.0.19, Chroma 1.5.9, and the same real STATE-derived task input. All five
+Terra proposals completed and issued one granted `state_predict` call over all
+76 candidates. AlphaApollo now filters provider-internal calls from scientific
+tool evidence, so only explicitly granted Bio tools are persisted or reported.
+
+Mem0 stored six exact records: the accepted seed and five rejected revisions.
+Each round retrieved the previously tested prefixes and returned a new bounded
+scratchpad (171, 149, 244, 315, and 266 characters). The journal contains six
+write intents and six commits, five non-empty memory retrievals, five
+scratchpad reads, and five scratchpad updates. A fresh Mem0 process reopened
+Chroma and returned all six records for the original namespace/task/run (one
+accepted, five rejected); changing only the run ID returned zero. The seed
+remained the head at Recall@Budget=Recall@FDR=2/3, while all five proposed
+prefixes scored zero. These results demonstrate real model, MCP tool, recall,
+storage, restart persistence, and isolation; they do not demonstrate a quality
+improvement.
 
 Legacy real STATE runs created before adjacent inference receipts can be reused
 with `--precomputed-state-evidence /path/to/state-tool.json`. This path does not
