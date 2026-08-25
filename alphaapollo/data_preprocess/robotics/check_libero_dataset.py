@@ -70,11 +70,22 @@ _EXPECTED_SPLITS = {
     "libero_10": "test",
 }
 _SOURCE_URI = "https://github.com/Lifelong-Robot-Learning/LIBERO"
+_FAILURE_REPORT_MESSAGE = (
+    "LIBERO Dataset conformance failed; see command stderr for local diagnostics"
+)
+
+
+class ConformanceError(RuntimeError):
+    """A validation failure with a path-free message for JSON evidence."""
+
+    def __init__(self, message: str, *, report_message: str | None = None) -> None:
+        super().__init__(message)
+        self.report_message = report_message or message
 
 
 def _require(condition: bool, message: str) -> None:
     if not condition:
-        raise RuntimeError(message)
+        raise ConformanceError(message)
 
 
 def _git(checkout_path: Path, *arguments: str) -> str:
@@ -220,7 +231,11 @@ def _verify_no_load_affecting_extras(repo_root: Path, import_root: Path) -> None
 
 def _checkout_provenance(checkout_path: Path, expected_revision: str) -> dict[str, Any]:
     checkout_path = checkout_path.expanduser().resolve()
-    _require(checkout_path.is_dir(), f"LIBERO checkout is not a directory: {checkout_path}")
+    if not checkout_path.is_dir():
+        raise ConformanceError(
+            f"LIBERO checkout is not an existing directory: {checkout_path}",
+            report_message="LIBERO checkout is not an existing directory",
+        )
     import_root = _libero_import_root(checkout_path)
     repo_root = Path(_git(checkout_path, "rev-parse", "--show-toplevel")).resolve()
     _require(
@@ -263,6 +278,16 @@ def _official_asset(root: Path, folder: str, filename: str, *, label: str) -> Pa
     return candidate
 
 
+def _array_content_record(values: np.ndarray) -> dict[str, Any]:
+    contiguous = np.ascontiguousarray(values)
+    description = {"dtype": values.dtype.str, "shape": list(values.shape)}
+    digest = hashlib.sha256()
+    digest.update(canonical_json(description).encode("utf-8"))
+    digest.update(b"\0")
+    digest.update(contiguous.tobytes(order="C"))
+    return {**description, "content_sha256": digest.hexdigest()}
+
+
 def _initial_states_record(states: Any, *, suite: str, task_index: int) -> dict[str, Any]:
     try:
         values = np.asarray(states)
@@ -286,16 +311,13 @@ def _initial_states_record(states: Any, *, suite: str, task_index: int) -> dict[
         bool(np.isfinite(values).all()),
         f"LIBERO Initial States contain non-finite values for {suite} task {task_index}",
     )
-    contiguous = np.ascontiguousarray(values)
-    description = {"dtype": values.dtype.str, "shape": list(values.shape)}
-    digest = hashlib.sha256()
-    digest.update(canonical_json(description).encode("utf-8"))
-    digest.update(b"\0")
-    digest.update(contiguous.tobytes(order="C"))
     return {
-        **description,
+        **_array_content_record(values),
         "count": int(values.shape[0]),
-        "content_sha256": digest.hexdigest(),
+        "states": [
+            {"index": index, **_array_content_record(values[index])}
+            for index in range(values.shape[0])
+        ],
     }
 
 
@@ -680,6 +702,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             expected_revision=args.expected_revision,
         )
     except Exception as exc:  # noqa: BLE001 - every failed check must produce JSON evidence
+        error_message = (
+            exc.report_message if isinstance(exc, ConformanceError) else _FAILURE_REPORT_MESSAGE
+        )
         report = {
             "schema_version": REPORT_SCHEMA_VERSION,
             "status": "failed",
@@ -687,7 +712,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "uri": _SOURCE_URI,
                 "expected_revision": args.expected_revision,
             },
-            "error": {"type": type(exc).__name__, "message": str(exc)},
+            "error": {
+                "type": type(exc).__name__,
+                "message": error_message,
+            },
         }
         _write_report(args.report, report)
         print(f"LIBERO Dataset conformance failed: {exc}", file=sys.stderr)

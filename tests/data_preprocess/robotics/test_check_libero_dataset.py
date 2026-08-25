@@ -147,6 +147,10 @@ def test_initial_state_fingerprint_covers_shape_dtype_and_content() -> None:
     assert first["shape"] == [2, 2]
     assert first["dtype"] == np.dtype(np.float64).str
     assert first["content_sha256"] != changed["content_sha256"]
+    assert [state["index"] for state in first["states"]] == [0, 1]
+    assert first["states"] == same["states"]
+    assert first["states"][0]["content_sha256"] == changed["states"][0]["content_sha256"]
+    assert first["states"][1]["content_sha256"] != changed["states"][1]["content_sha256"]
 
 
 @pytest.mark.parametrize(
@@ -194,6 +198,10 @@ def test_full_runner_checks_every_partition_and_two_builds(
         len(suite["tasks"][0]["initial_states"]["content_sha256"]) == 64
         for suite in report["suites"].values()
     )
+    assert all(
+        [state["index"] for state in suite["tasks"][0]["initial_states"]["states"]] == [0, 1]
+        for suite in report["suites"].values()
+    )
     assert str(tmp_path) not in json.dumps(report)
     assert not list(checkout.rglob("__pycache__"))
 
@@ -213,11 +221,12 @@ def test_runner_fails_closed_on_official_task_count_drift(
 def test_main_writes_a_machine_readable_failure_report(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     report_path = tmp_path / "reports" / "libero.json"
 
     def fail(**_: object) -> dict[str, object]:
-        raise RuntimeError("fixture conformance failure")
+        raise RuntimeError(f"fixture conformance failure at {tmp_path / 'private-checkout'}")
 
     monkeypatch.setattr(check, "run_conformance", fail)
 
@@ -236,8 +245,38 @@ def test_main_writes_a_machine_readable_failure_report(
     assert report["status"] == "failed"
     assert report["error"] == {
         "type": "RuntimeError",
-        "message": "fixture conformance failure",
+        "message": "LIBERO Dataset conformance failed; see command stderr for local diagnostics",
     }
+    assert str(tmp_path) not in json.dumps(report)
+    assert str(tmp_path) in capsys.readouterr().err
+
+
+def test_main_retains_path_free_validation_details(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    checkout = tmp_path / "missing-private-checkout"
+    report_path = tmp_path / "reports" / "libero.json"
+
+    assert (
+        check.main(
+            [
+                "--checkout-path",
+                str(checkout),
+                "--report",
+                str(report_path),
+            ]
+        )
+        == 1
+    )
+
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["error"] == {
+        "type": "ConformanceError",
+        "message": "LIBERO checkout is not an existing directory",
+    }
+    assert str(tmp_path) not in json.dumps(report)
+    assert str(checkout.resolve()) in capsys.readouterr().err
 
 
 def test_checkout_provenance_requires_the_exact_clean_revision(tmp_path: Path) -> None:

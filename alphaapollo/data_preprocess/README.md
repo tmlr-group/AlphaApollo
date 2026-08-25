@@ -172,11 +172,13 @@ The default pin is official LIBERO
 `8f1084e3132a39270c3a13ebe37270a43ece2a01`. The command requires that exact
 clean Git checkout and checks all five prepared partitions: 130 Tasks and all
 6,500 committed Initial States (50 per Task). It verifies Task metadata, BDDL
-and Initial-State files and content, prepared row identity and coverage,
-manifest integrity, and equality between two independent canonical builds. A
-passing or failing JSON report is written without local checkout or temporary
-build paths. The check does not start the Simulator or load Demonstration
-trajectories; Backend, evaluator, and VLA parity are separate contracts.
+and Initial-State files, per-state and ordered-collection content hashes,
+prepared row identity and coverage, manifest integrity, and equality between
+two independent canonical builds. A passing or failing JSON report is written
+without local checkout or temporary build paths; full local failure details
+remain on command stderr. The check does not start the Simulator or load
+Demonstration trajectories; Backend, evaluator, and VLA parity are separate
+contracts.
 
 `source_revision` identifies the metadata checkout; it is distinct from
 `environment_version`, which identifies the simulator/runtime contract. If
