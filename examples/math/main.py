@@ -86,6 +86,13 @@ TASKS = {
             "jobshop_verifier",
             "jobshop",
         ),
+        MathTask(
+            "cgal-remeshing",
+            "cgal_remeshing",
+            "cgal-feature-remeshing",
+            "cgal_verifier",
+            "cgal-remeshing",
+        ),
     )
 }
 
@@ -219,8 +226,12 @@ def _write_replay(task: MathTask, payload: dict[str, Any], path: Path) -> None:
         from examples.math.robot_routing.problem import write_demo_javascript
     elif task.name == "non-obtuse-mesh":
         from examples.math.non_obtuse_mesh.problem import write_demo_javascript
-    else:
+    elif task.name == "jobshop":
         from examples.math.jobshop.problem import write_demo_javascript
+    elif task.name == "cgal-remeshing":
+        from examples.math.cgal_remeshing.problem import write_demo_javascript
+    else:
+        raise ValueError(f"Math task {task.name!r} has no replay writer")
     write_demo_javascript(payload, path)
 
 

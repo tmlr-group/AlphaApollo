@@ -1,4 +1,4 @@
-"""Register the four Math Verifiers used by the runnable examples."""
+"""Register the Math Verifiers used by the runnable examples."""
 
 from __future__ import annotations
 
@@ -39,11 +39,18 @@ def _jobshop(config: Mapping[str, Any]) -> Verifier:
     return create_verifier(dict(config))
 
 
+def _cgal_remeshing(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.cgal_remeshing.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
 MATH_VERIFIERS: dict[str, MathVerifierFactory] = {
     "math.steiner": _steiner,
     "math.robot_routing": _robot_routing,
     "math.non_obtuse_mesh": _non_obtuse_mesh,
     "math.jobshop": _jobshop,
+    "math.cgal_remeshing": _cgal_remeshing,
 }
 
 

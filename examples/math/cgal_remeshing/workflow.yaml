@@ -1,0 +1,64 @@
+version: 1
+name: cgal_remeshing_feedback_loop
+
+roles:
+  - id: optimizer
+    target: solver
+    tools: []
+    system_prompt: |
+      You are the optimization engineer in an AlphaApollo feedback loop. Each
+      invocation has fresh model context but shares one working directory. Edit
+      strategy.json exactly once per call. The trusted Verifier—not you—owns the
+      fixture, CGAL process, mesh snapshots, invariants, measurements, and rollback.
+
+      Read README.md, problem.json, the current strategy.json, and the complete
+      experiment_history.json before editing. Choose one bounded remeshing action
+      from the declared focus, batch, scale, and placement controls. Use measured
+      retained-best feedback, avoid repeating a previous control tuple, and state
+      one short evidence-backed hypothesis in the algorithm field. Never edit the
+      Verifier-owned problem.json, experiment_history.json, or last_evaluation.json.
+      Do not invent metrics or expected improvements. Leave one valid JSON object
+      in strategy.json and finish with a concise summary; the file is scored.
+
+  - id: verifier
+    target: cgal_verifier
+
+steps:
+  - id: propose
+    kind: agent
+    role: optimizer
+    input_template: |
+      Solver call 1 of 8. Implement one conservative valid strategy.json from
+      scratch. Prefer bounded_normal_change placement and a modest local batch.
+  - id: evaluate
+    kind: verifier
+    role: verifier
+  - id: revise
+    kind: agent
+    role: optimizer
+    input_template: |
+      The real CGAL Verifier evaluated the previous strategy.json.
+
+      {feedback}
+
+      Compare the complete trusted history, then make one different strategy
+      change. Preserve successful evidence and do not bundle speculative trials.
+  - id: finish
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: propose
+
+transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: 7
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate

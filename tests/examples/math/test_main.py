@@ -60,7 +60,7 @@ def test_full_math_run_configs_use_native_reused_workspaces_and_custom_verifiers
             branch_index=0,
         )
     )
-    assert custom_config["round_budget"] in {10, 12}
+    assert custom_config["round_budget"] in {8, 10, 12}
     assert custom_config["timeout_s"] == 15.0
     assert config.output.directory == run_root / "apollo"
 
@@ -72,18 +72,20 @@ def test_display_path_accepts_publish_targets_outside_the_repository(tmp_path: P
 
 
 @pytest.mark.parametrize(
-    ("task_name", "scaffold"),
+    ("task_name", "scaffold", "version"),
     (
-        ("steiner", "optimizer.py"),
-        ("robot-routing", "planner.py"),
-        ("non-obtuse-mesh", "optimizer.py"),
-        ("jobshop", "scheduler.py"),
+        ("steiner", "optimizer.py", "round-00-scaffold.py"),
+        ("robot-routing", "planner.py", "round-00-scaffold.py"),
+        ("non-obtuse-mesh", "optimizer.py", "round-00-scaffold.py"),
+        ("jobshop", "scheduler.py", "round-00-scaffold.py"),
+        ("cgal-remeshing", "strategy.json", "round-00-scaffold.json"),
     ),
 )
 def test_every_math_factory_initializes_its_isolated_workspace(
     tmp_path: Path,
     task_name: str,
     scaffold: str,
+    version: str,
 ) -> None:
     register_math_verifiers()
     task = TASKS[task_name]
@@ -102,7 +104,7 @@ def test_every_math_factory_initializes_its_isolated_workspace(
     verifier = create_custom_verifier(options["name"], custom_config)
     assert isinstance(verifier, Verifier)
     assert (Path(custom_config["workspace"]) / scaffold).is_file()
-    assert (Path(custom_config["algorithm_versions"]) / "round-00-scaffold.py").is_file()
+    assert (Path(custom_config["algorithm_versions"]) / version).is_file()
 
 
 def test_math_verifier_config_rejects_unknown_keys() -> None:
