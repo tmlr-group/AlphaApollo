@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.machinery
 import os
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 from urllib.parse import quote
 
@@ -404,6 +406,31 @@ def _benchmark_api(
         yield from _benchmark_api_locked(checkout_path)
 
 
+def _module_uses_checkout(module: Any, import_root: Path) -> bool:
+    module_file = getattr(module, "__file__", None)
+    if isinstance(module_file, (str, os.PathLike)) and _within(Path(module_file), import_root):
+        return True
+    module_path = getattr(module, "__path__", ())
+    try:
+        return any(
+            isinstance(entry, (str, os.PathLike)) and _within(Path(entry), import_root)
+            for entry in module_path
+        )
+    except TypeError:
+        return False
+
+
+def _require_no_preloaded_checkout_dependencies(import_root: Path) -> None:
+    for name, module in sorted(sys.modules.items()):
+        if name == "libero" or name.startswith("libero."):
+            continue
+        if module is not None and _module_uses_checkout(module, import_root):
+            raise RuntimeError(
+                "cannot isolate the explicit LIBERO checkout because non-LIBERO module "
+                f"{name!r} is already loaded from it"
+            )
+
+
 def _benchmark_api_locked(
     checkout_path: Path | str | None,
 ) -> Iterator[Any]:
@@ -437,6 +464,7 @@ def _benchmark_api_locked(
     if not root.is_dir():
         raise ValueError(f"checkout_path must be an existing directory, got {root}")
     import_root = _libero_import_root(root)
+    _require_no_preloaded_checkout_dependencies(import_root)
     previous_path = list(sys.path)
     previous_dont_write_bytecode = sys.dont_write_bytecode
     previous_pycache_prefix = sys.pycache_prefix
@@ -453,7 +481,27 @@ def _benchmark_api_locked(
             sys.pycache_prefix = pycache_root
             for name in saved_modules:
                 sys.modules.pop(name, None)
-            sys.path.insert(0, str(import_root))
+            # The seeded namespace below is the only path authority needed for
+            # ``libero.*``. Do not expose the checkout root as a general import
+            # location: ignored root-level modules could otherwise shadow real
+            # runtime dependencies such as torch.
+            sys.path[:] = [
+                entry
+                for entry in sys.path
+                if not isinstance(entry, (str, os.PathLike))
+                or not _within(Path(entry or os.curdir), import_root)
+            ]
+            namespace_path = [str(import_root / "libero")]
+            namespace = ModuleType("libero")
+            namespace.__path__ = namespace_path
+            namespace.__package__ = "libero"
+            namespace.__spec__ = importlib.machinery.ModuleSpec(
+                "libero",
+                loader=None,
+                is_package=True,
+            )
+            namespace.__spec__.submodule_search_locations = namespace_path
+            sys.modules["libero"] = namespace
             with _checkout_config(import_root):
                 try:
                     module = importlib.import_module("libero.libero.benchmark")

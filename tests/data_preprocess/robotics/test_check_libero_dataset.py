@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -87,6 +88,35 @@ def get_benchmark_dict():
         encoding="utf-8",
     )
     return root, package_root
+
+
+def _commit_fake_checkout(root: Path) -> tuple[Path, Path, str]:
+    checkout, package_root = _write_fake_checkout(root)
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    subprocess.run(["git", "-C", str(checkout), "add", "."], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(checkout),
+            "-c",
+            "user.name=AlphaApollo Tests",
+            "-c",
+            "user.email=tests@alphaapollo.local",
+            "commit",
+            "-q",
+            "-m",
+            "fixture",
+        ],
+        check=True,
+    )
+    revision = subprocess.run(
+        ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return checkout, package_root, revision
 
 
 @pytest.fixture
@@ -210,23 +240,38 @@ def test_main_writes_a_machine_readable_failure_report(
     }
 
 
-def test_checkout_provenance_requires_the_exact_clean_revision(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    checkout, _package_root = _write_fake_checkout(tmp_path / "LIBERO")
+def test_checkout_provenance_requires_the_exact_clean_revision(tmp_path: Path) -> None:
+    checkout, _package_root, revision = _commit_fake_checkout(tmp_path / "LIBERO")
 
-    def clean_git(_path: Path, *arguments: str) -> str:
-        return "expected-revision" if arguments[0] == "rev-parse" else ""
-
-    monkeypatch.setattr(check, "_git", clean_git)
-    provenance = check._checkout_provenance(checkout, "expected-revision")
-    assert provenance["checkout_revision"] == "expected-revision"
+    provenance = check._checkout_provenance(checkout, revision)
+    assert provenance["checkout_revision"] == revision
     assert provenance["checkout_clean"] is True
 
-    def dirty_git(_path: Path, *arguments: str) -> str:
-        return "expected-revision" if arguments[0] == "rev-parse" else " M task.bddl"
-
-    monkeypatch.setattr(check, "_git", dirty_git)
+    (checkout / "untracked.py").write_text("raise RuntimeError\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="tracked or untracked changes"):
-        check._checkout_provenance(checkout, "expected-revision")
+        check._checkout_provenance(checkout, revision)
+
+
+@pytest.mark.parametrize("index_flag", ["--assume-unchanged", "--skip-worktree"])
+def test_checkout_provenance_compares_hidden_worktree_bytes_to_head(
+    tmp_path: Path,
+    index_flag: str,
+) -> None:
+    checkout, _package_root, revision = _commit_fake_checkout(tmp_path / "LIBERO")
+    relative = Path("libero/libero/bddl_files/libero_spatial/libero_spatial_task.bddl")
+    subprocess.run(
+        ["git", "-C", str(checkout), "update-index", index_flag, "--", str(relative)],
+        check=True,
+    )
+    target = checkout / relative
+    target.write_text(target.read_text(encoding="utf-8") + "hidden drift\n", encoding="utf-8")
+    status = subprocess.run(
+        ["git", "-C", str(checkout), "status", "--porcelain=v1"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert status == ""
+
+    with pytest.raises(RuntimeError, match="tracked content differs from HEAD"):
+        check._checkout_provenance(checkout, revision)

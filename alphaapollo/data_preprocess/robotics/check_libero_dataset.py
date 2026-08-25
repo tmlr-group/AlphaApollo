@@ -17,6 +17,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -91,30 +93,151 @@ def _git(checkout_path: Path, *arguments: str) -> str:
     return completed.stdout.strip()
 
 
-def _checkout_provenance(checkout_path: Path, expected_revision: str) -> dict[str, Any]:
-    checkout_path = checkout_path.expanduser().resolve()
-    _require(checkout_path.is_dir(), f"LIBERO checkout is not a directory: {checkout_path}")
-    import_root = _libero_import_root(checkout_path)
-    package_root = import_root / "libero" / "libero"
-    for name in ("benchmark", "bddl_files", "init_files", "assets"):
-        _require((package_root / name).is_dir(), f"LIBERO checkout has no {name}/ directory")
+def _git_bytes(checkout_path: Path, *arguments: str) -> bytes:
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(checkout_path), *arguments],
+            check=True,
+            capture_output=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        stderr = getattr(exc, "stderr", b"")
+        detail = os.fsdecode(stderr).strip() if stderr else str(exc)
+        raise RuntimeError(f"could not inspect LIBERO checkout {checkout_path}: {detail}") from exc
+    return completed.stdout
 
-    revision = _git(checkout_path, "rev-parse", "--verify", "HEAD")
+
+def _blob_oid(payload: bytes, *, algorithm: str) -> str:
+    digest = hashlib.new(algorithm)
+    digest.update(f"blob {len(payload)}\0".encode())
+    digest.update(payload)
+    return digest.hexdigest()
+
+
+def _file_blob_oid(path: Path, *, algorithm: str) -> tuple[str, os.stat_result]:
+    with path.open("rb") as stream:
+        file_stat = os.fstat(stream.fileno())
+        digest = hashlib.new(algorithm)
+        digest.update(f"blob {file_stat.st_size}\0".encode())
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest(), file_stat
+
+
+def _verify_tracked_worktree(repo_root: Path) -> None:
+    raw_tree = _git_bytes(repo_root, "ls-tree", "-rz", "--full-tree", "HEAD")
+    entries = [entry for entry in raw_tree.split(b"\0") if entry]
+    _require(bool(entries), "LIBERO checkout HEAD contains no tracked files")
+    object_format = _git(repo_root, "rev-parse", "--show-object-format")
     _require(
-        revision == expected_revision,
-        f"LIBERO checkout revision mismatch: expected {expected_revision}, found {revision}",
+        object_format in hashlib.algorithms_available,
+        f"unsupported Git object format {object_format!r}",
     )
-    status = _git(
-        checkout_path,
+
+    for entry in entries:
+        metadata, separator, raw_relative = entry.partition(b"\t")
+        _require(bool(separator), "could not parse tracked LIBERO tree entry")
+        try:
+            mode, object_type, expected_oid = metadata.decode("ascii").split()
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise RuntimeError("could not parse tracked LIBERO tree metadata") from exc
+        relative = Path(os.fsdecode(raw_relative))
+        path = repo_root / relative
+        try:
+            path_stat = path.lstat()
+        except OSError as exc:
+            raise RuntimeError(f"tracked path is missing from LIBERO checkout: {relative}") from exc
+
+        if mode in {"100644", "100755"} and object_type == "blob":
+            _require(
+                stat.S_ISREG(path_stat.st_mode),
+                f"tracked path type differs from HEAD: {relative}",
+            )
+            actual_oid, file_stat = _file_blob_oid(path, algorithm=object_format)
+            expected_executable = mode == "100755"
+            actual_executable = bool(file_stat.st_mode & 0o111)
+            _require(
+                actual_executable == expected_executable,
+                f"tracked mode differs from HEAD: {relative}",
+            )
+        elif mode == "120000" and object_type == "blob":
+            _require(
+                stat.S_ISLNK(path_stat.st_mode),
+                f"tracked path type differs from HEAD: {relative}",
+            )
+            actual_oid = _blob_oid(os.fsencode(os.readlink(path)), algorithm=object_format)
+        elif mode == "160000" and object_type == "commit":
+            _require(
+                stat.S_ISDIR(path_stat.st_mode),
+                f"tracked submodule is missing from LIBERO checkout: {relative}",
+            )
+            actual_oid = _git(path, "rev-parse", "HEAD")
+        else:
+            raise RuntimeError(
+                f"unsupported tracked LIBERO tree entry: mode={mode}, type={object_type}"
+            )
+        _require(
+            actual_oid == expected_oid,
+            f"tracked content differs from HEAD: {relative}",
+        )
+
+
+def _verify_no_load_affecting_extras(repo_root: Path, import_root: Path) -> None:
+    status = _git_bytes(
+        repo_root,
         "status",
         "--porcelain=v1",
         "--untracked-files=all",
         "--ignore-submodules=none",
+        "-z",
     )
     _require(
         not status,
         "LIBERO checkout has tracked or untracked changes; conformance requires the exact pin",
     )
+
+    package_relative = (import_root / "libero").relative_to(repo_root)
+    ignored = _git_bytes(
+        repo_root,
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "-z",
+        "--",
+        str(package_relative),
+    )
+    for raw_relative in (item for item in ignored.split(b"\0") if item):
+        relative = Path(os.fsdecode(raw_relative))
+        if relative.suffix == ".pyc" and "__pycache__" in relative.parts:
+            # Explicit checkout sessions redirect bytecode lookup through
+            # sys.pycache_prefix, so adjacent cache files cannot be imported.
+            continue
+        raise RuntimeError(
+            f"LIBERO checkout contains an ignored file inside its import package: {relative}"
+        )
+
+
+def _checkout_provenance(checkout_path: Path, expected_revision: str) -> dict[str, Any]:
+    checkout_path = checkout_path.expanduser().resolve()
+    _require(checkout_path.is_dir(), f"LIBERO checkout is not a directory: {checkout_path}")
+    import_root = _libero_import_root(checkout_path)
+    repo_root = Path(_git(checkout_path, "rev-parse", "--show-toplevel")).resolve()
+    _require(
+        _within(import_root, repo_root),
+        "LIBERO import package is outside the selected Git checkout",
+    )
+    package_root = import_root / "libero" / "libero"
+    for name in ("benchmark", "bddl_files", "init_files", "assets"):
+        _require((package_root / name).is_dir(), f"LIBERO checkout has no {name}/ directory")
+
+    revision = _git(repo_root, "rev-parse", "--verify", "HEAD")
+    _require(
+        revision == expected_revision,
+        f"LIBERO checkout revision mismatch: expected {expected_revision}, found {revision}",
+    )
+    _verify_tracked_worktree(repo_root)
+    _verify_no_load_affecting_extras(repo_root, import_root)
     return {
         "checkout_revision": revision,
         "checkout_clean": True,

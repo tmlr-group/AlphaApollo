@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 import py_compile
@@ -1045,6 +1046,112 @@ def test_libero_canonical_path_ignores_stale_checkout_bytecode(tmp_path: Path) -
 
     examples = read_prepared("libero_spatial", "v1", tmp_path / "prepared")
     assert all(example.statement == "open the bot drawer" for example in examples)
+
+
+def test_libero_explicit_checkout_wins_over_installed_regular_package(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = _write_fake_libero_checkout(tmp_path / "checkout")
+    # Match the official repository: its outer ``libero`` directory is a
+    # namespace-package candidate rather than a regular Python package.
+    (checkout / "libero" / "__init__.py").unlink()
+
+    installed = _write_fake_libero_checkout(tmp_path / "site-packages")
+    installed_benchmark = installed / "libero" / "libero" / "benchmark" / "__init__.py"
+    installed_benchmark.write_text(
+        installed_benchmark.read_text(encoding="utf-8").replace(
+            "open the top drawer",
+            "installed package task",
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(installed))
+    original_libero = sys.modules["libero"]
+
+    with _benchmark_api(checkout) as get_benchmark_dict:
+        benchmark = get_benchmark_dict()["libero_spatial"](0)
+        assert benchmark.get_task(0).language == "open the top drawer"
+        loaded = Path(sys.modules["libero.libero.benchmark"].__file__).resolve()
+        assert loaded.is_relative_to(checkout.resolve())
+
+    assert sys.modules["libero"] is original_libero
+
+
+def test_libero_explicit_checkout_cannot_shadow_external_dependencies(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = _write_fake_libero_checkout(tmp_path / "checkout")
+    benchmark_path = checkout / "libero" / "libero" / "benchmark" / "__init__.py"
+    benchmark_path.write_text(
+        "import fixture_dependency\n\n"
+        + benchmark_path.read_text(encoding="utf-8").replace(
+            'language = "open the top drawer"',
+            "language = fixture_dependency.MARKER",
+        ),
+        encoding="utf-8",
+    )
+
+    trusted = tmp_path / "trusted-site-packages"
+    trusted.mkdir()
+    (trusted / "fixture_dependency.py").write_text(
+        'MARKER = "trusted dependency"\n',
+        encoding="utf-8",
+    )
+    ignored_source = tmp_path / "ignored_dependency.py"
+    ignored_source.write_text('MARKER = "checkout shadow"\n', encoding="utf-8")
+    py_compile.compile(
+        str(ignored_source),
+        cfile=str(checkout / "fixture_dependency.pyc"),
+        doraise=True,
+    )
+    ignored_source.unlink()
+    (checkout / ".gitignore").write_text("/fixture_dependency.pyc\n", encoding="utf-8")
+
+    monkeypatch.syspath_prepend(str(trusted))
+    monkeypatch.syspath_prepend(str(checkout))
+    monkeypatch.delitem(sys.modules, "fixture_dependency", raising=False)
+    original_path = tuple(sys.path)
+
+    with _benchmark_api(checkout) as get_benchmark_dict:
+        benchmark = get_benchmark_dict()["libero_spatial"](0)
+        assert benchmark.get_task(0).language == "trusted dependency"
+        assert all(
+            not isinstance(entry, (str, os.PathLike))
+            or Path(entry or os.curdir).resolve() != checkout.resolve()
+            for entry in sys.path
+        )
+
+    assert tuple(sys.path) == original_path
+    assert sys.modules["fixture_dependency"].MARKER == "trusted dependency"
+
+
+def test_libero_explicit_checkout_rejects_a_preloaded_shadow_dependency(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = _write_fake_libero_checkout(tmp_path / "checkout")
+    shadow_source = tmp_path / "preloaded_shadow.py"
+    shadow_source.write_text('MARKER = "checkout shadow"\n', encoding="utf-8")
+    py_compile.compile(
+        str(shadow_source),
+        cfile=str(checkout / "preloaded_shadow.pyc"),
+        doraise=True,
+    )
+    shadow_source.unlink()
+    (checkout / ".gitignore").write_text("/preloaded_shadow.pyc\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(checkout))
+    monkeypatch.delitem(sys.modules, "preloaded_shadow", raising=False)
+    try:
+        shadow = importlib.import_module("preloaded_shadow")
+        assert Path(shadow.__file__).resolve().is_relative_to(checkout.resolve())
+
+        with pytest.raises(RuntimeError, match="already loaded from it"):
+            with _benchmark_api(checkout):
+                pytest.fail("the contaminated checkout session must not start")
+    finally:
+        sys.modules.pop("preloaded_shadow", None)
 
 
 def test_libero_checkout_imports_are_serialized_and_restore_process_state(
