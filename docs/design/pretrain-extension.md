@@ -2,14 +2,16 @@
 
 > **Status**: Implemented & validated (2026-07-13). Two-env split with Transformer Engine + megatron-bridge.
 > **Scope**: Add from-scratch / continued pretraining to AlphaApollo via **Megatron-LM**, with **zero impact on the RL/SFT stack**. Targets standard-family + custom architectures; pretrained checkpoints flow into AA's RL loop.
-> **Companion to**: `HLD.md`, `PHASES.md`. Orthogonal to the v3 "verified reasoning harness" phases — adds a *training* capability to the foundation layer.
+> **Companion to**: `HLD.md`, `PHASES.md`.
+> **Env 名说明**: 文中 RL 环境名 `alphaapollo-v3` 为设计时名称;当前机器该角色已更名为 `alphaapollo-unify`(含 verl 的 RL env,见 runbook)。
+> Orthogonal to the v3 "verified reasoning harness" phases — adds a *training* capability to the foundation layer.
 > **Hard constraint**: `third_party/verl/` stays read-only; the existing RL/SFT path (FSDP) is never modified.
 
 ---
 
 ## 0. TL;DR
 
-- **Two conda envs.** Pretrain runs in **`alphaapollo-pretrain`** (torch 2.12.1+cu13 + Transformer Engine 2.17 + megatron-core 0.18.0 clone + megatron-bridge 0.5.0 + transformers 5.8.1). RL/SFT stays in **`alphaapollo-v3`** (torch 2.9 + verl + vLLM 0.12, **untouched**).
+- **Two conda envs.** Pretrain runs in **`alphaapollo-pretrain`** (torch 2.12.1+cu13 + Transformer Engine 2.17 + megatron-core 0.18.0 clone + megatron-bridge 0.5.0 + transformers 5.8.1). RL/SFT stays in the verl env (今 `alphaapollo-unify`;torch 2.9 + verl + vLLM 0.12, **untouched**).
 - The **only interface** between them is a **HuggingFace-format checkpoint on disk**.
 - New code is an additive, **verl-free leaf package** `alphaapollo/learning/off_policy/pretrain/`. Zero edits to `third_party/verl/`; zero edits to existing `alphaapollo/trainer/` files.
 - **Validated end-to-end (2026-07-13):** TE pretrain (Qwen2.5-0.5B arch, 3 iters loss 12.12→11.78) → `checkpoint_bridge` (mcore→HF Qwen2, 553M params) → verl `main_sft` in alphaapollo-v3 (2 steps loss 12.35→7.99). RL env never modified.
@@ -43,7 +45,7 @@ A single shared env was attempted (install TE + megatron-bridge into `alphaapoll
 ```
 ┌─ alphaapollo-pretrain  (conda, Python 3.12, CUDA-13 stack) ────────────┐
 │  torch 2.12.1+cu130 · Transformer Engine 2.17 · megatron-core 0.18.0   │
-│    (clone @ d0b3b7754, /home/tangyujiang/Megatron-LM-bridge)           │
+│    (clone @ d0b3b7754, $MEGATRON_LM_BRIDGE(clone))           │
 │  + megatron-bridge 0.5.0 · transformers 5.8.1                          │
 │                                                                        │
 │  alphaapollo/learning/off_policy/pretrain/   ← verl-FREE leaf package                      │
@@ -53,7 +55,7 @@ A single shared env was attempted (install TE + megatron-bridge into `alphaapoll
 │  produces →  HuggingFace-format checkpoint dir on disk        ──────┐   │
 └──────────────────────────────────────────────────────────────────── │ ─ ┘
                                                                       ▼
-┌─ alphaapollo-v3  (conda — EXISTING, UNTOUCHED) ────────────────────────┐
+┌─ alphaapollo-unify  (conda — the verl/RL env, UNTOUCHED) ───────────────┐
 │  torch 2.9 + verl 0.9 + vLLM 0.12 + FSDP   (RL/SFT run exactly as today)│
 │  model.path = <that HF checkpoint>  → SFT / RL continues from it       │
 └────────────────────────────────────────────────────────────────────────┘
@@ -81,7 +83,7 @@ AA's RL loop serves the policy with vLLM. verl passes `trust_remote_code` to eve
 - **Standard arch** (Qwen/Llama/…) already in the vLLM registry → best perf, zero work.
 - **Custom arch** → Tier1 `trust_remote_code` (slow bring-up) → Tier2 native vLLM model impl + registration (performant; real work in the rollout engine, not verl).
 
-**Two-env note**: the RL/rollout side is entirely in `alphaapollo-v3` (torch 2.9). The pretrain env has **no rollout** (no vLLM needed) — this is why torch 2.12 having no vLLM is not a problem.
+**Two-env note**: the RL/rollout side is entirely in the verl env (`alphaapollo-unify`;torch 2.9). The pretrain env has **no rollout** (no vLLM needed) — this is why torch 2.12 having no vLLM is not a problem.
 
 ---
 
@@ -89,7 +91,7 @@ AA's RL loop serves the policy with vLLM. verl passes `trust_remote_code` to eve
 
 | Stage | Env / Engine | Status |
 |---|---|---|
-| **Pretrain** | `alphaapollo-pretrain`: Megatron-LM 0.18 + **Transformer Engine** (`--transformer-impl transformer_engine --attention-backend unfused`) | ✅ 3 iters, loss 12.12→11.78, torch_dist ckpt saved |
+| **Pretrain** | `alphaapollo-pretrain`: Megatron-LM 0.18 + **Transformer Engine** (`--transformer-impl transformer_engine --attention-backend flash`) | ✅ 3 iters, loss 12.12→11.78, torch_dist ckpt saved |
 | **mcore → HF** | `checkpoint_bridge.py` (mcore 0.18 TE ckpt → Qwen2ForCausalLM, 553M params) | ✅ transformers load OK |
 | **RL training** | `alphaapollo-v3`: verl `main_sft` on the HF ckpt | ✅ 2 steps, loss 12.35→7.99 |
 | **actor↔rollout** | `alphaapollo-v3` (unchanged vLLM/FSDP weight-sync) | unchanged (HF format both sides) |
@@ -112,7 +114,7 @@ alphaapollo/learning/off_policy/pretrain/
   tokenizers/            # HuggingFaceTokenizer, NullTokenizer
   converters/            # mcore→HF export: qwen2 (default), decoder, bridge, mapping, causal_mlp
   checkpoint_bridge.py   # export facade used by the runbook
-examples/pretrain/run_pretrain_qwen_smoke.sh   # alphaapollo-pretrain env + TE + --attention-backend unfused
+examples/pretrain/run_pretrain_qwen_smoke.sh   # alphaapollo-pretrain env + TE + --attention-backend flash
 ```
 
 **`alphaapollo/__init__.py`** is import-safe (PEP 562 lazy re-export) so `import alphaapollo.learning.off_policy.pretrain` does not pull verl.
@@ -121,14 +123,14 @@ examples/pretrain/run_pretrain_qwen_smoke.sh   # alphaapollo-pretrain env + TE +
 
 ## 8. The `alphaapollo-pretrain` env — build facts & gotchas
 
-Composition (Python 3.12.13): `torch 2.12.1+cu130` · `transformer_engine 2.17.0` (core_cu13 prebuilt wheel + pytorch binding **source-compiled** with `NVTE_PYTORCH_FORCE_BUILD=TRUE`) · `megatron-core 0.18.0` (editable clone @ `d0b3b7754`, `/home/tangyujiang/Megatron-LM-bridge`) · `megatron-bridge 0.5.0` · `transformers 5.8.1`. Activate: `source /data/tangyu/miniconda3/etc/profile.d/conda.sh && conda activate alphaapollo-pretrain`.
+Composition (Python 3.12.13): `torch 2.12.1+cu130` · `transformer_engine 2.17.0` (core_cu13 prebuilt wheel + pytorch binding **source-compiled** with `NVTE_PYTORCH_FORCE_BUILD=TRUE`) · `megatron-core 0.18.0` (editable clone @ `d0b3b7754`, `$MEGATRON_LM_BRIDGE(clone)`) · `megatron-bridge 0.5.0` · `transformers 5.8.1`. Activate: `source $(conda info --base)/etc/profile.d/conda.sh && conda activate alphaapollo-pretrain`.
 
 **Hard-won gotchas (all required):**
 1. **TE binding has no prebuilt wheel** (PyPI sdist-only; the GitHub release has 0 assets). Source-compile with `NVTE_PYTORCH_FORCE_BUILD=TRUE` — without it, TE's build "guesses a wheel URL" on GitHub and fails fatally on this box's flaky/github-unreachable net. Build needs `CPATH=$SP/nvidia/{nccl,cudnn}/include:$CUDA_HOME/include` (nccl.h/cudnn.h live in pip nvidia pkgs).
 2. **Runtime `LD_LIBRARY_PATH`** (`libnccl.so.2`/`libcudnn.so` are in pip nvidia pkgs) → persisted via `activate.d/zz_nvidia_libs.sh`.
 3. **bridge install churn**: `pip install megatron-bridge==0.5.0` pulls PyPI `megatron-core 0.12.3` (core-only, missing `megatron.core.distributed.fsdp`) and upgrades torch. FIX: `pip install --force-reinstall --no-deps -e <clone>` overlays the full 0.18.0 clone.
 4. **Two nvrx patches** (clone `megatron/core/dist_checkpointing/strategies/nvrx.py`): PyPI `nvidia-resiliency-ext` tops at 0.4.1 but mcore 0.18 asserts ≥0.6.0 (0.6.0 not on PyPI). (a) `nvrx.__version__` → `getattr(..., "0.0.0")`; (b) the `assert is_nvrx_min_version()` → `if not ...: return False` (graceful fallback to sync checkpointing).
-5. **PYTHONPATH hook** (`activate.d/zz_megatron_clone.sh` → `PYTHONPATH=/home/tangyujiang/Megatron-LM-bridge:$PYTHONPATH`): the editable finder exposes only `megatron.core.*`; the clone root makes the full namespace (incl. `megatron.post_training`, needed by `get_model` when nvidia-modelopt is present) importable.
+5. **PYTHONPATH hook** (`activate.d/zz_megatron_clone.sh` → `PYTHONPATH=$MEGATRON_LM_BRIDGE(clone):$PYTHONPATH`): the editable finder exposes only `megatron.core.*`; the clone root makes the full namespace (incl. `megatron.post_training`, needed by `get_model` when nvidia-modelopt is present) importable.
 6. **TE attention = flash-attn 2.7.4.post1** (source-built, MAX_JOBS=4, `FLASH_ATTENTION_FORCE_BUILD=TRUE`). TE's cuDNN *fused* path hits `CUDNN_STATUS_BAD_PARAM` on the Qwen2.5-0.5B config (GQA; not a cudnn-version issue — 9.20 vs 9.19 didn't matter), so flash is used — TE auto-engages it once flash-attn imports (`--attention-backend flash` to be explicit; default also works). **Use 2.7.4.post1, NOT 2.8.x**: 2.8.x's FA4/cute path needs `cutlass.cute.core.ThrMma` but modelopt's `nvidia-cutlass-dsl` (a bridge dep) shadows `cutlass` with an incomplete namespace, and modelopt is a hard bridge import (can't uninstall); 2.7.4.post1 (pre-FA4) has no `flash_attn.cute` → no conflict (A100 uses FA2).
 
 Reproducible build: `/tmp/build_pretrain_env.sh` (idempotent, resume-on-interrupt) — ephemeral; the env is already built.
@@ -176,4 +178,4 @@ Reproducible build: `/tmp/build_pretrain_env.sh` (idempotent, resume-on-interrup
 
 ---
 
-*Derived from source verification of `third_party/verl` (0.9.0.dev), `/home/tangyujiang/Megatron-LM-bridge` (mcore 0.18.0 @ d0b3b7754), the bridge 0.5.0 wheel, and live env runs on 2026-07-13.*
+*Derived from source verification of `third_party/verl` (0.9.0.dev), `$MEGATRON_LM_BRIDGE(clone)` (mcore 0.18.0 @ d0b3b7754), the bridge 0.5.0 wheel, and live env runs on 2026-07-13.*

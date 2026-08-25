@@ -1,7 +1,7 @@
 # Pretrain 使用指南(runbook)
 
 > 怎么用 AlphaApollo 的 pretrain 能力:从语料到 RL 的完整流程,带可复制命令。
-> 配套:设计见 `docs/design/pretrain-extension.md`;工作总结见 `<repo>/myjob/pretrain-summary.md`。
+> 配套:设计见 `docs/design/pretrain-extension.md`。
 > 核心 5 步:**语料 → 预处理(mmap)→ 多卡 from-scratch 训练 → 转 HF → 喂 RL(verl)**。
 > 两 env:pretrain 在 `alphaapollo-pretrain`(torch 2.12+cu13+TE+mcore0.18+bridge);RL 在装了 verl 的环境(本机为 `alphaapollo-unify`)。HF checkpoint 是唯一跨界接口。
 
@@ -102,7 +102,7 @@ CUDA_VISIBLE_DEVICES=6 torchrun --standalone --nnodes 1 --nproc_per_node 1 \
     trainer.project_name=... trainer.experiment_name=...
 ```
 
-SFT parquet 需要 `messages` 列(list of `{role, content}`,见 `configs/sft_trainer_informal_math.yaml`)。RL 这侧和原 AA 用法完全一致,只是 `model.path` 指向预训练产出的 HF 目录;环境类 RL 用 `main_on_policy`,自定义架构 RL 见下方 HF-rollout 段。
+SFT parquet 需要 `messages` 列(list of `{role, content}`,见 `alphaapollo/learning/off_policy/configs/sft_trainer_informal_math.yaml`)。RL 这侧和原 AA 用法完全一致,只是 `model.path` 指向预训练产出的 HF 目录;环境类 RL 用 `main_on_policy`,自定义架构 RL 见下方 HF-rollout 段。
 
 ---
 

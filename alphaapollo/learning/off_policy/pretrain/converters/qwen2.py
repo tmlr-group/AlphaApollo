@@ -156,9 +156,11 @@ def _eos_from_tokenizer_dir(hf_out_dir):
         if isinstance(token, dict):  # AddedToken-serialized form
             token = token.get("content")
         if isinstance(token, str):
-            for sid, spec in cfg.get("added_tokens_decoder", {}).items():
-                if isinstance(spec, dict) and spec.get("content") == token:
-                    return int(sid)
+            decoder = cfg.get("added_tokens_decoder")
+            if isinstance(decoder, dict):  # null/list on malformed third-party files
+                for sid, spec in decoder.items():
+                    if isinstance(spec, dict) and spec.get("content") == token:
+                        return int(sid)
         return None
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
         return None

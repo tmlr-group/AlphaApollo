@@ -24,7 +24,7 @@ Backward-compat: if ``--dataset`` is omitted, it is inferred from the legacy Meg
 (``--mock-data`` -> mock, else ``--data-path`` -> gpt_mmap), so existing scripts keep working.
 
 Runs in the ``alphaapollo-pretrain`` conda env (torch 2.12+cu13 + TE 2.17 + megatron-core 0.18
-clone at /home/tangyujiang/Megatron-LM-bridge). Heavy imports are inside ``main_entry`` so the
+clone at $MEGATRON_LM_BRIDGE clone). Heavy imports are inside ``main_entry`` so the
 module is import-safe without a GPU.
 """
 

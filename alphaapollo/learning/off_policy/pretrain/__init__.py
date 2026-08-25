@@ -18,7 +18,7 @@ Design contract (see ``docs/design/pretrain-extension.md``):
   * Additive only — zero edits to ``third_party/verl`` or existing trainer files.
 
 NOTE: written against megatron-core 0.18.0 (bridge-pinned; clone at
-``/home/tangyujiang/Megatron-LM-bridge``, commit ``d0b3b7754``). Runs in the
+``$MEGATRON_LM_BRIDGE clone``, commit ``d0b3b7754``). Runs in the
 ``alphaapollo-pretrain`` conda env (torch 2.12+cu13 + TE 2.17 + megatron-bridge 0.5.0).
 """
 

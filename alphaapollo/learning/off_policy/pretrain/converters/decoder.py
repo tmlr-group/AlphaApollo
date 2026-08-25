@@ -112,8 +112,13 @@ def _mcore_to_decoder(
             out[p + "self_attn.q_proj.bias"] = torch.zeros(q_dim)
             out[p + "self_attn.k_proj.bias"] = torch.zeros(kv_dim)
             out[p + "self_attn.v_proj.bias"] = torch.zeros(kv_dim)
-        if emit_o_bias and proj_b is not None:
-            out[p + "self_attn.o_proj.bias"] = proj_b[i].contiguous()
+        if emit_o_bias:
+            # Llama ties q/k/v AND o_proj bias to attention_bias: a qkv-only-bias ckpt (the
+            # documented --disable-bias-linear --add-qkv-bias layout) still owes the o slot,
+            # or the load reports missing keys (zero bias == the trained bias-free math).
+            out[p + "self_attn.o_proj.bias"] = (
+                proj_b[i].contiguous() if proj_b is not None else torch.zeros(hidden)
+            )
         out[p + "self_attn.o_proj.weight"] = proj_w[i].contiguous()
         out[p + "input_layernorm.weight"] = qkv_ln[i].contiguous()
         fc1 = fc1_w[i]

@@ -7,7 +7,7 @@
 # real Qwen2.5-0.5B-arch smoke see run_pretrain_qwen_smoke.sh.
 #
 # Runs in the `alphaapollo-pretrain` env (torch 2.12+cu13 + TE 2.17 + mcore 0.18
-# clone + bridge 0.5.0 + flash-attn 2.7.4.post1). The RL env (alphaapollo-v3) is
+# clone + bridge 0.5.0 + flash-attn 2.7.4.post1). The RL env (alphaapollo-unify) is
 # untouched. Conda activate.d hooks set LD_LIBRARY_PATH + PYTHONPATH.
 #
 # USAGE:  CUDA_VISIBLE_DEVICES=1 bash examples/pretrain/run_pretrain_smoke.sh

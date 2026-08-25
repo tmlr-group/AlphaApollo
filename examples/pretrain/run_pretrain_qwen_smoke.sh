@@ -6,11 +6,11 @@
 # `alphaapollo.learning.off_policy.pretrain.main_pretrain`, using mcore 0.18 + Transformer Engine
 # fused kernels (--transformer-impl transformer_engine) + flash-attn attention.
 # Produces a torch_dist checkpoint at $CKPT; `checkpoint_bridge.py` then exports
-# it to HuggingFace Qwen2ForCausalLM for the RL env (alphaapollo-v3) to consume.
+# it to HuggingFace Qwen2ForCausalLM for the RL env (alphaapollo-unify) to consume.
 #
 # TWO-ENV SPLIT: this runs in the `alphaapollo-pretrain` conda env (torch
 # 2.12+cu13 + TE 2.17 + megatron-core 0.18 clone + megatron-bridge 0.5.0). The
-# RL env (alphaapollo-v3, torch 2.9 + verl) is NEVER touched — the HF checkpoint
+# RL env (alphaapollo-unify, torch 2.9 + verl) is NEVER touched — the HF checkpoint
 # is the only crossing. See docs/design/pretrain-extension.md.
 #
 # NOTE on attention: flash-attn 2.7.4.post1 (source-built in the env) provides

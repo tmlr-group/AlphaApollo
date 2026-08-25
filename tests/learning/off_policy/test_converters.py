@@ -840,3 +840,42 @@ def test_decoder_attention_bias_follows_target_capability(tmp_path, monkeypatch)
     assert cfg["attention_bias"] is False
     with safe_open(out + "/model.safetensors", framework="pt") as f:
         assert not [k for k in f.keys() if k.endswith("_proj.bias")]
+
+    # llama target, qkv-only-bias ckpt (the documented --disable-bias-linear --add-qkv-bias
+    # layout; the synth sd carries qkv bias but no linear_proj.bias): attention_bias=True ties
+    # q/k/v AND o_proj to the flag, so o_proj.bias must be zero-filled or the load reports
+    # missing keys.
+    out = str(tmp_path / "ll")
+    _dec.DecoderConverter().export(out, out, hf_model_type="llama", **kwargs)
+    cfg = json.load(open(out + "/config.json"))
+    assert cfg["attention_bias"] is True
+    with safe_open(out + "/model.safetensors", framework="pt") as f:
+        o = f.get_tensor("model.layers.0.self_attn.o_proj.bias")
+        assert float(o.abs().max()) == 0.0, "unbacked o_proj.bias must be zero-filled"
+
+
+def test_qwen2_export_tolerates_malformed_added_tokens_decoder(tmp_path, monkeypatch, capsys):
+    """A staged tokenizer_config.json with a null/list added_tokens_decoder (third-party
+    malformation) must degrade to the loud no-eos warning, not crash the export."""
+    import json
+    import os
+
+    from alphaapollo.learning.off_policy.pretrain.converters import qwen2 as _q
+
+    out = str(tmp_path)
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "tokenizer_config.json"), "w") as f:
+        json.dump({"eos_token": "<|eot|>", "added_tokens_decoder": None}, f)
+    monkeypatch.setattr(_q, "_latest_iter_dir", lambda d: d)
+    monkeypatch.setattr(_q, "_load_mcore_state_dict", lambda d: _synth_decoder_sd(num_layers=2))
+    _q.Qwen2Converter().export(
+        out,
+        out,
+        num_layers=2,
+        hidden_size=4,
+        num_attention_heads=2,
+        num_query_groups=1,
+        ffn_hidden_size=3,
+    )
+    assert "NEVER early-stops" in capsys.readouterr().out
+    assert "eos_token_id" not in json.load(open(out + "/config.json"))
