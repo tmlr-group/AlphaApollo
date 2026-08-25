@@ -335,6 +335,7 @@ A publishable tool call lets replay reconstruct the visible request, bound profi
 | --- | --- | --- | --- |
 | Foundation | prove a VC response is readable and obtain first biological evidence | `response_matrix_inspect`, `feature_lookup`, `anndata_qc`, `differential_expression`, `pathway_enrich` | current `BIO-PR-11/21` scope |
 | Drug chemistry | inspect task-visible structures without response labels | `compound_profile`, `compound_similarity` | current canonical sandbox implementation |
+| Public retrieval | obtain cited published evidence for task-visible candidates | `bio_retrieve` | current canonical sandbox implementation |
 | State structure | reveal response substructure and perturbation similarity | `cell_state_embed`, `cell_state_cluster`, `marker_genes`, `gene_set_score`, `response_similarity` | `BIO-PR-24`, after foundation acceptance |
 | Biological interpretation | turn state structure into cell-level mechanisms | `cell_type_annotate`, `cell_composition_compare`, `trajectory_infer`, `gene_program_discover`, `cell_cell_communication`, `regulatory_network_infer` | `BIO-PR-25`; the task grants tools by need |
 | Probabilistic model | use one pinned scvi-tools model where deterministic analysis is insufficient | `latent_state_encode`, plus a task-bound `scvi_bayes` backend for `differential_expression` | `BIO-PR-23` concrete specialist adapter |
@@ -422,6 +423,7 @@ All request objects reject unknown fields. The `ToolSpec` owns the defaults show
 | `pathway_enrich` | convert DE genes into pathway-level evidence | `differential_expression_artifact_id: str`; `top_n: int = 10` in 1–100 | ordered pathway rows with candidate, direction, score, adjusted p-value, leading-edge genes and dispositions; pathway artifact ref |
 | `compound_profile` | derive label-free chemical evidence for frozen candidates | unique `candidate_ids: list[str]` of length 1–100 | ordered resolved/missing/invalid dispositions plus bounded RDKit descriptors and fixed fingerprint metadata |
 | `compound_similarity` | compare a query compound with frozen references | `query_candidate_id: str`; unique `reference_candidate_ids: list[str]` of length 1–100 | ordered dispositions and Morgan radius-2, 2,048-bit Tanimoto similarities |
+| `bio_retrieve` | obtain bounded, cited public context before choosing or revising perturbations | unique task-visible `candidate_ids: list[str]`; unique `evidence_kinds: list[str]`; `max_records_per_candidate: int = 5` in 1–20 | deterministically ordered cited records plus a `matched|no_match` disposition for every candidate/kind pair, retrieval scores, and bound snapshot/query digests |
 
 Each run binds `differential_expression` to one backend. The first production backend is `scanpy_wilcoxon`. Constructed DE fixtures serve as test inputs, not as another backend. A future `scvi_bayes` binding will use a pinned scvi-tools model. The output records the backend name; the model cannot choose it. `pathway_enrich` binds its measured-gene universe and gene-set snapshot. It cannot derive the universe from returned top-DE rows.
 
