@@ -32,6 +32,12 @@ required identity for the Simulator/runtime expected to execute those rows.
 Task language, names, BDDL references, Initial-State references, and optional
 Demonstration paths all come directly from the selected checkout.
 
+For a Git checkout, the preparer records the canonical full `HEAD`, rejects a
+supplied revision that resolves elsewhere, and requires the worktree and active
+package tree to match that commit. A source snapshot without Git metadata must
+state its revision explicitly. The Python and CLI entry points both require
+`checkout_path`; an installed package is not an alternative source.
+
 The official benchmark `Task` record uses `language` for the instruction and a
 separate `problem="Libero"` label. The preparer writes `language` to the public
 `statement` and preserves `problem` as private source metadata. Demonstration

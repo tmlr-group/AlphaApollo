@@ -120,8 +120,10 @@ python -m alphaapollo.data_preprocess.robotics.prepare_libero \
   --output-root ./data
 ```
 
-The Python entry point is `prepare_from_checkout()`. Select one of
-`libero_spatial`, `libero_object`, `libero_goal`, `libero_90`, or `libero_10`.
+The Python entry point is `prepare_from_checkout()` and requires an explicit
+`checkout_path`; an installed `libero` package is never used as a fallback.
+Select one of `libero_spatial`, `libero_object`, `libero_goal`, `libero_90`, or
+`libero_10`.
 `libero_90` defaults to a `train` split and the other partitions default to
 `test`; `--splits` may override that single prepared split name.
 
@@ -145,7 +147,11 @@ required `environment_version`, and the official Task/reset specification:
 `demonstration_path` is recorded as provenance but does not affect row identity.
 
 `source_revision` identifies the official checkout used to generate the rows;
-when omitted for a Git checkout, it is resolved from `HEAD`.
+when omitted for a Git checkout, it is resolved from `HEAD`. When supplied for
+a Git checkout, it must resolve to that same `HEAD`, and preparation refuses
+tracked or submodule changes and untracked or ignored files that could affect
+the active source and asset tree. A source snapshot without Git metadata must
+state its revision explicitly.
 `environment_version` separately names the Simulator/runtime contract expected
 to execute them. Both are included in the build identity so stale output cannot
 be silently reused under different inputs.

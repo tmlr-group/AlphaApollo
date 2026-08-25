@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 import py_compile
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -66,6 +67,35 @@ def get_benchmark_dict():
         encoding="utf-8",
     )
     return root
+
+
+def _commit_checkout(checkout: Path) -> str:
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    subprocess.run(
+        ["git", "-C", str(checkout), "config", "user.email", "tests@example.com"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(checkout), "config", "user.name", "AlphaApollo Tests"],
+        check=True,
+    )
+    subprocess.run(["git", "-C", str(checkout), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(checkout), "commit", "-qm", "fixture"],
+        check=True,
+    )
+    revision = subprocess.run(
+        ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return revision
+
+
+def _commit_fake_libero_checkout(root: Path) -> tuple[Path, str]:
+    checkout = _write_fake_libero_checkout(root)
+    return checkout, _commit_checkout(checkout)
 
 
 def test_libero_initial_state_safe_globals_are_scoped_to_the_import_session() -> None:
@@ -131,6 +161,114 @@ def test_libero_canonical_path_generates_rows_from_the_official_api(
     assert manifest["data_source"].startswith("libero://checkout/")
     assert manifest["source_revision"] == "official-fixture-revision"
     assert not list(checkout.rglob("__pycache__"))
+
+
+@pytest.mark.parametrize("source_revision", [None, "HEAD"])
+def test_libero_git_checkout_records_its_actual_head(
+    tmp_path: Path,
+    source_revision: str | None,
+) -> None:
+    checkout, revision = _commit_fake_libero_checkout(tmp_path / "checkout")
+
+    prepared = prepare_from_checkout(
+        checkout_path=checkout,
+        suite="libero_spatial",
+        environment_version=_ENVIRONMENT_VERSION,
+        source_revision=source_revision,
+        output_root=tmp_path / "prepared",
+        output_format="jsonl",
+    )
+
+    manifest = json.loads((prepared.root / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["source_revision"] == revision
+
+
+def test_libero_git_checkout_rejects_a_revision_other_than_head(tmp_path: Path) -> None:
+    checkout, previous_revision = _commit_fake_libero_checkout(tmp_path / "checkout")
+    subprocess.run(
+        ["git", "-C", str(checkout), "commit", "--allow-empty", "-qm", "next"],
+        check=True,
+    )
+
+    with pytest.raises(ValueError, match="does not match checkout_path HEAD"):
+        prepare_from_checkout(
+            checkout_path=checkout,
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            source_revision=previous_revision,
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
+
+    assert not (tmp_path / "prepared").exists()
+
+
+def test_libero_git_checkout_rejects_worktree_changes(tmp_path: Path) -> None:
+    checkout, _revision = _commit_fake_libero_checkout(tmp_path / "checkout")
+    benchmark = checkout / "libero" / "libero" / "benchmark" / "__init__.py"
+    benchmark.write_text(
+        benchmark.read_text(encoding="utf-8").replace(
+            "open the top drawer",
+            "changed outside HEAD",
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="content matching HEAD"):
+        prepare_from_checkout(
+            checkout_path=checkout,
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
+
+
+@pytest.mark.parametrize("index_flag", ["--assume-unchanged", "--skip-worktree"])
+def test_libero_git_checkout_rejects_hidden_index_changes(
+    tmp_path: Path,
+    index_flag: str,
+) -> None:
+    checkout, _revision = _commit_fake_libero_checkout(tmp_path / "checkout")
+    relative = Path("libero/libero/benchmark/__init__.py")
+    subprocess.run(
+        ["git", "-C", str(checkout), "update-index", index_flag, "--", str(relative)],
+        check=True,
+    )
+    benchmark = checkout / relative
+    benchmark.write_text(
+        benchmark.read_text(encoding="utf-8").replace(
+            "open the top drawer",
+            "hidden outside HEAD",
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="index flags"):
+        prepare_from_checkout(
+            checkout_path=checkout,
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
+
+
+def test_libero_git_checkout_rejects_ignored_package_files(tmp_path: Path) -> None:
+    checkout = _write_fake_libero_checkout(tmp_path / "checkout")
+    ignored = Path("libero/libero/benchmark/local_override.py")
+    (checkout / ".gitignore").write_text(f"/{ignored}\n", encoding="utf-8")
+    _commit_checkout(checkout)
+    (checkout / ignored).write_text("raise RuntimeError\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="ignored file"):
+        prepare_from_checkout(
+            checkout_path=checkout,
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            output_root=tmp_path / "prepared",
+            output_format="jsonl",
+        )
 
 
 def test_libero_canonical_path_ignores_stale_checkout_bytecode(tmp_path: Path) -> None:
@@ -372,10 +510,22 @@ def test_libero_canonical_rows_prevent_stale_reuse(tmp_path: Path) -> None:
     )
 
 
-def test_libero_canonical_path_requires_source_revision_without_git_checkout() -> None:
-    with pytest.raises(ValueError, match="source_revision"):
+def test_libero_canonical_path_requires_an_explicit_checkout() -> None:
+    with pytest.raises(ValueError, match="checkout_path"):
         prepare_from_checkout(
             checkout_path=None,
+            suite="libero_spatial",
+            environment_version=_ENVIRONMENT_VERSION,
+            source_revision="claimed-official-revision",
+        )
+
+
+def test_libero_snapshot_requires_an_explicit_source_revision(tmp_path: Path) -> None:
+    checkout = _write_fake_libero_checkout(tmp_path / "checkout")
+
+    with pytest.raises(ValueError, match="source_revision"):
+        prepare_from_checkout(
+            checkout_path=checkout,
             suite="libero_spatial",
             environment_version=_ENVIRONMENT_VERSION,
         )

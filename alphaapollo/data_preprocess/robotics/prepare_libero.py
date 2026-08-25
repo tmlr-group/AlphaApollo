@@ -192,16 +192,15 @@ def _initial_state_load_compat(benchmark_module: Any) -> Iterator[None]:
 
 @contextmanager
 def _benchmark_api(
-    checkout_path: Path | str | None,
+    checkout_path: Path | str,
 ) -> Iterator[Any]:
-    """Yield the official benchmark API, optionally isolated to one checkout.
+    """Yield the benchmark API isolated to one explicit official checkout.
 
     LIBERO is an optional dependency and is intentionally imported only for the
-    canonical checkout path. When a checkout path
-    is supplied, any already-imported ``libero`` modules are temporarily
-    removed so an installed package from a different checkout cannot satisfy
-    the request by accident. The lock covers the complete import session:
-    checkout selection temporarily changes process-global import and
+    canonical checkout path. Any already-imported ``libero`` modules are
+    temporarily removed so an installed package from a different checkout
+    cannot satisfy the request by accident. The lock covers the complete import
+    session: checkout selection temporarily changes process-global import and
     configuration state, so two sessions must not overlap.
     """
 
@@ -235,33 +234,9 @@ def _require_no_preloaded_checkout_dependencies(import_root: Path) -> None:
 
 
 def _benchmark_api_locked(
-    checkout_path: Path | str | None,
+    checkout_path: Path | str,
 ) -> Iterator[Any]:
     """Run one benchmark import session while ``_LIBERO_IMPORT_LOCK`` is held."""
-
-    if checkout_path is None:
-        if "libero.libero.benchmark" not in sys.modules:
-            config_root = Path(os.environ.get("LIBERO_CONFIG_PATH", "~/.libero")).expanduser()
-            if not (config_root / "config.yaml").is_file():
-                raise RuntimeError(
-                    "LIBERO preparation needs a configured official checkout; pass "
-                    f"checkout_path (searched {config_root / 'config.yaml'}) or set "
-                    "LIBERO_CONFIG_PATH to a directory containing config.yaml"
-                )
-        try:
-            module = importlib.import_module("libero.libero.benchmark")
-        except ImportError as exc:
-            raise RuntimeError(
-                "LIBERO preparation requires the optional 'libero' dependency; pass "
-                "checkout_path to use an official checkout without installing it "
-                "(see alphaapollo/data_preprocess/robotics/UPSTREAM.md)"
-            ) from exc
-        get_benchmark_dict = getattr(module, "get_benchmark_dict", None)
-        if not callable(get_benchmark_dict):
-            raise RuntimeError("the installed LIBERO checkout exposes no get_benchmark_dict API")
-        with _initial_state_load_compat(module):
-            yield get_benchmark_dict
-        return
 
     root = Path(checkout_path).expanduser().resolve()
     if not root.is_dir():
@@ -332,21 +307,125 @@ def _benchmark_api_locked(
             sys.dont_write_bytecode = previous_dont_write_bytecode
 
 
-def _checkout_git_revision(checkout_path: Path | str | None) -> str | None:
-    if checkout_path is None:
-        return None
-    root = Path(checkout_path).expanduser().resolve()
+def _git_output(repo_root: Path, *arguments: str) -> bytes:
     try:
         result = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+            ["git", "-C", str(repo_root), *arguments],
             check=True,
             capture_output=True,
-            text=True,
         )
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    revision = result.stdout.strip()
-    return revision or None
+    except (OSError, subprocess.CalledProcessError) as exc:
+        stderr = getattr(exc, "stderr", b"")
+        detail = os.fsdecode(stderr).strip() if stderr else str(exc)
+        raise RuntimeError(f"could not inspect LIBERO checkout with Git: {detail}") from exc
+    return result.stdout
+
+
+def _verify_git_source_tree(repo_root: Path, import_root: Path) -> None:
+    package_relative = (import_root / "libero").relative_to(repo_root)
+    index_entries = _git_output(
+        repo_root,
+        "ls-files",
+        "-v",
+        "-z",
+        "--",
+        str(package_relative),
+    ).split(b"\0")
+    for entry in (item for item in index_entries if item):
+        marker = chr(entry[0])
+        if marker == "S" or marker.islower():
+            raise ValueError(
+                "LIBERO Git checkout uses assume-unchanged or skip-worktree index flags; "
+                "cannot verify its files against HEAD"
+            )
+
+    status = _git_output(
+        repo_root,
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=no",
+        "--ignore-submodules=none",
+        "-z",
+        "--",
+        str(package_relative),
+    )
+    if status:
+        raise ValueError(
+            "LIBERO Git source tree has tracked or submodule changes; preparation "
+            "requires content matching HEAD"
+        )
+
+    for ignored_arguments in ((), ("--ignored",)):
+        extras = _git_output(
+            repo_root,
+            "ls-files",
+            "--others",
+            *ignored_arguments,
+            "--exclude-standard",
+            "-z",
+            "--",
+            str(package_relative),
+        )
+        for raw_relative in (item for item in extras.split(b"\0") if item):
+            relative = Path(os.fsdecode(raw_relative))
+            if relative.suffix == ".pyc" and "__pycache__" in relative.parts:
+                # Explicit checkout imports use a temporary pycache prefix, so
+                # adjacent cache files cannot affect the selected benchmark API.
+                continue
+            raise ValueError(
+                "LIBERO Git checkout contains an untracked or ignored file inside "
+                f"its source or asset tree: {relative}"
+            )
+
+
+def _resolve_checkout_revision(
+    checkout_path: Path,
+    source_revision: str | None,
+) -> str:
+    import_root = _libero_import_root(checkout_path)
+    if not (import_root / ".git").exists():
+        if source_revision is None:
+            raise ValueError(
+                "canonical LIBERO preparation requires an explicit source_revision "
+                "when checkout_path is not a Git checkout"
+            )
+        return _nonempty_string(source_revision, field="source_revision")
+
+    repo_root = Path(
+        os.fsdecode(_git_output(import_root, "rev-parse", "--show-toplevel")).strip()
+    ).resolve()
+    if repo_root != import_root:
+        raise ValueError(
+            "checkout_path must identify the LIBERO Git worktree, not a copy inside "
+            "another repository"
+        )
+    head_revision = os.fsdecode(
+        _git_output(repo_root, "rev-parse", "--verify", "HEAD^{commit}")
+    ).strip()
+    if source_revision is not None:
+        requested_revision = _nonempty_string(source_revision, field="source_revision")
+        try:
+            resolved_requested = os.fsdecode(
+                _git_output(
+                    repo_root,
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    f"{requested_revision}^{{commit}}",
+                )
+            ).strip()
+        except RuntimeError as exc:
+            raise ValueError(
+                f"LIBERO source_revision {requested_revision!r} is not a commit in checkout_path"
+            ) from exc
+        if resolved_requested != head_revision:
+            raise ValueError(
+                "LIBERO source_revision does not match checkout_path HEAD: "
+                f"expected {head_revision}, got {resolved_requested}"
+            )
+
+    _verify_git_source_tree(repo_root, import_root)
+    return head_revision
 
 
 def _benchmark_factory(benchmarks: Mapping[str, Any], suite: str) -> Any:
@@ -574,7 +653,7 @@ def _canonical_normalizer(
 
 def prepare_from_checkout(
     *,
-    checkout_path: Path | str | None,
+    checkout_path: Path | str,
     suite: str,
     environment_version: str,
     source_revision: str | None = None,
@@ -595,6 +674,11 @@ def prepare_from_checkout(
     path all come from ``get_benchmark_dict()``. The Simulator is never started.
     """
 
+    if checkout_path is None:
+        raise ValueError("canonical LIBERO preparation requires checkout_path")
+    checkout_root = Path(checkout_path).expanduser().resolve()
+    if not checkout_root.is_dir():
+        raise ValueError(f"checkout_path must be an existing directory, got {checkout_root}")
     normalized_suite = _suite_name(suite)
     environment_version = _nonempty_string(
         environment_version,
@@ -615,13 +699,7 @@ def prepare_from_checkout(
         original_content_license,
         field="original_content_license",
     )
-    resolved_revision = source_revision or _checkout_git_revision(checkout_path)
-    if resolved_revision is None:
-        raise ValueError(
-            "canonical LIBERO preparation requires an explicit source_revision when "
-            "checkout_path is not a Git checkout"
-        )
-    resolved_revision = _nonempty_string(resolved_revision, field="source_revision")
+    resolved_revision = _resolve_checkout_revision(checkout_root, source_revision)
     source_id = dataset_name or normalized_suite
     source_name = (
         "libero://checkout/"
@@ -644,7 +722,7 @@ def prepare_from_checkout(
     # normalization, file writes, the manifest, the atomic commit, and the lazy
     # pyarrow/datasets imports -- runs with the ordinary sys.path and no
     # pycache prefix pointing at a directory this scope is about to delete.
-    with _benchmark_api(checkout_path) as get_benchmark_dict:
+    with _benchmark_api(checkout_root) as get_benchmark_dict:
         rows = _canonical_rows(
             get_benchmark_dict,
             suite=normalized_suite,
