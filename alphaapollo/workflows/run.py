@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 import threading
 import uuid
@@ -257,7 +258,7 @@ def run_workflow(
             WorkflowMemorySession(
                 config.memory,
                 workflow_name=resources.workflow.name,
-                run_id=uuid.uuid4().hex,
+                run_id=_workflow_memory_run_id(config, resources.workflow.name),
                 journal_path=config.output.directory / "workflow-memory.jsonl",
             )
             if config.memory is not None
@@ -280,6 +281,47 @@ def run_workflow(
         results = executor.run_batch(materialized_inputs)
         persist_results(config, results)
         return results
+
+
+def _workflow_memory_run_id(config: RunConfig, workflow_name: str) -> str:
+    """Reuse a durable memory identity when the same configured run resumes."""
+
+    path = config.output.directory / "workflow-memory-run.json"
+    digest = config_digest(config)
+    if config.execution.resume and path.exists():
+        try:
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"invalid workflow memory run metadata: {path}") from exc
+        if (
+            isinstance(metadata, dict)
+            and metadata.get("version") == 1
+            and metadata.get("workflow_name") == workflow_name
+            and metadata.get("config_digest") == digest
+            and isinstance(metadata.get("run_id"), str)
+            and metadata["run_id"].strip()
+        ):
+            return metadata["run_id"]
+
+    run_id = uuid.uuid4().hex
+    metadata = {
+        "version": 1,
+        "workflow_name": workflow_name,
+        "config_digest": digest,
+        "run_id": run_id,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            json.dump(metadata, handle, sort_keys=True, separators=(",", ":"))
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return run_id
 
 
 def _argument_parser() -> _ReturningArgumentParser:

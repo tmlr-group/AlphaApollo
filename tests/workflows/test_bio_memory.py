@@ -288,3 +288,44 @@ def test_bio_full_profile_recalls_lexical_result_and_scratchpad_after_restart(tm
     assert result_records[0]["tested_budget_prefix"] == ["G2"]
     assert scratchpads[0]["content"].endswith("test disjoint candidates")
     assert "scratchpad_update" in config.journal_path.read_text(encoding="utf-8")
+
+
+def test_bio_recovery_ignores_only_a_torn_final_journal_record(tmp_path) -> None:
+    config = BioMemoryConfig(
+        task_id="gene-task",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+        discovery_budget_count=1,
+        mode=MemoryMode.WORKING,
+        profile="full",
+    )
+    session = BioMemorySession(config)
+    session.sync_scratchpad("durable notes", source_event_id="proposal-1")
+    with config.journal_path.open("ab") as handle:
+        handle.write(b'{"version":1,"kind":')
+
+    recovered = BioMemorySession(config)
+
+    _, candidate = _accepted_result()
+    assert (
+        recovered.recall(ProposalContext(accepted_head=candidate))[-1]["content"] == "durable notes"
+    )
+
+
+def test_bio_recovery_rejects_corruption_before_the_final_record(tmp_path) -> None:
+    journal = tmp_path / "memory.jsonl"
+    journal.write_text(
+        '{"version":1,"kind":"memory_retrieve"}\nnot-json\n'
+        '{"version":1,"kind":"memory_retrieve"}\n',
+        encoding="utf-8",
+    )
+    config = BioMemoryConfig(
+        task_id="gene-task",
+        run_id="run-1",
+        journal_path=journal,
+        discovery_budget_count=1,
+        mode=MemoryMode.WORKING,
+    )
+
+    with pytest.raises(ValueError, match="line 2"):
+        BioMemorySession(config)

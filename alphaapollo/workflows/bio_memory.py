@@ -31,6 +31,7 @@ from alphaapollo.evolving.memory import (
 )
 from alphaapollo.evolving.memory.scratchpad import SCRATCHPAD_FILE_CAP, bounded_scratchpad
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES, MemoryProfile
+from alphaapollo.workflows._memory_journal import JournalDecodeError, read_journal_records
 
 _FROZEN = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
@@ -290,9 +291,13 @@ class BioMemorySession:
             return
         intents: dict[str, MemoryEntry] = {}
         committed: set[str] = set()
-        for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        try:
+            records = read_journal_records(path)
+        except JournalDecodeError as exc:
+            raise ValueError(f"invalid Bio memory journal at line {exc.line_number}") from exc
+        for record in records:
             try:
-                item = json.loads(line)
+                item = record.value
                 if item["version"] != 1:
                     raise ValueError
                 if item["kind"] == "write_intent":
@@ -312,7 +317,9 @@ class BioMemorySession:
                 else:
                     raise ValueError
             except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-                raise ValueError(f"invalid Bio memory journal at line {line_number}") from exc
+                raise ValueError(
+                    f"invalid Bio memory journal at line {record.line_number}"
+                ) from exc
         for entry_id, entry in intents.items():
             if entry_id in committed:
                 # Warm process-local memory from the durable journal as well.

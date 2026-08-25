@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import threading
 from collections.abc import Mapping
 from pathlib import Path
@@ -30,6 +31,7 @@ from alphaapollo.evolving.memory.scratchpad import (
 )
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES
 from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.workflows._memory_journal import JournalDecodeError, read_journal_records
 from alphaapollo.workflows.config import MemoryConfig
 from alphaapollo.workflows.records import WorkflowInput
 
@@ -204,8 +206,7 @@ class WorkflowMemorySession:
         metadata = getattr(task, "metadata", {})
         if not isinstance(metadata, Mapping) or metadata.get("actor") != "solver":
             return
-        path = workspace / SCRATCHPAD_RELATIVE_PATH
-        content = path.read_text(encoding="utf-8") if path.exists() else ""
+        content = _read_agent_scratchpad(workspace)
         self.sync_scratchpad(
             input_id=str(metadata["workflow_input_id"]),
             branch_index=int(metadata["branch_index"]),
@@ -275,8 +276,14 @@ class WorkflowMemorySession:
         intents: dict[str, MemoryEntry] = {}
         committed: set[str] = set()
         max_sequence = 0
-        for raw in self.journal_path.read_text(encoding="utf-8").splitlines():
-            event = json.loads(raw)
+        try:
+            records = read_journal_records(self.journal_path)
+        except JournalDecodeError as exc:
+            raise RuntimeError(
+                f"invalid workflow memory journal at line {exc.line_number}"
+            ) from exc
+        for record in records:
+            event = record.value
             if event.get("run_id") != self.run_id:
                 continue
             max_sequence = max(max_sequence, int(event.get("sequence", 0)))
@@ -324,6 +331,60 @@ class WorkflowMemorySession:
                 )
                 handle.flush()
                 os.fsync(handle.fileno())
+
+
+def _read_agent_scratchpad(workspace: Path) -> str:
+    """Read a solver scratchpad without following workspace-controlled links."""
+
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = getattr(os, "O_DIRECTORY", 0)
+    root_fd = os.open(workspace, os.O_RDONLY | directory | nofollow)
+    notes_fd: int | None = None
+    scratchpad_fd: int | None = None
+    try:
+        try:
+            notes_fd = os.open(
+                ".alphaapollo",
+                os.O_RDONLY | directory | nofollow,
+                dir_fd=root_fd,
+            )
+        except FileNotFoundError:
+            return ""
+        try:
+            scratchpad_fd = os.open(
+                "scratchpad.md",
+                os.O_RDONLY | nofollow,
+                dir_fd=notes_fd,
+            )
+        except FileNotFoundError:
+            return ""
+        if not stat.S_ISREG(os.fstat(scratchpad_fd).st_mode):
+            raise ValueError("agent scratchpad must be a regular file")
+
+        byte_cap = SCRATCHPAD_FILE_CAP * 4
+        chunks: list[bytes] = []
+        remaining = byte_cap + 1
+        while remaining:
+            chunk = os.read(scratchpad_fd, min(remaining, 8192))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+        if len(raw) > byte_cap:
+            raise ValueError(f"scratchpad exceeds {SCRATCHPAD_FILE_CAP} characters")
+        content = raw.decode("utf-8")
+        if len(content) > SCRATCHPAD_FILE_CAP:
+            raise ValueError(f"scratchpad exceeds {SCRATCHPAD_FILE_CAP} characters")
+        return content
+    except OSError as exc:
+        raise ValueError("agent scratchpad path must not contain symlinks") from exc
+    finally:
+        if scratchpad_fd is not None:
+            os.close(scratchpad_fd)
+        if notes_fd is not None:
+            os.close(notes_fd)
+        os.close(root_fd)
 
 
 __all__ = [

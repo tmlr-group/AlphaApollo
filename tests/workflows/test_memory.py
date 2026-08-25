@@ -6,7 +6,10 @@ import json
 from collections.abc import Sequence
 from types import SimpleNamespace
 
+import pytest
+
 from alphaapollo.evolving.memory import MemoryBackendRegistry, MemoryScope, WorkingMemory
+from alphaapollo.evolving.memory.scratchpad import SCRATCHPAD_FILE_CAP
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification import (
     VerificationRequest,
@@ -298,3 +301,97 @@ def test_full_profile_mirrors_external_agent_workspace(tmp_path) -> None:
     session.observe_agent_workspace(task, workspace)
 
     assert session.scratchpad_content(input_id="aime-one", branch_index=0).endswith("x=8")
+
+
+def test_external_agent_scratchpad_rejects_symlinks_without_reading_target(tmp_path) -> None:
+    journal = tmp_path / "memory.jsonl"
+    session = WorkflowMemorySession(
+        MemoryConfig(profile="full"),
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=journal,
+    )
+    task = SimpleNamespace(
+        metadata={
+            "actor": "solver",
+            "workflow_input_id": "aime-one",
+            "workflow_step_id": "revise",
+            "branch_index": 0,
+        }
+    )
+    workspace = tmp_path / "workspace"
+    notes = workspace / ".alphaapollo"
+    notes.mkdir(parents=True)
+    target = tmp_path / "outside-secret.txt"
+    target.write_text("must-not-enter-memory", encoding="utf-8")
+    (notes / "scratchpad.md").symlink_to(target)
+
+    with pytest.raises(ValueError, match="symlink"):
+        session.observe_agent_workspace(task, workspace)
+
+    assert session.scratchpad_content(input_id="aime-one", branch_index=0) == ""
+    assert not journal.exists()
+
+
+def test_external_agent_scratchpad_is_read_with_a_hard_size_bound(tmp_path) -> None:
+    session = WorkflowMemorySession(
+        MemoryConfig(profile="full"),
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+    )
+    task = SimpleNamespace(
+        metadata={
+            "actor": "solver",
+            "workflow_input_id": "aime-one",
+            "workflow_step_id": "revise",
+            "branch_index": 0,
+        }
+    )
+    scratchpad = tmp_path / "workspace" / ".alphaapollo" / "scratchpad.md"
+    scratchpad.parent.mkdir(parents=True)
+    scratchpad.write_text("x" * (SCRATCHPAD_FILE_CAP + 1), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="exceeds"):
+        session.observe_agent_workspace(task, tmp_path / "workspace")
+
+
+def test_workflow_recovery_ignores_only_a_torn_final_journal_record(tmp_path) -> None:
+    journal = tmp_path / "memory.jsonl"
+    config = MemoryConfig(profile="full")
+    session = WorkflowMemorySession(
+        config,
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=journal,
+    )
+    session.sync_scratchpad(
+        input_id="aime-one",
+        branch_index=0,
+        step_id="revise",
+        content="durable notes",
+    )
+    with journal.open("ab") as handle:
+        handle.write(b'{"version":1,"kind":')
+
+    recovered = WorkflowMemorySession(
+        config,
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=journal,
+    )
+
+    assert recovered.scratchpad_content(input_id="aime-one", branch_index=0) == "durable notes"
+
+
+def test_workflow_recovery_rejects_corruption_before_the_final_record(tmp_path) -> None:
+    journal = tmp_path / "memory.jsonl"
+    journal.write_text("{}\nnot-json\n{}\n", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="line 2"):
+        WorkflowMemorySession(
+            MemoryConfig(),
+            workflow_name="workflow",
+            run_id="run-1",
+            journal_path=journal,
+        )
