@@ -1,4 +1,4 @@
-"""Configured Workflow memory writes verifier judgments and recalls by task."""
+"""Configured Workflow memory projects domain evidence and recalls by task."""
 
 from __future__ import annotations
 
@@ -8,7 +8,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.evolving.memory import MemoryBackendRegistry, MemoryScope, WorkingMemory
+from alphaapollo.evolving.memory import (
+    MemoryBackendRegistry,
+    MemoryEntry,
+    MemoryKind,
+    MemoryLifetime,
+    MemoryProvenance,
+    MemoryScope,
+    WorkingMemory,
+)
 from alphaapollo.evolving.memory.scratchpad import SCRATCHPAD_FILE_CAP
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification import (
@@ -23,6 +31,7 @@ from alphaapollo.workflows.memory import (
     WORKFLOW_SCRATCHPAD_HEADER,
     WorkflowMemorySession,
 )
+from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
 from alphaapollo.workflows.records import Workflow, WorkflowInput
 
 
@@ -54,6 +63,82 @@ class RejectingVerifier(Verifier):
             )
             for request in requests
         ]
+
+
+class TerminalRecordingRuntime(AgentRuntime):
+    def __init__(self) -> None:
+        self.tasks: list[AgentTask] = []
+
+    def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+        self.tasks.extend(tasks)
+        return [
+            AgentResult(
+                task_id=task.task_id,
+                final_text="environment-backed episode output",
+                metadata={
+                    **task.metadata,
+                    "terminal_success": False,
+                    "terminal_event_id": f"{task.task_id}:terminal",
+                },
+            )
+            for task in tasks
+        ]
+
+
+class TerminalResultMemoryAdapter:
+    """Test producer standing in for a non-verifier environment adapter."""
+
+    def scope(self, *, context: WorkflowMemoryContext) -> MemoryScope:
+        return MemoryScope(
+            namespace_id="test-environment:v1",
+            task_id=f"episode:{context.workflow_input.input_id}",
+            run_id=context.run_id,
+        )
+
+    def retrieval_query(
+        self,
+        *,
+        context: WorkflowMemoryContext,
+        prompt: str,
+    ) -> str:
+        return f"{context.workflow_input.problem}\n{context.step_id}\n{prompt}"
+
+    def project_output(
+        self,
+        output: object,
+        *,
+        context: WorkflowMemoryContext,
+        scope: MemoryScope,
+    ) -> MemoryEntry | None:
+        if not isinstance(output, AgentResult):
+            return None
+        success = output.metadata.get("terminal_success")
+        event_id = output.metadata.get("terminal_event_id")
+        if not isinstance(success, bool) or not isinstance(event_id, str):
+            return None
+        return MemoryEntry(
+            kind=MemoryKind.RESULT if success else MemoryKind.FAILURE,
+            content=json.dumps(
+                {
+                    "schema_version": 1,
+                    "workflow_name": context.workflow_name,
+                    "input_id": context.workflow_input.input_id,
+                    "branch_index": context.branch_index,
+                    "step_id": context.step_id,
+                    "success": success,
+                    "summary": output.final_text,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            scope=scope,
+            provenance=MemoryProvenance(
+                actor_id="test-environment",
+                source_event_id=event_id,
+                artifact_ids=(output.task_id,),
+            ),
+            lifetime=MemoryLifetime.RUN,
+        )
 
 
 def _workflow() -> Workflow:
@@ -91,6 +176,58 @@ def _workflow() -> Workflow:
             }
         )
     )
+
+
+def _agent_only_workflow() -> Workflow:
+    return Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "environment_memory_smoke",
+                "roles": [
+                    {"id": "solver", "target": "solver", "system_prompt": "act"},
+                ],
+                "steps": [
+                    {"id": "act", "kind": "agent", "role": "solver", "output": True},
+                ],
+                "entry_step": "act",
+                "transitions": [],
+            }
+        )
+    )
+
+
+def test_workflow_memory_accepts_a_non_verifier_adapter(tmp_path) -> None:
+    runtime = TerminalRecordingRuntime()
+    journal = tmp_path / "workflow-memory.jsonl"
+    memory = WorkflowMemorySession(
+        MemoryConfig(top_k=3),
+        workflow_name="environment_memory_smoke",
+        run_id="run-1",
+        journal_path=journal,
+        adapter=TerminalResultMemoryAdapter(),
+    )
+    executor = WorkflowExecutor(
+        _agent_only_workflow(),
+        runtimes={"solver": runtime},
+        verifiers={},
+        memory=memory,
+    )
+    workflow_input = WorkflowInput(input_id="episode-one", problem="complete the task")
+
+    executor.run(workflow_input)
+    executor.run(workflow_input)
+
+    first, second = runtime.tasks
+    assert WORKFLOW_MEMORY_HEADER not in first.prompt
+    assert WORKFLOW_MEMORY_HEADER in second.prompt
+    assert "environment-backed episode output" in second.prompt
+    assert '"success":false' in second.prompt
+    events = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    intents = [event for event in events if event["kind"] == "write_intent"]
+    assert intents[0]["entry"]["provenance"]["actor_id"] == "test-environment"
+    assert intents[0]["entry"]["scope"]["namespace_id"] == "test-environment:v1"
+    assert any(event["kind"] == "memory_retrieve" for event in events)
 
 
 def test_workflow_memory_injects_only_same_task_verified_judgments(tmp_path) -> None:

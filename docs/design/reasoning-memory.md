@@ -24,7 +24,7 @@ schema, canonical digest, or lifetime metadata is missing or inconsistent.
 ## Configured Workflow and AIME
 
 Omitting `memory` preserves the current Workflow behavior. Enable same-run,
-verifier-aware memory in a RunConfig with:
+adapter-driven memory in a RunConfig with:
 
 ```yaml
 memory:
@@ -83,8 +83,16 @@ mirrors `.alphaapollo/scratchpad.md` into each external solver workspace and
 commits the model-authored notes back to the Workflow journal after a successful
 call. Verifier workspaces never receive or update the scratchpad.
 
-After a verifier result has passed candidate-binding validation, the executor
-stores this record:
+Workflow memory ingestion is adapter-driven. `WorkflowMemorySession` observes
+every step output through a `WorkflowMemoryAdapter`; the configured adapter may
+project it into a `MemoryEntry` or return `None`. The default
+`VerificationMemoryAdapter` preserves the verifier-aware behavior used by the
+packaged AIME workflows. Other workflow compositions can inject an adapter for
+an authoritative environment, test runner, or other domain output without
+changing the memory core.
+
+After a verifier result has passed candidate-binding validation, the default
+adapter stores this record:
 
 - workflow, input, branch, and verifier step;
 - candidate text, candidate reference, and candidate SHA-256;
@@ -92,9 +100,9 @@ stores this record:
 - bounded verifier feedback.
 
 Before a later agent step, the executor queries only the same input and branch.
-Returned entries are appended under `# Workflow memory (untrusted verifier
-evidence)`. The prompt tells the model that candidate reasoning and verifier
-feedback remain fallible. Initial solver calls receive no memory, and verifier
+Returned entries are appended under `# Workflow memory (untrusted prior
+evidence)`. The prompt tells the model that prior outputs and normalized domain
+evidence remain fallible. Initial solver calls receive no memory, and verifier
 prompts are never modified.
 
 Every write intent, commit, and non-empty retrieval is fsynced to

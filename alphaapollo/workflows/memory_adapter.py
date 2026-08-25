@@ -1,0 +1,64 @@
+"""Domain adapter contracts for Workflow memory ingestion."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
+
+from alphaapollo.evolving.memory import MemoryEntry, MemoryScope
+from alphaapollo.workflows.records import WorkflowInput
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowMemoryContext:
+    """Stable Workflow coordinates supplied to one domain memory adapter."""
+
+    workflow_name: str
+    run_id: str
+    workflow_input: WorkflowInput
+    branch_index: int
+    step_id: str
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.workflow_name, str)
+            or not isinstance(self.run_id, str)
+            or not isinstance(self.step_id, str)
+            or not self.workflow_name.strip()
+            or not self.run_id.strip()
+            or not self.step_id.strip()
+        ):
+            raise ValueError("workflow_name, run_id, and step_id must be non-empty")
+        if not isinstance(self.workflow_input, WorkflowInput):
+            raise TypeError("workflow_input must be a WorkflowInput")
+        if (
+            isinstance(self.branch_index, bool)
+            or not isinstance(self.branch_index, int)
+            or self.branch_index < 0
+        ):
+            raise ValueError("branch_index must be a non-negative integer")
+
+
+@runtime_checkable
+class WorkflowMemoryAdapter(Protocol):
+    """Define domain scope, retrieval, and source-attributed entry projection."""
+
+    def scope(self, *, context: WorkflowMemoryContext) -> MemoryScope: ...
+
+    def retrieval_query(
+        self,
+        *,
+        context: WorkflowMemoryContext,
+        prompt: str,
+    ) -> str: ...
+
+    def project_output(
+        self,
+        output: object,
+        *,
+        context: WorkflowMemoryContext,
+        scope: MemoryScope,
+    ) -> MemoryEntry | None: ...
+
+
+__all__ = ["WorkflowMemoryAdapter", "WorkflowMemoryContext"]

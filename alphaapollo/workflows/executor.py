@@ -320,12 +320,12 @@ class WorkflowExecutor:
                 output=output,
             )
         )
-        if self._memory is not None and isinstance(output, VerificationResult):
-            self._memory.observe_verification(
+        if self._memory is not None:
+            self._memory.observe_output(
                 slot.workflow_input,
                 branch_index=slot.branch_index,
                 step_id=step.id,
-                result=output,
+                output=output,
             )
 
         if step.output:

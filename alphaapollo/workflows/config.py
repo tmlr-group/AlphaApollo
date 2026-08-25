@@ -543,7 +543,7 @@ class ExecutionConfig:
 
 @dataclass(frozen=True, slots=True)
 class MemoryConfig:
-    """Opt-in verifier-aware memory for one Workflow execution."""
+    """Opt-in adapter-driven memory for one Workflow execution."""
 
     mode: str = "working"
     top_k: int = 3
