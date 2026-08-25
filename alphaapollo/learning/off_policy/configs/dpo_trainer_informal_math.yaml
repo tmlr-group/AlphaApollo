@@ -17,6 +17,7 @@ alphaapollo:
     label_smoothing: 0.0
     reference_free: false
     reference_model_path: ${model.path}
+    reference_model_revision: null
 
 data:
   train_files: ${oc.env:AA_DPO_TRAIN_FILES,/data/informal_math/dpo_train.parquet}
@@ -35,6 +36,7 @@ data:
   require_reference_logps: true
   validate_reference_metadata: true
   reference_model_path: ${alphaapollo.dpo.reference_model_path}
+  reference_model_revision: ${alphaapollo.dpo.reference_model_revision}
   custom_cls:
     path: pkg://alphaapollo.data_preprocess.preference_dataset
     name: PairedPreferenceDataset

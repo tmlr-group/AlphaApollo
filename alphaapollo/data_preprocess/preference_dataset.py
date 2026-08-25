@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -25,10 +27,8 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import Dataset
-
 from verl.utils import tensordict_utils as tu
 from verl.utils.fs import copy_local_path_from_hdfs
-
 
 REF_CHOSEN_COLUMN = "ref_logprob_chosen"
 REF_REJECTED_COLUMN = "ref_logprob_rejected"
@@ -39,12 +39,16 @@ def _to_python(value: Any) -> Any:
 
     if isinstance(value, np.ndarray):
         return [_to_python(item) for item in value.tolist()]
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, np.generic):
+        return _to_python(value.item())
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         return [_to_python(item) for item in value]
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {str(key): _to_python(item) for key, item in value.items()}
     if hasattr(value, "as_py"):
         return _to_python(value.as_py())
+    if value is pd.NA or isinstance(value, float) and math.isnan(value):
+        return None
     return value
 
 
@@ -59,12 +63,99 @@ def tokenizer_fingerprint(tokenizer: Any) -> str:
         "eos_token_id": getattr(tokenizer, "eos_token_id", None),
         "pad_token_id": getattr(tokenizer, "pad_token_id", None),
     }
+    backend_tokenizer = getattr(tokenizer, "backend_tokenizer", None)
+    if backend_tokenizer is not None and hasattr(backend_tokenizer, "to_str"):
+        payload["backend_tokenizer"] = backend_tokenizer.to_str()
+    elif callable(getattr(tokenizer, "get_vocab", None)):
+        payload["vocab"] = sorted(
+            (str(token), int(token_id)) for token, token_id in tokenizer.get_vocab().items()
+        )
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
 def reference_metadata_path(parquet_path: str | Path) -> Path:
     return Path(f"{parquet_path}.refmeta.json")
+
+
+def preference_dataset_fingerprint(
+    dataframe: pd.DataFrame,
+    *,
+    prompt_key: str,
+    chosen_key: str,
+    rejected_key: str,
+) -> str:
+    """Hash preference inputs and cached reference log-probabilities in row order."""
+
+    columns = (
+        prompt_key,
+        chosen_key,
+        rejected_key,
+        REF_CHOSEN_COLUMN,
+        REF_REJECTED_COLUMN,
+    )
+    missing = sorted(set(columns).difference(dataframe.columns))
+    if missing:
+        raise ValueError(f"Preference dataframe is missing fingerprint columns: {missing}")
+
+    digest = hashlib.sha256()
+    header = json.dumps(
+        {"format_version": 1, "columns": columns, "num_preferences": len(dataframe)},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    digest.update(len(header).to_bytes(8, "big"))
+    digest.update(header)
+    for values in dataframe.loc[:, list(columns)].itertuples(index=False, name=None):
+        encoded = json.dumps(
+            [_to_python(value) for value in values],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        digest.update(len(encoded).to_bytes(8, "big"))
+        digest.update(encoded)
+    return digest.hexdigest()
+
+
+def build_reference_metadata(
+    dataframe: pd.DataFrame,
+    *,
+    tokenizer: Any,
+    reference_model_path: str,
+    reference_model_revision: str | None,
+    max_length: int,
+    truncation: str,
+    prompt_key: str,
+    chosen_key: str,
+    rejected_key: str,
+    apply_chat_template_kwargs: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build the cache contract shared by preprocessing and training."""
+
+    return {
+        "schema_version": 1,
+        "reference_model_path": str(reference_model_path),
+        "reference_model_revision": (
+            None if reference_model_revision is None else str(reference_model_revision)
+        ),
+        "tokenizer_fingerprint": tokenizer_fingerprint(tokenizer),
+        "max_length": int(max_length),
+        "truncation": str(truncation),
+        "prompt_key": str(prompt_key),
+        "chosen_key": str(chosen_key),
+        "rejected_key": str(rejected_key),
+        "apply_chat_template_kwargs": _to_python(apply_chat_template_kwargs),
+        "dataset_fingerprint": preference_dataset_fingerprint(
+            dataframe,
+            prompt_key=prompt_key,
+            chosen_key=chosen_key,
+            rejected_key=rejected_key,
+        ),
+        "logp_normalization": "sum",
+        "num_preferences": len(dataframe),
+    }
 
 
 class PairedPreferenceDataset(Dataset):
@@ -100,11 +191,14 @@ class PairedPreferenceDataset(Dataset):
         self.require_reference_logps = bool(config.get("require_reference_logps", True))
         self.validate_reference_metadata = bool(config.get("validate_reference_metadata", False))
         self.reference_model_path = config.get("reference_model_path", None)
+        self.reference_model_revision = config.get("reference_model_revision", None)
         self.apply_chat_template_kwargs = dict(config.get("apply_chat_template_kwargs", {}))
 
         if isinstance(parquet_files, str):
             parquet_files = [parquet_files]
-        self.parquet_files = [copy_local_path_from_hdfs(path, verbose=True) for path in parquet_files]
+        self.parquet_files = [
+            copy_local_path_from_hdfs(path, verbose=True) for path in parquet_files
+        ]
         if not self.parquet_files:
             raise ValueError("At least one preference parquet file is required")
 
@@ -123,24 +217,34 @@ class PairedPreferenceDataset(Dataset):
             raise ValueError("Preference dataset is empty")
 
         if self.validate_reference_metadata:
-            self._validate_metadata()
+            self._validate_metadata(frames)
 
-    def _validate_metadata(self) -> None:
-        expected_fingerprint = tokenizer_fingerprint(self.tokenizer)
-        for parquet_file in self.parquet_files:
+    def _validate_metadata(self, frames: list[pd.DataFrame]) -> None:
+        if self.reference_model_path is None:
+            raise ValueError(
+                "data.reference_model_path is required when reference metadata "
+                "validation is enabled"
+            )
+        for parquet_file, dataframe in zip(self.parquet_files, frames, strict=True):
             metadata_file = reference_metadata_path(parquet_file)
             if not metadata_file.is_file():
                 raise ValueError(f"Reference metadata sidecar is missing: {metadata_file}")
             metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
-            checks = {
-                "tokenizer_fingerprint": expected_fingerprint,
-                "max_length": self.max_length,
-                "truncation": self.truncation,
-                "logp_normalization": "sum",
-            }
-            if self.reference_model_path is not None:
-                checks["reference_model_path"] = str(self.reference_model_path)
-            for key, expected in checks.items():
+            expected_metadata = build_reference_metadata(
+                dataframe,
+                tokenizer=self.tokenizer,
+                reference_model_path=self.reference_model_path,
+                reference_model_revision=self.reference_model_revision,
+                max_length=self.max_length,
+                truncation=self.truncation,
+                prompt_key=self.prompt_key,
+                chosen_key=self.chosen_key,
+                rejected_key=self.rejected_key,
+                apply_chat_template_kwargs=self.apply_chat_template_kwargs,
+            )
+            for key, expected in expected_metadata.items():
+                if key not in metadata:
+                    raise ValueError(f"Reference metadata for {parquet_file} is missing {key!r}")
                 actual = metadata.get(key)
                 if actual != expected:
                     raise ValueError(
@@ -209,13 +313,16 @@ class PairedPreferenceDataset(Dataset):
         )
         if not full_ids[: len(prompt_ids)] == prompt_ids:
             raise ValueError(
-                "Tokenizer chat template does not preserve prompt+generation-prefix as a prefix of the full response"
+                "Tokenizer chat template does not preserve prompt+generation-prefix "
+                "as a prefix of the full response"
             )
 
         loss_mask = [0] * len(prompt_ids) + [1] * (len(full_ids) - len(prompt_ids))
         if len(full_ids) > self.max_length:
             if self.truncation == "error":
-                raise ValueError(f"DPO sequence length {len(full_ids)} exceeds max_length={self.max_length}")
+                raise ValueError(
+                    f"DPO sequence length {len(full_ids)} exceeds max_length={self.max_length}"
+                )
             if self.truncation == "right":
                 full_ids = full_ids[: self.max_length]
                 loss_mask = loss_mask[: self.max_length]
@@ -245,12 +352,16 @@ class PairedPreferenceDataset(Dataset):
             ref_chosen = float(row[REF_CHOSEN_COLUMN])
             ref_rejected = float(row[REF_REJECTED_COLUMN])
             if not np.isfinite(ref_chosen) or not np.isfinite(ref_rejected):
-                raise ValueError(f"Reference log-probabilities must be finite at preference row {index}")
+                raise ValueError(
+                    f"Reference log-probabilities must be finite at preference row {index}"
+                )
         else:
             ref_chosen = 0.0
             ref_rejected = 0.0
 
-        sample_id = row[self.sample_id_key] if self.sample_id_key in self.dataframe.columns else index
+        sample_id = (
+            row[self.sample_id_key] if self.sample_id_key in self.dataframe.columns else index
+        )
         return {
             "pair_id": int(index),
             "sample_id": str(sample_id),
@@ -291,11 +402,14 @@ class PairedPreferenceCollator:
             )
 
         output = {
-            key: tu.nested_tensor_from_tensor_list([row[key] for row in rows]) for key in self._SEQUENCE_KEYS
+            key: tu.nested_tensor_from_tensor_list([row[key] for row in rows])
+            for key in self._SEQUENCE_KEYS
         }
         output.update(
             {
-                "reference_logp": torch.tensor([row["reference_logp"] for row in rows], dtype=torch.float32),
+                "reference_logp": torch.tensor(
+                    [row["reference_logp"] for row in rows], dtype=torch.float32
+                ),
                 "pair_id": torch.tensor([row["pair_id"] for row in rows], dtype=torch.long),
                 "is_chosen": torch.tensor([row["is_chosen"] for row in rows], dtype=torch.bool),
             }
@@ -308,6 +422,8 @@ __all__ = [
     "PairedPreferenceDataset",
     "REF_CHOSEN_COLUMN",
     "REF_REJECTED_COLUMN",
+    "build_reference_metadata",
+    "preference_dataset_fingerprint",
     "reference_metadata_path",
     "tokenizer_fingerprint",
 ]

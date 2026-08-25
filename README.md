@@ -1,326 +1,391 @@
-<h1 align="center">
-<b>AlphaApollo: A System for Deep Agentic Reasoning</b>
-</h1>
+# AlphaApollo v3
 
-<p align="center">
-  <a href="https://alphaapollo.org/"><img src="https://img.shields.io/badge/Project%20Website-AlphaApollo"></a>
-  <a href="https://arxiv.org/abs/2510.06261"><img src="https://img.shields.io/badge/arXiv-2510.06261-b31b1b"></a>
-</p>
+AlphaApollo v3 is a research harness for **verified reasoning under a fixed
+compute budget**. The question it is built around is not "can a model produce an
+answer" but "how many answers can we *confirm* are right, for a budget fixed in
+advance."
 
-AlphaApollo is a multi-turn, environment-driven agentic reasoning and RL framework
-(informal-math / cli-sandbox / terminalbench / pinchbench agents). It supports
-tool-integrated reasoning, agentic post-training (multi-turn SFT and RL), and agentic
-self-evolution.
+That objective is stated exactly:
 
-> **This repository is the `verl`-submodule build (v1.0).** AlphaApollo was previously a
-> deeply-embedded fork of verl 0.3. As of **v1.0**, [verl](https://github.com/verl-project/verl)
-> is a **pinned, read-only git submodule** (`third_party/verl`, verl 0.9.0.dev @ `74cebc5`) and
-> every AlphaApollo customization — trainer, multi-turn rollout, reward system, config overlay,
-> and the CoDaPO algorithm — lives in a **downstream extension layer** (`alphaapollo/`) that
-> plugs into verl only through public seams (subclass / override / inject / register).
-> **Zero edits are made to the verl submodule**, so upgrading verl is
-> `git submodule update` + the regression gate, not a 200-file merge.
+> **Maximize verified solves under a fixed compute budget.** Given a fixed
+> compute budget `B`, solve as many problems *correctly* — verifier-confirmed —
+> as possible.
 
----
+The budget is a hard constraint; the verifier-confirmed solve count is the
+objective. Deliberately *not* the objective: tokens per second, number of agents,
+number of branches, raw model calls, or cost minimization. Cost is measured so
+the constraint can be enforced, never as the thing to drive down.
 
-## Repository layout
+That is the target the design aims at. This repository is an early
+implementation of it, and the two halves are not the same size yet —
+[Status](#status) is the honest inventory of which parts exist today. Everything
+below describes what is in this tree; where something is a goal, it says so.
 
-```
-alphaapollo/            # The AlphaApollo extension layer (all custom code)
-  ├─ trainer/           # AlphaApolloRayPPOTrainer, main_ppo/main_sft/main_generation, codapo.py, configs/
-  ├─ core/              # environments, multi_turn_rollout, evolving, tools, data flow
-  ├─ reward_model/      # ScalarRewardModel (verl-independent)
-  ├─ tools/             # rm_judge_hook, scalar_rm_worker (re-export shim)
-  ├─ data_preprocess/   # dataset preparation modules
-  └─ workflows/         # thin CLI wrappers (rl / sft / test / evo) over api.py
-examples/               # runnable configs + launch scripts (rl / sft / test / evo / scripts / demo)
-tests/                  # all tests
-  ├─ poc-scaffold/      # GPU-free verl-0.9 regression gate (the post-`submodule update` check)
-  ├─ trainer/           # trainer + CoDaPO parity unit tests
-  └─ research/          # environment / sandbox tests
-docs/                   # project documentation (ReadTheDocs)
-third_party/verl/       # pinned, read-only verl 0.9 submodule (DO NOT EDIT)
-installation.sh         # convenience installer  ·  INSTALL.md / VERSIONS.md / requirements-verl.txt
-```
+## The ideas this is built on
 
----
+**Verifier-first, not answer-first.** Models generate candidates; verifiers
+decide what counts as progress. This is structural here, not rhetorical: a
+verifier step is a first-class node in the workflow graph, its verdict picks the
+outgoing transition (finalize vs. revise), and in the ensemble preset a branch
+whose verdict is not `pass` is excluded from the vote.
 
-## Installation
+**Passing is not certifying.** The two are separate states, and the gap between
+them is enforced in code. `VerificationResult.certified` requires all of: a
+`pass` verdict, `trust_level >= 2`, `false_positive_risk == 0`, and a witness.
+`__post_init__` raises on any other combination, so an optimistic verifier
+cannot quietly mint trust. An LLM judge is structurally incapable of certifying.
 
-verl is **not** a PyPI dependency — it is the pinned submodule at `third_party/verl`, and it
-**must be installed editable before AlphaApollo** so that `import verl` resolves to the
-submodule (never the unrelated public `verl` package on PyPI). See `INSTALL.md` for the rationale.
+**Witness-oriented generation.** A claim worth trusting should leave behind
+something checkable. Certification requires a witness that is bound to the
+candidate it came from — results carry a `candidate_sha256`, and batch
+validation re-derives the request fingerprint and rejects a certified result
+whose witness no longer matches. Evidence that has drifted from its claim fails
+closed.
+
+**Cheap filters before expensive truth.** The intended ordering is LLM critique,
+then executable checks, then formal verification. Both ends exist in this tree —
+an LLM judge and a Lean 4 kernel checker, behind one batch interface — but the
+cascade that escalates between them does not. See [Status](#status).
+
+**Program-first, not chat-first.** A run is a *configuration*, not a script. You
+prepare a dataset into a stable on-disk build, point a composed YAML config at
+it, and execute it through a single entry point. Nothing about a run is
+expressed as imperative glue you have to re-read to know what happened.
+
+**Gold answers are structurally out of reach.** Prepared data keeps the gold
+answer on a private side the model never sees; `workflows/executor.py` is handed
+only public `WorkflowInput` values, and scoring joins the private side back in
+only after execution has returned. Leakage is prevented by the shape of the
+pipeline rather than by discipline.
+
+## Status
+
+This is a working repository, not a release. Package-level `README.md` files are
+the authoritative documentation for each component; this page is the map, the
+quickstart, and the honest summary.
+
+| Capability | State |
+| --- | --- |
+| Config-composed runs over prepared datasets, resumable per cell | Works |
+| Deterministic grading, aggregate JSON/Markdown reports, paired significance test between the tool and no-tool arms | Works |
+| An LLM-judge verifier wired end to end, steering control flow and ensemble vote eligibility | Works |
+| A Lean 4 kernel checker implemented against the same batch contract | Implemented, not reachable from the packaged config group |
+| Certification (`pass` + `trust_level >= 2` + zero false-positive risk + witness) | Invariant enforced; **no configured run can currently produce it** |
+| Verifier verdicts reaching the per-problem scored rows | **Not working today** — see [Verification](#verification) |
+| A compute budget enforced as a constraint over a run | Not implemented. Compute is bounded by static per-run caps |
+| Adaptive allocation: branch scheduling, progress estimation, marginal-value spend | Not implemented — goal |
+| Training / learning runtime | Partially built — see [Learning](#learning) |
+
+The last three rows are the largest gap between the design target and the code.
+There is no budget allocator, no branch scheduler, and no progress estimator in
+the evaluation path; total compute is a static product of problems, samples,
+ensemble replicas, turn caps, and token caps, fixed before the run starts.
+Notably, the `vanilla_ensemble` preset is a fixed-N majority vote with no early
+stopping — that is, it is the blind best-of-N *baseline* the design intends to
+beat, not an implementation of adaptive scaling.
+
+## Install
+
+Requires Python >= 3.10.
 
 ```bash
-# 1. Clone with the pinned verl submodule
-git clone --recurse-submodules <this-repo-url>
-cd apollo-v3-dev
-#    (already cloned without submodules? run:)
-git submodule update --init --recursive
-
-# 2. (GPU box) create an env, then run the convenience installer
-conda create -n alphaapollo python=3.11 -y && conda activate alphaapollo
-bash installation.sh
+python -m pip install -e .          # core: hydra-core, omegaconf, pydantic, numpy, pyyaml
+python -m pip install -e ".[api]"   # OpenAI-compatible model transport
+python -m pip install -e ".[data]"  # dataset preparation (datasets, pyarrow)
+python -m pip install -e ".[dev]"   # tests and lint
 ```
 
-`installation.sh` runs the load-bearing steps in the correct order:
-`git submodule update` → GPU stack (torch / flash-attn) → `pip install -e third_party/verl --no-deps`
-→ `pip install -e .` → runtime extras (vllm / peft / ray / …).
+The core install has no eager torch, Ray, verl, vLLM, or SGLang dependency.
+Other extras declared in `pyproject.toml`: `mcp`, `test`, `learning`, `math`,
+`data-parquet`, `environments`, `search-retriever`, `sokoban`.
+[`INSTALL.md`](INSTALL.md) covers the training environment and the pinned verl
+submodule; [`installation.sh`](installation.sh) automates the common path.
 
-**Or do it explicitly:**
+### Environment notes
+
+**`python3 -m venv` is not always available.** Some Linux distributions ship
+`python3` without `ensurepip`, so creating a virtualenv fails until the
+`python3-venv` system package is installed — on Debian and Ubuntu that is
+`apt install python3-venv`, which needs administrator rights.
+`installation.sh` checks for this up front and stops with an actionable message
+rather than leaving a half-made virtualenv behind. If you cannot install system
+packages, any self-contained Python >= 3.10 distribution that bundles pip works
+instead.
+
+**Scripts invoke `python`, not `python3`.** The shipped run scripts call bare
+`python`, so run them with your environment activated. A system that only
+provides `python3` on `PATH` will not resolve them.
+
+**SOCKS proxy.** If your shell exports a SOCKS proxy (`ALL_PROXY=socks5h://...`),
+the OpenAI client's `httpx` transport needs the SOCKS extra or every model call
+fails at connection setup:
 
 ```bash
-pip install -e third_party/verl --no-deps   # pinned verl 0.9, no transitive deps
-pip install -e .                            # AlphaApollo  (extras: ".[vllm]", ".[research]")
+python -m pip install "httpx[socks]"
 ```
 
-**Validated runtime matrix** (source-of-truth GPU env; see `requirements-verl.txt` + `VERSIONS.md`):
-`tensordict 0.10` · `vllm 0.8.5–0.12` (validated at 0.12) · `transformers` pinned by vllm (4.57.6) ·
-`torch 2.9+cu128` · `flash-attn 2.8.3` · `ray 2.55` · CUDA 12.x GPU (validated on 8× A800-80GB).
-The pins in `installation.sh` are a convenience baseline — for exact reproduction use the matrix above.
-
-> **H100 (sm_90a) users:** ensure `which ptxas` resolves to the CUDA 12.x toolchain — see [Troubleshooting](#h100--sm_90a-vllm-or-triton-crash-at-launch).
-
-### Verify the install
+**Hugging Face mirror.** Where `huggingface.co` is unreachable, dataset
+preparation needs a mirror endpoint:
 
 ```bash
-# verl resolves to the pinned submodule (path printed should be under third_party/verl)
-python -c "import verl; print(verl.__file__)"
-
-# GPU-free regression gate — 37 tests, the mandatory post-`submodule update` check
-pytest tests/poc-scaffold/
+export HF_ENDPOINT=https://hf-mirror.com
 ```
 
----
+Note that `examples/aime/_aime26_common.sh` deliberately *unsets* inherited
+proxies when the endpoint is loopback, and leaves them intact when
+`ALPHAAPOLLO_BASE_URL` names a remote service — so the SOCKS extra matters
+exactly in the remote-endpoint case.
+
+## Quickstart
+
+Build the prepared AIME 2026 dataset, then run the no-tool baseline over one
+problem against an OpenAI-compatible server.
+
+```bash
+# 1. Prepare data. Writes data/aime2026_30/v1/{public,private}/ + manifest.json
+python -m alphaapollo.data_preprocess.prepare_aime \
+  --data-source MathArena/aime_2026 \
+  --dataset-name aime2026_30 \
+  --output-root data
+
+# 2. Run one problem through the vanilla solver-and-verifier workflow.
+ALPHAAPOLLO_BASE_URL=http://127.0.0.1:8001/v1 \
+ALPHAAPOLLO_MODEL=your-served-model \
+OPENAI_API_KEY=EMPTY \
+python -m alphaapollo.workflows.main \
+  --config examples/aime/configs/aime26_vanilla.yaml \
+  --set execution.limit=1
+```
+
+`ALPHAAPOLLO_BASE_URL` and `ALPHAAPOLLO_MODEL` are read by the example config
+through OmegaConf env interpolation, so they point the run at any
+OpenAI-compatible endpoint — local or remote — without editing YAML. Set them to
+whatever serves your model; the values above assume a server on loopback port
+8001. Drop `--set execution.limit=1` to run the full 30-problem set.
+
+`bash examples/aime/run_aime26_vanilla.sh` is a convenience wrapper that does
+both steps: it pins the repository root, handles the loopback-endpoint proxy
+case, builds the dataset, and then invokes exactly the command above. It forwards
+any extra arguments through, so `--set ...` works on the wrapper too.
+
+## Architecture
+
+```
+                         Workflow Orchestration (top layer)
+                                       │
+                                       ▼
+                          AgentRuntime (common protocol)
+                                       │
+                  ┌────────────────────┴────────────────────┐
+                  ▼                                         ▼
+   AlphaApolloAgentRuntime                   ExternalAgentRuntime (Codex/pi)
+              │                              │              │           │
+              └──────────────┬───────────────┘              │           │
+                             ▼                              ▼           ▼
+                     Environment (required for       Agent-native    Optional MCP/
+                     AlphaApollo runtime; optional       Tools       runtime bridge
+                       for external runtime)                            │
+                                 │                                      │
+                                 └──────────────────┬───────────────────┘
+                                                    ▼
+                             AlphaApollo Tool Executor / Sandbox
+                                        (lower layer)
+```
+
+Top layer is `alphaapollo/workflows/`; the `AgentRuntime` ABC and both
+implementations are `alphaapollo/reasoning/runtime/`, with one module per vendor
+under `runtime/external/agents/` and the tool-serving bridge under
+`runtime/external/bridge/`. The Environment contract and the executor and
+sandbox backends at the bottom are `alphaapollo/common/environment/` and
+`alphaapollo/common/execution/`.
+
+## Package layout
+
+```text
+alphaapollo/
+├── common/          # shared primitives: generation, environment, execution, grader, prompts, trajectory, artifacts
+├── reasoning/       # runtime/ (batched model-to-Environment loop) and verification/
+├── workflows/       # the run entry point: config, data, executor, scoring, report
+├── data_preprocess/ # core.py, io.py, prepare_aime.py, prepare_custom_data.py, robotics/
+├── learning/        # optional verl-facing training runtime (see status below)
+└── configs/         # packaged Hydra config groups
+```
+
+Each of these has its own `README.md`, and they are current — read them rather
+than this file for detail:
+
+| Package | Covers |
+| --- | --- |
+| [`alphaapollo/common/README.md`](alphaapollo/common/README.md) | ownership boundaries and the module map, including which files are stable import facades |
+| [`alphaapollo/reasoning/README.md`](alphaapollo/reasoning/README.md) | the runtime/verification split and the external-agent vendor registry |
+| [`alphaapollo/workflows/README.md`](alphaapollo/workflows/README.md) | the run pipeline, reserved config fields, and the example invocations |
+| [`alphaapollo/data_preprocess/README.md`](alphaapollo/data_preprocess/README.md) | both preparers, every flag, the output layout, and refused flag combinations |
+| [`alphaapollo/learning/README.md`](alphaapollo/learning/README.md) | the training runtime's scope and provenance |
+| [`examples/README.md`](examples/README.md) | what each example directory is for |
 
 ## Configuration
 
-Two complementary config surfaces:
+`alphaapollo/configs/workflow.yaml` is the packaged Hydra composition root. It
+selects one option from each config group:
 
-1. **Hydra trainer configs** — `alphaapollo/trainer/configs/` (`ppo_trainer_informal_math`,
-   `ppo_trainer_informal_math_codapo`, `sft_trainer_informal_math`, `ppo_trainer_smoke`).
-   Selected with `--config-name <name>`; any field is overridable on the command line
-   (`key=value`, dotted paths). AlphaApollo's custom fields live under the `alphaapollo.*`
-   and `env.*` namespaces (never inside verl dataclass namespaces).
-2. **Workflow YAML configs** — `examples/configs/*.yaml`, consumed by the `alphaapollo.workflows.*`
-   wrappers; each declares `preprocess` steps + a `runner` (module + overrides).
+```yaml
+defaults:
+  - preset@workflow: vanilla_reasoning
+  - dataset: default
+  - runtime@runtimes.solver: alphaapollo
+  - runtime@runtimes.verifier_runtime: alphaapollo_verifier
+  - verifier@verifiers.verifier: agent
+  - environment: default
+  - _self_
+```
 
-**Environment-specific values you must edit** before running the example scripts (they are pinned
-to the author's box): `CUDA_VISIBLE_DEVICES`, `model_path` / `actor_rollout_ref.model.path`,
-`data.train_files` / `data.val_files`, `trainer.default_local_dir`, and `trainer.n_gpus_per_node`.
-vLLM 0.12 dropped xFormers, so the scripts export `VLLM_ATTENTION_BACKEND=FLASH_ATTN`.
+The groups available on disk are `dataset/` (`default`), `environment/`
+(`default`, `none`), `preset/` (`vanilla_reasoning`, `vanilla_ensemble`,
+`python_code_reasoning`, `bash_reasoning`), `runtime/` (`alphaapollo`,
+`alphaapollo_verifier`, `external`), and `verifier/` (`agent`).
 
----
+A runnable config inherits that root and overrides only what differs — its
+dataset, model, tools, scoring, and output directory. Composition is resolved
+before strict `RunConfig` validation. Standalone JSON/YAML recipes are also
+accepted by `--config`.
 
-## Running
+`python -m alphaapollo.workflows.main` accepts `--config` (required), `--set`
+for dotted-path overrides (repeatable), `--workdir`, `--no-resume`, `--quiet`,
+`--shard I/N` (zero-based `I`), and `--reverse`. Flag abbreviations are
+disabled, so spell each one out.
 
-All RL/eval training entry points run through the migrated trainer
-`python -m alphaapollo.trainer.main_ppo` / `…main_generation` (Hydra `@main` entries). The example
-scripts wrap them with a known-good set of overrides — start there and edit the paths/devices above.
+What actually bounds the compute a run spends: `execution.samples` (seeds per
+problem), `execution.limit` (problems), `execution.concurrency` (workers, not a
+spend cap), the preset's `ensemble.replicas` and per-transition
+`max_iterations`, and per-runtime `sampling.max_tokens`, `max_turns`, and
+backend timeout and retry counts. These are static caps chosen up front, not a
+budget the runtime allocates.
 
-### Reinforcement learning (multi-turn, "每步一行")
+### Runnable recipes
+
+`examples/aime/` holds the recipes the repository's own tests exercise. The
+three AIME 2026 configs differ only in what the solver may use, and in the
+solver role prompts that say so — a tool grant alone does not reach the model's
+instructions:
+
+| Config | Tools |
+| --- | --- |
+| `examples/aime/configs/aime26_vanilla.yaml` | none |
+| `examples/aime/configs/aime26_tool.yaml` | internal `<python_code>` text protocol |
+| `examples/aime/configs/aime26_cli.yaml` | `bash`, via standard OpenAI tool calls |
+
+The `cli` variant requires an endpoint that exposes OpenAI-compatible tool calls
+with the model's matching tool-call parser. `examples/aime/configs/external_*.yaml`
+are single-problem smoke recipes for the external agent runtimes (Claude Code,
+Codex, and a fake stand-in).
+
+## Data pipeline
+
+The preparers share one build pipeline in `data_preprocess/core.py` and produce
+the same layout:
+
+- `python -m alphaapollo.data_preprocess.prepare_aime` — AIME row conventions
+  compiled in. Enforces an integer answer in `[0, 999]`, sets
+  `answer_type="integer"` and `grader_id="integer_answer"`.
+- `python -m alphaapollo.data_preprocess.prepare_custom_data` — knows nothing
+  about your data. You state `--question-key`, `--answer-key`, `--id-key`,
+  `--metadata-keys`, and `--grader-id`.
+- `python -m alphaapollo.data_preprocess.robotics.prepare_robocasa` — the
+  vendored RoboCasa365 task suite. No text answer: the scene triplet rides in
+  the private `env_payload` and `grader_id="environment_success"` names the
+  simulator as the oracle.
+
+The first two take a Hub repo id or a local `.parquet` / `.jsonl` / `.json` path
+via `--data-source`; `prepare_robocasa` reads its vendored snapshot. Output is **Parquet by default**; `--format jsonl` and
+`--format json` are supported. A build lands under `$ALPHAAPOLLO_DATA_DIR` (or
+`~/.alphaapollo/data_preprocess`) unless `--output-root` says otherwise:
+
+```text
+aime2026_30/v1/
+├── public/train.parquet     # model-visible inputs only
+├── private/train.parquet    # gold answer, grader config, provenance
+└── manifest.json            # source revision, build fingerprint, row counts, digests
+```
+
+The public/private split is the point, as described above. Private gold for
+ordinary scored evaluation is joined by the scoring layer only after
+`run_workflow()` returns. An opt-in Environment-only channel can instead load
+`env_payload` from one explicitly selected `private/<split>.<suffix>` file; that
+payload stays outside prompts and result metadata. See
+`alphaapollo/workflows/README.md` for the split, format, and `direct` envelope
+contract. Existing outputs are reused when the manifest's build fingerprint
+matches; `--if-exists refresh` rebuilds, `--if-exists error` fails if the
+directory exists.
+
+## Scoring
+
+**Correctness is decided by a deterministic grader, not by the verifier.**
+`alphaapollo/common/grader/` holds policy-free answer normalization and
+deterministic grading. Every prepared row carries a `grader_id` on its private
+side naming the grader an evaluation run should score it with. Registered ids
+are `exact_match`, `integer_answer`, and `math_expression` — the last is
+registered lazily because it needs the optional `math` extra; sympy is imported
+only when an expression is actually graded, not when the grader is looked up or
+constructed. Nothing validates the id at preparation time, so a typo surfaces
+only when a run tries to grade.
+
+An answer that cannot be extracted is recorded as absent rather than wrong, and
+counts conservatively. Repeated runs write per-cell trajectories and results plus
+an aggregate JSON and Markdown report covering accuracy, `pass@k`, token and
+wall-clock totals with an explicit evidence-completeness status, ensemble
+consensus, and an exact paired McNemar test when both the `python_code` and
+`no_tool` arms are present in the same report.
+
+## Verification
+
+`alphaapollo/reasoning/verification/` provides one batch-first `Verifier`
+contract with two implementations: `AgentVerifier`, an LLM judge whose reply is
+strictly parsed into `pass` / `fail` / `inconclusive`, and `Lean4Verifier`, which
+splices a candidate proof into a trusted theorem template and runs the Lean 4
+toolchain in a container sandbox. Results are bound to the candidate they judge
+by `candidate_sha256`, and batch validation rejects any result that does not
+match its request.
+
+Be precise about what this currently certifies, because the answer is nothing:
+
+- **`AgentVerifier` never certifies, by construction.** It sets no trust level,
+  no false-positive risk, and no witness, so the certification invariant cannot
+  be satisfied. It is the verifier every packaged config selects.
+- **`Lean4Verifier` can certify in principle but not in practice.** It needs a
+  witness store that the workflow composition root never supplies, and no
+  shipped YAML selects it. No config-driven run can currently emit
+  `certified: true`.
+- **Verdicts do not reach the per-problem scored rows.** A verdict is only
+  carried onto a scored row when the run's final output is the exact candidate
+  the verifier judged. Every shipped preset ends with a `finalizer` step that
+  re-emits the answer under a new task identity, which deliberately breaks that
+  binding — so scored rows record `verdict: inconclusive` and
+  `certified: false` regardless of what the verifier said.
+
+The verdict is not lost: it drives control flow (finalize vs. revise), gates
+ensemble vote eligibility, and is written in full to the trajectory. But **this
+repository does not report verified-solve rates today**, and no number it
+produces should be read as one. Reaching the north star metric requires closing
+that reporting gap first.
+
+## Learning
+
+`alphaapollo/learning/` is **partially built and not part of the quickstart.**
+It contains a migrated verl-facing training runtime — adapters, on-policy
+rollout and reward attribution, an off-policy SFT entry, environment managers,
+and text-optimization scaffolding — but algorithm implementations are
+deliberately excluded from this base and land in separate PRs
+(`off_policy/algorithms/template.py` is a template, not an algorithm). Treat it
+as a seam under construction; see
+[`alphaapollo/learning/README.md`](alphaapollo/learning/README.md) for scope.
+
+## Tests
 
 ```bash
-# no-tool informal-math GRPO (edit CUDA_VISIBLE_DEVICES / model_path / data paths inside the script)
-bash examples/rl/run_rl_informal_math_no_tool.sh
-
-# tool-integrated variant
-bash examples/rl/run_rl_informal_math_tool.sh
+python -m pip install -e ".[dev]"
+python -m pytest
 ```
 
-Equivalent direct invocation:
+## License
 
-```bash
-python -m alphaapollo.trainer.main_ppo \
-  --config-name ppo_trainer_informal_math \
-  algorithm.adv_estimator=grpo \
-  actor_rollout_ref.model.path=Qwen/Qwen2.5-3B-Instruct \
-  data.train_files=$HOME/data/.../train.parquet \
-  data.val_files=$HOME/data/.../test.parquet \
-  env.env_name=informal_math_training env.rollout.n=8 \
-  trainer.n_gpus_per_node=2 trainer.total_epochs=1
-```
-
-### CoDaPO RL
-
-CoDaPO (Confidence-and-Difficulty-adaptive Policy Optimization) is selected purely through verl's
-public registry — `algorithm.adv_estimator=codapo` plus the `alphaapollo.codapo.*` knobs:
-
-```bash
-bash examples/scripts/run_codapo_informal_math_no_tool.sh
-# i.e. python -m alphaapollo.trainer.main_ppo \
-#        --config-name ppo_trainer_informal_math_codapo \
-#        algorithm.adv_estimator=codapo \
-#        alphaapollo.codapo.percentile=0.75 \
-#        alphaapollo.codapo.repeat_count=4 \
-#        alphaapollo.codapo.weight_offset=0.1 ...
-```
-
-### Supervised fine-tuning (SFT)
-
-SFT uses verl 0.9's native trainer via `torchrun`:
-
-```bash
-bash examples/sft/run_sft_informal_math_no_tool.sh
-# i.e. python -m alphaapollo.trainer.main_sft --config-name sft_trainer_informal_math
-# (torchrun launcher used for distributed: see the script or INSTALL.md)
-```
-
-### Evaluation / multi-turn generation
-
-```bash
-bash examples/test/run_test_informal_math_no_tool.sh
-# i.e. python -m alphaapollo.trainer.main_generation ...   (n-samples env-driven eval)
-```
-
-### Agentic self-evolution
-
-Serve the policy/verifier model(s) first, then run the evolution loop:
-
-```bash
-python alphaapollo/utils/ray_serve_llm.py \
-  --model_path Qwen/Qwen3-4B-Instruct-2507 --gpus "0,1" --port 8000 --model_id "qwen3_4b_inst"
-
-bash examples/evo/run_evo_informal_math.sh
-# i.e. python -m alphaapollo.core.generation.evolving.evolving_main --config examples/configs/vllm_informal_math.yaml
-```
-
-### Config-driven wrappers (optional)
-
-The thin `alphaapollo.workflows.*` CLIs run preprocess + trainer from a single YAML:
-
-```bash
-python -m alphaapollo.workflows.rl   --config examples/configs/rl_informal_math_no_tool.yaml
-python -m alphaapollo.workflows.sft  --config examples/configs/sft_informal_math_no_tool.yaml
-python -m alphaapollo.workflows.test --config examples/configs/test_informal_math_no_tool.yaml
-python -m alphaapollo.workflows.evo  --config examples/configs/vllm_informal_math.yaml
-# extra hydra-style overrides may be appended, e.g.  trainer.total_epochs=2
-```
-
-### Merge a trained checkpoint
-
-FSDP shards are merged with verl's native merger (the fork's `model_merger.py` was removed):
-
-```bash
-python -m verl.model_merger merge --backend fsdp \
-  --local_dir <ckpt_dir>/actor --target_dir <hf_output_dir>
-```
-
----
-
-## Testing & the regression gate
-
-The GPU-free `tests/poc-scaffold/` suite is the **contract for upgrading verl**: it pins the verl-0.9
-public seams AlphaApollo depends on (advantage equivalence, DataProto format, rollout assembly, API
-surface, input dataflow, reward migration, weight-sync order, entrypoint import smoke).
-
-```bash
-pytest tests/poc-scaffold/   # 37 tests — run after every `git submodule update`
-pytest tests/trainer/        # 47 tests — trainer + CoDaPO numeric-parity units
-pytest tests/research/       # environment / sandbox tests
-```
-
-> Run tests in the environment where the verl submodule is installed editable (`import verl` must
-> resolve under `third_party/verl`). GPU RL runs additionally require the validated CUDA/vLLM stack.
-
----
-
-## Upgrading verl
-
-```bash
-cd third_party/verl && git fetch && git checkout <new-sha> && cd -
-git add third_party/verl
-pytest tests/poc-scaffold/        # gate must stay green; investigate any failure as a seam change
-```
-
-The current pin is recorded in `VERSIONS.md`. **Never edit files under `third_party/verl/`** —
-all customization belongs in `alphaapollo/`.
-
----
-
-## Research: CLI sandbox & benchmarks (optional)
-
-`alphaapollo.core.environments.sandbox` provides a unified environment interface for CLI agents against
-SWE-bench / TerminalBench. Requires a running Docker daemon (`docker info`).
-
-```bash
-pip install -e ".[research]"          # swebench, terminal-bench, docker, pyyaml
-
-# Docker sandbox smoke (no benchmark packages / vLLM needed)
-docker pull python:3.11-slim
-python tests/research/run_cli_sandbox_env.py        # -> "✓ CLISandboxEnv test runner PASSED"
-
-# TerminalBench env smoke
-python tests/research/run_terminalbench_env.py      # -> "✓ TerminalBenchEnv test runner PASSED"
-
-# Full end-to-end smoke (1 SWE-bench + 1 TerminalBench task + split generation)
-python tests/research/smoke_test.py \
-  --config examples/configs/research/phase1_smoke_test.yaml
-#   flags: --skip-terminalbench | --skip-swebench | --skip-splits
-```
-
-**Agent context** — generate per-assistant entry files (`CLAUDE.md`, `AGENTS.md`) from a single
-`.agent-context/CONTEXT.md` source:
-
-```bash
-alphaapollo-context generate            # or: python -m alphaapollo.core.tools.context generate
-```
-
----
-
-## Documentation
-
-Full docs live in [`docs/`](docs/) (ReadTheDocs): getting started, configuration, core modules,
-algorithms (RL / SFT / evolving), and contribution guides. Before using the local RAG tool, see
-[RAG Service Setup](docs/core-modules/tools.md#rag-service-setup).
-
-## Troubleshooting
-
-### H100 / sm_90a: vLLM or Triton crash at launch
-
-**Symptom:** vLLM or a Triton kernel crashes at startup with an error referencing `sm_90a` (H100 GPU SM architecture):
-
-```
-RuntimeError: CUDA error: no kernel image is available for execution on the device
-ptxas: fatal   : Unresolved extern function ...
-```
-
-**Root cause:** Your `PATH` resolves `ptxas` (the PTX assembler) to an older CUDA installation (e.g., `/usr/local/cuda-11.5/bin/ptxas`) instead of the CUDA 12.x toolchain that built the installed wheels. `ptxas` cannot compile SM 90a (H100) code from a CUDA 11.x binary.
-
-**Fix:** Verify that `which ptxas` points to the CUDA 12.x bin directory:
-
-```bash
-which ptxas
-# expected: /usr/local/cuda-12.x/bin/ptxas  (or your env's cuda-12.x path)
-# NOT: /usr/local/cuda-11.5/bin/ptxas
-```
-
-If `ptxas` resolves to the wrong path, prepend the CUDA 12.x bin to your `PATH`:
-
-```bash
-export PATH=/usr/local/cuda-12.x/bin:$PATH   # replace 12.x with your installed version
-```
-
-Then relaunch the training script.
-
-## Acknowledgement
-
-AlphaApollo is built upon the open-source projects
-[verl](https://github.com/volcengine/verl),
-[verl-agent](https://github.com/langfengQ/verl-agent/tree/master),
-[vllm](https://github.com/vllm-project/vllm), and
-[sglang](https://github.com/sgl-project/sglang). We sincerely thank the contributors of these
-projects for their valuable work and support.
-
-## Cite
-
-If you find **AlphaApollo** useful in your research, please consider citing our work:
-
-```bibtex
-@article{zhou2025alphaapollo,
-  title = {{AlphaApollo}: A System for Deep Agentic Reasoning},
-  author = {Zhou, Zhanke and Cao, Chentao and Feng, Xiao and Li, Xuan and Li, Zongze and Lu, Xiangyu and Yao, Jiangchao and Huang, Weikai and Cheng, Tian and Zhang, Jianghangfan and Jiang, Tangyu and Xu, Linrui and Zheng, Yiming and Miranda, Brando and Liu, Tongliang and Koyejo, Sanmi and Sugiyama, Masashi and Han, Bo},
-  journal = {arXiv preprint arXiv:2510.06261},
-  year = {2025}
-}
-```
+Apache License 2.0 — see [`LICENSE`](LICENSE) and [`Notice.txt`](Notice.txt).

@@ -21,7 +21,8 @@ swap the trainer construction for AlphaApolloRayPPOTrainer and inject envs/traj_
 
 Design rules:
   - Adaptation 1: AlphaApolloTrainer -> AlphaApolloRayPPOTrainer (canonical trainer name)
-  - Adaptation 2: reuse parent fragments (add_*/init_resource_pool_mgr) - do NOT wholesale-copy verl run()
+  - Adaptation 2: reuse parent fragments (add_*/init_resource_pool_mgr); do not
+    wholesale-copy verl run()
   - RL main chain is pure episode rule reward, no model RM -> do NOT register RewardModel role;
     do NOT pass reward_fn (built inside trainer __init__)
   - verl rollout.n MUST be 1; GRPO grouping is in env.rollout.n
@@ -29,7 +30,6 @@ Design rules:
 
 from __future__ import annotations
 
-import ray
 from verl.trainer.main_ppo import TaskRunner, create_rl_dataset, create_rl_sampler
 
 
@@ -37,15 +37,10 @@ class AlphaApolloTaskRunner(TaskRunner):
     def run(self, config):
         from omegaconf import OmegaConf
         from verl.utils import hf_processor, hf_tokenizer
-        from verl.utils.fs import copy_to_local
         from verl.utils.dataset.rl_dataset import collate_fn
+        from verl.utils.fs import copy_to_local
 
         OmegaConf.resolve(config)
-
-        # Registers @register_adv_est("codapo") as an import side-effect.
-        # Must run BEFORE AlphaApolloRayPPOTrainer is instantiated/fit() resolves
-        # adv_estimator, so the "codapo" registry entry exists when needed.
-        import alphaapollo.learning.on_policy.algorithms.codapo  # noqa: F401 — registration side-effect
 
         # --- Reuse parent worker registration (actor/critic/ref — do not copy verl run() body) ---
         actor_rollout_cls, ray_worker_group_cls = self.add_actor_rollout_worker(config)
@@ -96,8 +91,8 @@ class AlphaApolloTaskRunner(TaskRunner):
         # Validate against a throwaway copy of the config with that AA-effective
         # batch size substituted in. The real config object passed to dataset /
         # trainer construction below is untouched, so training math is unchanged.
+        from verl.trainer.ppo.utils import need_critic, need_reference_policy
         from verl.utils.config import validate_config
-        from verl.trainer.ppo.utils import need_reference_policy, need_critic
 
         group_size = config.get("env", {}).get("rollout", {}).get("n", 1)
         validation_config = config
@@ -122,26 +117,39 @@ class AlphaApolloTaskRunner(TaskRunner):
         tokenizer = hf_tokenizer(local_path, trust_remote_code=trust)
         processor = hf_processor(local_path, trust_remote_code=trust, use_fast=True)
 
-        # --- AlphaApollo injection: envs + traj_collector ---
-        from alphaapollo.core.environments import make_envs
-        from alphaapollo.core.generation.multi_turn_rollout import TrajectoryCollector
+        # --- AlphaApollo injection: Common per-episode Environment providers ---
+        from alphaapollo.learning.on_policy.environment_providers import (
+            make_environment_providers,
+        )
         from alphaapollo.learning.on_policy.registry import trainer_class_for
+        from alphaapollo.learning.on_policy.rollout import TrajectoryCollector
 
-        envs, val_envs = make_envs(config)
-        traj_collector = TrajectoryCollector(config=config, tokenizer=tokenizer, processor=processor)
+        traj_collector = TrajectoryCollector(
+            config=config,
+            tokenizer=tokenizer,
+        )
 
         # GRPO grouping is via env.rollout.n; verl rollout.n MUST be 1
-        assert config.actor_rollout_ref.rollout.n == 1, \
+        assert config.actor_rollout_ref.rollout.n == 1, (
             "GRPO 通过 env.rollout.n 实现，verl rollout.n 必须为 1"
+        )
 
         # --- datasets ---
         # Pass max_samples from config — parity with verl parent main_ppo.py:280-295.
         train_dataset = create_rl_dataset(
-            config.data.train_files, config.data, tokenizer, processor, is_train=True,
+            config.data.train_files,
+            config.data,
+            tokenizer,
+            processor,
+            is_train=True,
             max_samples=config.data.get("train_max_samples", -1),
         )
         val_dataset = create_rl_dataset(
-            config.data.val_files, config.data, tokenizer, processor, is_train=False,
+            config.data.val_files,
+            config.data,
+            tokenizer,
+            processor,
+            is_train=False,
             max_samples=config.data.get("val_max_samples", -1),
         )
         train_sampler = create_rl_sampler(config.data, train_dataset)
@@ -149,23 +157,30 @@ class AlphaApolloTaskRunner(TaskRunner):
         # --- build the trainer (per-algorithm subclass, selected by adv_estimator) ---
         # do NOT pass reward_fn — EpisodeRewardManager is constructed inside trainer __init__
         TrainerCls = trainer_class_for(config.algorithm.adv_estimator)
-        trainer = TrainerCls(
-            config=config,
-            tokenizer=tokenizer,
-            processor=processor,
-            role_worker_mapping=self.role_worker_mapping,
-            resource_pool_manager=resource_pool_manager,
-            ray_worker_group_cls=ray_worker_group_cls,
-            train_dataset=train_dataset,
-            val_dataset=val_dataset,
-            collate_fn=collate_fn,
-            train_sampler=train_sampler,
-            # AlphaApollo multi-turn injection
-            traj_collector=traj_collector,
-            envs=envs,
-            val_envs=val_envs,
-        )
-        # super().init_workers() internally wires LLMServerManager -> HYBRID.
-        # AlphaApolloRayPPOTrainer.init_workers() then injects llm_client into traj_collector.
-        trainer.init_workers()
-        trainer.fit()
+        envs, val_envs = make_environment_providers(config)
+        try:
+            trainer = TrainerCls(
+                config=config,
+                tokenizer=tokenizer,
+                processor=processor,
+                role_worker_mapping=self.role_worker_mapping,
+                resource_pool_manager=resource_pool_manager,
+                ray_worker_group_cls=ray_worker_group_cls,
+                train_dataset=train_dataset,
+                val_dataset=val_dataset,
+                collate_fn=collate_fn,
+                train_sampler=train_sampler,
+                # AlphaApollo multi-turn injection
+                traj_collector=traj_collector,
+                envs=envs,
+                val_envs=val_envs,
+            )
+            # super().init_workers() internally wires LLMServerManager -> HYBRID.
+            # AlphaApolloRayPPOTrainer.init_workers() then injects the backend into collector.
+            trainer.init_workers()
+            trainer.fit()
+        finally:
+            # Learning owns the long-lived Common worker pools; Reasoning owns
+            # only the per-trajectory Environment wrappers created from them.
+            envs.close()
+            val_envs.close()

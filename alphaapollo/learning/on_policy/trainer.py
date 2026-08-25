@@ -20,33 +20,31 @@ The only structural change relative to verl's parent fit() is the rollout/union
 step: instead of `batch.repeat(n).union(gen_batch_output)`, the multi-turn rollout
 already returns one row per (trajectory, step), so `batch` is replaced outright by
 `gen_batch_output`. Advantage computation stays verl-native and, for the default
-(non-codapo) estimators, is a byte-identical call to the same `compute_advantage`
-verl's own fit() uses — see DRIFT.md for why this is safe to leave unmodified.
+estimators, uses the same ``compute_advantage`` call as verl's own fit loop.
 """
 
 from __future__ import annotations
 
-import os
 from pprint import pprint
 
 import numpy as np
 import torch
 from omegaconf import OmegaConf
-
 from verl import DataProto
 from verl.protocol import pad_dataproto_to_divisor
 from verl.trainer.ppo.ray_trainer import (
     RayPPOTrainer,
+    apply_kl_penalty,
     compute_advantage,
     compute_response_mask,
-    apply_kl_penalty,
 )
 from verl.utils.debug import marked_timer
 from verl.utils.metric import reduce_metrics
 from verl.utils.tracking import Tracking
 
-from .reward_manager import penalty as algos
 from . import metrics as aa_metrics
+from .reward_manager import penalty as algos
+from .rollout.provenance import synchronize_rollout_weights, tokenizer_fingerprints
 
 
 class AlphaApolloRayPPOTrainer(RayPPOTrainer):
@@ -59,10 +57,14 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
 
         # verl 0.9's base trainer does not accept reward_fn, so build the
         # rule-reward EpisodeRewardManager here (no model RM in the RL main loop).
-        from alphaapollo.core.reward_manager import EpisodeRewardManager
+        from alphaapollo.learning.on_policy.reward_manager.episode import (
+            EpisodeRewardManager,
+        )
+
         aa = self.config.get("alphaapollo", {})
-        self.reward_fn = EpisodeRewardManager(self.tokenizer, num_examine=0,
-                                              normalize_by_length=aa.get("normalize_by_length", False))
+        self.reward_fn = EpisodeRewardManager(
+            self.tokenizer, num_examine=0, normalize_by_length=aa.get("normalize_by_length", False)
+        )
 
     # ---------------------------------------------------------------- algo hooks
     # Template-method seams so per-algorithm trainers (algorithms/<algo>/) plug in
@@ -73,6 +75,11 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         """Transform the PRE-rollout batch (default: identity). batch_idx is the raw
         dataloader-yield counter (0-based, persists across epochs)."""
         return batch
+
+    def _postprocess_trajectories(self, trajectories, *, is_train: bool):
+        """Algorithm hook over the stable Learning trajectory contract."""
+
+        return trajectories
 
     def _compute_advantage(self, batch: DataProto, batch_idx: int, metrics: dict) -> DataProto:
         """Compute advantages (default: verl-native compute_advantage).
@@ -93,7 +100,43 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
     # ------------------------------------------------------------------ init_workers
     def init_workers(self):
         super().init_workers()
-        self.traj_collector.llm_client = self.llm_server_manager.get_client()
+        # Learning owns the HYBRID rollout workers, server manager, and weight
+        # synchronization. Common only wraps the already-running client; the
+        # resulting backend is injected into Reasoning through Learning's single
+        # rollout-consumer boundary.
+        from alphaapollo.common.generation import VerlLLMServerGenerationBackend
+
+        model_name = str(self.config.actor_rollout_ref.model.path)
+        tokenizer_id = str(getattr(self.tokenizer, "name_or_path", model_name))
+        tokenizer_fingerprint, chat_template_fingerprint = tokenizer_fingerprints(
+            self.tokenizer,
+            tokenizer_id,
+        )
+        backend = VerlLLMServerGenerationBackend(
+            client=self.llm_server_manager.get_client(),
+            tokenizer=self.tokenizer,
+            model_name=model_name,
+            tokenizer_id=tokenizer_id,
+            tokenizer_fingerprint=tokenizer_fingerprint,
+            chat_template_fingerprint=chat_template_fingerprint,
+            actor="policy",
+            max_prompt_tokens=int(self.config.data.max_prompt_length),
+            prompt_truncation=str(self.config.data.get("truncation", "error")),
+        )
+        self._generation_backend = backend
+        self._rollout_sync_count = 0
+        self.traj_collector.set_generation_backend(backend)
+        self.traj_collector.set_trajectory_postprocessor(self._postprocess_trajectories)
+
+    def _sync_rollout_weights(self) -> None:
+        """Synchronize rollout replicas, then publish the version they now serve."""
+
+        self._rollout_sync_count = synchronize_rollout_weights(
+            checkpoint_manager=self.checkpoint_manager,
+            generation_backend=self._generation_backend,
+            global_step=self.global_steps,
+            previous_sync_count=self._rollout_sync_count,
+        )
 
     # ------------------------------------------------------------------ fit
     def fit(self):
@@ -105,7 +148,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         )
         self.global_steps = 0
         self._load_checkpoint()
-        self.checkpoint_manager.update_weights(self.global_steps)
+        self._sync_rollout_weights()
 
         if self.config.trainer.get("val_before_train", True):
             logger.log(self._validate(), step=self.global_steps)
@@ -113,11 +156,10 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         last_val_metrics = None
 
         # Raw dataloader-yield counter (0-based, persists across epochs). Passed to
-        # the algorithm hooks; algorithms that split even/odd yields (e.g. CoDaPO's
-        # DuplicateBatchDataLoader) derive their dispatch from batch_idx % 2.
+        # the algorithm hooks; algorithms may use it to coordinate adjacent yields.
         batch_idx = 0
 
-        for epoch in range(self.config.trainer.total_epochs):
+        for _epoch in range(self.config.trainer.total_epochs):
             for batch_dict in self.train_dataloader:
                 metrics, timing_raw = {}, {}
                 cur_idx = batch_idx
@@ -133,8 +175,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
 
                 # Algorithm hook: transform the PRE-rollout batch before
                 # _get_env_gen_batch pops env_kwargs for rollout. Default = identity;
-                # CoDaPO uses it for odd-step reorganization onto the prior even
-                # step's focused subset (env_kwargs["question"] is still intact here).
+                # Environment kwargs are still intact at this hook boundary.
                 batch = self._before_rollout(batch, cur_idx)
 
                 gen_batch = self._get_env_gen_batch(batch)
@@ -142,17 +183,21 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
 
                 with marked_timer("step", timing_raw):
                     # ============ rollout seam ============
-                    self.checkpoint_manager.update_weights(self.global_steps)
+                    self._sync_rollout_weights()
                     with marked_timer("gen", timing_raw, color="red"):
                         gen_batch_output = self.traj_collector.multi_turn_loop(
-                            gen_batch=gen_batch, envs=self.envs, is_train=True,
+                            gen_batch=gen_batch,
+                            envs=self.envs,
+                            is_train=True,
                         )  # one row per (trajectory, step): uid/traj_uid/rm_scores/
-                           # input_ids/attn/resp_mask/pos_ids/multi_modal_inputs (may be empty)
+                        # input_ids/attn/resp_mask/pos_ids/multi_modal_inputs (may be empty)
                     self.checkpoint_manager.sleep_replicas()
                     # ============ replace batch with the rollout output ============
-                    batch = gen_batch_output    # replaces verl's batch.repeat(n).union(gen_batch_output)
+                    batch = (
+                        gen_batch_output  # replaces verl's batch.repeat(n).union(gen_batch_output)
+                    )
 
-                    # ---- everything below is row-agnostic, calling verl native/private helpers unchanged ----
+                    # The remaining verl helpers are row-agnostic.
                     if "response_mask" not in batch.batch:
                         batch.batch["response_mask"] = compute_response_mask(batch)
 
@@ -175,21 +220,27 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         # singleton GRPO group (verl core_algos.py: len==1 ->
                         # mean=0,std=1 -> advantage=0). The sentinel is deterministic
                         # (not uuid4) so frozen artifacts stay reproducible.
-                        batch.batch["rm_scores"][-_pad_size:] = 0
+                        if "rm_scores" in batch.batch:
+                            batch.batch["rm_scores"][-_pad_size:] = 0
                         for i in range(_pad_size):
-                            batch.non_tensor_batch["uid"][-(i + 1)] = f"__pad_{self.global_steps}_{i}__"
+                            batch.non_tensor_batch["uid"][-(i + 1)] = (
+                                f"__pad_{self.global_steps}_{i}__"
+                            )
 
                     if self.config.trainer.balance_batch:
                         self._balance_batch(batch, metrics=metrics)
                     batch.meta_info["global_token_num"] = torch.sum(
-                        batch.batch["attention_mask"], dim=-1).tolist()
+                        batch.batch["attention_mask"], dim=-1
+                    ).tolist()
                     # The actor's compute_log_prob scales logits by 1/temperature to
                     # match rollout sampling (same as verl's native fit()). The
                     # env-driven batch's meta_info doesn't carry temperature, so set
                     # it explicitly here.
-                    batch.meta_info["temperature"] = self.config.actor_rollout_ref.rollout.temperature
+                    batch.meta_info["temperature"] = (
+                        self.config.actor_rollout_ref.rollout.temperature
+                    )
 
-                    # ============ reward: rm_scores already pre-baked by multi_turn_loop ============
+                    # Rollout normally pre-bakes rm_scores.
                     # If multi_turn_loop did not pre-bake rm_scores, fall back to reward_fn here.
                     with marked_timer("reward", timing_raw, color="yellow"):
                         if "rm_scores" in batch.batch:
@@ -211,22 +262,24 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         batch.batch["token_level_scores"] = reward_tensor
                         # token_level_scores may be mutated in place by the invalid-action
                         # penalty below; algorithm hooks that need an unshaped difficulty
-                        # signal read episode_rewards instead (see CoDaPOTrainer).
+                        # Algorithm hooks can read the unshaped episode outcome.
                         aa = self.config.get("alphaapollo", {})
                         if aa.get("use_invalid_action_penalty", False):
                             batch, m = algos.apply_invalid_action_penalty(
-                                batch, aa.get("invalid_action_penalty_coef", 0.1))
+                                batch, aa.get("invalid_action_penalty_coef", 0.1)
+                            )
                             metrics.update(m)
                         if self.config.algorithm.use_kl_in_reward:
-                            batch, m = apply_kl_penalty(batch, self.kl_ctrl_in_reward,
-                                                        self.config.algorithm.kl_penalty)
+                            batch, m = apply_kl_penalty(
+                                batch, self.kl_ctrl_in_reward, self.config.algorithm.kl_penalty
+                            )
                             metrics.update(m)
                         else:
                             batch.batch["token_level_rewards"] = batch.batch["token_level_scores"]
 
                         # Algorithm hook: advantage computation. Default is a
                         # byte-identical call to verl's native compute_advantage (grpo
-                        # etc. unaffected); CoDaPO overrides it to inject `batch` into
+                        # etc. unaffected); an algorithm may override it to inject `batch` into
                         # its estimator and run even-step top-K selection.
                         batch = self._compute_advantage(batch, cur_idx, metrics)
 
@@ -244,8 +297,11 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         # balancing, and stable across reorder) instead.
                         if _pad_size > 0:
                             _real_idx = np.array(
-                                [i for i, u in enumerate(batch.non_tensor_batch["uid"])
-                                 if not str(u).startswith("__pad_")]
+                                [
+                                    i
+                                    for i, u in enumerate(batch.non_tensor_batch["uid"])
+                                    if not str(u).startswith("__pad_")
+                                ]
                             )
                             _unpadded = batch[_real_idx]
                         else:
@@ -254,19 +310,23 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
 
                     # ============ critic / actor update: reuse base class ============
                     if self.use_critic:
-                        metrics.update(reduce_metrics(self._update_critic(batch).meta_info["metrics"]))
+                        metrics.update(
+                            reduce_metrics(self._update_critic(batch).meta_info["metrics"])
+                        )
                     if self.config.trainer.critic_warmup <= self.global_steps:
                         with marked_timer("update_actor", timing_raw, color="red"):
                             a_out = self._update_actor(batch)
                         metrics.update(reduce_metrics(a_out.meta_info["metrics"]))
-                    self.checkpoint_manager.update_weights(self.global_steps)
+                    self._sync_rollout_weights()
 
                 # checkpoint / validate
                 if self.config.trainer.save_freq > 0 and (
-                        is_last_step or self.global_steps % self.config.trainer.save_freq == 0):
+                    is_last_step or self.global_steps % self.config.trainer.save_freq == 0
+                ):
                     self._save_checkpoint()
                 if self.config.trainer.test_freq > 0 and (
-                        is_last_step or self.global_steps % self.config.trainer.test_freq == 0):
+                    is_last_step or self.global_steps % self.config.trainer.test_freq == 0
+                ):
                     val_metrics = self._validate()
                     last_val_metrics = val_metrics if is_last_step else last_val_metrics
                     metrics.update(val_metrics)
@@ -290,9 +350,13 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         (env_kwargs, raw_prompt, ...) the env reset / rollout need, re-attaching the
         reward keys afterwards (same key policy as the base helper).
         """
-        reward_keys = {"data_source", "reward_model", "extra_info", "uid"} & set(batch.non_tensor_batch.keys())
+        reward_keys = {"data_source", "reward_model", "extra_info", "uid"} & set(
+            batch.non_tensor_batch.keys()
+        )
         non_tensor_pop = list(set(batch.non_tensor_batch.keys()) - reward_keys)
-        batch_pop = ["dummy_tensor"] if "dummy_tensor" in batch.batch.keys() else list(batch.batch.keys())
+        batch_pop = (
+            ["dummy_tensor"] if "dummy_tensor" in batch.batch.keys() else list(batch.batch.keys())
+        )
         gen_batch = batch.pop(batch_keys=batch_pop, non_tensor_batch_keys=non_tensor_pop)
         # re-attach reward keys (data_source/reward_model/extra_info/uid) for scoring/grouping
         gen_batch.non_tensor_batch.update(batch.non_tensor_batch)
@@ -333,13 +397,17 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
             )
 
             # we only do validation on rule-based rm
-            if self.config.reward_model.enable and test_batch[0].non_tensor_batch.get("reward_model", {}).get("style") == "model":
+            if (
+                self.config.reward_model.enable
+                and test_batch[0].non_tensor_batch.get("reward_model", {}).get("style") == "model"
+            ):
                 return {}
 
             # prompt uid — GRPO grouping relies on it; mirror fit() (verl 0.9 contract)
             if "uid" not in test_batch.non_tensor_batch:
                 test_batch.non_tensor_batch["uid"] = np.array(
-                    [str(__import__("uuid").uuid4()) for _ in range(len(test_batch.batch))], dtype=object
+                    [str(__import__("uuid").uuid4()) for _ in range(len(test_batch.batch))],
+                    dtype=object,
                 )
 
             # Store original inputs for the val-generation table. verl 0.9 moved
@@ -379,13 +447,15 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
 
             # Store generated outputs
             output_ids = test_output_gen_batch.batch["responses"]
-            output_texts = [self.tokenizer.decode(ids, skip_special_tokens=True) for ids in output_ids]
+            output_texts = [
+                self.tokenizer.decode(ids, skip_special_tokens=True) for ids in output_ids
+            ]
             sample_outputs.extend(output_texts)
 
             # Scoring: reward_fn as val_reward_fn (no val_reward_fn in new trainer).
             # multi_turn_loop pre-bakes rm_scores — use them directly; fall back to reward_fn.
             if "rm_scores" in test_batch.batch:
-                reward_tensor = test_batch.batch["rm_scores"]         # pre-baked path (normal)
+                reward_tensor = test_batch.batch["rm_scores"]  # pre-baked path (normal)
             else:
                 reward_tensor = self.reward_fn(test_batch, return_dict=True)["reward_tensor"]
             scores = reward_tensor.sum(-1).cpu().tolist()
@@ -400,7 +470,9 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
             # so the np.concatenate below keeps shapes aligned (mirrors metrics.py's
             # dual-spelling absent-safe tool-call read).
             _tool_callings_default = np.zeros(reward_tensor.shape[0], dtype=np.int64)
-            tool_calling_list.append(test_output_gen_batch.non_tensor_batch.get("tool_callings", _tool_callings_default))
+            tool_calling_list.append(
+                test_output_gen_batch.non_tensor_batch.get("tool_callings", _tool_callings_default)
+            )
             traj_uid_list.append(test_output_gen_batch.non_tensor_batch["traj_uid"])
 
             # success rate
@@ -410,9 +482,11 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         success_rate_dict[k] = []
                     success_rate_dict[k].append(test_batch.non_tensor_batch[k][0])
                     for i in range(1, len(test_batch.non_tensor_batch[k])):
-                        assert test_batch.non_tensor_batch[k][0] == test_batch.non_tensor_batch[k][i], (
-                            f"not all success_rate are the same, 0: {test_batch.non_tensor_batch[k][0]}, "
-                            f"{i}: {test_batch.non_tensor_batch[k][i]}"
+                        first_value = test_batch.non_tensor_batch[k][0]
+                        current_value = test_batch.non_tensor_batch[k][i]
+                        assert first_value == current_value, (
+                            f"success rate differs: index 0={first_value}, "
+                            f"index {i}={current_value}"
                         )
 
         self._maybe_log_val_generations(
@@ -464,19 +538,24 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         # build a synthetic DataProto from the concatenated rollout output to feed it.
         if traj_uid_list:
             import numpy as _np
+
             _ntb: dict = {"traj_uid": traj_uids}
             if tool_callings is not None:
                 _ntb["tool_call_count"] = tool_callings
             # success field: collect per-step success flags if emitted by multi_turn_loop
             # (absent-safe — compute_episode_metrics silently skips missing keys)
-            from verl import DataProto as _DP
             import torch as _torch
+            from verl import DataProto as _DP
+
             _dummy_tensor = _torch.zeros(len(traj_uids), 1)
             from tensordict import TensorDict as _TD
+
             _ep_batch = _DP(
                 batch=_TD({"_dummy": _dummy_tensor}, batch_size=[len(traj_uids)]),
-                non_tensor_batch={k: _np.array(v) if not isinstance(v, _np.ndarray) else v
-                                  for k, v in _ntb.items()},
+                non_tensor_batch={
+                    k: _np.array(v) if not isinstance(v, _np.ndarray) else v
+                    for k, v in _ntb.items()
+                },
             )
             metric_dict.update(aa_metrics.compute_episode_metrics(_ep_batch))
 
@@ -487,9 +566,9 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
 # verl-native fit() features intentionally not ported here. Revisit the
 # corresponding lines in verl's ray_trainer.py if any of these need to be
 # enabled during a future upgrade:
-#   - REMAX baseline branch            (ray_trainer.py:1450-1494)  only used by adv_estimator=REMAX
-#   - rollout_correction/bypass mode   (ray_trainer.py:1531-1618)  off-policy IS correction; not needed for AlphaApollo's on-policy setup
-#   - spec_decode / gdpo / variance_proxy metrics (end of fit)     monitoring extras; absence does not affect training
-#   - global_profiler (_start/_stop_profiling)                     performance profiling
-#   - ESI checkpoint / dump_executor / images_seqlens (multimodal) edge cases not triggered by text-only RL
+#   - REMAX baseline branch (only used by adv_estimator=REMAX)
+#   - rollout correction and bypass mode (off-policy importance sampling)
+#   - speculative decoding, GDPO, and variance-proxy metrics
+#   - global profiler hooks
+#   - ESI checkpoint, dump executor, and multimodal image-sequence edge cases
 # ======================================================================

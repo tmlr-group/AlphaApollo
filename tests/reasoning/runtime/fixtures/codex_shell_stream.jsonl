@@ -1,0 +1,8 @@
+{"type": "thread.started", "thread_id": "019fffa2-a62c-72f2-9a1a-20d51bd18ece"}
+{"type": "item.completed", "item": {"id": "item_0", "type": "error", "message": "Ignoring malformed agent role definition: agent role file at $CODEX_HOME/agents/example-1.toml must define a non-empty `name`"}}
+{"type": "item.completed", "item": {"id": "item_1", "type": "error", "message": "Ignoring malformed agent role definition: agent role file at $CODEX_HOME/agents/example-2.toml must define a non-empty `name`"}}
+{"type": "turn.started"}
+{"type": "item.completed", "item": {"id": "item_32", "type": "agent_message", "text": ""}}
+{"type": "item.completed", "item": {"id": "item_33", "type": "command_execution", "command": "/bin/bash -lc 'python3 -c \"print(9//3*60+24)\"'", "aggregated_output": "204\n", "exit_code": 0, "status": "completed"}}
+{"type": "item.completed", "item": {"id": "item_34", "type": "agent_message", "text": "204"}}
+{"type": "turn.completed", "usage": {"input_tokens": 32561, "cached_input_tokens": 15104, "cache_write_input_tokens": 0, "output_tokens": 127, "reasoning_output_tokens": 0}}

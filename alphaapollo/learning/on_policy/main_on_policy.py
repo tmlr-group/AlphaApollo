@@ -20,10 +20,10 @@ Heavy imports (ray, run_ppo, AlphaApolloTaskRunner) live INSIDE main_entry() to 
 the module import-safe for --cfg job introspection and unit tests.
 
 Usage:
-    python -m alphaapollo.learning.on_policy.main_on_policy                        # normal launch
-    python -m alphaapollo.learning.on_policy.main_on_policy --cfg job              # GPU-free config resolve gate
+    python -m alphaapollo.learning.on_policy.main_on_policy
+    python -m alphaapollo.learning.on_policy.main_on_policy --cfg job
     AA_MODEL_PATH=x AA_TRAIN_FILES=/tmp/x.parquet AA_VAL_FILES=/tmp/y.parquet \\
-        python -m alphaapollo.learning.on_policy.main_on_policy --cfg job          # with placeholders
+        python -m alphaapollo.learning.on_policy.main_on_policy --cfg job
 """
 
 from __future__ import annotations
@@ -38,13 +38,14 @@ def main_entry(config):
     All heavy imports are inside this function so the module stays import-safe.
 
     Args:
-        config: Hydra OmegaConf config loaded from alphaapollo/learning/on_policy/configs/ppo_trainer_informal_math.yaml.
+        config: Hydra config loaded from the Learning-owned on-policy config package.
     """
     import ray
-    from verl.trainer.main_ppo import run_ppo
-    from alphaapollo.learning.on_policy.task_runner import AlphaApolloTaskRunner
-    from verl.utils.device import auto_set_device
     from verl.experimental.reward_loop import migrate_legacy_reward_impl
+    from verl.trainer.main_ppo import run_ppo
+    from verl.utils.device import auto_set_device
+
+    from alphaapollo.learning.on_policy.task_runner import AlphaApolloTaskRunner
 
     # Mirrors verl's parent main(): device migration + reward-config migration must
     # run before run_ppo (see third_party/verl/verl/trainer/main_ppo.py:46-47).
@@ -55,7 +56,7 @@ def main_entry(config):
     run_ppo(config, task_runner_class=runner_cls)
 
 
-@hydra.main(config_path="configs", config_name="ppo_trainer_informal_math", version_base=None)
+@hydra.main(config_path="configs", config_name="ppo_trainer_sokoban", version_base=None)
 def main(config):
     main_entry(config)
 

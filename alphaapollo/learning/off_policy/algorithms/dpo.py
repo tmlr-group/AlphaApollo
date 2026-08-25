@@ -62,12 +62,16 @@ def sequence_logps(
     logp_rows = token_logps.unbind()
     mask_rows = loss_mask.unbind()
     if len(logp_rows) != len(mask_rows):
-        raise ValueError(f"token_logps/loss_mask batch mismatch: {len(logp_rows)} != {len(mask_rows)}")
+        raise ValueError(
+            f"token_logps/loss_mask batch mismatch: {len(logp_rows)} != {len(mask_rows)}"
+        )
     if not logp_rows:
         raise ValueError("DPO batch must contain at least one sequence")
 
     values: list[torch.Tensor] = []
-    for row_index, (token_logps_i, loss_mask_i) in enumerate(zip(logp_rows, mask_rows, strict=True)):
+    for row_index, (token_logps_i, loss_mask_i) in enumerate(
+        zip(logp_rows, mask_rows, strict=True)
+    ):
         if token_logps_i.shape != loss_mask_i.shape:
             raise ValueError(
                 f"token_logps/loss_mask shape mismatch at row {row_index}: "
@@ -76,10 +80,14 @@ def sequence_logps(
         if token_logps_i.numel() == 0:
             raise ValueError(f"DPO sequence {row_index} is empty")
 
-        shifted_mask_i = torch.cat((loss_mask_i[1:], loss_mask_i.new_zeros(1))).to(token_logps_i.dtype)
+        shifted_mask_i = torch.cat((loss_mask_i[1:], loss_mask_i.new_zeros(1))).to(
+            token_logps_i.dtype
+        )
         valid_tokens = shifted_mask_i.sum()
         if valid_tokens.detach().item() <= 0:
-            raise ValueError(f"DPO sequence {row_index} has no completion tokens after causal shift")
+            raise ValueError(
+                f"DPO sequence {row_index} has no completion tokens after causal shift"
+            )
 
         value = (token_logps_i * shifted_mask_i).sum()
         if average:
@@ -143,9 +151,13 @@ def _validate_and_split_pairs(
 
     batch_size = sequence_values.shape[0]
     if batch_size == 0 or batch_size % 2:
-        raise ValueError(f"DPO flattened sequence batch must be non-empty and even, got {batch_size}")
+        raise ValueError(
+            f"DPO flattened sequence batch must be non-empty and even, got {batch_size}"
+        )
     if pair_ids.shape != (batch_size,) or is_chosen.shape != (batch_size,):
-        raise ValueError("pair_id and is_chosen must be rank-1 tensors aligned with the flattened batch")
+        raise ValueError(
+            "pair_id and is_chosen must be rank-1 tensors aligned with the flattened batch"
+        )
 
     paired_ids = pair_ids.reshape(-1, 2)
     if not torch.equal(paired_ids[:, 0], paired_ids[:, 1]):
@@ -198,7 +210,9 @@ def make_dpo_loss_fn(
         global_pair_batch_size = int(data["global_batch_size"])
         dp_size = int(data["dp_size"])
         if global_pair_batch_size <= 0:
-            raise ValueError(f"global pair batch size must be positive, got {global_pair_batch_size}")
+            raise ValueError(
+                f"global pair batch size must be positive, got {global_pair_batch_size}"
+            )
         loss = pair_losses.sum() / global_pair_batch_size * dp_size
 
         reward_margins = chosen_rewards - rejected_rewards
@@ -208,10 +222,14 @@ def make_dpo_loss_fn(
             "dpo/reward_margin": reward_margins.mean().item(),
             "dpo/chosen_reward": chosen_rewards.mean().item(),
             "dpo/rejected_reward": rejected_rewards.mean().item(),
-            "dpo/policy_logratio": (policy_chosen_logps - policy_rejected_logps).detach().mean().item(),
-            "dpo/reference_logratio": (
-                reference_chosen_logps - reference_rejected_logps
-            ).detach().mean().item(),
+            "dpo/policy_logratio": (policy_chosen_logps - policy_rejected_logps)
+            .detach()
+            .mean()
+            .item(),
+            "dpo/reference_logratio": (reference_chosen_logps - reference_rejected_logps)
+            .detach()
+            .mean()
+            .item(),
         }
         return loss, metrics
 
@@ -257,7 +275,6 @@ def build_dpo_trainer(config):
 
     from torch.utils.data import DistributedSampler
     from torchdata.stateful_dataloader import StatefulDataLoader
-
     from verl.trainer.sft_trainer import SFTTrainer
     from verl.utils import tensordict_utils as tu
     from verl.utils.device import get_device_name
@@ -316,21 +333,26 @@ def build_dpo_trainer(config):
             micro_sequence_batch_size = int(self.config.data.micro_batch_size_per_gpu)
 
             if bool(self.config.data.use_dynamic_bsz):
-                raise ValueError("Offline DPO v1 requires data.use_dynamic_bsz=false to keep pairs atomic")
+                raise ValueError(
+                    "Offline DPO v1 requires data.use_dynamic_bsz=false to keep pairs atomic"
+                )
             if global_pair_batch_size % dp_size:
                 raise ValueError(
-                    f"pair train_batch_size={global_pair_batch_size} must be divisible by dp_size={dp_size}"
+                    f"pair train_batch_size={global_pair_batch_size} must be divisible "
+                    f"by dp_size={dp_size}"
                 )
             if micro_sequence_batch_size <= 0 or micro_sequence_batch_size % 2:
                 raise ValueError(
-                    "DPO data.micro_batch_size_per_gpu counts flattened sequences and must be a positive even number"
+                    "DPO data.micro_batch_size_per_gpu counts flattened sequences "
+                    "and must be a positive even number"
                 )
 
             local_pair_batch_size = global_pair_batch_size // dp_size
             local_sequence_batch_size = local_pair_batch_size * 2
             if local_sequence_batch_size % micro_sequence_batch_size:
                 raise ValueError(
-                    f"local flattened batch ({local_sequence_batch_size} sequences) must be divisible by "
+                    f"local flattened batch ({local_sequence_batch_size} sequences) "
+                    "must be divisible by "
                     f"micro_batch_size_per_gpu={micro_sequence_batch_size}"
                 )
 

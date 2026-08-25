@@ -18,9 +18,9 @@ Thin hydra @main entry that dispatches to verl-native SFT or AlphaApollo offline
 All heavy imports live inside ``main_entry()`` to keep the module import-safe for
 ``--cfg job`` introspection and unit tests.
 
-Both configs inherit verl's ``sft_trainer_engine`` through a Hydra search-path
-overlay. DPO selects its paired dataset and trainer with
-``alphaapollo.off_policy_algo=dpo``.
+The configs are loaded from the Learning-owned off-policy config package and inherit
+verl's SFT trainer engine through a Hydra search-path overlay. DPO selects its paired
+dataset and trainer with ``alphaapollo.off_policy_algo=dpo``.
 
 Note: run_sft calls initialize_global_process_group() so real training must be launched
 under torchrun (the SFT launcher YAMLs already set launcher: torchrun).
@@ -56,6 +56,7 @@ def main_entry(config):
     """
     try:
         from verl.trainer.sft_trainer import auto_set_device
+
         auto_set_device(config)
     except (ImportError, AttributeError):
         # auto_set_device is NPU autodetect — harmless to skip on CUDA

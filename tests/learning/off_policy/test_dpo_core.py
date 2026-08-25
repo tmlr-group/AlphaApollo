@@ -28,7 +28,9 @@ def test_sequence_logps_are_reduced_per_sequence():
     # ordinary prompt-prefixed fixture checks the per-row sums; the all-ones
     # fixture below is what distinguishes zero-filling from wrap-around.
     torch.testing.assert_close(actual, torch.tensor([5.0, 15.0]))
-    torch.testing.assert_close(sequence_logps(token_logps, loss_mask, average=True), torch.tensor([2.5, 7.5]))
+    torch.testing.assert_close(
+        sequence_logps(token_logps, loss_mask, average=True), torch.tensor([2.5, 7.5])
+    )
 
 
 def test_sequence_logps_zero_fills_the_tail_instead_of_wrapping_around():
@@ -191,7 +193,11 @@ def test_dpo_loss_hook_emits_pair_metrics():
 
     policy = torch.tensor([-1.0, -2.0, -1.5, -1.0])
     pair_losses, _, _ = sigmoid_dpo_losses(
-        policy[0::2], policy[1::2], data["reference_logp"][0::2], data["reference_logp"][1::2], beta=0.1
+        policy[0::2],
+        policy[1::2],
+        data["reference_logp"][0::2],
+        data["reference_logp"][1::2],
+        beta=0.1,
     )
     torch.testing.assert_close(loss, pair_losses.mean())  # 1 rank, 2 pairs => plain pair mean
     assert set(metrics) >= {"dpo/loss", "dpo/reward_accuracy", "dpo/reward_margin"}

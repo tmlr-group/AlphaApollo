@@ -11,8 +11,8 @@ from alphaapollo.data_preprocess.preference_dataset import (
     REF_REJECTED_COLUMN,
     PairedPreferenceCollator,
     PairedPreferenceDataset,
+    build_reference_metadata,
     reference_metadata_path,
-    tokenizer_fingerprint,
 )
 from alphaapollo.data_preprocess.prepare_dpo_reference import completion_logps_from_logits
 
@@ -61,6 +61,32 @@ def _write_preferences(path):
     ).to_parquet(path, index=False)
 
 
+def _write_reference_metadata(
+    parquet,
+    tokenizer,
+    *,
+    reference_model_revision=None,
+    max_length=128,
+    apply_chat_template_kwargs=None,
+):
+    metadata = build_reference_metadata(
+        pd.read_parquet(parquet),
+        tokenizer=tokenizer,
+        reference_model_path="fake-model",
+        reference_model_revision=reference_model_revision,
+        max_length=max_length,
+        truncation="right",
+        prompt_key="prompt",
+        chosen_key="chosen",
+        rejected_key="rejected",
+        apply_chat_template_kwargs=apply_chat_template_kwargs or {},
+    )
+    reference_metadata_path(parquet).write_text(
+        json.dumps(metadata),
+        encoding="utf-8",
+    )
+
+
 def test_preference_dataset_and_collator_preserve_adjacent_pairs(tmp_path):
     parquet = tmp_path / "preferences.parquet"
     _write_preferences(parquet)
@@ -103,18 +129,7 @@ def test_reference_metadata_mismatch_fails_loud(tmp_path):
     parquet = tmp_path / "preferences.parquet"
     _write_preferences(parquet)
     tokenizer = FakeChatTokenizer()
-    reference_metadata_path(parquet).write_text(
-        json.dumps(
-            {
-                "reference_model_path": "fake-model",
-                "tokenizer_fingerprint": tokenizer_fingerprint(tokenizer),
-                "max_length": 64,
-                "truncation": "right",
-                "logp_normalization": "sum",
-            }
-        ),
-        encoding="utf-8",
-    )
+    _write_reference_metadata(parquet, tokenizer, max_length=64)
 
     with pytest.raises(ValueError, match="max_length"):
         PairedPreferenceDataset(
@@ -128,4 +143,97 @@ def test_reference_metadata_mismatch_fails_loud(tmp_path):
                 "validate_reference_metadata": True,
                 "reference_model_path": "fake-model",
             },
+        )
+
+
+def test_matching_reference_metadata_is_accepted(tmp_path):
+    parquet = tmp_path / "preferences.parquet"
+    _write_preferences(parquet)
+    tokenizer = FakeChatTokenizer()
+    _write_reference_metadata(parquet, tokenizer, reference_model_revision="rev-a")
+
+    dataset = PairedPreferenceDataset(
+        parquet_files=str(parquet),
+        tokenizer=tokenizer,
+        config={
+            "pad_mode": "no_padding",
+            "max_length": 128,
+            "truncation": "right",
+            "require_reference_logps": True,
+            "validate_reference_metadata": True,
+            "reference_model_path": "fake-model",
+            "reference_model_revision": "rev-a",
+        },
+    )
+
+    assert len(dataset) == 2
+
+
+@pytest.mark.parametrize(
+    ("changed_column", "changed_value"),
+    [
+        ("chosen", "changed-after-reference-precompute"),
+        (REF_CHOSEN_COLUMN, -999.0),
+    ],
+)
+def test_reference_metadata_rejects_changed_cache_content(
+    tmp_path,
+    changed_column,
+    changed_value,
+):
+    parquet = tmp_path / "preferences.parquet"
+    _write_preferences(parquet)
+    tokenizer = FakeChatTokenizer()
+    _write_reference_metadata(parquet, tokenizer)
+    dataframe = pd.read_parquet(parquet)
+    dataframe.loc[0, changed_column] = changed_value
+    dataframe.to_parquet(parquet, index=False)
+
+    with pytest.raises(ValueError, match="dataset_fingerprint"):
+        PairedPreferenceDataset(
+            parquet_files=str(parquet),
+            tokenizer=tokenizer,
+            config={
+                "pad_mode": "no_padding",
+                "max_length": 128,
+                "truncation": "right",
+                "require_reference_logps": True,
+                "validate_reference_metadata": True,
+                "reference_model_path": "fake-model",
+            },
+        )
+
+
+@pytest.mark.parametrize(
+    ("config_override", "error_key"),
+    [
+        ({"reference_model_revision": "rev-b"}, "reference_model_revision"),
+        ({"apply_chat_template_kwargs": {"enable_thinking": False}}, "apply_chat_template_kwargs"),
+    ],
+)
+def test_reference_metadata_rejects_changed_preprocessing_contract(
+    tmp_path,
+    config_override,
+    error_key,
+):
+    parquet = tmp_path / "preferences.parquet"
+    _write_preferences(parquet)
+    tokenizer = FakeChatTokenizer()
+    _write_reference_metadata(parquet, tokenizer, reference_model_revision="rev-a")
+    config = {
+        "pad_mode": "no_padding",
+        "max_length": 128,
+        "truncation": "right",
+        "require_reference_logps": True,
+        "validate_reference_metadata": True,
+        "reference_model_path": "fake-model",
+        "reference_model_revision": "rev-a",
+    }
+    config.update(config_override)
+
+    with pytest.raises(ValueError, match=error_key):
+        PairedPreferenceDataset(
+            parquet_files=str(parquet),
+            tokenizer=tokenizer,
+            config=config,
         )

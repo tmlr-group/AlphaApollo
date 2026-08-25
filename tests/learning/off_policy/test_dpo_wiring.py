@@ -33,7 +33,7 @@ def _resolve(config_name: str):
 
 
 def test_dpo_config_resolves_without_touching_verl_dataclass_namespaces():
-    """The `--cfg job` gate: AA knobs must resolve under alphaapollo.*, never in a verl namespace."""
+    """AA knobs must resolve under alphaapollo.*, never in a verl namespace."""
     config = _resolve("dpo_trainer_informal_math")
 
     assert config.alphaapollo.off_policy_algo == "dpo"

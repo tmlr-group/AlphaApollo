@@ -32,8 +32,8 @@ from alphaapollo.data_preprocess.preference_dataset import (
     REF_CHOSEN_COLUMN,
     REF_REJECTED_COLUMN,
     PairedPreferenceDataset,
+    build_reference_metadata,
     reference_metadata_path,
-    tokenizer_fingerprint,
 )
 
 
@@ -78,20 +78,50 @@ def completion_logps_from_logits(
     return (token_logps * shift_mask).sum(dim=-1)
 
 
+def _json_object(value: str) -> dict:
+    """Parse a command-line JSON object for chat-template options."""
+
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise argparse.ArgumentTypeError(f"invalid JSON object: {exc.msg}") from exc
+    if not isinstance(parsed, dict):
+        raise argparse.ArgumentTypeError("value must be a JSON object")
+    return parsed
+
+
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Precompute reference log-probabilities for offline DPO")
+    parser = argparse.ArgumentParser(
+        description="Precompute reference log-probabilities for offline DPO"
+    )
     parser.add_argument("--input", required=True, help="Input prompt/chosen/rejected parquet")
-    parser.add_argument("--output", required=True, help="Output parquet with reference log-probability columns")
-    parser.add_argument("--model", required=True, help="Frozen HuggingFace reference model path or ID")
-    parser.add_argument("--revision", default=None, help="Optional HuggingFace model/tokenizer revision")
-    parser.add_argument("--batch-size", type=int, default=4, help="Preference pairs per forward batch")
+    parser.add_argument(
+        "--output", required=True, help="Output parquet with reference log-probability columns"
+    )
+    parser.add_argument(
+        "--model", required=True, help="Frozen HuggingFace reference model path or ID"
+    )
+    parser.add_argument(
+        "--revision", default=None, help="Optional HuggingFace model/tokenizer revision"
+    )
+    parser.add_argument(
+        "--batch-size", type=int, default=4, help="Preference pairs per forward batch"
+    )
     parser.add_argument("--max-length", type=int, default=2048)
     parser.add_argument("--truncation", choices=["error", "left", "right"], default="right")
     parser.add_argument("--prompt-key", default="prompt")
     parser.add_argument("--chosen-key", default="chosen")
     parser.add_argument("--rejected-key", default="rejected")
+    parser.add_argument(
+        "--apply-chat-template-kwargs",
+        type=_json_object,
+        default={},
+        help="JSON object forwarded to tokenizer.apply_chat_template",
+    )
     parser.add_argument("--trust-remote-code", action="store_true")
-    parser.add_argument("--device", default=None, help="Default: cuda when available, otherwise cpu")
+    parser.add_argument(
+        "--device", default=None, help="Default: cuda when available, otherwise cpu"
+    )
     return parser.parse_args()
 
 
@@ -130,6 +160,7 @@ def main() -> None:
         "prompt_key": args.prompt_key,
         "chosen_key": args.chosen_key,
         "rejected_key": args.rejected_key,
+        "apply_chat_template_kwargs": args.apply_chat_template_kwargs,
         "require_reference_logps": False,
         "validate_reference_metadata": False,
     }
@@ -144,36 +175,49 @@ def main() -> None:
     rejected_logps: list[float] = []
     with torch.inference_mode():
         for start in range(0, len(dataset), args.batch_size):
-            items = [dataset[index] for index in range(start, min(start + args.batch_size, len(dataset)))]
-            sequences = [sequence for item in items for sequence in (item["chosen"], item["rejected"])]
-            input_ids, attention_mask, loss_mask = _pad_sequences(sequences, pad_token_id=pad_token_id)
+            items = [
+                dataset[index] for index in range(start, min(start + args.batch_size, len(dataset)))
+            ]
+            sequences = [
+                sequence for item in items for sequence in (item["chosen"], item["rejected"])
+            ]
+            input_ids, attention_mask, loss_mask = _pad_sequences(
+                sequences, pad_token_id=pad_token_id
+            )
             input_ids = input_ids.to(device)
             attention_mask = attention_mask.to(device)
             loss_mask = loss_mask.to(device)
 
             outputs = model(input_ids=input_ids, attention_mask=attention_mask, use_cache=False)
-            sequence_logps = completion_logps_from_logits(outputs.logits, input_ids, loss_mask).float().cpu()
+            sequence_logps = (
+                completion_logps_from_logits(outputs.logits, input_ids, loss_mask).float().cpu()
+            )
             chosen_logps.extend(sequence_logps[0::2].tolist())
             rejected_logps.extend(sequence_logps[1::2].tolist())
 
     dataframe = pd.read_parquet(args.input)
     if len(dataframe) != len(chosen_logps):
-        raise RuntimeError(f"Reference output size mismatch: {len(chosen_logps)} != {len(dataframe)}")
+        raise RuntimeError(
+            f"Reference output size mismatch: {len(chosen_logps)} != {len(dataframe)}"
+        )
     dataframe[REF_CHOSEN_COLUMN] = chosen_logps
     dataframe[REF_REJECTED_COLUMN] = rejected_logps
 
     output_path = Path(args.output).expanduser()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     dataframe.to_parquet(output_path, index=False)
-    metadata = {
-        "reference_model_path": args.model,
-        "reference_model_revision": args.revision,
-        "tokenizer_fingerprint": tokenizer_fingerprint(tokenizer),
-        "max_length": args.max_length,
-        "truncation": args.truncation,
-        "logp_normalization": "sum",
-        "num_preferences": len(dataframe),
-    }
+    metadata = build_reference_metadata(
+        dataframe,
+        tokenizer=tokenizer,
+        reference_model_path=args.model,
+        reference_model_revision=args.revision,
+        max_length=args.max_length,
+        truncation=args.truncation,
+        prompt_key=args.prompt_key,
+        chosen_key=args.chosen_key,
+        rejected_key=args.rejected_key,
+        apply_chat_template_kwargs=args.apply_chat_template_kwargs,
+    )
     reference_metadata_path(output_path).write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",

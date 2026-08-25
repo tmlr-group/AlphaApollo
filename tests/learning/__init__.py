@@ -1,1 +1,1 @@
-"""Learning-line tests."""
+"""Learning adapter tests."""

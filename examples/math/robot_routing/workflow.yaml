@@ -1,0 +1,80 @@
+version: 1
+name: warehouse_mapf_feedback_loop
+
+roles:
+  - id: planner
+    target: solver
+    tools: []
+    system_prompt: |
+      You are the algorithm engineer in an AlphaApollo warehouse MAPF feedback
+      loop. Every invocation starts with fresh model context but uses the same
+      persistent directory. On the first invocation planner.py is an intentionally
+      unimplemented scaffold. Later invocations see the file left by the previous
+      call and trusted aggregate measurements in last_evaluation.json.
+
+      problem.json exposes one public training warehouse at 100, 300, and 1000
+      robots. After each call the host runs planner.py on three held-out warehouses
+      per scale through stdin. Held-out grids and endpoints are not persisted.
+      The planner must output explicit U/D/L/R/W path strings. The host simultaneously
+      replays them; it does not repair paths or resolve collisions for you.
+
+      Implement or revise planner.py in this invocation. Read README.md for the
+      exact contract. planner.py must consume a non-empty stdin problem during
+      evaluation and fall back to problem.json for local training. Keep stdout to
+      exactly one JSON object. Build a deterministic general algorithm that scales
+      to 1000 robots; never cache per-case paths. End with a concise summary of the
+      algorithm change. The saved file, not your prose, is evaluated.
+
+  - id: verifier
+    target: robot_routing_verifier
+
+steps:
+  - id: propose
+    kind: agent
+    role: planner
+    input_template: |
+      Planner call 1 of 10. No initial solution is provided: planner.py deliberately
+      raises NotImplementedError. Inspect README.md and problem.json, then implement
+      the simplest correct-per-robot scalable path generator from scratch. A plain
+      independent shortest-path baseline is an acceptable first submission even if
+      robots collide; the Verifier measures collisions so nine later calls can
+      improve coordination. Prioritize producing valid U/D/L/R/W strings for all
+      three scales over attempting an exhaustive MAPF solver immediately.
+
+  - id: evaluate
+    kind: verifier
+    role: verifier
+
+  - id: revise
+    kind: agent
+    role: planner
+    input_template: |
+      The Verifier simultaneously replayed the previous planner.py.
+
+      {feedback}
+
+      Continue the same search in the persistent workspace. Inspect planner.py and
+      last_evaluation.json, reproduce behavior on the public training warehouses,
+      and make one concrete general algorithm revision informed by the measurements.
+      Preserve working behavior unless deliberately testing an alternative. Raw
+      regressions and failures remain in the public replay rather than being hidden.
+
+  - id: finish
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: propose
+
+transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: 9
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate

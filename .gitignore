@@ -1,199 +1,56 @@
-results/*
-baseline_codapo/
-**/*.pt
-**/checkpoints
-**/wget-log
-**/_build/
-**/*.ckpt
-**/outputs
-**/*.tar.gz
-**/playground
-**/wandb
-
-# Byte-compiled / optimized / DLL files
+# Python
 __pycache__/
 *.py[cod]
-*$py.class
-dataset/*
-tensorflow/my_graph/*
-.idea/
-# C extensions
 *.so
-
-# Distribution / packaging
-.Python
-# env/
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-tmp/
-*.egg-info/
-.installed.cfg
-*.egg
-
-# PyInstaller
-#  Usually these files are written by a python script from a template
-#  before PyInstaller builds the exe, so as to inject date/other infos into it.
-*.manifest
-*.spec
-
-# Installer logs
-pip-log.txt
-pip-delete-this-directory.txt
-
-# Unit test / coverage reports
-htmlcov/
-.tox/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*,cover
-.hypothesis/
+htmlcov/
 
-# Translations
-*.mo
-*.pot
+# Packaging
+build/
+dist/
+*.egg-info/
+.eggs/
 
-# Django stuff:
-*.log
-local_settings.py
-
-# Flask stuff:
-instance/
-.webassets-cache
-
-# Scrapy stuff:
-.scrapy
-
-# Sphinx documentation
-docs/_build/
-
-# PyBuilder
-target/
-
-# IPython Notebook
-.ipynb_checkpoints
-
-# pyenv
-.python-version
-
-# celery beat schedule file
-celerybeat-schedule
-
-# dotenv
+# Environments and secrets
 .env
-
-# virtualenv
-venv/
+.env.*
+!.env.example
 .venv/
+venv/
 ENV/
 
-# Spyder project settings
-.spyderproject
-
-# Rope project settings
-.ropeproject
-
-# vscode
-.vscode
-
-# Mac
+# Editors / OS
 .DS_Store
-
-# vim
+.idea/
+.vscode/
 *.swp
 
-# ckpt
-*.lock
+# Local agent/planning state
+.claude/
+.planning/
+CLAUDE.md
 
-# data
-*.parquet
-
-
-# local logs
-logs
-log
-
-# nohup
-*.out
-outputs
-
-# appworld
-data/*
-# verifier gold/corrupted labeled sets (02-01): track provenance, generator,
-# vendored upstream source + .gitkeep structure. Generated outputs reproducible
-# via build_datasets.py stay ignored (executable gold/corrupted from HumanEval;
-# formal corrupted from the formal gold proofs). EXCEPTION: the formal gold Lean
-# proofs are externally-sourced reference data (DeepSeek-Prover-V2, NOT
-# regenerable from anything committed), so — like the vendored HumanEval source —
-# they ARE committed so the FP=0 headline gate is reproducible/auditable.
-!data/verifier_gold/
-data/verifier_gold/*
-!data/verifier_gold/README.md
-!data/verifier_gold/build_datasets.py
-!data/verifier_gold/humaneval/
-!data/verifier_gold/executable/
-!data/verifier_gold/formal/
-data/verifier_gold/humaneval/*
-!data/verifier_gold/humaneval/execution.py
-!data/verifier_gold/humaneval/HumanEval.jsonl.gz
-data/verifier_gold/executable/*
-data/verifier_gold/formal/*
-!data/verifier_gold/executable/gold/
-!data/verifier_gold/executable/corrupted/
-!data/verifier_gold/formal/gold/
-!data/verifier_gold/formal/corrupted/
-data/verifier_gold/executable/gold/*
-data/verifier_gold/executable/corrupted/*
-data/verifier_gold/formal/gold/*
-data/verifier_gold/formal/corrupted/*
-!data/verifier_gold/executable/gold/.gitkeep
-!data/verifier_gold/executable/corrupted/.gitkeep
-!data/verifier_gold/formal/gold/.gitkeep
-!data/verifier_gold/formal/corrupted/.gitkeep
-# formal gold proofs are externally-sourced reference data — commit them
-!data/verifier_gold/formal/gold/*.lean
-.tmp
-*ports
-
-.claude
-.vscode
-
-# .github is local-only EXCEPT internal team docs shared via the repo (review plans)
-.github/*
-!.github/reviews/
-bkps
-rollout_data
-ckpts
-hf_ckpts
-
+# Runtime output
+logs/
+outputs/
 results/
 tmp/
-ref/
+*.out
+*.log
+# PID/command records and logs written by examples/robotics/services/serve_local.sh
+.alphaapollo-robotics/
 
-AIME_24_3_models_GLM
+# Local workflow run artifacts (trajectories, per-run result.json, reports).
+# Runs are reproducible from the config + seed; the outputs are not source.
+runs/
 
-# Editor / tooling backup files
-*.bak
-
-# Legacy agent scaffolding (kept local, not tracked)
-.agent-context/
-
-# Personal research notes
-research_proposal.md
-
-# Auto-generated agent context entry files (regenerate with: alphaapollo-context generate)
-CLAUDE.md
-AGENTS.md
-# GSD planning artifacts — local-only (see CLAUDE.md)
-.planning/
+# Apollo-Bio: downloaded weights, raw archives and generated mini subsets stay local.
+examples/bio/data/
+examples/bio/models/
+# Pre-layout Apollo-Bio source/tests retained only as a local migration backup.
+.apollo-bio-legacy/
+# Prepared datasets are reproducible from their pinned source revision + manifest.
+data/

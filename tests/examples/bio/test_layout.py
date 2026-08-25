@@ -1,0 +1,141 @@
+"""Issue-252-aligned package ownership tests for Apollo-Bio."""
+
+from __future__ import annotations
+
+import inspect
+from pathlib import Path
+
+import pytest
+
+from alphaapollo.common.execution import bio as execution_bio
+from alphaapollo.data_preprocess.bio import CandidateKey as PreparationCandidateKey
+from alphaapollo.data_preprocess.bio import prepare_gene_discovery_inputs
+from demo.adapters.bio import build_view, find_runs
+from demo.ui.app import serve as shared_demo_serve
+from examples.bio.run_ui import serve as compatibility_serve
+
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+_CURRENT_LAYOUT = {
+    "alphaapollo/common/environment/bio/__init__.py",
+    "alphaapollo/common/environment/bio/environment.py",
+    "alphaapollo/common/execution/bio/__init__.py",
+    "alphaapollo/common/execution/bio/evolution.py",
+    "alphaapollo/common/execution/bio/schemas.py",
+    "alphaapollo/common/execution/bio/state.py",
+    "alphaapollo/common/execution/bio/strategy_evaluation.py",
+    "alphaapollo/common/execution/bio/vc_baseline.py",
+    "alphaapollo/common/execution/bio/evaluation/__init__.py",
+    "alphaapollo/common/execution/bio/evaluation/bundle.py",
+    "alphaapollo/common/execution/bio/evaluation/ledger.py",
+    "alphaapollo/common/execution/bio/evaluation/metrics.py",
+    "alphaapollo/common/execution/bio/evaluation/models.py",
+    "alphaapollo/common/execution/bio/evaluation/sandbox.py",
+    "alphaapollo/common/execution/bio/evaluation/validator.py",
+    "alphaapollo/common/execution/tools/bio/__init__.py",
+    "alphaapollo/common/execution/tools/bio/analysis.py",
+    "alphaapollo/common/execution/tools/bio/analysis_operation.py",
+    "alphaapollo/common/execution/tools/bio/analysis_sandbox.py",
+    "alphaapollo/common/execution/tools/bio/chemistry.py",
+    "alphaapollo/common/execution/tools/bio/chemistry_operation.py",
+    "alphaapollo/common/execution/tools/bio/chemistry_sandbox.py",
+    "alphaapollo/common/execution/tools/bio/mcp.py",
+    "alphaapollo/common/execution/tools/bio/container_entrypoint.py",
+    "alphaapollo/common/execution/tools/bio/evidence.py",
+    "alphaapollo/common/execution/tools/bio/response_matrix.py",
+    "alphaapollo/common/execution/tools/bio/sandbox.py",
+    "alphaapollo/common/execution/tools/bio/scientific.py",
+    "alphaapollo/common/execution/tools/bio/state_operation.py",
+    "alphaapollo/common/execution/tools/bio/vc.py",
+    "alphaapollo/data_preprocess/bio/__init__.py",
+    "alphaapollo/data_preprocess/bio/prepare_gene_discovery.py",
+    "alphaapollo/data_preprocess/bio/prepare_drug_perturbation.py",
+    "alphaapollo/data_preprocess/bio/task_package.py",
+    "examples/bio/agent.py",
+    "examples/bio/Containerfile.state",
+    "examples/bio/Containerfile.tools",
+    "examples/bio/Containerfile.chemistry",
+    "examples/bio/build_state_image.sh",
+    "examples/bio/build_tool_image.sh",
+    "examples/bio/build_chemistry_image.sh",
+    "examples/bio/gene_discovery.py",
+    "examples/bio/drug_evolution.py",
+    "examples/bio/drug_perturbation_smoke.py",
+    "examples/bio/render_drug_gpu_run.py",
+    "examples/bio/run_tahoe_gpu_smoke.py",
+    "examples/bio/vc_baseline.py",
+    "demo/adapters/bio.py",
+    "demo/adapters/bio_discovery.py",
+    "demo/adapters/bio_drug.py",
+    "demo/ui/app.py",
+    "demo/ui/components.py",
+    "demo/ui/state.py",
+    "demo/ui/static/bio_evolution.css",
+    "demo/ui/static/bio_replay.js",
+    "examples/bio/run_gene_discovery.py",
+    "examples/bio/response_matrix_sandbox_smoke.py",
+    "examples/bio/analysis_sandbox_smoke.py",
+    "examples/bio/state_sandbox_smoke.py",
+    "examples/bio/run_ui.py",
+    "examples/bio/run_vc_baseline.py",
+    "examples/bio/README.md",
+}
+_LEGACY_PATHS = {
+    "examples/bio/ui",
+    "alphaapollo/workflows/bio/agent_runtime.py",
+    "alphaapollo/workflows/bio/evaluation",
+    "alphaapollo/workflows/bio/evolve.py",
+    "alphaapollo/workflows/bio/external_bridge.py",
+    "alphaapollo/workflows/bio/gene_demo.py",
+    "alphaapollo/workflows/bio/scientific_tools.py",
+    "alphaapollo/workflows/bio/state_evolve_client.py",
+    "alphaapollo/workflows/bio/task_package.py",
+    "alphaapollo/workflows/bio/agent.py",
+    "alphaapollo/workflows/bio/evolution.py",
+    "alphaapollo/workflows/bio/gene_discovery.py",
+    "alphaapollo/workflows/bio/strategy_evaluation.py",
+    "alphaapollo/workflows/bio/tool_bridge.py",
+    "scripts/run_bio_gene_demo.py",
+    "scripts/run_bio_ui.py",
+}
+
+
+def test_current_layout_has_one_owner_per_bio_capability() -> None:
+    missing = sorted(path for path in _CURRENT_LAYOUT if not (_REPOSITORY_ROOT / path).is_file())
+    retained_legacy = sorted(path for path in _LEGACY_PATHS if (_REPOSITORY_ROOT / path).exists())
+
+    assert missing == []
+    assert retained_legacy == []
+
+
+def test_bio_ui_launcher_delegates_to_shared_demo() -> None:
+    assert compatibility_serve is shared_demo_serve
+
+
+def test_preparation_and_evaluation_share_one_candidate_key_schema() -> None:
+    assert PreparationCandidateKey is execution_bio.CandidateKey
+
+
+def test_preparation_does_not_start_state_inference() -> None:
+    source = inspect.getsource(prepare_gene_discovery_inputs)
+
+    assert "subprocess" not in source
+    assert "run_state_inference" not in source
+
+
+def test_state_image_builder_uses_the_runtime_checkpoint_digest() -> None:
+    source = (_REPOSITORY_ROOT / "examples/bio/build_state_image.sh").read_text()
+
+    assert f'EXPECTED_CHECKPOINT_SHA256="{execution_bio.STATE_CHECKPOINT_SHA256}"' in source
+
+
+def test_run_discovery_ignores_unrelated_json_files(tmp_path) -> None:
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "result.json").write_text("{}")
+
+    assert find_runs(tmp_path) == []
+
+
+def test_run_view_refuses_a_directory_without_a_manifest(tmp_path) -> None:
+    with pytest.raises(FileNotFoundError, match="no supported Apollo-Bio manifest"):
+        build_view(tmp_path)

@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import pytest
 import torch
-
 from verl.utils import tensordict_utils as tu
 from verl.workers.engine.utils import prepare_micro_batches
 
@@ -119,7 +118,9 @@ def test_force_group_size_two_silently_doubles_the_static_micro_batch():
 
 @pytest.mark.parametrize("num_pairs, micro_batch_size_per_gpu", [(3, 4), (5, 4)])
 def test_indivisible_flattened_batch_fails_loud(num_pairs, micro_batch_size_per_gpu):
-    data = _collated_tensordict(num_pairs=num_pairs, micro_batch_size_per_gpu=micro_batch_size_per_gpu)
+    data = _collated_tensordict(
+        num_pairs=num_pairs, micro_batch_size_per_gpu=micro_batch_size_per_gpu
+    )
 
     with pytest.raises(AssertionError, match="divisible"):
         prepare_micro_batches(data=data, dp_group=None)

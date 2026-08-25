@@ -1,0 +1,549 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Generic batched interpreter for the strict Workflow configuration DSL."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from types import MappingProxyType
+
+from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
+from alphaapollo.reasoning.verification import (
+    VerificationContractError,
+    VerificationRequest,
+    VerificationResult,
+    Verifier,
+)
+from alphaapollo.reasoning.verification.base import _validate_result_batch
+from alphaapollo.workflows.config import _thaw_json
+from alphaapollo.workflows.records import (
+    StepResult,
+    Workflow,
+    WorkflowInput,
+    WorkflowResult,
+    WorkflowStepOutput,
+)
+from alphaapollo.workflows.selection import select_result
+
+__all__ = ["WorkflowExecutionError", "WorkflowExecutor"]
+
+
+class WorkflowExecutionError(RuntimeError):
+    """A configured resource violated its ordered batch contract."""
+
+
+@dataclass(slots=True)
+class _ExecutionSlot:
+    input_index: int
+    workflow_input: WorkflowInput
+    branch_index: int
+    current_step: str
+    history: list[StepResult] = field(default_factory=list)
+    step_counts: dict[str, int] = field(default_factory=dict)
+    transition_counts: dict[int, int] = field(default_factory=dict)
+    executions: int = 0
+    output: WorkflowStepOutput | None = None
+    completed: bool = False
+
+    @property
+    def key(self) -> tuple[int, int]:
+        """The slot's identity in a batch: one branch of one input.
+
+        Scheduling matches a group's outputs back to its slots by this value
+        rather than by object identity, so the match survives a slot being
+        rebuilt (a frozen record replaced rather than mutated) instead of
+        depending on every slot staying alive for the whole run.
+        """
+
+        return (self.input_index, self.branch_index)
+
+
+class WorkflowExecutor:
+    """Interpret one immutable plan over injected Runtime and Verifier registries.
+
+    Every scheduling round groups slots by the exact same step and resource
+    target.  Each group is sent through exactly one ``run_batch`` or
+    ``verify_batch`` call, and the returned positions are matched back without
+    sorting.  Workflow input order is restored when results are assembled.
+    """
+
+    def __init__(
+        self,
+        workflow: Workflow,
+        runtimes: Mapping[str, AgentRuntime],
+        verifiers: Mapping[str, Verifier],
+    ) -> None:
+        if not isinstance(workflow, Workflow):
+            raise TypeError("workflow must be a Workflow")
+        self.workflow = workflow
+        self._runtimes = _validate_registry(runtimes, "runtimes", "run_batch")
+        self._verifiers = _validate_registry(verifiers, "verifiers", "verify_batch")
+        self._validate_targets()
+
+    def run(self, workflow_input: WorkflowInput) -> WorkflowResult:
+        """Execute one input through the same batch-first code path."""
+
+        if not isinstance(workflow_input, WorkflowInput):
+            raise TypeError("workflow_input must be a WorkflowInput")
+        return self.run_batch((workflow_input,))[0]
+
+    def run_batch(self, inputs: Sequence[WorkflowInput]) -> list[WorkflowResult]:
+        """Execute inputs while batching slots at identical Workflow steps."""
+
+        materialized = _coerce_inputs(inputs)
+        if not materialized:
+            return []
+        _validate_unique_input_ids(materialized)
+        active = [
+            _ExecutionSlot(
+                input_index=input_index,
+                workflow_input=workflow_input,
+                branch_index=branch_index,
+                current_step=self.workflow.entry_step,
+            )
+            for input_index, workflow_input in enumerate(materialized)
+            for branch_index in range(self.workflow.ensemble_replicas)
+        ]
+        all_slots = tuple(active)
+
+        while active:
+            grouped: dict[tuple[str, str, str], list[_ExecutionSlot]] = {}
+            for slot in active:
+                step = self.workflow.get_step(slot.current_step)
+                role = self.workflow.get_role(step.role)
+                grouped.setdefault((step.kind, step.id, role.target), []).append(slot)
+
+            produced: dict[tuple[int, int], WorkflowStepOutput] = {}
+            for (kind, _step_id, target), slots in grouped.items():
+                if kind == "agent":
+                    outputs = self._run_agent_group(target, slots)
+                else:
+                    outputs = self._run_verifier_group(target, slots)
+                for slot, output in zip(slots, outputs, strict=True):
+                    produced[slot.key] = output
+
+            next_active: list[_ExecutionSlot] = []
+            for slot in active:
+                self._record_and_advance(slot, produced[slot.key])
+                if not slot.completed:
+                    next_active.append(slot)
+            active = next_active
+
+        return self._assemble_results(materialized, all_slots)
+
+    def _validate_targets(self) -> None:
+        for step in self.workflow.config.steps:
+            role = self.workflow.get_role(step.role)
+            registry = self._runtimes if step.kind == "agent" else self._verifiers
+            noun = "runtime" if step.kind == "agent" else "verifier"
+            if role.target not in registry:
+                raise ValueError(f"step {step.id!r} targets missing {noun} {role.target!r}")
+
+    def _run_agent_group(
+        self,
+        target: str,
+        slots: Sequence[_ExecutionSlot],
+    ) -> list[AgentResult]:
+        runtime = self._runtimes[target]
+        tasks = [self._agent_task(slot) for slot in slots]
+        outputs = runtime.run_batch(tasks)
+        if not isinstance(outputs, list):
+            raise WorkflowExecutionError(f"runtime {target!r}.run_batch() must return a list")
+        if len(outputs) != len(tasks):
+            raise WorkflowExecutionError(
+                f"runtime {target!r}.run_batch() returned {len(outputs)} results for "
+                f"{len(tasks)} tasks"
+            )
+        for index, (task, output) in enumerate(zip(tasks, outputs, strict=True)):
+            if not isinstance(output, AgentResult):
+                raise WorkflowExecutionError(
+                    f"runtime {target!r} result {index} is not an AgentResult"
+                )
+            if output.task_id != task.task_id:
+                raise WorkflowExecutionError(
+                    f"runtime {target!r} changed task identity at index {index}: "
+                    f"expected {task.task_id!r}, got {output.task_id!r}"
+                )
+        return outputs
+
+    def _run_verifier_group(
+        self,
+        target: str,
+        slots: Sequence[_ExecutionSlot],
+    ) -> list[VerificationResult]:
+        verifier = self._verifiers[target]
+        requests = [self._verification_request(slot) for slot in slots]
+        outputs = verifier.verify_batch(requests)
+        try:
+            return _validate_result_batch(
+                requests,
+                outputs,
+                verifier=f"verifier {target!r}",
+            )
+        except VerificationContractError as exc:
+            raise WorkflowExecutionError(str(exc)) from exc
+
+    def _agent_task(self, slot: _ExecutionSlot) -> AgentTask:
+        step = self.workflow.get_step(slot.current_step)
+        role = self.workflow.get_role(step.role)
+        iteration = slot.step_counts.get(step.id, 0) + 1
+        task_id = _invocation_id(slot, step.id, iteration)
+        metadata = _invocation_metadata(slot, step.id, iteration, self.workflow.name)
+        metadata.update(
+            {
+                "actor": "solver",
+                "role": role.id,
+            }
+        )
+        template = step.input_template
+        if template is None:
+            template = role.input_template
+        if template is None:
+            template = "{problem}"
+        rendered_prompt = _render_template(
+            template,
+            slot=slot,
+            candidate_from=step.candidate_from,
+            iteration=iteration,
+            request_id=task_id,
+            role_id=role.id,
+            model=role.model,
+            tools=role.tools,
+        )
+        if role.prompt_ref is not None:
+            from alphaapollo.common.prompts import prompt_digest, resolve_prompt
+
+            prompt = resolve_prompt(role.prompt_ref)
+            metadata.update(
+                prompt_ref=prompt.prompt_ref,
+                prompt_version=prompt.version,
+                prompt_digest=prompt_digest(role.system_prompt, rendered_prompt),
+            )
+        return AgentTask(
+            task_id=task_id,
+            system=role.system_prompt,
+            prompt=rendered_prompt,
+            model=role.model,
+            routing_key=(
+                f"{slot.workflow_input.input_id}:{self.workflow.name}:"
+                f"{step.id}:iteration-{iteration}"
+            ),
+            tools=role.tools,
+            metadata=metadata,
+            task_payload=_thaw_json(slot.workflow_input.task_payload),
+            branch_id=f"branch-{slot.branch_index}",
+            round_index=iteration - 1,
+            sample_id=slot.branch_index,
+        )
+
+    def _verification_request(self, slot: _ExecutionSlot) -> VerificationRequest:
+        step = self.workflow.get_step(slot.current_step)
+        iteration = slot.step_counts.get(step.id, 0) + 1
+        request_id = _invocation_id(slot, step.id, iteration)
+        candidate_result = _candidate_result(slot, step.candidate_from)
+        metadata = _invocation_metadata(slot, step.id, iteration, self.workflow.name)
+        if candidate_result is not None:
+            runtime_seconds = candidate_result.metadata.get("runtime_seconds")
+            if (
+                isinstance(runtime_seconds, (int, float))
+                and not isinstance(runtime_seconds, bool)
+                and runtime_seconds >= 0
+            ):
+                metadata["candidate_runtime_seconds"] = float(runtime_seconds)
+        return VerificationRequest(
+            request_id=request_id,
+            problem=slot.workflow_input.problem,
+            candidate=(
+                candidate_result.final_text
+                if candidate_result is not None
+                else slot.workflow_input.problem
+            ),
+            metadata=metadata,
+            candidate_ref=(candidate_result.task_id if candidate_result is not None else None),
+            branch_id=f"branch-{slot.branch_index}",
+            round_index=iteration - 1,
+            sample_id=slot.branch_index,
+            routing_key=(
+                f"{slot.workflow_input.input_id}:{self.workflow.name}:"
+                f"{step.id}:iteration-{iteration}"
+            ),
+        )
+
+    def _record_and_advance(
+        self,
+        slot: _ExecutionSlot,
+        output: WorkflowStepOutput,
+    ) -> None:
+        step = self.workflow.get_step(slot.current_step)
+        iteration = slot.step_counts.get(step.id, 0) + 1
+        slot.step_counts[step.id] = iteration
+        slot.executions += 1
+        if slot.executions > self.workflow.execution_limit:
+            raise WorkflowExecutionError(
+                f"workflow execution exceeded its static bound for input "
+                f"{slot.workflow_input.input_id!r}, branch {slot.branch_index}"
+            )
+        slot.history.append(
+            StepResult(
+                input_id=slot.workflow_input.input_id,
+                step_id=step.id,
+                role=step.role,
+                iteration=iteration,
+                branch_index=slot.branch_index,
+                output=output,
+            )
+        )
+
+        if step.output:
+            slot.output = output
+            slot.completed = True
+            return
+
+        transition = self._select_transition(slot, output)
+        if transition is None:
+            slot.completed = True
+            return
+        transition_index, target = transition
+        slot.transition_counts[transition_index] = (
+            slot.transition_counts.get(transition_index, 0) + 1
+        )
+        if target is None:
+            slot.completed = True
+            return
+        slot.current_step = target
+
+    def _select_transition(
+        self,
+        slot: _ExecutionSlot,
+        output: WorkflowStepOutput,
+    ) -> tuple[int, str | None] | None:
+        for index, transition in self.workflow.transitions_from(slot.current_step):
+            if transition.max_iterations is not None and (
+                slot.transition_counts.get(index, 0) >= transition.max_iterations
+            ):
+                continue
+            if _condition_matches(transition.condition, output):
+                return index, transition.target
+        return None
+
+    def _assemble_results(
+        self,
+        inputs: Sequence[WorkflowInput],
+        all_slots: Sequence[_ExecutionSlot],
+    ) -> list[WorkflowResult]:
+        by_input: list[list[_ExecutionSlot]] = [[] for _ in inputs]
+        for slot in all_slots:
+            by_input[slot.input_index].append(slot)
+
+        assembled: list[WorkflowResult] = []
+        for workflow_input, slots in zip(inputs, by_input, strict=True):
+            slots.sort(key=lambda slot: slot.branch_index)
+            outputs = [slot.output for slot in slots if slot.output is not None]
+            selected: WorkflowStepOutput | None = None
+            selected_branch: int | None = None
+            if outputs:
+                strategy = (
+                    self.workflow.config.ensemble.strategy
+                    if self.workflow.config.ensemble is not None
+                    else "first"
+                )
+                selection_key = (
+                    self.workflow.config.ensemble.selection_key
+                    if self.workflow.config.ensemble is not None
+                    else "exact_text"
+                )
+                try:
+                    selected = select_result(
+                        outputs,
+                        strategy=strategy,
+                        selection_key=selection_key,
+                    )
+                except ValueError as exc:
+                    raise WorkflowExecutionError(
+                        f"workflow {self.workflow.name!r} could not select a result for "
+                        f"input {workflow_input.input_id!r}: {exc}"
+                    ) from exc
+                selected_branch = next(
+                    slot.branch_index for slot in slots if slot.output is selected
+                )
+            steps = tuple(step for slot in slots for step in slot.history)
+            completed = len(outputs) == len(slots)
+            assembled.append(
+                WorkflowResult(
+                    input_id=workflow_input.input_id,
+                    workflow_name=self.workflow.name,
+                    steps=steps,
+                    output=selected,
+                    selected_step_id=(
+                        self.workflow.output_step_id if selected is not None else None
+                    ),
+                    selected_branch_index=selected_branch,
+                    status="completed" if completed else "incomplete",
+                )
+            )
+        return assembled
+
+
+def _validate_registry(
+    value: Mapping[str, object],
+    where: str,
+    method: str,
+) -> Mapping[str, object]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{where} must be a mapping")
+    copied: dict[str, object] = {}
+    for name, resource in value.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{where} keys must be non-empty strings")
+        operation = getattr(resource, method, None)
+        if operation is None or not callable(operation):
+            raise TypeError(f"{where}[{name!r}] must provide {method}()")
+        copied[name] = resource
+    return MappingProxyType(copied)
+
+
+def _coerce_inputs(inputs: Sequence[WorkflowInput]) -> tuple[WorkflowInput, ...]:
+    if isinstance(inputs, (str, bytes)) or not isinstance(inputs, Sequence):
+        raise TypeError("inputs must be a sequence of WorkflowInput objects")
+    materialized = tuple(inputs)
+    for index, workflow_input in enumerate(materialized):
+        if not isinstance(workflow_input, WorkflowInput):
+            raise TypeError(f"inputs[{index}] must be a WorkflowInput")
+    return materialized
+
+
+def _validate_unique_input_ids(inputs: Sequence[WorkflowInput]) -> None:
+    seen: set[str] = set()
+    for workflow_input in inputs:
+        if workflow_input.input_id in seen:
+            raise ValueError(f"duplicate WorkflowInput id {workflow_input.input_id!r}")
+        seen.add(workflow_input.input_id)
+
+
+def _invocation_id(slot: _ExecutionSlot, step_id: str, iteration: int) -> str:
+    return (
+        f"{slot.workflow_input.input_id}:branch-{slot.branch_index}:{step_id}:iteration-{iteration}"
+    )
+
+
+def _invocation_metadata(
+    slot: _ExecutionSlot,
+    step_id: str,
+    iteration: int,
+    workflow_name: str,
+) -> dict[str, object]:
+    return {
+        **_thaw_json(slot.workflow_input.metadata),
+        "workflow_input_id": slot.workflow_input.input_id,
+        "workflow_name": workflow_name,
+        "workflow_step_id": step_id,
+        "branch_index": slot.branch_index,
+        "iteration": iteration,
+    }
+
+
+def _render_template(
+    template: str,
+    *,
+    slot: _ExecutionSlot,
+    candidate_from: str | None,
+    iteration: int,
+    request_id: str,
+    role_id: str,
+    model: str | None,
+    tools: Sequence[str],
+) -> str:
+    previous = slot.history[-1].output if slot.history else None
+    values = {
+        "branch_index": str(slot.branch_index),
+        "candidate": _candidate_text(slot, candidate_from),
+        "feedback": _latest_feedback(slot),
+        "input_id": slot.workflow_input.input_id,
+        "iteration": str(iteration),
+        "metadata": json.dumps(
+            dict(slot.workflow_input.metadata), ensure_ascii=False, sort_keys=True
+        ),
+        "model": model or "",
+        "previous_output": _output_text(previous),
+        "problem": slot.workflow_input.problem,
+        "request_id": request_id,
+        "role": role_id,
+        "tools": json.dumps(tuple(tools), ensure_ascii=False),
+    }
+    try:
+        return template.format_map(values)
+    except (KeyError, ValueError) as exc:  # Config validates templates; keep a clear guard.
+        raise WorkflowExecutionError(f"could not render step template: {exc}") from exc
+
+
+def _candidate_text(slot: _ExecutionSlot, candidate_from: str | None) -> str:
+    result = _candidate_result(slot, candidate_from)
+    return result.final_text if result is not None else slot.workflow_input.problem
+
+
+def _candidate_result(
+    slot: _ExecutionSlot,
+    candidate_from: str | None,
+) -> AgentResult | None:
+    if candidate_from is not None:
+        for result in reversed(slot.history):
+            if result.step_id == candidate_from:
+                if not isinstance(result.output, AgentResult):
+                    raise WorkflowExecutionError(
+                        f"candidate source {candidate_from!r} did not produce AgentResult"
+                    )
+                return result.output
+        raise WorkflowExecutionError(
+            f"candidate source {candidate_from!r} has not run on input "
+            f"{slot.workflow_input.input_id!r}, branch {slot.branch_index}"
+        )
+    for result in reversed(slot.history):
+        if isinstance(result.output, AgentResult):
+            return result.output
+    return None
+
+
+def _latest_feedback(slot: _ExecutionSlot) -> str:
+    for result in reversed(slot.history):
+        if isinstance(result.output, VerificationResult):
+            return result.output.feedback
+    return ""
+
+
+def _output_text(output: WorkflowStepOutput | None) -> str:
+    if output is None:
+        return ""
+    if isinstance(output, AgentResult):
+        return output.final_text
+    return output.feedback
+
+
+def _condition_matches(condition: str, output: WorkflowStepOutput) -> bool:
+    if condition == "always":
+        return True
+    if not isinstance(output, VerificationResult):
+        return False
+    verdict = output.verdict
+    if condition == "passed":
+        return verdict == "pass"
+    if condition == "failed":
+        return verdict == "fail"
+    if condition == "inconclusive":
+        return verdict == "inconclusive"
+    if condition == "not_passed":
+        return verdict != "pass"
+    return False

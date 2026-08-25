@@ -1,0 +1,54 @@
+{
+  "cases": [
+    {
+      "agentic_success": true,
+      "case_json": "cases/C1/case.json",
+      "comparison_status": "historical_reference",
+      "direct_success": false,
+      "id": "C1",
+      "positive_demo_eligibility": false,
+      "source_kind": "legacy_exp002",
+      "task_instruction": "Put the cream cheese on the bowl",
+      "title": "Precise placement recovery"
+    },
+    {
+      "agentic_success": true,
+      "case_json": "cases/C2/case.json",
+      "comparison_status": "historical_reference",
+      "direct_success": false,
+      "id": "C2",
+      "positive_demo_eligibility": false,
+      "source_kind": "legacy_exp002",
+      "task_instruction": "Open the top layer of the drawer and put the cream cheese inside",
+      "title": "Articulated drawer interaction"
+    },
+    {
+      "agentic_success": true,
+      "case_json": "cases/C3/case.json",
+      "comparison_status": "historical_reference",
+      "direct_success": false,
+      "id": "C3",
+      "positive_demo_eligibility": false,
+      "source_kind": "legacy_exp002",
+      "task_instruction": "put the wine bottle in the bowl",
+      "title": "Narrow-container placement"
+    },
+    {
+      "agentic_success": true,
+      "case_json": "cases/C4/case.json",
+      "comparison_status": "historical_reference",
+      "direct_success": false,
+      "id": "C4",
+      "positive_demo_eligibility": false,
+      "source_kind": "legacy_exp002",
+      "task_instruction": "put the white mug on the plate and put the chocolate pudding to the right of the plate",
+      "title": "Two-object spatial relation"
+    }
+  ],
+  "default_case": "C4",
+  "description": "Historical EXP-002 Direct Pi0.5 versus RPent full-tool Harness trajectories, normalized into the comparison viewer.",
+  "provenance_notice": "Historical EXP-002 reference from a different agent and tool stack. These runs are for frontend validation and candidate selection only; they are not matched AlphaApollo Codex + Pi0.5-only results and cannot qualify as a positive public demo.",
+  "schema_version": 1,
+  "source_kind": "legacy_exp002",
+  "title": "AlphaApollo Robotics · Candidate Case Explorer"
+}

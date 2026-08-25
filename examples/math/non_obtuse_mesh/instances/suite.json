@@ -1,0 +1,19 @@
+{
+  "task_id": "non-obtuse-delaunay-mesh",
+  "statement": "Repair each randomly warped Delaunay mesh so no angle exceeds 90 degrees, then use as few new points as possible across held-out cases.",
+  "generator_version": "warped-random-defects-v6",
+  "cases": [
+    {"id": "mesh-100-train", "point_count": 100, "seed": 2101, "scaffold_shape": [10, 12], "split": "training", "display": false},
+    {"id": "mesh-100-a", "point_count": 100, "seed": 2111, "scaffold_shape": [10, 12], "split": "evaluation", "display": true},
+    {"id": "mesh-100-b", "point_count": 100, "seed": 2129, "scaffold_shape": [10, 12], "split": "evaluation", "display": false},
+    {"id": "mesh-100-c", "point_count": 100, "seed": 2141, "scaffold_shape": [10, 12], "split": "evaluation", "display": false},
+    {"id": "mesh-300-train", "point_count": 300, "seed": 3109, "scaffold_shape": [18, 22], "split": "training", "display": false},
+    {"id": "mesh-300-a", "point_count": 300, "seed": 3121, "scaffold_shape": [18, 22], "split": "evaluation", "display": true},
+    {"id": "mesh-300-b", "point_count": 300, "seed": 3137, "scaffold_shape": [18, 22], "split": "evaluation", "display": false},
+    {"id": "mesh-300-c", "point_count": 300, "seed": 3163, "scaffold_shape": [18, 22], "split": "evaluation", "display": false},
+    {"id": "mesh-1000-train", "point_count": 1000, "seed": 5101, "scaffold_shape": [36, 37], "split": "training", "display": false},
+    {"id": "mesh-1000-a", "point_count": 1000, "seed": 5113, "scaffold_shape": [36, 37], "split": "evaluation", "display": true},
+    {"id": "mesh-1000-b", "point_count": 1000, "seed": 5147, "scaffold_shape": [36, 37], "split": "evaluation", "display": false},
+    {"id": "mesh-1000-c", "point_count": 1000, "seed": 5171, "scaffold_shape": [36, 37], "split": "evaluation", "display": false}
+  ]
+}
