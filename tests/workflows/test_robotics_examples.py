@@ -36,8 +36,14 @@ def test_libero_demo_example_loads_robot_task_payload() -> None:
     assert raw_config["runtimes"]["solver"]["options"]["max_turns"] == 60
     assert "max_actions 25" in raw_config["workflow"]["roles"][0]["system_prompt"]
     assert raw_config["environment"]["options"]["max_turns"] == 60
+    assert (
+        raw_config["environment"]["options"]["backend"]["options"]["environment_version"]
+        == "8f1084e3132a39270c3a13ebe37270a43ece2a01"
+    )
     assert inputs[0].task_payload["benchmark"] == "libero"
-    assert inputs[0].task_payload["environment_version"] == "libero-v1.0.1"
+    assert (
+        inputs[0].task_payload["environment_version"] == "8f1084e3132a39270c3a13ebe37270a43ece2a01"
+    )
     assert inputs[0].task_payload["backend_metadata"]["suite"] == "libero_spatial"
     assert inputs[0].task_payload["backend_metadata"]["task_index"] == 0
 

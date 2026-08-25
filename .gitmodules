@@ -1,3 +1,6 @@
 [submodule "third_party/verl"]
 	path = third_party/verl
 	url = https://github.com/verl-project/verl.git
+[submodule "third_party/libero"]
+	path = third_party/libero
+	url = https://github.com/Lifelong-Robot-Learning/LIBERO.git

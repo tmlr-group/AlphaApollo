@@ -116,10 +116,32 @@ sha256 digest, so a request body cannot address a file outside the root.
 The LIBERO backend opens the official simulator directly from the prepared task
 payload (`benchmark`, `environment_version`, and the suite/BDDL task spec
 produced by `alphaapollo.data_preprocess.robotics.prepare_libero`); no
-environment service or RPC transport is involved. Install LIBERO
-(`https://github.com/Lifelong-Robot-Learning/LIBERO`) plus its MuJoCo/robosuite
-dependencies in the workflow environment, and expose an OpenAI-compatible
-planner model on port `8001`.
+environment service or RPC transport is involved. AlphaApollo pins the official
+source and benchmark assets as `third_party/libero`; initialize it before
+starting a dedicated LIBERO robotics process:
+
+```bash
+git submodule update --init --depth 1 third_party/libero
+
+export ALPHAAPOLLO_ROOT="$(git rev-parse --show-toplevel)"
+export PYTHONPATH="${ALPHAAPOLLO_ROOT}/third_party/libero${PYTHONPATH:+:${PYTHONPATH}}"
+export LIBERO_CONFIG_PATH="${TMPDIR:-/tmp}/alphaapollo-libero-config"
+mkdir -p "${LIBERO_CONFIG_PATH}"
+cat > "${LIBERO_CONFIG_PATH}/config.yaml" <<EOF
+benchmark_root: ${ALPHAAPOLLO_ROOT}/third_party/libero/libero/libero
+bddl_files: ${ALPHAAPOLLO_ROOT}/third_party/libero/libero/libero/bddl_files
+init_states: ${ALPHAAPOLLO_ROOT}/third_party/libero/libero/libero/init_files
+datasets: ${ALPHAAPOLLO_ROOT}/third_party/libero/libero/datasets
+assets: ${ALPHAAPOLLO_ROOT}/third_party/libero/libero/libero/assets
+EOF
+```
+
+Install the MuJoCo/robosuite stack in that environment. An editable
+`python -m pip install -e third_party/libero --no-deps` is optional because the
+explicit `PYTHONPATH` already selects the pinned checkout. `LiberoBackend`
+retains its existing lazy imports, so ordinary AlphaApollo imports and fake
+Backend tests do not require the simulator stack. Expose an OpenAI-compatible
+planner model on port `8001` before running the demo.
 
 Backend options in `configs/libero_demo.yaml` control the simulator directly:
 `camera_height`/`camera_width` size the offscreen render, `max_episode_steps`
@@ -127,7 +149,9 @@ bounds an episode when the prepared task does not carry its own limit,
 `image_orientation` selects `raw`, `upright` (default), or `rotate_180` frame
 orientation for providers with a fixed training convention, and
 `environment_version` (optional) makes the backend refuse tasks prepared
-against a different LIBERO checkout.
+against a different LIBERO checkout. The packaged demo binds both the Backend
+and prepared Task to revision
+`8f1084e3132a39270c3a13ebe37270a43ece2a01`.
 
 ## RoboCasa demo
 
