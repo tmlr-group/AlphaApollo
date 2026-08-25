@@ -6,7 +6,8 @@
 # model (2 layers, hidden 128) — a fast pipeline check, NOT a real model. For the
 # real Qwen2.5-0.5B-arch smoke see run_pretrain_qwen_smoke.sh.
 #
-# Runs in the `alphaapollo-pretrain` env (torch 2.12+cu13 + TE 2.17 + mcore 0.18
+# Runs in the unified env (alphaapollo-unify: torch 2.11 + TE 2.17 + mcore 0.18,
+# validated 2026-08-25) or the optional alphaapollo-pretrain fast lane (torch 2.12
 # clone + bridge 0.5.0 + flash-attn 2.7.4.post1). The RL env (alphaapollo-unify) is
 # untouched. Conda activate.d hooks set LD_LIBRARY_PATH + PYTHONPATH.
 #
@@ -18,7 +19,7 @@ TRAIN_ITERS="${TRAIN_ITERS:-5}"
 CKPT="${CKPT:-/tmp/aa_pretrain_smoke_ckpt}"
 
 # Activate your pretrain env (adjust path or use: eval "$(conda shell.bash hook)")
-conda activate alphaapollo-pretrain
+conda activate "${AA_PRETRAIN_ENV:-alphaapollo-unify}"
 
 torchrun --nproc_per_node 1 --nnodes 1 --master_port 29530 \
   -m alphaapollo.learning.off_policy.pretrain.main_pretrain \

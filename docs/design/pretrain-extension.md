@@ -3,7 +3,13 @@
 > **Status**: Implemented & validated (2026-07-13). Two-env split with Transformer Engine + megatron-bridge.
 > **Scope**: Add from-scratch / continued pretraining to AlphaApollo via **Megatron-LM**, with **zero impact on the RL/SFT stack**. Targets standard-family + custom architectures; pretrained checkpoints flow into AA's RL loop.
 > **Companion to**: `HLD.md`, `PHASES.md`.
-> **Env 名说明**: 文中 RL 环境名 `alphaapollo-v3` 为设计时名称;当前机器该角色已更名为 `alphaapollo-unify`(含 verl 的 RL env,见 runbook)。
+>
+> **Update (2026-08-25) — 单环境已实测可行**: `alphaapollo-unify`(torch 2.11 + verl 0.9.dev +
+> vLLM 0.25.1 + TE 2.17 + mcore 0.18 + bridge 5.8.1 系 transformers)一个环境即可跑通全链路(预训练
+> 3 iters → 转换 → SFT/GRPO 均在本机验证)。下文的两-env 论证是 2026-07-13 设计时的历史记录——当时
+> verl pin torch 2.9.1/vLLM≤0.12 与 CUDA-13 栈冲突;后来的 verl 0.9.dev0 + torch 2.11 + vLLM 0.25
+> 组合解除了该约束。`alphaapollo-pretrain`(torch 2.12)保留为可选快轨。文中的
+> `alphaapollo-v3` 为设计时 RL 环境名,即今 `alphaapollo-unify`。
 > Orthogonal to the v3 "verified reasoning harness" phases — adds a *training* capability to the foundation layer.
 > **Hard constraint**: `third_party/verl/` stays read-only; the existing RL/SFT path (FSDP) is never modified.
 
@@ -11,7 +17,7 @@
 
 ## 0. TL;DR
 
-- **Two conda envs.** Pretrain runs in **`alphaapollo-pretrain`** (torch 2.12.1+cu13 + Transformer Engine 2.17 + megatron-core 0.18.0 clone + megatron-bridge 0.5.0 + transformers 5.8.1). RL/SFT stays in the verl env (今 `alphaapollo-unify`;torch 2.9 + verl + vLLM 0.12, **untouched**).
+- **Env split(设计时;今单环境可行,见顶部 Update)**: Pretrain 设计运行于 **`alphaapollo-pretrain`** (torch 2.12.1+cu13 + TE 2.17 + megatron-core 0.18.0 clone + megatron-bridge 0.5.0 + transformers 5.8.1); RL/SFT 在 verl env(今 `alphaapollo-unify`)。
 - The **only interface** between them is a **HuggingFace-format checkpoint on disk**.
 - New code is an additive, **verl-free leaf package** `alphaapollo/learning/off_policy/pretrain/`. Zero edits to `third_party/verl/`; zero edits to existing `alphaapollo/trainer/` files.
 - **Validated end-to-end (2026-07-13):** TE pretrain (Qwen2.5-0.5B arch, 3 iters loss 12.12→11.78) → `checkpoint_bridge` (mcore→HF Qwen2, 553M params) → verl `main_sft` in alphaapollo-v3 (2 steps loss 12.35→7.99). RL env never modified.

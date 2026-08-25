@@ -8,7 +8,8 @@
 # Produces a torch_dist checkpoint at $CKPT; `checkpoint_bridge.py` then exports
 # it to HuggingFace Qwen2ForCausalLM for the RL env (alphaapollo-unify) to consume.
 #
-# TWO-ENV SPLIT: this runs in the `alphaapollo-pretrain` conda env (torch
+# ENV: runs in the unified env (alphaapollo-unify, torch 2.11 — validated end to end
+# 2026-08-25) or the optional alphaapollo-pretrain lane (torch 2.12; historically (torch
 # 2.12+cu13 + TE 2.17 + megatron-core 0.18 clone + megatron-bridge 0.5.0). The
 # RL env (alphaapollo-unify, torch 2.9 + verl) is NEVER touched — the HF checkpoint
 # is the only crossing. See docs/design/pretrain-extension.md.
@@ -33,7 +34,7 @@ set -euo pipefail
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-1}"
 TRAIN_ITERS="${TRAIN_ITERS:-3}"
 CKPT="${CKPT:-/tmp/aa_qwen_smoke_ckpt}"
-# Activate your pretrain env && conda activate alphaapollo-pretrain
+# Activate your training env: conda activate alphaapollo-unify (or alphaapollo-pretrain)
 
 torchrun --nproc_per_node 1 --nnodes 1 --master_port 29540 \
   -m alphaapollo.learning.off_policy.pretrain.main_pretrain \

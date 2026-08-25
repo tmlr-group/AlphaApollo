@@ -3,14 +3,14 @@
 > 怎么用 AlphaApollo 的 pretrain 能力:从语料到 RL 的完整流程,带可复制命令。
 > 配套:设计见 `docs/design/pretrain-extension.md`。
 > 核心 5 步:**语料 → 预处理(mmap)→ 多卡 from-scratch 训练 → 转 HF → 喂 RL(verl)**。
-> 两 env:pretrain 在 `alphaapollo-pretrain`(torch 2.12+cu13+TE+mcore0.18+bridge);RL 在装了 verl 的环境(本机为 `alphaapollo-unify`)。HF checkpoint 是唯一跨界接口。
+> **单环境即可**:`alphaapollo-unify`(torch 2.11 + verl + vLLM + TE + mcore0.18 + bridge)已实测覆盖全链路(2026-08-25:预训练 3 iters → 转换 338 张量/eos 自动解析 → SFT/GRPO,见各节)。HF checkpoint 仍是 pretrain 与 RL 两阶段之间唯一的产物接口。`alphaapollo-pretrain`(torch 2.12)为可选的独立快轨,非必需。
 
 ---
 
 ## 前置:激活 pretrain env
 
 ```bash
-conda activate alphaapollo-pretrain  # or: source $(conda info --base)/etc/profile.d/conda.sh
+conda activate alphaapollo-unify    # 单环境;或 alphaapollo-pretrain(可选 torch 2.12 快轨)
 # activate.d hook 已自动设好 LD_LIBRARY_PATH(nccl/cudnn)+ PYTHONPATH(Megatron clone)
 ```
 
@@ -91,7 +91,7 @@ export_mcore_to_hf('/tmp/code_pretrain_ckpt', '/tmp/code_hf',
 ### 5. 喂 RL(verl SFT / RL)
 
 ```bash
-conda activate alphaapollo-unify   # 切到含 verl 的 RL env
+conda activate alphaapollo-unify   # 同一个环境
 CUDA_VISIBLE_DEVICES=6 torchrun --standalone --nnodes 1 --nproc_per_node 1 \
   -m alphaapollo.learning.off_policy.main_off_policy \
     data.train_files=<你的SFT数据.parquet> \
