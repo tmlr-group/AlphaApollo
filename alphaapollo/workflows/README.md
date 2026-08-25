@@ -19,7 +19,7 @@ alphaapollo/workflows/
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
 ├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
-└── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
+├── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
 ```
 
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the

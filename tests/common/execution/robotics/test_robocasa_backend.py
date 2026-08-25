@@ -10,7 +10,12 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.common.execution.robotics import RobotAction, RobotBackend, RobotTask
+from alphaapollo.common.execution.robotics import (
+    RobotAction,
+    RobotBackend,
+    RobotGeometryBackend,
+    RobotTask,
+)
 from alphaapollo.common.execution.robotics.backends import (
     RoboCasaBackend,
     create_robocasa_environment,
@@ -40,6 +45,7 @@ def _observation(step: int) -> dict[str, Any]:
     return {
         "robot0_proprio-state": [float(step), 0.0],
         "robot0_agentview_left_image": [[[step, 0, 0]]],
+        "robot0_agentview_left_depth": [[[0.75]]],
     }
 
 
@@ -112,6 +118,7 @@ def test_robocasa_backend_rebuilds_exact_scene_and_uses_native_success(
     }
     # Robot state nests under state.proprio, matching the LIBERO backend.
     assert reset.observation.state["proprio"]["robot0_proprio-state"] == (0.0, 0.0)
+    assert "robot0_agentview_left_depth" not in reset.observation.state["proprio"]
     assert reset.observation.artifact_refs[0].type == "image/png"
     assert first.done is False
     assert first.success is None
@@ -120,6 +127,107 @@ def test_robocasa_backend_rebuilds_exact_scene_and_uses_native_success(
     assert second.termination_reason == "task_success"
     assert backend.steps_used == 2
     assert backend.success is True
+
+
+def test_robocasa_back_project_uses_current_metric_depth_and_calibration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    environment = _Environment(succeeds_after=None)
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.robotics.backends.robocasa._camera_metadata",
+        lambda *args, **kwargs: {
+            "robot0_agentview_left_image": {
+                "name": "robot0_agentview_left",
+                "height": 1,
+                "width": 1,
+                "intrinsics": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                "extrinsics": [
+                    [1.0, 0.0, 0.0, -0.1],
+                    [0.0, 1.0, 0.0, 0.2],
+                    [0.0, 0.0, 1.0, 0.3],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+            }
+        },
+    )
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        enable_depth=True,
+        image_encoder=lambda image: b"png",
+        depth_converter=lambda env, depth: depth,
+        clock=lambda: "2026-08-18T00:00:00Z",
+    )
+
+    backend.reset(_task())
+    point = backend.back_project(
+        camera="robot0_agentview_left_image",
+        pixel_x=0,
+        pixel_y=0,
+    )
+
+    assert isinstance(backend, RobotGeometryBackend)
+    assert point.depth_m == 0.75
+    assert point.world_xyz == pytest.approx((-0.1, 0.2, 1.05))
+
+
+def test_robocasa_depth_failure_keeps_images_and_the_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Depth is opt-in grounding, so its faults must not cost the observation."""
+
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.robotics.backends.robocasa._camera_metadata",
+        lambda *args, **kwargs: {
+            "robot0_agentview_left_image": {
+                "name": "robot0_agentview_left",
+                "height": 1,
+                "width": 1,
+                "intrinsics": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                "extrinsics": [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+            }
+        },
+    )
+    converted = 0
+
+    def failing_converter(environment: Any, depth: Any) -> Any:
+        nonlocal converted
+        converted += 1
+        if converted > 1:
+            raise RuntimeError("depth conversion failed")
+        return depth
+
+    backend = RoboCasaBackend(
+        environment_factory=lambda task: _Environment(succeeds_after=None),
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        enable_depth=True,
+        image_encoder=lambda image: b"png",
+        depth_converter=failing_converter,
+        clock=lambda: "2026-08-18T00:00:00Z",
+    )
+    backend.reset(_task())
+
+    transition = backend.execute(_action())
+
+    # The camera frames and the proprio state survive a depth-only fault.
+    assert len(transition.observation.artifact_refs) == 1
+    assert "observation_warning" not in transition.observation.backend_metadata
+    assert transition.observation.backend_metadata["depth_warnings"] == (
+        "robot0_agentview_left_image: RuntimeError: depth conversion failed",
+    )
+    assert transition.observation.state["proprio"]["robot0_proprio-state"] == (1.0, 0.0)
+    # Grounding is reported as unavailable rather than answered from stale depth.
+    with pytest.raises(RuntimeError, match="no depth for camera"):
+        backend.back_project(
+            camera="robot0_agentview_left_image",
+            pixel_x=0,
+            pixel_y=0,
+        )
 
 
 def test_robocasa_backend_truncates_at_prepared_episode_limit(tmp_path: Path) -> None:

@@ -77,7 +77,12 @@ VENDORED_WEBSHOP_ROOT = Path(__file__).resolve().parents[4] / "third_party" / "w
 
 
 def _index_name(num_products: int | None) -> str:
-    names = {None: "indexes", 100: "indexes_100", 1000: "indexes_1k", 100000: "indexes_100k"}
+    names = {
+        None: "indexes",
+        100: "indexes_100",
+        1000: "indexes_1k",
+        100000: "indexes_100k",
+    }
     try:
         return names[num_products]
     except KeyError as exc:
@@ -521,6 +526,16 @@ class WebShopVectorEnv:
         )
         return np.repeat(logical_goals, self.group_n).astype(int).tolist()[:active_size]
 
+    def next_group_seeds(self, active_size: int) -> list[int]:
+        """Return grouped service seeds and advance the reset stream once."""
+
+        seeds = [
+            self._base_seed + self._reset_count + index // self.group_n
+            for index in range(active_size)
+        ]
+        self._reset_count += 1
+        return seeds
+
     def reset(self, kwargs: Sequence[Mapping[str, Any]] | None = None):
         if kwargs is not None and len(kwargs) > self.batch_size:
             raise ValueError(f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}")
@@ -533,13 +548,9 @@ class WebShopVectorEnv:
             int(item["goal_idx"]) if item.get("goal_idx") is not None else sampled_goals[index]
             for index, item in enumerate(reset_kwargs)
         ]
+        default_seeds = self.next_group_seeds(self._active_size)
         seeds = [
-            int(
-                item.get(
-                    "task_seed",
-                    item.get("seed", self._base_seed + self._reset_count + index // self.group_n),
-                )
-            )
+            int(item.get("task_seed", item.get("seed", default_seeds[index])))
             for index, item in enumerate(reset_kwargs)
         ]
         futures = [
@@ -559,7 +570,6 @@ class WebShopVectorEnv:
             info.setdefault("task_score", 0.0)
             info.setdefault("data_source", "webshop")
             info.setdefault("available_actions", {})
-        self._reset_count += 1
         self._done[:] = False
         self._step_counts[:] = 0
         self._last_obs[: self._active_size] = observations
@@ -755,8 +765,16 @@ def build_webshop_envs(
 class WebShopEnvironment(BaseEnvironment[str, str]):
     """Adapt one isolated WebShop client to the common environment contract."""
 
-    def __init__(self, client: WebShopClient) -> None:
+    def __init__(
+        self,
+        client: WebShopClient,
+        *,
+        require_think: bool = True,
+        default_split: str = "train",
+    ) -> None:
         self._client = client
+        self._require_think = require_think
+        self._default_split = default_split
         self._active = False
         self._closed = False
         self._available_actions: dict[str, Any] | None = None
@@ -768,7 +786,7 @@ class WebShopEnvironment(BaseEnvironment[str, str]):
         observation, info = self._client.reset(
             goal_idx=payload.get("goal_idx"),
             seed=context.seed or 0,
-            split=str(payload.get("split", "train")),
+            split=str(payload.get("split", self._default_split)),
         )
         metadata = dict(info or {})
         self._available_actions = metadata.get("available_actions")
@@ -781,6 +799,7 @@ class WebShopEnvironment(BaseEnvironment[str, str]):
         projected, _, format_valid, env_valid = webshop_projection(
             [action],
             [self._available_actions] if self._available_actions is not None else None,
+            require_think=self._require_think,
             return_validity_details=True,
         )
         observation, reward, done, info = self._client.step(projected[0])
@@ -799,6 +818,7 @@ class WebShopEnvironment(BaseEnvironment[str, str]):
             env_action_valid=bool(env_valid[0]),
             termination_reason=str(reason) if done else None,
             metadata=metadata,
+            executed_action=projected[0],
         )
 
     def terminate(self, reason: str = "runtime_requested") -> None:

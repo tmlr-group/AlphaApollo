@@ -14,6 +14,11 @@ from verl import DataProto
 from verl.workers.reward_manager import register
 from verl.workers.reward_manager.abstract import AbstractRewardManager
 
+from alphaapollo.learning.on_policy.reward_manager.signals import (
+    episode_length,
+    episode_reward,
+)
+
 EXAMINE_PRINT_PROB = 0.1
 
 
@@ -57,11 +62,11 @@ class EpisodeRewardManager(AbstractRewardManager):
             valid_prompt_length = int(attention_mask[:prompt_length].sum().item())
             valid_response_length = int(attention_mask[prompt_length:].sum().item())
 
-            episode_reward = float(np.asarray(item.non_tensor_batch["episode_rewards"]).item())
-            episode_length = float(np.asarray(item.non_tensor_batch["episode_lengths"]).item())
-            score = episode_reward
-            if self.normalize_by_length and episode_length != 0:
-                score /= episode_length
+            outcome = episode_reward(item)
+            length = episode_length(item)
+            score = outcome
+            if self.normalize_by_length and length != 0:
+                score /= length
 
             if valid_response_length > 0:
                 reward_tensor[index, valid_response_length - 1] = score

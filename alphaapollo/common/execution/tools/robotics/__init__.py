@@ -14,6 +14,7 @@ from alphaapollo.common.execution.tools.base import (
     ToolSpec,
 )
 from alphaapollo.common.execution.tools.robotics.inspection import (
+    BACK_PROJECT_SPEC,
     INSPECTION_TOOL_SOURCE,
     VIEW_CAMERA_META_SPEC,
     VIEW_ENV_STATE_SPEC,
@@ -85,6 +86,7 @@ ROBOTICS_EXECUTABLE_SPECS = (
     DETECT_OBJECTS_SPEC,
     VIEW_ENV_STATE_SPEC,
     VIEW_CAMERA_META_SPEC,
+    BACK_PROJECT_SPEC,
     SET_GRIPPER_SPEC,
     RETREAT_SPEC,
     MOVE_TO_SPEC,
@@ -162,6 +164,7 @@ def build_robotics_tool_executors(
             DETECT_OBJECTS_SPEC.tool_id: perception_tools,
             VIEW_ENV_STATE_SPEC.tool_id: inspection_tools,
             VIEW_CAMERA_META_SPEC.tool_id: inspection_tools,
+            BACK_PROJECT_SPEC.tool_id: inspection_tools,
             SET_GRIPPER_SPEC.tool_id: primitive_tools,
             RETREAT_SPEC.tool_id: primitive_tools,
             MOVE_TO_SPEC.tool_id: primitive_tools,
@@ -171,6 +174,7 @@ def build_robotics_tool_executors(
 
 
 __all__ = [
+    "BACK_PROJECT_SPEC",
     "DETECT_OBJECTS_SPEC",
     "FINISH_SPEC",
     "FINISH_TOOL_SOURCE",

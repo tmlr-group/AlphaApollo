@@ -338,6 +338,7 @@ class SearchEnvironment(BaseEnvironment[str, str]):
             env_action_valid=bool(env_valid[0]),
             termination_reason=str(reason) if done else None,
             metadata=metadata,
+            executed_action=projected[0],
         )
 
     def terminate(self, reason: str = "runtime_requested") -> None:

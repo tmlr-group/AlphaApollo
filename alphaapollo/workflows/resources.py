@@ -835,12 +835,33 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
             where="environment.options",
         )
         return
+    if resource.type == "circle_packing":
+        options = _closed_options(
+            resource.options,
+            allowed={"sandbox_image", "timeout_s"},
+            required=set(),
+            where="environment.options",
+        )
+        _non_empty_string(
+            options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
+            "environment.options.sandbox_image",
+        )
+        timeout = options.get("timeout_s", 600.0)
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ConfigError("environment.options.timeout_s must be finite and positive")
+        return
     if resource.type == "robotics":
         _validate_robotics_environment_options(resource.options)
         return
     if resource.type != "default":
         raise ConfigError(
-            "environment.type must be 'default', 'robotics', 'text_only', or 'none', "
+            "environment.type must be 'circle_packing', 'default', 'robotics', "
+            "'text_only', or 'none', "
             f"got {resource.type!r}"
         )
     options = _closed_options(
@@ -1100,7 +1121,7 @@ def _validate_tool_composition(
     schemas_by_runtime = {
         name: _runtime_tool_schemas(config, verifier_specs, name) for name in runtime_names
     }
-    if config.environment.type == "text_only" and any(
+    if config.environment.type in {"circle_packing", "text_only"} and any(
         schemas_by_runtime[name] for name in runtime_names
     ):
         raise ConfigError("tools require environment.type='default'")
@@ -1256,6 +1277,13 @@ def _environment_factory(resource: ResourceConfig) -> Any:
             )
         if resource.type == "text_only":
             environment: object = _TextOnlyEnvironment()
+        elif resource.type == "circle_packing":
+            from alphaapollo.common.environment.circle_packing import CirclePackingEnvironment
+
+            environment = CirclePackingEnvironment(
+                sandbox_image=options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
+                timeout_s=options.get("timeout_s", 600.0),
+            )
         elif resource.type == "robotics":
             environment = _robotics_environment(task, options)
         else:
@@ -1622,7 +1650,7 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
     if resource.type == "robocasa":
         options = _closed_options(
             resource.options,
-            allowed={"environment_version"},
+            allowed={"environment_version", "enable_depth"},
             required=set(),
             where="environment.options.backend.options",
         )
@@ -1631,6 +1659,7 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
                 options["environment_version"],
                 "environment.options.backend.options.environment_version",
             )
+        _validate_enable_depth(options)
         return
     if resource.type == "libero":
         _validate_libero_backend_options(resource.options)
@@ -1654,6 +1683,20 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
         )
 
 
+def _validate_enable_depth(options: Mapping[str, Any]) -> None:
+    """Reject a non-bool ``enable_depth`` before a backend renders anything.
+
+    The option gates live metric depth, which the geometry tools need. Accepting
+    a truthy non-bool here would let a config read as enabling depth while the
+    backend received something it never promised to honour.
+    """
+
+    if "enable_depth" not in options:
+        return
+    if not isinstance(options["enable_depth"], bool):
+        raise ConfigError("environment.options.backend.options.enable_depth must be a boolean")
+
+
 def _validate_libero_backend_options(value: object) -> None:
     """Validate the in-process LIBERO simulator options without importing LIBERO."""
 
@@ -1668,10 +1711,12 @@ def _validate_libero_backend_options(value: object) -> None:
             "settle_steps",
             "record_dir",
             "record_fps",
+            "enable_depth",
         },
         required=set(),
         where="environment.options.backend.options",
     )
+    _validate_enable_depth(options)
     for name in ("camera_height", "camera_width", "max_episode_steps", "record_fps"):
         if name in options:
             candidate = options[name]
@@ -1829,6 +1874,7 @@ def _libero_robot_backend(
         settle_steps=options.get("settle_steps", 0),
         record_dir=options.get("record_dir"),
         record_fps=options.get("record_fps", 20),
+        enable_depth=options.get("enable_depth", False),
     )
 
 
@@ -1885,13 +1931,15 @@ def _robocasa_robot_backend(
         raise ConfigError("environment.options.backend.type must be 'robocasa'")
     options = _closed_options(
         resource.options,
-        allowed={"environment_version"},
+        allowed={"environment_version", "enable_depth"},
         required=set(),
         where="environment.options.backend.options",
     )
+    _validate_enable_depth(options)
     return RoboCasaBackend(
         artifact_store=artifact_store,
         environment_version=options.get("environment_version"),
+        enable_depth=options.get("enable_depth", False),
     )
 
 

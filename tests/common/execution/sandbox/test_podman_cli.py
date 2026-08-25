@@ -22,7 +22,9 @@ from alphaapollo.common.execution.sandbox.podman import (
     PodmanResult,
     container_exists,
     copy_out,
+    exec_argv,
     exec_in,
+    inspect_container_image_digest,
     kill_container,
     remove_container,
     run_container,
@@ -119,11 +121,45 @@ def test_exec_in_rejects_empty_name() -> None:
         exec_in("", "echo hi", runner=_FakeRunner())
 
 
+def test_inspect_container_image_digest_uses_running_container() -> None:
+    runner = _FakeRunner(PodmanResult(stdout=f"sha256:{'a' * 64}\n", stderr="", exit_code=0))
+
+    result = inspect_container_image_digest("box1", runner=runner)
+
+    assert result.stdout.strip() == f"sha256:{'a' * 64}"
+    assert runner.last == [
+        "podman",
+        "container",
+        "inspect",
+        "box1",
+        "--format",
+        "{{.ImageDigest}}",
+    ]
+
+
 def test_exec_in_propagates_nonzero_exit() -> None:
     r = _FakeRunner(PodmanResult(stdout="", stderr="boom", exit_code=1))
     result = exec_in("box1", "false", runner=r)
     assert result.exit_code == 1
     assert result.stderr == "boom"
+
+
+def test_exec_argv_passes_timeout_to_production_runner(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def run(argv, *, timeout_seconds=None):
+        captured.update(argv=list(argv), timeout_seconds=timeout_seconds)
+        return PodmanResult(stdout="", stderr="", exit_code=124, timed_out=True)
+
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.sandbox._podman.cli.default_runner",
+        run,
+    )
+    result = exec_argv("box1", ["sleep", "2"], timeout_seconds=0.1, runner=run)
+
+    assert result.timed_out is True
+    assert captured["timeout_seconds"] == 0.1
+    assert captured["argv"][-2:] == ["sleep", "2"]
 
 
 def test_streaming_runner_emits_live_chunks_and_can_be_cancelled() -> None:
@@ -398,19 +434,18 @@ def test_run_container_emits_ulimit_cpu_and_nofile() -> None:
         "img",
         network=False,
         cpu_seconds=3,
-        max_open_files=128,
+        max_open_files=5000,
         runner=r,
     )
     assert "--ulimit" in r.last
     assert "cpu=3" in r.last
-    assert "nofile=128" in r.last
+    assert "nofile=5000" in r.last
 
 
-def test_nofile_is_floored_at_64() -> None:
+def test_nofile_uses_the_profile_value_without_a_hidden_override() -> None:
     r = _FakeRunner()
     run_container("box", "img", max_open_files=16, runner=r)
-    # a tiny nofile would stop the container from starting; floored to 64
-    assert "nofile=64" in r.last
+    assert "nofile=16" in r.last
 
 
 def test_cpus_rate_cap_still_emitted() -> None:

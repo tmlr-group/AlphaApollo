@@ -11,6 +11,12 @@ sources by benchmark:
   snapshot into a prepared dataset with the scene triplet in `env_payload`.
 - `core.py` owns stable identity, validation, public/private separation, and builds.
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
+- `bio/task_package.py` owns the frozen public discovery index and STATE
+  compatibility report.
+- `bio/prepare_gene_discovery.py` owns Replogle/PerturbHD normalization and
+  post-inference calibration; it does not start STATE, run an Agent workflow,
+  or render results. Frozen STATE process execution lives in
+  `common/execution/bio/state.py`.
 
 ## Prepare AIME
 
@@ -288,7 +294,10 @@ when a build actually needs to validate or generate rows, so an up-to-date
 
 The private payload contains `benchmark="liberopro"`,
 `environment_version="rpent-liberopro==0.1.1"`, package distribution/version,
-and the suite/task/BDDL/initial-state metadata. An optional positive
+and the suite/task/BDDL/initial-state metadata. `LiberoBackend` executes that
+payload directly: it resolves the `liberopro` label to the `rpent-liberopro`
+package, refuses a LIBERO-Pro suite under `benchmark="libero"` and the reverse,
+and cross-checks the declared package distribution and version at reset. An optional positive
 `max_episode_steps` is accepted only when the caller states it. The preparer
 does not infer Issue 269's 300/520 evaluation budgets, copy BDDL or initial-state
 assets, generate checksums, or include case ids, evaluation seeds, Pi0.5 model

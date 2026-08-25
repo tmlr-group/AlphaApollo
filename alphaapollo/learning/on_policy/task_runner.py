@@ -117,16 +117,16 @@ class AlphaApolloTaskRunner(TaskRunner):
         tokenizer = hf_tokenizer(local_path, trust_remote_code=trust)
         processor = hf_processor(local_path, trust_remote_code=trust, use_fast=True)
 
-        # --- AlphaApollo injection: envs + traj_collector ---
+        # --- AlphaApollo injection: Common per-episode Environment providers ---
+        from alphaapollo.learning.on_policy.environment_providers import (
+            make_environment_providers,
+        )
         from alphaapollo.learning.on_policy.registry import trainer_class_for
         from alphaapollo.learning.on_policy.rollout import TrajectoryCollector
-        from alphaapollo.learning.temporary_environment.registry import make_envs
 
-        envs, val_envs = make_envs(config)
         traj_collector = TrajectoryCollector(
             config=config,
             tokenizer=tokenizer,
-            processor=processor,
         )
 
         # GRPO grouping is via env.rollout.n; verl rollout.n MUST be 1
@@ -157,23 +157,30 @@ class AlphaApolloTaskRunner(TaskRunner):
         # --- build the trainer (per-algorithm subclass, selected by adv_estimator) ---
         # do NOT pass reward_fn — EpisodeRewardManager is constructed inside trainer __init__
         TrainerCls = trainer_class_for(config.algorithm.adv_estimator)
-        trainer = TrainerCls(
-            config=config,
-            tokenizer=tokenizer,
-            processor=processor,
-            role_worker_mapping=self.role_worker_mapping,
-            resource_pool_manager=resource_pool_manager,
-            ray_worker_group_cls=ray_worker_group_cls,
-            train_dataset=train_dataset,
-            val_dataset=val_dataset,
-            collate_fn=collate_fn,
-            train_sampler=train_sampler,
-            # AlphaApollo multi-turn injection
-            traj_collector=traj_collector,
-            envs=envs,
-            val_envs=val_envs,
-        )
-        # super().init_workers() internally wires LLMServerManager -> HYBRID.
-        # AlphaApolloRayPPOTrainer.init_workers() then injects llm_client into traj_collector.
-        trainer.init_workers()
-        trainer.fit()
+        envs, val_envs = make_environment_providers(config)
+        try:
+            trainer = TrainerCls(
+                config=config,
+                tokenizer=tokenizer,
+                processor=processor,
+                role_worker_mapping=self.role_worker_mapping,
+                resource_pool_manager=resource_pool_manager,
+                ray_worker_group_cls=ray_worker_group_cls,
+                train_dataset=train_dataset,
+                val_dataset=val_dataset,
+                collate_fn=collate_fn,
+                train_sampler=train_sampler,
+                # AlphaApollo multi-turn injection
+                traj_collector=traj_collector,
+                envs=envs,
+                val_envs=val_envs,
+            )
+            # super().init_workers() internally wires LLMServerManager -> HYBRID.
+            # AlphaApolloRayPPOTrainer.init_workers() then injects the backend into collector.
+            trainer.init_workers()
+            trainer.fit()
+        finally:
+            # Learning owns the long-lived Common worker pools; Reasoning owns
+            # only the per-trajectory Environment wrappers created from them.
+            envs.close()
+            val_envs.close()

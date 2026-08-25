@@ -1,0 +1,22 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+LABEL org.opencontainers.image.title="AlphaApollo scientific-tool sandbox"
+LABEL org.opencontainers.image.description="Fixed Apollo-Bio scientific operations"
+
+ENV OMP_NUM_THREADS=1
+ENV OPENBLAS_NUM_THREADS=1
+ENV MKL_NUM_THREADS=1
+ENV NUMEXPR_NUM_THREADS=1
+# Scientific-tool calls are short lived and the root filesystem is read-only;
+# avoid per-container Numba compilation/cache warmup dominating the finite timeout.
+ENV NUMBA_DISABLE_JIT=1
+
+USER 0:0
+COPY bio_tool/ /opt/alphaapollo-bio/
+RUN python -m py_compile /opt/alphaapollo-bio/*.py \
+    && chown -R 65532:65532 /opt/alphaapollo-bio
+
+WORKDIR /workspace
+USER 65532:65532
+CMD ["/opt/arc-state/bin/python", "/opt/alphaapollo-bio/container_entrypoint.py"]

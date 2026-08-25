@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -139,6 +140,60 @@ class RobotObservation:
 
 
 @dataclass(frozen=True, slots=True)
+class RobotGroundedPoint:
+    """One current-observation pixel grounded in the backend's world frame."""
+
+    camera: str
+    pixel_x: int
+    pixel_y: int
+    image_width: int
+    image_height: int
+    depth_m: float
+    world_xyz: tuple[float, float, float] | Sequence[float]
+    steps_used: int
+    observation_timestamp: str = ""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "camera", _non_empty(self.camera, path="$.camera"))
+        for name in ("pixel_x", "pixel_y", "image_width", "image_height", "steps_used"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"$.{name} must be an int")
+        if self.image_width < 1 or self.image_height < 1:
+            raise ValueError("$.image_width and $.image_height must be positive")
+        if not 0 <= self.pixel_x < self.image_width or not 0 <= self.pixel_y < self.image_height:
+            raise ValueError("$.pixel must lie inside the current camera image")
+        if self.steps_used < 0:
+            raise ValueError("$.steps_used must be non-negative")
+        depth = float(self.depth_m)
+        if not math.isfinite(depth) or depth <= 0:
+            raise ValueError("$.depth_m must be finite and positive")
+        if isinstance(self.world_xyz, (str, bytes, bytearray)) or not isinstance(
+            self.world_xyz, Sequence
+        ):
+            raise TypeError("$.world_xyz must be a three-value sequence")
+        world = tuple(float(value) for value in self.world_xyz)
+        if len(world) != 3 or any(not math.isfinite(value) for value in world):
+            raise ValueError("$.world_xyz must contain three finite values")
+        if not isinstance(self.observation_timestamp, str):
+            raise TypeError("$.observation_timestamp must be a string")
+        object.__setattr__(self, "depth_m", depth)
+        object.__setattr__(self, "world_xyz", world)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "camera": self.camera,
+            "pixel": {"x": self.pixel_x, "y": self.pixel_y},
+            "image_size": {"width": self.image_width, "height": self.image_height},
+            "depth_m": self.depth_m,
+            "world_xyz": list(self.world_xyz),
+            "frame": "world",
+            "steps_used": self.steps_used,
+            "observation_timestamp": self.observation_timestamp,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class RobotAction:
     """One backend-neutral action with provider provenance."""
 
@@ -247,6 +302,7 @@ class RobotTransition:
 
 __all__ = [
     "RobotAction",
+    "RobotGroundedPoint",
     "RobotObservation",
     "RobotResetResult",
     "RobotTask",

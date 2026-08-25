@@ -4,7 +4,10 @@ Owner: Learning group. This package owns the optional verl-facing training
 runtime while preserving the dependency direction `learning -> common -> schema`.
 
 - `adapters/` restores durable Common inference manifests into verl `DataProto`.
-- `environments/` provides Learning-owned benchmark managers over Common's `Env` seam.
+- `common.environment.provider` owns reusable benchmark resources and vends one
+  `BaseEnvironment` per trajectory; `on_policy/environment_providers.py` sizes
+  the train/validation providers from Learning config; Reasoning owns batching
+  and scheduling.
 - `on_policy/` contains the multi-turn rollout, episode reward attribution, trainer
   extension hooks, and algorithm plugin boundary. For architectures vLLM cannot load,
   `on_policy/` also carries the HF-generate rollout path: `hf_rollout_worker.py`

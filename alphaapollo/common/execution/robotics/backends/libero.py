@@ -6,19 +6,34 @@
 """In-process LIBERO backend driving the official simulator directly.
 
 Tasks arrive through the prepared-dataset private payload produced by
-``alphaapollo.data_preprocess.robotics.prepare_libero`` (#260): the payload's
-task-spec fields land in :attr:`RobotTask.backend_metadata` and identify one
-task inside one official LIBERO suite. The backend resolves that spec against
-the installed LIBERO checkout, owns the simulator lifecycle, and remains the
-only authority on episode termination and success.
+``alphaapollo.data_preprocess.robotics.prepare_libero`` (#260) or
+``prepare_liberopro`` (#271): the payload's task-spec fields land in
+:attr:`RobotTask.backend_metadata` and identify one task inside one suite. The
+backend owns the simulator lifecycle and remains the only authority on episode
+termination and success.
+
+LIBERO-Pro is a rename fork of LIBERO: it ships the same ``Benchmark`` registry
+API, the same ``Task`` record, and the same ``OffScreenRenderEnv`` contract
+under a ``liberopro.liberopro`` import root, so one backend drives both. What
+it does not share is the *content* behind a suite name — the fork's registry
+also registers ``libero_spatial``, ``libero_object``, ``libero_goal``,
+``libero_90`` and ``libero_10``, whose tasks carry the same names, BDDL
+filenames and initial-state filenames as the official ones while resolving to
+its own asset tree. Choosing the package by anything looser than the prepared
+``benchmark`` label would therefore run a different task under a name that
+still cross-checks. :data:`LIBERO_DISTRIBUTIONS` is the single authority that
+binds a benchmark label to its import root, its suites and its declared Python
+distribution, and every reset resolves exactly one of its records.
 """
 
 from __future__ import annotations
 
+import importlib
 import logging
 import math
 import os
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -28,8 +43,10 @@ from alphaapollo.common.execution.robotics.backends.recording import (
     VideoSinkFactory,
     open_mp4_sink,
 )
+from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
 from alphaapollo.common.execution.robotics.schemas import (
     RobotAction,
+    RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
     RobotTask,
@@ -40,6 +57,7 @@ from alphaapollo.common.execution.workspace import ArtifactStore
 logger = logging.getLogger(__name__)
 
 ImageEncoder = Callable[[Any], bytes]
+DepthConverter = Callable[[Any, Any], Any]
 Clock = Callable[[], str]
 SuiteLoader = Callable[[str, int], Any]
 EnvFactory = Callable[..., Any]
@@ -51,12 +69,85 @@ LIBERO_SUITES = (
     "libero_90",
     "libero_10",
 )
+# The 16 static perturbation suites rpent-liberopro registers, formed by
+# crossing four base suites with four perturbations. Kept in step with
+# ``prepare_liberopro.LIBEROPRO_SUITES`` by a registry test; the two layers do
+# not import each other.
+LIBEROPRO_SUITES = tuple(
+    f"{base}_{perturbation}"
+    for base in ("libero_spatial", "libero_object", "libero_goal", "libero_10")
+    for perturbation in ("swap", "task", "lan", "object")
+)
+
+
+@dataclass(frozen=True)
+class LiberoDistribution:
+    """One prepared ``benchmark`` label bound to the package that executes it.
+
+    ``distribution`` is the PyPI distribution the preparer pins, or ``None``
+    when the benchmark runs from an official checkout that is not published as
+    a wheel. It is what makes the prepared ``package_distribution`` and
+    ``package_version`` fields load-bearing at reset.
+    """
+
+    benchmark: str
+    import_root: str
+    distribution: str | None
+    suites: tuple[str, ...]
+
+
+LIBERO_DISTRIBUTIONS = (
+    LiberoDistribution(
+        benchmark="libero",
+        import_root="libero.libero",
+        distribution=None,
+        suites=LIBERO_SUITES,
+    ),
+    LiberoDistribution(
+        benchmark="liberopro",
+        import_root="liberopro.liberopro",
+        distribution="rpent-liberopro",
+        suites=LIBEROPRO_SUITES,
+    ),
+)
+
+
+def _index_distributions() -> tuple[dict[str, LiberoDistribution], dict[str, LiberoDistribution]]:
+    """Build the benchmark and suite lookups, refusing any ambiguous name.
+
+    A suite that appeared under two benchmarks would make the package choice
+    depend on which lookup ran first, which is the one failure this module
+    exists to prevent. Reject it at import instead.
+    """
+
+    by_benchmark: dict[str, LiberoDistribution] = {}
+    by_suite: dict[str, LiberoDistribution] = {}
+    for record in LIBERO_DISTRIBUTIONS:
+        if record.benchmark in by_benchmark:
+            raise RuntimeError(f"duplicate LIBERO benchmark label {record.benchmark!r}")
+        by_benchmark[record.benchmark] = record
+        for suite in record.suites:
+            owner = by_suite.get(suite)
+            if owner is not None:
+                raise RuntimeError(
+                    f"LIBERO suite {suite!r} is claimed by both benchmark "
+                    f"{owner.benchmark!r} and {record.benchmark!r}"
+                )
+            by_suite[suite] = record
+    return by_benchmark, by_suite
+
+
+_DISTRIBUTION_BY_BENCHMARK, _DISTRIBUTION_BY_SUITE = _index_distributions()
 
 ACTION_DIM = 7
 
 _IMAGE_ROLES = {
     "agentview_image": "fixed_camera",
     "robot0_eye_in_hand_image": "wrist_camera",
+}
+_DEPTH_ROLES = {
+    "agentview_depth": "fixed_camera",
+    "robot0_eye_in_hand_depth": "wrist_camera",
 }
 _PROPRIO_KEYS = (
     "robot0_joint_pos",
@@ -103,18 +194,57 @@ def _encode_png(image: Any) -> bytes:
     return iio.imwrite("<bytes>", array, extension=".png")
 
 
-def _default_suite_loader(suite: str, task_order_index: int) -> Any:
-    """Instantiate the official LIBERO benchmark suite for one task ordering."""
+def _distribution_for_suite(suite: str) -> LiberoDistribution:
+    """Resolve the package that owns one suite name.
 
+    Both defaults below take a suite name rather than a benchmark label, so
+    this lookup is the point at which they choose a package. It is safe only
+    because suite names are unique across :data:`LIBERO_DISTRIBUTIONS`, which
+    :func:`_index_distributions` enforces at import, and because
+    :func:`_task_spec` has already refused any suite that does not belong to
+    the benchmark the task declared.
+    """
+
+    record = _DISTRIBUTION_BY_SUITE.get(suite)
+    if record is None:
+        raise ValueError(
+            f"LIBERO suite {suite!r} belongs to no supported benchmark; expected one of "
+            f"{sorted(_DISTRIBUTION_BY_SUITE)}"
+        )
+    return record
+
+
+def _import_distribution(distribution: LiberoDistribution, submodule: str | None = None) -> Any:
+    name = distribution.import_root
+    if submodule is not None:
+        name = f"{name}.{submodule}"
     try:
-        from libero.libero.benchmark import get_benchmark_dict
+        return importlib.import_module(name)
     except ImportError as exc:
+        requirement = distribution.distribution or distribution.import_root.split(".", 1)[0]
         raise RuntimeError(
-            "the in-process LIBERO backend requires the optional 'libero' dependency"
+            f"the in-process LIBERO backend requires the optional {requirement!r} dependency "
+            f"to run benchmark {distribution.benchmark!r}"
         ) from exc
+
+
+def _default_suite_loader(suite: str, task_order_index: int) -> Any:
+    """Instantiate the benchmark suite for one task ordering, from its own package."""
+
+    distribution = _distribution_for_suite(suite)
+    module = _import_distribution(distribution, "benchmark")
+    get_benchmark_dict = getattr(module, "get_benchmark_dict", None)
+    if not callable(get_benchmark_dict):
+        raise RuntimeError(
+            f"{module.__name__} exposes no get_benchmark_dict API for benchmark "
+            f"{distribution.benchmark!r}"
+        )
     benchmarks = get_benchmark_dict()
     if suite not in benchmarks:
-        raise ValueError(f"LIBERO suite {suite!r} is not registered in this checkout")
+        raise ValueError(
+            f"LIBERO suite {suite!r} is not registered by {module.__name__} for benchmark "
+            f"{distribution.benchmark!r}"
+        )
     return benchmarks[suite](task_order_index)
 
 
@@ -124,24 +254,53 @@ def _default_env_factory(
     *,
     camera_height: int,
     camera_width: int,
+    camera_depths: bool = False,
 ) -> Any:
-    """Open an offscreen LIBERO environment for one BDDL task file."""
+    """Open an offscreen environment for one BDDL task file, from its own package.
 
-    try:
-        from libero.libero import get_libero_path
-        from libero.libero.envs import OffScreenRenderEnv
-    except ImportError as exc:
+    Both LIBERO and LIBERO-Pro build every ``Task`` with
+    ``problem_folder=<suite name>``, so the folder names the owning package as
+    well as the directory under its BDDL root. :func:`_task_spec` refuses any
+    prepared task whose ``problem_folder`` is not a suite of its own benchmark,
+    which is what keeps the registry and the BDDL root the same package.
+    """
+
+    distribution = _distribution_for_suite(problem_folder)
+    package = _import_distribution(distribution)
+    envs = _import_distribution(distribution, "envs")
+    get_libero_path = getattr(package, "get_libero_path", None)
+    off_screen_render_env = getattr(envs, "OffScreenRenderEnv", None)
+    if not callable(get_libero_path) or not callable(off_screen_render_env):
         raise RuntimeError(
-            "the in-process LIBERO backend requires the optional 'libero' dependency"
-        ) from exc
+            f"{distribution.import_root} exposes no get_libero_path/OffScreenRenderEnv API "
+            f"for benchmark {distribution.benchmark!r}"
+        )
     bddl_path = os.path.join(get_libero_path("bddl_files"), problem_folder, bddl_file)
     if not os.path.isfile(bddl_path):
         raise FileNotFoundError(f"LIBERO BDDL file does not exist: {bddl_path}")
-    return OffScreenRenderEnv(
+    return off_screen_render_env(
         bddl_file_name=bddl_path,
         camera_heights=camera_height,
         camera_widths=camera_width,
+        camera_depths=camera_depths,
     )
+
+
+def _default_depth_converter(env: Any, depth: Any) -> Any:
+    """Convert MuJoCo's normalized depth buffer into metric z-depth."""
+
+    try:
+        from robosuite.utils import camera_utils
+    except ImportError as exc:
+        raise RuntimeError(
+            "LIBERO depth conversion requires the optional robosuite dependency"
+        ) from exc
+    sim = getattr(env, "sim", None)
+    if sim is None:
+        sim = getattr(getattr(env, "env", None), "sim", None)
+    if sim is None:
+        raise RuntimeError("LIBERO environment exposes no simulator for depth conversion")
+    return camera_utils.get_real_depth_map(sim, depth)
 
 
 def _resolve_success_oracle(env: Any) -> Callable[[], Any]:
@@ -243,11 +402,68 @@ def _nonempty_str(value: Any, *, name: str) -> str:
     return value.strip()
 
 
-def _task_spec(task: RobotTask) -> dict[str, Any]:
-    """Validate the #260 prepared-payload task spec carried in backend_metadata."""
+def _package_identity(
+    task: RobotTask,
+    metadata: Mapping[str, Any],
+    distribution: LiberoDistribution,
+) -> dict[str, str]:
+    """Cross-check the prepared package identity against the one being executed.
 
-    if task.benchmark.lower() != "libero":
-        raise ValueError(f"LiberoBackend cannot reset benchmark {task.benchmark!r}")
+    ``package_distribution`` and ``package_version`` are the preparer's own
+    record of the wheel it validated the row against. Reading them here is what
+    stops a row prepared for one distribution from executing against another,
+    and stops ``environment_version`` from drifting from the version it
+    encodes. A benchmark that runs from a checkout publishes no distribution,
+    so for it both fields must be absent rather than merely unread.
+    """
+
+    declared_distribution = metadata.get("package_distribution")
+    if declared_distribution is not None:
+        declared_distribution = _nonempty_str(declared_distribution, name="package_distribution")
+    if declared_distribution != distribution.distribution:
+        raise ValueError(
+            f"benchmark {task.benchmark!r} executes "
+            f"{distribution.distribution or 'an official checkout'}, but the prepared task "
+            f"declares package_distribution={declared_distribution!r}"
+        )
+    declared_version = metadata.get("package_version")
+    if declared_version is not None:
+        declared_version = _nonempty_str(declared_version, name="package_version")
+    if distribution.distribution is None:
+        if declared_version is not None:
+            raise ValueError(
+                f"benchmark {task.benchmark!r} executes an official checkout and cannot accept "
+                f"package_version={declared_version!r}"
+            )
+        return {}
+    if declared_version is None:
+        raise ValueError(f"benchmark {task.benchmark!r} tasks require package_version")
+    expected = f"{distribution.distribution}=={declared_version}"
+    if task.environment_version.strip() != expected:
+        raise ValueError(
+            f"LIBERO environment_version {task.environment_version.strip()!r} does not state the "
+            f"prepared package identity {expected!r}"
+        )
+    return {
+        "package_distribution": distribution.distribution,
+        "package_version": declared_version,
+    }
+
+
+def _task_spec(task: RobotTask) -> tuple[LiberoDistribution, dict[str, Any]]:
+    """Validate the prepared-payload task spec carried in backend_metadata.
+
+    Returns the distribution the task named together with its spec, so the
+    caller cannot re-derive the package from anything looser than the label
+    this function accepted.
+    """
+
+    distribution = _DISTRIBUTION_BY_BENCHMARK.get(task.benchmark.lower())
+    if distribution is None:
+        raise ValueError(
+            f"LiberoBackend cannot reset benchmark {task.benchmark!r}; expected one of "
+            f"{sorted(_DISTRIBUTION_BY_BENCHMARK)}"
+        )
     if not task.environment_version.strip():
         raise ValueError("LIBERO tasks require a non-empty environment_version")
     metadata = dict(task.backend_metadata)
@@ -255,21 +471,30 @@ def _task_spec(task: RobotTask) -> dict[str, Any]:
     if missing:
         raise ValueError(f"LIBERO task metadata is missing {missing}")
     suite = _nonempty_str(metadata["suite"], name="suite")
-    if suite not in LIBERO_SUITES:
+    if suite not in distribution.suites:
         raise ValueError(
-            f"unsupported LIBERO suite {suite!r}; expected one of {list(LIBERO_SUITES)}"
+            f"benchmark {task.benchmark!r} does not include LIBERO suite {suite!r}; expected one "
+            f"of {list(distribution.suites)}"
+        )
+    problem_folder = _nonempty_str(metadata["problem_folder"], name="problem_folder")
+    if problem_folder not in distribution.suites:
+        raise ValueError(
+            f"benchmark {task.benchmark!r} suite {suite!r} declares problem_folder "
+            f"{problem_folder!r}, which is not one of its suites; refusing to read task assets "
+            "from another package"
         )
     spec: dict[str, Any] = {
         "suite": suite,
         "task_order_index": _nonnegative_int(metadata["task_order_index"], name="task_order_index"),
         "task_index": _nonnegative_int(metadata["task_index"], name="task_index"),
         "task_name": _nonempty_str(metadata["task_name"], name="task_name"),
-        "problem_folder": _nonempty_str(metadata["problem_folder"], name="problem_folder"),
+        "problem_folder": problem_folder,
         "bddl_file": _nonempty_str(metadata["bddl_file"], name="bddl_file"),
         "init_states_file": _nonempty_str(metadata["init_states_file"], name="init_states_file"),
         "initial_state_index": _nonnegative_int(
             metadata["initial_state_index"], name="initial_state_index"
         ),
+        **_package_identity(task, metadata, distribution),
     }
     for field in _OPTIONAL_SPEC_STRINGS:
         if field in metadata and metadata[field] is not None:
@@ -278,7 +503,7 @@ def _task_spec(task: RobotTask) -> dict[str, Any]:
         spec["max_episode_steps"] = _positive_int(
             metadata["max_episode_steps"], name="max_episode_steps"
         )
-    return spec
+    return distribution, spec
 
 
 class LiberoBackend:
@@ -293,12 +518,14 @@ class LiberoBackend:
         max_episode_steps: int | None = None,
         environment_version: str | None = None,
         image_orientation: str = "upright",
+        enable_depth: bool = False,
         settle_steps: int = 10,
         record_dir: str | os.PathLike[str] | None = None,
         record_fps: int = 20,
         suite_loader: SuiteLoader = _default_suite_loader,
         env_factory: EnvFactory = _default_env_factory,
         image_encoder: ImageEncoder = _encode_png,
+        depth_converter: DepthConverter = _default_depth_converter,
         video_sink_factory: VideoSinkFactory = open_mp4_sink,
         clock: Clock = _utc_now,
     ) -> None:
@@ -318,6 +545,8 @@ class LiberoBackend:
                 f"image_orientation must be one of {list(_IMAGE_ORIENTATIONS)}, "
                 f"got {image_orientation!r}"
             )
+        if not isinstance(enable_depth, bool):
+            raise TypeError("enable_depth must be a bool")
         self._settle_steps = _nonnegative_int(settle_steps, name="settle_steps")
         if not callable(suite_loader):
             raise TypeError("suite_loader must be callable")
@@ -325,11 +554,14 @@ class LiberoBackend:
             raise TypeError("env_factory must be callable")
         if not callable(image_encoder):
             raise TypeError("image_encoder must be callable")
+        if not callable(depth_converter):
+            raise TypeError("depth_converter must be callable")
         if not callable(clock):
             raise TypeError("clock must be callable")
         self._artifact_store = artifact_store
         self._environment_version = environment_version
         self._image_orientation = image_orientation
+        self._enable_depth = enable_depth
         self._recorder = (
             None
             if record_dir is None
@@ -340,12 +572,14 @@ class LiberoBackend:
         self._suite_loader = suite_loader
         self._env_factory = env_factory
         self._image_encoder = image_encoder
+        self._depth_converter = depth_converter
         self._clock = clock
         self._env: Any = None
         self._success_oracle: Callable[[], Any] | None = None
         self._task: RobotTask | None = None
         self._observation: RobotObservation | None = None
         self._environment_metadata: dict[str, Any] | None = None
+        self._depth_maps: dict[str, Any] = {}
         self._terminated = False
         self._truncated = False
         self._success: bool | None = None
@@ -382,7 +616,7 @@ class LiberoBackend:
         self._invalidate_episode()
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")
-        spec = _task_spec(task)
+        distribution, spec = _task_spec(task)
         self._validate_environment_version(task)
 
         suite = self._suite_loader(spec["suite"], spec["task_order_index"])
@@ -395,11 +629,16 @@ class LiberoBackend:
                 f"range for {len(init_states)} prepared initial states"
             )
 
+        env_options = {
+            "camera_height": self._camera_height,
+            "camera_width": self._camera_width,
+        }
+        if self._enable_depth:
+            env_options["camera_depths"] = True
         env = self._env_factory(
             spec["problem_folder"],
             spec["bddl_file"],
-            camera_height=self._camera_height,
-            camera_width=self._camera_width,
+            **env_options,
         )
         # Build everything fallible before committing any state, so a failure
         # closes the env and leaves the backend cleanly inactive.
@@ -432,6 +671,8 @@ class LiberoBackend:
             environment_metadata = {
                 "backend": "libero",
                 "benchmark": task.benchmark,
+                "package_distribution": distribution.distribution,
+                "import_root": distribution.import_root,
                 "task_id": task.task_id,
                 "backend_metadata": dict(task.backend_metadata),
                 "suite": spec["suite"],
@@ -456,8 +697,10 @@ class LiberoBackend:
                 task=task,
                 environment_metadata=environment_metadata,
                 steps_used=0,
+                environment=env,
             )
         except BaseException:
+            self._depth_maps = {}
             self._quiet_close(env)
             raise
 
@@ -505,6 +748,50 @@ class LiberoBackend:
         if observation is None:
             raise RuntimeError("reset must be called before observe")
         return observation
+
+    def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
+        """Ground one displayed-image pixel against the current metric depth."""
+
+        self._require_active("back_project")
+        if not self._enable_depth:
+            raise RuntimeError("LIBERO metric depth is disabled; set enable_depth=true")
+        depth = self._depth_maps.get(camera)
+        if depth is None:
+            raise RuntimeError(f"current LIBERO observation has no depth for camera {camera!r}")
+        metadata = self._environment_metadata or {}
+        cameras = metadata.get("cameras", {})
+        camera_meta = cameras.get(camera) if isinstance(cameras, Mapping) else None
+        if not isinstance(camera_meta, Mapping):
+            raise ValueError(f"unknown camera {camera!r}; available: {sorted(self._depth_maps)}")
+        width = int(camera_meta["width"])
+        height = int(camera_meta["height"])
+        if not 0 <= pixel_x < width or not 0 <= pixel_y < height:
+            raise ValueError(
+                f"pixel ({pixel_x}, {pixel_y}) is outside camera {camera!r} image {width}x{height}"
+            )
+        raw_x, raw_y = self._raw_pixel(pixel_x, pixel_y, width=width, height=height)
+        depth_m = self._depth_value(depth, pixel_x=raw_x, pixel_y=raw_y)
+        observation = self.observe()
+        return ground_metric_depth(
+            camera=camera,
+            pixel_x=pixel_x,
+            pixel_y=pixel_y,
+            # The MuJoCo buffers are bottom-up, so the depth sample is indexed
+            # by the raw row.  robosuite's intrinsics pair with an extrinsic
+            # whose y axis points down the *upright* image, so calibration
+            # counts rows from the top instead.  The two rows are mirror
+            # images and using one for both puts the point on the wrong side
+            # of the optical axis.
+            calibration_pixel_x=raw_x,
+            calibration_pixel_y=height - 1 - raw_y,
+            image_width=width,
+            image_height=height,
+            depth_m=depth_m,
+            intrinsics=camera_meta["intrinsics"],
+            camera_to_world=camera_meta["extrinsics"],
+            steps_used=self._steps_used,
+            observation_timestamp=observation.timestamp,
+        )
 
     def execute(self, action: RobotAction) -> RobotTransition:
         self._require_active("execute")
@@ -700,9 +987,11 @@ class LiberoBackend:
         environment_metadata: Mapping[str, Any],
         steps_used: int,
         include_images: bool = True,
+        environment: Any | None = None,
     ) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise TypeError("LIBERO observation must be a mapping")
+        depth_warnings = self._update_depth_maps(raw, environment=environment or self._env)
         artifact_refs: list[ArtifactRef] = []
         artifact_roles: dict[str, str] = {}
         for source, role in _IMAGE_ROLES.items():
@@ -731,13 +1020,15 @@ class LiberoBackend:
         proprio = {
             key: _to_json(raw[key], path=f"$.state.{key}") for key in _PROPRIO_KEYS if key in raw
         }
-        metadata = {
+        metadata: dict[str, Any] = {
             "backend": "libero",
             "task_id": task.task_id,
             "environment": dict(environment_metadata),
             "artifact_roles": artifact_roles,
             "steps_used": steps_used,
         }
+        if depth_warnings:
+            metadata["depth_warnings"] = depth_warnings
         return RobotObservation(
             state={"proprio": proprio},
             artifact_refs=tuple(artifact_refs),
@@ -821,6 +1112,61 @@ class LiberoBackend:
             return array[::-1]
         return array[::-1, ::-1]
 
+    def _raw_pixel(self, pixel_x: int, pixel_y: int, *, width: int, height: int) -> tuple[int, int]:
+        if self._image_orientation == "raw":
+            return pixel_x, pixel_y
+        if self._image_orientation == "upright":
+            return pixel_x, height - 1 - pixel_y
+        return width - 1 - pixel_x, height - 1 - pixel_y
+
+    @staticmethod
+    def _depth_value(depth: Any, *, pixel_x: int, pixel_y: int) -> float:
+        try:
+            value = depth[pixel_y][pixel_x]
+        except (IndexError, KeyError, TypeError) as exc:
+            raise ValueError("depth buffer does not match the advertised camera size") from exc
+        if hasattr(value, "item") and callable(value.item):
+            value = value.item()
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            if len(value) != 1:
+                raise ValueError("depth pixels must be scalar or single-channel")
+            value = value[0]
+        depth_m = float(value)
+        if not math.isfinite(depth_m) or depth_m <= 0:
+            raise ValueError(f"invalid metric depth {depth_m!r} at pixel ({pixel_x}, {pixel_y})")
+        return depth_m
+
+    def _update_depth_maps(self, raw: Mapping[str, Any], *, environment: Any) -> list[str]:
+        """Refresh the backend-private depth maps, degrading instead of raising.
+
+        Depth is an opt-in grounding side channel. A conversion fault must cost
+        the episode its ``back_project`` support for that camera, never the
+        camera images, the proprio state, or the terminal transition that the
+        observation carries, so failures are reported and the camera is simply
+        left ungrounded.
+        """
+
+        self._depth_maps = {}
+        if not self._enable_depth:
+            return []
+        maps: dict[str, Any] = {}
+        warnings: list[str] = []
+        for source, role in _DEPTH_ROLES.items():
+            value = raw.get(source)
+            if value is None or getattr(value, "size", None) == 0:
+                continue
+            if environment is None:
+                warnings.append(f"{role}: LIBERO environment is unavailable for depth conversion")
+                continue
+            try:
+                maps[role] = self._depth_converter(environment, value)
+            except Exception as exc:  # noqa: BLE001 - optional grounding data degrades
+                warnings.append(f"{role}: {type(exc).__name__}: {exc}")
+        self._depth_maps = maps
+        for warning in warnings:
+            logger.warning("LIBERO depth unavailable (%s)", warning)
+        return warnings
+
     @staticmethod
     def _action_rows(action: RobotAction) -> tuple[tuple[float, ...], ...]:
         raw = action.arguments.get("values")
@@ -863,6 +1209,7 @@ class LiberoBackend:
         self._task = None
         self._observation = None
         self._environment_metadata = None
+        self._depth_maps = {}
         self._terminated = False
         self._truncated = False
         self._success = None
@@ -904,4 +1251,11 @@ class LiberoBackend:
             raise RuntimeError(f"reset must be called before {operation}")
 
 
-__all__ = ["ACTION_DIM", "LIBERO_SUITES", "LiberoBackend"]
+__all__ = [
+    "ACTION_DIM",
+    "LIBERO_DISTRIBUTIONS",
+    "LIBEROPRO_SUITES",
+    "LIBERO_SUITES",
+    "LiberoBackend",
+    "LiberoDistribution",
+]
