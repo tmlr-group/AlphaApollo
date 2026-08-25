@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -13,6 +14,7 @@ from alphaapollo.data_preprocess.preference_dataset import (
     PairedPreferenceDataset,
     build_reference_metadata,
     reference_metadata_path,
+    tokenizer_fingerprint,
 )
 from alphaapollo.data_preprocess.prepare_dpo_reference import completion_logps_from_logits
 
@@ -85,6 +87,30 @@ def _write_reference_metadata(
         json.dumps(metadata),
         encoding="utf-8",
     )
+
+
+def test_tokenizer_fingerprint_ignores_load_path_but_tracks_semantics():
+    tokenizer = SimpleNamespace(
+        name_or_path="original/model",
+        chat_template="template-a",
+        vocab_size=3,
+        bos_token_id=0,
+        eos_token_id=1,
+        pad_token_id=2,
+        get_vocab=lambda: {"<bos>": 0, "<eos>": 1, "<pad>": 2},
+    )
+    relocated = SimpleNamespace(**{**vars(tokenizer), "name_or_path": "checkpoint/model"})
+    changed_template = SimpleNamespace(**{**vars(tokenizer), "chat_template": "template-b"})
+    changed_vocab = SimpleNamespace(
+        **{
+            **vars(tokenizer),
+            "get_vocab": lambda: {"<bos>": 0, "<eos>": 2, "<pad>": 1},
+        }
+    )
+
+    assert tokenizer_fingerprint(relocated) == tokenizer_fingerprint(tokenizer)
+    assert tokenizer_fingerprint(changed_template) != tokenizer_fingerprint(tokenizer)
+    assert tokenizer_fingerprint(changed_vocab) != tokenizer_fingerprint(tokenizer)
 
 
 def test_preference_dataset_and_collator_preserve_adjacent_pairs(tmp_path):
@@ -167,6 +193,31 @@ def test_matching_reference_metadata_is_accepted(tmp_path):
     )
 
     assert len(dataset) == 2
+
+
+def test_stale_reference_metadata_schema_is_rejected(tmp_path):
+    parquet = tmp_path / "preferences.parquet"
+    _write_preferences(parquet)
+    tokenizer = FakeChatTokenizer()
+    _write_reference_metadata(parquet, tokenizer)
+    metadata_path = reference_metadata_path(parquet)
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["schema_version"] -= 1
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="schema_version"):
+        PairedPreferenceDataset(
+            parquet_files=str(parquet),
+            tokenizer=tokenizer,
+            config={
+                "pad_mode": "no_padding",
+                "max_length": 128,
+                "truncation": "right",
+                "require_reference_logps": True,
+                "validate_reference_metadata": True,
+                "reference_model_path": "fake-model",
+            },
+        )
 
 
 @pytest.mark.parametrize(

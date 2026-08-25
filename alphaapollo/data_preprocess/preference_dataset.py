@@ -32,6 +32,7 @@ from verl.utils.fs import copy_local_path_from_hdfs
 
 REF_CHOSEN_COLUMN = "ref_logprob_chosen"
 REF_REJECTED_COLUMN = "ref_logprob_rejected"
+REFERENCE_METADATA_SCHEMA_VERSION = 2
 
 
 def _to_python(value: Any) -> Any:
@@ -53,10 +54,9 @@ def _to_python(value: Any) -> Any:
 
 
 def tokenizer_fingerprint(tokenizer: Any) -> str:
-    """Hash the tokenizer identity and chat template used by DPO preprocessing."""
+    """Hash tokenization semantics while ignoring where the tokenizer was loaded from."""
 
     payload = {
-        "name_or_path": str(getattr(tokenizer, "name_or_path", "")),
         "chat_template": str(getattr(tokenizer, "chat_template", "")),
         "vocab_size": int(getattr(tokenizer, "vocab_size", -1)),
         "bos_token_id": getattr(tokenizer, "bos_token_id", None),
@@ -135,7 +135,7 @@ def build_reference_metadata(
     """Build the cache contract shared by preprocessing and training."""
 
     return {
-        "schema_version": 1,
+        "schema_version": REFERENCE_METADATA_SCHEMA_VERSION,
         "reference_model_path": str(reference_model_path),
         "reference_model_revision": (
             None if reference_model_revision is None else str(reference_model_revision)
