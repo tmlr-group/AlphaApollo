@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AlphaApollo Qwen-architecture pretrain smoke — TWO-ENV + Transformer Engine.
+# AlphaApollo Qwen-architecture pretrain smoke — Transformer Engine (single unified env).
 #
 # Pretrains a Qwen2.5-0.5B-arch model (GQA 14->2, SwiGLU, RoPE theta=1e6,
 # RMSNorm, 28 layers x 896 hidden, ~0.55B params) FROM SCRATCH on mock data via
@@ -8,11 +8,11 @@
 # Produces a torch_dist checkpoint at $CKPT; `checkpoint_bridge.py` then exports
 # it to HuggingFace Qwen2ForCausalLM for the RL env (alphaapollo-unify) to consume.
 #
-# ENV: runs in the unified env (alphaapollo-unify, torch 2.11 — validated end to end
-# 2026-08-25) or the optional alphaapollo-pretrain lane (torch 2.12; historically (torch
-# 2.12+cu13 + TE 2.17 + megatron-core 0.18 clone + megatron-bridge 0.5.0). The
-# RL env (alphaapollo-unify, torch 2.9 + verl) is NEVER touched — the HF checkpoint
-# is the only crossing. See docs/design/pretrain-extension.md.
+# ENV: runs in the unified env (alphaapollo-unify, torch 2.11 + TE 2.17 + mcore 0.18
+# + bridge 0.5.0 — full-chain single-env flow validated 2026-08-25), or the optional
+# alphaapollo-pretrain fast lane (torch 2.12). The same unified env also runs the RL
+# side — the HF checkpoint is the artifact crossing, not an env boundary.
+# See docs/design/pretrain-extension.md.
 #
 # NOTE on attention: flash-attn 2.7.4.post1 (source-built in the env) provides
 # the flash backend. TE's cuDNN *fused* attention hits CUDNN_STATUS_BAD_PARAM on

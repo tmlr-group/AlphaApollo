@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# AlphaApollo pretrain SMOKE — TWO-ENV + Transformer Engine (2026-07-13).
+# AlphaApollo pretrain SMOKE — Transformer Engine (single unified env).
 #
 # Drives `alphaapollo.learning.off_policy.pretrain.main_pretrain` end-to-end with --mock-data (no
 # corpus) and Transformer Engine fused kernels + flash-attn attention. A tiny
 # model (2 layers, hidden 128) — a fast pipeline check, NOT a real model. For the
 # real Qwen2.5-0.5B-arch smoke see run_pretrain_qwen_smoke.sh.
 #
-# Runs in the unified env (alphaapollo-unify: torch 2.11 + TE 2.17 + mcore 0.18,
-# validated 2026-08-25) or the optional alphaapollo-pretrain fast lane (torch 2.12
-# clone + bridge 0.5.0 + flash-attn 2.7.4.post1). The RL env (alphaapollo-unify) is
-# untouched. Conda activate.d hooks set LD_LIBRARY_PATH + PYTHONPATH.
+# Runs in the unified env (alphaapollo-unify: torch 2.11 + TE 2.17 + mcore 0.18
+# + bridge 0.5.0 + flash-attn 2.7.4.post1; single-env flow validated 2026-08-25), or
+# the optional alphaapollo-pretrain fast lane (torch 2.12). The same unified env also
+# runs the RL side — the HF checkpoint is the artifact crossing, not an env boundary.
+# Conda activate.d hooks set LD_LIBRARY_PATH + PYTHONPATH.
 #
 # USAGE:  CUDA_VISIBLE_DEVICES=1 bash examples/pretrain/run_pretrain_smoke.sh
 set -euo pipefail

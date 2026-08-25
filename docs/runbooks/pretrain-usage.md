@@ -109,7 +109,7 @@ SFT parquet 需要 `messages` 列(list of `{role, content}`,见 `alphaapollo/lea
 ## 场景 B:快速冒烟(无需语料,验证流水线)
 
 ```bash
-conda activate alphaapollo-pretrain
+conda activate alphaapollo-unify    # 或 alphaapollo-pretrain(可选快轨)
 CUDA_VISIBLE_DEVICES=1 bash examples/pretrain/run_pretrain_qwen_smoke.sh   # mock data, ~3 iter
 ```
 
