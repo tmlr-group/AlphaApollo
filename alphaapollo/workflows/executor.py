@@ -255,6 +255,15 @@ class WorkflowExecutor:
         iteration = slot.step_counts.get(step.id, 0) + 1
         request_id = _invocation_id(slot, step.id, iteration)
         candidate_result = _candidate_result(slot, step.candidate_from)
+        metadata = _invocation_metadata(slot, step.id, iteration, self.workflow.name)
+        if candidate_result is not None:
+            runtime_seconds = candidate_result.metadata.get("runtime_seconds")
+            if (
+                isinstance(runtime_seconds, (int, float))
+                and not isinstance(runtime_seconds, bool)
+                and runtime_seconds >= 0
+            ):
+                metadata["candidate_runtime_seconds"] = float(runtime_seconds)
         return VerificationRequest(
             request_id=request_id,
             problem=slot.workflow_input.problem,
@@ -263,7 +272,7 @@ class WorkflowExecutor:
                 if candidate_result is not None
                 else slot.workflow_input.problem
             ),
-            metadata=_invocation_metadata(slot, step.id, iteration, self.workflow.name),
+            metadata=metadata,
             candidate_ref=(candidate_result.task_id if candidate_result is not None else None),
             branch_id=f"branch-{slot.branch_index}",
             round_index=iteration - 1,

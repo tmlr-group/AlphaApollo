@@ -142,6 +142,24 @@ class TestRuntimeResourceValidation:
                 parse_run_config(mapping, base_dir=tmp_path)
             )
 
+    def test_reuse_workspace_is_accepted_and_composed(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["reuse_workspace"] = True
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        with workflow_resources.compose_resources(config) as resources:
+            runtime = resources.runtimes["solver"]
+            assert runtime._reuse_workspace is True  # type: ignore[attr-defined]
+
+    def test_non_boolean_reuse_workspace_is_rejected(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["reuse_workspace"] = "yes"
+
+        with pytest.raises(ConfigError, match="reuse_workspace must be a bool"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
 
 class TestEnvironmentRequirement:
     def test_none_is_rejected_when_a_runtime_needs_an_environment(self, tmp_path: Path) -> None:

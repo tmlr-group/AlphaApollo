@@ -33,10 +33,12 @@ Two properties are deliberate:
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import shutil
 import tempfile
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -74,6 +76,7 @@ __all__ = [
     "encode_arguments",
     "flatten_content_blocks",
     "project_outcome",
+    "workflow_workspace_path",
 ]
 
 #: Marks a trajectory whose text was produced by an agent we do not control.
@@ -562,6 +565,59 @@ def _safe_directory_name(task_id: str, index: int) -> str:
     return f"{index:04d}-{cleaned[:80] or 'task'}"
 
 
+def workflow_workspace_path(
+    root: Path | str,
+    *,
+    workflow_name: str,
+    input_id: str,
+    branch_index: int,
+) -> Path:
+    """Return the stable isolated workspace for one Workflow input branch."""
+
+    for name, value in (("workflow_name", workflow_name), ("input_id", input_id)):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{name} must be a non-empty string")
+    if isinstance(branch_index, bool) or not isinstance(branch_index, int) or branch_index < 0:
+        raise ValueError("branch_index must be a non-negative int")
+    identity = f"{workflow_name}\0{input_id}\0{branch_index}"
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+    readable = "-".join(
+        part
+        for part in (
+            _safe_path_component(workflow_name, limit=32),
+            _safe_path_component(input_id, limit=48),
+            f"branch-{branch_index}",
+        )
+        if part
+    )
+    return Path(root) / f"{readable}-{digest}"
+
+
+def _safe_path_component(value: str, *, limit: int) -> str:
+    cleaned = "".join(char if char.isalnum() or char in "-_" else "-" for char in value)
+    return cleaned[:limit].strip("-")
+
+
+def _workflow_workspace_identity(task: AgentTask) -> tuple[str, str, int]:
+    metadata = task.metadata
+    workflow_name = metadata.get("workflow_name")
+    input_id = metadata.get("workflow_input_id")
+    branch_index = metadata.get("branch_index")
+    if not isinstance(workflow_name, str) or not workflow_name.strip():
+        raise ValueError(
+            "reuse_workspace requires AgentTask.metadata.workflow_name to be a non-empty string"
+        )
+    if not isinstance(input_id, str) or not input_id.strip():
+        raise ValueError(
+            "reuse_workspace requires AgentTask.metadata.workflow_input_id to be a non-empty string"
+        )
+    if isinstance(branch_index, bool) or not isinstance(branch_index, int) or branch_index < 0:
+        raise ValueError(
+            "reuse_workspace requires AgentTask.metadata.branch_index to be a non-negative int"
+        )
+    return workflow_name, input_id, branch_index
+
+
 class ExternalAgentRuntime(AgentRuntime):
     """Run each task through its own external agent session and workspace.
 
@@ -580,6 +636,7 @@ class ExternalAgentRuntime(AgentRuntime):
         model: str,
         workspace_root: Path | str | None = None,
         keep_workspaces: bool = False,
+        reuse_workspace: bool = False,
         concurrency: int = 1,
         environment_factory: Callable[[AgentTask], Any] | None = None,
         temperature: float = 1.0,
@@ -597,11 +654,14 @@ class ExternalAgentRuntime(AgentRuntime):
             raise ValueError("concurrency must be at least one")
         if not isinstance(keep_workspaces, bool):
             raise TypeError("keep_workspaces must be a bool")
+        if not isinstance(reuse_workspace, bool):
+            raise TypeError("reuse_workspace must be a bool")
         self._session_factory = session_factory
         self._agent = agent
         self._model = model
         self._workspace_root = Path(workspace_root) if workspace_root is not None else None
         self._keep_workspaces = keep_workspaces
+        self._reuse_workspace = reuse_workspace
         self._concurrency = concurrency
         self._environment_factory = environment_factory
         # Declared, not enforced: an external agent decides its own decoding, so
@@ -610,6 +670,11 @@ class ExternalAgentRuntime(AgentRuntime):
             temperature=float(temperature), max_tokens=max_tokens, top_p=float(top_p)
         )
         self._closed = False
+        self._workspace_lock = threading.Lock()
+        self._reused_root: Path | None = None
+        self._cleanup_reused_root: Callable[[], None] | None = None
+        self._reused_workspaces: set[Path] = set()
+        self._active_reused_workspaces: set[Path] = set()
 
     def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
         if self._closed:
@@ -637,17 +702,12 @@ class ExternalAgentRuntime(AgentRuntime):
                 {"system": task.system, "prompt": task.prompt, "metadata": dict(task.metadata)}
             )
 
-        root, cleanup_root = self._workspace_base()
+        workspaces, cleanup_workspaces = self._prepare_workspaces(materialized)
         sessions: list[ExternalAgentSession] = []
         environments: list[Any] = []
         environments_lock = threading.Lock()
-        workspaces: list[Path] = []
         primary_error: BaseException | None = None
         try:
-            workspaces = [
-                root / _safe_directory_name(task.task_id, index)
-                for index, task in enumerate(materialized)
-            ]
             for workspace in workspaces:
                 workspace.mkdir(parents=True, exist_ok=True)
 
@@ -696,7 +756,9 @@ class ExternalAgentRuntime(AgentRuntime):
                             environment,
                             workspaces[index] / socket_bridge.ENVIRONMENT_SOCKET_NAME,
                         )
+                    started = time.perf_counter()
                     outcome = session.run(session_task, workspace=workspaces[index])
+                    runtime_seconds = time.perf_counter() - started
                     if not isinstance(outcome, ExternalRunOutcome):
                         raise TypeError(
                             f"session for task {task.task_id!r} returned "
@@ -728,7 +790,7 @@ class ExternalAgentRuntime(AgentRuntime):
                                     environment.step(action)
                                 )
                             )
-                    return project_outcome(
+                    result = project_outcome(
                         session_task,
                         outcome,
                         agent=self._agent,
@@ -737,6 +799,10 @@ class ExternalAgentRuntime(AgentRuntime):
                         environment_transitions=transitions,
                         environment_init=environment_init,
                         rejected_post_termination_calls=rejected_post_termination_calls,
+                    )
+                    return replace(
+                        result,
+                        metadata={**dict(result.metadata), "runtime_seconds": runtime_seconds},
                     )
                 except BaseException as exc:
                     execution_error = exc
@@ -768,18 +834,27 @@ class ExternalAgentRuntime(AgentRuntime):
             raise
         finally:
             errors = _close_all(sessions)
-            if not self._keep_workspaces:
-                # Remove the per-task directories whether the root was supplied
-                # or temporary, so `keep_workspaces` means the same thing in both.
-                for workspace in workspaces:
-                    shutil.rmtree(workspace, ignore_errors=True)
-                cleanup_root()
+            cleanup_workspaces()
             # A cleanup failure must never mask the failure that caused it.
             if errors and primary_error is None:
                 raise errors[0]
 
     def close(self) -> None:
-        self._closed = True
+        with self._workspace_lock:
+            if self._closed:
+                return
+            if self._active_reused_workspaces:
+                raise RuntimeError("cannot close ExternalAgentRuntime while a batch is active")
+            self._closed = True
+            if self._reuse_workspace and not self._keep_workspaces:
+                for workspace in self._reused_workspaces:
+                    shutil.rmtree(workspace, ignore_errors=True)
+                if self._cleanup_reused_root is not None:
+                    self._cleanup_reused_root()
+            self._reused_workspaces.clear()
+            self._active_reused_workspaces.clear()
+            self._reused_root = None
+            self._cleanup_reused_root = None
 
     def terminate(self, reason: str = "workflow_shutdown") -> None:
         del reason
@@ -792,6 +867,66 @@ class ExternalAgentRuntime(AgentRuntime):
             return root, lambda: None
         temporary = tempfile.mkdtemp(prefix="alphaapollo-external-")
         return Path(temporary), lambda: shutil.rmtree(temporary, ignore_errors=True)
+
+    def _prepare_workspaces(
+        self,
+        tasks: Sequence[AgentTask],
+    ) -> tuple[list[Path], Callable[[], None]]:
+        if not self._reuse_workspace:
+            root, cleanup_root = self._workspace_base()
+            workspaces: list[Path] = []
+            try:
+                for index, task in enumerate(tasks):
+                    prefix = f"{_safe_directory_name(task.task_id, index)}-"
+                    workspaces.append(Path(tempfile.mkdtemp(prefix=prefix, dir=root)))
+            except BaseException:
+                for workspace in workspaces:
+                    shutil.rmtree(workspace, ignore_errors=True)
+                cleanup_root()
+                raise
+
+            def cleanup() -> None:
+                if self._keep_workspaces:
+                    return
+                for workspace in workspaces:
+                    shutil.rmtree(workspace, ignore_errors=True)
+                cleanup_root()
+
+            return workspaces, cleanup
+
+        identities = [_workflow_workspace_identity(task) for task in tasks]
+        if len(set(identities)) != len(identities):
+            raise ValueError(
+                "reuse_workspace requires unique workflow_input_id and branch_index "
+                "pairs within one batch"
+            )
+        with self._workspace_lock:
+            if self._reused_root is None:
+                self._reused_root, self._cleanup_reused_root = self._workspace_base()
+            root = self._reused_root
+            workspaces = [
+                workflow_workspace_path(
+                    root,
+                    workflow_name=workflow_name,
+                    input_id=input_id,
+                    branch_index=branch_index,
+                )
+                for workflow_name, input_id, branch_index in identities
+            ]
+            overlapping = sorted(set(workspaces) & self._active_reused_workspaces)
+            if overlapping:
+                raise RuntimeError(
+                    "reuse_workspace cannot run the same Workflow input branch concurrently: "
+                    f"{overlapping[0]}"
+                )
+            self._reused_workspaces.update(workspaces)
+            self._active_reused_workspaces.update(workspaces)
+
+        def release() -> None:
+            with self._workspace_lock:
+                self._active_reused_workspaces.difference_update(workspaces)
+
+        return workspaces, release
 
 
 def _close_all(sessions: Sequence[ExternalAgentSession]) -> list[BaseException]:

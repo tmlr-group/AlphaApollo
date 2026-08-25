@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import re
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -166,21 +167,27 @@ class _Handler(BaseHTTPRequestHandler):
             math_runs=self.math_runs,
             vla_bundle=self.vla_bundle,
         ).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self._serve_bytes(body, "text/html; charset=utf-8")
 
     def _serve_ui_asset(self, request_path: str) -> None:
         filename, content_type = UI_ASSETS[request_path]
         body = (STATIC_ROOT / filename).read_bytes()
+        self._serve_bytes(body, content_type)
+
+    def _serve_bytes(self, body: bytes, content_type: str) -> None:
+        body, content_encoding = _compress_http_body(body, self.headers.get("Accept-Encoding"))
         self.send_response(200)
         self.send_header("Content-Type", content_type)
+        if content_encoding is not None:
+            self.send_header("Content-Encoding", content_encoding)
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            return
 
     def _serve_vla_media(self, request_path: str) -> None:
         if self.vla_bundle is None:
@@ -286,3 +293,14 @@ def _parse_byte_range(header: str | None, size: int) -> tuple[int, int] | bool |
     if start >= size or start > end:
         return False
     return start, min(end, size - 1)
+
+
+def _compress_http_body(body: bytes, accept_encoding: str | None) -> tuple[bytes, str | None]:
+    """Compress large text responses when the browser advertises gzip support."""
+
+    encodings = {
+        choice.partition(";")[0].strip().lower() for choice in (accept_encoding or "").split(",")
+    }
+    if len(body) < 1_024 or "gzip" not in encodings:
+        return body, None
+    return gzip.compress(body, compresslevel=6, mtime=0), "gzip"

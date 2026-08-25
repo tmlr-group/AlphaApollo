@@ -21,8 +21,30 @@ _TASKS: dict[str, dict[str, Any]] = {
         "slug": "steiner-scale",
         "type": "steiner",
         "title": "Connect every point with less wire",
-        "heading": "Euclidean Steiner tree construction",
-        "intro": "Add useful junctions while keeping every fixed point connected.",
+        "heading": "Build lower-cost infrastructure networks",
+        "intro": "Small geometry improvements compound across every kilometer of a network.",
+        "technical_name": "Euclidean Steiner tree construction",
+        "application": {
+            "sector": "Telecom and utilities",
+            "mission": "Plan a lower-cost fiber backbone",
+            "story": (
+                "A network operator must connect hundreds or thousands of sites and may "
+                "place junction boxes wherever they reduce the total cable required."
+            ),
+            "impact": (
+                "The same design pressure appears in fiber, utility corridors, pipelines, "
+                "and circuit routing. Even a small percentage reduction can save substantial "
+                "material and construction cost at scale."
+            ),
+            "success": "Every site connected; lower total length wins",
+        },
+        "baseline": {
+            "name": "Terminal-only MST",
+            "note": (
+                "A minimum spanning tree connects the required sites directly without adding "
+                "new junctions. It is a practical reference, not the exact Steiner optimum."
+            ),
+        },
         "description": (
             "Given terminal coordinates, submit an explicit connected tree with optional "
             "Steiner junctions that minimizes total Euclidean edge length."
@@ -45,8 +67,30 @@ _TASKS: dict[str, dict[str, Any]] = {
         "slug": "warehouse-mapf",
         "type": "mapf",
         "title": "Move every robot without crashing",
-        "heading": "Warehouse multi-agent path finding",
-        "intro": "Coordinate dense robot fleets through shared warehouse aisles.",
+        "heading": "Keep a robotic warehouse moving",
+        "intro": "Fleet coordination turns shared aisles into reliable order throughput.",
+        "technical_name": "Multi-agent path finding",
+        "application": {
+            "sector": "Warehouse automation",
+            "mission": "Route a dense robot fleet through shared aisles",
+            "story": (
+                "Hundreds of robots must carry orders between storage and packing stations "
+                "without blocking one another, swapping through the same edge, or colliding."
+            ),
+            "impact": (
+                "A stronger planner lets the same building move more orders with fewer traffic "
+                "jams, emergency stops, and idle robots."
+            ),
+            "success": "Every robot arrives collision-free; then finish sooner",
+        },
+        "baseline": {
+            "name": "Independent shortest paths",
+            "note": (
+                "Round one routes each robot independently. It is fast but ignores fleet-level "
+                "conflicts, so improvement is meaningful only if the remaining failures are "
+                "shown as well."
+            ),
+        },
         "description": (
             "Give every robot a legal path to its goal. First remove collisions and "
             "unfinished routes; then reduce how long the fleet takes to finish."
@@ -69,8 +113,30 @@ _TASKS: dict[str, dict[str, Any]] = {
         "slug": "non-obtuse-mesh",
         "type": "mesh",
         "title": "Repair the mesh with fewer points",
-        "heading": "Non-obtuse Delaunay mesh repair",
-        "intro": "Remove every wide triangle, then use as few repair points as possible.",
+        "heading": "Prepare geometry for reliable simulation",
+        "intro": "Repair poor elements without making the engineering model unnecessarily large.",
+        "technical_name": "Non-obtuse Delaunay mesh repair",
+        "application": {
+            "sector": "Engineering simulation",
+            "mission": "Repair a mesh before running physical analysis",
+            "story": (
+                "Engineers convert parts, terrain, and scanned geometry into triangle meshes "
+                "before simulating heat, stress, or flow. Wide triangles must be repaired while "
+                "keeping the model compact."
+            ),
+            "impact": (
+                "Poorly shaped elements can degrade numerical behavior, while every added point "
+                "increases downstream simulation cost. The useful solution balances both."
+            ),
+            "success": "Zero wide triangles; fewer repair points break ties",
+        },
+        "baseline": {
+            "name": "No repair points",
+            "note": (
+                "The original Delaunay mesh is measured before any new points are added. Zero "
+                "wide triangles is an exact completion target; minimum point count is not known."
+            ),
+        },
         "description": (
             "Add freely placed points and retriangulate until no angle exceeds 90 degrees. "
             "A complete repair wins before the number of added points is compared."
@@ -93,8 +159,30 @@ _TASKS: dict[str, dict[str, Any]] = {
         "slug": "jobshop",
         "type": "jobshop",
         "title": "Finish every job sooner",
-        "heading": "Flexible job-shop scheduling",
-        "intro": "Assign every operation to an eligible machine without overlap.",
+        "heading": "Deliver more orders with the same factory",
+        "intro": "Better schedules turn machine flexibility into shorter production cycles.",
+        "technical_name": "Flexible job-shop scheduling",
+        "application": {
+            "sector": "Factory operations",
+            "mission": "Schedule a flexible production line",
+            "story": (
+                "Each customer order contains dependent operations, and each operation can run "
+                "on only a subset of machines. The factory must assign and time all work without "
+                "machine overlap."
+            ),
+            "impact": (
+                "Reducing the final completion time means more orders per shift, less work in "
+                "progress, and faster delivery without buying additional equipment."
+            ),
+            "success": "Every operation is valid; lower factory makespan wins",
+        },
+        "baseline": {
+            "name": "Sequential first-fit",
+            "note": (
+                "A deterministic greedy scheduler chooses the earliest available eligible "
+                "machine. It is a reproducible reference, not a proven optimal schedule."
+            ),
+        },
         "description": (
             "Choose a machine and start time for every operation while respecting release "
             "times and job order. The schedule with the earliest finish wins."
@@ -205,15 +293,14 @@ def _read_assignment(path: Path) -> dict[str, Any]:
 def _replay_case(case: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
     task_type = spec["type"]
     scale = int(case.get(spec["scale_key"], 0))
+    solutions = [_solution(solution, case, task_type) for solution in case.get("solutions", [])]
     projection: dict[str, Any] = {
         "id": case.get("id"),
         "task_type": task_type,
         "scale": scale,
         "label": _case_label(case, spec, scale),
         "dimension": case.get("dimension"),
-        "solutions": [
-            _solution(solution, case, task_type) for solution in case.get("solutions", [])
-        ],
+        "solutions": solutions,
     }
     fields = {
         "steiner": ("terminal_count", "terminals", "max_steiner_points"),
@@ -222,6 +309,7 @@ def _replay_case(case: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
         "jobshop": ("operation_count", "machine_count", "job_count"),
     }[task_type]
     projection.update({field: case.get(field) for field in fields})
+    projection["benchmark"] = _benchmark(case, solutions, spec)
     return projection
 
 
@@ -248,6 +336,100 @@ def _solution(solution: dict[str, Any], case: dict[str, Any], task_type: str) ->
         "candidate_improvement": candidate_improvement,
         "best_improvement": best_improvement,
     }
+
+
+def _benchmark(
+    case: dict[str, Any], solutions: list[dict[str, Any]], spec: dict[str, Any]
+) -> dict[str, Any]:
+    """Compare the retained best with the first Verifier-scored reference."""
+
+    scored = []
+    for solution in solutions:
+        score = _preferred_score(solution)
+        if score is not None:
+            scored.append((solution, score))
+    if not scored:
+        raise ValueError(f"Math replay case {case.get('id')!r} has no scored baseline")
+    baseline_solution, baseline_score = scored[0]
+    final_solution, best_score = scored[-1]
+    assert baseline_score is not None and best_score is not None
+    improvement = (
+        100.0 * (baseline_score - best_score) / baseline_score
+        if baseline_score != 0.0
+        else (0.0 if best_score == 0.0 else None)
+    )
+    status, state, detail = _benchmark_outcome(
+        case, final_solution, spec["type"], baseline_score, best_score
+    )
+    baseline_iteration = int(baseline_solution["iteration"])
+    return {
+        "baseline_name": spec["baseline"]["name"],
+        "baseline_iteration": baseline_iteration,
+        "baseline_origin": "Start" if baseline_iteration == 0 else f"Round {baseline_iteration}",
+        "baseline_score": baseline_score,
+        "best_score": best_score,
+        "improvement_percent": improvement,
+        "status": status,
+        "state": state,
+        "detail": detail,
+    }
+
+
+def _preferred_score(solution: dict[str, Any]) -> float | None:
+    best = solution.get("best_score")
+    return best if _finite(best) else _number(solution.get("candidate_score"))
+
+
+def _benchmark_outcome(
+    case: dict[str, Any],
+    final_solution: dict[str, Any],
+    task_type: str,
+    baseline_score: float,
+    best_score: float,
+) -> tuple[str, str, str]:
+    if task_type == "mapf":
+        metrics = final_solution.get("aggregate_best") or final_solution.get("aggregate") or {}
+        feasible = int(metrics.get("feasible_cases") or 0)
+        total = int(metrics.get("case_count") or case.get("evaluation_case_count") or 0)
+        if total > 0 and feasible == total:
+            ratio = metrics.get("mean_makespan_ratio")
+            detail = (
+                f"Makespan is {float(ratio):.3f}× the Verifier lower bound."
+                if _finite(ratio)
+                else "Every measured warehouse is collision-free."
+            )
+            return "ALL CASES FEASIBLE", "complete", detail
+        issues = int(round(best_score))
+        return (
+            f"{feasible}/{total} CASES FEASIBLE",
+            "incomplete",
+            f"{issues:,} coordination issues remain at this scale.",
+        )
+
+    if task_type == "mesh":
+        shown = final_solution.get("best") or final_solution.get("candidate") or {}
+        added = len(shown.get("added_points") or [])
+        if best_score == 0.0:
+            return (
+                "ZERO WIDE TRIANGLES",
+                "complete",
+                f"The shown repair reaches the target with {added:,} added points.",
+            )
+        return (
+            "REPAIR INCOMPLETE",
+            "incomplete",
+            f"{best_score:.3f} wide triangles per 100 fixed points remain.",
+        )
+
+    improved = best_score < baseline_score
+    state = "improved" if improved else "incomplete"
+    status = "BEAT BASELINE" if improved else "DID NOT BEAT BASELINE"
+    if task_type == "steiner":
+        count = int((final_solution.get("aggregate") or {}).get("case_count") or 1)
+        detail = f"Measured across {count} held-out networks at this scale."
+    else:
+        detail = f"Selected schedule finishes in {best_score:,.0f} time units."
+    return status, state, detail
 
 
 def _improvements(candidate: Any, best: Any) -> tuple[float | None, float | None]:

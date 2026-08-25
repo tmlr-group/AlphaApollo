@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import gzip
 import json
+from functools import partial
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 from demo.adapters.math_view import build_math_view
 from demo.adapters.vla_view import build_vla_view, resolve_vla_video
 from demo.serve import bundled_math_runs
+from demo.ui import app as demo_app
 from demo.ui.app import render
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -363,15 +369,66 @@ def test_math_registry_exposes_all_four_task_owned_replays() -> None:
     assert all(view["replay_cases"] for view in views)
 
 
+def test_math_baselines_are_derived_from_the_recorded_verifier_scores() -> None:
+    views = {view["task_slug"]: view for view in map(build_math_view, MATH_RUNS)}
+
+    steiner = views["steiner-scale"]["replay_cases"][-1]["benchmark"]
+    assert steiner["baseline_name"] == "Terminal-only MST"
+    assert steiner["baseline_score"] == 1.0
+    assert steiner["best_score"] < steiner["baseline_score"]
+    assert steiner["state"] == "improved"
+
+    mapf = [case["benchmark"] for case in views["warehouse-mapf"]["replay_cases"]]
+    assert all(benchmark["baseline_iteration"] == 1 for benchmark in mapf)
+    assert mapf[0]["status"] == "ALL CASES FEASIBLE"
+    assert [benchmark["state"] for benchmark in mapf] == [
+        "complete",
+        "incomplete",
+        "incomplete",
+    ]
+    assert mapf[-1]["best_score"] == 1454.0
+
+    mesh = [case["benchmark"] for case in views["non-obtuse-mesh"]["replay_cases"]]
+    assert all(benchmark["baseline_score"] > 0 for benchmark in mesh)
+    assert all(benchmark["best_score"] == 0 for benchmark in mesh)
+    assert all(benchmark["state"] == "complete" for benchmark in mesh)
+
+    jobshop = views["jobshop"]["replay_cases"][-1]["benchmark"]
+    assert jobshop["baseline_name"] == "Sequential first-fit"
+    assert jobshop["baseline_score"] == 2296.0
+    assert jobshop["best_score"] == 580.0
+    assert jobshop["improvement_percent"] > 74.0
+
+
 def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
     expected = {
-        "steiner-scale": ("steiner", "Connect every point with less wire"),
-        "warehouse-mapf": ("mapf", "Move every robot without crashing"),
-        "non-obtuse-mesh": ("mesh", "Repair the mesh with fewer points"),
-        "jobshop": ("jobshop", "Finish every job sooner"),
+        "steiner-scale": (
+            "steiner",
+            "Connect every point with less wire",
+            "Plan a lower-cost fiber backbone",
+            "Terminal-only MST",
+        ),
+        "warehouse-mapf": (
+            "mapf",
+            "Move every robot without crashing",
+            "Route a dense robot fleet through shared aisles",
+            "Independent shortest paths",
+        ),
+        "non-obtuse-mesh": (
+            "mesh",
+            "Repair the mesh with fewer points",
+            "Repair a mesh before running physical analysis",
+            "No repair points",
+        ),
+        "jobshop": (
+            "jobshop",
+            "Finish every job sooner",
+            "Schedule a flexible production line",
+            "Sequential first-fit",
+        ),
     }
 
-    for slug, (task_type, title) in expected.items():
+    for slug, (task_type, title, mission, baseline) in expected.items():
         page = render(
             BIO,
             f"view=math&task={slug}",
@@ -383,4 +440,44 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
         assert "Recorded optimization tasks · 4" in page
         assert f"data-math-task={task_type}" in page
         assert title in page
+        assert mission in page
+        assert baseline in page
+        assert "WHY ITERATION MATTERS" in page
+        assert "BASELINE COMPARISON" in page
+        assert "ALPHAAPOLLO BEST" in page
+        assert "data-math-field=baselineScore" in page
         assert f"task={slug}" in page
+
+
+def test_http_server_compresses_the_large_math_replay() -> None:
+    handler = partial(
+        demo_app._Handler,
+        runs_dir=BIO,
+        math_data=None,
+        math_runs=MATH_RUNS,
+        vla_bundle=VLA,
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    connection = HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+    try:
+        connection.request(
+            "GET",
+            "/?view=math&task=warehouse-mapf",
+            headers={"Accept-Encoding": "gzip"},
+        )
+        response = connection.getresponse()
+        encoded = response.read()
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    decoded = gzip.decompress(encoded)
+    assert response.status == 200
+    assert response.getheader("Content-Encoding") == "gzip"
+    assert response.getheader("Vary") == "Accept-Encoding"
+    assert b"Route a dense robot fleet through shared aisles" in decoded
+    assert len(encoded) < len(decoded) // 5

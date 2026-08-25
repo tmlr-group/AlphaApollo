@@ -146,3 +146,54 @@ remain supported for compatibility, but a role cannot combine them with
 `roles.model_default` to send no system message; it does not guarantee that the
 provider supplies a semantic default instruction. Native tool descriptions
 remain separate structured schemas under `alphaapollo.common.execution.tools`.
+
+## Persistent external-agent workspaces
+
+External runtimes create a separate workspace for each invocation by default.
+Set `reuse_workspace: true` when later Workflow steps must revise files created
+by an earlier step:
+
+```yaml
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: Codex CLI default
+      workspace_root: runs/workspaces
+      reuse_workspace: true
+      keep_workspaces: false
+```
+
+Reuse is scoped to one Workflow name, input ID, and ensemble branch. Different
+inputs and branches never share a directory, and concurrent use of the same
+branch is rejected. `reuse_workspace` controls reuse during the run;
+`keep_workspaces` independently controls whether those directories remain after
+the Runtime closes. Both options default to `false`.
+
+## Application-registered Verifiers
+
+`type: custom` lets an application select a Verifier factory it registered in
+Python before composing resources:
+
+```python
+from alphaapollo.reasoning.verification import register_custom_verifier
+
+register_custom_verifier("my.project.score", create_project_verifier)
+```
+
+```yaml
+verifiers:
+  project_verifier:
+    type: custom
+    options:
+      name: my.project.score
+      config:
+        threshold: 0.95
+```
+
+The `config` mapping is passed to the factory, which must return a fresh
+`Verifier`. Names must already be registered: YAML cannot import a module or
+execute a Python path. This keeps executable-code selection at the application
+boundary while allowing a complete `RunConfig` to configure the registered
+implementation.
