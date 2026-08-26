@@ -6,7 +6,8 @@ Learning, and Evolving.
 ## Ownership
 
 - `artifacts/`: serializable artifact references and array descriptors.
-- `generation/`: one model generation and backend adapters (Issue #185).
+- `generation/`: model-generation transports: the text contract/backends
+  from Issue #185 and the provider-neutral VLA subpackage from #294.
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
 - `grader/`: policy-free answer normalization and deterministic grading.
@@ -19,6 +20,10 @@ Learning, and Evolving.
 Some established modules intentionally expose more than one closely related
 primitive. Their filenames are kept stable for import compatibility:
 
+- `generation/base.py` and `generation/backends/` own text generation.
+  `generation/vla/` is a parallel raw mapping-to-mapping VLA inference
+  contract plus the optional OpenPI client; it owns no benchmark conversion,
+  robot execution, Agent, or Workflow policy.
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.

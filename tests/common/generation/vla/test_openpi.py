@@ -1,4 +1,4 @@
-"""CPU tests for ``OpenPIClientPolicy`` (#294 policy-layer slice).
+"""CPU tests for the Common ``OpenPIClientPolicy`` (#294 policy-layer slice).
 
 No ``openpi_client`` install is required: the websocket client module is
 stubbed via ``sys.modules`` (the pattern established by the robocasa snapshot
@@ -19,6 +19,8 @@ from typing import Any
 
 import numpy as np
 import pytest
+
+from alphaapollo.common.generation.vla import OpenPIClientPolicy
 
 OPENPI_SOURCE_REVISION = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
 EXPECTED_IDENTITY = {
@@ -124,8 +126,6 @@ def reachable_port() -> int:
 
 
 def _policy(port: int, **overrides: Any):
-    from examples.robotics.policies.openpi import OpenPIClientPolicy
-
     kwargs: dict[str, Any] = {
         "host": "127.0.0.1",
         "port": port,
