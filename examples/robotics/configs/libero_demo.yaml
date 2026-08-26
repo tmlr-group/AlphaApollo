@@ -73,8 +73,6 @@ environment:
       options:
         camera_height: 256
         camera_width: 256
-        max_episode_steps: 300
-        image_orientation: upright
     providers:
       vla:
         type: mcp

@@ -14,6 +14,7 @@ from urllib.request import Request
 import pytest
 
 from alphaapollo.common.execution.robotics import (
+    EpisodeResetContext,
     RobotAction,
     RobotBackend,
     RobotObservation,
@@ -42,6 +43,14 @@ def _task() -> RobotTask:
         instruction="pick up the cup",
         environment_version="libero-0.1",
         backend_metadata={"suite": "libero_spatial", "task": 0, "seed": 7},
+    )
+
+
+def _context() -> EpisodeResetContext:
+    return EpisodeResetContext(
+        episode_id="remote-episode-1",
+        initial_state_index=2,
+        simulator_seed=7,
     )
 
 
@@ -89,7 +98,11 @@ class _Transport:
             task = args[0]
             return {
                 "observation": _observation(0).to_dict(),
-                "info": {"worker": "a", "environment": _identity(task)},
+                "info": {
+                    "worker": "a",
+                    "environment": _identity(task),
+                    "reset_context": args[1],
+                },
             }
         if method == "robot.observe":
             return _observation(0).to_dict()
@@ -107,7 +120,7 @@ def test_remote_backend_round_trips_canonical_records_and_accumulates_steps() ->
     transport = _Transport()
     backend = RemoteBackend(transport, timeout_s=12)
 
-    reset = backend.reset(_task())
+    reset = backend.reset(_task(), _context())
     observed = backend.observe()
     first = backend.execute(RobotAction(kind="continuous", arguments={"values": [0.1]}))
     second = backend.execute(RobotAction(kind="continuous", arguments={"values": [0.2]}))
@@ -126,6 +139,7 @@ def test_remote_backend_round_trips_canonical_records_and_accumulates_steps() ->
         "robot.execute",
     ]
     assert transport.calls[0][1][0]["task_id"] == "remote-task-1"
+    assert transport.calls[0][1][1] == _context().to_dict()
     assert transport.calls[2][1][0]["kind"] == "continuous"
     assert all(call[3] == 12 for call in transport.calls)
 
@@ -142,7 +156,7 @@ def test_remote_backend_rejects_response_schema_drift_before_publishing_state() 
     backend = RemoteBackend(_DriftedTransport())
 
     with pytest.raises(ValueError, match="unexpected=.*invented_success"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
     with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()
 
@@ -157,7 +171,7 @@ def test_remote_backend_rejects_missing_reset_identity() -> None:
     backend = RemoteBackend(_MissingIdentityTransport())
 
     with pytest.raises(ValueError, match="missing info.environment identity"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
 
 def test_remote_backend_rejects_reset_identity_drift() -> None:
@@ -169,24 +183,27 @@ def test_remote_backend_rejects_reset_identity_drift() -> None:
                 identity["environment_version"] = "libero-stale"
                 return {
                     "observation": _observation(0).to_dict(),
-                    "info": {"environment": identity},
+                    "info": {
+                        "environment": identity,
+                        "reset_context": kwargs["args"][1],
+                    },
                 }
             return super().call(method, **kwargs)
 
     backend = RemoteBackend(_DriftedIdentityTransport())
 
     with pytest.raises(ValueError, match="identity mismatch for environment_version"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
 
 def test_remote_failed_rereset_invalidates_the_previous_episode() -> None:
     transport = _Transport()
     backend = RemoteBackend(transport)
-    backend.reset(_task())
+    backend.reset(_task(), _context())
     transport.fail_reset = True
 
     with pytest.raises(TimeoutError, match="timed out"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
     assert backend.terminated is False
     assert backend.truncated is False
@@ -207,7 +224,7 @@ def test_remote_backend_closes_transport_even_when_remote_cleanup_fails() -> Non
 
     transport = _FailingCloseTransport()
     backend = RemoteBackend(transport)
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     with pytest.raises(TimeoutError, match="timed out"):
         backend.close()
@@ -220,7 +237,7 @@ def test_remote_backend_rejects_post_terminal_execution() -> None:
     transport = _Transport()
     transport.transitions = [_transition(1, terminal=True)]
     backend = RemoteBackend(transport)
-    backend.reset(_task())
+    backend.reset(_task(), _context())
     backend.execute(RobotAction(kind="continuous", arguments={"values": [0.1]}))
 
     with pytest.raises(RuntimeError, match="terminal"):
@@ -239,7 +256,7 @@ def test_remote_execute_failure_latches_unknown_state_until_reset() -> None:
 
     transport = _LostResponseTransport()
     backend = RemoteBackend(transport)
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     with pytest.raises(TimeoutError, match="response lost"):
         backend.execute(RobotAction(kind="continuous", arguments={"values": [0.1]}))
@@ -250,7 +267,7 @@ def test_remote_execute_failure_latches_unknown_state_until_reset() -> None:
     with pytest.raises(RuntimeError, match="state is unknown"):
         backend.execute(RobotAction(kind="continuous", arguments={"values": [0.2]}))
 
-    backend.reset(_task())
+    backend.reset(_task(), _context())
     transition = backend.execute(
         RobotAction(kind="backend-specific", arguments={"opaque": {"controller": "remote"}})
     )

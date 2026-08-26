@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from alphaapollo.common.execution.robotics.schemas import (
+    EpisodeResetContext,
     RobotAction,
     RobotObservation,
     RobotResetResult,
@@ -50,6 +51,7 @@ class FakeBackend:
         self._transitions = script
         self._reset_info = dict(reset_info or {})
         self._task: RobotTask | None = None
+        self._reset_context: EpisodeResetContext | None = None
         self._observation: RobotObservation | None = None
         self._actions: list[RobotAction] = []
         self._next_transition = 0
@@ -73,6 +75,12 @@ class FakeBackend:
         return tuple(self._actions)
 
     @property
+    def reset_context(self) -> EpisodeResetContext | None:
+        """Return the selection used for the active scripted episode."""
+
+        return self._reset_context
+
+    @property
     def terminated(self) -> bool:
         return self._terminated
 
@@ -92,11 +100,18 @@ class FakeBackend:
     def steps_used(self) -> int:
         return self._steps_used
 
-    def reset(self, task: RobotTask) -> RobotResetResult:
+    def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult:
         self._require_open()
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")
+        if not isinstance(context, EpisodeResetContext):
+            raise TypeError("context must be an EpisodeResetContext")
         self._task = task
+        self._reset_context = context
         self._observation = self._initial_observation
         self._actions.clear()
         self._next_transition = 0

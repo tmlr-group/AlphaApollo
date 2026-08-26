@@ -79,6 +79,31 @@ def _freeze_refs(
 
 
 @dataclass(frozen=True, slots=True)
+class EpisodeResetContext:
+    """Evaluator-selected reset identity for one scheduled robot episode."""
+
+    episode_id: str
+    initial_state_index: int
+    simulator_seed: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "episode_id", _non_empty(self.episode_id, path="$.episode_id"))
+        for name in ("initial_state_index", "simulator_seed"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"$.{name} must be an int")
+            if value < 0:
+                raise ValueError(f"$.{name} must be non-negative")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "episode_id": self.episode_id,
+            "initial_state_index": self.initial_state_index,
+            "simulator_seed": self.simulator_seed,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class RobotTask:
     """One prepared benchmark task passed to a robot backend."""
 
@@ -301,6 +326,7 @@ class RobotTransition:
 
 
 __all__ = [
+    "EpisodeResetContext",
     "RobotAction",
     "RobotGroundedPoint",
     "RobotObservation",

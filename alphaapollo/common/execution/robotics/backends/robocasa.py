@@ -17,6 +17,7 @@ from typing import Any, Protocol
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
 from alphaapollo.common.execution.robotics.schemas import (
+    EpisodeResetContext,
     RobotAction,
     RobotGroundedPoint,
     RobotObservation,
@@ -323,13 +324,19 @@ class RoboCasaBackend:
     def steps_used(self) -> int:
         return self._steps_used
 
-    def reset(self, task: RobotTask) -> RobotResetResult:
+    def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult:
         self._require_open()
         # Invalidate before scene/version validation: a failed re-reset must
         # leave no stale environment or task available to observe/execute.
         self._invalidate_episode()
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")
+        if not isinstance(context, EpisodeResetContext):
+            raise TypeError("context must be an EpisodeResetContext")
         scene = _scene_metadata(task)
         if (
             self._environment_version is not None
@@ -389,6 +396,7 @@ class RoboCasaBackend:
         return RobotResetResult(
             observation=observation,
             info={
+                "reset_context": context.to_dict(),
                 "scene": scene,
                 "action_dim": action_dim,
                 "environment": {

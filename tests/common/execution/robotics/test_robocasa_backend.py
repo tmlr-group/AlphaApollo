@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.execution.robotics import (
+    EpisodeResetContext,
     RobotAction,
     RobotBackend,
     RobotGeometryBackend,
@@ -87,6 +88,14 @@ def _action(values: list[float] | None = None) -> RobotAction:
     )
 
 
+def _context() -> EpisodeResetContext:
+    return EpisodeResetContext(
+        episode_id="robocasa-episode-1",
+        initial_state_index=0,
+        simulator_seed=7,
+    )
+
+
 def test_robocasa_backend_rebuilds_exact_scene_and_uses_native_success(
     tmp_path: Path,
 ) -> None:
@@ -104,7 +113,7 @@ def test_robocasa_backend_rebuilds_exact_scene_and_uses_native_success(
         clock=lambda: "2026-08-16T00:00:00Z",
     )
 
-    reset = backend.reset(_task())
+    reset = backend.reset(_task(), _context())
     first = backend.execute(_action())
     second = backend.execute(_action())
 
@@ -159,7 +168,7 @@ def test_robocasa_back_project_uses_current_metric_depth_and_calibration(
         clock=lambda: "2026-08-18T00:00:00Z",
     )
 
-    backend.reset(_task())
+    backend.reset(_task(), _context())
     point = backend.back_project(
         camera="robot0_agentview_left_image",
         pixel_x=0,
@@ -210,7 +219,7 @@ def test_robocasa_depth_failure_keeps_images_and_the_transition(
         depth_converter=failing_converter,
         clock=lambda: "2026-08-18T00:00:00Z",
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     transition = backend.execute(_action())
 
@@ -237,7 +246,7 @@ def test_robocasa_backend_truncates_at_prepared_episode_limit(tmp_path: Path) ->
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         image_encoder=lambda image: b"png",
     )
-    backend.reset(_task(max_episode_steps=1))
+    backend.reset(_task(max_episode_steps=1), _context())
 
     transition = backend.execute(_action())
 
@@ -260,7 +269,7 @@ def test_robocasa_distinguishes_environment_done_from_time_limit(tmp_path: Path)
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         image_encoder=lambda image: b"png",
     )
-    backend.reset(_task(max_episode_steps=10))
+    backend.reset(_task(max_episode_steps=10), _context())
 
     transition = backend.execute(_action())
 
@@ -277,7 +286,7 @@ def test_robocasa_failed_limit_validation_closes_the_new_environment(tmp_path: P
     )
 
     with pytest.raises(ValueError, match="positive integer"):
-        backend.reset(_task(max_episode_steps=0))
+        backend.reset(_task(max_episode_steps=0), _context())
 
     assert environment.closed is True
     with pytest.raises(RuntimeError, match="reset must be called"):
@@ -297,7 +306,7 @@ def test_robocasa_coerces_non_native_horizon_types(horizon: float, tmp_path: Pat
         image_encoder=lambda image: b"png",
     )
 
-    backend.reset(_task(max_episode_steps=None))
+    backend.reset(_task(max_episode_steps=None), _context())
 
     assert backend._max_episode_steps == 500
 
@@ -318,7 +327,7 @@ def test_robocasa_image_failure_still_publishes_post_step_state(tmp_path: Path) 
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         image_encoder=encoder,
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     transition = backend.execute(_action())
 
@@ -343,7 +352,7 @@ def test_robocasa_noncanonical_step_data_is_degraded_without_losing_success(
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         image_encoder=lambda image: b"png",
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     transition = backend.execute(_action())
 
@@ -373,7 +382,7 @@ def test_robocasa_post_step_contract_failure_invalidates_the_episode(tmp_path: P
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         image_encoder=lambda image: b"png",
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     with pytest.raises(RuntimeError, match="oracle disconnected"):
         backend.execute(_action())
@@ -406,7 +415,7 @@ def test_robocasa_reset_observation_includes_resolved_camera_metadata(
         image_encoder=lambda image: b"png",
     )
 
-    reset = backend.reset(_task())
+    reset = backend.reset(_task(), _context())
 
     published = reset.observation.backend_metadata["cameras"]
     assert published["robot0_agentview_left_image"]["name"] == "robot0_agentview_left"
@@ -420,7 +429,7 @@ def test_robocasa_close_preserves_the_episode_outcome(tmp_path: Path) -> None:
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         image_encoder=lambda image: b"png",
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
     backend.execute(_action())
 
     backend.close()
@@ -442,7 +451,7 @@ def test_robocasa_backend_rejects_wrong_action_dimensions(
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         image_encoder=lambda image: b"png",
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     with pytest.raises(ValueError, match="wrong dimension: expected 2"):
         backend.execute(_action(values))
@@ -461,7 +470,7 @@ def test_robocasa_backend_requires_a_native_action_dimension(tmp_path: Path) -> 
     )
 
     with pytest.raises(RuntimeError, match="no usable action_dim"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
     assert environment.closed is True
 
 
@@ -482,7 +491,8 @@ def test_robocasa_backend_rejects_wrong_or_incomplete_prepared_scene() -> None:
                 instruction="do it",
                 environment_version="robocasa-921c9a5",
                 backend_metadata={"task_name": "CoffeeSetup"},
-            )
+            ),
+            _context(),
         )
     with pytest.raises(ValueError, match="benchmark"):
         backend.reset(
@@ -497,7 +507,8 @@ def test_robocasa_backend_rejects_wrong_or_incomplete_prepared_scene() -> None:
                     "style_id": 5,
                     "scene_seed": 42,
                 },
-            )
+            ),
+            _context(),
         )
     assert calls == 0
 
@@ -510,10 +521,13 @@ def test_robocasa_failed_rereset_invalidates_the_previous_episode(tmp_path: Path
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         image_encoder=lambda image: b"png",
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     with pytest.raises(ValueError, match="environment_version mismatch"):
-        backend.reset(replace(_task(), environment_version="different-version"))
+        backend.reset(
+            replace(_task(), environment_version="different-version"),
+            _context(),
+        )
 
     assert environment.closed is True
     assert backend.success is None
@@ -530,7 +544,7 @@ def test_robocasa_backend_rejects_reset_scene_mismatch_and_closes_it() -> None:
     backend = RoboCasaBackend(environment_factory=lambda task: environment)
 
     with pytest.raises(ValueError, match="layout_id"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
     assert environment.closed is True
 
@@ -540,7 +554,7 @@ def test_robocasa_backend_requires_artifact_store_for_camera_observations() -> N
     backend = RoboCasaBackend(environment_factory=lambda task: environment)
 
     with pytest.raises(RuntimeError, match="artifact_store"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
     assert environment.closed is True
 
@@ -601,7 +615,8 @@ def test_robocasa_backend_rejects_an_environment_version_mismatch() -> None:
                     "style_id": 5,
                     "scene_seed": 42,
                 },
-            )
+            ),
+            _context(),
         )
     assert calls == 0
 
@@ -617,7 +632,7 @@ def test_robocasa_rejects_a_scene_already_successful_at_reset(tmp_path: Path) ->
     )
 
     with pytest.raises(RuntimeError, match="already successful at reset"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
     assert environment.closed is True
     with pytest.raises(RuntimeError, match="reset must be called"):
@@ -637,7 +652,7 @@ def test_robocasa_failure_paths_report_the_cause_not_the_close_error(
     backend = RoboCasaBackend(environment_factory=lambda task: mismatched)
 
     with pytest.raises(ValueError, match="layout_id"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
     assert mismatched.closed is True
 
     class _ExplodingStep(_UncloseableEnvironment):
@@ -650,7 +665,7 @@ def test_robocasa_failure_paths_report_the_cause_not_the_close_error(
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         image_encoder=lambda image: b"png",
     )
-    stepping_backend.reset(_task())
+    stepping_backend.reset(_task(), _context())
 
     with pytest.raises(RuntimeError, match="mujoco step exploded"):
         stepping_backend.execute(_action())

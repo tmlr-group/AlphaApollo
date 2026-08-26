@@ -65,7 +65,7 @@ def _run_mapping(tmp_path: Path) -> dict[str, Any]:
                         },
                     },
                     "model": "offline-model",
-                    "sampling": {"temperature": 0.0, "max_tokens": 64},
+                    "sampling": {"temperature": 0.0, "max_tokens": 64, "seed": 7},
                     "max_turns": 1,
                 },
             }
@@ -156,6 +156,7 @@ def test_robotics_resources_run_closed_loop_through_generic_workflow(
                         "suite": "libero_spatial",
                         "task": 3,
                         "seed": 7,
+                        "initial_state_index": 0,
                     },
                 },
             ),
@@ -203,7 +204,7 @@ def test_robotics_resource_construction_failure_closes_backend(
 
     assert len(created) == 1
     with pytest.raises(RuntimeError, match="fake backend is closed"):
-        created[0].reset(object())  # type: ignore[attr-defined]
+        created[0].reset(object(), object())  # type: ignore[attr-defined]
 
 
 def test_libero_resource_composition_wires_artifact_store_loader(
@@ -279,6 +280,26 @@ def test_libero_resource_validation_checks_recording_options() -> None:
 
     options["backend"]["options"] = {"record_fps": 0}
     with pytest.raises(ConfigError, match="record_fps"):
+        workflow_resources._validate_robotics_environment_options(options)
+
+
+@pytest.mark.parametrize(
+    ("name", "owner"),
+    [
+        ("max_episode_steps", "environment.options.max_episode_steps"),
+        ("settle_steps", "evaluation Profile/evaluator"),
+        ("image_orientation", "VLA adapter"),
+    ],
+)
+def test_libero_resource_validation_names_moved_option_owner(
+    name: str,
+    owner: str,
+) -> None:
+    options = _robotics_options()
+    options["artifact_root"] = "runs/test/artifacts"
+    options["backend"] = {"type": "libero", "options": {name: 1}}
+
+    with pytest.raises(ConfigError, match=owner.replace(".", r"\.")):
         workflow_resources._validate_robotics_environment_options(options)
 
 
@@ -447,7 +468,12 @@ def test_robotics_episode_recovers_from_a_provider_failure(
                     "instruction": "pick up the cup",
                     "benchmark": "libero",
                     "environment_version": "libero-v1.0.1",
-                    "backend_metadata": {"suite": "libero_spatial", "task": 3, "seed": 7},
+                    "backend_metadata": {
+                        "suite": "libero_spatial",
+                        "task": 3,
+                        "seed": 7,
+                        "initial_state_index": 0,
+                    },
                 },
             ),
         ),
@@ -561,6 +587,7 @@ def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
                         "environment_version": "libero-v1.0.1",
                         "suite": "libero_spatial",
                         "task_index": 3,
+                        "initial_state_index": 0,
                     }
                 ),
                 "answer": "PRIVATE-EPISODE-CANARY",

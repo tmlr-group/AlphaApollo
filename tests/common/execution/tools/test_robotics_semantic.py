@@ -15,6 +15,7 @@ import pytest
 
 from alphaapollo.common.environment.default import ExecutorToolBridge
 from alphaapollo.common.execution.robotics import (
+    EpisodeResetContext,
     RobotAction,
     RobotGroundedPoint,
     RobotObservation,
@@ -113,7 +114,11 @@ class _Backend:
     def steps_used(self) -> int:
         return len(self.calls) * 3
 
-    def reset(self, task: RobotTask) -> RobotResetResult:
+    def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult:
         return RobotResetResult(observation=self.observe(), info={"task_id": task.task_id})
 
     def observe(self) -> RobotObservation:
@@ -508,6 +513,7 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
             session_id="episode-catalog",
             actor="solver",
             task_id="t1",
+            seed=7,
             user_prompt="move",
             task_payload={"benchmark": "fake", "environment_version": "test-v1"},
         )
@@ -817,7 +823,11 @@ class _ServoBackend:
     def steps_used(self) -> int:
         return len(self.calls)
 
-    def reset(self, task: RobotTask) -> RobotResetResult:
+    def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult:
         return RobotResetResult(observation=self.observe())
 
     def observe(self) -> RobotObservation:

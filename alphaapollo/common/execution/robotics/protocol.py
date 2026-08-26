@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics.schemas import (
+    EpisodeResetContext,
     RobotAction,
     RobotGroundedPoint,
     RobotObservation,
@@ -29,7 +30,11 @@ class RobotBackend(Protocol):
     transition.
     """
 
-    def reset(self, task: RobotTask) -> RobotResetResult: ...
+    def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult: ...
 
     def observe(self) -> RobotObservation: ...
 

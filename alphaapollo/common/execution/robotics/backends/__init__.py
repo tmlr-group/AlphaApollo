@@ -1,7 +1,10 @@
 """Concrete implementations of the :class:`RobotBackend` contract."""
 
 from alphaapollo.common.execution.robotics.backends.fake import FakeBackend
-from alphaapollo.common.execution.robotics.backends.libero import LiberoBackend
+from alphaapollo.common.execution.robotics.backends.libero import (
+    LiberoBackend,
+    LiberoConformanceError,
+)
 from alphaapollo.common.execution.robotics.backends.recording import EpisodeRecorder
 from alphaapollo.common.execution.robotics.backends.remote import (
     HttpRobotRpcTransport,
@@ -19,6 +22,7 @@ __all__ = [
     "FakeBackend",
     "HttpRobotRpcTransport",
     "LiberoBackend",
+    "LiberoConformanceError",
     "RemoteBackend",
     "RoboCasaBackend",
     "RobotRpcError",

@@ -28,11 +28,12 @@ from alphaapollo.common.environment.robotics import (
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.common.execution.robotics import (
-    RobotObservation as CanonicalRobotObservation,
-)
-from alphaapollo.common.execution.robotics import (
+    EpisodeResetContext,
     RobotResetResult,
     RobotTransition,
+)
+from alphaapollo.common.execution.robotics import (
+    RobotObservation as CanonicalRobotObservation,
 )
 from alphaapollo.common.execution.robotics import (
     RobotTask as CanonicalRobotTask,
@@ -53,6 +54,7 @@ def _context(
     *,
     task_payload: dict[str, Any] | None = None,
     user_prompt: str = "pick the red cube",
+    seed: int | None = 7,
 ) -> EnvironmentContext:
     payload = (
         {"benchmark": "fake", "environment_version": "test-v1"}
@@ -63,6 +65,7 @@ def _context(
         session_id="s1",
         actor="solver",
         task_id="t1",
+        seed=seed,
         user_prompt=user_prompt,
         task_payload=payload,
     )
@@ -98,6 +101,7 @@ class FakeRobotBackend:
 
     def __init__(self) -> None:
         self.reset_calls: list[RobotTask] = []
+        self.reset_contexts: list[EpisodeResetContext] = []
         self.reset_error: Exception | None = None
         self.reset_info: dict[str, Any] = {}
         self.close_count = 0
@@ -115,8 +119,13 @@ class FakeRobotBackend:
         self.observe_error: Exception | None = None
         self.close_error: Exception | None = None
 
-    def reset(self, task: RobotTask) -> RobotResetResult:
+    def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult:
         self.reset_calls.append(task)
+        self.reset_contexts.append(context)
         if self.reset_error is not None:
             raise self.reset_error
         return RobotResetResult(observation=self._observation, info=self.reset_info)
@@ -732,6 +741,7 @@ def test_init_builds_robot_task() -> None:
                 "benchmark": "libero",
                 "instruction": "pick the red cube",
                 "environment_version": "v1",
+                "initial_state_index": 0,
             }
         )
     )
@@ -835,8 +845,14 @@ def test_init_adapts_libero_prepared_env_payload() -> None:
                 "init_states_file": "open_drawer.pruned_init",
                 "demonstration_id": "open_drawer_demo",
                 "demonstration_path": "libero_spatial/open_drawer_demo.hdf5",
-                "initial_state_index": 0,
             },
+        )
+    ]
+    assert backend.reset_contexts == [
+        EpisodeResetContext(
+            episode_id="s1",
+            initial_state_index=0,
+            simulator_seed=7,
         )
     ]
 
@@ -884,7 +900,11 @@ def test_init_keeps_nested_backend_metadata_compatibility() -> None:
             task_payload={
                 "benchmark": "libero",
                 "environment_version": "libero-v1.0.1",
-                "backend_metadata": {"suite": "libero_spatial", "task_index": 3},
+                "backend_metadata": {
+                    "suite": "libero_spatial",
+                    "task_index": 3,
+                    "initial_state_index": 0,
+                },
             }
         )
     )
@@ -893,6 +913,34 @@ def test_init_keeps_nested_backend_metadata_compatibility() -> None:
         "suite": "libero_spatial",
         "task_index": 3,
     }
+
+
+def test_init_requires_explicit_libero_initial_state_selection() -> None:
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+
+    with pytest.raises(ValueError, match="must not fall back to Initial State 0"):
+        env.init(
+            _context(
+                task_payload={
+                    "benchmark": "libero",
+                    "environment_version": "libero-v1.0.1",
+                    "backend_metadata": {"suite": "libero_spatial", "task_index": 3},
+                }
+            )
+        )
+
+    assert backend.reset_calls == []
+
+
+def test_init_requires_an_explicit_simulator_seed() -> None:
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+
+    with pytest.raises(ValueError, match="Simulator seed"):
+        env.init(_context(seed=None))
+
+    assert backend.reset_calls == []
 
 
 def test_init_rejects_duplicate_flat_and_nested_backend_metadata() -> None:

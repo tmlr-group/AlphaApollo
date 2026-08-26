@@ -2,6 +2,7 @@
 
 from alphaapollo.common.execution.robotics.protocol import RobotBackend, RobotGeometryBackend
 from alphaapollo.common.execution.robotics.schemas import (
+    EpisodeResetContext,
     RobotAction,
     RobotGroundedPoint,
     RobotObservation,
@@ -11,6 +12,7 @@ from alphaapollo.common.execution.robotics.schemas import (
 )
 
 __all__ = [
+    "EpisodeResetContext",
     "RobotAction",
     "RobotBackend",
     "RobotGeometryBackend",

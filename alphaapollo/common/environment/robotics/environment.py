@@ -46,6 +46,7 @@ from alphaapollo.common.environment.robotics.projection import (
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.common.execution.robotics import (
+    EpisodeResetContext,
     RobotBackend,
     RobotObservation,
     RobotResetResult,
@@ -98,7 +99,11 @@ def _require_non_empty_string(value: object, *, name: str) -> str:
     return value
 
 
-def _backend_metadata_from_payload(task_payload: Mapping[str, Any]) -> dict[str, Any]:
+def _split_task_payload(
+    task_payload: Mapping[str, Any],
+) -> tuple[dict[str, Any], int | None]:
+    """Separate stable Task metadata from evaluator-owned Episode selection."""
+
     nested = task_payload.get("backend_metadata", {})
     if nested is None:
         nested = {}
@@ -115,7 +120,13 @@ def _backend_metadata_from_payload(task_payload: Mapping[str, Any]) -> dict[str,
             "robotics task payload metadata fields must not appear both flat and "
             f"inside backend_metadata: {joined}"
         )
-    return {**dict(nested), **flat}
+    metadata = {**dict(nested), **flat}
+    initial_state_index = metadata.pop("initial_state_index", None)
+    # Older prepared rows may carry an evaluator horizon. Keep accepting those
+    # rows, but do not leak the profile-owned value into stable RobotTask
+    # identity; RobotEnvironment's configured max_episode_steps is authoritative.
+    metadata.pop("max_episode_steps", None)
+    return metadata, initial_state_index
 
 
 def _action_validity(result: ToolResponse | ToolError | None) -> tuple[bool, bool]:
@@ -262,7 +273,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
         if self._session is not None or self._closed:
             raise EnvironmentLifecycleError(f"init requires created state, got {self.state.value}")
-        task = self._build_task(context)
+        task, reset_context = self._build_reset_request(context)
         session = EnvironmentSession(
             session_id=context.session_id,
             actor=context.actor,
@@ -272,7 +283,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._session = session
         self._task = task
         try:
-            reset = self._backend.reset(task)
+            reset = self._backend.reset(task, reset_context)
             if not isinstance(reset, RobotResetResult):
                 raise TypeError("backend.reset() must return RobotResetResult")
             self._steps = int(self._backend.steps_used)
@@ -506,9 +517,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._session.require_active()
         return self._session
 
-    def _build_task(self, context: EnvironmentContext) -> RobotTask:
+    def _build_reset_request(
+        self,
+        context: EnvironmentContext,
+    ) -> tuple[RobotTask, EpisodeResetContext]:
         task_payload = context.task_payload or {}
-        backend_metadata = _backend_metadata_from_payload(task_payload)
+        backend_metadata, initial_state_index = _split_task_payload(task_payload)
 
         instruction = _require_non_empty_string(
             context.user_prompt,
@@ -533,13 +547,30 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             task_payload.get("environment_version"),
             name="robotics task payload environment_version",
         ).strip()
-        return RobotTask(
+        task = RobotTask(
             task_id=context.task_id or context.session_id,
             benchmark=benchmark,
             instruction=instruction,
             environment_version=environment_version,
             backend_metadata=dict(backend_metadata),
         )
+        if initial_state_index is None:
+            if benchmark.lower() in {"libero", "liberopro"}:
+                raise ValueError(
+                    "LIBERO robotics task payload initial_state_index is required; "
+                    "formal Episodes must not fall back to Initial State 0"
+                )
+            # Backends without an indexed Initial-State set use the sole
+            # canonical selection. LIBERO and LIBERO-Pro are fail-closed above.
+            initial_state_index = 0
+        if context.seed is None:
+            raise ValueError("robotics EnvironmentContext.seed is required as the Simulator seed")
+        reset_context = EpisodeResetContext(
+            episode_id=context.session_id,
+            initial_state_index=initial_state_index,
+            simulator_seed=context.seed,
+        )
+        return task, reset_context
 
     def _refresh_oracle(self) -> RobotObservation:
         observation = self._backend.observe()
