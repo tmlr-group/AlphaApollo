@@ -90,6 +90,42 @@ class TerminalRecordingRuntime(AgentRuntime):
         ]
 
 
+class TerminalTransitionRecordingRuntime(AgentRuntime):
+    """Emit the terminal `EnvironmentTransition` shape a Robotics episode ends on."""
+
+    def __init__(self) -> None:
+        self.tasks: list[AgentTask] = []
+
+    def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+        self.tasks.extend(tasks)
+        return [
+            AgentResult(
+                task_id=task.task_id,
+                final_text="episode stalled with the drawer still shut",
+                metadata=task.metadata,
+                turns=(
+                    AgentTurn(
+                        index=0,
+                        generation_request=object(),
+                        generation_response=object(),
+                        environment_transition=EnvironmentTransition(
+                            observation={"environment_success": False},
+                            reward=0.0,
+                            done=True,
+                            success=False,
+                            termination_reason="time_limit",
+                            metadata={
+                                "event_id": f"{task.task_id}:terminal",
+                                "turns_used": 60,
+                            },
+                        ),
+                    ),
+                ),
+            )
+            for task in tasks
+        ]
+
+
 class TerminalResultMemoryAdapter:
     """Test producer standing in for a non-verifier environment adapter."""
 
@@ -311,6 +347,73 @@ def test_robotics_memory_adapter_projects_only_terminal_environment_results(tmp_
 def test_robotics_memory_adapter_is_the_configured_builtin() -> None:
     adapter = build_workflow_memory_adapter("robotics")
     assert isinstance(adapter, RoboticsMemoryAdapter)
+
+
+def test_robotics_memory_returns_its_own_terminal_entry_to_a_later_model_call(tmp_path) -> None:
+    """Cover the recall half of the Robotics adapter contract.
+
+    `project_output` is covered above, but `retrieval_query` is only reachable
+    through `augment_prompt`, and `libero_demo` is a single-step workflow whose
+    one augmentation happens before the terminal write. Without this test the
+    Robotics half of the adapter never demonstrates that a committed episode
+    outcome comes back to a subsequent model call.
+    """
+
+    runtime = TerminalTransitionRecordingRuntime()
+    journal = tmp_path / "workflow-memory.jsonl"
+    memory = WorkflowMemorySession(
+        MemoryConfig(adapter="robotics", top_k=3),
+        workflow_name="robotics_memory_smoke",
+        run_id="run-1",
+        journal_path=journal,
+    )
+    executor = WorkflowExecutor(
+        _agent_only_workflow(),
+        runtimes={"solver": runtime},
+        verifiers={},
+        memory=memory,
+    )
+    workflow_input = WorkflowInput(input_id="episode-one", problem="open the top drawer")
+
+    executor.run(workflow_input)
+    executor.run(workflow_input)
+
+    first, second = runtime.tasks
+    assert WORKFLOW_MEMORY_HEADER not in first.prompt
+    assert WORKFLOW_MEMORY_HEADER in second.prompt
+    # The environment outcome, not the model's own claim, is what comes back.
+    assert '"success":false' in second.prompt
+    assert '"termination_reason":"time_limit"' in second.prompt
+    # The model-authored summary must stay marked untrusted across the handoff.
+    assert '"agent_summary_trust":"untrusted"' in second.prompt
+
+    events = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    committed = [event for event in events if event["kind"] == "write_committed"]
+    retrieved = [event for event in events if event["kind"] == "memory_retrieve"]
+    assert committed
+    assert retrieved
+    assert committed[0]["entry_id"] in retrieved[0]["entry_ids"]
+
+    intent = next(event for event in events if event["kind"] == "write_intent")
+    assert intent["entry"]["provenance"]["actor_id"] == "robotics-environment"
+    assert intent["entry"]["scope"]["namespace_id"] == "robotics:robotics_memory_smoke"
+    assert intent["entry"]["scope"]["task_id"] == "episode-one:branch-0"
+
+
+def test_robotics_retrieval_query_is_step_scoped_and_bounds_the_prompt_tail() -> None:
+    context = WorkflowMemoryContext(
+        workflow_name="robotics_memory_smoke",
+        run_id="run-1",
+        workflow_input=WorkflowInput(input_id="episode-one", problem="open the top drawer"),
+        branch_index=0,
+        step_id="solve",
+    )
+
+    query = RoboticsMemoryAdapter().retrieval_query(context=context, prompt="a" * 5_000)
+
+    # Only the prompt tail is carried, so an unbounded episode transcript cannot
+    # grow the retrieval query without limit.
+    assert query == "open the top drawer\nrobotics step solve\n" + "a" * 4_000
 
 
 def test_workflow_memory_injects_only_same_task_verified_judgments(tmp_path) -> None:

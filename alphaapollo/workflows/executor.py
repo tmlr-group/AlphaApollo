@@ -235,12 +235,20 @@ class WorkflowExecutor:
         # the unaugmented prompt when they initialize their episode.
         metadata["environment_user_prompt"] = rendered_prompt
         if self._memory is not None:
-            rendered_prompt = self._memory.augment_prompt(
+            memory_context = self._memory.render_context(
                 slot.workflow_input,
                 branch_index=slot.branch_index,
                 step_id=step.id,
                 prompt=rendered_prompt,
             )
+            if memory_context:
+                # Environment-backed runtimes replace `AgentTask.prompt` with the
+                # environment-authored observation, so the context also travels
+                # through metadata for the runtime to attach to the first model
+                # message. `invoke_environment_init` strips it before the
+                # environment sees metadata.
+                metadata["agent_memory_context"] = memory_context
+                rendered_prompt = f"{rendered_prompt}\n\n{memory_context}"
         if role.prompt_ref is not None:
             from alphaapollo.common.prompts import prompt_digest, resolve_prompt
 

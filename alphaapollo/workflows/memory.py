@@ -96,6 +96,31 @@ class WorkflowMemorySession:
     ) -> str:
         """Append relevant prior evidence to one ephemeral agent prompt."""
 
+        rendered = self.render_context(
+            workflow_input,
+            branch_index=branch_index,
+            step_id=step_id,
+            prompt=prompt,
+        )
+        return prompt if not rendered else f"{prompt}\n\n{rendered}"
+
+    def render_context(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+        step_id: str,
+        prompt: str,
+    ) -> str:
+        """Return the agent-facing memory context alone, without the prompt.
+
+        Environment-backed runtimes discard ``AgentTask.prompt`` whenever the
+        environment authors the first observation, so the executor must be able
+        to carry this block through a separate channel. Retrieval and journaling
+        behave exactly as in :meth:`augment_prompt`; an empty string means there
+        is nothing to inject.
+        """
+
         context = self._context(
             workflow_input,
             branch_index=branch_index,
@@ -158,7 +183,7 @@ class WorkflowMemorySession:
                 }
             )
             contexts.append(rendered)
-        return prompt if not contexts else f"{prompt}\n\n" + "\n\n".join(contexts)
+        return "\n\n".join(contexts)
 
     def scratchpad_content(self, *, input_id: str, branch_index: int) -> str:
         with self._lock:
