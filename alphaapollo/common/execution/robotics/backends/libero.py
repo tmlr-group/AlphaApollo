@@ -462,6 +462,26 @@ def _resolve_success_oracle(env: Any) -> Callable[[], Any]:
     )
 
 
+def _native_episode_done(env: Any) -> bool:
+    """Read robosuite's native terminal state hidden by LIBERO's step result.
+
+    The pinned ``OffScreenRenderEnv`` stores the underlying BDDL environment at
+    ``env.env``.  ``BDDLBaseDomain.step`` overwrites the returned ``done`` with
+    task success, while the underlying robosuite environment keeps its horizon
+    state in ``done``.  Both signals are needed to stop before a post-horizon
+    ``step`` raises ``ValueError``.
+    """
+
+    native = getattr(env, "env", None)
+    done = getattr(native, "done", None)
+    if not isinstance(done, bool):
+        raise RuntimeError(
+            "LIBERO env exposes no boolean native terminal state at env.env.done; "
+            "refusing to continue past an unverifiable simulator horizon"
+        )
+    return done
+
+
 def _camera_metadata(
     env: Any,
     *,
@@ -638,6 +658,14 @@ def _task_spec(task: RobotTask) -> tuple[LiberoDistribution, dict[str, Any]]:
         "init_states_file": _nonempty_str(metadata["init_states_file"], name="init_states_file"),
         **_package_identity(task, metadata, distribution),
     }
+    if distribution.benchmark == "libero":
+        source_revision = metadata.get("source_revision")
+        if source_revision is None:
+            raise ValueError(
+                "official LIBERO task metadata is missing source_revision; rebuild the "
+                "prepared dataset from the pinned official checkout"
+            )
+        spec["source_revision"] = _nonempty_str(source_revision, name="source_revision")
     for field in _OPTIONAL_SPEC_STRINGS:
         if field in metadata and metadata[field] is not None:
             spec[field] = _nonempty_str(metadata[field], name=field)
@@ -661,6 +689,7 @@ def _task_environment_key(
         spec["problem_folder"],
         spec["bddl_file"],
         spec["init_states_file"],
+        spec.get("source_revision"),
     )
 
 
@@ -784,12 +813,20 @@ class LiberoBackend:
             self._validate_environment_version(task)
             runtime_provenance: dict[str, Any] | None = None
             if distribution.benchmark == "libero" and self._uses_default_runtime:
-                if task.environment_version != _OFFICIAL_LIBERO_REVISION:
+                prepared_revision = spec["source_revision"]
+                if prepared_revision != _OFFICIAL_LIBERO_REVISION:
                     raise ValueError(
-                        "official LIBERO tasks require environment_version "
-                        f"{_OFFICIAL_LIBERO_REVISION!r}, got {task.environment_version!r}"
+                        "official LIBERO tasks require source_revision "
+                        f"{_OFFICIAL_LIBERO_REVISION!r}, got {prepared_revision!r}; "
+                        "rebuild the prepared dataset from the pinned official checkout"
                     )
                 runtime_provenance = _preflight_official_libero_runtime()
+                runtime_revision = runtime_provenance.get("revision")
+                if runtime_revision != prepared_revision:
+                    raise RuntimeError(
+                        "prepared LIBERO source_revision does not match the runtime checkout: "
+                        f"prepared {prepared_revision!r}, runtime {runtime_revision!r}"
+                    )
 
             suite = self._suite_loader(spec["suite"], spec["task_order_index"])
             suite_task = suite.get_task(spec["task_index"])
@@ -1008,7 +1045,14 @@ class LiberoBackend:
                 raise RuntimeError("LIBERO success oracle is unavailable")
             succeeded = bool(self._success_oracle())
             ended = bool(done)
-            info.update({"official_done": ended, "official_success": succeeded})
+            native_done = _native_episode_done(env)
+            info.update(
+                {
+                    "official_done": ended,
+                    "official_success": succeeded,
+                    "native_done": native_done,
+                }
+            )
             observation = self._convert_observation_after_step(
                 raw,
                 task=task,
@@ -1026,9 +1070,11 @@ class LiberoBackend:
                     info=info,
                 )
             terminated = succeeded
-            truncated = False
-            success = True if succeeded else None
-            termination_reason = "task_success" if succeeded else None
+            truncated = native_done and not succeeded
+            success = True if succeeded else False if truncated else None
+            termination_reason = (
+                "task_success" if succeeded else "native_horizon" if truncated else None
+            )
             transition = RobotTransition(
                 observation=observation,
                 steps_used=next_steps_used,

@@ -234,22 +234,32 @@ class VLAActTool:
                     transition = self.backend.execute(action)
                     if not isinstance(transition, RobotTransition):
                         raise TypeError("backend.execute() must return RobotTransition")
+                    next_actions_executed = actions_executed + 1
+                    expected_cumulative_steps = episode_steps_before + next_actions_executed
+                    if transition.steps_used != expected_cumulative_steps:
+                        raise RuntimeError(
+                            "one RobotAction must advance cumulative backend steps_used "
+                            "by exactly one: "
+                            f"expected {expected_cumulative_steps}, "
+                            f"got {transition.steps_used}"
+                        )
+                    actions_executed = next_actions_executed
+                    confirmed_simulator_steps = actions_executed
                     action_in_flight = False
-                    actions_executed += 1
-                    confirmed_simulator_steps = transition.steps_used - episode_steps_before
                     if transition.done:
                         break
                 assert transition is not None
                 if transition.done:
                     break
             assert transition is not None and prediction is not None
-            simulator_steps_executed = self.backend.steps_used - episode_steps_before
-            if simulator_steps_executed < 0:
-                raise RuntimeError("backend cumulative episode steps moved backwards")
-            if simulator_steps_executed != confirmed_simulator_steps:
+            final_cumulative_steps = self.backend.steps_used
+            expected_final_steps = episode_steps_before + confirmed_simulator_steps
+            if final_cumulative_steps != expected_final_steps:
                 raise RuntimeError(
-                    "backend cumulative episode steps do not match confirmed transitions"
+                    "backend cumulative episode steps do not match confirmed actions: "
+                    f"expected {expected_final_steps}, got {final_cumulative_steps}"
                 )
+            simulator_steps_executed = confirmed_simulator_steps
             payload = {
                 "actions_requested": actions_requested,
                 "actions_executed": actions_executed,

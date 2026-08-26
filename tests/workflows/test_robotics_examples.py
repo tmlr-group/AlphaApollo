@@ -4,11 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows.config import parse_run_config
 from alphaapollo.workflows.resources import validate_composition_config
+from examples.robotics.services.pi05_vla_server import (
+    _DEFAULT_STORED_ORIENTATION,
+    _to_pi05_training_orientation,
+)
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
 CONFIG_DIR = REPOSITORY_ROOT / "examples/robotics/configs"
@@ -98,3 +103,19 @@ def test_demo_configs_write_outputs_beside_their_artifacts() -> None:
         assert raw_config["environment"]["options"]["artifact_root"] == f"runs/{name}/artifacts", (
             name
         )
+
+
+def test_pi05_adapter_maps_raw_frames_to_the_training_orientation() -> None:
+    np = pytest.importorskip("numpy")
+    raw = np.asarray(
+        [
+            [[1, 0, 0], [2, 0, 0]],
+            [[3, 0, 0], [4, 0, 0]],
+        ],
+        dtype=np.uint8,
+    )
+
+    transformed = _to_pi05_training_orientation(raw, stored_orientation="raw")
+
+    assert _DEFAULT_STORED_ORIENTATION == "raw"
+    assert transformed[:, :, 0].tolist() == [[4, 3], [2, 1]]

@@ -7,7 +7,7 @@ import json
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -1477,6 +1477,46 @@ class _StaleProgressBackend(_Backend):
         return 0
 
 
+@dataclass
+class _SelfCertifyingStaleBackend(_Backend):
+    """Moves once while both reported cumulative counters remain stale."""
+
+    @property
+    def steps_used(self) -> int:
+        return 0
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        return replace(super().execute(action), steps_used=0)
+
+
+@dataclass
+class _JumpingProgressBackend(_Backend):
+    """Moves once while both reported cumulative counters jump by two."""
+
+    @property
+    def steps_used(self) -> int:
+        return len(self.calls) * 2
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        transition = super().execute(action)
+        return replace(transition, steps_used=len(self.calls) * 2)
+
+
+@dataclass
+class _OffsetProgressBackend(_Backend):
+    """Reports valid one-step progress from a nonzero Episode baseline."""
+
+    offset: int = 7
+
+    @property
+    def steps_used(self) -> int:
+        return self.offset + len(self.calls)
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        transition = super().execute(action)
+        return replace(transition, steps_used=self.steps_used)
+
+
 def test_runtime_failure_uncertain_progress_omits_exact_counters() -> None:
     response = runtime_failure(
         ToolRequest(call_id="failure-envelope", tool_id="vla_act", arguments={}),
@@ -1607,3 +1647,61 @@ def test_vla_act_stale_backend_snapshot_marks_progress_uncertain() -> None:
     assert "actions_executed" not in payload
     assert "simulator_steps_executed" not in payload
     assert len(backend.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("backend", "reported"),
+    [
+        (_SelfCertifyingStaleBackend(), 0),
+        (_JumpingProgressBackend(), 2),
+    ],
+)
+def test_vla_act_rejects_invalid_per_action_cumulative_progress(
+    backend: _Backend,
+    reported: int,
+) -> None:
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        backend=backend,
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-invalid-action-progress",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup"},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"].endswith(f"expected 1, got {reported}")
+    assert payload["progress_uncertain"] is True
+    assert "actions_executed" not in payload
+    assert "simulator_steps_executed" not in payload
+    assert len(backend.calls) == 1
+
+
+def test_vla_act_validates_cumulative_progress_from_a_nonzero_baseline() -> None:
+    backend = _OffsetProgressBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        backend=backend,
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-offset-progress",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup", "max_actions": 2},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = json.loads(response.stdout)
+    assert response.exit_code == 0
+    assert payload["actions_executed"] == 2
+    assert payload["simulator_steps_executed"] == 2
+    assert backend.steps_used == 9

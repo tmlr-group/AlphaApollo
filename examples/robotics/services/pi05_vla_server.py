@@ -7,10 +7,10 @@ artifact store (``root/<digest[:2]>/<digest>``) named by the observation's
 ``artifact_roles``.
 
 Image orientation: Pi0.5's LIBERO training pipeline rotates the raw MuJoCo
-buffer 180 degrees. The backend stores frames according to its
-``image_orientation`` option, so this service reverses that storage transform
-before applying the training one (``--stored-orientation`` must match the
-backend config; the default matches the demo's ``upright``).
+buffer 180 degrees. The canonical Backend contract now stores raw frames, so
+``--stored-orientation`` defaults to ``raw`` and this adapter owns the model
+transform. The other values remain available only for reading artifacts made
+by older deployments.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 _STORED_ORIENTATIONS = ("raw", "upright", "rotate_180")
+_DEFAULT_STORED_ORIENTATION = "raw"
 # Artifact ids arrive in an unauthenticated request body and are joined onto
 # the artifact root, so only the store's own identifier shape is accepted: a
 # lowercase 64-character sha256 digest (see ArtifactStore._validate_sha256_digest).
@@ -33,6 +34,18 @@ def _artifact_path(artifact_root: Path, artifact_id: str) -> Path:
     if not isinstance(artifact_id, str) or not _ARTIFACT_ID.fullmatch(artifact_id):
         raise ValueError(f"artifact id {artifact_id!r} is not a sha256 hex digest")
     return artifact_root / artifact_id[:2] / artifact_id
+
+
+def _to_pi05_training_orientation(image: Any, *, stored_orientation: str) -> Any:
+    """Map a stored LIBERO frame to Pi0.5's 180-degree training view."""
+
+    if stored_orientation == "raw":
+        return image[::-1, ::-1]
+    if stored_orientation == "upright":
+        return image[:, ::-1]
+    if stored_orientation == "rotate_180":
+        return image
+    raise ValueError(f"stored_orientation must be one of {_STORED_ORIENTATIONS}")
 
 
 def _load_model(model_path: str):
@@ -117,11 +130,11 @@ def build_server(
         if image.ndim != 3 or image.shape[-1] != 3:
             raise ValueError(f"artifact {artifact_id!r} must decode to HxWx3 RGB")
         # Recover the policy's training view (raw MuJoCo buffer rotated 180°)
-        # from however the backend stored the frame.
-        if stored_orientation == "raw":
-            image = image[::-1, ::-1]
-        elif stored_orientation == "upright":
-            image = image[:, ::-1]
+        # from however the artifact was stored.
+        image = _to_pi05_training_orientation(
+            image,
+            stored_orientation=stored_orientation,
+        )
         return np.ascontiguousarray(image, dtype=np.uint8)
 
     @server.tool()
@@ -206,7 +219,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8002)
     parser.add_argument("--model-path", required=True)
     parser.add_argument("--artifact-root", required=True, type=Path)
-    parser.add_argument("--stored-orientation", default="upright")
+    parser.add_argument("--stored-orientation", default=_DEFAULT_STORED_ORIENTATION)
     args = parser.parse_args()
     build_server(
         host=args.host,

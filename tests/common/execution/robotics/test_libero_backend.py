@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -38,6 +38,7 @@ def _task(**metadata: Any) -> RobotTask:
         "problem_folder": "libero_spatial",
         "bddl_file": f"{_TASK_NAME}.bddl",
         "init_states_file": f"{_TASK_NAME}.pruned_init",
+        "source_revision": libero_backend._OFFICIAL_LIBERO_REVISION,
         "demonstration_id": "demo_0",
         "demonstration_path": f"libero_spatial/{_TASK_NAME}_demo.hdf5",
     }
@@ -86,14 +87,25 @@ class _Suite:
 
 
 class _Env:
-    def __init__(self, *, succeeds_after: int | None = 2) -> None:
+    def __init__(
+        self,
+        *,
+        succeeds_after: int | None = 2,
+        native_horizon: int | None = None,
+    ) -> None:
         self.succeeds_after = succeeds_after
+        self.native_horizon = native_horizon
+        self.env = SimpleNamespace(done=False)
         self.steps = 0
         self.closed = False
         self.init_state: Any = None
         self.actions: list[list[float]] = []
         self.seeds: list[int] = []
         self.reset_calls = 0
+
+    @property
+    def done(self) -> bool:
+        return self.env.done
 
     def seed(self, seed: int) -> None:
         self.seeds.append(seed)
@@ -110,6 +122,7 @@ class _Env:
     def reset(self) -> dict[str, Any]:
         self.reset_calls += 1
         self.steps = 0
+        self.env.done = False
         return self._obs()
 
     def set_init_state(self, state: Any) -> dict[str, Any]:
@@ -121,6 +134,7 @@ class _Env:
         self.actions.append(list(action))
         self.steps += 1
         succeeded = self.succeeds_after is not None and self.steps >= self.succeeds_after
+        self.env.done = self.native_horizon is not None and self.steps >= self.native_horizon
         return self._obs(), 1.0 if succeeded else 0.0, succeeded, {"native_step": self.steps}
 
     def check_success(self) -> bool:
@@ -192,6 +206,7 @@ def test_libero_backend_uses_simulator_success_signal_and_publishes_artifacts(
     assert first.info["native_step"] == 1
     assert first.info["official_done"] is False
     assert first.info["official_success"] is False
+    assert first.info["native_done"] is False
     assert second.terminated is True
     assert second.success is True
     assert second.steps_used == 2
@@ -578,6 +593,36 @@ def test_libero_backend_leaves_evaluator_horizon_outside_native_execution(
     assert transition.truncated is False
     assert transition.success is None
     assert transition.termination_reason is None
+
+
+def test_libero_backend_truncates_at_the_native_simulator_horizon(
+    tmp_path: Path,
+) -> None:
+    env = _Env(succeeds_after=None, native_horizon=2)
+    backend = _backend(env, tmp_path / "artifacts")
+    backend.reset(_task(), _context())
+
+    first = backend.execute(_action())
+    second = backend.execute(_action())
+
+    assert first.done is False
+    assert first.info["native_done"] is False
+    assert second.terminated is False
+    assert second.truncated is True
+    assert second.success is False
+    assert second.termination_reason == "native_horizon"
+    assert second.info == {
+        "native_step": 2,
+        "reward": 0.0,
+        "official_done": False,
+        "official_success": False,
+        "native_done": True,
+    }
+    assert backend.steps_used == 2
+    assert len(env.actions) == 2
+    with pytest.raises(RuntimeError, match="after the LIBERO episode is terminal"):
+        backend.execute(_action())
+    assert len(env.actions) == 2
 
 
 def test_libero_rejects_done_and_success_oracle_disagreement(tmp_path: Path) -> None:
@@ -1485,11 +1530,28 @@ def test_libero_backend_rejects_mixed_real_and_fake_runtime_injection() -> None:
         LiberoBackend(env_factory=lambda folder, bddl, **options: _Env())
 
 
-def test_default_official_runtime_requires_pinned_task_version_before_loading() -> None:
+def test_default_official_runtime_requires_pinned_source_revision_before_loading() -> None:
     backend = LiberoBackend()
+    task = _task(source_revision="0" * 40)
 
-    with pytest.raises(ValueError, match="official LIBERO tasks require environment_version"):
-        backend.reset(_task(), _context())
+    with pytest.raises(ValueError, match="official LIBERO tasks require source_revision"):
+        backend.reset(task, _context())
+
+
+def test_libero_task_requires_source_revision_with_rebuild_guidance(tmp_path: Path) -> None:
+    backend = _backend(_Env(), tmp_path / "artifacts")
+    metadata = dict(_task().backend_metadata)
+    del metadata["source_revision"]
+    task = RobotTask(
+        task_id=_task().task_id,
+        benchmark="libero",
+        instruction=_INSTRUCTION,
+        environment_version=_task().environment_version,
+        backend_metadata=metadata,
+    )
+
+    with pytest.raises(ValueError, match="missing source_revision.*rebuild"):
+        backend.reset(task, _context())
 
 
 def test_default_official_runtime_provenance_is_returned_by_reset(
@@ -1516,7 +1578,7 @@ def test_default_official_runtime_provenance_is_returned_by_reset(
         task_id=_task().task_id,
         benchmark="libero",
         instruction=_INSTRUCTION,
-        environment_version=libero_backend._OFFICIAL_LIBERO_REVISION,
+        environment_version=_task().environment_version,
         backend_metadata=dict(_task().backend_metadata),
     )
 
@@ -1524,3 +1586,17 @@ def test_default_official_runtime_provenance_is_returned_by_reset(
 
     assert reset.info["runtime_provenance"] == provenance
     assert suite.requested == [3]
+
+
+def test_default_official_runtime_rejects_prepared_runtime_revision_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        libero_backend,
+        "_preflight_official_libero_runtime",
+        lambda: {"benchmark": "libero", "revision": "0" * 40},
+    )
+    backend = LiberoBackend()
+
+    with pytest.raises(RuntimeError, match="does not match the runtime checkout"):
+        backend.reset(_task(), _context())
