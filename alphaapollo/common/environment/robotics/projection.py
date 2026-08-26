@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
 from alphaapollo.common.environment.default.projection import (
+    MAX_OBSERVATION_STREAM_BYTES,
     FeedbackMode,
+    bound_observation_stream,
     normalize,
     tool_response_payload,
 )
@@ -40,7 +43,6 @@ __all__ = [
     "tool_call_payload",
 ]
 
-_PUBLIC_IMAGE_ROLES = frozenset({"fixed_camera", "wrist_camera"})
 _VLA_TOOL_ID = "vla_act"
 _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 _PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
@@ -62,6 +64,7 @@ _PERCEPTION_ITEM_FIELDS = frozenset(
         "camera",
         "centroid",
         "centroid_pixel",
+        "mask_area_fraction",
         "world_xyz",
         "depth_m",
         "grounding_valid",
@@ -142,7 +145,7 @@ def agent_tool_response_payload(
         else:
             payload.update(_agent_runtime_failure(result))
             payload["isError"] = True
-        return payload
+        return _bound_agent_payload(payload)
 
     error = raw.get("error")
     message = error.get("message") if isinstance(error, Mapping) else result.message
@@ -152,7 +155,7 @@ def agent_tool_response_payload(
     else:
         payload["error"] = message
     payload["isError"] = True
-    return payload
+    return _bound_agent_payload(payload)
 
 
 def observation_payload(
@@ -293,12 +296,14 @@ def _agent_tool_result(response: ToolResponse) -> dict[str, Any]:
             if isinstance(items, list)
             else []
         )
-        return {
-            "operation": tool_id,
-            "query": deepcopy(raw.get("query")),
-            "items": public_items,
-            "count": len(public_items),
-        }
+        return _bound_perception_items(
+            {
+                "operation": tool_id,
+                "query": deepcopy(raw.get("query")),
+                "items": public_items,
+                "count": len(public_items),
+            }
+        )
     if tool_id in _PRIMITIVE_TOOL_IDS:
         return _copy_fields(raw, _PRIMITIVE_RESULT_FIELDS)
     if tool_id == "view_env_state":
@@ -330,7 +335,17 @@ def _agent_runtime_failure(response: ToolResponse) -> dict[str, Any]:
         raw = {}
     failure = {
         key: deepcopy(raw[key])
-        for key in ("error", "got", "traceback", "state_capture_error")
+        for key in (
+            "error",
+            "got",
+            "traceback",
+            "state_capture_error",
+            # Authoritative partial-execution counters: a failed call may
+            # already have moved the robot, and the planner must not retry a
+            # motion that partly happened.
+            "actions_executed",
+            "simulator_steps_executed",
+        )
         if key in raw
     }
     if "error" not in failure:
@@ -340,19 +355,86 @@ def _agent_runtime_failure(response: ToolResponse) -> dict[str, Any]:
     return failure
 
 
+_PUBLIC_CAMERA_NAME = re.compile(r"^(?:fixed_camera|wrist_camera|camera_view_\d+)$")
+_BOUNDED_PAYLOAD_KEYS = ("result", "error", "got", "traceback", "state_capture_error")
+
+
+def _bound_perception_items(result: dict[str, Any]) -> dict[str, Any]:
+    """Drop trailing perception items until the serialized result fits the bound.
+
+    ``count`` keeps the full provider item count and ``items_truncated`` names
+    how many items were dropped, so a cut result is always visible as such.
+    The largest fitting prefix is found by binary search: serialized size is
+    monotone in the kept-item count, and re-serializing a provider-sized
+    result once per dropped item would be quadratic.
+    """
+
+    def _size(value: Mapping[str, Any]) -> int:
+        return len(json.dumps(value, sort_keys=True).encode("utf-8"))
+
+    items = result["items"]
+    if _size(result) <= MAX_OBSERVATION_STREAM_BYTES:
+        return result
+    total = len(items)
+    low, high = 0, total
+    while low < high:
+        keep = (low + high + 1) // 2
+        probe = {**result, "items": items[:keep], "items_truncated": total - keep}
+        if _size(probe) <= MAX_OBSERVATION_STREAM_BYTES:
+            low = keep
+        else:
+            high = keep - 1
+    result["items"] = items[:low]
+    result["items_truncated"] = total - low
+    return result
+
+
+def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Bound every retained planner-facing field to the observation stream budget.
+
+    The agent projection reparses the tool's raw stdout, so without this bound
+    a large provider result or traceback would bypass the 1 KiB stream limit
+    the base ``tool_response_payload`` applies and grow the retained planner
+    context without limit. Oversized fields are replaced by their serialized
+    form truncated with the standard visible marker; ``truncate_tail`` keeps
+    the end, which is where an error or traceback carries its conclusion.
+    """
+
+    for key in _BOUNDED_PAYLOAD_KEYS:
+        if key not in payload:
+            continue
+        value = payload[key]
+        text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
+        if len(text.encode("utf-8")) <= MAX_OBSERVATION_STREAM_BYTES:
+            continue
+        payload[key] = bound_observation_stream(key, text)
+    return payload
+
+
 def _agent_camera_views(cameras: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Project camera calibration while replacing Backend-owned camera names."""
+    """Project camera calibration, keeping only public camera names.
+
+    ``InspectionTools`` already keys its result by the per-episode public
+    camera map, so public names pass through unchanged and stay valid inputs
+    for ``view_camera_meta`` and ``back_project``. Any other name is a
+    Backend-owned key from a producer that skipped the translation; it is
+    re-aliased defensively so it never reaches the planner.
+    """
 
     views: list[dict[str, Any]] = []
+    taken = {name for name in cameras if _PUBLIC_CAMERA_NAME.match(str(name))}
     generic_index = 0
     for name, value in cameras.items():
         if not isinstance(value, Mapping):
             continue
-        if name in _PUBLIC_IMAGE_ROLES:
-            role = name
+        if _PUBLIC_CAMERA_NAME.match(str(name)):
+            role = str(name)
         else:
             generic_index += 1
+            while f"camera_view_{generic_index}" in taken:
+                generic_index += 1
             role = f"camera_view_{generic_index}"
+            taken.add(role)
         views.append({"view": role, **_copy_fields(value, _CAMERA_FIELDS)})
     return views
 

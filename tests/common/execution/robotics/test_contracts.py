@@ -14,6 +14,7 @@ from alphaapollo.common.execution.robotics import (
     RobotResetResult,
     RobotTask,
     RobotTransition,
+    public_camera_name_map,
     to_public_robot_observation,
 )
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
@@ -232,3 +233,78 @@ def test_truncation_is_terminal_without_fabricating_success() -> None:
 
     assert transition.done is True
     assert transition.success is False
+
+
+def test_identical_fixed_and_wrist_frames_may_share_one_artifact() -> None:
+    # ArtifactStore is content-addressed: identical fixed and wrist frames
+    # legitimately share one SHA256 ID, and the conversion must keep both
+    # roles instead of letting one overwrite the other.
+    shared_id = "d" * 64
+    observation = RobotObservation(
+        state={"proprio": {"robot0_eef_pos": [0.1, 0.2, 0.3]}},
+        artifact_refs=({"id": shared_id, "type": "image/png", "created_by": "test"},),
+        timestamp="2026-08-16T00:00:00Z",
+        backend_metadata={
+            "artifact_roles": {"fixed_camera": shared_id, "wrist_camera": shared_id},
+        },
+    )
+
+    public = to_public_robot_observation(observation)
+
+    assert [(view.name, view.role) for view in public.rgb_views] == [
+        ("fixed_camera", RobotCameraRole.FIXED),
+        ("wrist_camera", RobotCameraRole.WRIST),
+    ]
+    assert public.rgb_views[0].artifact_ref.id == shared_id
+    assert public.rgb_views[1].artifact_ref.id == shared_id
+
+
+def test_public_camera_name_map_promotes_and_aliases_backend_keys() -> None:
+    observation = RobotObservation(
+        state={"proprio": {"robot0_eef_pos": [0.1, 0.2, 0.3]}},
+        timestamp="2026-08-16T00:00:00Z",
+        backend_metadata={
+            "backend": "robocasa",
+            "artifact_roles": {
+                "robot0_agentview_left_image": "a" * 64,
+                "robot0_agentview_right_image": "b" * 64,
+                "robot0_eye_in_hand_image": "c" * 64,
+            },
+            "cameras": {
+                "robot0_agentview_left_image": {"width": 4, "height": 4},
+                "robot0_agentview_right_image": {"width": 4, "height": 4},
+                "robot0_eye_in_hand_image": {"width": 4, "height": 4},
+            },
+        },
+    )
+
+    name_map = public_camera_name_map(observation)
+
+    # Deterministic and round-trippable: every public name the Agent can see
+    # translates back to exactly one Backend camera key.
+    assert name_map == {
+        "fixed_camera": "robot0_agentview_left_image",
+        "wrist_camera": "robot0_eye_in_hand_image",
+        "camera_view_1": "robot0_agentview_right_image",
+    }
+    # Stable across repeated observations of the same camera set.
+    assert public_camera_name_map(observation) == name_map
+
+
+def test_public_camera_name_map_keeps_already_public_names() -> None:
+    observation = RobotObservation(
+        state={"proprio": {"robot0_eef_pos": [0.1, 0.2, 0.3]}},
+        timestamp="2026-08-16T00:00:00Z",
+        backend_metadata={
+            "backend": "libero",
+            "artifact_roles": {"fixed_camera": "a" * 64, "wrist_camera": "b" * 64},
+            "environment": {
+                "cameras": {"fixed_camera": {"width": 4}, "wrist_camera": {"width": 4}}
+            },
+        },
+    )
+
+    assert public_camera_name_map(observation) == {
+        "fixed_camera": "fixed_camera",
+        "wrist_camera": "wrist_camera",
+    }

@@ -27,6 +27,7 @@ from alphaapollo.common.execution.tools.base import (
     ToolSpec,
 )
 from alphaapollo.common.execution.tools.robotics._shared import (
+    ToolArgumentError,
     json_mapping,
     object_schema,
     public_observation_payload,
@@ -165,13 +166,18 @@ class VLAActTool:
             raise ValueError(f"VLAActTool cannot execute {request.tool_id!r}")
         instruction = request.arguments["instruction"]
         max_actions = request.arguments.get("max_actions", self.default_max_actions)
+        actions_executed = 0
+        episode_steps_before: int | None = None
         try:
             # The catalog accepts integral floats for integer parameters.
             if isinstance(max_actions, float) and max_actions.is_integer():
                 max_actions = int(max_actions)
-            max_actions = _positive_int(max_actions, name="max_actions")
+            try:
+                max_actions = _positive_int(max_actions, name="max_actions")
+            except ValueError as exc:
+                raise ToolArgumentError(str(exc)) from exc
             if max_actions > MAX_ACTIONS_LIMIT:
-                raise ValueError(f"max_actions must be <= {MAX_ACTIONS_LIMIT}")
+                raise ToolArgumentError(f"max_actions must be <= {MAX_ACTIONS_LIMIT}")
             if self.backend.terminated or self.backend.truncated:
                 raise RuntimeError("the episode is already terminal")
             # Re-predict between chunks until the action budget is spent or the
@@ -186,7 +192,6 @@ class VLAActTool:
             transition = None
             prediction = None
             actions_requested = 0
-            actions_executed = 0
             episode_steps_before = self.backend.steps_used
             vla_inference_calls = 0
             action_chunks = 0
@@ -244,7 +249,20 @@ class VLAActTool:
             }
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
-            return runtime_failure(request, exc)
+            # A fault after the first executed action has already moved the
+            # robot. The failure payload reports the counters accumulated so
+            # far, read from the authoritative Backend snapshot, so the planner
+            # does not blindly retry a motion that partly happened.
+            executed: dict[str, Any] | None = None
+            if episode_steps_before is not None:
+                executed = {"actions_executed": actions_executed}
+                try:
+                    executed["simulator_steps_executed"] = (
+                        self.backend.steps_used - episode_steps_before
+                    )
+                except Exception:  # noqa: BLE001 - snapshot loss must not mask exc
+                    pass
+            return runtime_failure(request, exc, executed=executed)
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,

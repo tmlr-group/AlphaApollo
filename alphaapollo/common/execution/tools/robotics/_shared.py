@@ -26,6 +26,7 @@ from alphaapollo.common.execution.robotics import (
 from alphaapollo.common.execution.tools.base import ToolRequest, ToolResponse
 
 __all__ = [
+    "ToolArgumentError",
     "json_mapping",
     "object_schema",
     "public_observation_payload",
@@ -35,6 +36,17 @@ __all__ = [
     "runtime_failure",
     "thaw_json",
 ]
+
+
+class ToolArgumentError(ValueError):
+    """The Agent-supplied arguments were rejected by the tool itself.
+
+    Catalog schema validation happens before execution, but some argument
+    checks (value ranges, camera names) only the handler can perform. Raising
+    this type is the explicit marker that selects RPent's ``bad arguments``
+    envelope; any other exception — including a ``TypeError`` raised inside a
+    provider or backend — is a runtime fault and keeps its traceback.
+    """
 
 
 def public_observation_payload(observation: PublicRobotObservation) -> dict[str, Any]:
@@ -102,7 +114,12 @@ def object_schema(
     return schema
 
 
-def runtime_failure(request: ToolRequest, exc: Exception) -> ToolResponse:
+def runtime_failure(
+    request: ToolRequest,
+    exc: Exception,
+    *,
+    executed: Mapping[str, Any] | None = None,
+) -> ToolResponse:
     """Convert a provider or backend fault into a failed, recoverable tool result.
 
     A flaky provider service or a refused robot action is episode data the
@@ -112,9 +129,14 @@ def runtime_failure(request: ToolRequest, exc: Exception) -> ToolResponse:
     echo the rejected public tool arguments, while execution failures include
     the exception message and traceback.  Backend observations and provider
     responses are never attached here.
+
+    ``executed`` carries the authoritative partial-execution counters a
+    state-changing tool accumulated before the fault: a failed call may already
+    have moved the robot, and without those counters the planner would retry a
+    motion that partly happened.
     """
 
-    if isinstance(exc, TypeError):
+    if isinstance(exc, ToolArgumentError):
         payload = {
             "error": f"bad arguments for {request.tool_id}: {exc}",
             "got": deepcopy(request.arguments),
@@ -124,6 +146,8 @@ def runtime_failure(request: ToolRequest, exc: Exception) -> ToolResponse:
             "error": str(exc),
             "traceback": traceback.format_exc(),
         }
+    if executed:
+        payload.update(deepcopy(dict(executed)))
     return ToolResponse(
         call_id=request.call_id,
         tool_id=request.tool_id,

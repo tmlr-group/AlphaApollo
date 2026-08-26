@@ -18,6 +18,7 @@ from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
     RobotBackend,
     RobotGeometryBackend,
+    public_camera_name_map,
     to_public_robot_observation,
 )
 from alphaapollo.common.execution.tools.base import (
@@ -216,7 +217,11 @@ class PerceptionTools:
             raise ValueError("segment centroid_pixel must contain finite x/y values")
         return int(round(float(values[0]))), int(round(float(values[1])))
 
-    def _ground_segment_items(self, items: tuple[Mapping[str, Any], ...]) -> list[dict[str, Any]]:
+    def _ground_segment_items(
+        self,
+        items: tuple[Mapping[str, Any], ...],
+        camera_name_map: Mapping[str, str],
+    ) -> list[dict[str, Any]]:
         grounded: list[dict[str, Any]] = []
         for raw_item in items:
             item = deepcopy(dict(raw_item))
@@ -233,8 +238,15 @@ class PerceptionTools:
                 item["centroid_pixel"] = {"x": pixel_x, "y": pixel_y}
                 if not isinstance(self.backend, RobotGeometryBackend):
                     raise RuntimeError("backend does not expose live metric depth")
+                # Providers see only public view names; translate back to the
+                # Backend camera key before grounding.
+                backend_camera = camera_name_map.get(camera)
+                if backend_camera is None:
+                    raise ValueError(
+                        f"unknown camera {camera!r}; available: {sorted(camera_name_map)}"
+                    )
                 point = self.backend.back_project(
-                    camera=camera,
+                    camera=backend_camera,
                     pixel_x=pixel_x,
                     pixel_y=pixel_y,
                 )
@@ -259,7 +271,9 @@ class PerceptionTools:
         raw_point = request.arguments.get("point")
         point = None if raw_point is None else tuple(raw_point)
         try:
-            observation = to_public_robot_observation(self.backend.observe())
+            private_observation = self.backend.observe()
+            observation = to_public_robot_observation(private_observation)
+            camera_name_map = public_camera_name_map(private_observation)
             result = self.provider.inspect(
                 PerceptionRequest(
                     operation=request.tool_id,
@@ -273,7 +287,7 @@ class PerceptionTools:
         except Exception as exc:  # noqa: BLE001 - provider faults are episode data
             return runtime_failure(request, exc)
         items = (
-            self._ground_segment_items(result.items)
+            self._ground_segment_items(result.items, camera_name_map)
             if request.tool_id == SEGMENT_SPEC.tool_id
             else [deepcopy(dict(item)) for item in result.items]
         )

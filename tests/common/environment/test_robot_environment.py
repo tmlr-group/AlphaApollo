@@ -1535,3 +1535,91 @@ def test_agent_tool_failures_follow_rpent_debug_contract() -> None:
     assert raw_stream_canary not in json.dumps(unstructured, sort_keys=True)
     assert rejected["error"] == canary
     assert rejected["isError"] is True
+
+
+def test_agent_segment_projection_keeps_documented_mask_statistics() -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    response = ToolResponse(
+        call_id="seg-1",
+        tool_id="segment",
+        stdout=json.dumps(
+            {
+                "operation": "segment",
+                "query": "black bowl",
+                "items": [
+                    {
+                        "label": "black bowl",
+                        "score": 0.91,
+                        "box": [1, 2, 3, 4],
+                        "mask_area_fraction": 0.01734,
+                        "centroid_pixel": {"x": 2, "y": 3},
+                        "provider_debug": "PRIVATE",
+                    }
+                ],
+                "count": 1,
+            }
+        ),
+    )
+
+    payload = agent_tool_response_payload(response)
+
+    item = payload["result"]["items"][0]
+    assert item["mask_area_fraction"] == 0.01734
+    assert "provider_debug" not in item
+
+
+def test_agent_tool_payloads_preserve_the_retained_feedback_size_bound() -> None:
+    from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    # A provider may return arbitrarily many items; the retained planner
+    # payload must stay bounded with a visible truncation marker.
+    items = [
+        {
+            "label": f"instance-{index}",
+            "score": 0.5,
+            "box": [index, index, index + 10, index + 10],
+            "centroid_pixel": {"x": index, "y": index},
+        }
+        for index in range(1000)
+    ]
+    oversized_success = ToolResponse(
+        call_id="seg-big",
+        tool_id="segment",
+        stdout=json.dumps({"operation": "segment", "query": "bowl", "items": items}),
+    )
+    payload = agent_tool_response_payload(oversized_success)
+    result = payload["result"]
+    encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
+    assert len(encoded) <= MAX_OBSERVATION_STREAM_BYTES + 512
+    assert result["count"] == 1000
+    assert result["items_truncated"] == 1000 - len(result["items"])
+    assert result["items_truncated"] > 0
+
+    oversized_failure = ToolResponse(
+        call_id="seg-boom",
+        tool_id="segment",
+        stdout=json.dumps({"error": "provider exploded", "traceback": "trace-line\n" * 8000}),
+        exit_code=1,
+    )
+    failure = agent_tool_response_payload(oversized_failure)
+    assert failure["isError"] is True
+    assert len(failure["traceback"].encode("utf-8")) <= MAX_OBSERVATION_STREAM_BYTES + 256
+    assert "truncated" in failure["traceback"]
+
+    oversized_arguments = {"query": "x" * 50_000}
+    rejected = agent_tool_response_payload(
+        ToolError(
+            stage="catalog",
+            code="invalid_arguments",
+            message="bad query",
+            call_id="seg-args",
+            tool_id="segment",
+        ),
+        request=ToolRequest(call_id="seg-args", tool_id="segment", arguments=oversized_arguments),
+    )
+    assert len(json.dumps(rejected, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
+    assert "truncated" in rejected["got"]

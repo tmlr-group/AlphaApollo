@@ -268,36 +268,122 @@ class PublicRobotObservation:
         object.__setattr__(self, "rgb_views", views)
 
 
+_WRIST_KEY_MARKERS = ("eye_in_hand", "wrist")
+_FIXED_KEY_MARKERS = ("agentview", "frontview")
+
+
+def _camera_metadata_keys(metadata: Mapping[str, Any]) -> tuple[str, ...]:
+    environment = metadata.get("environment")
+    if isinstance(environment, Mapping):
+        cameras = environment.get("cameras")
+        if isinstance(cameras, Mapping) and cameras:
+            return tuple(str(key) for key in cameras)
+    cameras = metadata.get("cameras")
+    if isinstance(cameras, Mapping) and cameras:
+        return tuple(str(key) for key in cameras)
+    return ()
+
+
+def public_camera_name_map(observation: RobotObservation) -> dict[str, str]:
+    """Return the stable public-name to Backend-camera-key map for one observation.
+
+    Public names are the only camera identifiers the Agent may see or supply;
+    tools translate them back to Backend keys before any Backend call, so every
+    advertised name round-trips through ``view_camera_meta``, ``back_project``,
+    and perception grounding. Backends that already publish the public role
+    names (LIBERO) map them to themselves; Backend-owned keys following the
+    known robosuite naming conventions are promoted to the fixed/wrist roles so
+    the Agent always has a usable primary view; every remaining key gets a
+    deterministic ``camera_view_N`` alias in sorted key order. The Backend
+    camera set is fixed per episode, so the mapping is stable per episode.
+    """
+
+    if not isinstance(observation, RobotObservation):
+        raise TypeError("observation must be a RobotObservation")
+    metadata = observation.backend_metadata
+    keys = set(_camera_metadata_keys(metadata))
+    roles = metadata.get("artifact_roles", {})
+    if isinstance(roles, Mapping):
+        keys.update(str(key) for key in roles)
+
+    mapping: dict[str, str] = {}
+    claimed: set[str] = set()
+    for public_name in ("fixed_camera", "wrist_camera"):
+        if public_name in keys:
+            mapping[public_name] = public_name
+            claimed.add(public_name)
+    for public_name, markers in (
+        ("wrist_camera", _WRIST_KEY_MARKERS),
+        ("fixed_camera", _FIXED_KEY_MARKERS),
+    ):
+        if public_name in mapping:
+            continue
+        candidates = sorted(
+            key for key in keys - claimed if any(marker in key for marker in markers)
+        )
+        if candidates:
+            mapping[public_name] = candidates[0]
+            claimed.add(candidates[0])
+    for index, key in enumerate(sorted(keys - claimed), start=1):
+        mapping[f"camera_view_{index}"] = key
+    ordered = {name: mapping[name] for name in ("fixed_camera", "wrist_camera") if name in mapping}
+    ordered.update((name, mapping[name]) for name in sorted(set(mapping) - set(ordered)))
+    return ordered
+
+
 def to_public_robot_observation(observation: RobotObservation) -> PublicRobotObservation:
     """Construct the public DTO from one private Backend observation."""
 
     if not isinstance(observation, RobotObservation):
         raise TypeError("observation must be a RobotObservation")
 
+    name_map = public_camera_name_map(observation)
     roles = observation.backend_metadata.get("artifact_roles", {})
-    role_by_artifact: dict[str, RobotCameraRole] = {}
-    if isinstance(roles, Mapping):
-        for public_name, role in (
-            ("fixed_camera", RobotCameraRole.FIXED),
-            ("wrist_camera", RobotCameraRole.WRIST),
-        ):
-            artifact_id = roles.get(public_name)
-            if isinstance(artifact_id, str):
-                role_by_artifact[artifact_id] = role
+    roles = roles if isinstance(roles, Mapping) else {}
+    refs_by_id = {
+        ref.id: ref for ref in observation.artifact_refs if (ref.type or "").startswith("image/")
+    }
 
+    # Build views forward from the role declarations: distinct roles may
+    # legitimately reference the same content-addressed artifact (identical
+    # fixed and wrist frames share one SHA256 ID), so the mapping must never
+    # be reversed into a single-valued artifact-to-role map.
     views: list[PublicRobotRGBView] = []
-    auxiliary_index = 0
-    for ref in observation.artifact_refs:
-        if not (ref.type or "").startswith("image/"):
+    auxiliary_index = max(
+        (
+            int(name.removeprefix("camera_view_"))
+            for name in name_map
+            if name.startswith("camera_view_")
+        ),
+        default=0,
+    )
+    for public_name, backend_key in name_map.items():
+        artifact_id = roles.get(backend_key)
+        if not isinstance(artifact_id, str):
             continue
-        role = role_by_artifact.get(ref.id)
-        if role is None:
-            auxiliary_index += 1
-            role = RobotCameraRole.AUXILIARY
-            name = f"camera_view_{auxiliary_index}"
+        ref = refs_by_id.get(artifact_id)
+        if ref is None:
+            continue
+        if public_name == RobotCameraRole.FIXED.value:
+            role = RobotCameraRole.FIXED
+        elif public_name == RobotCameraRole.WRIST.value:
+            role = RobotCameraRole.WRIST
         else:
-            name = role.value
-        views.append(PublicRobotRGBView(name=name, role=role, artifact_ref=ref))
+            role = RobotCameraRole.AUXILIARY
+        views.append(PublicRobotRGBView(name=public_name, role=role, artifact_ref=ref))
+
+    claimed_ids = {value for value in roles.values() if isinstance(value, str)}
+    for ref in observation.artifact_refs:
+        if not (ref.type or "").startswith("image/") or ref.id in claimed_ids:
+            continue
+        auxiliary_index += 1
+        views.append(
+            PublicRobotRGBView(
+                name=f"camera_view_{auxiliary_index}",
+                role=RobotCameraRole.AUXILIARY,
+                artifact_ref=ref,
+            )
+        )
 
     state = observation.state
     proprio: Mapping[str, Any] = {}
@@ -501,5 +587,6 @@ __all__ = [
     "RobotResetResult",
     "RobotTask",
     "RobotTransition",
+    "public_camera_name_map",
     "to_public_robot_observation",
 ]

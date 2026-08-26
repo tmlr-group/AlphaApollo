@@ -21,6 +21,7 @@ from typing import Any
 from alphaapollo.common.execution.robotics import (
     RobotBackend,
     RobotGeometryBackend,
+    public_camera_name_map,
     to_public_robot_observation,
 )
 from alphaapollo.common.execution.tools.base import (
@@ -30,6 +31,7 @@ from alphaapollo.common.execution.tools.base import (
     ToolSpec,
 )
 from alphaapollo.common.execution.tools.robotics._shared import (
+    ToolArgumentError,
     object_schema,
     public_proprioception_payload,
     runtime_failure,
@@ -144,25 +146,41 @@ class InspectionTools:
                     raise RuntimeError(
                         "this backend does not publish camera metadata for the current scene"
                     )
+                # The Agent only ever sees and supplies public camera names;
+                # the Backend-owned keys stay behind this translation.
+                name_map = public_camera_name_map(observation)
+                public_cameras = {
+                    public_name: cameras[backend_key]
+                    for public_name, backend_key in name_map.items()
+                    if backend_key in cameras
+                }
                 selected = request.arguments.get("camera")
                 if selected is not None:
-                    if selected not in cameras:
-                        raise ValueError(
-                            f"unknown camera {selected!r}; available: {sorted(cameras)}"
+                    if selected not in public_cameras:
+                        raise ToolArgumentError(
+                            f"unknown camera {selected!r}; available: {sorted(public_cameras)}"
                         )
-                    cameras = {selected: cameras[selected]}
-                payload = {"cameras": dict(cameras)}
+                    public_cameras = {selected: public_cameras[selected]}
+                payload = {"cameras": public_cameras}
             else:
                 if not isinstance(self.backend, RobotGeometryBackend):
                     raise RuntimeError(
                         "this backend does not expose live metric depth for back_project"
                     )
+                name_map = public_camera_name_map(observation)
+                selected = request.arguments.get("camera", "fixed_camera")
+                backend_camera = name_map.get(selected)
+                if backend_camera is None:
+                    raise ToolArgumentError(
+                        f"unknown camera {selected!r}; available: {sorted(name_map)}"
+                    )
                 pixel = request.arguments["pixel"]
                 payload = self.backend.back_project(
-                    camera=request.arguments.get("camera", "fixed_camera"),
+                    camera=backend_camera,
                     pixel_x=int(pixel["x"]),
                     pixel_y=int(pixel["y"]),
                 ).to_dict()
+                payload["camera"] = selected
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - inspection faults are episode data
             return runtime_failure(request, exc)

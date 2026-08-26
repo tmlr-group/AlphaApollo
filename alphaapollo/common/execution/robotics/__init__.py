@@ -12,6 +12,7 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotResetResult,
     RobotTask,
     RobotTransition,
+    public_camera_name_map,
     to_public_robot_observation,
 )
 
@@ -28,5 +29,6 @@ __all__ = [
     "RobotResetResult",
     "RobotTask",
     "RobotTransition",
+    "public_camera_name_map",
     "to_public_robot_observation",
 ]

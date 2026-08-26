@@ -827,7 +827,10 @@ def test_vla_act_converts_provider_failure_into_recoverable_response() -> None:
     assert backend.calls == []
 
 
-def test_vla_act_type_error_uses_rpent_bad_arguments_payload() -> None:
+def test_vla_act_provider_type_error_is_a_runtime_failure_not_bad_arguments() -> None:
+    # The Agent's arguments already passed catalog validation, so a TypeError
+    # raised inside the provider is an internal fault: it must keep its
+    # traceback instead of blaming the arguments and inviting a retry.
     handlers, provider, _, backend = _handlers()
 
     def boom(request: Any) -> Any:
@@ -842,8 +845,28 @@ def test_vla_act_type_error_uses_rpent_bad_arguments_payload() -> None:
     )
 
     payload = _failure_payload(response)
+    assert payload["error"] == "unsupported instruction shape"
+    assert "got" not in payload
+    assert "TypeError" in payload["traceback"]
+    assert payload["actions_executed"] == 0
+    assert payload["simulator_steps_executed"] == 0
+    assert backend.calls == []
+
+
+def test_vla_act_invalid_max_actions_uses_rpent_bad_arguments_payload() -> None:
+    # The catalog already rejects out-of-range values; the handler's own check
+    # covers direct invocation and must select the bad-arguments envelope
+    # (no traceback) instead of the runtime-failure path.
+    handlers, _, _, backend = _handlers()
+    arguments = {"instruction": "pick up the cup", "max_actions": 0}
+    response = handlers["vla_act"].execute(
+        ToolRequest(call_id="vla-arg-1", tool_id="vla_act", arguments=arguments),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
     assert payload == {
-        "error": "bad arguments for vla_act: unsupported instruction shape",
+        "error": "bad arguments for vla_act: max_actions must be a positive integer",
         "got": arguments,
     }
     assert backend.calls == []
@@ -997,8 +1020,12 @@ def test_view_camera_meta_selects_and_rejects_cameras() -> None:
         ExecutionContext(session_id="episode-1", timeout_s=5),
     )
     unknown_payload = _failure_payload(unknown)
+    # An unknown camera name is an argument failure: RPent's bad-arguments
+    # envelope echoes the rejected arguments and carries no traceback.
+    assert unknown_payload["error"].startswith("bad arguments for view_camera_meta:")
     assert "available" in unknown_payload["error"]
-    assert "available" in unknown_payload["traceback"]
+    assert unknown_payload["got"] == {"camera": "nope"}
+    assert "traceback" not in unknown_payload
 
     no_meta_handlers, _, _, _ = _handlers()
     missing = _invoke(
@@ -1277,3 +1304,202 @@ def test_streamable_http_client_reports_why_a_started_session_ended(
             client.close()
 
     assert _wait_until(lambda: not _live_client_threads())
+
+
+@dataclass
+class _RoboCasaStyleBackend(_ServoBackend):
+    """Servo fake publishing RoboCasa-style Backend-owned camera keys."""
+
+    def observe(self) -> RobotObservation:
+        digest_left = "a" * 64
+        digest_hand = "b" * 64
+        digest_right = "c" * 64
+        camera = {
+            "height": 4,
+            "width": 4,
+            "intrinsics": [[1, 0, 2], [0, 1, 2], [0, 0, 1]],
+            "extrinsics": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+        }
+        return RobotObservation(
+            state={"proprio": {"robot0_eef_pos": list(self.pos)}},
+            artifact_refs=(
+                {"id": digest_left, "type": "image/png", "created_by": "test"},
+                {"id": digest_hand, "type": "image/png", "created_by": "test"},
+                {"id": digest_right, "type": "image/png", "created_by": "test"},
+            ),
+            backend_metadata={
+                "backend": "robocasa",
+                "artifact_roles": {
+                    "robot0_agentview_left_image": digest_left,
+                    "robot0_eye_in_hand_image": digest_hand,
+                    "robot0_agentview_right_image": digest_right,
+                },
+                "cameras": {
+                    "robot0_agentview_left_image": dict(camera, name="agentview_left"),
+                    "robot0_eye_in_hand_image": dict(camera, name="eye_in_hand"),
+                    "robot0_agentview_right_image": dict(camera, name="agentview_right"),
+                },
+            },
+        )
+
+    def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
+        # The real RoboCasa backend only understands its own camera keys.
+        if camera not in (
+            "robot0_agentview_left_image",
+            "robot0_eye_in_hand_image",
+            "robot0_agentview_right_image",
+        ):
+            raise ValueError(f"unknown camera {camera!r}")
+        return super().back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
+
+
+def _robocasa_style_handlers() -> tuple[Mapping[str, ToolExecutor], _RoboCasaStyleBackend]:
+    backend = _RoboCasaStyleBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        backend=backend,
+    )
+    return handlers, backend
+
+
+def test_robocasa_camera_aliases_round_trip_from_observation_to_back_project() -> None:
+    handlers, backend = _robocasa_style_handlers()
+
+    public = to_public_robot_observation(backend.observe())
+    assert [(view.name, view.role.value) for view in public.rgb_views] == [
+        ("fixed_camera", "fixed_camera"),
+        ("wrist_camera", "wrist_camera"),
+        ("camera_view_1", "auxiliary_camera"),
+    ]
+    assert public.rgb_views[0].artifact_ref.id == "a" * 64
+    assert public.rgb_views[1].artifact_ref.id == "b" * 64
+
+    meta = _invoke(
+        handlers,
+        ToolRequest(call_id="cam-rt-1", tool_id="view_camera_meta", arguments={}),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    cameras = json.loads(meta.stdout)["cameras"]
+    assert sorted(cameras) == ["camera_view_1", "fixed_camera", "wrist_camera"]
+    assert cameras["fixed_camera"]["name"] == "agentview_left"
+    assert cameras["wrist_camera"]["name"] == "eye_in_hand"
+
+    # Every name the observation advertised must be a valid back_project input.
+    for public_name in ("fixed_camera", "wrist_camera", "camera_view_1"):
+        grounded = _invoke(
+            handlers,
+            ToolRequest(
+                call_id=f"bp-{public_name}",
+                tool_id="back_project",
+                arguments={"camera": public_name, "pixel": {"x": 1, "y": 2}},
+            ),
+            ExecutionContext(session_id="episode-1", timeout_s=5),
+        )
+        payload = json.loads(grounded.stdout)
+        assert grounded.exit_code == 0
+        assert payload["camera"] == public_name
+        assert payload["world_xyz"] == [-1.0, 0.0, 0.5]
+
+    unknown = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="bp-unknown",
+            tool_id="back_project",
+            arguments={"camera": "robot0_agentview_left_image", "pixel": {"x": 1, "y": 2}},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    unknown_payload = _failure_payload(unknown)
+    assert unknown_payload["error"].startswith("bad arguments for back_project:")
+    assert "fixed_camera" in unknown_payload["error"]
+
+
+def test_segment_grounding_translates_public_camera_names() -> None:
+    handlers, backend = _robocasa_style_handlers()
+    response = _invoke(
+        handlers,
+        ToolRequest(call_id="seg-rt-1", tool_id="segment", arguments={"query": "black bowl"}),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+    item = json.loads(response.stdout)["items"][0]
+
+    assert response.exit_code == 0
+    assert item["camera"] == "fixed_camera"
+    assert item["grounding_valid"] is True
+    assert item["world_xyz"] == [-1.0, 0.0, 0.5]
+
+
+@dataclass
+class _FlakyVLAProvider(_VLAProvider):
+    """Succeeds for the first chunk, then fails the next prediction."""
+
+    fail_after_chunks: int = 1
+
+    def predict(self, request: VLARequest) -> VLAResult:
+        if len(self.requests) >= self.fail_after_chunks:
+            self.requests.append(request)
+            raise RuntimeError("VLA service crashed mid-call")
+        return super().predict(request)
+
+
+@dataclass
+class _MidChunkFailingBackend(_Backend):
+    """Fails executing the second action of the first chunk."""
+
+    fail_on_call: int = 2
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        if len(self.calls) + 1 >= self.fail_on_call:
+            raise RuntimeError("robot controller rejected the action")
+        return super().execute(action)
+
+
+def test_vla_act_provider_failure_after_a_chunk_reports_authoritative_counters() -> None:
+    provider = _FlakyVLAProvider()
+    backend = _Backend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=provider,
+        perception_provider=_PerceptionProvider(),
+        backend=backend,
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-partial-1",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup"},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    # The first chunk's two actions already moved the robot; the failure
+    # payload must say so with Backend-authoritative counters.
+    assert payload["error"] == "VLA service crashed mid-call"
+    assert "traceback" in payload
+    assert payload["actions_executed"] == 2
+    assert payload["simulator_steps_executed"] == backend.steps_used == 6
+
+
+def test_vla_act_backend_failure_mid_chunk_reports_authoritative_counters() -> None:
+    backend = _MidChunkFailingBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        backend=backend,
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-partial-2",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup"},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"] == "robot controller rejected the action"
+    assert payload["actions_executed"] == 1
+    assert payload["simulator_steps_executed"] == backend.steps_used == 3
