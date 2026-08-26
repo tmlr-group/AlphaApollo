@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from alphaapollo.common.environment.base import EnvironmentTransition
 from alphaapollo.evolving.memory import (
     MemoryBackendRegistry,
     MemoryEntry,
@@ -18,7 +19,7 @@ from alphaapollo.evolving.memory import (
     WorkingMemory,
 )
 from alphaapollo.evolving.memory.scratchpad import SCRATCHPAD_FILE_CAP
-from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
+from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask, AgentTurn
 from alphaapollo.reasoning.verification import (
     VerificationRequest,
     VerificationResult,
@@ -31,8 +32,12 @@ from alphaapollo.workflows.memory import (
     WORKFLOW_SCRATCHPAD_HEADER,
     WorkflowMemorySession,
 )
-from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
+from alphaapollo.workflows.memory_adapter import (
+    WorkflowMemoryContext,
+    build_workflow_memory_adapter,
+)
 from alphaapollo.workflows.records import Workflow, WorkflowInput
+from alphaapollo.workflows.robotics_memory import RoboticsMemoryAdapter
 
 
 class RecordingRuntime(AgentRuntime):
@@ -228,6 +233,84 @@ def test_workflow_memory_accepts_a_non_verifier_adapter(tmp_path) -> None:
     assert intents[0]["entry"]["provenance"]["actor_id"] == "test-environment"
     assert intents[0]["entry"]["scope"]["namespace_id"] == "test-environment:v1"
     assert any(event["kind"] == "memory_retrieve" for event in events)
+
+
+def test_robotics_memory_adapter_projects_only_terminal_environment_results(tmp_path) -> None:
+    session = WorkflowMemorySession(
+        MemoryConfig(adapter="robotics", top_k=3),
+        workflow_name="robotics_memory_smoke",
+        run_id="run-1",
+        journal_path=tmp_path / "workflow-memory.jsonl",
+    )
+    workflow_input = WorkflowInput(input_id="episode-one", problem="place the cup")
+
+    transition = EnvironmentTransition(
+        observation={"environment_success": True},
+        reward=1.0,
+        done=True,
+        success=True,
+        termination_reason="task_success",
+        metadata={"event_id": "episode-one:terminal", "steps_used": 12},
+    )
+    output = AgentResult(
+        task_id="episode-one:solve:1",
+        final_text="The cup is placed.",
+        turns=(
+            AgentTurn(
+                index=0,
+                generation_request=object(),
+                generation_response=object(),
+                environment_transition=transition,
+            ),
+        ),
+    )
+
+    assert (
+        session.observe_output(
+            workflow_input,
+            branch_index=0,
+            step_id="solve",
+            output=output,
+        )
+        is not None
+    )
+    events = [
+        json.loads(line)
+        for line in (tmp_path / "workflow-memory.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    intent = next(event for event in events if event["kind"] == "write_intent")
+    assert intent["entry"]["provenance"]["actor_id"] == "robotics-environment"
+    assert intent["entry"]["provenance"]["source_event_id"] == "episode-one:terminal"
+    assert json.loads(intent["entry"]["content"])["success"] is True
+
+    nonterminal = AgentResult(
+        task_id="episode-one:solve:2",
+        final_text="Still working.",
+        turns=(
+            AgentTurn(
+                index=0,
+                generation_request=object(),
+                generation_response=object(),
+                environment_transition=EnvironmentTransition(
+                    observation={}, reward=0.0, done=False
+                ),
+            ),
+        ),
+    )
+    assert (
+        session.observe_output(
+            workflow_input,
+            branch_index=0,
+            step_id="solve",
+            output=nonterminal,
+        )
+        is None
+    )
+
+
+def test_robotics_memory_adapter_is_the_configured_builtin() -> None:
+    adapter = build_workflow_memory_adapter("robotics")
+    assert isinstance(adapter, RoboticsMemoryAdapter)
 
 
 def test_workflow_memory_injects_only_same_task_verified_judgments(tmp_path) -> None:

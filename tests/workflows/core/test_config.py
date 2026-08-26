@@ -1082,6 +1082,7 @@ def test_run_config_accepts_persistent_workflow_memory(tmp_path: Path) -> None:
         "environment": {"type": "default"},
         "output": {"directory": "runs"},
         "memory": {
+            "adapter": "robotics",
             "mode": "persistent",
             "persistent_backend": "mem0",
             "persistent_config": {
@@ -1093,6 +1094,7 @@ def test_run_config_accepts_persistent_workflow_memory(tmp_path: Path) -> None:
     config = parse_run_config(raw, base_dir=tmp_path)
 
     assert config.memory is not None
+    assert config.memory.adapter == "robotics"
     assert config.memory.mode == "persistent"
     assert config.memory.persistent_backend == "mem0"
     assert config.memory.persistent_config == {
@@ -1100,6 +1102,22 @@ def test_run_config_accepts_persistent_workflow_memory(tmp_path: Path) -> None:
     }
     with pytest.raises(TypeError):
         config.memory.persistent_config["vector_store"] = {}  # type: ignore[index]
+
+
+def test_run_config_rejects_unknown_workflow_memory_adapter(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": {"adapter": "unknown"},
+    }
+
+    with pytest.raises(ConfigError, match="memory.adapter"):
+        parse_run_config(raw, base_dir=tmp_path)
 
 
 @pytest.mark.parametrize(

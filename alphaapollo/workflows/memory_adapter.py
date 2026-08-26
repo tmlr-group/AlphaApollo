@@ -61,4 +61,27 @@ class WorkflowMemoryAdapter(Protocol):
     ) -> MemoryEntry | None: ...
 
 
-__all__ = ["WorkflowMemoryAdapter", "WorkflowMemoryContext"]
+def build_workflow_memory_adapter(name: str) -> WorkflowMemoryAdapter:
+    """Build a configured built-in adapter without importing domain modules eagerly."""
+
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("workflow memory adapter name must be non-empty")
+    normalized = name.strip().lower()
+    if normalized == "verification":
+        from alphaapollo.workflows.verification_memory import VerificationMemoryAdapter
+
+        return VerificationMemoryAdapter()
+    if normalized == "robotics":
+        from alphaapollo.workflows.robotics_memory import RoboticsMemoryAdapter
+
+        return RoboticsMemoryAdapter()
+    raise ValueError(
+        f"unknown workflow memory adapter {name!r}; expected 'verification' or 'robotics'"
+    )
+
+
+__all__ = [
+    "WorkflowMemoryAdapter",
+    "WorkflowMemoryContext",
+    "build_workflow_memory_adapter",
+]

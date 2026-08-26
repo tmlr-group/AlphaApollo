@@ -1134,6 +1134,26 @@ def test_private_payload_rejects_legacy_two_argument_environment_init() -> None:
     assert environment.called is False
 
 
+def test_environment_init_uses_unaugmented_prompt_when_memory_context_is_present() -> None:
+    captured: list[Any] = []
+
+    class ContextEnvironment:
+        def init(self, context: Any) -> _Init:
+            captured.append(context)
+            return _Init("ready")
+
+    task = _task(
+        "memory-prompt",
+        prompt="public instruction\n\nWorkflow memory: untrusted context",
+        environment_user_prompt="public instruction",
+    )
+
+    initialize_environment(ContextEnvironment(), task, seed=None)
+
+    assert captured[0].user_prompt == "public instruction"
+    assert captured[0].metadata == {}
+
+
 def test_native_environment_batch_receives_complete_mixed_active_masks() -> None:
     call_id = "batched-call"
     backend = _Backend(

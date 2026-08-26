@@ -33,6 +33,7 @@ from alphaapollo.workflows.config import MemoryConfig
 from alphaapollo.workflows.memory_adapter import (
     WorkflowMemoryAdapter,
     WorkflowMemoryContext,
+    build_workflow_memory_adapter,
 )
 from alphaapollo.workflows.records import WorkflowInput
 
@@ -63,7 +64,7 @@ class WorkflowMemorySession:
         self.run_id = run_id
         self.journal_path = Path(journal_path)
         self.profile = NAMED_PROFILES[config.profile]
-        self._adapter = adapter or _verification_memory_adapter()
+        self._adapter = adapter or build_workflow_memory_adapter(config.adapter)
         if not isinstance(self._adapter, WorkflowMemoryAdapter):
             raise TypeError("adapter must implement WorkflowMemoryAdapter")
         if config.mode == "persistent":
@@ -288,7 +289,7 @@ class WorkflowMemorySession:
             branch_index=branch_index,
             step_id=step_id,
             output=result,
-            adapter=_verification_memory_adapter(),
+            adapter=build_workflow_memory_adapter("verification"),
         )
 
     def _context(
@@ -438,9 +439,7 @@ def _read_agent_scratchpad(workspace: Path) -> str:
 def _verification_memory_adapter() -> WorkflowMemoryAdapter:
     """Load the default producer without making verification a memory contract."""
 
-    from alphaapollo.workflows.verification_memory import VerificationMemoryAdapter
-
-    return VerificationMemoryAdapter()
+    return build_workflow_memory_adapter("verification")
 
 
 __all__ = [

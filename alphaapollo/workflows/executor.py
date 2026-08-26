@@ -230,6 +230,10 @@ class WorkflowExecutor:
             model=role.model,
             tools=role.tools,
         )
+        # Memory is an agent-facing context layer.  Environments that validate
+        # the public task instruction (for example Robotics) must still see
+        # the unaugmented prompt when they initialize their episode.
+        metadata["environment_user_prompt"] = rendered_prompt
         if self._memory is not None:
             rendered_prompt = self._memory.augment_prompt(
                 slot.workflow_input,

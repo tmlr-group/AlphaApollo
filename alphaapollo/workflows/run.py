@@ -26,7 +26,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -66,6 +66,9 @@ from alphaapollo.workflows.report import (
     resource_summary,
 )
 from alphaapollo.workflows.resources import compose_resources, validate_composition_config
+
+if TYPE_CHECKING:
+    from alphaapollo.workflows.memory_adapter import WorkflowMemoryAdapter
 
 __all__ = [
     "load_prepared_inputs",
@@ -245,11 +248,14 @@ def run_workflow(
     config: RunConfig,
     *,
     inputs: Sequence[WorkflowInput] | None = None,
+    memory_adapter: WorkflowMemoryAdapter | None = None,
 ) -> list[WorkflowResult]:
     """Compose, execute, persist, and clean up one validated Workflow run."""
 
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
+    if memory_adapter is not None and config.memory is None:
+        raise ValueError("memory_adapter requires config.memory to be enabled")
     materialized_inputs = (
         load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
@@ -260,6 +266,7 @@ def run_workflow(
                 workflow_name=resources.workflow.name,
                 run_id=_workflow_memory_run_id(config, resources.workflow.name),
                 journal_path=config.output.directory / "workflow-memory.jsonl",
+                adapter=memory_adapter,
             )
             if config.memory is not None
             else None

@@ -545,6 +545,7 @@ class ExecutionConfig:
 class MemoryConfig:
     """Opt-in adapter-driven memory for one Workflow execution."""
 
+    adapter: str = "verification"
     mode: str = "working"
     top_k: int = 3
     profile: str = "semantic"
@@ -552,6 +553,11 @@ class MemoryConfig:
     persistent_config: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        _require_non_empty_string(self.adapter, "memory.adapter")
+        if self.adapter not in {"verification", "robotics"}:
+            raise ConfigError(
+                "memory.adapter must be one of the built-in adapters: 'verification' or 'robotics'"
+            )
         if self.mode not in {"working", "persistent"}:
             raise ConfigError(
                 "memory.mode must be 'working' or 'persistent'; omit memory to disable it"
@@ -1040,13 +1046,14 @@ def _parse_memory(value: Any) -> MemoryConfig | None:
     raw = _mapping(value, where)
     _reject_unknown(
         raw,
-        {"mode", "profile", "top_k", "persistent_backend", "persistent_config"},
+        {"adapter", "mode", "profile", "top_k", "persistent_backend", "persistent_config"},
         where,
     )
     persistent_config = raw.get("persistent_config")
     if persistent_config is not None:
         persistent_config = _mapping(persistent_config, f"{where}.persistent_config")
     return MemoryConfig(
+        adapter=_raw_string(raw.get("adapter", "verification"), f"{where}.adapter"),
         mode=_raw_string(raw.get("mode", "working"), f"{where}.mode"),
         top_k=_raw_int(raw.get("top_k", 3), f"{where}.top_k"),
         profile=_raw_string(raw.get("profile", "semantic"), f"{where}.profile"),
