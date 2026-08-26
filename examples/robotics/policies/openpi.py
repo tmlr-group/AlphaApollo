@@ -1,10 +1,12 @@
 """Thin AlphaApollo client for a pinned OpenPI policy server (#294).
 
-The GPU process runs OpenPI's official ``scripts/serve_policy.py`` (commit
-``15a9616a00943ada6c20a0f158e3adb39df2ccac``) in its own environment; this
-module speaks only the official WebSocket client protocol from the
-lightweight ``openpi_client`` package, so the AlphaApollo process never
-imports the OpenPI JAX runtime.
+The GPU process starts through AlphaApollo's ``serve_openpi_server.sh``
+launcher from #321. Its wrapper binds OpenPI commit
+``15a9616a00943ada6c20a0f158e3adb39df2ccac``, uses the official policy loader
+and WebSocket server, and adds the provenance envelope validated below. This
+module speaks only the official WebSocket client protocol from the lightweight
+``openpi_client`` package, so the AlphaApollo process never imports the OpenPI
+JAX runtime.
 
 The pinned ``WebsocketClientPolicy`` leaves three lifecycle gaps this class
 closes. Its constructor waits for the server forever, so startup gets a
@@ -13,24 +15,138 @@ idempotent here. And ``infer`` accepts no timeout, so each delegated call
 runs on a daemon thread with a deadline; a call that misses it is abandoned,
 never retried, and the connection is marked unusable.
 
-The official server sends its policy metadata on connect, but the pinned
-``pi05_libero`` configuration defines none, so an empty mapping is the
-normal case. ``provenance`` therefore records the experiment configuration's
-expected identity and the server-reported mapping separately, and
-construction refuses when the two disagree on a shared key.
+AlphaApollo's pinned server wrapper adds a versioned ``alphaapollo`` envelope
+to the official metadata frame. Construction validates that envelope before
+the first inference: the pinned source revision, policy configuration, public
+checkpoint identity, and JAX GPU runtime must all match. ``provenance`` keeps
+the complete server frame alongside the experiment's expected identity.
 """
 
 from __future__ import annotations
 
+import re
 import socket
 import threading
 import time
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from typing import Any, TypeVar
 
 __all__ = ["OpenPIClientPolicy"]
 
 _T = TypeVar("_T")
+_PROVENANCE_KEY = "alphaapollo"
+_PROVENANCE_SCHEMA_VERSION = 1
+_OPENPI_SOURCE_REVISION = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
+_REVISION_PATTERN = re.compile(r"[0-9a-f]{40}")
+_CHECKPOINT_IDENTITY_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}")
+_IDENTITY_KEYS = frozenset({"openpi_source_revision", "policy_config", "checkpoint_identity"})
+_MISSING = object()
+
+
+def _validate_expected_identity(expected: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate the experiment identity before opening a network connection."""
+    if not isinstance(expected, Mapping):
+        raise TypeError("expected OpenPI identity must be a mapping")
+    identity = dict(expected)
+    missing = sorted(_IDENTITY_KEYS - identity.keys())
+    invalid_keys = [repr(key) for key in identity if not isinstance(key, str) or not key]
+    if missing or invalid_keys:
+        raise ValueError(
+            "expected OpenPI identity must contain "
+            f"{sorted(_IDENTITY_KEYS)!r}; missing={missing!r}, "
+            f"invalid_keys={invalid_keys!r}"
+        )
+
+    revision = identity["openpi_source_revision"]
+    if not isinstance(revision, str) or _REVISION_PATTERN.fullmatch(revision) is None:
+        raise ValueError("expected openpi_source_revision must be a lowercase 40-character SHA")
+    if revision != _OPENPI_SOURCE_REVISION:
+        raise ValueError(
+            "expected openpi_source_revision does not match this client's pinned OpenPI "
+            f"revision {_OPENPI_SOURCE_REVISION!r}: {revision!r}"
+        )
+
+    policy_config = identity["policy_config"]
+    if type(policy_config) is not str or not policy_config.strip():
+        raise ValueError("expected policy_config must be a non-empty string")
+
+    checkpoint_identity = identity["checkpoint_identity"]
+    if (
+        type(checkpoint_identity) is not str
+        or _CHECKPOINT_IDENTITY_PATTERN.fullmatch(checkpoint_identity) is None
+    ):
+        raise ValueError(
+            "expected checkpoint_identity must be a non-secret 1-256 character identifier "
+            "using letters, digits, '.', '_', ':', '/', '@', '+', or '-'"
+        )
+    return identity
+
+
+def _same_typed_value(actual: Any, expected: Any) -> bool:
+    """Keep bool/int and other equal-but-different MessagePack types distinct."""
+    return type(actual) is type(expected) and actual == expected
+
+
+def _validate_server_metadata(
+    metadata: Any, expected_identity: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Validate and copy the metadata frame emitted by the #321 server."""
+    if not isinstance(metadata, Mapping):
+        raise ValueError("OpenPI server metadata must be a mapping")
+    reported = dict(metadata)
+    provenance = reported.get(_PROVENANCE_KEY)
+    if not isinstance(provenance, Mapping):
+        raise ValueError(f"OpenPI server metadata has no {_PROVENANCE_KEY!r} provenance mapping")
+
+    required_runtime = {
+        "schema_version": _PROVENANCE_SCHEMA_VERSION,
+        "inference_framework": "jax",
+        "jax_backend": "gpu",
+        "gpu_required": True,
+    }
+    required_identity = {key: expected_identity[key] for key in _IDENTITY_KEYS}
+    required = {**required_runtime, **required_identity}
+    mismatches = []
+    for key, expected in required.items():
+        actual = provenance.get(key, _MISSING)
+        if actual is _MISSING:
+            mismatches.append(f"{key}: missing (expected {expected!r})")
+        elif not _same_typed_value(actual, expected):
+            mismatches.append(
+                f"{key}: expected {expected!r} ({type(expected).__name__}), "
+                f"got {actual!r} ({type(actual).__name__})"
+            )
+
+    jax_version = provenance.get("jax_version")
+    if type(jax_version) is not str or not jax_version.strip():
+        mismatches.append("jax_version: missing, non-string, or empty")
+
+    devices = provenance.get("jax_devices")
+    if not isinstance(devices, list) or not devices:
+        mismatches.append("jax_devices: expected a non-empty list containing a GPU device")
+    else:
+        malformed_devices = [
+            index
+            for index, device in enumerate(devices)
+            if not isinstance(device, Mapping)
+            or type(device.get("id")) is not int
+            or type(device.get("platform")) is not str
+            or not device["platform"]
+            or type(device.get("kind")) is not str
+            or not device["kind"]
+        ]
+        if malformed_devices:
+            mismatches.append(
+                "jax_devices: each device must have integer id and non-empty string "
+                f"platform/kind (invalid indexes {malformed_devices!r})"
+            )
+        elif not any(device["platform"] == "gpu" for device in devices):
+            mismatches.append("jax_devices: no GPU device reported")
+
+    if mismatches:
+        raise ValueError(f"OpenPI server provenance mismatch: {'; '.join(mismatches)}")
+    return reported
 
 
 def _call_with_deadline(fn: Callable[[], _T], timeout_s: float, failure: str) -> _T:
@@ -81,15 +197,21 @@ class OpenPIClientPolicy:
         host: str,
         port: int,
         api_key: str | None = None,
-        expected: Mapping[str, Any] | None = None,
+        expected: Mapping[str, Any],
         startup_timeout_s: float,
         infer_timeout_s: float,
     ) -> None:
-        """``expected`` is the experiment configuration's declared identity of
-        the policy (config name, checkpoint URI, …) — what ``provenance``
-        records alongside whatever the server reports."""
+        """Connect only when the server proves the experiment's identity.
+
+        ``expected`` contains fields inside the server's ``alphaapollo``
+        metadata envelope, not the outer metadata mapping. Source revision,
+        policy config, and public checkpoint identity are required and matched
+        type-strictly. Extra experiment-only fields are retained in
+        ``provenance`` but are not treated as claims made by the server.
+        """
         if startup_timeout_s <= 0 or infer_timeout_s <= 0:
             raise ValueError("startup_timeout_s and infer_timeout_s must be positive")
+        expected_identity = _validate_expected_identity(expected)
         # openpi_client stays an optional, example-only dependency; importing
         # it lazily keeps module import working without it installed.
         from openpi_client import websocket_client_policy
@@ -97,7 +219,7 @@ class OpenPIClientPolicy:
         self._infer_timeout_s = infer_timeout_s
         self._closed = False
         self._client = None
-        self._expected = dict(expected) if expected is not None else {}
+        self._expected = expected_identity
 
         # startup_timeout_s is the whole startup bound: it covers every TCP
         # attempt and the metadata handshake together, so each attempt gets
@@ -155,31 +277,26 @@ class OpenPIClientPolicy:
                 _close_client(late_clients.pop())
             raise
 
-        self._server_metadata = dict(self._client.get_server_metadata())
-        conflicts = [
-            f"{key}: expected {self._expected[key]!r}, server reported "
-            f"{self._server_metadata[key]!r}"
-            for key in self._expected
-            if key in self._server_metadata and self._server_metadata[key] != self._expected[key]
-        ]
-        if conflicts:
-            # Refuse before any inference is paid for, and clean up the
-            # client this construction now owns.
-            self._client, client = None, self._client
-            _close_client(client)
-            raise ValueError(
-                "OpenPI policy server identity conflicts with the experiment "
-                f"configuration: {'; '.join(conflicts)}"
+        try:
+            self._server_metadata = _validate_server_metadata(
+                self._client.get_server_metadata(), self._expected
             )
+        except BaseException:
+            # Metadata is part of construction. Any acquisition, conversion,
+            # or contract failure rejects the client before inference and
+            # releases the socket this incomplete instance already owns.
+            self._client, client = None, self._client
+            with suppress(Exception):
+                _close_client(client)
+            raise
 
     @property
     def provenance(self) -> dict[str, Any]:
         """Identity of what actually serves this policy.
 
-        ``expected`` is what the experiment configuration declared; the
-        pinned official ``pi05_libero`` server reports an empty mapping, so
-        ``server_reported`` is recorded as-is rather than assumed to carry
-        config or checkpoint identity.
+        ``expected`` is what the experiment configuration declared inside the
+        ``alphaapollo`` envelope. ``server_reported`` preserves the complete
+        metadata frame, including upstream and future additive fields.
         """
         client = self._open_client()
         return {

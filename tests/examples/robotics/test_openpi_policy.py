@@ -4,8 +4,7 @@ No ``openpi_client`` install is required: the websocket client module is
 stubbed via ``sys.modules`` (the pattern established by the robocasa snapshot
 tests). The constructor's reachability pre-check runs against real local
 sockets so the code path under test is the production one. The fake server's
-metadata defaults to the official ``pi05_libero`` behavior at the pinned
-revision: an empty mapping.
+metadata matches the versioned envelope emitted by the #321 launcher.
 """
 
 from __future__ import annotations
@@ -15,18 +14,53 @@ import sys
 import threading
 import time
 import types
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 import numpy as np
 import pytest
 
+OPENPI_SOURCE_REVISION = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
+EXPECTED_IDENTITY = {
+    "openpi_source_revision": OPENPI_SOURCE_REVISION,
+    "policy_config": "pi05_libero",
+    "checkpoint_identity": "openpi-assets/pi05_libero",
+}
+
+
+def _server_metadata(**overrides: Any) -> dict[str, Any]:
+    provenance = {
+        "schema_version": 1,
+        **EXPECTED_IDENTITY,
+        "inference_framework": "jax",
+        "jax_version": "0.5.3",
+        "jax_backend": "gpu",
+        "jax_devices": [{"id": 0, "platform": "gpu", "kind": "NVIDIA H100"}],
+        "gpu_required": True,
+    }
+    provenance.update(overrides)
+    return {"alphaapollo": provenance}
+
 
 class _FakeConnection:
     def __init__(self) -> None:
         self.closed = False
+        self.close_calls = 0
 
     def close(self) -> None:
+        self.close_calls += 1
         self.closed = True
+
+
+class _ExplodingMetadata(Mapping[str, Any]):
+    def __getitem__(self, key: str) -> Any:
+        raise RuntimeError("metadata conversion failed")
+
+    def __iter__(self) -> Iterator[str]:
+        raise RuntimeError("metadata conversion failed")
+
+    def __len__(self) -> int:
+        return 1
 
 
 class _FakeWebsocketClientPolicy:
@@ -36,7 +70,8 @@ class _FakeWebsocketClientPolicy:
     instances: list[_FakeWebsocketClientPolicy] = []
     infer_inputs: list[dict[str, Any]] = []
     infer_calls: list[None] = []
-    server_metadata: dict[str, Any] = {}
+    server_metadata: Any = _server_metadata()
+    metadata_error: BaseException | None = None
     construct_stall_s: float | None = None
     stall_s: float | None = None
 
@@ -48,8 +83,10 @@ class _FakeWebsocketClientPolicy:
         type(self).constructed.append({"host": host, "port": port, "api_key": api_key})
         type(self).instances.append(self)
 
-    def get_server_metadata(self) -> dict[str, Any]:
-        return dict(type(self).server_metadata)
+    def get_server_metadata(self) -> Any:
+        if type(self).metadata_error is not None:
+            raise type(self).metadata_error
+        return type(self).server_metadata
 
     def infer(self, obs: dict) -> dict:
         type(self).infer_inputs.append(obs)
@@ -70,7 +107,8 @@ def fake_client(monkeypatch: pytest.MonkeyPatch) -> type[_FakeWebsocketClientPol
     _FakeWebsocketClientPolicy.instances.clear()
     _FakeWebsocketClientPolicy.infer_inputs.clear()
     _FakeWebsocketClientPolicy.infer_calls.clear()
-    _FakeWebsocketClientPolicy.server_metadata = {}
+    _FakeWebsocketClientPolicy.server_metadata = _server_metadata()
+    _FakeWebsocketClientPolicy.metadata_error = None
     _FakeWebsocketClientPolicy.construct_stall_s = None
     _FakeWebsocketClientPolicy.stall_s = None
     return _FakeWebsocketClientPolicy
@@ -91,6 +129,7 @@ def _policy(port: int, **overrides: Any):
     kwargs: dict[str, Any] = {
         "host": "127.0.0.1",
         "port": port,
+        "expected": dict(EXPECTED_IDENTITY),
         "startup_timeout_s": 2.0,
         "infer_timeout_s": 5.0,
     }
@@ -121,24 +160,137 @@ def test_infer_forwards_the_request_without_rewriting(fake_client, reachable_por
         np.testing.assert_array_equal(forwarded[key], value)
 
 
-def test_provenance_records_expected_identity_and_official_empty_metadata(
+def test_provenance_preserves_the_full_321_metadata_and_experiment_fields(
     fake_client, reachable_port
 ) -> None:
-    # The pinned pi05_libero server defines no policy_metadata, so an empty
-    # server mapping is the real-world case provenance must represent.
-    expected = {"config": "pi05_libero", "checkpoint": "gs://openpi-assets/checkpoints/pi05_libero"}
+    fake_client.server_metadata = _server_metadata(future_server_field="additive")
+    fake_client.server_metadata["upstream_policy_field"] = "preserved"
+    expected = {
+        **EXPECTED_IDENTITY,
+        # The server cannot prove local dataset/normalization fingerprints;
+        # they remain useful experiment provenance and must not block #304.
+        "model_type": "pi05",
+        "checkpoint_sha256": "b" * 64,
+        "normalization_identity": "openpi-assets/pi05_libero/norm_stats",
+        "normalization_sha256": "a" * 64,
+    }
     provenance = _policy(reachable_port, expected=expected).provenance
     assert provenance["expected"] == expected
-    assert provenance["server_reported"] == {}
+    assert provenance["server_reported"] == fake_client.server_metadata
     assert provenance["endpoint"] == f"ws://127.0.0.1:{reachable_port}"
 
 
-def test_construction_refuses_a_conflicting_server_identity(fake_client, reachable_port) -> None:
-    fake_client.server_metadata = {"config": "pi05_base"}
-    with pytest.raises(ValueError, match="pi05_base") as excinfo:
-        _policy(reachable_port, expected={"config": "pi05_libero"})
-    assert "pi05_libero" in str(excinfo.value)  # both sides of the conflict are named
-    assert fake_client.instances[-1]._ws.closed  # the refused construction cleans up
+def test_policy_config_is_supplied_by_the_experiment(fake_client, reachable_port) -> None:
+    expected = {**EXPECTED_IDENTITY, "policy_config": "future_openpi_config"}
+    fake_client.server_metadata = _server_metadata(policy_config="future_openpi_config")
+    assert _policy(reachable_port, expected=expected).provenance["expected"] == expected
+
+
+@pytest.mark.parametrize(
+    ("key", "reported"),
+    [
+        ("openpi_source_revision", "0" * 40),
+        ("policy_config", "pi05_base"),
+        ("checkpoint_identity", "openpi-assets/another-checkpoint"),
+    ],
+)
+def test_construction_refuses_each_conflicting_server_identity(
+    fake_client, reachable_port, key, reported
+) -> None:
+    fake_client.server_metadata = _server_metadata(**{key: reported})
+    with pytest.raises(ValueError, match=key) as excinfo:
+        _policy(reachable_port)
+    assert repr(EXPECTED_IDENTITY[key]) in str(excinfo.value)
+    assert fake_client.instances[-1]._ws.close_calls == 1
+    assert fake_client.infer_calls == []
+
+
+@pytest.mark.parametrize("key", sorted(EXPECTED_IDENTITY))
+def test_construction_refuses_a_missing_server_identity(fake_client, reachable_port, key) -> None:
+    fake_client.server_metadata = _server_metadata()
+    del fake_client.server_metadata["alphaapollo"][key]
+    with pytest.raises(ValueError, match=key):
+        _policy(reachable_port)
+    assert fake_client.instances[-1]._ws.close_calls == 1
+    assert fake_client.infer_calls == []
+
+
+@pytest.mark.parametrize(
+    ("field", "reported"),
+    [
+        ("schema_version", True),
+        ("schema_version", 2),
+        ("inference_framework", "pytorch"),
+        ("gpu_required", 1),
+        ("jax_backend", "cpu"),
+        ("jax_version", "  "),
+        ("jax_devices", []),
+        ("jax_devices", [{"id": 0, "platform": "cpu", "kind": "CPU"}]),
+        ("jax_devices", [{"id": 0, "platform": "gpu"}]),
+    ],
+)
+def test_construction_refuses_invalid_321_runtime_provenance(
+    fake_client, reachable_port, field, reported
+) -> None:
+    fake_client.server_metadata = _server_metadata(**{field: reported})
+    with pytest.raises(ValueError, match=field):
+        _policy(reachable_port)
+    assert fake_client.instances[-1]._ws.close_calls == 1
+    assert fake_client.infer_calls == []
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [None, [], {}, {"alphaapollo": None}, _ExplodingMetadata()],
+    ids=["none", "list", "missing-envelope", "non-mapping-envelope", "conversion-error"],
+)
+def test_metadata_shape_or_conversion_failure_closes_the_socket(
+    fake_client, reachable_port, metadata
+) -> None:
+    fake_client.server_metadata = metadata
+    with pytest.raises((ValueError, RuntimeError)):
+        _policy(reachable_port)
+    assert fake_client.instances[-1]._ws.close_calls == 1
+    assert fake_client.infer_calls == []
+
+
+def test_metadata_acquisition_failure_closes_the_socket(fake_client, reachable_port) -> None:
+    fake_client.metadata_error = RuntimeError("metadata read failed")
+    with pytest.raises(RuntimeError, match="metadata read failed"):
+        _policy(reachable_port)
+    assert fake_client.instances[-1]._ws.close_calls == 1
+    assert fake_client.infer_calls == []
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        None,
+        {},
+        {"config": "pi05_libero", "checkpoint": "gs://openpi/checkpoint"},
+        {"alphaapollo": dict(EXPECTED_IDENTITY)},
+        {key: value for key, value in EXPECTED_IDENTITY.items() if key != "checkpoint_identity"},
+        {**EXPECTED_IDENTITY, "openpi_source_revision": "0" * 40},
+        {**EXPECTED_IDENTITY, "policy_config": "  "},
+        {**EXPECTED_IDENTITY, "checkpoint_identity": "secret?query"},
+    ],
+    ids=[
+        "none",
+        "empty",
+        "legacy-flat",
+        "nested-envelope",
+        "missing-checkpoint",
+        "unpinned-revision",
+        "empty-config",
+        "invalid-checkpoint-identity",
+    ],
+)
+def test_invalid_expected_identity_is_rejected_before_connecting(
+    fake_client, reachable_port, expected
+) -> None:
+    with pytest.raises((TypeError, ValueError)):
+        _policy(reachable_port, expected=expected)
+    assert fake_client.constructed == []
 
 
 def test_infer_deadline_closes_the_policy(fake_client, reachable_port) -> None:
@@ -155,7 +307,7 @@ def test_close_is_idempotent_and_blocks_later_inference(fake_client, reachable_p
     connection = policy._client._ws
     policy.close()
     policy.close()
-    assert connection.closed
+    assert connection.close_calls == 1
     with pytest.raises(RuntimeError):
         policy.infer({})
 
