@@ -300,7 +300,6 @@ class RoboCasaBackend:
         self._success: bool | None = None
         self._termination_reason: str | None = None
         self._steps_used = 0
-        self._max_episode_steps: int | None = None
         self._action_dim: int | None = None
         self._closed = False
 
@@ -338,6 +337,16 @@ class RoboCasaBackend:
         if not isinstance(context, EpisodeResetContext):
             raise TypeError("context must be an EpisodeResetContext")
         scene = _scene_metadata(task)
+        if context.initial_state_index != 0:
+            raise ValueError(
+                "RoboCasa supports only initial_state_index=0 until an indexed "
+                "Initial-State contract is defined"
+            )
+        if context.simulator_seed != scene["scene_seed"]:
+            raise ValueError(
+                "RoboCasa EpisodeResetContext.simulator_seed must match the prepared "
+                f"scene_seed {scene['scene_seed']}"
+            )
         if (
             self._environment_version is not None
             and task.environment_version.strip() != self._environment_version
@@ -370,13 +379,6 @@ class RoboCasaBackend:
                 cameras=cameras,
                 environment=environment,
             )
-            # Resolve the horizon before publishing any episode state.  Some
-            # robosuite versions expose numpy scalars or floats here.
-            configured_limit = dict(task.backend_metadata).get("max_episode_steps")
-            if configured_limit is None:
-                horizon = getattr(environment, "horizon", None)
-                configured_limit = None if horizon is None else int(horizon)
-            max_episode_steps = self._positive_limit(configured_limit)
         except BaseException:
             self._depth_maps = {}
             self._quiet_close(environment)
@@ -392,7 +394,6 @@ class RoboCasaBackend:
         self._termination_reason = None
         self._steps_used = 0
         self._action_dim = action_dim
-        self._max_episode_steps = max_episode_steps
         return RobotResetResult(
             observation=observation,
             info={
@@ -456,8 +457,11 @@ class RoboCasaBackend:
             raise RuntimeError("cannot execute an action after the RoboCasa episode is terminal")
         values = self._action_values(action)
         assert self._environment is not None
+        previous_steps = self._steps_used
+        native_step_completed = False
         try:
             result = self._environment.step(_action_array(values))
+            native_step_completed = True
             if (
                 not isinstance(result, Sequence)
                 or isinstance(result, (str, bytes))
@@ -469,17 +473,12 @@ class RoboCasaBackend:
                 raise TypeError("RoboCasa env.step info must be a mapping")
             steps_used = self._steps_used + 1
             succeeded = _scalar_bool(self._environment._check_success(), name="_check_success")
-            limit_reached = (
-                self._max_episode_steps is not None and steps_used >= self._max_episode_steps
-            )
             ended = _scalar_bool(done, name="done")
             terminated = succeeded
-            truncated = not succeeded and (ended or limit_reached)
+            truncated = not succeeded and ended
             success = succeeded if terminated or truncated else None
             if terminated:
                 termination_reason = "task_success"
-            elif limit_reached:
-                termination_reason = "time_limit"
             elif ended:
                 termination_reason = "environment_done"
             else:
@@ -491,7 +490,7 @@ class RoboCasaBackend:
             info = self._transition_info(raw_info, reward)
             transition = RobotTransition(
                 observation=observation,
-                steps_used=1,
+                steps_used=steps_used,
                 terminated=terminated,
                 truncated=truncated,
                 success=success,
@@ -499,10 +498,10 @@ class RoboCasaBackend:
                 info=info,
             )
         except BaseException:
-            # Once env.step has returned, any validation failure leaves the
-            # simulator ahead of the last published state.  Fail closed instead
-            # of allowing a retry against an unknown episode.
-            self._invalidate_episode()
+            # Once env.step has returned, one native Action was consumed even
+            # when post-step validation cannot publish a Transition.
+            consumed_steps = previous_steps + int(native_step_completed)
+            self._invalidate_episode(steps_used=consumed_steps)
             raise
 
         self._steps_used = steps_used
@@ -521,7 +520,6 @@ class RoboCasaBackend:
         self._task = None
         self._observation = None
         self._cameras = {}
-        self._max_episode_steps = None
         self._action_dim = None
         self._close_environment()
 
@@ -765,14 +763,6 @@ class RoboCasaBackend:
             )
         return tuple(values)
 
-    @staticmethod
-    def _positive_limit(value: Any) -> int | None:
-        if value is None:
-            return None
-        if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
-            raise ValueError("RoboCasa max_episode_steps must be a positive integer")
-        return int(value)
-
     def _close_environment(self) -> None:
         environment = self._environment
         self._environment = None
@@ -793,8 +783,8 @@ class RoboCasaBackend:
         except Exception:
             logger.warning("closing the RoboCasa environment failed", exc_info=True)
 
-    def _invalidate_episode(self) -> None:
-        """Discard the episode after a failure and release the environment."""
+    def _invalidate_episode(self, *, steps_used: int = 0) -> None:
+        """Discard the episode while preserving any completed native step count."""
 
         self._task = None
         self._observation = None
@@ -804,8 +794,7 @@ class RoboCasaBackend:
         self._truncated = False
         self._success = None
         self._termination_reason = None
-        self._steps_used = 0
-        self._max_episode_steps = None
+        self._steps_used = steps_used
         self._action_dim = None
         environment, self._environment = self._environment, None
         if environment is not None:

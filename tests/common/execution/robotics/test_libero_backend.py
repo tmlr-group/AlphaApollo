@@ -188,11 +188,13 @@ def test_libero_backend_uses_simulator_success_signal_and_publishes_artifacts(
     assert reset.observation.backend_metadata["artifact_roles"]["fixed_camera"]
     assert first.done is False
     assert first.success is None
+    assert first.steps_used == 1
     assert first.info["native_step"] == 1
     assert first.info["official_done"] is False
     assert first.info["official_success"] is False
     assert second.terminated is True
     assert second.success is True
+    assert second.steps_used == 2
     assert second.termination_reason == "task_success"
     assert backend.steps_used == 2
 
@@ -588,9 +590,14 @@ def test_libero_rejects_done_and_success_oracle_disagreement(tmp_path: Path) -> 
     backend = _backend(env, tmp_path / "artifacts")
     backend.reset(_task(), _context())
 
-    with pytest.raises(LiberoConformanceError, match="done and check_success.*disagree"):
+    with pytest.raises(LiberoConformanceError, match="done and check_success.*disagree") as raised:
         backend.execute(_action())
 
+    assert raised.value.steps_used == 1
+    assert raised.value.official_done is True
+    assert raised.value.official_success is False
+    assert raised.value.observation.backend_metadata["steps_used"] == 1
+    assert backend.steps_used == 1
     assert env.closed is True
     with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()

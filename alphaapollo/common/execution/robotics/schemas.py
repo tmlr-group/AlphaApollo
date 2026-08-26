@@ -268,7 +268,7 @@ class RobotResetResult:
 
 @dataclass(frozen=True, slots=True)
 class RobotTransition:
-    """Authoritative backend result of executing one robot action."""
+    """Result of one native Action with cumulative post-action ``steps_used``."""
 
     observation: RobotObservation
     steps_used: int

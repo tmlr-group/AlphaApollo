@@ -88,11 +88,15 @@ def _action(values: list[float] | None = None) -> RobotAction:
     )
 
 
-def _context() -> EpisodeResetContext:
+def _context(
+    *,
+    initial_state_index: int = 0,
+    simulator_seed: int = 42,
+) -> EpisodeResetContext:
     return EpisodeResetContext(
         episode_id="robocasa-episode-1",
-        initial_state_index=0,
-        simulator_seed=7,
+        initial_state_index=initial_state_index,
+        simulator_seed=simulator_seed,
     )
 
 
@@ -136,6 +140,38 @@ def test_robocasa_backend_rebuilds_exact_scene_and_uses_native_success(
     assert second.termination_reason == "task_success"
     assert backend.steps_used == 2
     assert backend.success is True
+
+
+@pytest.mark.parametrize(
+    ("context", "message"),
+    [
+        (_context(initial_state_index=1), "only initial_state_index=0"),
+        (_context(simulator_seed=7), "must match the prepared scene_seed 42"),
+    ],
+)
+def test_robocasa_rejects_reset_context_it_cannot_realize(
+    context: EpisodeResetContext,
+    message: str,
+    tmp_path: Path,
+) -> None:
+    created: list[_Environment] = []
+
+    def factory(task: RobotTask) -> _Environment:
+        del task
+        environment = _Environment()
+        created.append(environment)
+        return environment
+
+    backend = RoboCasaBackend(
+        environment_factory=factory,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+
+    with pytest.raises(ValueError, match=message):
+        backend.reset(_task(), context)
+
+    assert created == []
 
 
 def test_robocasa_back_project_uses_current_metric_depth_and_calibration(
@@ -239,7 +275,7 @@ def test_robocasa_depth_failure_keeps_images_and_the_transition(
         )
 
 
-def test_robocasa_backend_truncates_at_prepared_episode_limit(tmp_path: Path) -> None:
+def test_robocasa_backend_does_not_own_policy_horizon(tmp_path: Path) -> None:
     environment = _Environment(succeeds_after=None)
     backend = RoboCasaBackend(
         environment_factory=lambda task: environment,
@@ -250,14 +286,14 @@ def test_robocasa_backend_truncates_at_prepared_episode_limit(tmp_path: Path) ->
 
     transition = backend.execute(_action())
 
+    assert transition.steps_used == 1
     assert transition.terminated is False
-    assert transition.truncated is True
-    assert transition.success is False
-    assert transition.termination_reason == "time_limit"
-    assert backend.success is False
+    assert transition.truncated is False
+    assert transition.success is None
+    assert transition.termination_reason is None
 
 
-def test_robocasa_distinguishes_environment_done_from_time_limit(tmp_path: Path) -> None:
+def test_robocasa_reports_native_environment_done(tmp_path: Path) -> None:
     class _DoneEnvironment(_Environment):
         def step(self, action: Any) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
             observation, reward, _done, info = super().step(action)
@@ -269,46 +305,14 @@ def test_robocasa_distinguishes_environment_done_from_time_limit(tmp_path: Path)
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         image_encoder=lambda image: b"png",
     )
-    backend.reset(_task(max_episode_steps=10), _context())
+    backend.reset(_task(max_episode_steps=1), _context())
 
     transition = backend.execute(_action())
 
+    assert transition.steps_used == 1
     assert transition.truncated is True
+    assert transition.success is False
     assert transition.termination_reason == "environment_done"
-
-
-def test_robocasa_failed_limit_validation_closes_the_new_environment(tmp_path: Path) -> None:
-    environment = _Environment()
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-
-    with pytest.raises(ValueError, match="positive integer"):
-        backend.reset(_task(max_episode_steps=0), _context())
-
-    assert environment.closed is True
-    with pytest.raises(RuntimeError, match="reset must be called"):
-        backend.observe()
-
-
-@pytest.mark.parametrize("horizon", (500.0,))
-def test_robocasa_coerces_non_native_horizon_types(horizon: float, tmp_path: Path) -> None:
-    class _FloatHorizon(_Environment):
-        pass
-
-    environment = _FloatHorizon()
-    environment.horizon = horizon  # type: ignore[assignment]
-    backend = RoboCasaBackend(
-        environment_factory=lambda task: environment,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"png",
-    )
-
-    backend.reset(_task(max_episode_steps=None), _context())
-
-    assert backend._max_episode_steps == 500
 
 
 def test_robocasa_image_failure_still_publishes_post_step_state(tmp_path: Path) -> None:
@@ -388,6 +392,7 @@ def test_robocasa_post_step_contract_failure_invalidates_the_episode(tmp_path: P
         backend.execute(_action())
 
     assert environment.closed is True
+    assert backend.steps_used == 1
     with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()
 

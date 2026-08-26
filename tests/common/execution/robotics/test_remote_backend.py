@@ -67,7 +67,7 @@ def _identity(task: Mapping[str, Any]) -> dict[str, Any]:
 def _transition(frame: int, *, terminal: bool) -> RobotTransition:
     return RobotTransition(
         observation=_observation(frame),
-        steps_used=3,
+        steps_used=frame,
         terminated=terminal,
         truncated=False,
         success=True if terminal else None,
@@ -130,7 +130,7 @@ def test_remote_backend_round_trips_canonical_records_and_accumulates_steps() ->
     assert observed.state["frame"] == 0
     assert first.done is False
     assert second.success is True
-    assert backend.steps_used == 6
+    assert backend.steps_used == 2
     assert backend.terminated is True
     assert backend.success is True
     assert [call[0] for call in transport.calls] == [
@@ -271,7 +271,7 @@ def test_remote_execute_failure_latches_unknown_state_until_reset() -> None:
     transition = backend.execute(
         RobotAction(kind="backend-specific", arguments={"opaque": {"controller": "remote"}})
     )
-    assert transition.steps_used == 3
+    assert transition.steps_used == 1
 
 
 class _HttpResponse(AbstractContextManager["_HttpResponse"]):

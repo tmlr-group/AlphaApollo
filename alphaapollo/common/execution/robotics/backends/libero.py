@@ -171,6 +171,23 @@ _OPTIONAL_SPEC_STRINGS = ("demonstration_id", "demonstration_path")
 class LiberoConformanceError(RuntimeError):
     """The pinned official LIBERO terminal signals disagree."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        steps_used: int,
+        official_done: bool,
+        official_success: bool,
+        observation: RobotObservation,
+        info: Mapping[str, Any],
+    ) -> None:
+        super().__init__(message)
+        self.steps_used = steps_used
+        self.official_done = official_done
+        self.official_success = official_success
+        self.observation = observation
+        self.info = dict(info)
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -622,6 +639,12 @@ class LiberoBackend:
         self._require_open()
         # A failed re-reset must never leave the previous Episode observable,
         # while a valid reset may reuse the same Task-owned native environment.
+        if self._recorder is not None and self._recorder.active:
+            try:
+                self._recorder.finish(reason="superseded_by_reset")
+            except BaseException:
+                self._invalidate_episode()
+                raise
         self._clear_episode_state()
         try:
             if not isinstance(task, RobotTask):
@@ -825,21 +848,24 @@ class LiberoBackend:
             raise RuntimeError("reset must be called before execute")
         try:
             raw, reward, done, native_info = env.step(list(values))
-            next_steps_used = self._steps_used + 1
+        except BaseException as exc:
+            if self._recorder is not None:
+                self._recorder.abort(reason="step_failed", error=exc)
+            self._invalidate_episode()
+            raise
+
+        # Once env.step() returns, one native Action happened even if mapping or
+        # conformance validation below fails. Preserve that consumed step and
+        # its raw trace before invalidating the Episode.
+        next_steps_used = self._steps_used + 1
+        reward_value: float | None = None
+        observation: RobotObservation | None = None
+        try:
             reward_value, info = self._transition_info(native_info, reward)
             if self._success_oracle is None:
                 raise RuntimeError("LIBERO success oracle is unavailable")
             succeeded = bool(self._success_oracle())
             ended = bool(done)
-            if ended != succeeded:
-                raise LiberoConformanceError(
-                    "official LIBERO done and check_success() disagree at native step "
-                    f"{next_steps_used}: done={ended}, check_success={succeeded}"
-                )
-            terminated = succeeded
-            truncated = False
-            success = True if succeeded else None
-            termination_reason = "task_success" if succeeded else None
             info.update({"official_done": ended, "official_success": succeeded})
             observation = self._convert_observation_after_step(
                 raw,
@@ -847,9 +873,23 @@ class LiberoBackend:
                 environment_metadata=environment_metadata,
                 steps_used=next_steps_used,
             )
+            if ended != succeeded:
+                raise LiberoConformanceError(
+                    "official LIBERO done and check_success() disagree at native step "
+                    f"{next_steps_used}: done={ended}, check_success={succeeded}",
+                    steps_used=next_steps_used,
+                    official_done=ended,
+                    official_success=succeeded,
+                    observation=observation,
+                    info=info,
+                )
+            terminated = succeeded
+            truncated = False
+            success = True if succeeded else None
+            termination_reason = "task_success" if succeeded else None
             transition = RobotTransition(
                 observation=observation,
-                steps_used=1,
+                steps_used=next_steps_used,
                 terminated=terminated,
                 truncated=truncated,
                 success=success,
@@ -857,9 +897,22 @@ class LiberoBackend:
                 info=info,
             )
         except BaseException as exc:
+            self._steps_used = next_steps_used
+            self._terminated = False
+            self._truncated = False
+            self._success = None
+            self._termination_reason = None
+            if observation is not None:
+                self._observation = observation
+            self._record_step_safely(raw, action=values, reward=reward_value)
             if self._recorder is not None:
-                self._recorder.abort(reason="step_failed", error=exc)
-            self._invalidate_episode()
+                reason = (
+                    "conformance_invalid"
+                    if isinstance(exc, LiberoConformanceError)
+                    else "post_step_failed"
+                )
+                self._recorder.abort(reason=reason, error=exc)
+            self._invalidate_episode(steps_used=next_steps_used)
             raise
 
         self._steps_used = next_steps_used
@@ -1199,10 +1252,11 @@ class LiberoBackend:
         if env is not None:
             self._safe_close(env)
 
-    def _invalidate_episode(self) -> None:
+    def _invalidate_episode(self, *, steps_used: int = 0) -> None:
         """Discard the episode after a failure and release the environment."""
 
         self._clear_episode_state()
+        self._steps_used = steps_used
         self._success_oracle = None
         self._environment_key = None
         self._simulator_seed = None

@@ -52,7 +52,7 @@ def test_fake_backend_replays_recovery_then_authoritative_success() -> None:
         transitions=(
             RobotTransition(
                 observation=_observation(1),
-                steps_used=2,
+                steps_used=1,
                 terminated=False,
                 truncated=False,
                 success=None,
@@ -60,7 +60,7 @@ def test_fake_backend_replays_recovery_then_authoritative_success() -> None:
             ),
             RobotTransition(
                 observation=_observation(2),
-                steps_used=3,
+                steps_used=2,
                 terminated=True,
                 truncated=False,
                 success=True,
@@ -77,7 +77,7 @@ def test_fake_backend_replays_recovery_then_authoritative_success() -> None:
     assert reset.info["seed"] == 7
     assert first.done is False
     assert backend.observe().state == (1.0, 0.0, 0.0)
-    assert backend.steps_used == 2
+    assert backend.steps_used == 1
     assert backend.success is None
 
     second = backend.execute(_action("grasp"))
@@ -87,7 +87,7 @@ def test_fake_backend_replays_recovery_then_authoritative_success() -> None:
     assert backend.truncated is False
     assert backend.success is True
     assert backend.termination_reason == "task_success"
-    assert backend.steps_used == 5
+    assert backend.steps_used == 2
     assert [action.kind for action in backend.actions] == ["reach", "grasp"]
 
 
@@ -97,7 +97,7 @@ def test_fake_backend_reset_restarts_script_and_clears_episode_state() -> None:
         transitions=(
             RobotTransition(
                 observation=_observation(1),
-                steps_used=4,
+                steps_used=1,
                 terminated=False,
                 truncated=True,
                 success=False,

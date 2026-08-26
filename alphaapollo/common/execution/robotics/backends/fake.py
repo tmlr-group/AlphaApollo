@@ -23,9 +23,8 @@ from alphaapollo.common.execution.robotics.schemas import (
 class FakeBackend:
     """Replay a fixed transition script while enforcing backend lifecycle rules.
 
-    Each scripted transition describes the delta caused by one action.
-    ``steps_used`` exposed by this backend is the cumulative sum for the current
-    episode, matching the state consumed by ``RobotEnvironment``.
+    Each scripted transition carries the cumulative native step count after its
+    action, matching the formal ``RobotTransition`` contract.
     """
 
     def __init__(
@@ -137,10 +136,16 @@ class FakeBackend:
             raise RuntimeError("fake backend transition script is exhausted")
 
         transition = self._transitions[self._next_transition]
+        expected_steps = self._steps_used + 1
+        if transition.steps_used != expected_steps:
+            raise ValueError(
+                "fake transition steps_used must be cumulative and advance by one: "
+                f"expected {expected_steps}, got {transition.steps_used}"
+            )
         self._next_transition += 1
         self._actions.append(action)
         self._observation = transition.observation
-        self._steps_used += transition.steps_used
+        self._steps_used = transition.steps_used
         self._terminated = transition.terminated
         self._truncated = transition.truncated
         self._success = transition.success

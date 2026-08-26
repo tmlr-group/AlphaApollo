@@ -422,8 +422,15 @@ class RemoteBackend:
             # known episode instead of under-counting the remote step budget.
             self._episode_unknown = True
             raise
+        expected_steps = self._steps_used + 1
+        if transition.steps_used != expected_steps:
+            self._unknown = True
+            raise RuntimeError(
+                "remote transition steps_used must be cumulative and advance by one: "
+                f"expected {expected_steps}, got {transition.steps_used}"
+            )
         self._observation = transition.observation
-        self._steps_used += transition.steps_used
+        self._steps_used = transition.steps_used
         self._terminated = transition.terminated
         self._truncated = transition.truncated
         self._success = transition.success
