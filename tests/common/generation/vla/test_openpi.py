@@ -34,6 +34,7 @@ def _server_metadata(**overrides: Any) -> dict[str, Any]:
     provenance = {
         "schema_version": 1,
         **EXPECTED_IDENTITY,
+        "checkpoint_identity_verified": False,
         "inference_framework": "jax",
         "jax_version": "0.5.3",
         "jax_backend": "gpu",
@@ -220,6 +221,7 @@ def test_construction_refuses_a_missing_server_identity(fake_client, reachable_p
     [
         ("schema_version", True),
         ("schema_version", 2),
+        ("checkpoint_identity_verified", True),
         ("inference_framework", "pytorch"),
         ("gpu_required", 1),
         ("jax_backend", "cpu"),
@@ -341,11 +343,40 @@ def test_startup_polls_and_connects_when_server_appears_midway(fake_client) -> N
         listener.close()
 
 
-def test_nonpositive_deadlines_are_refused(fake_client, reachable_port) -> None:
-    with pytest.raises(ValueError):
-        _policy(reachable_port, startup_timeout_s=0)
-    with pytest.raises(ValueError):
-        _policy(reachable_port, infer_timeout_s=0)
+@pytest.mark.parametrize("field", ["startup_timeout_s", "infer_timeout_s"])
+@pytest.mark.parametrize(
+    "value",
+    [0, -1, float("nan"), float("inf"), -float("inf"), 10**1000, True, "1", None],
+    ids=[
+        "zero",
+        "negative",
+        "nan",
+        "positive-inf",
+        "negative-inf",
+        "overflowing-int",
+        "bool",
+        "str",
+        "none",
+    ],
+)
+def test_invalid_deadlines_are_refused_before_network_side_effects(
+    fake_client, monkeypatch, field: str, value: Any
+) -> None:
+    def unexpected_connection(*args, **kwargs):
+        raise AssertionError("timeout validation reached the network")
+
+    monkeypatch.setattr(socket, "create_connection", unexpected_connection)
+
+    with pytest.raises(ValueError, match=rf"{field} must be a finite positive number"):
+        _policy(8000, **{field: value})
+    assert fake_client.constructed == []
+
+
+def test_positive_integer_deadlines_are_normalized(fake_client, reachable_port) -> None:
+    policy = _policy(reachable_port, startup_timeout_s=1, infer_timeout_s=2)
+
+    assert policy._infer_timeout_s == 2.0
+    policy.close()
 
 
 def test_tcp_attempt_timeout_is_capped_to_the_remaining_budget(fake_client, monkeypatch) -> None:

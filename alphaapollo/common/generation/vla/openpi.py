@@ -31,13 +31,16 @@ never retried, and the connection is marked unusable.
 
 AlphaApollo's pinned server wrapper adds a versioned ``alphaapollo`` envelope
 to the official metadata frame. Construction validates that envelope before
-the first inference: the pinned source revision, policy configuration, public
-checkpoint identity, and JAX GPU runtime must all match. ``provenance`` keeps
-the complete server frame alongside the experiment's expected identity.
+the first inference: the pinned source revision, policy configuration,
+operator-supplied checkpoint label, and JAX GPU runtime must all match. The
+server must also state that the checkpoint label is not a content attestation.
+``provenance`` keeps the complete server frame alongside the experiment's
+expected identity.
 """
 
 from __future__ import annotations
 
+import math
 import re
 import socket
 import threading
@@ -115,6 +118,7 @@ def _validate_server_metadata(
 
     required_runtime = {
         "schema_version": _PROVENANCE_SCHEMA_VERSION,
+        "checkpoint_identity_verified": False,
         "inference_framework": "jax",
         "jax_backend": "gpu",
         "gpu_required": True,
@@ -195,6 +199,18 @@ def _close_client(client: Any) -> None:
         connection.close()
 
 
+def _positive_finite_timeout(value: Any, *, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite positive number")
+    try:
+        normalized = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be a finite positive number") from exc
+    if not math.isfinite(normalized) or normalized <= 0:
+        raise ValueError(f"{name} must be a finite positive number")
+    return normalized
+
+
 class OpenPIClientPolicy:
     """``VLAPolicy`` implementation delegating to an OpenPI policy server.
 
@@ -223,8 +239,8 @@ class OpenPIClientPolicy:
         type-strictly. Extra experiment-only fields are retained in
         ``provenance`` but are not treated as claims made by the server.
         """
-        if startup_timeout_s <= 0 or infer_timeout_s <= 0:
-            raise ValueError("startup_timeout_s and infer_timeout_s must be positive")
+        startup_timeout_s = _positive_finite_timeout(startup_timeout_s, name="startup_timeout_s")
+        infer_timeout_s = _positive_finite_timeout(infer_timeout_s, name="infer_timeout_s")
         expected_identity = _validate_expected_identity(expected)
         # openpi_client stays an optional dependency; importing
         # it lazily keeps module import working without it installed.
