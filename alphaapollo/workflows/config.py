@@ -53,10 +53,12 @@ from string import Formatter
 from types import MappingProxyType
 from typing import Any
 
+from alphaapollo.common.grader.bio import BioGradingConfig
 from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
 
 __all__ = [
     "CONFIG_VERSION",
+    "BioGradingConfig",
     "ConfigError",
     "DatasetConfig",
     "ExecutionConfig",
@@ -572,6 +574,7 @@ class RunConfig:
     output: OutputConfig
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     scoring: ScoringConfig | None = None
+    grading: BioGradingConfig | None = None
 
     def __post_init__(self) -> None:
         if self.version != CONFIG_VERSION:
@@ -590,6 +593,8 @@ class RunConfig:
             raise ConfigError("run.execution must be an ExecutionConfig")
         if self.scoring is not None and not isinstance(self.scoring, ScoringConfig):
             raise ConfigError("run.scoring must be a ScoringConfig")
+        if self.grading is not None and not isinstance(self.grading, BioGradingConfig):
+            raise ConfigError("run.grading must be a BioGradingConfig")
         runtimes = _resource_mapping(self.runtimes, "runtimes")
         verifiers = _resource_mapping(self.verifiers, "verifiers")
         object.__setattr__(self, "runtimes", runtimes)
@@ -754,6 +759,7 @@ def parse_run_config(
             "output",
             "execution",
             "scoring",
+            "grading",
         },
         "run config",
     )
@@ -788,6 +794,7 @@ def parse_run_config(
         output=_parse_output(top["output"], root),
         execution=_parse_execution(top.get("execution")),
         scoring=_parse_scoring(scoring_raw, root) if scoring_raw is not None else None,
+        grading=_parse_grading(top.get("grading")),
     )
 
 
@@ -999,6 +1006,15 @@ def _parse_scoring(value: Any, base_dir: Path) -> ScoringConfig:
         version=_raw_string(raw.get("version", "v1"), f"{where}.version"),
         report_name=_raw_string(raw.get("report_name", "report.json"), f"{where}.report_name"),
     )
+
+
+def _parse_grading(value: Any) -> BioGradingConfig | None:
+    if value is None:
+        return None
+    try:
+        return BioGradingConfig.from_mapping(value)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 # ---- 4. Template and graph validation -------------------------------------
@@ -1559,6 +1575,7 @@ def run_config_for_cell(
         output=OutputConfig(directory=run_dir / "canonical", format="jsonl"),
         execution=ExecutionConfig(),
         scoring=None,
+        grading=None,
     )
 
 

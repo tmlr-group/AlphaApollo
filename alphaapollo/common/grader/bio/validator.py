@@ -1,4 +1,4 @@
-"""Production bridge from proposal order to protected ranking evaluation."""
+"""Production bridge from proposal order to protected Bio ranking grading."""
 
 from __future__ import annotations
 

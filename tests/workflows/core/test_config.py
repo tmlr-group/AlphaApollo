@@ -287,6 +287,7 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
         "output",
         "execution",
         "scoring",
+        "grading",
     }
     assert config.workflow == load_workflow_config(PRESETS / "python_code_reasoning.yaml")
     assert config.environment.options["enable_python_code"] is True
@@ -294,6 +295,7 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
     # defaults (4096 tokens, the `served-model` placeholder) winning.
     assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 6000
     assert config.runtimes["solver"].options["model"] == "qwen3.5-27b"
+    assert config.grading is None
 
 
 def test_every_tool_granting_example_tells_its_solver_roles_about_the_tool() -> None:
@@ -345,6 +347,36 @@ def test_packaged_hydra_groups_are_installed_as_resources() -> None:
     assert root.joinpath("preset", "bash_reasoning.yaml").is_file()
     assert root.joinpath("preset", "python_code_reasoning.yaml").is_file()
     assert root.joinpath("environment", "none.yaml").is_file()
+    assert root.joinpath("grader", "bio_perturb_hd.yaml").is_file()
+    assert root.joinpath("bio", "gene_discovery.yaml").is_file()
+    assert root.joinpath("bio", "drug_discovery.yaml").is_file()
+
+
+def test_bio_grading_group_composes_into_the_run_config(tmp_path: Path) -> None:
+    primary = tmp_path / "bio.yaml"
+    primary.write_text(
+        """\
+defaults:
+  - workflow
+  - grader@grading: bio_perturb_hd
+  - _self_
+
+dataset:
+  path: prepared.jsonl
+
+output:
+  directory: output
+""",
+        encoding="utf-8",
+    )
+
+    config = load_run_config(primary)
+
+    assert config.grading is not None
+    assert config.grading.type == "bio_perturb_hd"
+    assert config.grading.metrics.budget_fraction == 0.05
+    assert config.grading.metrics.fdr_target == 0.20
+    assert config.grading.validation_max_calls == 16
 
 
 def test_ensemble_preset_is_selectable_from_the_hydra_root(tmp_path: Path) -> None:
@@ -394,6 +426,7 @@ output:
     assert config.dataset.path == tmp_path / "prepared.jsonl"
     assert config.output.directory == tmp_path / "output"
     assert config.scoring is None
+    assert config.grading is None
 
 
 def _scored_primary(tmp_path: Path, *, scoring: bool, grader_id: bool) -> Path:

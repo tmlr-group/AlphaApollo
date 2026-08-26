@@ -24,13 +24,17 @@ _CURRENT_LAYOUT = {
     "alphaapollo/common/execution/bio/state.py",
     "alphaapollo/common/execution/bio/strategy_evaluation.py",
     "alphaapollo/common/execution/bio/vc_baseline.py",
-    "alphaapollo/common/execution/bio/evaluation/__init__.py",
-    "alphaapollo/common/execution/bio/evaluation/bundle.py",
-    "alphaapollo/common/execution/bio/evaluation/ledger.py",
-    "alphaapollo/common/execution/bio/evaluation/metrics.py",
-    "alphaapollo/common/execution/bio/evaluation/models.py",
-    "alphaapollo/common/execution/bio/evaluation/sandbox.py",
-    "alphaapollo/common/execution/bio/evaluation/validator.py",
+    "alphaapollo/common/grader/bio/__init__.py",
+    "alphaapollo/common/grader/bio/bundle.py",
+    "alphaapollo/common/grader/bio/config.py",
+    "alphaapollo/common/grader/bio/ledger.py",
+    "alphaapollo/common/grader/bio/metrics.py",
+    "alphaapollo/common/grader/bio/models.py",
+    "alphaapollo/common/grader/bio/sandbox.py",
+    "alphaapollo/common/grader/bio/validator.py",
+    "alphaapollo/configs/grader/bio_perturb_hd.yaml",
+    "alphaapollo/configs/bio/gene_discovery.yaml",
+    "alphaapollo/configs/bio/drug_discovery.yaml",
     "alphaapollo/common/execution/tools/bio/__init__.py",
     "alphaapollo/common/execution/tools/bio/analysis.py",
     "alphaapollo/common/execution/tools/bio/analysis_operation.py",
@@ -51,11 +55,10 @@ _CURRENT_LAYOUT = {
     "alphaapollo/data_preprocess/bio/prepare_drug_perturbation.py",
     "alphaapollo/data_preprocess/bio/task_package.py",
     "examples/bio/agent.py",
-    "examples/bio/Containerfile.state",
-    "examples/bio/Containerfile.tools",
+    "examples/bio/config.py",
+    "examples/bio/Containerfile.vc",
     "examples/bio/Containerfile.chemistry",
-    "examples/bio/build_state_image.sh",
-    "examples/bio/build_tool_image.sh",
+    "examples/bio/build_vc_image.sh",
     "examples/bio/build_chemistry_image.sh",
     "examples/bio/gene_discovery.py",
     "examples/bio/drug_evolution.py",
@@ -81,6 +84,11 @@ _CURRENT_LAYOUT = {
 }
 _LEGACY_PATHS = {
     "examples/bio/ui",
+    "examples/bio/Containerfile.state",
+    "examples/bio/Containerfile.tools",
+    "examples/bio/build_state_image.sh",
+    "examples/bio/build_tool_image.sh",
+    "alphaapollo/common/execution/bio/evaluation",
     "alphaapollo/workflows/bio/agent_runtime.py",
     "alphaapollo/workflows/bio/evaluation",
     "alphaapollo/workflows/bio/evolve.py",
@@ -122,10 +130,19 @@ def test_preparation_does_not_start_state_inference() -> None:
     assert "run_state_inference" not in source
 
 
-def test_state_image_builder_uses_the_runtime_checkpoint_digest() -> None:
-    source = (_REPOSITORY_ROOT / "examples/bio/build_state_image.sh").read_text()
+def test_vc_image_builder_uses_the_runtime_checkpoint_digest() -> None:
+    source = (_REPOSITORY_ROOT / "examples/bio/build_vc_image.sh").read_text()
 
     assert f'EXPECTED_CHECKPOINT_SHA256="{execution_bio.STATE_CHECKPOINT_SHA256}"' in source
+
+
+def test_vc_image_is_the_only_state_and_analysis_runtime() -> None:
+    containerfile = (_REPOSITORY_ROOT / "examples/bio/Containerfile.vc").read_text()
+
+    assert "COPY runtime/ /opt/arc-state/" in containerfile
+    assert "COPY model/ /models/fewshot/k562/" in containerfile
+    assert "COPY bio_tool/ /opt/alphaapollo-bio/" in containerfile
+    assert "container_entrypoint.py" in containerfile
 
 
 def test_run_discovery_ignores_unrelated_json_files(tmp_path) -> None:

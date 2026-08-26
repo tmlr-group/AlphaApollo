@@ -14,7 +14,7 @@ from alphaapollo.common.execution.bio import STATE_CHECKPOINT_SHA256
 from alphaapollo.common.execution.tools.bio.vc import SandboxedVCPredictor
 
 anndata = pytest.importorskip("anndata", reason="needs the optional bio extra")
-_IMAGE = f"localhost/alphaapollo-state@sha256:{'a' * 64}"
+_IMAGE = f"localhost/alphaapollo-bio-vc@sha256:{'a' * 64}"
 
 
 def _write_h5ad(path: Path) -> Path:

@@ -5,12 +5,12 @@ readonly EXPECTED_CHECKPOINT_SHA256="c2958735362cbef308ba1de407ba02c1e771c729a96
 readonly STATE_VERSION="0.11.1"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-containerfile="${repo_root}/examples/bio/Containerfile.state"
+containerfile="${repo_root}/examples/bio/Containerfile.vc"
 runtime_dir="${STATE_RUNTIME_DIR:?set STATE_RUNTIME_DIR to the arc-state uv tool directory}"
 model_dir="${STATE_MODEL_DIR:?set STATE_MODEL_DIR to the Replogle K562 model directory}"
 podman_bin="${PODMAN_BIN:-podman}"
-image_tag="${STATE_IMAGE_TAG:-localhost/alphaapollo-state:v1}"
-build_tmp_root="${BUILD_TMP_ROOT:-${TMPDIR:-/tmp}}"
+image_tag="${BIO_VC_IMAGE_TAG:-localhost/alphaapollo-bio-vc:v1}"
+build_tmp_root="${BUILD_TMP_ROOT:-${TMPDIR:?set BUILD_TMP_ROOT or TMPDIR outside the root filesystem}}"
 podman=("${podman_bin}")
 if [[ -n "${PODMAN_ROOT:-}" ]]; then
   podman+=(--root "${PODMAN_ROOT}")
@@ -32,7 +32,7 @@ for required in \
   "${model_dir}/cell_type_onehot_map.pkl" \
   "${model_dir}/data_module.torch"; do
   if [[ ! -f "${required}" ]]; then
-    echo "missing STATE image input: ${required}" >&2
+    echo "missing Bio VC image input: ${required}" >&2
     exit 2
   fi
 done
@@ -44,10 +44,9 @@ if [[ "${actual_checkpoint_sha256}" != "${EXPECTED_CHECKPOINT_SHA256}" ]]; then
 fi
 
 mkdir -p "${build_tmp_root}"
-context="$(mktemp -d "${build_tmp_root%/}/apollo-state-build.XXXXXX")"
+context="$(mktemp -d "${build_tmp_root%/}/apollo-bio-vc-build.XXXXXX")"
 trap 'rm -rf "${context}"' EXIT
-mkdir -p "${context}/runtime" "${context}/model/checkpoints"
-mkdir -p "${context}/bio_tool"
+mkdir -p "${context}/runtime" "${context}/model/checkpoints" "${context}/bio_tool"
 
 cp -a "${runtime_dir}/." "${context}/runtime/"
 cp -a \
@@ -76,5 +75,9 @@ cp -a \
   --build-arg "STATE_CHECKPOINT_SHA256=${EXPECTED_CHECKPOINT_SHA256}" \
   "${context}"
 
-"${podman[@]}" image inspect "${image_tag}" \
-  --format 'image={{index .RepoTags 0}} id={{.Id}} digest={{.Digest}}'
+image_digest="$("${podman[@]}" image inspect "${image_tag}" --format '{{.Digest}}')"
+if [[ ! "${image_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  echo "cannot resolve immutable digest for ${image_tag}" >&2
+  exit 2
+fi
+printf 'image=%s\nreference=%s@%s\n' "${image_tag}" "${image_tag%:*}" "${image_digest}"

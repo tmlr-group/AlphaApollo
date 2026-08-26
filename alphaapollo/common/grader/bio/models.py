@@ -1,4 +1,4 @@
-"""Public, label-free contracts for the hit-discovery evaluator."""
+"""Public, label-free contracts for Bio ranking graders."""
 
 from __future__ import annotations
 
@@ -6,10 +6,26 @@ import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from alphaapollo.common.execution.bio.schemas import CandidateKey
 
-# Keep the established evaluator import while making TaskPackage the only owner
-# of evaluation-row identity and validation.
+@dataclass(frozen=True, slots=True, order=True)
+class CandidateKey:
+    """One public row in a frozen Bio benchmark evaluation index."""
+
+    pert: str
+    pheno: str
+
+    def __post_init__(self) -> None:
+        for field_name in ("pert", "pheno"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field_name} must be a non-empty string")
+
+    def to_dict(self) -> dict[str, str]:
+        return {"pert": self.pert, "pheno": self.pheno}
+
+
+# Keep the established evaluator name while CandidateKey remains the single row
+# identity shared by preparation, grading, and compatibility imports.
 EvaluationKey = CandidateKey
 
 

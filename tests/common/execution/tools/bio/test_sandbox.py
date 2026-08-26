@@ -19,7 +19,7 @@ from alphaapollo.common.execution.tools.bio.sandbox import (
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 _DIGEST = "a" * 64
-_IMAGE = f"localhost/alphaapollo-bio-tools@sha256:{_DIGEST}"
+_IMAGE = f"localhost/alphaapollo-bio-vc@sha256:{_DIGEST}"
 
 
 class EchoResult(BaseModel):
@@ -149,7 +149,7 @@ def test_binding_rejects_mutable_images_and_absolute_staging_paths() -> None:
     with pytest.raises(ValueError, match="digest"):
         BioSandboxToolBinding(
             tool_id="echo",
-            image="localhost/alphaapollo-bio-tools:v1",
+            image="localhost/alphaapollo-bio-vc:v1",
             entrypoint=("echo",),
             inputs={},
             outputs={},

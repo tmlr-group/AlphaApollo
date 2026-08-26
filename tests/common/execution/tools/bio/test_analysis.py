@@ -1056,7 +1056,7 @@ class _AnalysisManager:
 
 def _analysis_suite(store: ArtifactStore):
     return create_analysis_sandbox_suite(
-        image=f"localhost/alphaapollo-bio-tools@sha256:{'a' * 64}",
+        image=f"localhost/alphaapollo-bio-vc@sha256:{'a' * 64}",
         artifact_store=store,
         pathway_profile=_profile(),
         candidate_column="candidate_id",

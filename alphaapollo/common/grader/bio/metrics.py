@@ -1,4 +1,4 @@
-"""PerturbHD-compatible aggregate ranking metrics.
+"""PerturbHD-compatible aggregate Bio ranking metrics.
 
 This module is intended for the protected evaluator image. Workflow code should
 use :mod:`sandbox` and must never load labels into the agent process.
