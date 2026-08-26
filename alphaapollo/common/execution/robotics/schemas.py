@@ -285,17 +285,17 @@ def _camera_metadata_keys(metadata: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def public_camera_name_map(observation: RobotObservation) -> dict[str, str]:
-    """Return the stable public-name to Backend-camera-key map for one observation.
+    """Return a deterministic public-name to Backend-key map for one observation.
 
     Public names are the only camera identifiers the Agent may see or supply;
-    tools translate them back to Backend keys before any Backend call, so every
-    advertised name round-trips through ``view_camera_meta``, ``back_project``,
-    and perception grounding. Backends that already publish the public role
-    names (LIBERO) map them to themselves; Backend-owned keys following the
-    known robosuite naming conventions are promoted to the fixed/wrist roles so
-    the Agent always has a usable primary view; every remaining key gets a
-    deterministic ``camera_view_N`` alias in sorted key order. The Backend
-    camera set is fixed per episode, so the mapping is stable per episode.
+    tools translate mapped names back to Backend keys before a Backend call.
+    Backends that already publish the public role names (LIBERO) map them to
+    themselves; Backend-owned keys following known robosuite naming conventions
+    are promoted to the fixed/wrist roles; every remaining key gets a
+    deterministic ``camera_view_N`` alias in sorted key order.
+
+    This compatibility adapter has no episode lifetime. An episode owner must
+    persist aliases instead when a Backend's available camera keys can change.
     """
 
     if not isinstance(observation, RobotObservation):

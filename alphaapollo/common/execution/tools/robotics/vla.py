@@ -18,6 +18,7 @@ from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
     RobotAction,
     RobotBackend,
+    RobotTransition,
     to_public_robot_observation,
 )
 from alphaapollo.common.execution.tools.base import (
@@ -170,7 +171,9 @@ class VLAActTool:
         actions_requested = 0
         vla_inference_calls = 0
         action_chunks = 0
+        confirmed_simulator_steps = 0
         episode_steps_before: int | None = None
+        action_in_flight = False
         try:
             # The catalog accepts integral floats for integer parameters.
             if isinstance(max_actions, float) and max_actions.is_integer():
@@ -227,8 +230,13 @@ class VLAActTool:
                 action_chunks += 1
                 actions_requested += len(prediction.actions)
                 for action in prediction.actions:
+                    action_in_flight = True
                     transition = self.backend.execute(action)
+                    if not isinstance(transition, RobotTransition):
+                        raise TypeError("backend.execute() must return RobotTransition")
+                    action_in_flight = False
                     actions_executed += 1
+                    confirmed_simulator_steps += transition.steps_used
                     if transition.done:
                         break
                 assert transition is not None
@@ -238,6 +246,10 @@ class VLAActTool:
             simulator_steps_executed = self.backend.steps_used - episode_steps_before
             if simulator_steps_executed < 0:
                 raise RuntimeError("backend cumulative episode steps moved backwards")
+            if simulator_steps_executed != confirmed_simulator_steps:
+                raise RuntimeError(
+                    "backend cumulative episode steps do not match confirmed transitions"
+                )
             payload = {
                 "actions_requested": actions_requested,
                 "actions_executed": actions_executed,
@@ -249,29 +261,44 @@ class VLAActTool:
             }
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
-            # A fault after the first executed action has already moved the
-            # robot. The failure payload reports the counters accumulated so
-            # far, read from the authoritative Backend snapshot, so the planner
-            # does not blindly retry a motion that partly happened. The
-            # provider/runtime accounting (actions_requested,
-            # vla_inference_calls, action_chunks) stays in the raw tool result
-            # for the trajectory record; the Agent projection omits it, exactly
-            # as it does on success.
+            # Provider/runtime accounting stays exact in the raw tool result.
+            # Public execution counters are included only if every Backend
+            # action returned a valid transition and the cumulative snapshot is
+            # still readable and monotone. A lost response may have moved the
+            # robot, so publishing the stale cached delta as zero would invite
+            # an unsafe retry; report explicit uncertainty instead.
             executed: dict[str, Any] | None = None
+            progress_uncertain = action_in_flight
             if episode_steps_before is not None:
                 executed = {
-                    "actions_executed": actions_executed,
                     "actions_requested": actions_requested,
                     "vla_inference_calls": vla_inference_calls,
                     "action_chunks": action_chunks,
                 }
-                try:
-                    executed["simulator_steps_executed"] = (
-                        self.backend.steps_used - episode_steps_before
-                    )
-                except Exception:  # noqa: BLE001 - snapshot loss must not mask exc
-                    pass
-            return runtime_failure(request, exc, executed=executed)
+                if not progress_uncertain:
+                    try:
+                        simulator_steps_executed = self.backend.steps_used - episode_steps_before
+                    except Exception:  # noqa: BLE001 - snapshot loss must not mask exc
+                        progress_uncertain = True
+                    else:
+                        if (
+                            simulator_steps_executed < 0
+                            or simulator_steps_executed != confirmed_simulator_steps
+                        ):
+                            progress_uncertain = True
+                        else:
+                            executed.update(
+                                {
+                                    "actions_executed": actions_executed,
+                                    "simulator_steps_executed": simulator_steps_executed,
+                                }
+                            )
+            return runtime_failure(
+                request,
+                exc,
+                executed=executed,
+                progress_uncertain=progress_uncertain,
+            )
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,

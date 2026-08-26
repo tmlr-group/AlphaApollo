@@ -48,6 +48,7 @@ from alphaapollo.common.execution.tools.robotics import (
     build_robotics_tool_executors,
 )
 from alphaapollo.common.execution.tools.robotics import mcp as mcp_adapters
+from alphaapollo.common.execution.tools.robotics._shared import runtime_failure
 
 
 def _observation(*, frame: str = "frame-1") -> RobotObservation:
@@ -1444,15 +1445,45 @@ class _FlakyVLAProvider(_VLAProvider):
 
 
 @dataclass
-class _MidChunkFailingBackend(_Backend):
-    """Fails executing the second action of the first chunk."""
+class _LostResponseBackend(_Backend):
+    """Executes the second action but loses its response and cached progress."""
 
     fail_on_call: int = 2
+    unconfirmed_actions: int = 0
 
     def execute(self, action: RobotAction) -> RobotTransition:
         if len(self.calls) + 1 >= self.fail_on_call:
-            raise RuntimeError("robot controller rejected the action")
+            self.unconfirmed_actions += 1
+            raise RuntimeError("robot controller response lost after execution")
         return super().execute(action)
+
+
+@dataclass
+class _StaleProgressBackend(_Backend):
+    """Returns valid transitions but never advances its cumulative snapshot."""
+
+    @property
+    def steps_used(self) -> int:
+        return 0
+
+
+def test_runtime_failure_uncertain_progress_omits_exact_counters() -> None:
+    response = runtime_failure(
+        ToolRequest(call_id="failure-envelope", tool_id="vla_act", arguments={}),
+        RuntimeError("robot progress is unknown"),
+        executed={
+            "actions_executed": 1,
+            "simulator_steps_executed": 3,
+            "actions_requested": 2,
+        },
+        progress_uncertain=True,
+    )
+
+    payload = _failure_payload(response)
+    assert payload["progress_uncertain"] is True
+    assert "actions_executed" not in payload
+    assert "simulator_steps_executed" not in payload
+    assert payload["actions_requested"] == 2
 
 
 def test_vla_act_provider_failure_after_a_chunk_reports_authoritative_counters() -> None:
@@ -1487,8 +1518,35 @@ def test_vla_act_provider_failure_after_a_chunk_reports_authoritative_counters()
     assert payload["action_chunks"] == 1
 
 
-def test_vla_act_backend_failure_mid_chunk_reports_authoritative_counters() -> None:
-    backend = _MidChunkFailingBackend()
+def test_vla_act_provider_failure_before_actions_reports_exact_zero_counters() -> None:
+    provider = _FlakyVLAProvider(fail_after_chunks=0)
+    backend = _Backend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=provider,
+        perception_provider=_PerceptionProvider(),
+        backend=backend,
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-provider-first-failure",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup"},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["actions_executed"] == 0
+    assert payload["simulator_steps_executed"] == 0
+    assert payload["actions_requested"] == 0
+    assert payload["vla_inference_calls"] == 1
+    assert payload["action_chunks"] == 0
+    assert "progress_uncertain" not in payload
+
+
+def test_vla_act_lost_backend_response_marks_progress_uncertain() -> None:
+    backend = _LostResponseBackend()
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
@@ -1505,9 +1563,37 @@ def test_vla_act_backend_failure_mid_chunk_reports_authoritative_counters() -> N
     )
 
     payload = _failure_payload(response)
-    assert payload["error"] == "robot controller rejected the action"
-    assert payload["actions_executed"] == 1
-    assert payload["simulator_steps_executed"] == backend.steps_used == 3
+    assert payload["error"] == "robot controller response lost after execution"
+    assert payload["progress_uncertain"] is True
+    assert "actions_executed" not in payload
+    assert "simulator_steps_executed" not in payload
+    assert len(backend.calls) == 1
+    assert backend.unconfirmed_actions == 1
     assert payload["actions_requested"] == 2
     assert payload["vla_inference_calls"] == 1
     assert payload["action_chunks"] == 1
+
+
+def test_vla_act_stale_backend_snapshot_marks_progress_uncertain() -> None:
+    backend = _StaleProgressBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_FlakyVLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        backend=backend,
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-stale-progress",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup"},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"] == "VLA service crashed mid-call"
+    assert payload["progress_uncertain"] is True
+    assert "actions_executed" not in payload
+    assert "simulator_steps_executed" not in payload
+    assert len(backend.calls) == 2

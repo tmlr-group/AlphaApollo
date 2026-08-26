@@ -25,6 +25,8 @@ from alphaapollo.common.execution.robotics import (
 )
 from alphaapollo.common.execution.tools.base import ToolRequest, ToolResponse
 
+_EXECUTION_COUNTER_KEYS = ("actions_executed", "simulator_steps_executed")
+
 __all__ = [
     "ToolArgumentError",
     "json_mapping",
@@ -119,6 +121,7 @@ def runtime_failure(
     exc: Exception,
     *,
     executed: Mapping[str, Any] | None = None,
+    progress_uncertain: bool = False,
 ) -> ToolResponse:
     """Convert a provider or backend fault into a failed, recoverable tool result.
 
@@ -130,10 +133,11 @@ def runtime_failure(
     the exception message and traceback.  Backend observations and provider
     responses are never attached here.
 
-    ``executed`` carries the authoritative partial-execution counters a
-    state-changing tool accumulated before the fault: a failed call may already
-    have moved the robot, and without those counters the planner would retry a
-    motion that partly happened.
+    ``executed`` carries exact partial-execution counters only while the tool can
+    still validate its Backend snapshot. ``progress_uncertain`` is the
+    fail-closed alternative for an in-flight action whose response was lost or
+    any other failure that made the snapshot unusable; exact execution counters
+    must be omitted in that case.
     """
 
     if isinstance(exc, ToolArgumentError):
@@ -148,6 +152,10 @@ def runtime_failure(
         }
     if executed:
         payload.update(deepcopy(dict(executed)))
+    if progress_uncertain:
+        for key in _EXECUTION_COUNTER_KEYS:
+            payload.pop(key, None)
+        payload["progress_uncertain"] = True
     return ToolResponse(
         call_id=request.call_id,
         tool_id=request.tool_id,

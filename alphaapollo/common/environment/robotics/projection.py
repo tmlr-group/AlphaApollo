@@ -341,14 +341,18 @@ def _agent_runtime_failure(response: ToolResponse) -> dict[str, Any]:
         for key in ("error", "got", "traceback", "state_capture_error")
         if key in raw
     }
-    # Partial-execution counters: a failed call may already have moved the
-    # robot, and the planner must not retry a motion that partly happened.
-    # Stdout is tool-controlled data, so only non-boolean, non-negative
-    # integers may cross the projection boundary as counters.
-    for key in ("actions_executed", "simulator_steps_executed"):
-        value = raw.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            failure[key] = value
+    progress_uncertain = raw.get("progress_uncertain") is True
+    if progress_uncertain:
+        # An in-flight Backend action may have moved before its response was
+        # lost. Exact execution counters and uncertainty are mutually exclusive.
+        failure["progress_uncertain"] = True
+    else:
+        # Stdout is tool-controlled data, so only non-boolean, non-negative
+        # integers may cross the projection boundary as exact counters.
+        for key in _EXECUTION_COUNTER_KEYS:
+            value = raw.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                failure[key] = value
     if "error" not in failure:
         # Arbitrary stdout/stderr are logs, not an Agent-facing contract. Only
         # the structured RPent envelope above may cross the projection boundary.
@@ -357,6 +361,7 @@ def _agent_runtime_failure(response: ToolResponse) -> dict[str, Any]:
 
 
 _PUBLIC_CAMERA_NAME = re.compile(r"^(?:fixed_camera|wrist_camera|camera_view_\d+)$")
+_EXECUTION_COUNTER_KEYS = ("actions_executed", "simulator_steps_executed")
 _BOUNDED_PAYLOAD_KEYS = (
     "result",
     "error",
@@ -366,8 +371,7 @@ _BOUNDED_PAYLOAD_KEYS = (
     # Validated integer counters are tiny, but an adversarial arbitrary-
     # precision int would still serialize large; the shared budget backstops
     # everything the failure envelope retains.
-    "actions_executed",
-    "simulator_steps_executed",
+    *_EXECUTION_COUNTER_KEYS,
 )
 
 
@@ -407,9 +411,11 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
     The agent projection reparses the tool's raw stdout, so without this bound
     a large provider result or traceback would bypass the 1 KiB stream limit
     the base ``tool_response_payload`` applies and grow the retained planner
-    context without limit. Oversized fields are replaced by their serialized
-    form truncated with the standard visible marker; ``truncate_tail`` keeps
-    the end, which is where an error or traceback carries its conclusion.
+    context without limit. Oversized descriptive fields are replaced by their
+    serialized form truncated with the standard visible marker; execution
+    counters are dropped instead so their integer-only contract stays intact.
+    ``truncate_tail`` keeps the end, where an error or traceback carries its
+    conclusion.
     """
 
     for key in _BOUNDED_PAYLOAD_KEYS:
@@ -419,16 +425,22 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
         text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
         if len(text.encode("utf-8")) <= MAX_OBSERVATION_STREAM_BYTES:
             continue
-        payload[key] = bound_observation_stream(key, text)
+        if key in _EXECUTION_COUNTER_KEYS:
+            # Counter fields keep an integer-only contract. Dropping an
+            # implausibly large integer is safer than replacing it with a
+            # truncated string that looks like an exact execution count.
+            del payload[key]
+        else:
+            payload[key] = bound_observation_stream(key, text)
     return payload
 
 
 def _agent_camera_views(cameras: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Project camera calibration, keeping only public camera names.
 
-    ``InspectionTools`` already keys its result by the per-episode public
+    ``InspectionTools`` keys its result by the current observation's public
     camera map, so public names pass through unchanged and stay valid inputs
-    for ``view_camera_meta`` and ``back_project``. Any other name is a
+    while that Backend camera set is unchanged. Any other name is a
     Backend-owned key from a producer that skipped the translation; it is
     re-aliased defensively so it never reaches the planner.
     """

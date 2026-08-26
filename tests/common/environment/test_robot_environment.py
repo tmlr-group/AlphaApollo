@@ -1670,13 +1670,30 @@ def test_agent_failure_counters_are_validated_and_bounded() -> None:
     assert "vla_inference_calls" not in valid
     assert "action_chunks" not in valid
 
-    # An arbitrary-precision integer passes the type check but still falls
-    # under the shared serialized-size budget.
-    huge = _failure({"actions_executed": 10**4000})
+    uncertain = _failure(
+        {
+            "progress_uncertain": True,
+            "actions_executed": 0,
+            "simulator_steps_executed": 0,
+        }
+    )
+    assert uncertain["progress_uncertain"] is True
+    assert "actions_executed" not in uncertain
+    assert "simulator_steps_executed" not in uncertain
+
+    # Arbitrary-precision integers must be dropped rather than truncated into
+    # strings that violate the exact integer counter contract.
+    huge = _failure(
+        {
+            "actions_executed": 10**4000,
+            "simulator_steps_executed": 10**4000,
+        }
+    )
     assert len(json.dumps(huge, sort_keys=True).encode("utf-8")) <= (
         MAX_OBSERVATION_STREAM_BYTES + 512
     )
-    assert "truncated" in str(huge["actions_executed"])
+    assert "actions_executed" not in huge
+    assert "simulator_steps_executed" not in huge
 
     # Beyond CPython's integer string conversion limit the whole stdout
     # fails to parse; the projection must fail closed, not raise.
@@ -1692,14 +1709,11 @@ def test_agent_failure_counters_are_validated_and_bounded() -> None:
 
     fail_closed = _project(absurd)
     # Interpreters with the conversion limit (3.10.7+/3.11+) fail the whole
-    # parse closed; older ones parse the huge int, which must then fall under
-    # the serialized-size budget. Either way: no exception, bounded payload.
+    # parse closed; older ones parse the huge int and drop the oversized
+    # counter. Either way: no exception, no type change, bounded payload.
     assert fail_closed["isError"] is True
-    if fail_closed["error"] == "robotics tool failed":
-        assert "actions_executed" not in fail_closed
-    else:
-        assert fail_closed["error"] == "boom"
-        assert "truncated" in str(fail_closed["actions_executed"])
+    assert fail_closed["error"] in {"robotics tool failed", "boom"}
+    assert "actions_executed" not in fail_closed
     assert len(json.dumps(fail_closed, sort_keys=True).encode("utf-8")) <= (
         MAX_OBSERVATION_STREAM_BYTES + 512
     )
