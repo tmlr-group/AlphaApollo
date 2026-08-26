@@ -116,6 +116,7 @@ export OPENPI_DATA_HOME=/absolute/writable/openpi-cache
 ./examples/robotics/services/serve_openpi_server.sh \
   --checkpoint gs://openpi-assets/checkpoints/pi05_libero \
   --checkpoint-identity openpi-assets/pi05_libero \
+  --host 127.0.0.1 \
   --port 8000
 ```
 
@@ -126,12 +127,14 @@ PyTorch checkpoints rather than reporting JAX provenance for a different
 inference framework. Readiness is available at
 `http://127.0.0.1:8000/healthz` once model loading is complete. The WebSocket
 handshake reports the verified OpenPI source revision, fixed policy config,
-public checkpoint identity, inference framework, and actual JAX backend/devices.
-The real download locator is not included in the handshake or AlphaApollo's
-launch summary. Remote URIs with embedded userinfo, query strings, or fragments
-are rejected, so use ambient credentials. A remote URI is not a content
-fingerprint: formal runs should use a controlled local snapshot and pass its
-independently verified fingerprint as `--checkpoint-identity`.
+operator-supplied public checkpoint label, inference framework, and actual JAX
+backend/devices. It also reports `checkpoint_identity_verified: false` so the
+label cannot be mistaken for a content attestation. The real download locator
+is not included in the handshake or AlphaApollo's launch summary. Remote URIs
+with embedded userinfo, query strings, or fragments are rejected, so use
+ambient credentials. A remote URI is not a content fingerprint: formal runs
+must use a controlled local snapshot, independently verify its fingerprint,
+and record that evidence outside this runtime-only handshake.
 
 From the Python 3.10–3.12 client environment, run the opt-in real GPU smoke. It
 waits for `/healthz`, verifies the handshake provenance and GPU, sends exactly
@@ -159,8 +162,10 @@ that expects an `/mcp` VLA provider. The shared evaluator still owns observation
 preparation, calls to the policy, action execution, and result recording. The
 launcher only owns the isolated model-serving process.
 
-Upstream OpenPI binds the service to `0.0.0.0` and provides no authentication
-or TLS. Keep the port behind a firewall or on a trusted private network.
+The launcher binds `127.0.0.1` by default because upstream OpenPI provides no
+authentication or TLS. A client on another host requires an explicit bind such
+as `--host 0.0.0.0`; expose that port only behind a firewall or on a trusted
+private network.
 
 ## MCP adapter tier: RLInf Pi0.5 and optional SAM3
 

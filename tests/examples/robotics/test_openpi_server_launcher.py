@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from examples.robotics.services.openpi_policy_server import OPENPI_SOURCE_REVISION
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 SERVICES_ROOT = REPOSITORY_ROOT / "examples" / "robotics" / "services"
 RUNTIME_HELPER = SERVICES_ROOT / "_openpi_runtime.sh"
@@ -26,7 +28,7 @@ SERVER_ENTRYPOINT = SERVICES_ROOT / "openpi_policy_server.py"
 SMOKE_ENTRYPOINT = SERVICES_ROOT / "smoke_openpi_server.py"
 OPENPI_ROOT = REPOSITORY_ROOT / "third_party" / "openpi"
 OPENPI_UPSTREAM_SERVER = OPENPI_ROOT / "src" / "openpi" / "serving" / "websocket_policy_server.py"
-OPENPI_REVISION = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
+OPENPI_REVISION = OPENPI_SOURCE_REVISION
 OPENPI_URL = "https://github.com/Physical-Intelligence/openpi.git"
 
 
@@ -184,7 +186,16 @@ chmod +x "${UV_PROJECT_ENVIRONMENT}/bin/python"
     assert lfs_environment_log.read_text(encoding="utf-8") == "1"
 
 
-def test_serve_execs_python_with_exact_arguments_and_never_runs_uv(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("host_arguments", "expected_host"),
+    [
+        ([], "127.0.0.1"),
+        (["--host", "0.0.0.0"], "0.0.0.0"),
+    ],
+)
+def test_serve_execs_python_with_exact_arguments_and_never_runs_uv(
+    tmp_path: Path, host_arguments: list[str], expected_host: str
+) -> None:
     _require_openpi_source()
     fake_venv = tmp_path / "openpi venv"
     arguments_log = tmp_path / "python-arguments"
@@ -231,6 +242,7 @@ exit 91
             str(checkpoint),
             "--checkpoint-identity",
             checkpoint_identity,
+            *host_arguments,
             "--port",
             "9123",
         ],
@@ -240,7 +252,7 @@ exit 91
         stderr=subprocess.PIPE,
         text=True,
     )
-    _, stderr = process.communicate(timeout=10)
+    stdout, stderr = process.communicate(timeout=10)
 
     assert process.returncode == 23, stderr
     assert int(pid_log.read_text(encoding="utf-8")) == process.pid
@@ -248,16 +260,17 @@ exit 91
     assert arguments_log.read_bytes().split(b"\0") == [
         b"-I",
         str(SERVER_ENTRYPOINT).encode(),
+        b"--host",
+        expected_host.encode(),
         b"--port",
         b"9123",
         b"--checkpoint",
         str(checkpoint).encode(),
         b"--checkpoint-identity",
         checkpoint_identity.encode(),
-        b"--openpi-source-revision",
-        OPENPI_REVISION.encode(),
         b"",
     ]
+    assert ("no authentication or TLS" in stdout) == (expected_host == "0.0.0.0")
     assert not uv_marker.exists(), "serving must not install or synchronize dependencies"
     assert not injection_marker.exists(), "the checkpoint argument was evaluated as shell code"
 
@@ -347,6 +360,22 @@ def test_serve_rejects_invalid_ports_before_runtime_preflight(tmp_path: Path, po
 
     assert result.returncode != 0
     assert "port" in result.stderr.lower()
+
+
+@pytest.mark.parametrize("host", ["", "bad host"])
+def test_serve_rejects_invalid_hosts_before_runtime_preflight(tmp_path: Path, host: str) -> None:
+    result = _run_serve(
+        "--checkpoint",
+        "gs://openpi-assets/checkpoints/pi05_libero",
+        "--checkpoint-identity",
+        "openpi-assets/pi05_libero",
+        "--host",
+        host,
+        environment=_launcher_environment(ALPHAAPOLLO_OPENPI_VENV=str(tmp_path / "missing-venv")),
+    )
+
+    assert result.returncode != 0
+    assert "host" in result.stderr.lower()
 
 
 def test_serve_requires_checkpoint_before_runtime_preflight(tmp_path: Path) -> None:

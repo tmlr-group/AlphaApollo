@@ -6,16 +6,17 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/_openpi_runtime.sh"
 
 usage() {
   cat <<'EOF'
-Usage: serve_openpi_server.sh --checkpoint PATH_OR_URI --checkpoint-identity PUBLIC_ID [--port PORT]
+Usage: serve_openpi_server.sh --checkpoint PATH_OR_URI --checkpoint-identity PUBLIC_ID [--host HOST] [--port PORT]
 
 Start the pinned OpenPI pi05_libero WebSocket inference server in the
-foreground. Startup fails unless JAX sees a GPU. The server binds 0.0.0.0,
-provides GET /healthz on PORT, and reports source/config/device provenance in
-the WebSocket handshake.
+foreground. Startup fails unless JAX sees a GPU. The server binds loopback by
+default, provides GET /healthz on PORT, and reports source/config/device
+provenance in the WebSocket handshake.
 
 Options:
   --checkpoint PATH_OR_URI  Local checkpoint directory or remote URI (required)
-  --checkpoint-identity ID  Public non-secret identifier or fingerprint (required)
+  --checkpoint-identity ID  Operator-supplied public label; not content-verified (required)
+  --host HOST               Bind host (default: 127.0.0.1)
   --port PORT               Listen port (default: 8000)
   -h, --help                Show this help
 
@@ -27,6 +28,7 @@ EOF
 
 checkpoint=""
 checkpoint_identity=""
+host="127.0.0.1"
 port="8000"
 
 while (( $# > 0 )); do
@@ -49,6 +51,15 @@ while (( $# > 0 )); do
       checkpoint_identity="${1#*=}"
       shift
       ;;
+    --host)
+      (( $# >= 2 )) || openpi_die "--host requires a value"
+      host="$2"
+      shift 2
+      ;;
+    --host=*)
+      host="${1#*=}"
+      shift
+      ;;
     --port)
       (( $# >= 2 )) || openpi_die "--port requires a value"
       port="$2"
@@ -69,6 +80,9 @@ while (( $# > 0 )); do
 done
 
 [[ -n "$checkpoint" ]] || openpi_die "--checkpoint is required"
+if [[ -z "$host" || "$host" =~ [[:space:]] ]]; then
+  openpi_die "--host must be a non-empty hostname or IP address without whitespace"
+fi
 if [[ ! "$port" =~ ^[0-9]{1,5}$ ]] || \
   (( 10#$port < 1 || 10#$port > 65535 )); then
   openpi_die "--port must be an integer from 1 to 65535"
@@ -96,15 +110,22 @@ openpi_require_runtime
 echo "Starting OpenPI policy server"
 echo "  source:              ${OPENPI_EXPECTED_SHA}"
 echo "  config:              pi05_libero"
-echo "  checkpoint identity: ${checkpoint_identity}"
+echo "  checkpoint label:    ${checkpoint_identity} (operator-supplied, unverified)"
+echo "  host:                ${host}"
 echo "  port:                ${port}"
 echo "  accelerator:         required JAX GPU"
-echo "Warning: upstream OpenPI binds 0.0.0.0 without authentication or TLS; use a trusted network or firewall."
+case "$host" in
+  localhost|127.*|::1)
+    ;;
+  *)
+    echo "Warning: OpenPI has no authentication or TLS; protect this non-loopback bind with a firewall or trusted private network."
+    ;;
+esac
 
 cd -- "$OPENPI_SOURCE_ROOT"
 exec "${OPENPI_VENV_ROOT}/bin/python" -I \
   "${OPENPI_REPO_ROOT}/examples/robotics/services/openpi_policy_server.py" \
+  --host "$host" \
   --port "$port" \
   --checkpoint "$checkpoint" \
-  --checkpoint-identity "$checkpoint_identity" \
-  --openpi-source-revision "$OPENPI_EXPECTED_SHA"
+  --checkpoint-identity "$checkpoint_identity"

@@ -39,16 +39,20 @@ jobs:
           node-version: "24"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e ".[dev]"
-      - name: Verify the pinned lightweight OpenPI client
-        if: matrix.python-version == '3.10'
-        run: |
-          python -m pip install -e third_party/openpi/packages/openpi-client
-          python -c "from openpi_client import websocket_client_policy; print(websocket_client_policy.__name__)"
       - run: ruff check alphaapollo tests
       - run: ruff format --check alphaapollo tests
       - run: python -m pytest -q
       - run: python -m alphaapollo._schema_export
       - run: python -m compileall -q alphaapollo tests
+      - name: Verify the pinned lightweight OpenPI client after the common suite
+        if: matrix.python-version == '3.10'
+        run: |
+          python -m pip install -e third_party/openpi/packages/openpi-client
+          python -c "from openpi_client import websocket_client_policy; print(websocket_client_policy.__name__)"
+          if [[ -f tests/common/generation/vla/test_openpi.py ]]; then
+            python -m pytest -q tests/common/generation/vla/test_openpi.py \
+              -k call_site_contract_matches_the_pinned_real_client
+          fi
 
   torch-contract:
     runs-on: ubuntu-latest

@@ -12,9 +12,11 @@ from __future__ import annotations
 import argparse
 import importlib
 import importlib.util
+import ipaddress
 import logging
 import pathlib
 import re
+import subprocess
 import urllib.parse
 from collections.abc import Sequence
 from typing import Any
@@ -22,11 +24,10 @@ from typing import Any
 POLICY_CONFIG = "pi05_libero"
 PROVENANCE_KEY = "alphaapollo"
 PROVENANCE_SCHEMA_VERSION = 1
-_REVISION_PATTERN = re.compile(r"[0-9a-f]{40}")
+OPENPI_SOURCE_REVISION = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
 _CHECKPOINT_IDENTITY_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}")
-_OPENPI_PACKAGE_ROOT = (
-    pathlib.Path(__file__).resolve().parents[3] / "third_party" / "openpi" / "src" / "openpi"
-)
+_OPENPI_SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[3] / "third_party" / "openpi"
+_OPENPI_PACKAGE_ROOT = _OPENPI_SOURCE_ROOT / "src" / "openpi"
 
 
 def _port(value: str) -> int:
@@ -36,10 +37,26 @@ def _port(value: str) -> int:
     return port
 
 
-def _source_revision(value: str) -> str:
-    if _REVISION_PATTERN.fullmatch(value) is None:
-        raise argparse.ArgumentTypeError("source revision must be a lowercase 40-character SHA")
+def _validate_host(value: str) -> str:
+    if not value or value != value.strip() or any(character.isspace() for character in value):
+        raise ValueError("host must be a non-empty hostname or IP address without whitespace")
     return value
+
+
+def _host(value: str) -> str:
+    try:
+        return _validate_host(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _is_loopback_host(value: str) -> bool:
+    if value.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(value.split("%", maxsplit=1)[0]).is_loopback
+    except ValueError:
+        return False
 
 
 def _validate_checkpoint_locator(value: str) -> str:
@@ -83,10 +100,49 @@ def _checkpoint_identity(value: str) -> str:
 
 def _openpi_provenance_error(detail: str) -> RuntimeError:
     return RuntimeError(
-        "OpenPI import provenance check failed: "
+        "OpenPI source provenance check failed: "
         f"{detail}. Run ./examples/robotics/services/setup_openpi_server.sh for this "
         "checkout and ensure ALPHAAPOLLO_OPENPI_VENV points to that environment"
     )
+
+
+def _openpi_checkout_state() -> tuple[str, str]:
+    """Return the checked-out source revision and local changes without leaking paths."""
+
+    try:
+        revision = subprocess.run(
+            ["git", "-C", str(_OPENPI_SOURCE_ROOT), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        changes = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(_OPENPI_SOURCE_ROOT),
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise _openpi_provenance_error("cannot inspect the pinned OpenPI checkout") from exc
+    return revision, changes
+
+
+def _verify_openpi_checkout() -> str:
+    revision, changes = _openpi_checkout_state()
+    if revision != OPENPI_SOURCE_REVISION:
+        raise _openpi_provenance_error(
+            f"the OpenPI checkout is {revision!r}, expected {OPENPI_SOURCE_REVISION!r}"
+        )
+    if changes:
+        raise _openpi_provenance_error("the pinned OpenPI checkout has local source changes")
+    return revision
 
 
 def _canonical_openpi_layout(
@@ -111,9 +167,10 @@ def _canonical_openpi_layout(
     return resolved_origin, resolved_locations
 
 
-def _verify_openpi_source() -> None:
+def _verify_openpi_source() -> str:
     """Bind this process to the OpenPI package pinned by this checkout."""
 
+    source_revision = _verify_openpi_checkout()
     try:
         expected_root = _OPENPI_PACKAGE_ROOT.resolve(strict=True)
         expected_init = (expected_root / "__init__.py").resolve(strict=True)
@@ -151,6 +208,7 @@ def _verify_openpi_source() -> None:
             "the imported 'openpi' module escaped the pinned source tree "
             f"(origin={module_origin}, package_paths={module_locations}, expected={expected_root})"
         )
+    return source_revision
 
 
 def _jax_provenance() -> tuple[str, str, list[dict[str, Any]]]:
@@ -210,13 +268,12 @@ def _server_class():
     return WebsocketPolicyServer
 
 
-def serve(
-    *, checkpoint: str, checkpoint_identity: str, port: int, openpi_source_revision: str
-) -> None:
+def serve(*, checkpoint: str, checkpoint_identity: str, port: int, host: str = "127.0.0.1") -> None:
     """Load one pinned policy and serve it forever on the verified JAX GPU."""
+    host = _validate_host(host)
     checkpoint = _validate_checkpoint_locator(checkpoint)
     checkpoint_identity = _validate_checkpoint_identity(checkpoint_identity)
-    _verify_openpi_source()
+    openpi_source_revision = _verify_openpi_source()
     jax_version, jax_backend, jax_devices = _jax_provenance()
     policy = _load_policy(checkpoint)
     metadata = dict(policy.metadata)
@@ -227,6 +284,7 @@ def serve(
         "openpi_source_revision": openpi_source_revision,
         "policy_config": POLICY_CONFIG,
         "checkpoint_identity": checkpoint_identity,
+        "checkpoint_identity_verified": False,
         "inference_framework": "jax",
         "jax_version": jax_version,
         "jax_backend": jax_backend,
@@ -234,14 +292,22 @@ def serve(
         "gpu_required": True,
     }
 
+    if not _is_loopback_host(host):
+        logging.warning(
+            "OpenPI has no authentication or TLS; protect non-loopback bind host %s "
+            "with a firewall or trusted private network",
+            host,
+        )
     logging.info(
-        "Creating OpenPI server (source=%s, config=%s, checkpoint_identity=%s, backend=%s)",
+        "Creating OpenPI server (source=%s, config=%s, checkpoint_identity=%s, "
+        "host=%s, backend=%s)",
         openpi_source_revision,
         POLICY_CONFIG,
         checkpoint_identity,
+        host,
         jax_backend,
     )
-    server = _server_class()(policy=policy, host="0.0.0.0", port=port, metadata=metadata)
+    server = _server_class()(policy=policy, host=host, port=port, metadata=metadata)
     server.serve_forever()
 
 
@@ -249,8 +315,8 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True, type=_checkpoint_locator)
     parser.add_argument("--checkpoint-identity", required=True, type=_checkpoint_identity)
+    parser.add_argument("--host", type=_host, default="127.0.0.1")
     parser.add_argument("--port", type=_port, default=8000)
-    parser.add_argument("--openpi-source-revision", required=True, type=_source_revision)
     return parser.parse_args(argv)
 
 
@@ -260,8 +326,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     serve(
         checkpoint=args.checkpoint,
         checkpoint_identity=args.checkpoint_identity,
+        host=args.host,
         port=args.port,
-        openpi_source_revision=args.openpi_source_revision,
     )
 
 
