@@ -12,7 +12,8 @@ the data and services they need:
 - `data/` — one prepared row per demo (`*_public.jsonl` holds the instruction,
   `*_env.jsonl` the `env_payload` JSON string the environment rebuilds the
   scene from);
-- `services/` — the MCP services the LIBERO demo talks to, in two tiers.
+- `services/` — fixture and real-model MCP adapters plus the pinned official
+  OpenPI WebSocket server setup and launcher.
 
 All commands below are written to run from the repository root. That matters,
 because the two path families anchor differently: `dataset.path` and
@@ -68,13 +69,114 @@ python examples/robotics/run_libero_demo.py --config examples/robotics/configs/r
 python -m alphaapollo.workflows.main --config examples/robotics/configs/libero_demo.yaml
 ```
 
-## Real-model tier: Pi0.5 and optional SAM3
+## Official OpenPI policy server
 
-`services/pi05_vla_server.py` and `services/sam3_hf_server.py` serve the same
-wire contracts from real checkpoints. They are not started by `serve_local.sh`:
-each takes required flags and loads weights, so launch them by hand. The shipped
-LIBERO recipe is VLA-only and needs Pi0.5; SAM3 is available for custom hybrid
-recipes, but that path is not the validated default.
+The Direct VLA policy layer is designed to use Physical Intelligence's official
+WebSocket protocol. AlphaApollo pins the matching server source under
+`third_party/openpi`, but deliberately keeps its Python 3.11/JAX/CUDA runtime
+separate from AlphaApollo's own environment. This is the same process boundary
+used for an externally launched model server; the scripts below make its source
+and command reproducible from this checkout.
+
+On the GPU host, install `uv`, Git/Git LFS, compiler headers, and the NVIDIA
+runtime first. The pinned upstream release supports Ubuntu 22.04 and documents
+more than 8 GB of GPU memory for inference. Then run the one-time setup from the
+AlphaApollo repository root:
+
+```bash
+./examples/robotics/services/setup_openpi_server.sh
+```
+
+The setup command initializes only the pinned top-level OpenPI submodule and
+runs its locked `uv sync --frozen --no-dev`. It does not install OpenPI into
+AlphaApollo's environment and does not initialize OpenPI's nested ALOHA or
+LIBERO evaluator submodules. Set `ALPHAAPOLLO_OPENPI_VENV` to an absolute path
+before setup and launch if the default `third_party/openpi/.venv` is unsuitable.
+The launcher ignores ambient Python import overrides and verifies in the server
+process that `openpi` resolves to this checkout's pinned source before importing
+JAX or loading a checkpoint. A custom virtual environment must therefore be
+created by this checkout's setup command; an environment containing another
+OpenPI installation is rejected.
+
+Install only the lightweight protocol client in the AlphaApollo evaluation
+environment. At this OpenPI pin, `openpi-client` requires NumPy `<2`, so use
+Python 3.10–3.12 (Python 3.11 is recommended); it is not installable in
+AlphaApollo's Python 3.13 profile:
+
+```bash
+python -m pip install -e third_party/openpi/packages/openpi-client
+```
+
+Start the model server in a separate terminal. The foreground process refuses
+to load the checkpoint unless JAX reports a GPU, owns the loaded model, and
+exits on Ctrl-C:
+
+```bash
+export OPENPI_DATA_HOME=/absolute/writable/openpi-cache
+./examples/robotics/services/serve_openpi_server.sh \
+  --checkpoint gs://openpi-assets/checkpoints/pi05_libero \
+  --checkpoint-identity openpi-assets/pi05_libero \
+  --host 127.0.0.1 \
+  --port 8000
+```
+
+The first remote-checkpoint launch downloads the checkpoint and tokenizer into
+`OPENPI_DATA_HOME` before the port becomes ready; allow time and disk space for
+that download. The launcher supports JAX checkpoints only and rejects converted
+PyTorch checkpoints rather than reporting JAX provenance for a different
+inference framework. Readiness is available at
+`http://127.0.0.1:8000/healthz` once model loading is complete. The WebSocket
+handshake reports the verified OpenPI source revision, fixed policy config,
+operator-supplied public checkpoint label, inference framework, and actual JAX
+backend/devices. It also reports `checkpoint_identity_verified: false` so the
+label cannot be mistaken for a content attestation. The real download locator
+is not included in the handshake or AlphaApollo's launch summary. Remote URIs
+with embedded userinfo, query strings, or fragments are rejected, so use
+ambient credentials. A remote URI is not a content fingerprint: formal runs
+must use a controlled local snapshot, independently verify its fingerprint,
+and record that evidence outside this runtime-only handshake.
+
+From the Python 3.10–3.12 client environment, run the opt-in real GPU smoke. It
+waits for `/healthz`, verifies the handshake provenance and GPU, sends exactly
+one valid synthetic LIBERO observation, and requires finite floating actions of
+shape `(10, 7)` with policy and server timings:
+
+```bash
+python examples/robotics/services/smoke_openpi_server.py \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --expected-checkpoint-identity openpi-assets/pi05_libero \
+  --ready-timeout-s 1800 \
+  --infer-timeout-s 600
+```
+
+Inference is never retried. A timeout, CPU-only server, provenance mismatch,
+server traceback, malformed action tensor, or NaN/Inf exits non-zero. This is a
+manual GPU-host check: ordinary pull-request CI remains checkpoint-free and
+tests only source pinning, the lightweight client, and offline launcher/smoke
+contracts.
+
+This endpoint is WebSocket OpenPI, not MCP. It is intended for the Direct VLA
+policy layer's lightweight client; it cannot be placed directly into a config
+that expects an `/mcp` VLA provider. The shared evaluator still owns observation
+preparation, calls to the policy, action execution, and result recording. The
+launcher only owns the isolated model-serving process.
+
+The launcher binds `127.0.0.1` by default because upstream OpenPI provides no
+authentication or TLS. A client on another host requires an explicit bind such
+as `--host 0.0.0.0`; expose that port only behind a firewall or on a trusted
+private network.
+
+## MCP adapter tier: RLInf Pi0.5 and optional SAM3
+
+`services/pi05_vla_server.py` and `services/sam3_hf_server.py` serve the existing
+MCP wire contracts from real checkpoints. `pi05_vla_server.py` is an RLInf
+adapter that reads AlphaApollo artifact ids and returns MCP `vla_act` actions;
+it is not the official OpenPI WebSocket server above. They are not started by
+`serve_local.sh`: each takes required flags and loads weights, so launch them by
+hand. The shipped LIBERO MCP recipe is VLA-only and needs Pi0.5; SAM3 is
+available for custom hybrid recipes, but that path is not the validated
+default.
 
 ```bash
 python -m pip install -e ".[mcp,robotics-services]"

@@ -2,9 +2,9 @@ name: Architecture foundation
 
 on:
   push:
-    branches: [main, refactor/architecture-vnext]
+    branches: [main, refactor/architecture-vnext, demo/robotics]
   pull_request:
-    branches: [main, refactor/architecture-vnext]
+    branches: [main, refactor/architecture-vnext, demo/robotics]
 
 permissions:
   contents: read
@@ -24,6 +24,13 @@ jobs:
           git submodule update --init --depth 1 third_party/verl third_party/libero
           test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
           test "$(git -C third_party/libero rev-parse HEAD)" = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
+      - name: Verify pinned OpenPI server source
+        if: matrix.python-version == '3.10'
+        env:
+          GIT_LFS_SKIP_SMUDGE: "1"
+        run: |
+          git submodule update --init --depth 1 third_party/openpi
+          test "$(git -C third_party/openpi rev-parse HEAD)" = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -37,6 +44,15 @@ jobs:
       - run: python -m pytest -q
       - run: python -m alphaapollo._schema_export
       - run: python -m compileall -q alphaapollo tests
+      - name: Verify the pinned lightweight OpenPI client after the common suite
+        if: matrix.python-version == '3.10'
+        run: |
+          python -m pip install -e third_party/openpi/packages/openpi-client
+          python -c "from openpi_client import websocket_client_policy; print(websocket_client_policy.__name__)"
+          if [[ -f tests/common/generation/vla/test_openpi.py ]]; then
+            python -m pytest -q tests/common/generation/vla/test_openpi.py \
+              -k call_site_contract_matches_the_pinned_real_client
+          fi
 
   torch-contract:
     runs-on: ubuntu-latest

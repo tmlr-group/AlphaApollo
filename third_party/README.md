@@ -25,6 +25,24 @@ non-interactive `LIBERO_CONFIG_PATH`, and install the MuJoCo/robosuite stack.
 The submodule contains source and benchmark assets, not demonstration datasets.
 LIBERO-Pro remains a separate `rpent-liberopro==0.1.1` package dependency.
 
+## Official OpenPI
+
+- `openpi/` pins Physical Intelligence's OpenPI at
+  `15a9616a00943ada6c20a0f158e3adb39df2ccac`. The source is Apache-2.0; review
+  its `LICENSE` and `LICENSE_GEMMA.txt` before downloading or using a checkpoint
+  or exposing the model service to third parties. AlphaApollo's thin server
+  entry point uses the upstream policy loader and `WebsocketPolicyServer`,
+  adding only GPU preflight and handshake provenance. Its Python 3.11/JAX/CUDA
+  dependencies install into a separate virtual environment. See
+  `examples/robotics/README.md` for setup and launch commands.
+  Model checkpoints and tokenizer assets are downloaded into OpenPI's cache on
+  first use and are not vendored here. The server-only path does not initialize
+  OpenPI's nested ALOHA or LIBERO evaluator submodules.
+
+## Other pinned runtimes
+
+- `verl/` pins the learning runtime used by AlphaApollo's training adapters.
+
 ## Adapted source
 
 - `pi/` contains the MIT license for `earendil-works/pi`. AlphaApollo's
