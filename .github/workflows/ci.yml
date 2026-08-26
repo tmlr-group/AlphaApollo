@@ -18,11 +18,12 @@ jobs:
         python-version: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
-      - name: Verify pinned verl submodule
+      - name: Verify pinned runtime submodules
         if: matrix.python-version == '3.10'
         run: |
-          git submodule update --init --depth 1 third_party/verl
+          git submodule update --init --depth 1 third_party/verl third_party/libero
           test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
+          test "$(git -C third_party/libero rev-parse HEAD)" = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
