@@ -119,7 +119,7 @@ class _Backend:
 
     @property
     def steps_used(self) -> int:
-        return len(self.calls) * 3
+        return len(self.calls)
 
     def reset(
         self,
@@ -136,7 +136,7 @@ class _Backend:
         terminal = self.terminate_after is not None and len(self.calls) >= self.terminate_after
         return RobotTransition(
             observation=_observation(frame=f"frame-{len(self.calls) + 1}"),
-            steps_used=3,
+            steps_used=len(self.calls),
             terminated=terminal,
             truncated=False,
             success=self.terminal_success if terminal else None,
@@ -341,7 +341,7 @@ def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> No
         "set_gripper",
     ]
     assert payload["actions_executed"] == 4
-    assert payload["simulator_steps_executed"] == 12
+    assert payload["simulator_steps_executed"] == 4
     assert payload["vla_inference_calls"] == 2
     assert payload["action_chunks"] == 2
     assert set(payload) == {
@@ -446,7 +446,7 @@ def test_vla_act_stops_chunk_on_backend_terminal_success() -> None:
     assert len(backend.calls) == 1
     assert payload["actions_requested"] == 2
     assert payload["actions_executed"] == 1
-    assert payload["simulator_steps_executed"] == 3
+    assert payload["simulator_steps_executed"] == 1
     assert payload["vla_inference_calls"] == 1
     assert payload["action_chunks"] == 1
     assert set(payload) == {
@@ -1520,7 +1520,7 @@ def test_vla_act_provider_failure_after_a_chunk_reports_authoritative_counters()
     assert payload["error"] == "VLA service crashed mid-call"
     assert "traceback" in payload
     assert payload["actions_executed"] == 2
-    assert payload["simulator_steps_executed"] == backend.steps_used == 6
+    assert payload["simulator_steps_executed"] == backend.steps_used == 2
     # The provider/runtime accounting stays in the raw tool result for the
     # trajectory record, exactly as on success.
     assert payload["actions_requested"] == 2

@@ -274,6 +274,27 @@ def test_remote_execute_failure_latches_unknown_state_until_reset() -> None:
     assert transition.steps_used == 1
 
 
+def test_remote_step_mismatch_latches_unknown_state_until_reset() -> None:
+    transport = _Transport()
+    transport.transitions = [_transition(2, terminal=False)]
+    backend = RemoteBackend(transport)
+    backend.reset(_task(), _context())
+
+    with pytest.raises(RuntimeError, match="expected 1, got 2"):
+        backend.execute(RobotAction(kind="continuous", arguments={"values": [0.1]}))
+
+    with pytest.raises(RuntimeError, match="state is unknown"):
+        backend.observe()
+    with pytest.raises(RuntimeError, match="state is unknown"):
+        backend.execute(RobotAction(kind="continuous", arguments={"values": [0.2]}))
+    assert [call[0] for call in transport.calls].count("robot.execute") == 1
+
+    transport.transitions = [_transition(1, terminal=False)]
+    backend.reset(_task(), _context())
+    transition = backend.execute(RobotAction(kind="continuous", arguments={"values": [0.3]}))
+    assert transition.steps_used == 1
+
+
 class _HttpResponse(AbstractContextManager["_HttpResponse"]):
     def __init__(self, payload: object) -> None:
         self.payload = json.dumps(payload).encode()

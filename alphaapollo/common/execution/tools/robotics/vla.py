@@ -236,7 +236,7 @@ class VLAActTool:
                         raise TypeError("backend.execute() must return RobotTransition")
                     action_in_flight = False
                     actions_executed += 1
-                    confirmed_simulator_steps += transition.steps_used
+                    confirmed_simulator_steps = transition.steps_used - episode_steps_before
                     if transition.done:
                         break
                 assert transition is not None

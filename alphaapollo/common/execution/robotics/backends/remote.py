@@ -424,7 +424,7 @@ class RemoteBackend:
             raise
         expected_steps = self._steps_used + 1
         if transition.steps_used != expected_steps:
-            self._unknown = True
+            self._episode_unknown = True
             raise RuntimeError(
                 "remote transition steps_used must be cumulative and advance by one: "
                 f"expected {expected_steps}, got {transition.steps_used}"
