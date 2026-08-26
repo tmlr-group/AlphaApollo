@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from alphaapollo.evolving.memory import (
     Mem0MemoryAdapter,
@@ -58,6 +59,16 @@ def test_working_memory_filters_scope_before_semantic_ranking() -> None:
     assert memory.dedup(visible)
 
 
+def test_memory_scope_rejects_whitespace_before_calling_mem0() -> None:
+    with pytest.raises(ValidationError, match="must not contain whitespace"):
+        MemoryScope(namespace_id="aime demo", task_id="task", run_id="run-1")
+
+
+def test_working_memory_rejects_negative_dedup_threshold_at_construction() -> None:
+    with pytest.raises(ValueError, match=r"within \[0, 1\]"):
+        WorkingMemory(dedup_threshold=-0.1)
+
+
 class _FakeMem0:
     def __init__(
         self,
@@ -70,10 +81,11 @@ class _FakeMem0:
         self.records: list[dict[str, Any]] = []
         self.add_calls: list[dict[str, Any]] = []
 
-    def add(self, memory: str, **kwargs: Any) -> dict[str, Any]:
+    def add(self, memory: str, **kwargs: Any) -> list[dict[str, Any]]:
+        _validate_entity_ids(kwargs)
         self.add_calls.append({"memory": memory, **kwargs})
         if self.empty_add:
-            return {"results": []}
+            return []
         record = {
             "id": f"mem-{len(self.records)}",
             "memory": memory,
@@ -84,18 +96,33 @@ class _FakeMem0:
             "score": 0.9,
         }
         self.records.append(record)
-        return {"results": [{"id": record["id"], "event": self.add_event}]}
+        return [{"id": record["id"], "event": self.add_event}]
 
     def search(self, query: str, **kwargs: Any) -> dict[str, Any]:
         del query
         filters = kwargs["filters"]
+        _validate_entity_ids(filters)
+        threshold = float(kwargs.get("threshold", 0.1))
+        top_k = int(kwargs.get("top_k", 100))
         return {
             "results": [
                 item
                 for item in self.records
-                if all(item[key] == filters[key] for key in ("user_id", "agent_id", "run_id"))
-            ]
+                if item["score"] >= threshold
+                and all(item[key] == filters[key] for key in ("user_id", "agent_id", "run_id"))
+            ][:top_k]
         }
+
+
+def _validate_entity_ids(values: dict[str, Any]) -> None:
+    for key in ("user_id", "agent_id", "run_id"):
+        value = values[key]
+        if (
+            not isinstance(value, str)
+            or not value
+            or any(character.isspace() for character in value)
+        ):
+            raise ValueError(f"invalid {key}")
 
 
 def test_mem0_adapter_uses_exact_content_and_all_scope_filters() -> None:
@@ -118,6 +145,40 @@ def test_mem0_adapter_uses_exact_content_and_all_scope_filters() -> None:
         )
         == ()
     )
+
+
+def test_mem0_fake_models_real_threshold_top_k_and_bare_add_result() -> None:
+    client = _FakeMem0()
+    first = _entry("first", run="run-1")
+    second = _entry("second", run="run-1")
+
+    first_result = client.add(
+        first.model_dump_json(),
+        user_id="bio",
+        agent_id="gene-task",
+        run_id="run-1",
+        metadata={},
+        infer=False,
+    )
+    client.add(
+        second.model_dump_json(),
+        user_id="bio",
+        agent_id="gene-task",
+        run_id="run-1",
+        metadata={},
+        infer=False,
+    )
+    client.records[0]["score"] = 0.05
+
+    found = client.search(
+        "query",
+        filters={"user_id": "bio", "agent_id": "gene-task", "run_id": "run-1"},
+        threshold=0.1,
+        top_k=1,
+    )
+
+    assert isinstance(first_result, list)
+    assert [record["memory"] for record in found["results"]] == [second.model_dump_json()]
 
 
 def test_mem0_adapter_fails_closed_when_write_is_not_acknowledged() -> None:

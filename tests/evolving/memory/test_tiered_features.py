@@ -15,6 +15,7 @@ from alphaapollo.evolving.memory import (
     MemoryScope,
     Tier,
     TieredMemory,
+    WorkingMemory,
 )
 from alphaapollo.evolving.memory.grep_stm import (
     FileSource,
@@ -110,6 +111,16 @@ def test_tiered_lexical_channel_never_crosses_scope() -> None:
     memory.write(hidden)
 
     assert memory.query("ERR42", reader=visible.scope) == (visible,)
+
+
+def test_tiered_lexical_channel_queries_persistent_memory_after_restart() -> None:
+    persistent = WorkingMemory()
+    visible = _entry("durable lexical marker ERR42")
+    persistent.write(visible)
+    restarted = TieredMemory(persistent=persistent, default_tiers=(Tier.LEXICAL,))
+
+    assert restarted.snapshot(reader=visible.scope) == ()
+    assert restarted.query("ERR42", reader=visible.scope) == (visible,)
 
 
 def test_tiered_lexical_channel_bounds_large_model_context() -> None:

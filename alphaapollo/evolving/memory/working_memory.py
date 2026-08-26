@@ -98,9 +98,9 @@ class WorkingMemory:
             isinstance(dedup_threshold, bool)
             or not isinstance(dedup_threshold, (int, float))
             or not math.isfinite(float(dedup_threshold))
-            or not -1.0 <= float(dedup_threshold) <= 1.0
+            or not 0.0 <= float(dedup_threshold) <= 1.0
         ):
-            raise WorkingMemoryError("dedup_threshold must be finite and within [-1, 1]")
+            raise WorkingMemoryError("dedup_threshold must be finite and within [0, 1]")
         self._dedup_threshold = float(dedup_threshold)
         self._entries: dict[str, MemoryEntry] = {}
         self._vectors: dict[str, FloatVector] = {}

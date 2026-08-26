@@ -215,7 +215,7 @@ def test_bio_session_does_not_store_failed_unverified_attempt(tmp_path) -> None:
     assert not (tmp_path / "memory.jsonl").exists()
 
 
-def test_bio_session_recovers_effect_without_repeating_write(tmp_path) -> None:
+def test_bio_session_replays_exact_write_instead_of_similarity_dedup(tmp_path) -> None:
     class CountingMemory(WorkingMemory):
         writes = 0
 
@@ -237,6 +237,7 @@ def test_bio_session_recovers_effect_without_repeating_write(tmp_path) -> None:
         json.dumps(
             {
                 "version": 1,
+                "run_id": "run-1",
                 "kind": "write_intent",
                 "entry_id": entry_id,
                 "entry": entry.model_dump(mode="json"),
@@ -258,8 +259,61 @@ def test_bio_session_recovers_effect_without_repeating_write(tmp_path) -> None:
         memory=memory,
     )
 
-    assert memory.writes == before
+    assert memory.writes == before + 1
     assert "write_committed" in journal.read_text(encoding="utf-8")
+
+
+def test_bio_journal_recovery_isolated_by_run_id(tmp_path) -> None:
+    journal = tmp_path / "memory.jsonl"
+    first = BioMemorySession(
+        BioMemoryConfig(
+            task_id="gene-task",
+            run_id="run-1",
+            journal_path=journal,
+            discovery_budget_count=1,
+            mode=MemoryMode.WORKING,
+            profile="full",
+        )
+    )
+    result, candidate = _accepted_result()
+    first.observe(result)
+    first.sync_scratchpad("run-one notes", source_event_id="proposal-1")
+
+    second = BioMemorySession(
+        BioMemoryConfig(
+            task_id="gene-task",
+            run_id="run-2",
+            journal_path=journal,
+            discovery_budget_count=1,
+            mode=MemoryMode.WORKING,
+            profile="full",
+        )
+    )
+    recalled = second.recall(ProposalContext(accepted_head=candidate))
+
+    assert not [item for item in recalled if item.get("domain") == "bio_ranking"]
+    assert recalled[-1]["domain"] == "branch_scratchpad"
+    assert recalled[-1]["content"] == ""
+
+
+def test_bio_observe_uses_ranking_artifact_when_event_ref_is_absent(tmp_path) -> None:
+    config = BioMemoryConfig(
+        task_id="gene-task",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+        discovery_budget_count=1,
+        mode=MemoryMode.WORKING,
+    )
+    result, _ = _accepted_result()
+
+    BioMemorySession(config).observe(result.model_copy(update={"event_artifact_refs": ()}))
+
+    intent = next(
+        json.loads(line)
+        for line in config.journal_path.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["kind"] == "write_intent"
+    )
+    assert intent["entry"]["provenance"]["source_event_id"] == "ranking-artifact"
 
 
 def test_bio_full_profile_recalls_lexical_result_and_scratchpad_after_restart(tmp_path) -> None:

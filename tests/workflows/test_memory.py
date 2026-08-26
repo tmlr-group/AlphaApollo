@@ -16,7 +16,9 @@ from alphaapollo.evolving.memory import (
     MemoryLifetime,
     MemoryProvenance,
     MemoryScope,
+    TieredMemory,
     WorkingMemory,
+    canonical_entry_id,
 )
 from alphaapollo.evolving.memory.scratchpad import SCRATCHPAD_FILE_CAP
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask, AgentTurn
@@ -677,6 +679,117 @@ def test_external_agent_scratchpad_is_read_with_a_hard_size_bound(tmp_path) -> N
 
     with pytest.raises(ValueError, match="exceeds"):
         session.observe_agent_workspace(task, tmp_path / "workspace")
+
+
+def test_external_agent_scratchpad_replaces_invalid_utf8_after_a_successful_call(tmp_path) -> None:
+    session = WorkflowMemorySession(
+        MemoryConfig(profile="full"),
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+    )
+    task = SimpleNamespace(
+        metadata={
+            "actor": "solver",
+            "workflow_input_id": "aime-one",
+            "workflow_step_id": "revise",
+            "branch_index": 0,
+        }
+    )
+    scratchpad = tmp_path / "workspace" / ".alphaapollo" / "scratchpad.md"
+    scratchpad.parent.mkdir(parents=True)
+    scratchpad.write_bytes(b"facts:\xff")
+
+    session.observe_agent_workspace(task, tmp_path / "workspace")
+
+    assert session.scratchpad_content(input_id="aime-one", branch_index=0) == "facts:\ufffd"
+
+
+def test_workflow_prompt_renders_plain_text_memory_without_crashing(tmp_path) -> None:
+    session = WorkflowMemorySession(
+        MemoryConfig(),
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+    )
+    workflow_input = WorkflowInput(input_id="aime-one", problem="problem")
+    session.write(
+        MemoryEntry(
+            kind=MemoryKind.CLAIM,
+            content="plain verified note",
+            scope=MemoryScope(
+                namespace_id="workflow:workflow",
+                task_id="aime-one:branch-0",
+                run_id="run-1",
+            ),
+            provenance=MemoryProvenance(actor_id="test", source_event_id="event-1"),
+        )
+    )
+
+    prompt = session.augment_prompt(
+        workflow_input,
+        branch_index=0,
+        step_id="revise",
+        prompt="try again",
+    )
+
+    assert "plain verified note" in prompt
+
+
+def test_workflow_recovery_replays_exact_write_instead_of_similarity_dedup(tmp_path) -> None:
+    class SimilarityTrapMemory(WorkingMemory):
+        def __init__(self) -> None:
+            super().__init__()
+            self.writes = 0
+            self.dedup_calls = 0
+
+        def write(self, entry: MemoryEntry) -> str:
+            self.writes += 1
+            return super().write(entry)
+
+        def dedup(self, entry: MemoryEntry, *, threshold=None) -> bool:
+            del entry, threshold
+            self.dedup_calls += 1
+            return True
+
+    entry = MemoryEntry(
+        kind=MemoryKind.RESULT,
+        content='{"answer":205}',
+        scope=MemoryScope(
+            namespace_id="workflow:workflow",
+            task_id="aime-one:branch-0",
+            run_id="run-1",
+        ),
+        provenance=MemoryProvenance(actor_id="verifier", source_event_id="verify-205"),
+    )
+    entry_id = canonical_entry_id(entry)
+    journal = tmp_path / "memory.jsonl"
+    journal.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "run_id": "run-1",
+                "kind": "write_intent",
+                "entry_id": entry_id,
+                "entry": entry.model_dump(mode="json"),
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    persistent = SimilarityTrapMemory()
+
+    WorkflowMemorySession(
+        MemoryConfig(),
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=journal,
+        memory=TieredMemory(persistent=persistent),
+    )
+
+    assert persistent.writes == 1
+    assert persistent.dedup_calls == 0
+    assert "write_committed" in journal.read_text(encoding="utf-8")
 
 
 def test_workflow_recovery_ignores_only_a_torn_final_journal_record(tmp_path) -> None:

@@ -258,7 +258,11 @@ class BioMemorySession:
             scope=self.scope,
             provenance=MemoryProvenance(
                 actor_id="bio-evolution-coordinator",
-                source_event_id=result.event_artifact_refs[0],
+                source_event_id=(
+                    result.event_artifact_refs[0]
+                    if result.event_artifact_refs
+                    else evaluation.ranking_ref
+                ),
                 artifact_ids=record.artifact_refs,
             ),
             # Evaluation aggregates are benchmark-run evidence, not general facts.
@@ -298,6 +302,10 @@ class BioMemorySession:
         for record in records:
             try:
                 item = record.value
+                if not isinstance(item, Mapping):
+                    raise ValueError
+                if item.get("run_id") != self.config.run_id:
+                    continue
                 if item["version"] != 1:
                     raise ValueError
                 if item["kind"] == "write_intent":
@@ -327,12 +335,7 @@ class BioMemorySession:
                 if callable(warm):
                     warm(entry)
                 continue
-            already_stored = self._memory.dedup(entry)
-            stored_id = entry_id if already_stored else self._memory.write(entry)
-            if already_stored:
-                warm = getattr(self._memory, "warm", None)
-                if callable(warm):
-                    warm(entry)
+            stored_id = self._memory.write(entry)
             if stored_id != entry_id:
                 raise RuntimeError("memory recovery returned a non-canonical entry id")
             self._append_journal({"version": 1, "kind": "write_committed", "entry_id": entry_id})
@@ -340,8 +343,9 @@ class BioMemorySession:
     def _append_journal(self, record: Mapping[str, Any]) -> None:
         path = self.config.journal_path
         path.parent.mkdir(parents=True, exist_ok=True)
+        event = {"version": 1, "run_id": self.config.run_id, **dict(record)}
         with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(dict(record), sort_keys=True, separators=(",", ":")) + "\n")
+            handle.write(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
 

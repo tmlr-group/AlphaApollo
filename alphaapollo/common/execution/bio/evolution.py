@@ -13,6 +13,7 @@ import json
 import math
 import os
 import uuid
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -227,7 +228,15 @@ class StateEvolutionRunner:
         """Notify after the evolution event and state transition are durable."""
 
         if self._result_observer is not None:
-            self._result_observer(result)
+            try:
+                self._result_observer(result)
+            except Exception as exc:  # noqa: BLE001 - optional observer cannot erase evaluation
+                warnings.warn(
+                    "result observer failed after the evaluation was durably recorded "
+                    f"({type(exc).__name__}); the evaluation result remains valid",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
         return result
 
     def _validate_complete(self, strategy: RankingStrategy) -> None:

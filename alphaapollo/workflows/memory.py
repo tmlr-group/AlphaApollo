@@ -134,7 +134,7 @@ class WorkflowMemorySession:
         if self.profile.retrieval_enabled:
             entries = self._memory.query(query, reader=scope, top_k=self.config.top_k)
             if entries:
-                records = [json.loads(entry.content) for entry in entries]
+                records = [_memory_record(entry) for entry in entries]
                 context = (
                     f"{WORKFLOW_MEMORY_HEADER}\n"
                     "These records contain earlier outputs and normalized domain evidence from "
@@ -380,10 +380,12 @@ class WorkflowMemorySession:
             if entry_id in committed:
                 self._memory.warm(entry)
                 continue
-            already_stored = self._memory.dedup(entry)
-            stored_id = entry_id if already_stored else self._memory.write(entry)
-            if already_stored:
-                self._memory.warm(entry)
+            # An intent without a commit is ambiguous: the provider may have
+            # accepted the exact write before the process stopped. Replaying the
+            # immutable, content-addressed entry is the only recovery action that
+            # can truthfully justify appending ``write_committed``. Similarity is
+            # not identity and must never decide this state transition.
+            stored_id = self._memory.write(entry)
             if stored_id != entry_id:
                 raise RuntimeError("workflow memory recovery returned a non-canonical entry id")
             self._append_journal({"kind": "write_committed", "entry_id": entry_id})
@@ -447,7 +449,7 @@ def _read_agent_scratchpad(workspace: Path) -> str:
         raw = b"".join(chunks)
         if len(raw) > byte_cap:
             raise ValueError(f"scratchpad exceeds {SCRATCHPAD_FILE_CAP} characters")
-        content = raw.decode("utf-8")
+        content = raw.decode("utf-8", errors="replace")
         if len(content) > SCRATCHPAD_FILE_CAP:
             raise ValueError(f"scratchpad exceeds {SCRATCHPAD_FILE_CAP} characters")
         return content
@@ -461,10 +463,13 @@ def _read_agent_scratchpad(workspace: Path) -> str:
         os.close(root_fd)
 
 
-def _verification_memory_adapter() -> WorkflowMemoryAdapter:
-    """Load the default producer without making verification a memory contract."""
+def _memory_record(entry: MemoryEntry) -> object:
+    """Render structured entries as JSON and preserve valid plain-text entries."""
 
-    return build_workflow_memory_adapter("verification")
+    try:
+        return json.loads(entry.content)
+    except json.JSONDecodeError:
+        return entry.content
 
 
 __all__ = [

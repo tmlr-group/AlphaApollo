@@ -118,6 +118,27 @@ def test_result_observer_sees_only_durable_evaluated_results(tmp_path):
     assert len((tmp_path / "events.jsonl").read_text().splitlines()) == 2
 
 
+def test_result_observer_failure_does_not_destroy_completed_evaluation(tmp_path):
+    seed = strategy("s0", ("a", "b", "c"))
+
+    def fail_observer(_result):
+        raise RuntimeError("memory unavailable")
+
+    run, _ = runner(
+        tmp_path,
+        [],
+        [evaluation(0.4, 0.6)],
+        result_observer=fail_observer,
+    )
+
+    with pytest.warns(RuntimeWarning, match="result observer failed"):
+        result = run.seed(seed)
+
+    assert result.accepted
+    assert run.state.head == seed
+    assert json.loads((tmp_path / "events.jsonl").read_text())["kind"] == "seeded"
+
+
 def test_reject_and_failure_do_not_move_head(tmp_path):
     seed = strategy("s0", ("a", "b", "c"))
     rejected = strategy("s1", ("b", "a", "c"), "s0", 1)

@@ -1,7 +1,6 @@
 """Scoped reasoning memory with optional persistent backends."""
 
 from .backends import DEFAULT_MEMORY_BACKENDS, MemoryBackendRegistry
-from .extraction import extract_memory_content
 from .interface import (
     MemoryEntry,
     MemoryKind,
@@ -12,7 +11,6 @@ from .interface import (
     SharedMemory,
     canonical_entry_id,
 )
-from .metrics import MemoryEffect, RunSummary, memory_effect
 from .persistent import Mem0MemoryAdapter, Mem0MemoryError
 from .tiered import (
     MemoryPolicyError,
@@ -35,7 +33,6 @@ __all__ = [
     "Mem0MemoryAdapter",
     "Mem0MemoryError",
     "MemoryEntry",
-    "MemoryEffect",
     "MemoryKind",
     "MemoryLifetime",
     "MemoryMode",
@@ -53,7 +50,4 @@ __all__ = [
     "WorkingMemory",
     "WorkingMemoryError",
     "canonical_entry_id",
-    "extract_memory_content",
-    "memory_effect",
-    "RunSummary",
 ]

@@ -47,6 +47,8 @@ class MemoryScope(BaseModel):
     def _nonempty(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("memory scope identifiers must be non-empty")
+        if any(character.isspace() for character in value):
+            raise ValueError("memory scope identifiers must not contain whitespace")
         return value
 
     def allows(self, reader: MemoryScope, lifetime: MemoryLifetime) -> bool:

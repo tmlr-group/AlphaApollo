@@ -101,11 +101,30 @@ class TieredMemory:
         if top_k < 1:
             raise ValueError("top_k must be positive")
         selected = self._default_tiers if tiers is None else _coerce_tiers(tiers)
+        persistent_candidates = (
+            self._persistent.query(query, reader=reader, top_k=top_k)
+            if self._persistent is not None
+            and (Tier.SEMANTIC in selected or Tier.LEXICAL in selected)
+            else ()
+        )
         rankings: list[tuple[MemoryEntry, ...]] = []
         if Tier.SEMANTIC in selected:
-            rankings.append(self._semantic(query, reader=reader, top_k=top_k))
+            rankings.append(
+                self._semantic(
+                    query,
+                    reader=reader,
+                    top_k=top_k,
+                    persistent_candidates=persistent_candidates,
+                )
+            )
         if Tier.LEXICAL in selected:
-            rankings.append(self._lexical(query, reader=reader))
+            rankings.append(
+                self._lexical(
+                    query,
+                    reader=reader,
+                    persistent_candidates=persistent_candidates,
+                )
+            )
         if Tier.PROCEDURAL in selected:
             rankings.append(self._procedural.query(query, reader=reader, top_k=top_k))
         write_order = {
@@ -129,7 +148,14 @@ class TieredMemory:
             and self._persistent.dedup(entry, threshold=persistent_threshold)
         )
 
-    def _semantic(self, query: str, *, reader: MemoryScope, top_k: int) -> tuple[MemoryEntry, ...]:
+    def _semantic(
+        self,
+        query: str,
+        *,
+        reader: MemoryScope,
+        top_k: int,
+        persistent_candidates: Sequence[MemoryEntry],
+    ) -> tuple[MemoryEntry, ...]:
         # Fusion needs each local ranking beyond the final cutoff; otherwise a
         # semantic top-1 receives two-channel credit while the lexical top-1 is
         # absent from the semantic ranking entirely.
@@ -141,16 +167,27 @@ class TieredMemory:
                 top_k=max(top_k, visible_count),
             )
         )
-        if self._persistent is not None:
-            candidates.extend(self._persistent.query(query, reader=reader, top_k=top_k))
+        candidates.extend(persistent_candidates)
         unique: dict[str, MemoryEntry] = {}
         for entry in candidates:
             if entry.visible_to(reader):
                 unique.setdefault(canonical_entry_id(entry), entry)
         return tuple(unique.values())
 
-    def _lexical(self, query: str, *, reader: MemoryScope) -> tuple[MemoryEntry, ...]:
-        entries = self._working.snapshot(reader=reader)
+    def _lexical(
+        self,
+        query: str,
+        *,
+        reader: MemoryScope,
+        persistent_candidates: Sequence[MemoryEntry],
+    ) -> tuple[MemoryEntry, ...]:
+        candidates = list(self._working.snapshot(reader=reader))
+        candidates.extend(persistent_candidates)
+        entries_by_id: dict[str, MemoryEntry] = {}
+        for entry in candidates:
+            if entry.visible_to(reader) and self._entry_gate(entry):
+                entries_by_id.setdefault(canonical_entry_id(entry), entry)
+        entries = tuple(entries_by_id.values())
         if not entries:
             return ()
         tokens = _bounded_lexical_tokens(query)
