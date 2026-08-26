@@ -94,6 +94,10 @@ alphaapollo:
         train: [*circle_task]
         val: [*circle_task]
       optimizer_config:
+        reflection_strategy: combee
+        combee:
+          duplication_factor: 2
+          batch_reflection: true
         objective: Improve the solver system prompt so the complete Workflow produces a valid circle-packing program with higher trusted reward.
         background: Preserve the exact program interface and XML tags. Prefer robust deterministic constructions, check boundary and non-overlap constraints, and maximize the independently recomputed radius sum.
         reflection_minibatch_size: 1

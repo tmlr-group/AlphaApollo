@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, runtime_checkable
 
@@ -20,6 +20,16 @@ class MessageLLM(Protocol):
     """Lightweight chat seam used only for optimizer reflection calls."""
 
     def propose(self, messages: list[dict[str, str]]) -> str: ...
+
+
+@runtime_checkable
+class BatchMessageLLM(MessageLLM, Protocol):
+    """Optional ordered batch extension for reflection transports."""
+
+    def propose_batch(
+        self,
+        messages: Sequence[list[dict[str, str]]],
+    ) -> list[str]: ...
 
 
 class MessageLLMError(RuntimeError):
@@ -62,6 +72,12 @@ class GenerationMessageLLM:
     def propose(self, messages: list[dict[str, str]]) -> str:
         return self._propose(messages, timeout_s=self._request_timeout_s)
 
+    def propose_batch(
+        self,
+        messages: Sequence[list[dict[str, str]]],
+    ) -> list[str]:
+        return self._propose_batch(messages, timeout_s=self._request_timeout_s)
+
     def propose_with_timeout(
         self,
         messages: list[dict[str, str]],
@@ -70,6 +86,65 @@ class GenerationMessageLLM:
     ) -> str:
         """Cap one provider request by the remaining run-level deadline."""
 
+        effective = self._effective_timeout(timeout_s)
+        return self._propose(messages, timeout_s=effective)
+
+    def propose_batch_with_timeout(
+        self,
+        messages: Sequence[list[dict[str, str]]],
+        *,
+        timeout_s: float,
+    ) -> list[str]:
+        """Cap every request in one provider batch by the run-level deadline."""
+
+        effective = self._effective_timeout(timeout_s)
+        return self._propose_batch(messages, timeout_s=effective)
+
+    def _propose(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        timeout_s: float | None,
+    ) -> str:
+        response = self._backend.generate(self._request(messages, timeout_s=timeout_s))
+        return self._visible_text(response)
+
+    def _propose_batch(
+        self,
+        messages: Sequence[list[dict[str, str]]],
+        *,
+        timeout_s: float | None,
+    ) -> list[str]:
+        requests = [self._request(item, timeout_s=timeout_s) for item in messages]
+        if not requests:
+            return []
+        responses = list(self._backend.generate_batch(requests))
+        if len(responses) != len(requests):
+            raise MessageLLMError(
+                f"reflection batch returned {len(responses)} responses for {len(requests)} requests"
+            )
+        return [self._visible_text(response) for response in responses]
+
+    def _request(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        timeout_s: float | None,
+    ) -> GenerationRequest:
+        provider_options = dict(self._provider_options)
+        if timeout_s is not None:
+            # This transport option is enforced by the client rather than sent
+            # to the model server as a generation parameter.
+            provider_options["timeout"] = timeout_s
+        return GenerationRequest(
+            request_id=uuid.uuid4().hex,
+            model=self._model,
+            messages=messages,
+            sampling=self._sampling,
+            provider_options=provider_options,
+        )
+
+    def _effective_timeout(self, timeout_s: float) -> float:
         if (
             isinstance(timeout_s, bool)
             or not isinstance(timeout_s, (int, float))
@@ -80,29 +155,9 @@ class GenerationMessageLLM:
         effective = float(timeout_s)
         if self._request_timeout_s is not None:
             effective = min(effective, self._request_timeout_s)
-        return self._propose(messages, timeout_s=effective)
+        return effective
 
-    def _propose(
-        self,
-        messages: list[dict[str, str]],
-        *,
-        timeout_s: float | None,
-    ) -> str:
-        provider_options = dict(self._provider_options)
-        if timeout_s is not None:
-            # ``timeout`` is the OpenAI client per-request deadline. It is kept
-            # outside ``extra_body`` so it is enforced by the transport rather
-            # than forwarded to the model server as a generation parameter.
-            provider_options["timeout"] = timeout_s
-        response = self._backend.generate(
-            GenerationRequest(
-                request_id=uuid.uuid4().hex,
-                model=self._model,
-                messages=messages,
-                sampling=self._sampling,
-                provider_options=provider_options,
-            )
-        )
+    def _visible_text(self, response: Any) -> str:
         if response.finish_reason == "length":
             raise MessageLLMError("reflection completion was truncated")
         if response.finish_reason not in (None, "", "stop", "tool_calls"):
@@ -116,6 +171,19 @@ class GenerationMessageLLM:
         if not visible:
             raise MessageLLMError("reflection completion has no visible text")
         return visible
+
+    @property
+    def run_identity(self) -> dict[str, Any]:
+        """Return non-secret result-affecting model settings for resume identity."""
+
+        return {
+            "model": self._model,
+            "temperature": self._sampling.temperature,
+            "max_tokens": self._sampling.max_tokens,
+            "top_p": self._sampling.top_p,
+            "strip_inline_thinking": self._strip_inline_thinking,
+            "request_timeout_s": self._request_timeout_s,
+        }
 
 
 class ProviderOptionsBackend:
@@ -133,6 +201,14 @@ class ProviderOptionsBackend:
         merged = dict(self._provider_options)
         merged.update(request.provider_options)
         return self._backend.generate(replace(request, provider_options=merged))
+
+    def generate_batch(self, requests: Sequence[GenerationRequest]):
+        bound = []
+        for request in requests:
+            merged = dict(self._provider_options)
+            merged.update(request.provider_options)
+            bound.append(replace(request, provider_options=merged))
+        return self._backend.generate_batch(bound)
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +264,7 @@ def as_task_sampler(value: TaskSampler | MessageLLM) -> TaskSampler:
 
 
 __all__ = [
+    "BatchMessageLLM",
     "GenerationMessageLLM",
     "MessageLLM",
     "MessageLLMError",

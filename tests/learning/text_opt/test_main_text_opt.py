@@ -118,7 +118,7 @@ def test_learning_extra_installs_the_official_text_opt_backends() -> None:
     extras = metadata["project"]["optional-dependencies"]
 
     assert "textgrad==0.1.8" in extras["learning"]
-    assert "gepa==0.1.3" in extras["learning"]
+    assert "gepa==0.1.4" in extras["learning"]
     skillopt_requirement = (
         "skillopt @ git+https://github.com/microsoft/SkillOpt.git"
         "@e4ea6a6771e797ef820cdd8bfea64c57e0481065"

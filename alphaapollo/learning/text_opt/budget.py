@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -148,6 +149,43 @@ class MeteredLLM:
             except BudgetExceeded as budget_exc:
                 raise budget_exc from exc
             raise
+        self._meter.check_wall_time()
+        return result
+
+    def propose_batch(
+        self,
+        messages: Sequence[list[dict[str, str]]],
+    ) -> list[str]:
+        """Charge a complete ordered batch before dispatch, with sequential fallback."""
+
+        batch = list(messages)
+        self._meter.check(self._kind, len(batch))
+        if not batch:
+            return []
+        propose_batch_with_timeout = getattr(self._llm, "propose_batch_with_timeout", None)
+        propose_batch = getattr(self._llm, "propose_batch", None)
+        if not callable(propose_batch_with_timeout) and not callable(propose_batch):
+            return [self.propose(item) for item in batch]
+
+        self._meter.charge(self._kind, len(batch))
+        timeout_s = self._meter.remaining_wall_time_s()
+        try:
+            result = (
+                propose_batch_with_timeout(batch, timeout_s=timeout_s)
+                if callable(propose_batch_with_timeout)
+                else propose_batch(batch)
+            )
+        except Exception as exc:
+            try:
+                self._meter.check_wall_time()
+            except BudgetExceeded as budget_exc:
+                raise budget_exc from exc
+            raise
+        result = list(result)
+        if len(result) != len(batch):
+            raise ValueError(
+                f"reflection batch returned {len(result)} results for {len(batch)} requests"
+            )
         self._meter.check_wall_time()
         return result
 

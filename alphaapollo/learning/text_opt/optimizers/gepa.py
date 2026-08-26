@@ -24,6 +24,7 @@ private source row inside this adapter.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +40,11 @@ from alphaapollo.learning.text_opt.fitness import (
     ScoreFn,
     validate_score_result,
 )
-from alphaapollo.learning.text_opt.run_state import build_run_manifest, prepare_run_directory
+from alphaapollo.learning.text_opt.run_state import (
+    build_run_manifest,
+    component_identity_digest,
+    prepare_run_directory,
+)
 from alphaapollo.learning.text_opt.sampling import (
     MessageLLM,
     TaskSampler,
@@ -83,6 +88,25 @@ def _messages(prompt: str | list[dict[str, Any]]) -> list[dict[str, str]]:
             }
         )
     return messages
+
+
+class _GEPAReflectionModel:
+    """Route GEPA callable and batch reflection through AlphaApollo metering."""
+
+    def __init__(self, reflection: MeteredLLM) -> None:
+        self._reflection = reflection
+
+    def __call__(self, prompt: str | list[dict[str, Any]]) -> str:
+        try:
+            return self._reflection.propose(_messages(prompt))
+        except BudgetExceeded as exc:
+            raise _GEPABudgetAbort(exc) from exc
+
+    def batch_complete(self, messages: list[list[dict[str, Any]]]) -> list[str]:
+        try:
+            return self._reflection.propose_batch([_messages(prompt) for prompt in messages])
+        except BudgetExceeded as exc:
+            raise _GEPABudgetAbort(exc) from exc
 
 
 class _BestObserver:
@@ -178,8 +202,10 @@ def optimize_text(
         "background",
         "cache_evaluation",
         "candidate_selection_strategy",
+        "combee",
         "objective",
         "reflection_minibatch_size",
+        "reflection_strategy",
         "resume",
         "run_dir",
     }
@@ -194,6 +220,30 @@ def optimize_text(
             raise TypeError(f"GEPA optimizer_config.{name} must be a non-empty string")
     if "background" in options and not isinstance(options["background"], str):
         raise TypeError("GEPA optimizer_config.background must be a string")
+    reflection_strategy = options.get("reflection_strategy", "standard")
+    if not isinstance(reflection_strategy, str):
+        raise TypeError("GEPA optimizer_config.reflection_strategy must be a string")
+    if reflection_strategy not in {"standard", "combee"}:
+        raise ValueError("GEPA reflection_strategy must be 'standard' or 'combee'")
+    raw_combee = options.get("combee")
+    if reflection_strategy == "standard" and raw_combee is not None:
+        raise ValueError("GEPA optimizer_config.combee requires reflection_strategy='combee'")
+    if raw_combee is not None and not isinstance(raw_combee, Mapping):
+        raise TypeError("GEPA optimizer_config.combee must be a mapping")
+    combee = dict(raw_combee or {})
+    unknown_combee = set(combee) - {"batch_reflection", "duplication_factor"}
+    if unknown_combee:
+        raise ValueError(f"unknown GEPA ComBEE fields: {sorted(unknown_combee)}")
+    duplication_factor = combee.get("duplication_factor", 2)
+    if (
+        isinstance(duplication_factor, bool)
+        or not isinstance(duplication_factor, int)
+        or duplication_factor < 1
+    ):
+        raise ValueError("GEPA ComBEE duplication_factor must be an integer >= 1")
+    batch_reflection = combee.get("batch_reflection", True)
+    if not isinstance(batch_reflection, bool):
+        raise TypeError("GEPA ComBEE batch_reflection must be a boolean")
     reflection_minibatch_size = options.get("reflection_minibatch_size", batch_size)
     if isinstance(reflection_minibatch_size, bool) or not isinstance(
         reflection_minibatch_size, int
@@ -218,6 +268,8 @@ def optimize_text(
             ) from exc
         raise
 
+    installed_gepa_version = distribution_version("gepa")
+
     budget = budget or Budget()
     run_dir: str | None = None
     if options.get("run_dir") is not None:
@@ -232,7 +284,7 @@ def optimize_text(
         resume = options.get("resume", False)
         manifest = build_run_manifest(
             backend="GEPA",
-            backend_version="0.1.3",
+            backend_version=installed_gepa_version,
             seed_text=seed_text,
             trainset=trainset,
             valset=valset,
@@ -243,6 +295,19 @@ def optimize_text(
             batch_size=batch_size,
             optimizer_options={
                 key: value for key, value in options.items() if key not in {"resume", "run_dir"}
+            }
+            | {
+                "reflection_strategy": reflection_strategy,
+                "task_model_identity_sha256": component_identity_digest(task_llm),
+                "reflection_model_identity_sha256": component_identity_digest(reflection_llm),
+                "combee": (
+                    {
+                        "duplication_factor": duplication_factor,
+                        "batch_reflection": batch_reflection,
+                    }
+                    if reflection_strategy == "combee"
+                    else None
+                ),
             },
             run_identity=run_identity,
         )
@@ -258,6 +323,7 @@ def optimize_text(
     meter = Meter(budget)
     task = MeteredTaskSampler(as_task_sampler(task_llm), meter)
     reflection = MeteredLLM(reflection_llm, meter, "reflection")
+    reflection_model = _GEPAReflectionModel(reflection)
     observer = _BestObserver(seed_text)
 
     private_rows: dict[str, DataInst] = {}
@@ -294,12 +360,6 @@ def optimize_text(
         except BudgetExceeded as exc:
             raise _GEPABudgetAbort(exc) from exc
 
-    def reflection_model(prompt: str | list[dict[str, Any]]) -> str:
-        try:
-            return reflection.propose(_messages(prompt))
-        except BudgetExceeded as exc:
-            raise _GEPABudgetAbort(exc) from exc
-
     engine = EngineConfig(
         run_dir=run_dir,
         seed=budget.seed,
@@ -313,9 +373,27 @@ def optimize_text(
         parallel=False,
         cache_evaluation=options.get("cache_evaluation", False),
     )
+    reflection_strategy_impl = None
+    if reflection_strategy == "combee":
+        from alphaapollo.learning.text_opt.optimizers.combee import (
+            AlphaApolloComBEEReflectionLM,
+            build_reflection_template,
+        )
+
+        reflection_strategy_impl = AlphaApolloComBEEReflectionLM(
+            reflection_model,
+            reflection_prompt_template=build_reflection_template(
+                objective=str(options.get("objective", _DEFAULT_OBJECTIVE)),
+                background=options.get("background"),
+            ),
+            duplication_factor=duplication_factor,
+            seed=budget.seed,
+            batch_reflection=batch_reflection,
+        )
     reflection_config = ReflectionConfig(
         reflection_lm=reflection_model,
         reflection_minibatch_size=reflection_minibatch_size,
+        reflection_strategy=reflection_strategy_impl,
     )
     config = GEPAConfig(
         engine=engine,
@@ -359,6 +437,16 @@ def optimize_text(
 
     return best_text, {
         "backend": "gepa",
+        "backend_version": installed_gepa_version,
+        "reflection_strategy": reflection_strategy,
+        "combee": (
+            {
+                "duplication_factor": duplication_factor,
+                "batch_reflection": batch_reflection,
+            }
+            if reflection_strategy == "combee"
+            else None
+        ),
         "val_history": history,
         "best_val": best_val,
         "candidate_count": candidate_count,

@@ -54,6 +54,13 @@ def _type_name(value: Any) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
+def component_identity_digest(value: Any) -> str | None:
+    """Hash an optional non-secret component identity for backend-local manifests."""
+
+    identity = getattr(value, "run_identity", None)
+    return None if identity is None else _digest(identity)
+
+
 def _portable_code(code: CodeType) -> CodeType:
     constants = tuple(
         _portable_code(item) if isinstance(item, CodeType) else item for item in code.co_consts
@@ -168,4 +175,8 @@ def prepare_run_directory(
     )
 
 
-__all__ = ["build_run_manifest", "prepare_run_directory"]
+__all__ = [
+    "build_run_manifest",
+    "component_identity_digest",
+    "prepare_run_directory",
+]

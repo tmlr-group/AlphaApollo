@@ -34,6 +34,16 @@ class _EchoLLM:
         return "ok"
 
 
+class _BatchLLM(_EchoLLM):
+    def __init__(self) -> None:
+        self.batches: list[list[list[dict[str, str]]]] = []
+
+    def propose_batch(self, messages):  # noqa: ANN001, ANN201
+        batch = list(messages)
+        self.batches.append(batch)
+        return [str(index) for index, _ in enumerate(batch)]
+
+
 class _DeadlineAwareLLM:
     def __init__(self) -> None:
         self.timeout_s: float | None = None
@@ -111,6 +121,76 @@ def test_metered_llm_counts_each_propose() -> None:
     llm.propose([])
     llm.propose([])
     assert meter.counts["task"] == 2
+
+
+def test_metered_llm_charges_complete_batch_before_dispatch() -> None:
+    meter = Meter(Budget(reflection_calls=2, wall_time_s=1e9))
+    inner = _BatchLLM()
+    llm = MeteredLLM(inner, meter, "reflection")
+    batch = [[{"role": "user", "content": str(index)}] for index in range(2)]
+
+    assert llm.propose_batch(batch) == ["0", "1"]
+    assert meter.counts["reflection"] == 2
+    assert inner.batches == [batch]
+
+    with pytest.raises(BudgetExceeded, match="reflection"):
+        llm.propose_batch([[{"role": "user", "content": "extra"}]])
+    assert len(inner.batches) == 1
+
+
+def test_metered_llm_batch_falls_back_in_order_for_non_batch_llm() -> None:
+    class OrderedLLM:
+        def __init__(self) -> None:
+            self.seen: list[str] = []
+
+        def propose(self, messages):  # noqa: ANN001, ANN201
+            value = messages[0]["content"]
+            self.seen.append(value)
+            return value
+
+    meter = Meter(Budget(reflection_calls=2, wall_time_s=1e9))
+    inner = OrderedLLM()
+
+    result = MeteredLLM(inner, meter, "reflection").propose_batch(
+        [
+            [{"role": "user", "content": "first"}],
+            [{"role": "user", "content": "second"}],
+        ]
+    )
+
+    assert result == ["first", "second"]
+    assert inner.seen == ["first", "second"]
+    assert meter.counts["reflection"] == 2
+
+
+def test_metered_llm_checks_complete_sequential_batch_before_dispatch() -> None:
+    class RecordingLLM(_EchoLLM):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def propose(self, messages):  # noqa: ANN001, ANN201
+            self.calls += 1
+            return super().propose(messages)
+
+    inner = RecordingLLM()
+    meter = Meter(Budget(reflection_calls=1, wall_time_s=1e9))
+
+    with pytest.raises(BudgetExceeded, match="reflection"):
+        MeteredLLM(inner, meter, "reflection").propose_batch([[], []])
+
+    assert inner.calls == 0
+    assert meter.counts["reflection"] == 0
+
+
+def test_metered_llm_rejects_batch_cardinality_mismatch() -> None:
+    class ShortBatch(_EchoLLM):
+        def propose_batch(self, messages):  # noqa: ANN001, ANN201
+            return ["only-one"]
+
+    meter = Meter(Budget(reflection_calls=2, wall_time_s=1e9))
+    with pytest.raises(ValueError, match="1 results for 2 requests"):
+        MeteredLLM(ShortBatch(), meter, "reflection").propose_batch([[], []])
+    assert meter.counts["reflection"] == 2
 
 
 def test_wall_time_deadline_enforced() -> None:
@@ -202,3 +282,126 @@ def test_generation_message_llm_caps_per_request_timeout() -> None:
         == "ok"
     )
     assert backend.timeout_s == pytest.approx(7.5)
+
+
+def test_generation_message_llm_uses_ordered_generation_batch() -> None:
+    from alphaapollo.common.generation import GenerationResponse
+
+    class Backend:
+        def __init__(self) -> None:
+            self.requests = []
+
+        def generate_batch(self, requests):  # noqa: ANN001, ANN201
+            self.requests = list(requests)
+            return [
+                GenerationResponse(
+                    request_id=request.request_id,
+                    content=f"response-{index}",
+                    finish_reason="stop",
+                )
+                for index, request in enumerate(self.requests)
+            ]
+
+    backend = Backend()
+    llm = GenerationMessageLLM(
+        backend,
+        model="reflection-model",
+        temperature=0.0,
+        max_tokens=100,
+        request_timeout_s=30.0,
+    )
+
+    result = llm.propose_batch_with_timeout(
+        [
+            [{"role": "user", "content": "first"}],
+            [{"role": "user", "content": "second"}],
+        ],
+        timeout_s=7.5,
+    )
+
+    assert result == ["response-0", "response-1"]
+    assert [request.messages[0]["content"] for request in backend.requests] == [
+        "first",
+        "second",
+    ]
+    assert all(request.provider_options["timeout"] == 7.5 for request in backend.requests)
+
+
+@pytest.mark.parametrize(
+    ("content", "finish_reason", "message"),
+    [
+        ("partial", "length", "truncated"),
+        ("", "stop", "no visible text"),
+        ("text", "content_filter", "stopped"),
+    ],
+)
+def test_generation_message_llm_validates_every_batch_response(
+    content: str,
+    finish_reason: str,
+    message: str,
+) -> None:
+    from alphaapollo.common.generation import GenerationResponse
+    from alphaapollo.learning.text_opt.sampling import MessageLLMError
+
+    class Backend:
+        def generate_batch(self, requests):  # noqa: ANN001, ANN201
+            return [
+                GenerationResponse(
+                    request_id=request.request_id,
+                    content=content,
+                    finish_reason=finish_reason,
+                )
+                for request in requests
+            ]
+
+    llm = GenerationMessageLLM(
+        Backend(),
+        model="reflection-model",
+        temperature=0.0,
+        max_tokens=100,
+    )
+
+    with pytest.raises(MessageLLMError, match=message):
+        llm.propose_batch([[{"role": "user", "content": "prompt"}]])
+
+
+def test_generation_message_llm_fails_on_backend_order_mismatch() -> None:
+    from alphaapollo.common.generation import (
+        POLICY_SOURCE_REMOTE_ENGINE,
+        BackendCapabilities,
+        GenerationBackend,
+        GenerationError,
+        GenerationResponse,
+    )
+
+    class ReversingBackend(GenerationBackend):
+        @property
+        def capabilities(self):  # noqa: ANN201
+            return BackendCapabilities(
+                token_native=False,
+                logprobs=False,
+                tool_calls=False,
+                policy_source=POLICY_SOURCE_REMOTE_ENGINE,
+            )
+
+        def _generate_batch(self, requests):  # noqa: ANN001, ANN201
+            responses = [
+                GenerationResponse(request_id=request.request_id, content="ok")
+                for request in requests
+            ]
+            return list(reversed(responses))
+
+    llm = GenerationMessageLLM(
+        ReversingBackend(),
+        model="reflection-model",
+        temperature=0.0,
+        max_tokens=100,
+    )
+
+    with pytest.raises(GenerationError, match="request_id"):
+        llm.propose_batch(
+            [
+                [{"role": "user", "content": "first"}],
+                [{"role": "user", "content": "second"}],
+            ]
+        )
