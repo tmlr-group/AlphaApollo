@@ -7,6 +7,8 @@
 
 from alphaapollo.common.environment.robotics.environment import RobotEnvironment
 from alphaapollo.common.environment.robotics.projection import (
+    agent_observation_payload,
+    agent_tool_response_payload,
     format_observation,
     observation_payload,
     observation_to_payload,
@@ -24,6 +26,8 @@ __all__ = [
     "RobotEnvironment",
     "RobotObservation",
     "RobotTask",
+    "agent_observation_payload",
+    "agent_tool_response_payload",
     "format_observation",
     "observation_payload",
     "observation_to_payload",

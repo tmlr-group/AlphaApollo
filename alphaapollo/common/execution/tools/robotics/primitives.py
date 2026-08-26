@@ -215,28 +215,16 @@ class PrimitiveTools:
         reached: bool,
         error: float,
         steps_used: int,
-        transition: RobotTransition | None,
         extra: Mapping[str, Any] | None = None,
     ) -> ToolResponse:
-        done = transition.done if transition is not None else False
         payload: dict[str, Any] = {
             "primitive": request.tool_id,
             "reached": reached,
             "error": round(error, 5),
             "steps_used": steps_used,
-            "environment_terminated": done,
-            # Three-valued on purpose: null means the environment has not
-            # decided yet, which the planner must not read as failure.
-            "environment_success": transition.success if transition is not None else None,
-            "next_action_required": not done,
-            "terminated": transition.terminated if transition else False,
-            "truncated": transition.truncated if transition else False,
-            "termination_reason": transition.termination_reason if transition else None,
         }
         if extra:
             payload.update(extra)
-        if transition is not None:
-            payload["observation"] = transition.observation.to_dict()
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,
@@ -259,7 +247,6 @@ class PrimitiveTools:
             reached=True,
             error=0.0,
             steps_used=used,
-            transition=transition,
             extra={"gripper": "open" if command < 0 else "closed"},
         )
 
@@ -293,7 +280,6 @@ class PrimitiveTools:
             reached=error <= tolerance_m,
             error=error,
             steps_used=used,
-            transition=transition,
             extra={"target": list(target), "final_eef_pos": list(self._eef_pos())},
         )
 
@@ -327,7 +313,6 @@ class PrimitiveTools:
             reached=error <= tolerance,
             error=error,
             steps_used=used,
-            transition=transition,
             extra={"final_yaw_rad": round(self._eef_yaw(), 5)},
         )
 

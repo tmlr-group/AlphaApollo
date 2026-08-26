@@ -15,9 +15,11 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics import (
+    PublicRobotObservation,
     RobotBackend,
     RobotGeometryBackend,
-    RobotObservation,
+    public_camera_name_map,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -28,6 +30,7 @@ from alphaapollo.common.execution.tools.base import (
 from alphaapollo.common.execution.tools.robotics._shared import (
     json_mapping,
     object_schema,
+    public_observation_payload,
     runtime_failure,
 )
 
@@ -99,7 +102,7 @@ PerceptionOperation = Literal["segment", "detect_objects"]
 @dataclass(frozen=True, slots=True)
 class PerceptionRequest:
     operation: PerceptionOperation
-    observation: RobotObservation
+    observation: PublicRobotObservation
     query: str | None = None
     point: tuple[float, float] | None = None
     min_score: float = 0.2
@@ -108,8 +111,8 @@ class PerceptionRequest:
     def __post_init__(self) -> None:
         if self.operation not in ("segment", "detect_objects"):
             raise ValueError("unsupported perception operation")
-        if not isinstance(self.observation, RobotObservation):
-            raise TypeError("observation must be a RobotObservation")
+        if not isinstance(self.observation, PublicRobotObservation):
+            raise TypeError("observation must be a PublicRobotObservation")
         if self.query is not None and (not isinstance(self.query, str) or not self.query.strip()):
             raise ValueError("query must be non-empty when provided")
         if self.operation == "segment" and self.query is None:
@@ -141,7 +144,7 @@ class PerceptionRequest:
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
-            "observation": self.observation.to_dict(),
+            "observation": public_observation_payload(self.observation),
             "min_score": self.min_score,
         }
         if self.query is not None:
@@ -214,7 +217,11 @@ class PerceptionTools:
             raise ValueError("segment centroid_pixel must contain finite x/y values")
         return int(round(float(values[0]))), int(round(float(values[1])))
 
-    def _ground_segment_items(self, items: tuple[Mapping[str, Any], ...]) -> list[dict[str, Any]]:
+    def _ground_segment_items(
+        self,
+        items: tuple[Mapping[str, Any], ...],
+        camera_name_map: Mapping[str, str],
+    ) -> list[dict[str, Any]]:
         grounded: list[dict[str, Any]] = []
         for raw_item in items:
             item = deepcopy(dict(raw_item))
@@ -231,8 +238,15 @@ class PerceptionTools:
                 item["centroid_pixel"] = {"x": pixel_x, "y": pixel_y}
                 if not isinstance(self.backend, RobotGeometryBackend):
                     raise RuntimeError("backend does not expose live metric depth")
+                # Providers see only public view names; translate back to the
+                # Backend camera key before grounding.
+                backend_camera = camera_name_map.get(camera)
+                if backend_camera is None:
+                    raise ValueError(
+                        f"unknown camera {camera!r}; available: {sorted(camera_name_map)}"
+                    )
                 point = self.backend.back_project(
-                    camera=camera,
+                    camera=backend_camera,
                     pixel_x=pixel_x,
                     pixel_y=pixel_y,
                 )
@@ -257,7 +271,9 @@ class PerceptionTools:
         raw_point = request.arguments.get("point")
         point = None if raw_point is None else tuple(raw_point)
         try:
-            observation = self.backend.observe()
+            private_observation = self.backend.observe()
+            observation = to_public_robot_observation(private_observation)
+            camera_name_map = public_camera_name_map(private_observation)
             result = self.provider.inspect(
                 PerceptionRequest(
                     operation=request.tool_id,
@@ -271,18 +287,15 @@ class PerceptionTools:
         except Exception as exc:  # noqa: BLE001 - provider faults are episode data
             return runtime_failure(request, exc)
         items = (
-            self._ground_segment_items(result.items)
+            self._ground_segment_items(result.items, camera_name_map)
             if request.tool_id == SEGMENT_SPEC.tool_id
             else [deepcopy(dict(item)) for item in result.items]
         )
         payload: dict[str, Any] = {
             "operation": request.tool_id,
+            "query": request.arguments.get("query"),
             "items": items,
             "count": len(result.items),
-            "provider": result.provider,
-            "model": result.model,
-            "provider_metadata": deepcopy(dict(result.metadata)),
-            "observation": observation.to_dict(),
         }
         return ToolResponse(
             call_id=request.call_id,

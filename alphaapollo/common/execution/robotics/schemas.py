@@ -11,8 +11,9 @@ import math
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
+from enum import Enum
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
 
@@ -162,6 +163,281 @@ class RobotObservation:
             "timestamp": self.timestamp,
             "backend_metadata": _thaw_json(self.backend_metadata),
         }
+
+
+class RobotCameraRole(str, Enum):
+    """Stable public camera roles independent of Backend metadata keys."""
+
+    FIXED = "fixed_camera"
+    WRIST = "wrist_camera"
+    AUXILIARY = "auxiliary_camera"
+
+
+def _finite_vector(
+    value: Sequence[float],
+    *,
+    path: str,
+    length: int | None = None,
+) -> tuple[float, ...]:
+    if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence):
+        raise TypeError(f"{path} must be a numeric sequence")
+    values: list[float] = []
+    for index, item in enumerate(value):
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise TypeError(f"{path}[{index}] must be numeric")
+        number = float(item)
+        if not math.isfinite(number):
+            raise ValueError(f"{path}[{index}] must be finite")
+        values.append(number)
+    if length is not None and len(values) != length:
+        raise ValueError(f"{path} must contain exactly {length} values")
+    if length is None and not values:
+        raise ValueError(f"{path} must not be empty")
+    return tuple(values)
+
+
+@dataclass(frozen=True, slots=True)
+class PublicRobotRGBView:
+    """One public RGB view whose artifact handle is resolved before model use."""
+
+    name: str
+    role: RobotCameraRole
+    artifact_ref: ArtifactRef
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "name", _non_empty(self.name, path="$.name"))
+        try:
+            role = RobotCameraRole(self.role)
+        except ValueError as exc:
+            raise ValueError(f"$.role is unsupported: {self.role!r}") from exc
+        object.__setattr__(self, "role", role)
+        try:
+            ref = (
+                self.artifact_ref.model_copy(deep=True)
+                if isinstance(self.artifact_ref, ArtifactRef)
+                else ArtifactRef.model_validate(self.artifact_ref)
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"$.artifact_ref is invalid: {exc}") from exc
+        if not (ref.type or "").startswith("image/"):
+            raise ValueError("$.artifact_ref must identify an image artifact")
+        object.__setattr__(self, "artifact_ref", ref)
+
+
+@dataclass(frozen=True, slots=True)
+class PublicRobotProprioception:
+    """Selected robot state with fixed shapes, units, and coordinate frame.
+
+    Joint positions are radians, gripper joint positions are metres, the
+    end-effector position is metres in the Backend world frame, and its
+    quaternion uses XYZW component order in that same frame.
+    """
+
+    joint_positions_rad: tuple[float, ...] | Sequence[float] | None = None
+    gripper_joint_positions_m: tuple[float, ...] | Sequence[float] | None = None
+    end_effector_position_m: tuple[float, float, float] | Sequence[float] | None = None
+    end_effector_quaternion_xyzw: tuple[float, float, float, float] | Sequence[float] | None = None
+    end_effector_frame: Literal["world"] = "world"
+
+    def __post_init__(self) -> None:
+        if self.end_effector_frame != "world":
+            raise ValueError("$.end_effector_frame must be 'world'")
+        shapes = {
+            "joint_positions_rad": None,
+            "gripper_joint_positions_m": None,
+            "end_effector_position_m": 3,
+            "end_effector_quaternion_xyzw": 4,
+        }
+        populated = False
+        for name, length in shapes.items():
+            value = getattr(self, name)
+            if value is None:
+                continue
+            populated = True
+            object.__setattr__(
+                self,
+                name,
+                _finite_vector(value, path=f"$.{name}", length=length),
+            )
+        if not populated:
+            raise ValueError("public proprioception must contain at least one selected signal")
+
+
+@dataclass(frozen=True, slots=True)
+class PublicRobotObservation:
+    """Provider-neutral observation safe for public robotics consumers.
+
+    The DTO deliberately has no generic ``to_dict`` method. Image artifact
+    references are resolver handles, not model-visible data, and consumers
+    must choose an explicit projection for the Agent or provider transport.
+    """
+
+    rgb_views: tuple[PublicRobotRGBView, ...] | Sequence[PublicRobotRGBView] = ()
+    proprioception: PublicRobotProprioception | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.rgb_views, (str, bytes, bytearray)) or not isinstance(
+            self.rgb_views, Sequence
+        ):
+            raise TypeError("$.rgb_views must be a sequence")
+        views = tuple(self.rgb_views)
+        if any(not isinstance(view, PublicRobotRGBView) for view in views):
+            raise TypeError("$.rgb_views must contain only PublicRobotRGBView values")
+        names = [view.name for view in views]
+        if len(names) != len(set(names)):
+            raise ValueError("$.rgb_views names must be unique")
+        if self.proprioception is not None and not isinstance(
+            self.proprioception, PublicRobotProprioception
+        ):
+            raise TypeError("$.proprioception must be PublicRobotProprioception or None")
+        object.__setattr__(self, "rgb_views", views)
+
+
+_WRIST_KEY_MARKERS = ("eye_in_hand", "wrist")
+_FIXED_KEY_MARKERS = ("agentview", "frontview")
+
+
+def _camera_metadata_keys(metadata: Mapping[str, Any]) -> tuple[str, ...]:
+    environment = metadata.get("environment")
+    if isinstance(environment, Mapping):
+        cameras = environment.get("cameras")
+        if isinstance(cameras, Mapping) and cameras:
+            return tuple(str(key) for key in cameras)
+    cameras = metadata.get("cameras")
+    if isinstance(cameras, Mapping) and cameras:
+        return tuple(str(key) for key in cameras)
+    return ()
+
+
+def public_camera_name_map(observation: RobotObservation) -> dict[str, str]:
+    """Return a deterministic public-name to Backend-key map for one observation.
+
+    Public names are the only camera identifiers the Agent may see or supply;
+    tools translate mapped names back to Backend keys before a Backend call.
+    Backends that already publish the public role names (LIBERO) map them to
+    themselves; Backend-owned keys following known robosuite naming conventions
+    are promoted to the fixed/wrist roles; every remaining key gets a
+    deterministic ``camera_view_N`` alias in sorted key order.
+
+    This compatibility adapter has no episode lifetime. An episode owner must
+    persist aliases instead when a Backend's available camera keys can change.
+    """
+
+    if not isinstance(observation, RobotObservation):
+        raise TypeError("observation must be a RobotObservation")
+    metadata = observation.backend_metadata
+    keys = set(_camera_metadata_keys(metadata))
+    roles = metadata.get("artifact_roles", {})
+    if isinstance(roles, Mapping):
+        keys.update(str(key) for key in roles)
+
+    mapping: dict[str, str] = {}
+    claimed: set[str] = set()
+    for public_name in ("fixed_camera", "wrist_camera"):
+        if public_name in keys:
+            mapping[public_name] = public_name
+            claimed.add(public_name)
+    for public_name, markers in (
+        ("wrist_camera", _WRIST_KEY_MARKERS),
+        ("fixed_camera", _FIXED_KEY_MARKERS),
+    ):
+        if public_name in mapping:
+            continue
+        candidates = sorted(
+            key for key in keys - claimed if any(marker in key for marker in markers)
+        )
+        if candidates:
+            mapping[public_name] = candidates[0]
+            claimed.add(candidates[0])
+    for index, key in enumerate(sorted(keys - claimed), start=1):
+        mapping[f"camera_view_{index}"] = key
+    ordered = {name: mapping[name] for name in ("fixed_camera", "wrist_camera") if name in mapping}
+    ordered.update((name, mapping[name]) for name in sorted(set(mapping) - set(ordered)))
+    return ordered
+
+
+def to_public_robot_observation(observation: RobotObservation) -> PublicRobotObservation:
+    """Construct the public DTO from one private Backend observation."""
+
+    if not isinstance(observation, RobotObservation):
+        raise TypeError("observation must be a RobotObservation")
+
+    name_map = public_camera_name_map(observation)
+    roles = observation.backend_metadata.get("artifact_roles", {})
+    roles = roles if isinstance(roles, Mapping) else {}
+    refs_by_id = {
+        ref.id: ref for ref in observation.artifact_refs if (ref.type or "").startswith("image/")
+    }
+
+    # Build views forward from the role declarations: distinct roles may
+    # legitimately reference the same content-addressed artifact (identical
+    # fixed and wrist frames share one SHA256 ID), so the mapping must never
+    # be reversed into a single-valued artifact-to-role map.
+    views: list[PublicRobotRGBView] = []
+    auxiliary_index = max(
+        (
+            int(name.removeprefix("camera_view_"))
+            for name in name_map
+            if name.startswith("camera_view_")
+        ),
+        default=0,
+    )
+    for public_name, backend_key in name_map.items():
+        artifact_id = roles.get(backend_key)
+        if not isinstance(artifact_id, str):
+            continue
+        ref = refs_by_id.get(artifact_id)
+        if ref is None:
+            continue
+        if public_name == RobotCameraRole.FIXED.value:
+            role = RobotCameraRole.FIXED
+        elif public_name == RobotCameraRole.WRIST.value:
+            role = RobotCameraRole.WRIST
+        else:
+            role = RobotCameraRole.AUXILIARY
+        views.append(PublicRobotRGBView(name=public_name, role=role, artifact_ref=ref))
+
+    claimed_ids = {value for value in roles.values() if isinstance(value, str)}
+    for ref in observation.artifact_refs:
+        if not (ref.type or "").startswith("image/") or ref.id in claimed_ids:
+            continue
+        auxiliary_index += 1
+        views.append(
+            PublicRobotRGBView(
+                name=f"camera_view_{auxiliary_index}",
+                role=RobotCameraRole.AUXILIARY,
+                artifact_ref=ref,
+            )
+        )
+
+    state = observation.state
+    proprio: Mapping[str, Any] = {}
+    if isinstance(state, Mapping):
+        nested = state.get("proprio")
+        proprio = nested if isinstance(nested, Mapping) else state
+
+    aliases = {
+        "joint_positions_rad": ("robot0_joint_pos", "joint_pos"),
+        "gripper_joint_positions_m": ("robot0_gripper_qpos", "gripper_qpos"),
+        "end_effector_position_m": ("robot0_eef_pos", "eef_pos"),
+        "end_effector_quaternion_xyzw": ("robot0_eef_quat", "eef_quat"),
+    }
+    selected = {
+        public_name: next(
+            (proprio[key] for key in private_names if key in proprio),
+            None,
+        )
+        for public_name, private_names in aliases.items()
+    }
+    public_proprioception = (
+        PublicRobotProprioception(**selected)
+        if any(value is not None for value in selected.values())
+        else None
+    )
+    return PublicRobotObservation(
+        rgb_views=tuple(views),
+        proprioception=public_proprioception,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,10 +603,16 @@ class RobotTransition:
 
 __all__ = [
     "EpisodeResetContext",
+    "PublicRobotObservation",
+    "PublicRobotProprioception",
+    "PublicRobotRGBView",
     "RobotAction",
+    "RobotCameraRole",
     "RobotGroundedPoint",
     "RobotObservation",
     "RobotResetResult",
     "RobotTask",
     "RobotTransition",
+    "public_camera_name_map",
+    "to_public_robot_observation",
 ]
