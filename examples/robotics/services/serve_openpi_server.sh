@@ -102,7 +102,7 @@ echo "  accelerator:         required JAX GPU"
 echo "Warning: upstream OpenPI binds 0.0.0.0 without authentication or TLS; use a trusted network or firewall."
 
 cd -- "$OPENPI_SOURCE_ROOT"
-exec "${OPENPI_VENV_ROOT}/bin/python" \
+exec "${OPENPI_VENV_ROOT}/bin/python" -I \
   "${OPENPI_REPO_ROOT}/examples/robotics/services/openpi_policy_server.py" \
   --port "$port" \
   --checkpoint "$checkpoint" \

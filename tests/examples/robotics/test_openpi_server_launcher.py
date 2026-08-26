@@ -1,8 +1,9 @@
 """Offline contract tests for the vendored OpenPI server launchers.
 
-The tests replace ``uv`` and the OpenPI virtual-environment Python with tiny
-recording executables.  They therefore exercise the shell entrypoints without
-installing JAX, downloading a checkpoint, or starting a websocket server.
+Most tests replace ``uv`` and the OpenPI virtual-environment Python with tiny
+recording executables. Import-provenance tests use stdlib-only temporary
+environments and fake modules. Nothing installs JAX, downloads a checkpoint, or
+starts a websocket server.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import configparser
 import os
 import stat
 import subprocess
+import venv
 from pathlib import Path
 
 import pytest
@@ -49,6 +51,23 @@ def _run_serve(*arguments: str, environment: dict[str, str] | None = None):
         text=True,
         check=False,
     )
+
+
+def _create_offline_venv(root: Path) -> Path:
+    venv.EnvBuilder(with_pip=False).create(root)
+    python = root / "bin" / "python"
+    purelib = subprocess.run(
+        [
+            str(python),
+            "-I",
+            "-c",
+            "import sysconfig; print(sysconfig.get_path('purelib'))",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    return Path(purelib)
 
 
 def _require_openpi_source() -> None:
@@ -227,6 +246,7 @@ exit 91
     assert int(pid_log.read_text(encoding="utf-8")) == process.pid
     assert cwd_log.read_text(encoding="utf-8") == str(OPENPI_ROOT)
     assert arguments_log.read_bytes().split(b"\0") == [
+        b"-I",
         str(SERVER_ENTRYPOINT).encode(),
         b"--port",
         b"9123",
@@ -240,6 +260,79 @@ exit 91
     ]
     assert not uv_marker.exists(), "serving must not install or synchronize dependencies"
     assert not injection_marker.exists(), "the checkpoint argument was evaluated as shell code"
+
+
+def test_serve_ignores_a_pythonpath_openpi_shadow(tmp_path: Path) -> None:
+    _require_openpi_source()
+    venv_root = tmp_path / "openpi venv"
+    site_packages = _create_offline_venv(venv_root)
+    (site_packages / "alphaapollo-openpi.pth").write_text(
+        f"{OPENPI_ROOT / 'src'}\n", encoding="utf-8"
+    )
+    (site_packages / "jax.py").write_text(
+        """__version__ = "test-cpu"
+
+class Device:
+    id = 0
+    platform = "cpu"
+    device_kind = "test CPU"
+
+def default_backend():
+    return "cpu"
+
+def devices():
+    return [Device()]
+""",
+        encoding="utf-8",
+    )
+
+    shadow_marker = "ambient shadow OpenPI was executed"
+    shadow_init = tmp_path / "shadow" / "openpi" / "__init__.py"
+    shadow_init.parent.mkdir(parents=True)
+    shadow_init.write_text(f"raise RuntimeError({shadow_marker!r})\n", encoding="utf-8")
+
+    result = _run_serve(
+        "--checkpoint",
+        "gs://openpi-assets/checkpoints/pi05_libero",
+        "--checkpoint-identity",
+        "openpi-assets/pi05_libero",
+        environment=_launcher_environment(
+            ALPHAAPOLLO_OPENPI_VENV=str(venv_root),
+            PYTHONPATH=str(shadow_init.parents[1]),
+        ),
+    )
+
+    assert result.returncode != 0
+    assert "requires a JAX GPU" in result.stderr
+    assert shadow_marker not in result.stderr
+
+
+def test_serve_rejects_openpi_from_an_unrelated_virtualenv_before_jax(
+    tmp_path: Path,
+) -> None:
+    _require_openpi_source()
+    venv_root = tmp_path / "unrelated venv"
+    site_packages = _create_offline_venv(venv_root)
+
+    openpi_marker = "unrelated OpenPI package was executed"
+    unrelated_init = site_packages / "openpi" / "__init__.py"
+    unrelated_init.parent.mkdir()
+    unrelated_init.write_text(f"raise RuntimeError({openpi_marker!r})\n", encoding="utf-8")
+    jax_marker = "JAX was imported before OpenPI provenance validation"
+    (site_packages / "jax.py").write_text(f"raise RuntimeError({jax_marker!r})\n", encoding="utf-8")
+
+    result = _run_serve(
+        "--checkpoint",
+        "gs://openpi-assets/checkpoints/pi05_libero",
+        "--checkpoint-identity",
+        "openpi-assets/pi05_libero",
+        environment=_launcher_environment(ALPHAAPOLLO_OPENPI_VENV=str(venv_root)),
+    )
+
+    assert result.returncode != 0
+    assert "outside the pinned source tree" in result.stderr
+    assert openpi_marker not in result.stderr
+    assert jax_marker not in result.stderr
 
 
 @pytest.mark.parametrize("port", ["0", "65536", "-1", "3.14", "not-a-port"])

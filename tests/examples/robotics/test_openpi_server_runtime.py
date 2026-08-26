@@ -52,6 +52,7 @@ def test_server_wraps_upstream_policy_with_gpu_provenance(monkeypatch) -> None:
         "_jax_provenance",
         lambda: ("0.5.3", "gpu", [{"id": 0, "platform": "gpu", "kind": "H100"}]),
     )
+    monkeypatch.setattr(server_entrypoint, "_verify_openpi_source", lambda: None)
     monkeypatch.setattr(server_entrypoint, "_load_policy", lambda checkpoint: policy)
     monkeypatch.setattr(server_entrypoint, "_server_class", lambda: FakeServer)
 

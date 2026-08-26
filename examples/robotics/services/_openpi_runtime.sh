@@ -60,6 +60,7 @@ openpi_require_source() {
   for required_path in \
     pyproject.toml \
     uv.lock \
+    src/openpi/__init__.py \
     src/openpi/policies/policy_config.py \
     src/openpi/serving/websocket_policy_server.py; do
     [[ -f "${OPENPI_SOURCE_ROOT}/${required_path}" ]] || \

@@ -92,6 +92,11 @@ runs its locked `uv sync --frozen --no-dev`. It does not install OpenPI into
 AlphaApollo's environment and does not initialize OpenPI's nested ALOHA or
 LIBERO evaluator submodules. Set `ALPHAAPOLLO_OPENPI_VENV` to an absolute path
 before setup and launch if the default `third_party/openpi/.venv` is unsuitable.
+The launcher ignores ambient Python import overrides and verifies in the server
+process that `openpi` resolves to this checkout's pinned source before importing
+JAX or loading a checkpoint. A custom virtual environment must therefore be
+created by this checkout's setup command; an environment containing another
+OpenPI installation is rejected.
 
 Install only the lightweight protocol client in the AlphaApollo evaluation
 environment. At this OpenPI pin, `openpi-client` requires NumPy `<2`, so use

@@ -10,6 +10,8 @@ or JAX device from a different server listening on the same port.
 from __future__ import annotations
 
 import argparse
+import importlib
+import importlib.util
 import logging
 import pathlib
 import re
@@ -22,6 +24,9 @@ PROVENANCE_KEY = "alphaapollo"
 PROVENANCE_SCHEMA_VERSION = 1
 _REVISION_PATTERN = re.compile(r"[0-9a-f]{40}")
 _CHECKPOINT_IDENTITY_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}")
+_OPENPI_PACKAGE_ROOT = (
+    pathlib.Path(__file__).resolve().parents[3] / "third_party" / "openpi" / "src" / "openpi"
+)
 
 
 def _port(value: str) -> int:
@@ -74,6 +79,78 @@ def _checkpoint_identity(value: str) -> str:
         return _validate_checkpoint_identity(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _openpi_provenance_error(detail: str) -> RuntimeError:
+    return RuntimeError(
+        "OpenPI import provenance check failed: "
+        f"{detail}. Run ./examples/robotics/services/setup_openpi_server.sh for this "
+        "checkout and ensure ALPHAAPOLLO_OPENPI_VENV points to that environment"
+    )
+
+
+def _canonical_openpi_layout(
+    origin: str | None,
+    search_locations: Sequence[str] | None,
+    *,
+    description: str,
+) -> tuple[pathlib.Path, tuple[pathlib.Path, ...]]:
+    if origin is None or search_locations is None:
+        raise _openpi_provenance_error(
+            f"{description} resolved 'openpi' as a namespace or built-in package"
+        )
+    try:
+        resolved_origin = pathlib.Path(origin).resolve(strict=True)
+        resolved_locations = tuple(
+            pathlib.Path(location).resolve(strict=True) for location in search_locations
+        )
+    except (OSError, RuntimeError) as exc:
+        raise _openpi_provenance_error(
+            f"cannot resolve the paths reported by {description}"
+        ) from exc
+    return resolved_origin, resolved_locations
+
+
+def _verify_openpi_source() -> None:
+    """Bind this process to the OpenPI package pinned by this checkout."""
+
+    try:
+        expected_root = _OPENPI_PACKAGE_ROOT.resolve(strict=True)
+        expected_init = (expected_root / "__init__.py").resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise _openpi_provenance_error("the pinned OpenPI package is missing") from exc
+
+    # Inspect the import target before executing a possibly unrelated package.
+    try:
+        spec = importlib.util.find_spec("openpi")
+    except (ImportError, AttributeError, ValueError) as exc:
+        raise _openpi_provenance_error("the interpreter cannot inspect 'openpi'") from exc
+    if spec is None:
+        raise _openpi_provenance_error("the interpreter cannot import 'openpi'")
+
+    spec_origin, spec_locations = _canonical_openpi_layout(
+        spec.origin,
+        spec.submodule_search_locations,
+        description="the interpreter import spec",
+    )
+    expected_locations = (expected_root,)
+    if spec_origin != expected_init or spec_locations != expected_locations:
+        raise _openpi_provenance_error(
+            "the interpreter resolved 'openpi' outside the pinned source tree "
+            f"(origin={spec_origin}, package_paths={spec_locations}, expected={expected_root})"
+        )
+
+    module = importlib.import_module("openpi")
+    module_origin, module_locations = _canonical_openpi_layout(
+        getattr(module, "__file__", None),
+        getattr(module, "__path__", None),
+        description="the imported module",
+    )
+    if module_origin != expected_init or module_locations != expected_locations:
+        raise _openpi_provenance_error(
+            "the imported 'openpi' module escaped the pinned source tree "
+            f"(origin={module_origin}, package_paths={module_locations}, expected={expected_root})"
+        )
 
 
 def _jax_provenance() -> tuple[str, str, list[dict[str, Any]]]:
@@ -139,6 +216,7 @@ def serve(
     """Load one pinned policy and serve it forever on the verified JAX GPU."""
     checkpoint = _validate_checkpoint_locator(checkpoint)
     checkpoint_identity = _validate_checkpoint_identity(checkpoint_identity)
+    _verify_openpi_source()
     jax_version, jax_backend, jax_devices = _jax_provenance()
     policy = _load_policy(checkpoint)
     metadata = dict(policy.metadata)
