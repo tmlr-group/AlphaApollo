@@ -131,29 +131,41 @@ def build_server(
         max_actions: int = 1,
     ) -> dict:
         if not isinstance(observation, dict):
-            raise ValueError("pi0.5 requires the full observation payload")
-        roles = (observation.get("backend_metadata") or {}).get("artifact_roles") or {}
-        fixed_id = roles.get("fixed_camera")
+            raise ValueError("pi0.5 requires a public observation payload")
+        views = observation.get("rgb_views") or []
+        if not isinstance(views, list):
+            raise ValueError("observation rgb_views must be a list")
+        handles = {
+            view.get("role"): view.get("image_handle")
+            for view in views
+            if isinstance(view, dict) and isinstance(view.get("image_handle"), dict)
+        }
+        fixed_id = (handles.get("fixed_camera") or {}).get("artifact_id")
         if not fixed_id:
             raise ValueError("observation has no fixed_camera artifact")
         main = _load_frame(fixed_id)[None]
         wrist = None
-        if roles.get("wrist_camera"):
-            wrist = _load_frame(roles["wrist_camera"])[None]
+        wrist_id = (handles.get("wrist_camera") or {}).get("artifact_id")
+        if wrist_id:
+            wrist = _load_frame(wrist_id)[None]
 
-        proprio = (observation.get("state") or {}).get("proprio") or {}
+        proprio = observation.get("proprioception") or {}
         missing = [
             key
-            for key in ("robot0_eef_pos", "robot0_eef_quat", "robot0_gripper_qpos")
+            for key in (
+                "end_effector_position_m",
+                "end_effector_quaternion_xyzw",
+                "gripper_joint_positions_m",
+            )
             if key not in proprio
         ]
         if missing:
             raise ValueError(f"observation proprio is missing {missing}")
         state = np.concatenate(
             [
-                np.asarray(proprio["robot0_eef_pos"], dtype=np.float32),
-                _quat2axisangle(proprio["robot0_eef_quat"]).astype(np.float32),
-                np.asarray(proprio["robot0_gripper_qpos"], dtype=np.float32),
+                np.asarray(proprio["end_effector_position_m"], dtype=np.float32),
+                _quat2axisangle(proprio["end_effector_quaternion_xyzw"]).astype(np.float32),
+                np.asarray(proprio["gripper_joint_positions_m"], dtype=np.float32),
             ]
         )[None]
 

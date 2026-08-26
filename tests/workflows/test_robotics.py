@@ -171,7 +171,7 @@ def test_robotics_resources_run_closed_loop_through_generic_workflow(
     assert transition.success is True
     assert transition.termination_reason == "task_success"
     assert payload["environment_success"] is True
-    assert payload["observation"]["state"]["frame"] == 1
+    assert payload["observation"] == {"visible_views": []}
     assert payload["tool"]["ok"] is True
     assert payload["tool"]["tool_id"] == "vla_act"
     assert payload["tool"]["exit_code"] == 0
@@ -458,7 +458,9 @@ def test_robotics_episode_recovers_from_a_provider_failure(
 
     failed = json.loads(turns[0].environment_transition.observation)
     assert failed["tool"]["ok"] is False
-    assert "VLA service unreachable" in json.dumps(failed["tool"])
+    assert failed["tool"]["error"] == "VLA service unreachable"
+    assert "VLA service unreachable" in failed["tool"]["traceback"]
+    assert failed["tool"]["isError"] is True
     assert turns[0].environment_transition.done is False
     assert failed["environment_terminated"] is False
     assert failed["next_action_required"] is True
@@ -535,9 +537,49 @@ def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
     the instruction cross-check still agree.
     """
 
+    private_bddl = "PRIVATE-BDDL-CANARY"
+    private_initial_state = "PRIVATE-INITIAL-STATE-CANARY"
+    private_oracle = "PRIVATE-ORACLE-CANARY"
+    private_timestamp = "PRIVATE-TIMESTAMP-CANARY"
+    private_provider = "PRIVATE-PROVIDER-CANARY"
     raw = _run_mapping(tmp_path)
     raw["workflow"]["roles"][0]["tools"] = ["vla_act", "finish"]
-    raw["environment"] = {"type": "robotics", "options": _robotics_options()}
+    raw["runtimes"]["solver"]["options"]["max_turns"] = 2
+    robotics_options = _robotics_options()
+    private_observation = {
+        "state": {"oracle": private_oracle},
+        "timestamp": private_timestamp,
+        "backend_metadata": {
+            "environment": {
+                "bddl_file": private_bddl,
+                "init_states_file": private_initial_state,
+            },
+            "oracle_state": private_oracle,
+        },
+    }
+    robotics_options["backend"]["options"]["initial_observation"] = private_observation
+    robotics_options["backend"]["options"]["transitions"] = [
+        {
+            "observation": private_observation,
+            "steps_used": 1,
+            "terminated": False,
+            "truncated": False,
+            "success": None,
+        },
+        {
+            "observation": private_observation,
+            "steps_used": 1,
+            "terminated": True,
+            "truncated": False,
+            "success": True,
+            "termination_reason": "task_success",
+            "info": {"oracle": private_oracle},
+        },
+    ]
+    robotics_options["providers"]["vla"]["options"].update(
+        {"provider": private_provider, "model": private_provider}
+    )
+    raw["environment"] = {"type": "robotics", "options": robotics_options}
     raw["dataset"].update(  # type: ignore[union-attr]
         {
             "path": "public.jsonl",
@@ -561,6 +603,9 @@ def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
                         "environment_version": "libero-v1.0.1",
                         "suite": "libero_spatial",
                         "task_index": 3,
+                        "bddl_file": private_bddl,
+                        "init_states_file": private_initial_state,
+                        "oracle_state": private_oracle,
                     }
                 ),
                 "answer": "PRIVATE-EPISODE-CANARY",
@@ -572,8 +617,12 @@ def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
     config = parse_run_config(raw, base_dir=tmp_path)
     inputs = workflow_data.load_prepared_inputs(config)
     original = workflow_resources._FakeBackend._generate_one
+    original_robot_backend = workflow_resources._fake_robot_backend
+    generation_requests: list[object] = []
+    robot_backends: list[object] = []
 
     def vla_call(backend: object, request: object) -> object:
+        generation_requests.append(request)
         response = original(backend, request)  # type: ignore[arg-type]
         return replace(
             response,
@@ -581,21 +630,78 @@ def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
             finish_reason="tool_calls",
             tool_calls=(
                 SimpleNamespace(
-                    id="vla-call-1",
+                    id=f"vla-call-{len(generation_requests)}",
                     name="vla_act",
-                    arguments=json.dumps({"instruction": "pick up the cup"}),
+                    arguments=json.dumps({"instruction": "pick up the cup", "max_actions": 1}),
                 ),
             ),
         )
 
+    def tracked_robot_backend(value: object) -> object:
+        backend = original_robot_backend(value)
+        robot_backends.append(backend)
+        return backend
+
     monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", vla_call)
+    monkeypatch.setattr(workflow_resources, "_fake_robot_backend", tracked_robot_backend)
 
     results = workflow_main.run_workflow(config, inputs=inputs)
 
     assert len(results) == 1
     assert isinstance(results[0].output, AgentResult)
-    transition = results[0].output.turns[0].environment_transition
+    assert len(results[0].output.turns) == 2
+    transition = results[0].output.turns[-1].environment_transition
     assert transition.done is True
     assert transition.success is True
     assert json.loads(transition.observation)["tool"]["tool_id"] == "vla_act"
     assert "PRIVATE-EPISODE-CANARY" not in repr(results)
+    assert len(generation_requests) == 2
+    provider_bound_requests = [
+        request.messages  # type: ignore[attr-defined]
+        for request in generation_requests
+    ]
+    model_visible = json.dumps(provider_bound_requests, default=str, sort_keys=True)
+    assert "pick up the cup" in model_visible
+    user_content = next(
+        message["content"] for message in provider_bound_requests[0] if message["role"] == "user"
+    )
+    assert isinstance(user_content, str)
+    initial_payload = json.loads(user_content.split("\n\n", maxsplit=1)[1])
+    assert initial_payload["observation"] == {"visible_views": []}
+    assert initial_payload["turns_used"] == 0
+    continuation_content = next(
+        message["content"] for message in provider_bound_requests[1] if message["role"] == "tool"
+    )
+    assert isinstance(continuation_content, str)
+    continuation_payload = json.loads(continuation_content)
+    assert continuation_payload["tool"]["result"]["actions_executed"] == 1
+    for canary in (
+        private_bddl,
+        private_initial_state,
+        private_oracle,
+        private_timestamp,
+        private_provider,
+    ):
+        assert canary not in model_visible
+        assert canary not in transition.observation
+    for private_field in (
+        "backend_metadata",
+        "artifact_refs",
+        "timestamp",
+        "provider_metadata",
+        "backend_info",
+        "oracle_state",
+        "bddl_file",
+        "init_states_file",
+    ):
+        assert private_field not in model_visible
+    backend_tasks = [
+        backend.task  # type: ignore[attr-defined]
+        for backend in robot_backends
+        if backend.task is not None  # type: ignore[attr-defined]
+    ]
+    assert len(backend_tasks) == 1
+    backend_task = backend_tasks[0]
+    assert backend_task.backend_metadata["bddl_file"] == private_bddl
+    assert backend_task.backend_metadata["init_states_file"] == private_initial_state
+    assert backend_task.backend_metadata["oracle_state"] == private_oracle

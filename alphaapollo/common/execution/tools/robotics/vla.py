@@ -15,9 +15,11 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics import (
+    PublicRobotObservation,
     RobotAction,
     RobotBackend,
-    RobotObservation,
+    RobotTransition,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -26,10 +28,11 @@ from alphaapollo.common.execution.tools.base import (
     ToolSpec,
 )
 from alphaapollo.common.execution.tools.robotics._shared import (
+    ToolArgumentError,
     json_mapping,
     object_schema,
+    public_observation_payload,
     runtime_failure,
-    thaw_json,
 )
 
 VLA_TOOL_SOURCE = "AlphaApollo robotics semantic VLA tool"
@@ -89,15 +92,15 @@ def _positive_int(value: object, *, name: str) -> int:
 @dataclass(frozen=True, slots=True)
 class VLARequest:
     instruction: str
-    observation: RobotObservation
+    observation: PublicRobotObservation
     max_actions: int
     timeout_s: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.instruction, str) or not self.instruction.strip():
             raise ValueError("instruction must be non-empty")
-        if not isinstance(self.observation, RobotObservation):
-            raise TypeError("observation must be a RobotObservation")
+        if not isinstance(self.observation, PublicRobotObservation):
+            raise TypeError("observation must be a PublicRobotObservation")
         object.__setattr__(self, "max_actions", _positive_int(self.max_actions, name="max_actions"))
         if self.timeout_s is not None and (
             isinstance(self.timeout_s, bool)
@@ -110,7 +113,7 @@ class VLARequest:
     def to_payload(self) -> dict[str, Any]:
         return {
             "instruction": self.instruction,
-            "observation": self.observation.to_dict(),
+            "observation": public_observation_payload(self.observation),
             "max_actions": self.max_actions,
         }
 
@@ -164,13 +167,23 @@ class VLAActTool:
             raise ValueError(f"VLAActTool cannot execute {request.tool_id!r}")
         instruction = request.arguments["instruction"]
         max_actions = request.arguments.get("max_actions", self.default_max_actions)
+        actions_executed = 0
+        actions_requested = 0
+        vla_inference_calls = 0
+        action_chunks = 0
+        confirmed_simulator_steps = 0
+        episode_steps_before: int | None = None
+        action_in_flight = False
         try:
             # The catalog accepts integral floats for integer parameters.
             if isinstance(max_actions, float) and max_actions.is_integer():
                 max_actions = int(max_actions)
-            max_actions = _positive_int(max_actions, name="max_actions")
+            try:
+                max_actions = _positive_int(max_actions, name="max_actions")
+            except ValueError as exc:
+                raise ToolArgumentError(str(exc)) from exc
             if max_actions > MAX_ACTIONS_LIMIT:
-                raise ValueError(f"max_actions must be <= {MAX_ACTIONS_LIMIT}")
+                raise ToolArgumentError(f"max_actions must be <= {MAX_ACTIONS_LIMIT}")
             if self.backend.terminated or self.backend.truncated:
                 raise RuntimeError("the episode is already terminal")
             # Re-predict between chunks until the action budget is spent or the
@@ -184,9 +197,7 @@ class VLAActTool:
             deadline = None if total_timeout is None else _monotonic() + total_timeout
             transition = None
             prediction = None
-            actions_requested = 0
-            actions_executed = 0
-            steps_used = 0
+            episode_steps_before = self.backend.steps_used
             while actions_executed < max_actions:
                 remaining_s: float | None = None
                 if deadline is not None:
@@ -197,10 +208,12 @@ class VLAActTool:
                                 "vla_act timeout budget exhausted before any action executed"
                             )
                         break
+                observation = to_public_robot_observation(self.backend.observe())
+                vla_inference_calls += 1
                 prediction = self.provider.predict(
                     VLARequest(
                         instruction=instruction,
-                        observation=self.backend.observe(),
+                        observation=observation,
                         max_actions=max_actions - actions_executed,
                         timeout_s=remaining_s,
                     )
@@ -214,39 +227,78 @@ class VLAActTool:
                     # A duck-typed provider can return an empty sequence on any
                     # iteration; without progress the loop would spin forever.
                     raise RuntimeError("VLA provider returned no executable actions")
+                action_chunks += 1
                 actions_requested += len(prediction.actions)
                 for action in prediction.actions:
+                    action_in_flight = True
                     transition = self.backend.execute(action)
+                    if not isinstance(transition, RobotTransition):
+                        raise TypeError("backend.execute() must return RobotTransition")
+                    action_in_flight = False
                     actions_executed += 1
-                    steps_used += transition.steps_used
+                    confirmed_simulator_steps += transition.steps_used
                     if transition.done:
                         break
                 assert transition is not None
                 if transition.done:
                     break
             assert transition is not None and prediction is not None
+            simulator_steps_executed = self.backend.steps_used - episode_steps_before
+            if simulator_steps_executed < 0:
+                raise RuntimeError("backend cumulative episode steps moved backwards")
+            if simulator_steps_executed != confirmed_simulator_steps:
+                raise RuntimeError(
+                    "backend cumulative episode steps do not match confirmed transitions"
+                )
             payload = {
                 "actions_requested": actions_requested,
                 "actions_executed": actions_executed,
-                "steps_used": steps_used,
-                "provider": prediction.provider,
-                "model": prediction.model,
-                "provider_metadata": thaw_json(prediction.metadata),
-                # transition.info is recursively frozen; thaw before json.dumps.
-                "backend_info": thaw_json(transition.info),
-                "observation": transition.observation.to_dict(),
-                "environment_terminated": transition.done,
-                # Three-valued on purpose: null means the environment has not
-                # decided yet, which the planner must not read as failure.
-                "environment_success": transition.success,
-                "next_action_required": not transition.done,
-                "terminated": transition.terminated,
-                "truncated": transition.truncated,
-                "termination_reason": transition.termination_reason,
+                "simulator_steps_executed": simulator_steps_executed,
+                # Internal accounting: the Agent projection deliberately omits
+                # these provider/runtime metrics from model-visible feedback.
+                "vla_inference_calls": vla_inference_calls,
+                "action_chunks": action_chunks,
             }
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
-            return runtime_failure(request, exc)
+            # Provider/runtime accounting stays exact in the raw tool result.
+            # Public execution counters are included only if every Backend
+            # action returned a valid transition and the cumulative snapshot is
+            # still readable and monotone. A lost response may have moved the
+            # robot, so publishing the stale cached delta as zero would invite
+            # an unsafe retry; report explicit uncertainty instead.
+            executed: dict[str, Any] | None = None
+            progress_uncertain = action_in_flight
+            if episode_steps_before is not None:
+                executed = {
+                    "actions_requested": actions_requested,
+                    "vla_inference_calls": vla_inference_calls,
+                    "action_chunks": action_chunks,
+                }
+                if not progress_uncertain:
+                    try:
+                        simulator_steps_executed = self.backend.steps_used - episode_steps_before
+                    except Exception:  # noqa: BLE001 - snapshot loss must not mask exc
+                        progress_uncertain = True
+                    else:
+                        if (
+                            simulator_steps_executed < 0
+                            or simulator_steps_executed != confirmed_simulator_steps
+                        ):
+                            progress_uncertain = True
+                        else:
+                            executed.update(
+                                {
+                                    "actions_executed": actions_executed,
+                                    "simulator_steps_executed": simulator_steps_executed,
+                                }
+                            )
+            return runtime_failure(
+                request,
+                exc,
+                executed=executed,
+                progress_uncertain=progress_uncertain,
+            )
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,

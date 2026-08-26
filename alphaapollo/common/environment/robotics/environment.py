@@ -21,8 +21,10 @@ from __future__ import annotations
 import json
 import logging
 import math
+import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from inspect import getattr_static
 from typing import Any
 
 from alphaapollo.common.environment.base import (
@@ -46,10 +48,12 @@ from alphaapollo.common.environment.robotics.projection import (
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.common.execution.robotics import (
+    PublicRobotObservation,
     RobotBackend,
     RobotObservation,
     RobotResetResult,
     RobotTask,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.tools import ToolCatalog
 from alphaapollo.common.execution.tools.robotics import (
@@ -78,6 +82,33 @@ _TERMINATION_INTERNAL = "internal_error"
 _ROBOT_TASK_ENVELOPE_FIELDS = frozenset(
     {"instruction", "benchmark", "environment_version", "backend_metadata"}
 )
+_ROBOT_BACKEND_MEMBERS = (
+    "reset",
+    "observe",
+    "execute",
+    "close",
+    "terminated",
+    "truncated",
+    "success",
+    "termination_reason",
+    "steps_used",
+)
+_MISSING = object()
+
+
+def _implements_robot_backend(value: object) -> bool:
+    """Check the structural contract without evaluating backend properties.
+
+    Python 3.10's runtime-checkable Protocol implementation uses ``hasattr``
+    for data members. That evaluates properties such as ``success`` during
+    construction and can consume or fail a simulator-backed verdict before the
+    episode starts. Static lookup preserves the structural check without
+    reading live backend state.
+    """
+
+    return all(
+        getattr_static(value, name, _MISSING) is not _MISSING for name in _ROBOT_BACKEND_MEMBERS
+    )
 
 
 def _positive_int_or_none(value: object, *, name: str) -> int | None:
@@ -149,8 +180,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     """One backend-owned episode between an agent runtime and robotics tools.
 
     Two budgets are enforced because one tool call can span many simulator
-    steps: ``max_turns`` bounds primitive calls and ``max_episode_steps`` bounds
-    the simulator steps they consume in total.
+    steps. ``max_turns`` counts structured Agent decisions, including rejected
+    requests; planner prose does not consume it. ``max_episode_steps`` is the
+    Backend's authoritative count of low-level simulator actions.
     """
 
     def __init__(
@@ -167,7 +199,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         load_artifact: ArtifactLoader | None = None,
         catalog: ToolCatalog | None = None,
     ) -> None:
-        if not isinstance(backend, RobotBackend):
+        if not _implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
         if not isinstance(tool_bridge, ToolBridge):
             raise TypeError("tool_bridge must implement ToolBridge")
@@ -276,11 +308,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             if not isinstance(reset, RobotResetResult):
                 raise TypeError("backend.reset() must return RobotResetResult")
             self._steps = int(self._backend.steps_used)
-            image_blocks = self._continuation_images(reset.observation)
-            reset_payload = reset.to_dict()
+            public_observation = to_public_robot_observation(reset.observation)
+            image_blocks = self._continuation_images(public_observation)
             initial_observation = observation_payload(
                 None,
-                observation=reset.observation,
+                observation=public_observation,
                 environment_terminated=False,
                 environment_success=None,
                 next_action_required=True,
@@ -318,7 +350,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 "session": session.snapshot(),
                 "task_id": task.task_id,
                 "benchmark": task.benchmark,
-                "reset_info": reset_payload["info"],
+                "reset_info": _plain_json(reset.info),
                 "max_turns": self._max_turns,
                 "max_episode_steps": self._max_episode_steps,
             },
@@ -541,19 +573,19 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             backend_metadata=dict(backend_metadata),
         )
 
-    def _refresh_oracle(self) -> RobotObservation:
+    def _refresh_oracle(self) -> PublicRobotObservation:
         observation = self._backend.observe()
         if not isinstance(observation, RobotObservation):
             raise TypeError("backend.observe() must return RobotObservation")
         self._steps = int(self._backend.steps_used)
-        return observation
+        return to_public_robot_observation(observation)
 
     def _continuation_images(
         self,
-        observation: RobotObservation,
+        observation: PublicRobotObservation,
     ) -> tuple[Mapping[str, Any], ...]:
         if self._load_artifact is None:
-            if any((ref.type or "").startswith("image/") for ref in observation.artifact_refs):
+            if observation.rgb_views:
                 raise RuntimeError(
                     "robot observation contains image artifacts, but no artifact "
                     "loader is configured"
@@ -737,6 +769,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             "stage": "internal",
             "code": "environment_internal_error",
             "message": str(exc),
+            "traceback": "".join(traceback.TracebackException.from_exception(exc).format()),
         }
         self._last_observation_str = format_observation(payload)
         self._emit(
@@ -918,6 +951,16 @@ def _terminal_payload(turns_used: int, steps_used: int) -> dict[str, Any]:
         "turns_used": turns_used,
         "episode_steps_used": steps_used,
     }
+
+
+def _plain_json(value: Any) -> Any:
+    """Thaw recursively frozen Backend data without serializing its observation."""
+
+    if isinstance(value, Mapping):
+        return {str(key): _plain_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_json(item) for item in value]
+    return value
 
 
 def _initial_model_content(

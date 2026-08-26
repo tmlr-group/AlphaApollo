@@ -33,6 +33,7 @@ from alphaapollo.common.execution.robotics import (
 from alphaapollo.common.execution.robotics import (
     RobotResetResult,
     RobotTransition,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.robotics import (
     RobotTask as CanonicalRobotTask,
@@ -289,6 +290,15 @@ def _initial_payload(result: Any) -> dict[str, Any]:
     return value
 
 
+def _assert_internal_error_visible(transition: Any, private_message: str) -> None:
+    payload = _payload(transition)
+    error = payload["error"]
+    assert error["stage"] == "internal"
+    assert error["code"] == "environment_internal_error"
+    assert private_message in error["message"]
+    assert private_message in error["traceback"]
+
+
 def test_planner_text_does_not_terminate() -> None:
     env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
     env.init(_context())
@@ -418,7 +428,9 @@ def test_custom_finish_tool_still_rejects_invalid_arguments() -> None:
     transition = env.step(_tool_call("stop_episode", json.dumps({"status": "success"})))
 
     payload = _payload(transition)
-    assert payload["tool"]["error"]["code"] == "invalid_arguments"
+    assert "bad arguments for stop_episode:" in payload["tool"]["error"]
+    assert payload["tool"]["got"] == {"status": "success"}
+    assert payload["tool"]["isError"] is True
     assert "agent_claim" not in payload
     assert bridge.dispatched == []
 
@@ -438,6 +450,8 @@ def test_every_tool_result_exposes_episode_status() -> None:
     for field in ("environment_terminated", "environment_success", "next_action_required"):
         assert field in payload
     assert payload["tool"]["ok"] is True
+    assert payload["turns_used"] == 1
+    assert payload["episode_steps_used"] == 0
 
 
 def test_backend_termination_closes_episode() -> None:
@@ -504,6 +518,7 @@ def test_max_turns_budget_exhausted() -> None:
     assert second.success is False
     assert second.termination_reason == "max_turns_exhausted"
     assert len(bridge.dispatched) == 1  # the second call was never executed
+    assert _payload(second)["turns_used"] == 1
 
 
 def test_max_episode_steps_budget_exhausted() -> None:
@@ -525,6 +540,8 @@ def test_max_episode_steps_budget_exhausted() -> None:
     payload = _payload(transition)
     assert payload["environment_terminated"] is True
     assert payload["next_action_required"] is False
+    assert payload["turns_used"] == 1
+    assert payload["episode_steps_used"] == 10
 
 
 def test_reset_consumed_step_budget_stops_before_any_planner_action() -> None:
@@ -561,6 +578,8 @@ def test_projection_error_is_nonterminal() -> None:
     assert transition.action_valid is False
     payload = _payload(transition)
     assert payload["tool"]["status"] == "rejected"
+    assert payload["turns_used"] == 1
+    assert payload["episode_steps_used"] == 0
 
 
 def test_bridge_error_is_nonterminal() -> None:
@@ -584,7 +603,8 @@ def test_bridge_error_is_nonterminal() -> None:
     assert transition.env_action_valid is False
     assert transition.action_valid is False
     payload = _payload(transition)
-    assert payload["tool"]["error"]["code"] == "unknown_tool"
+    assert payload["tool"]["error"] == "unknown tool"
+    assert payload["tool"]["isError"] is True
 
 
 def test_bridge_refusal_marks_the_action_unavailable() -> None:
@@ -603,7 +623,9 @@ def test_bridge_refusal_marks_the_action_unavailable() -> None:
     assert transition.done is False
     assert transition.response_format_valid is True
     assert transition.env_action_valid is False
-    assert _payload(transition)["tool"]["error"]["code"] == "tool_not_granted"
+    payload = _payload(transition)
+    assert payload["tool"]["error"] == "tool is not granted"
+    assert payload["tool"]["isError"] is True
 
 
 def test_bridge_result_without_an_outcome_is_never_reported_as_advisory() -> None:
@@ -620,7 +642,7 @@ def test_bridge_result_without_an_outcome_is_never_reported_as_advisory() -> Non
     assert transition.termination_reason == "internal_error"
     payload = _payload(transition)
     assert "tool" not in payload
-    assert "no outcome for 'vla_act'" in payload["error"]["message"]
+    _assert_internal_error_visible(transition, "no outcome for 'vla_act'")
 
 
 def test_text_only_bridge_cannot_report_an_unexecuted_call_as_successful() -> None:
@@ -644,7 +666,7 @@ def test_bridge_exception_is_an_episode_local_failure() -> None:
     assert transition.done is True
     assert transition.termination_reason == "internal_error"
     assert transition.action_valid is True
-    assert _payload(transition)["error"]["message"] == "executor unavailable"
+    _assert_internal_error_visible(transition, "executor unavailable")
 
 
 def test_close_is_idempotent() -> None:
@@ -746,7 +768,7 @@ def test_init_builds_robot_task() -> None:
     ]
     assert isinstance(result.observation, str)
     assert result.observation.startswith("pick the red cube\n\n")
-    assert _initial_payload(result)["observation"]["state"] == [0.0, 0.0, 0.0]
+    assert _initial_payload(result)["observation"] == {"visible_views": []}
 
 
 def test_init_projects_reset_observation_images_and_info_to_the_first_turn() -> None:
@@ -771,7 +793,7 @@ def test_init_projects_reset_observation_images_and_info_to_the_first_turn() -> 
 
     def load_artifact(ref: ArtifactRef) -> bytes:
         loaded.append(ref.id)
-        return f"frame-{ref.id}".encode()
+        return b"robot-camera-frame"
 
     env = RobotEnvironment(
         backend=backend,
@@ -790,9 +812,13 @@ def test_init_projects_reset_observation_images_and_info_to_the_first_turn() -> 
     assert result.observation[4] == {"type": "text", "text": "WRIST_CAMERA"}
     assert result.observation[5]["type"] == "image_url"
     payload = _initial_payload(result)
-    assert payload["observation"]["state"]["proprio"]["eef"] == [0.0, 0.1, 0.2]
+    assert payload["observation"] == {"visible_views": ["fixed_camera", "wrist_camera"]}
     assert payload["turns_used"] == 0
     assert payload["episode_steps_used"] == 0
+    model_visible = json.dumps(result.observation, sort_keys=True)
+    assert fixed_id not in model_visible
+    assert wrist_id not in model_visible
+    assert "artifact_roles" not in model_visible
 
 
 def test_init_adapts_libero_prepared_env_payload() -> None:
@@ -1044,7 +1070,9 @@ def test_catalog_rejects_invalid_arguments_without_dispatching() -> None:
     assert transition.response_format_valid is True
     assert transition.env_action_valid is False
     payload = _payload(transition)
-    assert payload["tool"]["error"]["code"] == "invalid_arguments"
+    assert "bad arguments for vla_act:" in payload["tool"]["error"]
+    assert payload["tool"]["got"] == {}
+    assert payload["tool"]["isError"] is True
     assert bridge.dispatched == []
 
 
@@ -1062,7 +1090,7 @@ def test_observation_fault_is_an_episode_local_failure(action: Any) -> None:
     assert transition.success is False
     assert transition.termination_reason == "internal_error"
     payload = _payload(transition)
-    assert payload["error"]["message"] == "camera offline"
+    _assert_internal_error_visible(transition, "camera offline")
     assert payload["environment_terminated"] is True
     assert payload["next_action_required"] is False
 
@@ -1087,7 +1115,7 @@ def test_backend_status_fault_is_an_episode_local_failure(action: Any, field: st
 
     assert transition.done is True
     assert transition.termination_reason == "internal_error"
-    assert _payload(transition)["error"]["message"] == "simulator handle is gone"
+    _assert_internal_error_visible(transition, "simulator handle is gone")
 
 
 def test_planner_text_uses_the_snapshotted_backend_terminal_state() -> None:
@@ -1118,7 +1146,7 @@ def test_backend_verdict_read_after_the_snapshot_stays_episode_local() -> None:
 
     assert transition.done is True
     assert transition.termination_reason == "internal_error"
-    assert _payload(transition)["error"]["message"] == "backend success is readable once per step"
+    _assert_internal_error_visible(transition, "backend success is readable once per step")
 
 
 @pytest.mark.parametrize("success", [1, 0, "yes"])
@@ -1239,7 +1267,7 @@ def test_artifact_load_fault_is_an_episode_local_failure() -> None:
     assert transition.done is True
     assert transition.success is False
     assert transition.termination_reason == "internal_error"
-    assert _payload(transition)["error"]["message"] == "artifact content is missing"
+    _assert_internal_error_visible(transition, "artifact content is missing")
 
 
 @pytest.mark.parametrize(
@@ -1270,7 +1298,7 @@ def test_invalid_image_artifact_is_an_episode_local_failure(
 
     assert transition.done is True
     assert transition.termination_reason == "internal_error"
-    assert message in _payload(transition)["error"]["message"]
+    _assert_internal_error_visible(transition, message)
 
 
 def test_continuation_uses_images_preloaded_during_the_environment_step() -> None:
@@ -1309,8 +1337,9 @@ def test_continuation_uses_images_preloaded_during_the_environment_step() -> Non
 
     assert len(loaded) == 1
     assert messages[-1]["role"] == "user"
-    assert messages[-1]["content"][0]["type"] == "image_url"
-    assert messages[-1]["content"][0]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert messages[-1]["content"][0] == {"type": "text", "text": "CAMERA_VIEW_1"}
+    assert messages[-1]["content"][1]["type"] == "image_url"
+    assert messages[-1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
 def test_parallel_tool_call_error_produces_a_valid_continuation() -> None:
@@ -1401,20 +1430,290 @@ def test_structured_robot_call_ignores_python_tags_in_assistant_content() -> Non
     assert projected.tool_id == "vla_act"
 
 
-def test_observation_payload_serializes_nested_frozen_backend_metadata() -> None:
+def test_agent_observation_payload_is_a_fail_closed_allowlist() -> None:
     from alphaapollo.common.environment.robotics.projection import observation_to_payload
 
+    digest = "a" * 64
+    canaries = {
+        "state": "PRIVATE-STATE-CANARY",
+        "timestamp": "PRIVATE-TIMESTAMP-CANARY",
+        "metadata": "PRIVATE-METADATA-CANARY",
+        "role": "PRIVATE-ROLE-CANARY",
+    }
     observation = RobotObservation(
-        state={"proprio": {"robot0_eef_pos": [0.0, 0.1, 1.0]}},
+        state={
+            "proprio": {
+                "robot0_eef_pos": [0.1, 0.2, 0.3],
+                "oracle": canaries["state"],
+            }
+        },
+        artifact_refs=(ArtifactRef(id=digest, type="image/png", created_by="test"),),
+        timestamp=canaries["timestamp"],
         backend_metadata={
-            "backend": "libero",
-            "environment": {"suite": "libero_spatial", "camera": {"height": 256}},
-            "artifact_roles": {"fixed_camera": "abc123"},
+            "environment": {"bddl": canaries["metadata"]},
+            "artifact_roles": {canaries["role"]: digest},
         },
     )
 
-    payload = observation_to_payload(observation)
+    public_observation = to_public_robot_observation(observation)
+    assert public_observation.proprioception is not None
+    payload = observation_to_payload(public_observation)
 
-    encoded = json.loads(json.dumps(payload, sort_keys=True))
-    assert encoded["backend_metadata"]["environment"]["camera"]["height"] == 256
-    assert encoded["state"]["proprio"]["robot0_eef_pos"] == [0.0, 0.1, 1.0]
+    assert payload == {"visible_views": ["camera_view_1"]}
+    encoded = json.dumps(payload, sort_keys=True)
+    assert all(canary not in encoded for canary in canaries.values())
+    internal = json.dumps(observation.to_dict(), sort_keys=True)
+    assert all(canary in internal for canary in canaries.values())
+
+
+def test_agent_tool_result_exposes_only_the_vla_outcome_allowlist() -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    canary = "PRIVATE-TOOL-RESULT-CANARY"
+    response = ToolResponse(
+        call_id="c1",
+        tool_id="vla_act",
+        stdout=json.dumps(
+            {
+                "actions_requested": 5,
+                "actions_executed": 4,
+                "simulator_steps_executed": 4,
+                "provider": canary,
+                "provider_metadata": {"secret": canary},
+                "backend_info": {"oracle": canary},
+                "observation": {"backend_metadata": {"bddl": canary}},
+            }
+        ),
+    )
+
+    payload = agent_tool_response_payload(response)
+
+    assert payload == {
+        "ok": True,
+        "call_id": "c1",
+        "tool_id": "vla_act",
+        "exit_code": 0,
+        "result": {
+            "actions_executed": 4,
+            "simulator_steps_executed": 4,
+        },
+    }
+    assert canary not in json.dumps(payload, sort_keys=True)
+
+
+def test_agent_tool_failures_follow_rpent_debug_contract() -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    canary = "PRIVATE-TOOL-ERROR-CANARY"
+    failed = agent_tool_response_payload(
+        ToolResponse(
+            call_id="c1",
+            tool_id="vla_act",
+            stdout=json.dumps({"error": canary, "traceback": f"trace: {canary}"}),
+            exit_code=1,
+        )
+    )
+    raw_stream_canary = "PRIVATE-RAW-STREAM-CANARY"
+    unstructured = agent_tool_response_payload(
+        ToolResponse(
+            call_id="c3",
+            tool_id="vla_act",
+            stdout=raw_stream_canary,
+            stderr=raw_stream_canary,
+            exit_code=1,
+        )
+    )
+    rejected = agent_tool_response_payload(
+        ToolError(stage="catalog", code="unknown_tool", message=canary, call_id="c2")
+    )
+
+    assert canary in json.dumps({"failed": failed, "rejected": rejected}, sort_keys=True)
+    assert failed["error"] == canary
+    assert failed["traceback"] == f"trace: {canary}"
+    assert failed["isError"] is True
+    assert unstructured["error"] == "robotics tool failed"
+    assert raw_stream_canary not in json.dumps(unstructured, sort_keys=True)
+    assert rejected["error"] == canary
+    assert rejected["isError"] is True
+
+
+def test_agent_segment_projection_keeps_documented_mask_statistics() -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    response = ToolResponse(
+        call_id="seg-1",
+        tool_id="segment",
+        stdout=json.dumps(
+            {
+                "operation": "segment",
+                "query": "black bowl",
+                "items": [
+                    {
+                        "label": "black bowl",
+                        "score": 0.91,
+                        "box": [1, 2, 3, 4],
+                        "mask_area_fraction": 0.01734,
+                        "centroid_pixel": {"x": 2, "y": 3},
+                        "provider_debug": "PRIVATE",
+                    }
+                ],
+                "count": 1,
+            }
+        ),
+    )
+
+    payload = agent_tool_response_payload(response)
+
+    item = payload["result"]["items"][0]
+    assert item["mask_area_fraction"] == 0.01734
+    assert "provider_debug" not in item
+
+
+def test_agent_tool_payloads_preserve_the_retained_feedback_size_bound() -> None:
+    from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    # A provider may return arbitrarily many items; the retained planner
+    # payload must stay bounded with a visible truncation marker.
+    items = [
+        {
+            "label": f"instance-{index}",
+            "score": 0.5,
+            "box": [index, index, index + 10, index + 10],
+            "centroid_pixel": {"x": index, "y": index},
+        }
+        for index in range(1000)
+    ]
+    oversized_success = ToolResponse(
+        call_id="seg-big",
+        tool_id="segment",
+        stdout=json.dumps({"operation": "segment", "query": "bowl", "items": items}),
+    )
+    payload = agent_tool_response_payload(oversized_success)
+    result = payload["result"]
+    encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
+    assert len(encoded) <= MAX_OBSERVATION_STREAM_BYTES + 512
+    assert result["count"] == 1000
+    assert result["items_truncated"] == 1000 - len(result["items"])
+    assert result["items_truncated"] > 0
+
+    oversized_failure = ToolResponse(
+        call_id="seg-boom",
+        tool_id="segment",
+        stdout=json.dumps({"error": "provider exploded", "traceback": "trace-line\n" * 8000}),
+        exit_code=1,
+    )
+    failure = agent_tool_response_payload(oversized_failure)
+    assert failure["isError"] is True
+    assert len(failure["traceback"].encode("utf-8")) <= MAX_OBSERVATION_STREAM_BYTES + 256
+    assert "truncated" in failure["traceback"]
+
+    oversized_arguments = {"query": "x" * 50_000}
+    rejected = agent_tool_response_payload(
+        ToolError(
+            stage="catalog",
+            code="invalid_arguments",
+            message="bad query",
+            call_id="seg-args",
+            tool_id="segment",
+        ),
+        request=ToolRequest(call_id="seg-args", tool_id="segment", arguments=oversized_arguments),
+    )
+    assert len(json.dumps(rejected, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
+    assert "truncated" in rejected["got"]
+
+
+def test_agent_failure_counters_are_validated_and_bounded() -> None:
+    from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    def _failure(fields: dict) -> dict:
+        response = ToolResponse(
+            call_id="vla-bad-counters",
+            tool_id="vla_act",
+            stdout=json.dumps({"error": "provider exploded", **fields}),
+            exit_code=1,
+        )
+        return agent_tool_response_payload(response)
+
+    # Stdout is tool-controlled: oversized strings, objects, negatives, and
+    # booleans must never cross the boundary as counters.
+    malformed = _failure(
+        {
+            "actions_executed": "x" * 50_000,
+            "simulator_steps_executed": {"nested": "y" * 50_000},
+        }
+    )
+    assert "actions_executed" not in malformed
+    assert "simulator_steps_executed" not in malformed
+    assert len(json.dumps(malformed, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
+
+    rejected = _failure({"actions_executed": -3, "simulator_steps_executed": True})
+    assert "actions_executed" not in rejected
+    assert "simulator_steps_executed" not in rejected
+
+    valid = _failure(
+        {
+            "actions_executed": 2,
+            "simulator_steps_executed": 6,
+            "vla_inference_calls": 2,
+            "action_chunks": 1,
+        }
+    )
+    assert valid["actions_executed"] == 2
+    assert valid["simulator_steps_executed"] == 6
+    # Provider/runtime accounting is trajectory data, not Agent feedback.
+    assert "vla_inference_calls" not in valid
+    assert "action_chunks" not in valid
+
+    uncertain = _failure(
+        {
+            "progress_uncertain": True,
+            "actions_executed": 0,
+            "simulator_steps_executed": 0,
+        }
+    )
+    assert uncertain["progress_uncertain"] is True
+    assert "actions_executed" not in uncertain
+    assert "simulator_steps_executed" not in uncertain
+
+    # Arbitrary-precision integers must be dropped rather than truncated into
+    # strings that violate the exact integer counter contract.
+    huge = _failure(
+        {
+            "actions_executed": 10**4000,
+            "simulator_steps_executed": 10**4000,
+        }
+    )
+    assert len(json.dumps(huge, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
+    assert "actions_executed" not in huge
+    assert "simulator_steps_executed" not in huge
+
+    # Beyond CPython's integer string conversion limit the whole stdout
+    # fails to parse; the projection must fail closed, not raise.
+    absurd = ToolResponse(
+        call_id="vla-absurd-counters",
+        tool_id="vla_act",
+        stdout='{"error": "boom", "actions_executed": ' + "9" * 50_000 + "}",
+        exit_code=1,
+    )
+    from alphaapollo.common.environment.robotics.projection import (
+        agent_tool_response_payload as _project,
+    )
+
+    fail_closed = _project(absurd)
+    # Interpreters with the conversion limit (3.10.7+/3.11+) fail the whole
+    # parse closed; older ones parse the huge int and drop the oversized
+    # counter. Either way: no exception, no type change, bounded payload.
+    assert fail_closed["isError"] is True
+    assert fail_closed["error"] in {"robotics tool failed", "boom"}
+    assert "actions_executed" not in fail_closed
+    assert len(json.dumps(fail_closed, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
