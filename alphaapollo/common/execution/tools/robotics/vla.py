@@ -167,6 +167,9 @@ class VLAActTool:
         instruction = request.arguments["instruction"]
         max_actions = request.arguments.get("max_actions", self.default_max_actions)
         actions_executed = 0
+        actions_requested = 0
+        vla_inference_calls = 0
+        action_chunks = 0
         episode_steps_before: int | None = None
         try:
             # The catalog accepts integral floats for integer parameters.
@@ -191,10 +194,7 @@ class VLAActTool:
             deadline = None if total_timeout is None else _monotonic() + total_timeout
             transition = None
             prediction = None
-            actions_requested = 0
             episode_steps_before = self.backend.steps_used
-            vla_inference_calls = 0
-            action_chunks = 0
             while actions_executed < max_actions:
                 remaining_s: float | None = None
                 if deadline is not None:
@@ -252,10 +252,19 @@ class VLAActTool:
             # A fault after the first executed action has already moved the
             # robot. The failure payload reports the counters accumulated so
             # far, read from the authoritative Backend snapshot, so the planner
-            # does not blindly retry a motion that partly happened.
+            # does not blindly retry a motion that partly happened. The
+            # provider/runtime accounting (actions_requested,
+            # vla_inference_calls, action_chunks) stays in the raw tool result
+            # for the trajectory record; the Agent projection omits it, exactly
+            # as it does on success.
             executed: dict[str, Any] | None = None
             if episode_steps_before is not None:
-                executed = {"actions_executed": actions_executed}
+                executed = {
+                    "actions_executed": actions_executed,
+                    "actions_requested": actions_requested,
+                    "vla_inference_calls": vla_inference_calls,
+                    "action_chunks": action_chunks,
+                }
                 try:
                     executed["simulator_steps_executed"] = (
                         self.backend.steps_used - episode_steps_before

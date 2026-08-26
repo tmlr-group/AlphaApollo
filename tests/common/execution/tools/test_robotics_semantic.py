@@ -1480,6 +1480,11 @@ def test_vla_act_provider_failure_after_a_chunk_reports_authoritative_counters()
     assert "traceback" in payload
     assert payload["actions_executed"] == 2
     assert payload["simulator_steps_executed"] == backend.steps_used == 6
+    # The provider/runtime accounting stays in the raw tool result for the
+    # trajectory record, exactly as on success.
+    assert payload["actions_requested"] == 2
+    assert payload["vla_inference_calls"] == 2
+    assert payload["action_chunks"] == 1
 
 
 def test_vla_act_backend_failure_mid_chunk_reports_authoritative_counters() -> None:
@@ -1503,3 +1508,6 @@ def test_vla_act_backend_failure_mid_chunk_reports_authoritative_counters() -> N
     assert payload["error"] == "robot controller rejected the action"
     assert payload["actions_executed"] == 1
     assert payload["simulator_steps_executed"] == backend.steps_used == 3
+    assert payload["actions_requested"] == 2
+    assert payload["vla_inference_calls"] == 1
+    assert payload["action_chunks"] == 1

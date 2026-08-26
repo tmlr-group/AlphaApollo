@@ -272,9 +272,12 @@ def _image_blocks(
 
 
 def _agent_tool_result(response: ToolResponse) -> dict[str, Any]:
+    # ValueError covers both malformed JSON and CPython's integer string
+    # conversion limit: a hostile stdout with a >4300-digit number must fail
+    # closed instead of escaping the projection as an exception.
     try:
         raw = json.loads(response.stdout)
-    except (json.JSONDecodeError, TypeError):
+    except (ValueError, TypeError):
         return {}
     if not isinstance(raw, Mapping):
         return {}
@@ -329,25 +332,23 @@ def _agent_runtime_failure(response: ToolResponse) -> dict[str, Any]:
 
     try:
         raw = json.loads(response.stdout)
-    except (json.JSONDecodeError, TypeError):
+    except (ValueError, TypeError):
         raw = {}
     if not isinstance(raw, Mapping):
         raw = {}
     failure = {
         key: deepcopy(raw[key])
-        for key in (
-            "error",
-            "got",
-            "traceback",
-            "state_capture_error",
-            # Authoritative partial-execution counters: a failed call may
-            # already have moved the robot, and the planner must not retry a
-            # motion that partly happened.
-            "actions_executed",
-            "simulator_steps_executed",
-        )
+        for key in ("error", "got", "traceback", "state_capture_error")
         if key in raw
     }
+    # Partial-execution counters: a failed call may already have moved the
+    # robot, and the planner must not retry a motion that partly happened.
+    # Stdout is tool-controlled data, so only non-boolean, non-negative
+    # integers may cross the projection boundary as counters.
+    for key in ("actions_executed", "simulator_steps_executed"):
+        value = raw.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            failure[key] = value
     if "error" not in failure:
         # Arbitrary stdout/stderr are logs, not an Agent-facing contract. Only
         # the structured RPent envelope above may cross the projection boundary.
@@ -356,7 +357,18 @@ def _agent_runtime_failure(response: ToolResponse) -> dict[str, Any]:
 
 
 _PUBLIC_CAMERA_NAME = re.compile(r"^(?:fixed_camera|wrist_camera|camera_view_\d+)$")
-_BOUNDED_PAYLOAD_KEYS = ("result", "error", "got", "traceback", "state_capture_error")
+_BOUNDED_PAYLOAD_KEYS = (
+    "result",
+    "error",
+    "got",
+    "traceback",
+    "state_capture_error",
+    # Validated integer counters are tiny, but an adversarial arbitrary-
+    # precision int would still serialize large; the shared budget backstops
+    # everything the failure envelope retains.
+    "actions_executed",
+    "simulator_steps_executed",
+)
 
 
 def _bound_perception_items(result: dict[str, Any]) -> dict[str, Any]:

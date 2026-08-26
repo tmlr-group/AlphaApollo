@@ -1623,3 +1623,73 @@ def test_agent_tool_payloads_preserve_the_retained_feedback_size_bound() -> None
         MAX_OBSERVATION_STREAM_BYTES + 512
     )
     assert "truncated" in rejected["got"]
+
+
+def test_agent_failure_counters_are_validated_and_bounded() -> None:
+    from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    def _failure(fields: dict) -> dict:
+        response = ToolResponse(
+            call_id="vla-bad-counters",
+            tool_id="vla_act",
+            stdout=json.dumps({"error": "provider exploded", **fields}),
+            exit_code=1,
+        )
+        return agent_tool_response_payload(response)
+
+    # Stdout is tool-controlled: oversized strings, objects, negatives, and
+    # booleans must never cross the boundary as counters.
+    malformed = _failure(
+        {
+            "actions_executed": "x" * 50_000,
+            "simulator_steps_executed": {"nested": "y" * 50_000},
+        }
+    )
+    assert "actions_executed" not in malformed
+    assert "simulator_steps_executed" not in malformed
+    assert len(json.dumps(malformed, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
+
+    rejected = _failure({"actions_executed": -3, "simulator_steps_executed": True})
+    assert "actions_executed" not in rejected
+    assert "simulator_steps_executed" not in rejected
+
+    valid = _failure(
+        {
+            "actions_executed": 2,
+            "simulator_steps_executed": 6,
+            "vla_inference_calls": 2,
+            "action_chunks": 1,
+        }
+    )
+    assert valid["actions_executed"] == 2
+    assert valid["simulator_steps_executed"] == 6
+    # Provider/runtime accounting is trajectory data, not Agent feedback.
+    assert "vla_inference_calls" not in valid
+    assert "action_chunks" not in valid
+
+    # An arbitrary-precision integer passes the type check but still falls
+    # under the shared serialized-size budget.
+    huge = _failure({"actions_executed": 10**4000})
+    assert len(json.dumps(huge, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
+    assert "truncated" in str(huge["actions_executed"])
+
+    # Beyond CPython's integer string conversion limit the whole stdout
+    # fails to parse; the projection must fail closed, not raise.
+    absurd = ToolResponse(
+        call_id="vla-absurd-counters",
+        tool_id="vla_act",
+        stdout='{"error": "boom", "actions_executed": ' + "9" * 50_000 + "}",
+        exit_code=1,
+    )
+    from alphaapollo.common.environment.robotics.projection import (
+        agent_tool_response_payload as _project,
+    )
+
+    fail_closed = _project(absurd)
+    assert fail_closed["error"] == "robotics tool failed"
+    assert "actions_executed" not in fail_closed
