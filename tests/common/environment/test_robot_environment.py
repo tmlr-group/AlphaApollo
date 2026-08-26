@@ -1691,5 +1691,15 @@ def test_agent_failure_counters_are_validated_and_bounded() -> None:
     )
 
     fail_closed = _project(absurd)
-    assert fail_closed["error"] == "robotics tool failed"
-    assert "actions_executed" not in fail_closed
+    # Interpreters with the conversion limit (3.10.7+/3.11+) fail the whole
+    # parse closed; older ones parse the huge int, which must then fall under
+    # the serialized-size budget. Either way: no exception, bounded payload.
+    assert fail_closed["isError"] is True
+    if fail_closed["error"] == "robotics tool failed":
+        assert "actions_executed" not in fail_closed
+    else:
+        assert fail_closed["error"] == "boom"
+        assert "truncated" in str(fail_closed["actions_executed"])
+    assert len(json.dumps(fail_closed, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
