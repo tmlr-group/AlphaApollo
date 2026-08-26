@@ -1367,3 +1367,160 @@ def test_libero_distributions_cover_exactly_the_prepared_suites() -> None:
     assert suites["libero"] == prepare_libero.LIBERO_SUITES
     assert suites["liberopro"] == prepare_liberopro.LIBEROPRO_SUITES
     assert suites["liberopro"] != ()
+
+
+def _stub_official_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    revision: str = libero_backend._OFFICIAL_LIBERO_REVISION,
+    dirty: bool = False,
+    foreign_module: bool = False,
+    wrong_resource: str | None = None,
+) -> Path:
+    checkout = tmp_path / "libero-checkout"
+    (checkout / ".git").mkdir(parents=True)
+    source_root = checkout / "libero" / "libero"
+    for relative in ("benchmark", "envs", "bddl_files", "init_files", "assets"):
+        (source_root / relative).mkdir(parents=True)
+    config_dir = tmp_path / "libero-config"
+    config_dir.mkdir()
+    config_file = config_dir / "config.yaml"
+    config_file.write_text("configured: true\n")
+
+    package = ModuleType("libero.libero")
+    package.__file__ = str(source_root / "__init__.py")
+    package.config_file = str(config_file)  # type: ignore[attr-defined]
+    resources = {
+        "bddl_files": source_root / "bddl_files",
+        "init_states": source_root / "init_files",
+        "assets": source_root / "assets",
+    }
+    if wrong_resource is not None:
+        resources[wrong_resource] = tmp_path / f"foreign-{wrong_resource}"
+        resources[wrong_resource].mkdir()
+    package.get_libero_path = lambda key: str(resources[key])  # type: ignore[attr-defined]
+    benchmark = ModuleType("libero.libero.benchmark")
+    benchmark.__file__ = str(
+        (tmp_path / "foreign-benchmark.py")
+        if foreign_module
+        else (source_root / "benchmark" / "__init__.py")
+    )
+    envs = ModuleType("libero.libero.envs")
+    envs.__file__ = str(source_root / "envs" / "__init__.py")
+
+    def git_output(_checkout: Path, *args: str) -> str:
+        if args == ("rev-parse", "HEAD"):
+            return revision
+        if args == ("status", "--porcelain", "--untracked-files=normal"):
+            return " M libero/libero/__init__.py" if dirty else ""
+        raise AssertionError(args)
+
+    modules = {None: package, "benchmark": benchmark, "envs": envs}
+    monkeypatch.setattr(libero_backend, "_OFFICIAL_LIBERO_CHECKOUT", checkout)
+    monkeypatch.setattr(libero_backend, "_git_output", git_output)
+    monkeypatch.setattr(
+        libero_backend,
+        "_import_distribution",
+        lambda distribution, submodule=None: modules[submodule],
+    )
+    monkeypatch.setenv("LIBERO_CONFIG_PATH", str(config_dir))
+    libero_backend._OFFICIAL_RUNTIME_CACHE.clear()
+    return checkout
+
+
+def test_official_runtime_preflight_records_pinned_sources_and_resources(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    checkout = _stub_official_runtime(monkeypatch, tmp_path)
+
+    provenance = libero_backend._preflight_official_libero_runtime()
+
+    assert provenance["revision"] == libero_backend._OFFICIAL_LIBERO_REVISION
+    assert provenance["checkout"] == str(checkout.resolve())
+    assert Path(provenance["modules"]["libero.libero.benchmark"]).is_relative_to(checkout.resolve())
+    assert provenance["resources"]["init_states"].endswith("libero/libero/init_files")
+
+
+def test_official_runtime_preflight_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _stub_official_runtime(
+        monkeypatch,
+        tmp_path / "revision",
+        revision="0" * 40,
+    )
+    with pytest.raises(RuntimeError, match="revision mismatch"):
+        libero_backend._preflight_official_libero_runtime()
+
+    _stub_official_runtime(monkeypatch, tmp_path / "dirty", dirty=True)
+    with pytest.raises(RuntimeError, match="checkout is dirty"):
+        libero_backend._preflight_official_libero_runtime()
+
+    _stub_official_runtime(monkeypatch, tmp_path / "foreign", foreign_module=True)
+    with pytest.raises(RuntimeError, match="outside pinned official LIBERO source"):
+        libero_backend._preflight_official_libero_runtime()
+
+    _stub_official_runtime(monkeypatch, tmp_path / "resource", wrong_resource="assets")
+    with pytest.raises(RuntimeError, match="assets root.*does not match"):
+        libero_backend._preflight_official_libero_runtime()
+
+
+def test_official_runtime_preflight_requires_initialized_submodule(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    checkout = tmp_path / "missing-submodule"
+    checkout.mkdir()
+    monkeypatch.setattr(libero_backend, "_OFFICIAL_LIBERO_CHECKOUT", checkout)
+    libero_backend._OFFICIAL_RUNTIME_CACHE.clear()
+
+    with pytest.raises(RuntimeError, match="submodule is not initialized"):
+        libero_backend._preflight_official_libero_runtime()
+
+
+def test_libero_backend_rejects_mixed_real_and_fake_runtime_injection() -> None:
+    with pytest.raises(ValueError, match="must either both use the official runtime"):
+        LiberoBackend(suite_loader=lambda suite, order: _Suite())
+    with pytest.raises(ValueError, match="must either both use the official runtime"):
+        LiberoBackend(env_factory=lambda folder, bddl, **options: _Env())
+
+
+def test_default_official_runtime_requires_pinned_task_version_before_loading() -> None:
+    backend = LiberoBackend()
+
+    with pytest.raises(ValueError, match="official LIBERO tasks require environment_version"):
+        backend.reset(_task(), _context())
+
+
+def test_default_official_runtime_provenance_is_returned_by_reset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env = _Env(succeeds_after=None)
+    suite = _Suite()
+    provenance = {
+        "benchmark": "libero",
+        "revision": libero_backend._OFFICIAL_LIBERO_REVISION,
+    }
+    monkeypatch.setattr(
+        libero_backend,
+        "_preflight_official_libero_runtime",
+        lambda: dict(provenance),
+    )
+    backend = LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+    backend._suite_loader = lambda name, order: suite
+    backend._env_factory = lambda folder, bddl, **options: env
+    task = RobotTask(
+        task_id=_task().task_id,
+        benchmark="libero",
+        instruction=_INSTRUCTION,
+        environment_version=libero_backend._OFFICIAL_LIBERO_REVISION,
+        backend_metadata=dict(_task().backend_metadata),
+    )
+
+    reset = backend.reset(task, _context())
+
+    assert reset.info["runtime_provenance"] == provenance
+    assert suite.requested == [3]

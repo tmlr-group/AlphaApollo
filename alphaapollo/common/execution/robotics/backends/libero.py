@@ -32,9 +32,11 @@ import importlib
 import logging
 import math
 import os
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
@@ -166,6 +168,9 @@ _REQUIRED_SPEC_FIELDS = (
     "init_states_file",
 )
 _OPTIONAL_SPEC_STRINGS = ("demonstration_id", "demonstration_path")
+_OFFICIAL_LIBERO_REVISION = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
+_OFFICIAL_LIBERO_CHECKOUT = Path(__file__).resolve().parents[5] / "third_party" / "libero"
+_OFFICIAL_RUNTIME_CACHE: dict[Path, dict[str, Any]] = {}
 
 
 class LiberoConformanceError(RuntimeError):
@@ -243,6 +248,122 @@ def _import_distribution(distribution: LiberoDistribution, submodule: str | None
             f"the in-process LIBERO backend requires the optional {requirement!r} dependency "
             f"to run benchmark {distribution.benchmark!r}"
         ) from exc
+
+
+def _path_inside(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _git_output(checkout: Path, *args: str) -> str:
+    try:
+        completed = subprocess.run(
+            ("git", "-C", os.fspath(checkout), *args),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        raise RuntimeError(
+            f"cannot verify the pinned official LIBERO checkout at {checkout}: {detail.strip()}"
+        ) from exc
+    return completed.stdout.strip()
+
+
+def _module_source(module: Any, *, name: str, root: Path) -> Path:
+    source = getattr(module, "__file__", None)
+    if not isinstance(source, str) or not source:
+        raise RuntimeError(
+            f"imported {name} exposes no source file; refusing foreign LIBERO runtime"
+        )
+    resolved = Path(source).resolve()
+    if not _path_inside(resolved, root):
+        raise RuntimeError(
+            f"imported {name} from {resolved}, outside pinned official LIBERO source {root}"
+        )
+    return resolved
+
+
+def _preflight_official_libero_runtime() -> dict[str, Any]:
+    """Verify the lazy-imported official runtime before creating a suite or env."""
+
+    checkout = _OFFICIAL_LIBERO_CHECKOUT.resolve()
+    cached = _OFFICIAL_RUNTIME_CACHE.get(checkout)
+    if cached is not None:
+        return dict(cached)
+    if not (checkout / ".git").exists():
+        raise RuntimeError(
+            "official LIBERO submodule is not initialized; run "
+            "'git submodule update --init --depth 1 third_party/libero'"
+        )
+    revision = _git_output(checkout, "rev-parse", "HEAD")
+    if revision != _OFFICIAL_LIBERO_REVISION:
+        raise RuntimeError(
+            "official LIBERO checkout revision mismatch: expected "
+            f"{_OFFICIAL_LIBERO_REVISION}, got {revision}"
+        )
+    dirty = _git_output(checkout, "status", "--porcelain", "--untracked-files=normal")
+    if dirty:
+        raise RuntimeError("official LIBERO checkout is dirty; refusing non-reproducible runtime")
+
+    config_dir = Path(os.environ.get("LIBERO_CONFIG_PATH", "~/.libero")).expanduser().resolve()
+    config_file = config_dir / "config.yaml"
+    if not config_file.is_file():
+        raise RuntimeError(
+            f"LIBERO config is missing at {config_file}; configure LIBERO_CONFIG_PATH "
+            "non-interactively before starting AlphaApollo"
+        )
+
+    distribution = _DISTRIBUTION_BY_BENCHMARK["libero"]
+    package = _import_distribution(distribution)
+    benchmark = _import_distribution(distribution, "benchmark")
+    envs = _import_distribution(distribution, "envs")
+    source_root = (checkout / "libero" / "libero").resolve()
+    modules = {
+        "libero.libero": _module_source(package, name="libero.libero", root=source_root),
+        "libero.libero.benchmark": _module_source(
+            benchmark, name="libero.libero.benchmark", root=source_root
+        ),
+        "libero.libero.envs": _module_source(envs, name="libero.libero.envs", root=source_root),
+    }
+    imported_config = Path(getattr(package, "config_file", "")).expanduser().resolve()
+    if imported_config != config_file:
+        raise RuntimeError(
+            f"libero.libero uses config {imported_config}, expected {config_file}; "
+            "the module was imported under a different LIBERO_CONFIG_PATH"
+        )
+    get_libero_path = getattr(package, "get_libero_path", None)
+    if not callable(get_libero_path):
+        raise RuntimeError("libero.libero exposes no get_libero_path API")
+    expected_resources = {
+        "bddl_files": source_root / "bddl_files",
+        "init_states": source_root / "init_files",
+        "assets": source_root / "assets",
+    }
+    resources: dict[str, str] = {}
+    for key, expected in expected_resources.items():
+        actual = Path(get_libero_path(key)).expanduser().resolve()
+        if actual != expected.resolve() or not actual.is_dir():
+            raise RuntimeError(
+                f"LIBERO {key} root {actual} does not match pinned checkout resource "
+                f"{expected.resolve()}"
+            )
+        resources[key] = os.fspath(actual)
+
+    provenance = {
+        "benchmark": "libero",
+        "checkout": os.fspath(checkout),
+        "revision": revision,
+        "config_file": os.fspath(config_file),
+        "modules": {name: os.fspath(path) for name, path in modules.items()},
+        "resources": resources,
+    }
+    _OFFICIAL_RUNTIME_CACHE[checkout] = provenance
+    return dict(provenance)
 
 
 def _default_suite_loader(suite: str, task_order_index: int) -> Any:
@@ -591,6 +712,14 @@ class LiberoBackend:
                 record_dir, fps=record_fps, video_sink_factory=video_sink_factory, clock=clock
             )
         )
+        default_suite_loader = suite_loader is _default_suite_loader
+        default_env_factory = env_factory is _default_env_factory
+        if default_suite_loader != default_env_factory:
+            raise ValueError(
+                "suite_loader and env_factory must either both use the official runtime "
+                "or both be explicitly injected"
+            )
+        self._uses_default_runtime = default_suite_loader
         self._suite_loader = suite_loader
         self._env_factory = env_factory
         self._image_encoder = image_encoder
@@ -653,6 +782,14 @@ class LiberoBackend:
                 raise TypeError("context must be an EpisodeResetContext")
             distribution, spec = _task_spec(task)
             self._validate_environment_version(task)
+            runtime_provenance: dict[str, Any] | None = None
+            if distribution.benchmark == "libero" and self._uses_default_runtime:
+                if task.environment_version != _OFFICIAL_LIBERO_REVISION:
+                    raise ValueError(
+                        "official LIBERO tasks require environment_version "
+                        f"{_OFFICIAL_LIBERO_REVISION!r}, got {task.environment_version!r}"
+                    )
+                runtime_provenance = _preflight_official_libero_runtime()
 
             suite = self._suite_loader(spec["suite"], spec["task_order_index"])
             suite_task = suite.get_task(spec["task_index"])
@@ -770,6 +907,11 @@ class LiberoBackend:
                     "seed_lifecycle": seed_lifecycle,
                     "initial_states_available": len(init_states),
                     "initial_success": False,
+                    **(
+                        {"runtime_provenance": runtime_provenance}
+                        if runtime_provenance is not None
+                        else {}
+                    ),
                 },
             )
         except BaseException as exc:
