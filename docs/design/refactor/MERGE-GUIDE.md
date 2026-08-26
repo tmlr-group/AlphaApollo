@@ -93,7 +93,7 @@ until Architecture review changes them:
 | Sandbox lifecycle and isolation | `alphaapollo/common/execution/sandbox/` | no benchmark, reward, or solve policy |
 | workspace materialization, snapshot/fork/restore mechanics | `alphaapollo/common/execution/workspace/` | content and visibility policy are selected by Reasoning/Evolving |
 | content-addressed large-object storage | existing `alphaapollo/common/execution/artifact_store.py` | extend the existing public seam; do not introduce a second artifact store |
-| backend-neutral API text generation | existing `alphaapollo/common/generation/` | routing/prompt/retry policy remains with the owning product; vLLM rollout runtime remains Learning-owned |
+| model-generation transports | existing text contract under `alphaapollo/common/generation/`; provider-neutral VLA contract under `alphaapollo/common/generation/vla/` | text and VLA are parallel contracts; benchmark conversion, routing, retry, and execution policy remain with their owners |
 | append/replay/filter trajectory persistence | existing `alphaapollo/common/trajectory/` | event meaning belongs to producers; storage stays policy-free |
 | DataProto, verl, vLLM/SGLang rollout, rewards, trainer and Learning algorithms | `alphaapollo/learning/` | heavy imports and training semantics remain inside Learning |
 | Learning-owned environments and data preparation | an owner-reviewed subtree under `alphaapollo/learning/` | reuse `common.environment.Env`; do not restore top-level legacy `core/` |
@@ -114,6 +114,7 @@ the owner still performs the migration.
 |---|---|---|
 | persistent records | owning component's public `schemas.py` exports | request additive fields with affected-consumer review |
 | text generation | `GenerationBackend` | keep prompts/routing/retry policy in owner package |
+| raw VLA inference | `generation.vla.VLAPolicy` | keep benchmark observation/action conversion and execution outside the transport |
 | inference capture record | `learning.adapters.schemas.InferenceCaptureRecord` | a future producer must atomically write artifacts/manifests and dispositions; no production recorder is currently wired |
 | DataProto restore | `learning.adapters.DataProtoAdapter` | extend algorithm-specific field mapping inside Learning |
 | environment lifecycle | `Env` | keep manager/reward policy outside Common |

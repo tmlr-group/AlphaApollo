@@ -266,6 +266,7 @@ import sys
 for name in (
     'docker', 'openai', 'torch', 'ray', 'verl', 'vllm', 'sglang',
     'requests', 'sympy', 'gym', 'gym_sokoban', 'pyarrow', 'datasets',
+    'openpi_client',
 ):
     sys.modules[name] = None
 import alphaapollo.common
@@ -273,6 +274,7 @@ import alphaapollo.common.artifacts
 import alphaapollo.common.environment
 import alphaapollo.common.execution
 import alphaapollo.common.generation
+import alphaapollo.common.generation.vla
 import alphaapollo.common.grader
 import alphaapollo.common.prompts
 import alphaapollo.common.trajectory

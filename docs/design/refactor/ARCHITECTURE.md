@@ -33,7 +33,7 @@ alphaapollo/
 ├── common/                         # policy-free shared mechanisms
 │   ├── artifacts/schemas.py        # artifact records and references
 │   ├── environment/               # v2-compatible Env lifecycle
-│   ├── generation/                # text-generation transport
+│   ├── generation/                # model transport: text plus parallel VLA contract
 │   ├── execution/
 │   │   ├── tools/schemas.py        # tool execution records
 │   │   ├── backends/               # Docker/Podman execution
@@ -142,6 +142,7 @@ The principal runtime seams are:
 
 ```text
 GenerationBackend.generate(GenerationRequest) → GenerationResponse
+VLAPolicy.infer(Mapping[str, Any]) → Mapping[str, Any]
 Env.init/step/close
 TrajectorySink.append(TrajectoryEvent)
 TrajectoryReader.query/export(...)
