@@ -648,6 +648,29 @@ def test_libero_rejects_done_and_success_oracle_disagreement(tmp_path: Path) -> 
         backend.observe()
 
 
+def test_libero_malformed_step_return_preserves_completed_native_step(tmp_path: Path) -> None:
+    class _MalformedSecondReturnEnv(_Env):
+        def step(self, action: list[float]) -> Any:
+            result = super().step(action)
+            return result[:3] if self.steps == 2 else result
+
+    env = _MalformedSecondReturnEnv(succeeds_after=None)
+    backend = _backend(env, tmp_path / "artifacts")
+    backend.reset(_task(), _context())
+
+    first = backend.execute(_action())
+    with pytest.raises(ValueError, match="env.step must return"):
+        backend.execute(_action())
+
+    assert first.steps_used == 1
+    assert env.steps == 2
+    assert len(env.actions) == 2
+    assert backend.steps_used == 2
+    assert env.closed is True
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
+
+
 def test_libero_backend_rejects_opaque_action_chunks(
     tmp_path: Path,
 ) -> None:
@@ -1470,7 +1493,6 @@ def _stub_official_runtime(
         lambda distribution, submodule=None: modules[submodule],
     )
     monkeypatch.setenv("LIBERO_CONFIG_PATH", str(config_dir))
-    libero_backend._OFFICIAL_RUNTIME_CACHE.clear()
     return checkout
 
 
@@ -1485,6 +1507,37 @@ def test_official_runtime_preflight_records_pinned_sources_and_resources(
     assert provenance["checkout"] == str(checkout.resolve())
     assert Path(provenance["modules"]["libero.libero.benchmark"]).is_relative_to(checkout.resolve())
     assert provenance["resources"]["init_states"].endswith("libero/libero/init_files")
+
+
+def test_official_runtime_preflight_rechecks_checkout_after_success(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _stub_official_runtime(monkeypatch, tmp_path)
+    libero_backend._preflight_official_libero_runtime()
+    original_git_output = libero_backend._git_output
+
+    def dirty_git_output(checkout: Path, *args: str) -> str:
+        if args == ("status", "--porcelain", "--untracked-files=normal"):
+            return " M libero/libero/__init__.py"
+        return original_git_output(checkout, *args)
+
+    monkeypatch.setattr(libero_backend, "_git_output", dirty_git_output)
+
+    with pytest.raises(RuntimeError, match="checkout is dirty"):
+        libero_backend._preflight_official_libero_runtime()
+
+
+def test_official_runtime_preflight_rechecks_config_after_success(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _stub_official_runtime(monkeypatch, tmp_path)
+    libero_backend._preflight_official_libero_runtime()
+    monkeypatch.setenv("LIBERO_CONFIG_PATH", str(tmp_path / "missing-config"))
+
+    with pytest.raises(RuntimeError, match="config is missing"):
+        libero_backend._preflight_official_libero_runtime()
 
 
 def test_official_runtime_preflight_fails_closed(
@@ -1517,7 +1570,6 @@ def test_official_runtime_preflight_requires_initialized_submodule(
     checkout = tmp_path / "missing-submodule"
     checkout.mkdir()
     monkeypatch.setattr(libero_backend, "_OFFICIAL_LIBERO_CHECKOUT", checkout)
-    libero_backend._OFFICIAL_RUNTIME_CACHE.clear()
 
     with pytest.raises(RuntimeError, match="submodule is not initialized"):
         libero_backend._preflight_official_libero_runtime()

@@ -170,7 +170,6 @@ _REQUIRED_SPEC_FIELDS = (
 _OPTIONAL_SPEC_STRINGS = ("demonstration_id", "demonstration_path")
 _OFFICIAL_LIBERO_REVISION = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
 _OFFICIAL_LIBERO_CHECKOUT = Path(__file__).resolve().parents[5] / "third_party" / "libero"
-_OFFICIAL_RUNTIME_CACHE: dict[Path, dict[str, Any]] = {}
 
 
 class LiberoConformanceError(RuntimeError):
@@ -292,9 +291,6 @@ def _preflight_official_libero_runtime() -> dict[str, Any]:
     """Verify the lazy-imported official runtime before creating a suite or env."""
 
     checkout = _OFFICIAL_LIBERO_CHECKOUT.resolve()
-    cached = _OFFICIAL_RUNTIME_CACHE.get(checkout)
-    if cached is not None:
-        return dict(cached)
     if not (checkout / ".git").exists():
         raise RuntimeError(
             "official LIBERO submodule is not initialized; run "
@@ -362,7 +358,6 @@ def _preflight_official_libero_runtime() -> dict[str, Any]:
         "modules": {name: os.fspath(path) for name, path in modules.items()},
         "resources": resources,
     }
-    _OFFICIAL_RUNTIME_CACHE[checkout] = provenance
     return dict(provenance)
 
 
@@ -1025,18 +1020,30 @@ class LiberoBackend:
         environment_metadata = self._environment_metadata
         if environment_metadata is None:
             raise RuntimeError("reset must be called before execute")
+        previous_steps_used = self._steps_used
+        native_step_completed = False
         try:
-            raw, reward, done, native_info = env.step(list(values))
+            result = env.step(list(values))
+            native_step_completed = True
+            if (
+                not isinstance(result, Sequence)
+                or isinstance(result, (str, bytes))
+                or len(result) != 4
+            ):
+                raise ValueError("LIBERO env.step must return (observation, reward, done, info)")
+            raw, reward, done, native_info = result
         except BaseException as exc:
             if self._recorder is not None:
-                self._recorder.abort(reason="step_failed", error=exc)
-            self._invalidate_episode()
+                reason = "post_step_failed" if native_step_completed else "step_failed"
+                self._recorder.abort(reason=reason, error=exc)
+            consumed_steps = previous_steps_used + int(native_step_completed)
+            self._invalidate_episode(steps_used=consumed_steps)
             raise
 
         # Once env.step() returns, one native Action happened even if mapping or
         # conformance validation below fails. Preserve that consumed step and
         # its raw trace before invalidating the Episode.
-        next_steps_used = self._steps_used + 1
+        next_steps_used = previous_steps_used + 1
         reward_value: float | None = None
         observation: RobotObservation | None = None
         try:
