@@ -390,3 +390,31 @@ def test_abandoned_handshake_closes_the_late_client(fake_client, reachable_port)
         time.sleep(0.05)
     assert fake_client.instances, "the late constructor never completed"
     assert fake_client.instances[-1]._ws.closed
+
+
+def test_call_site_contract_matches_the_pinned_real_client() -> None:
+    """Every other test here runs against the fake above, which shadows a real
+    install via ``sys.modules``; nothing else would notice the pinned
+    ``WebsocketClientPolicy`` renaming a parameter or changing its signature.
+
+    Runs wherever the pinned ``openpi-client`` is importable (#321 installs
+    it in CI); skips otherwise, since the base environment does not carry it.
+    """
+    real = pytest.importorskip(
+        "openpi_client.websocket_client_policy",
+        reason="the pinned openpi-client is not installed in this environment",
+    )
+    import inspect
+
+    # signature() on the class itself drops ``self``; exactly the keywords the
+    # policy passes in openpi.py's construct().
+    constructor = inspect.signature(real.WebsocketClientPolicy)
+    bound = constructor.bind(host="127.0.0.1", port=8000, api_key=None)
+    assert set(bound.arguments) == {"host", "port", "api_key"}
+    # infer takes one positional observation; metadata takes no arguments.
+    infer_params = list(inspect.signature(real.WebsocketClientPolicy.infer).parameters)
+    assert infer_params == ["self", "obs"]
+    metadata_params = list(
+        inspect.signature(real.WebsocketClientPolicy.get_server_metadata).parameters
+    )
+    assert metadata_params == ["self"]
