@@ -14,9 +14,11 @@ runtime while preserving the dependency direction `learning -> common -> schema`
   (standalone `HFServerActor` generation server + chunked CUDA-IPC weight push),
   `hf_task_runner.py`, `main_on_policy_hf.py`, and the `configs/ppo_trainer_hf.yaml`
   overlay. Runbook: `docs/runbooks/pretrain-usage.md`.
-- `off_policy/` contains the verl SFT entry and preference-optimization extension seam,
-  plus the Megatron pretrain subpackage `off_policy/pretrain/` (verl-free leaf; see its
-  module map below).
+- `off_policy/` contains the verl SFT/DPO entry and preference-optimization extension
+  seam. `off_policy/algorithms/dpo.py` owns offline DPO loss and trainer wiring; its
+  paired dataset and frozen-reference cache live in `data_preprocess/`. The Megatron
+  pretrain subpackage `off_policy/pretrain/` is a verl-free leaf (see its module map
+  below).
 - `text_opt/` and `export/` reserve owner-local extension points.
 
 ## `off_policy/pretrain/` module map
