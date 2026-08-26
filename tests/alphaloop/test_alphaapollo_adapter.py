@@ -8,7 +8,7 @@ import pytest
 
 from alphaapollo.common.environment import EnvironmentTransition
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
-from alphaapollo.workflows.config import ResourceConfig, parse_run_config
+from alphaapollo.workflows.config import ResourceConfig, config_digest, parse_run_config
 from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResult
 from alphaloop.execution.runner import (
     WorkflowPromptEvaluator,
@@ -123,6 +123,33 @@ def test_materializes_a_prompt_patch_as_a_child_module_version(
     assert candidate.workflow_digest != adapter.seed_version.workflow_digest
     assert adapter.read_prompt(candidate, patch.target) == "new prompt"
     assert adapter.read_prompt(adapter.seed_version, patch.target) == "seed prompt"
+
+
+def test_materializes_a_complete_workflow_as_a_child_module_version(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _config(tmp_path)
+    monkeypatch.setattr(
+        "alphaloop.execution.runner.validate_composition_config",
+        lambda _config: None,
+    )
+    adapter = WorkflowRunner(base, output_root=tmp_path / "experiment")
+    candidate_config = replace(
+        base,
+        workflow=replace(base.workflow, name="candidate-workflow"),
+    )
+
+    candidate = adapter.materialize_workflow(
+        adapter.seed_version,
+        candidate_config,
+        "candidate",
+    )
+
+    assert candidate.parent_version_id == adapter.seed_version.version_id
+    assert candidate.workflow_digest == config_digest(candidate_config)
+    assert adapter.read_config(candidate) == candidate_config
+    assert adapter.read_config(adapter.seed_version) == base
 
 
 def test_refuses_a_stale_prompt_patch(tmp_path: Path) -> None:

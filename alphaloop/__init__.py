@@ -10,6 +10,10 @@ from alphaloop.optimization import (
     PromptPatch,
     ReasoningModuleVersion,
     RolePromptTarget,
+    WorkflowCandidateProposal,
+    WorkflowOptimizationBudget,
+    WorkflowOptimizationController,
+    WorkflowOptimizationResult,
 )
 
 __all__ = [
@@ -22,4 +26,8 @@ __all__ = [
     "ReasoningModuleVersion",
     "RolePromptTarget",
     "PromptOptimizationController",
+    "WorkflowCandidateProposal",
+    "WorkflowOptimizationBudget",
+    "WorkflowOptimizationController",
+    "WorkflowOptimizationResult",
 ]
