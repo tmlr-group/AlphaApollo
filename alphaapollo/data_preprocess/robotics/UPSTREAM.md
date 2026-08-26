@@ -6,10 +6,25 @@ documents only the upstream it reads, and neither vendors upstream source.
 
 ## LIBERO upstream and provenance boundary
 
-`prepare_libero.py` reads one official LIBERO checkout through
-`get_benchmark_dict()` and generates one row per Task and Initial State. It does
-not accept caller-supplied Task metadata, vendor upstream source or assets,
-download Demonstrations, or start the Simulator.
+AlphaApollo registers the official repository as `third_party/libero`, pinned
+to `8f1084e3132a39270c3a13ebe37270a43ece2a01`. `prepare_libero.py` reads only
+that checkout through `get_benchmark_dict()` and generates one row per Task and
+Initial State. It does not accept caller-supplied Task metadata or source paths,
+download Demonstrations, convert trajectories, or start the Simulator.
+
+```text
+AlphaApollo gitlink
+        │
+        ▼
+third_party/libero @ 8f1084e...
+        │
+        ├── Task registry and language
+        ├── BDDL, Initial States, and assets
+        └── optional Demonstration provenance
+                │
+                ▼
+         Prepared Dataset
+```
 
 Upstream surfaces describe different artifacts under different licenses:
 
@@ -23,38 +38,41 @@ Upstream surfaces describe different artifacts under different licenses:
 Those statements do not establish that one license applies equally to code,
 Task definitions, Initial States, assets, and Demonstrations. The preparer
 therefore records `unverified` license and ownership values by default; callers
-may set explicit values only when their selected official artifacts provide the
+may set explicit values only when the selected official artifacts provide the
 corresponding evidence.
 
-`source_revision` identifies the checkout that generated the prepared rows and
-`source_uri` records the official project. `environment_version` is a separate,
-required identity for the Simulator/runtime expected to execute those rows.
-Task language, names, BDDL references, Initial-State references, and optional
-Demonstration paths all come directly from the selected checkout.
+`source_revision` is derived from the actual submodule `HEAD` and recorded in
+the manifest and prepared rows. Preparation refuses a different revision,
+tracked source changes, hidden index flags, and untracked files that can affect
+the benchmark import or generated metadata. It permits downloaded
+Demonstrations and other runtime outputs because those files are not read by
+this pipeline.
 
-For a Git checkout, the preparer records the canonical full `HEAD`, rejects a
-supplied revision that resolves elsewhere, and requires the worktree and active
-package tree to match that commit. A source snapshot without Git metadata must
-state its revision explicitly. The Python and CLI entry points both require
-`checkout_path`; an installed package is not an alternative source.
+`environment_version` is a separate runtime compatibility label required by
+the shared robotics task schema. It neither selects source files nor proves the
+runtime identity. The Evaluation Profile owns the expected Simulator/runtime
+revision, and formal preflight must reject disagreement among the Profile,
+prepared task, and executing Backend.
 
 The official benchmark `Task` record uses `language` for the instruction and a
 separate `problem="Libero"` label. The preparer writes `language` to the public
 `statement` and preserves `problem` as private source metadata. Demonstration
-HDF5s are a separate download, so their availability does not affect
+HDF5s are a separate optional download, so their presence does not affect
 `source_record_id` or `task_uid`.
 
-LIBERO itself is not a declared package dependency. Its `setup.py` declares no
-requirements while its benchmark module imports `torch`, and its BDDL,
-initial-state, and asset directories are not Python packages and ship no
-`MANIFEST.in`, so a pip install carries neither the imports nor the data files
-this preparer reads. Clone the official repository and pass `checkout_path`
-(`--checkout-path`) instead.
+LIBERO remains an optional robotics dependency rather than an AlphaApollo
+package extra. Its benchmark import requires the dedicated robotics runtime
+stack, while the BDDL, Initial-State, and asset directories are consumed
+straight from the pinned submodule. Initialize it with:
+
+```bash
+git submodule update --init --depth 1 third_party/libero
+```
 
 The pinned checkout calls `torch.load()` without `weights_only`. PyTorch 2.6+
 changed that default while the committed Initial-State files contain NumPy
 arrays. AlphaApollo keeps the safer loader enabled and scopes a NumPy-only
-`safe_globals` allowance to the serialized checkout import session; it neither
+`safe_globals` allowance to the serialized LIBERO import session; it neither
 sets `weights_only=False` globally nor modifies the official checkout.
 
 ## LIBERO-Pro distribution boundary

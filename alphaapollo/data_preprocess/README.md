@@ -106,55 +106,84 @@ RoboCasa task suite.
 
 ## Prepare LIBERO task metadata
 
-`prepare_libero.py` has one source of truth: an official LIBERO checkout. It
-reads Task metadata and Initial-State collections through
-`get_benchmark_dict()`, then creates one prepared row per
-`(Suite, Task, Initial-State index)` without starting the Simulator:
+AlphaApollo pins the official LIBERO repository at `third_party/libero`. Initialize
+that source once from the repository root:
+
+```bash
+git submodule update --init --depth 1 third_party/libero
+```
+
+Preparation has one formal source and one public path:
+
+```text
+third_party/libero @ pinned revision
+        │
+        ├── official Task registry
+        ├── BDDL and assets
+        └── Initial States
+                │
+                ▼
+             prepare()
+                │
+                ▼
+      Task × Initial-State rows
+                │
+                ▼
+       Prepared Dataset + manifest
+```
+
+Run it without a caller-selected checkout or revision:
 
 ```bash
 python -m alphaapollo.data_preprocess.robotics.prepare_libero \
-  --checkout-path /opt/LIBERO \
   --suite libero_spatial \
-  --environment-version libero-<commit-or-release> \
-  --source-revision <git-commit> \
+  --environment-version libero-runtime-v1 \
   --output-root ./data
 ```
 
-The Python entry point is `prepare_from_checkout()` and requires an explicit
-`checkout_path`; an installed `libero` package is never used as a fallback.
-Select one of `libero_spatial`, `libero_object`, `libero_goal`, `libero_90`, or
-`libero_10`.
-`libero_90` defaults to a `train` split and the other partitions default to
-`test`; `--splits` may override that single prepared split name.
+The Python API is equivalent:
 
 ```python
-from alphaapollo.data_preprocess.robotics.prepare_libero import prepare_from_checkout
+from alphaapollo.data_preprocess.robotics.prepare_libero import prepare
 
-prepared = prepare_from_checkout(
-    checkout_path="/opt/LIBERO",
+prepared = prepare(
     suite="libero_spatial",
-    environment_version="libero-0.1",
-    source_revision="<git-commit-or-explicit-checkout-revision>",
+    environment_version="libero-runtime-v1",
     output_root="./data",
 )
 ```
 
-The public projection contains the stable `task_uid` and official language in
-`statement`. The private `env_payload` contains `benchmark="libero"`, the
-required `environment_version`, and the official Task/reset specification:
-`suite`, `task_order_index`, `task_index`, `task_name`, `problem_folder`,
-`bddl_file`, `init_states_file`, and `initial_state_index`. An available
-`demonstration_path` is recorded as provenance but does not affect row identity.
+Select one of `libero_spatial`, `libero_object`, `libero_goal`, `libero_90`, or
+`libero_10`. `libero_90` defaults to a `train` split and the other partitions
+default to `test`; `--splits` may override that single prepared split name.
 
-`source_revision` identifies the official checkout used to generate the rows;
-when omitted for a Git checkout, it is resolved from `HEAD`. When supplied for
-a Git checkout, it must resolve to that same `HEAD`, and preparation refuses
-tracked or submodule changes and untracked or ignored files that could affect
-the active source and asset tree. A source snapshot without Git metadata must
-state its revision explicitly.
-`environment_version` separately names the Simulator/runtime contract expected
-to execute them. Both are included in the build identity so stale output cannot
-be silently reused under different inputs.
+The public projection contains the stable `task_uid` and official language in
+`statement`. The private `env_payload` records `benchmark="libero"`, the actual
+pinned `source_revision`, the required `environment_version`, and the official
+Task/reset specification: `suite`, `task_order_index`, `task_index`, `task_name`,
+`problem_folder`, `bddl_file`, `init_states_file`, and `initial_state_index`. An
+available `demonstration_path` is provenance only and does not affect row
+identity.
+
+The two version fields have different owners:
+
+```text
+third_party/libero HEAD ──► source_revision
+                            actual Dataset source recorded by preparation
+
+Evaluation Profile ───────► expected runtime / Simulator identity
+                            checked against environment_version at formal preflight
+```
+
+`environment_version` does not select LIBERO files and cannot override the pinned
+source. Dataset preparation records it because the shared robotics task schema
+requires a runtime compatibility label; the Evaluation Profile remains the
+execution-time authority. Backend/evaluator preflight must reject conflicts.
+
+Tracked source changes and untracked files that can affect imports, BDDL,
+Initial States, or assets are rejected. Optional runtime outputs that this
+preparer does not read—such as downloaded Demonstration files under
+`libero/datasets`, results, and videos—do not invalidate preparation.
 
 License defaults are deliberately `unverified`. LIBERO's code license,
 task/demonstration data license, and the license of a metadata export are
