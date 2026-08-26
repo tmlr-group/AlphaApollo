@@ -75,7 +75,6 @@ environment:
         camera_width: 256
         max_episode_steps: 300
         image_orientation: upright
-        environment_version: 8f1084e3132a39270c3a13ebe37270a43ece2a01
     providers:
       vla:
         type: mcp
