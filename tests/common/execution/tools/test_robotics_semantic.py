@@ -74,19 +74,22 @@ class _VLAProvider:
 
     def predict(self, request: VLARequest) -> VLAResult:
         self.requests.append(request)
-        return VLAResult(
-            actions=(
-                RobotAction(
-                    kind="joint_delta",
-                    arguments={"values": [0.1, 0.0]},
-                    provenance={"provider": "fake-vla"},
-                ),
-                RobotAction(
-                    kind="set_gripper",
-                    arguments={"state": "close"},
-                    provenance={"provider": "fake-vla"},
-                ),
+        chunk = (
+            RobotAction(
+                kind="joint_delta",
+                arguments={"values": [0.1, 0.0]},
+                provenance={"provider": "fake-vla"},
             ),
+            RobotAction(
+                kind="set_gripper",
+                arguments={"state": "close"},
+                provenance={"provider": "fake-vla"},
+            ),
+        )
+        # Real providers bound the chunk they return by the requested
+        # max_actions (the tool contract); the fake honors it the same way.
+        return VLAResult(
+            actions=chunk[: request.max_actions],
             provider="fake-vla",
             model="fake-v1",
             metadata={"checkpoint": "artifact://vla/fake-v1"},
@@ -1773,3 +1776,99 @@ def test_vla_act_validates_cumulative_progress_from_a_nonzero_baseline() -> None
     assert payload["actions_executed"] == 2
     assert payload["simulator_steps_executed"] == 2
     assert backend.steps_used == 9
+
+
+def test_vla_act_honors_the_environment_owned_step_allowance() -> None:
+    # With one episode step remaining, a multi-action chunk must execute
+    # exactly one action: the environment's allowance clamps the
+    # model-controlled max_actions before anything reaches the backend.
+    backend = _Backend()
+    provider = _VLAProvider()
+    handlers = build_robotics_tool_executors(
+        vla_provider=provider,
+        perception_provider=_PerceptionProvider(),
+        episode=_episode(backend),
+    )
+    response = handlers["vla_act"].execute(
+        ToolRequest(
+            call_id="vla-allowance",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup", "max_actions": 3},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12, max_steps=1),
+    )
+    payload = json.loads(response.stdout)
+
+    assert response.exit_code == 0
+    assert len(backend.calls) == 1
+    assert payload["actions_executed"] == 1
+    assert payload["simulator_steps_executed"] == 1
+    # The provider was asked for at most the clamped budget, not the raw
+    # model-requested chunk.
+    assert provider.requests[0].max_actions == 1
+
+
+def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
+    # Environment -> bridge -> vla tool -> episode -> backend: with a one-step
+    # episode budget, a three-action request must execute exactly one action
+    # and the environment must then report the exhausted budget.
+    from alphaapollo.common.environment.base import EnvironmentContext
+    from alphaapollo.common.environment.robotics import RobotEnvironment
+
+    unreset = BackendRobotEpisode(
+        backend=(inner_backend := _Backend()),
+        task=RobotTask(
+            task_id="t-allow",
+            benchmark="fake",
+            instruction="move",
+            environment_version="test-v1",
+        ),
+        reset_context=EpisodeResetContext(
+            episode_id="episode-allow",
+            initial_state_index=0,
+            simulator_seed=7,
+        ),
+    )
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        episode=unreset,
+    )
+    environment = RobotEnvironment(
+        episode=unreset,
+        instruction="move",
+        task_id="t-allow",
+        benchmark="fake",
+        tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
+        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        max_episode_steps=1,
+        load_artifact=lambda _ref: b"camera-frame",
+    )
+    environment.init(
+        EnvironmentContext(
+            session_id="episode-allow",
+            actor="solver",
+            task_id="t-allow",
+            user_prompt="move",
+            task_payload={
+                "benchmark": "fake",
+                "environment_version": "test-v1",
+                "simulator_seed": 7,
+            },
+        )
+    )
+    transition = environment.step(
+        {
+            "id": "call-1",
+            "type": "function",
+            "function": {
+                "name": "vla_act",
+                "arguments": json.dumps({"instruction": "move", "max_actions": 3}),
+            },
+        }
+    )
+    environment.close()
+
+    assert len(inner_backend.calls) == 1
+    assert transition.done is True
+    assert transition.metadata["termination_reason"] == "max_episode_steps_exhausted"

@@ -183,6 +183,13 @@ class VLAActTool:
                 raise ToolArgumentError(str(exc)) from exc
             if max_actions > MAX_ACTIONS_LIMIT:
                 raise ToolArgumentError(f"max_actions must be <= {MAX_ACTIONS_LIMIT}")
+            # The environment owns the remaining episode allowance; the
+            # model-controlled max_actions can only narrow it. One RobotAction
+            # is exactly one native step, so the clamped action budget IS the
+            # step budget for this call.
+            action_limit = context.effective_max_steps(max_actions)
+            if action_limit is None or action_limit < 1:
+                raise RuntimeError("vla_act could not resolve a positive action limit")
             initial_status = self.episode.status()
             if initial_status.done:
                 raise RuntimeError("the episode is already terminal")
@@ -198,7 +205,7 @@ class VLAActTool:
             transition = None
             prediction = None
             episode_steps_before = initial_status.episode_steps_used
-            while actions_executed < max_actions:
+            while actions_executed < action_limit:
                 remaining_s: float | None = None
                 if deadline is not None:
                     remaining_s = deadline - _monotonic()
@@ -214,14 +221,14 @@ class VLAActTool:
                     VLARequest(
                         instruction=instruction,
                         observation=observation,
-                        max_actions=max_actions - actions_executed,
+                        max_actions=action_limit - actions_executed,
                         timeout_s=remaining_s,
                     )
                 )
-                if len(prediction.actions) > max_actions - actions_executed:
+                if len(prediction.actions) > action_limit - actions_executed:
                     raise ValueError(
                         f"VLA provider returned {len(prediction.actions)} actions; "
-                        f"limit is {max_actions - actions_executed}"
+                        f"limit is {action_limit - actions_executed}"
                     )
                 if not prediction.actions:
                     # A duck-typed provider can return an empty sequence on any
