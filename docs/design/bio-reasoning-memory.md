@@ -18,6 +18,27 @@ and durable operational records:
 - the memory journal records `write_intent` before the backend effect and
   `write_committed` after it, and replays an interrupted prefix idempotently.
 
+## Architecture: one engine, a Bio adapter
+
+Bio memory runs on the same engine as Math and Robotics rather than a parallel
+implementation. `BioMemorySession` is a thin facade over
+`WorkflowMemorySession`:
+
+- `BioMemoryAdapter` (the third producer on the `WorkflowMemoryAdapter`
+  boundary from #325) owns the Bio-specific decisions: which
+  `EvolutionResult` values are authoritative enough to store, how they project
+  into a `BioReasoningRecord` entry, and which scope they live under.
+- Storage, two-phase journaling, run-scoped crash recovery, and
+  semantic/lexical retrieval are the engine's single implementation; Bio adds
+  no machinery of its own.
+- `WorkflowMemorySession.recall()` — the non-rendering twin of
+  `render_context()` — returns structured entries so the Bio facade can keep
+  its record-shaped recall interface instead of a rendered prompt block.
+
+The Bio calling conventions (`BioMemoryConfig`, `observe`, `recall`,
+`sync_scratchpad`) and the stored entries are unchanged by this convergence;
+entry canonical ids are byte-identical to the pre-facade implementation.
+
 ## Reasoning record
 
 Each stored entry is a compact, structured comparison:
